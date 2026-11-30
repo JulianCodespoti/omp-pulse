@@ -223,7 +223,25 @@ function splitWorkOf(message: UiMessage): { pre: UiMessage | null; post: UiMessa
  * groups inline and folds only when it settles. `pendingAsk`: the run (or
  * message) holding that open question is never folded.
  */
-export function foldTurnWork(timeline: readonly TimelineItem[], summaries: ReadonlyMap<number, TurnSummary>, live: boolean, pendingAsk?: PendingAsk): FoldedTurnWork {
+function sameTurnWork(a: TurnWork | undefined, b: TurnWork): boolean {
+  if (!a || a.failed !== b.failed || a.items.length !== b.items.length) return false;
+  if (
+    a.summary?.startedAt !== b.summary?.startedAt ||
+    a.summary?.endedAt !== b.summary?.endedAt ||
+    a.summary?.stopped !== b.summary?.stopped ||
+    a.summary?.error !== b.summary?.error
+  ) return false;
+  for (let i = 0; i < a.items.length; i++) {
+    const ai = a.items[i]!;
+    const bi = b.items[i]!;
+    if (ai.kind !== bi.kind || ai.key !== bi.key || ai.messages.length !== bi.messages.length) return false;
+    if (ai.kind !== "edits" && bi.kind !== "edits" && (ai.continued !== bi.continued || ai.reply !== bi.reply)) return false;
+    for (let j = 0; j < ai.messages.length; j++) if (ai.messages[j] !== bi.messages[j]) return false;
+  }
+  return true;
+}
+
+export function foldTurnWork(timeline: readonly TimelineItem[], summaries: ReadonlyMap<number, TurnSummary>, live: boolean, pendingAsk?: PendingAsk, previous?: FoldedTurnWork | null): FoldedTurnWork {
   const folded = new Set<number>();
   const workHidden = new Set<number>();
   const steps = new Map<number, TurnWork>();
@@ -281,7 +299,9 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
             summary: timed && final ? { ...timed, stopped: !!summary?.stopped } : timed,
             failed: itemsFailed(stretch.items) || (final && !!summary?.error),
           };
-          (stretch.beforeProse ? preSteps : steps).set(stretch.key, group);
+          const prevMap = stretch.beforeProse ? previous?.preSteps : previous?.steps;
+          const prevGroup = prevMap?.get(stretch.key);
+          (stretch.beforeProse ? preSteps : steps).set(stretch.key, sameTurnWork(prevGroup, group) ? prevGroup! : group);
         }
       }
     }

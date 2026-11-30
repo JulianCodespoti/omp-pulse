@@ -51,6 +51,7 @@ import { retryableLazy as lazy } from "../ui/retryable-lazy";
 import { DrawerComputerRow } from "./DrawerComputerRow";
 import { DrawerRowActions, type RowActionsTarget } from "./DrawerRowActions";
 import { DrawerSessionRow, markMatches } from "./DrawerSessionRow";
+import { warmTail } from "../../runtime/offline-cache";
 import { openNewSession, openProjects, openSettings, openSwitcherProject, usePanels } from "./panels";
 import { PluginSlot } from "../plugins/PluginSlot";
 
@@ -156,6 +157,19 @@ export function SessionSwitcher({
     document.addEventListener("visibilitychange", onVisibility);
     return () => document.removeEventListener("visibilitychange", onVisibility);
   }, []);
+
+  // Pre-warm IndexedDB tails into hot memory for the top 5 visible sessions
+  // as soon as the drawer opens, so switching between recent chats paints in 1 frame.
+  const switcherSessions = result?.sessions;
+  useEffect(() => {
+    if (!active || !visible || !switcherSessions?.length) return;
+    let warmed = 0;
+    for (const session of switcherSessions) {
+      if (session.path === currentPath) continue;
+      warmTail(session.path);
+      if (++warmed >= 5) break;
+    }
+  }, [active, visible, switcherSessions, currentPath]);
 
   // Subscribe to the live /ws/sessions stream while the drawer is open so
   // activity updates and new conversations appear immediately, and close the

@@ -75,6 +75,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   const hintId = useId();
   const state = sessionStatus(session, awaiting);
   const title = sessionTitle(session);
+  const unlinkedDesktop = session.sessionState?.owner.kind === "foreign";
   const awaitingApproval = state === "needs-you" && Boolean(session.sessionState?.pendingApproval);
   const agentsWorking = state === "working" ? agentsOnlyActivityText(session) : null;
   const interrupted = state !== "needs-you" && state !== "working" && sessionInterruption(session) !== null;
@@ -90,7 +91,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
       data-session-path={session.path}
       data-state={state}
       aria-current={selected ? "true" : undefined}
-      aria-label={[title, state === "idle" ? null : agentsWorking ?? STATUS_LABEL[state], awaitingApproval ? "Tool approval waiting" : null, interrupted ? "Interrupted" : null].filter(Boolean).join(", ")}
+      aria-label={[title, unlinkedDesktop ? "Desktop session not linked" : state === "idle" ? null : agentsWorking ?? STATUS_LABEL[state], awaitingApproval ? "Tool approval waiting" : null, interrupted ? "Interrupted" : null].filter(Boolean).join(", ")}
       aria-haspopup="menu"
       aria-describedby={hintId}
       onContextMenu={rowMenu.onContextMenu}
@@ -142,6 +143,8 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
             <span aria-hidden title={agentsWorking ?? undefined} data-testid="running-ring" data-slot="session-status" data-state="working" className="size-4 shrink-0 rounded-full border-2 border-running/25 border-t-running motion-safe:animate-[spin_0.9s_linear_infinite] motion-reduce:border-running" />
           ) : awaitingApproval ? (
             <Chip tone="warning" testId="session-approval-chip">Approval</Chip>
+          ) : unlinkedDesktop ? (
+            <Chip tone="warning" testId="session-unlinked-chip">Unlinked</Chip>
           ) : state === "needs-you" ? (
             <span aria-hidden data-slot="session-status" data-state="needs-you" className={cn(DOT, "bg-dot-warning")} />
           ) : state === "unread" ? (

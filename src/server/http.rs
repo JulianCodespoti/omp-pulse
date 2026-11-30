@@ -220,6 +220,13 @@ struct TurnsQuery {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolOutputQuery {
+    session: Option<String>,
+    call_id: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct TreeQuery {
     session: Option<String>,
     limit: Option<String>,
@@ -659,6 +666,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/devices/pairing-codes", post(issue_pairing_code))
         .route("/devices/{device_id}", delete(revoke_device))
         .route("/history", get(history))
+        .route("/tool-output", get(tool_output))
         .route("/turns", get(turns))
         .route("/agents", get(agents))
         .route("/agents/transcript", get(agent_transcript))

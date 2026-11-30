@@ -118,9 +118,15 @@ function processChildren(
   sourceStart = 0,
   resourceLinks = true,
 ): React.ReactNode {
+  // Fast path: the common case for streaming assistant paragraphs (no slash,
+  // no magic-keyword source) avoids React.Children.map + array allocation.
+  if (typeof children === "string" && source === undefined && !children.includes("/")) {
+    return children;
+  }
   let cursor = sourceStart;
   return React.Children.map(children, (child) => {
     if (typeof child === "string") {
+      if (source === undefined && !child.includes("/")) return child;
       const offset = source?.indexOf(child, cursor);
       if (offset !== undefined && offset >= 0) cursor = offset + child.length;
       return renderTextWithChips(child, onOpenPath, offset !== undefined && offset >= 0 ? offset : undefined, resourceLinks);
@@ -139,6 +145,7 @@ function processChildren(
       if (["pre", "code", "a"].includes(props?.node?.tagName ?? "")) return child;
       if (props && props.children) {
         const processed = processChildren(props.children, onOpenPath, source, props.node?.position?.start?.offset ?? cursor, resourceLinks);
+        if (processed === props.children) return child;
         return React.cloneElement(
           child as React.ReactElement<{ children?: React.ReactNode }>,
           undefined,
@@ -625,6 +632,17 @@ function loadCodePlugin() {
   return codePluginPromise;
 }
 
+/**
+ * Warm the syntax-highlighting chunk during idle time after first paint so
+ * the first fenced code block renders highlighted with zero fallback flash.
+ */
+export function preloadCodePlugin(): void {
+  void loadCodePlugin().catch(() => {
+    // Allow a later real fenced block to retry if an idle prefetch failed.
+    codePluginPromise = null;
+  });
+}
+
 // Hint, not a parser: only `$$` and the LaTeX bracket forms are maths. A lone
 // `$` is a shell variable or a price far more often than a formula, and must
 // never load or trigger the maths plugin.
@@ -993,12 +1011,22 @@ function MarkdownInner({
     readableTables && "assistant-table-reader",
     className,
   );
-  const hasFencedCode = FENCED_CODE_RE.test(children);
+  // Live text is presented through the stream buffer: unfinished tables and
+  // dangling markers are withheld, an open fence becomes one plain block.
+  // Settled text (isAnimating false) always renders in full.
+  const liveBuffer = React.useMemo(createLiveMarkdownBuffer, []);
+  const view = liveBuffer(children, !!isAnimating);
+  // Start loading Shiki the instant any fence appears (even an open streaming
+  // fence), but only gate `<RichMarkdown>` on fences actually present in
+  // `view.text` so an open streaming fence rendered by `PlainCodeBlock` never
+  // flashes the prose paragraphs above it back to `PlainFallback`.
+  const wantsCodePlugin = FENCED_CODE_RE.test(children);
+  const hasFencedCode = FENCED_CODE_RE.test(view.text);
   const [codePlugin, setCodePlugin] = React.useState<CodePlugin | null>(
     () => cachedCodePlugin,
   );
   React.useEffect(() => {
-    if (!hasFencedCode || codePlugin) return;
+    if (!wantsCodePlugin || codePlugin) return;
     let cancelled = false;
     void loadCodePlugin()
       .then((plugin) => {
@@ -1010,7 +1038,7 @@ function MarkdownInner({
     return () => {
       cancelled = true;
     };
-  }, [hasFencedCode, codePlugin]);
+  }, [wantsCodePlugin, codePlugin]);
   const hasMath = MATH_HINT_RE.test(children);
   const [mathPlugin, setMathPlugin] = React.useState<MathSupport | null>(
     () => cachedMathPlugin,
@@ -1085,11 +1113,6 @@ function MarkdownInner({
     });
     return () => obs.disconnect();
   }, []);
-  // Live text is presented through the stream buffer: unfinished tables and
-  // dangling markers are withheld, an open fence becomes one plain block.
-  // Settled text (isAnimating false) always renders in full.
-  const liveBuffer = React.useMemo(createLiveMarkdownBuffer, []);
-  const view = liveBuffer(children, !!isAnimating);
   // Fixed per mount: swapping the lazy wrapper for the loaded component on a
   // later render would remount the rendered reply and lose its local state.
   const [RichMarkdown] = React.useState(() => loadedHeavy ?? HeavyStreamdown);

@@ -906,7 +906,8 @@ fn clip_tool_update(event: &mut serde_json::Value) {
 }
 
 /// Shallow-copy an event sub-object (`message`, `result`, `partialResult`)
-/// without ever cloning `providerPayload` or `details.trace`.
+/// without ever cloning `providerPayload`, unread `details.*` fields, or
+/// high-entropy `thinkingSignature` blobs.
 fn clone_without_wire_bloat(
     value: &serde_json::Value,
     drop_provider_payload: bool,
@@ -921,15 +922,63 @@ fn clone_without_wire_bloat(
         }
         if k == "details"
             && let Some(details) = v.as_object()
-            && details.contains_key("trace")
+            && omp_pulse::sessions::jsonl::slim::UNREAD_DETAILS_KEYS
+                .iter()
+                .any(|key| details.contains_key(*key))
         {
-            let mut slim_details = serde_json::Map::with_capacity(details.len().saturating_sub(1));
+            let mut slim_details = serde_json::Map::with_capacity(details.len());
             for (dk, dv) in details {
-                if dk != "trace" {
+                if !omp_pulse::sessions::jsonl::slim::UNREAD_DETAILS_KEYS.contains(&dk.as_str()) {
                     slim_details.insert(dk.clone(), dv.clone());
                 }
             }
             out.insert(k.clone(), serde_json::Value::Object(slim_details));
+            continue;
+        }
+        if drop_provider_payload
+            && k == "content"
+            && let Some(items) = v.as_array()
+            && items.iter().any(|item| {
+                item.get("type").and_then(serde_json::Value::as_str) == Some("thinking")
+                    && item
+                        .get("thinkingSignature")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|s| s.len() > 1)
+            })
+        {
+            let mut cloned = serde_json::Value::Array(items.clone());
+            // Reuse `slim_thinking_signatures` via a temporary single-key wrapper?
+            // Even cheaper: trim signatures in place on `cloned` directly.
+            if let Some(arr) = cloned.as_array_mut() {
+                for block in arr {
+                    let Some(bobj) = block.as_object_mut() else {
+                        continue;
+                    };
+                    if bobj.get("type").and_then(serde_json::Value::as_str) != Some("thinking") {
+                        continue;
+                    }
+                    let has_sig = bobj
+                        .get("thinkingSignature")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|s| !s.is_empty());
+                    if !has_sig {
+                        continue;
+                    }
+                    let has_text = bobj
+                        .get("thinking")
+                        .and_then(serde_json::Value::as_str)
+                        .is_some_and(|s| !s.is_empty());
+                    if has_text {
+                        bobj.remove("thinkingSignature");
+                    } else {
+                        bobj.insert(
+                            "thinkingSignature".to_string(),
+                            serde_json::Value::String("1".to_string()),
+                        );
+                    }
+                }
+            }
+            out.insert(k.clone(), cloned);
             continue;
         }
         out.insert(k.clone(), v.clone());

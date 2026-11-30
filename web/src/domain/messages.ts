@@ -45,6 +45,10 @@ export type UiPart =
     presentation?: UiToolPresentation;
     /** `true` when the daemon pruned the output from the transcript. */
     pruned?: boolean;
+    /** `true` when `/api/history` shipped a preview; tap opens `ToolSheet` which hydrates full output on demand. */
+    outputTruncated?: boolean;
+    /** Original UTF-8 byte length of the full tool output when `outputTruncated` is set. */
+    outputBytes?: number;
     /**
      * Subagent statuses this call's result reported: a `task` spawn's
      * `details.progress` or a `wait` result's task-job snapshot.
@@ -144,6 +148,8 @@ export interface UiToolResult {
   output: string;
   isError: boolean;
   pruned: boolean;
+  outputTruncated?: boolean;
+  outputBytes?: number;
   /** Image blocks from the result; a tool_result may carry them (types.ts:941). */
   images?: UiToolImage[];
   shell?: UiShellOutcome;
@@ -903,6 +909,8 @@ export function toolResultFromEntry(message: OmpMessage, at?: number): UiToolRes
     output,
     isError: message.isError === true || !!search?.error,
     pruned: message.prunedAt !== undefined && message.prunedAt !== null,
+    ...(message.outputTruncated === true ? { outputTruncated: true } : {}),
+    ...(typeof message.outputBytes === "number" && Number.isFinite(message.outputBytes) ? { outputBytes: message.outputBytes } : {}),
     images: parseToolImages(name, message.content, message.details),
     shell: parseShellOutcome(name, message.details, output, message.isError === true),
     ...(search ? { search } : {}),
@@ -1214,6 +1222,8 @@ export function applyToolResults(
           state: result.isError ? "error" : "ok",
           output: result.output,
           pruned: result.pruned,
+          ...(result.outputTruncated ? { outputTruncated: true } : {}),
+          ...(result.outputBytes !== undefined ? { outputBytes: result.outputBytes } : {}),
           images: result.images,
           shell: result.shell,
           ...(result.search ? { search: result.search } : {}),

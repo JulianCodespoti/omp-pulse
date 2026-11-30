@@ -16,18 +16,187 @@
 
 use serde_json::Value;
 
-/// Drops `details.trace` from `owner`, the object that carries a tool's
-/// `details` (a toolResult message, a tool's `result` or `partialResult`).
-fn drop_trace(owner: &mut Value) {
-    if let Some(details) = owner.get_mut("details").and_then(Value::as_object_mut) {
-        details.remove("trace");
+/// Keys under `details` that omp records for its own TUI/diagnostics and that
+/// `web/src` never reads. Stripped from wire copies only (never from disk).
+pub const UNREAD_DETAILS_KEYS: &[&str] =
+    &["trace", "displayContent", "cells", "newText", "oldText"];
+
+/// Max UTF-8 bytes of a settled non-error `toolResult`'s text content shipped
+/// eagerly in `/api/history`. Outputs longer than this carry a preview plus
+/// `outputTruncated: true` + `outputBytes` and are hydrated on demand when the
+/// user taps a chip to open `ToolSheet` (`GET /api/tool-output`).
+pub const TOOL_RESULT_PREVIEW_BYTES: usize = 2048;
+
+fn snap_char_boundary(s: &str, max_bytes: usize) -> usize {
+    let mut end = max_bytes.min(s.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
     }
+    end
+}
+
+/// Truncate large settled `toolResult` text outputs on the wire copy while
+/// keeping errors, structured `details` (diffs/edits/progress), images, and
+/// ask/task/todo results intact.
+fn truncate_tool_result_content(message: &mut Value) {
+    let Some(obj) = message.as_object_mut() else {
+        return;
+    };
+    if obj.get("role").and_then(Value::as_str) != Some("toolResult") {
+        return;
+    }
+    if obj.get("isError").and_then(Value::as_bool) == Some(true) {
+        return;
+    }
+    if matches!(
+        obj.get("toolName").and_then(Value::as_str),
+        Some("ask" | "task" | "todo" | "todo_write")
+    ) {
+        return;
+    }
+    let Some(content) = obj.get_mut("content") else {
+        return;
+    };
+    let mut total_bytes = 0usize;
+    match content {
+        Value::String(s) => {
+            total_bytes = s.len();
+            if total_bytes <= TOOL_RESULT_PREVIEW_BYTES {
+                return;
+            }
+            let cut = snap_char_boundary(s, TOOL_RESULT_PREVIEW_BYTES);
+            s.truncate(cut);
+        }
+        Value::Array(items) => {
+            for item in items.iter() {
+                if item.get("type").and_then(Value::as_str) == Some("text")
+                    && let Some(text) = item.get("text").and_then(Value::as_str)
+                {
+                    total_bytes += text.len();
+                }
+            }
+            if total_bytes <= TOOL_RESULT_PREVIEW_BYTES {
+                return;
+            }
+            let mut remaining = TOOL_RESULT_PREVIEW_BYTES;
+            let mut trimmed = Vec::with_capacity(items.len());
+            for mut item in std::mem::take(items) {
+                if item.get("type").and_then(Value::as_str) == Some("text") {
+                    if remaining == 0 {
+                        continue;
+                    }
+                    if let Some(Value::String(text)) = item.get_mut("text") {
+                        if text.len() > remaining {
+                            let cut = snap_char_boundary(text, remaining);
+                            text.truncate(cut);
+                            remaining = 0;
+                        } else {
+                            remaining -= text.len();
+                        }
+                    }
+                }
+                trimmed.push(item);
+            }
+            *items = trimmed;
+        }
+        _ => return,
+    }
+    obj.insert("outputTruncated".to_string(), Value::Bool(true));
+    obj.insert("outputBytes".to_string(), Value::from(total_bytes));
+}
+
+/// Drops unread omp-only `details.*` fields from `owner` (a toolResult message,
+/// a tool's `result`, or `partialResult`). Returns whether anything was dropped.
+fn drop_unread_details(owner: &mut Value) -> bool {
+    let Some(details) = owner.get_mut("details").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    let mut touched = false;
+    for key in UNREAD_DETAILS_KEYS {
+        if details.remove(*key).is_some() {
+            touched = true;
+        }
+    }
+    touched
+}
+
+/// Strips high-entropy `thinkingSignature` blobs from assistant content blocks.
+/// The phone only tests `!thinking && Boolean(thinkingSignature)` to mark a
+/// provider-redacted thinking block (`web/src/domain/messages.ts`), so a block
+/// with visible `thinking` text needs no signature and a redacted block needs
+/// only a 1-byte marker `"1"`.
+pub fn slim_thinking_signatures(message: &mut Value) -> bool {
+    let Some(content) = message.get_mut("content").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let mut touched = false;
+    for block in content {
+        let Some(obj) = block.as_object_mut() else {
+            continue;
+        };
+        if obj.get("type").and_then(Value::as_str) != Some("thinking") {
+            continue;
+        }
+        let has_sig = obj
+            .get("thinkingSignature")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        if !has_sig {
+            continue;
+        }
+        let has_text = obj
+            .get("thinking")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        if has_text {
+            obj.remove("thinkingSignature");
+            touched = true;
+        } else if obj.get("thinkingSignature").and_then(Value::as_str) != Some("1") {
+            obj.insert(
+                "thinkingSignature".to_string(),
+                Value::String("1".to_string()),
+            );
+            touched = true;
+        }
+    }
+    touched
 }
 
 /// A session-file entry as the phone reads it.
 pub fn slim_entry(entry: &mut Value) {
+    let kind = entry.get("type").and_then(Value::as_str);
+    if kind == Some("model_usage") {
+        // `branch-view.ts` reads only tree linkage + `activeLeafId` on `model_usage`.
+        if let Some(obj) = entry.as_object_mut() {
+            obj.retain(|k, _| matches!(k.as_str(), "type" | "id" | "parentId" | "activeLeafId"));
+        }
+        return;
+    }
+    if kind == Some("custom")
+        && entry.get("customType").and_then(Value::as_str) == Some("tool_execution_start")
+    {
+        if let Some(obj) = entry.as_object_mut() {
+            obj.remove("runtime");
+            if let Some(args) = obj
+                .get_mut("data")
+                .and_then(Value::as_object_mut)
+                .and_then(|d| d.get_mut("args"))
+                .and_then(Value::as_object_mut)
+            {
+                // Keep small identifying args (path, command, i) for live-tail fallback,
+                // drop large duplicated payloads (e.g. full file contents on `write`).
+                args.retain(|_, v| !matches!(v, Value::String(s) if s.len() > 512));
+            }
+        }
+        return;
+    }
     if let Some(message) = entry.get_mut("message") {
-        drop_trace(message);
+        if let Some(obj) = message.as_object_mut() {
+            obj.remove("providerPayload");
+        }
+        drop_unread_details(message);
+        slim_thinking_signatures(message);
+        truncate_tool_result_content(message);
     }
 }
 
@@ -36,14 +205,13 @@ pub fn slim_entry(entry: &mut Value) {
 pub fn slim_event(event: &mut Value) -> bool {
     let mut touched = false;
     for key in ["message", "result", "partialResult"] {
-        if let Some(owner) = event.get_mut(key)
-            && owner
-                .get("details")
-                .and_then(|details| details.get("trace"))
-                .is_some()
-        {
-            drop_trace(owner);
-            touched = true;
+        if let Some(owner) = event.get_mut(key) {
+            if drop_unread_details(owner) {
+                touched = true;
+            }
+            if key == "message" && slim_thinking_signatures(owner) {
+                touched = true;
+            }
         }
     }
     touched
@@ -126,5 +294,114 @@ mod tests {
         assert_eq!(reply["ok"], true);
         assert!(reply["data"].get("systemPrompt").is_none());
         assert!(reply["data"]["model"].get("compat").is_none());
+    }
+
+    #[test]
+    fn thinking_signatures_are_dropped_for_visible_thoughts_and_compacted_for_redacted() {
+        let mut entry = json!({
+            "type": "message",
+            "message": {
+                "role": "assistant",
+                "providerPayload": {"huge": true},
+                "content": [
+                    {"type": "thinking", "thinking": "visible", "thinkingSignature": "AAAA_LONG_CRYPTO_BLOB"},
+                    {"type": "thinking", "thinking": "", "thinkingSignature": "BBBB_LONG_CRYPTO_BLOB"}
+                ]
+            }
+        });
+        slim_entry(&mut entry);
+        assert!(entry["message"].get("providerPayload").is_none());
+        assert!(
+            entry["message"]["content"][0]
+                .get("thinkingSignature")
+                .is_none()
+        );
+        assert_eq!(entry["message"]["content"][1]["thinkingSignature"], "1");
+    }
+
+    #[test]
+    fn unread_details_model_usage_and_tool_start_bloat_are_trimmed() {
+        let mut tr = json!({
+            "type": "message",
+            "message": {
+                "role": "toolResult",
+                "details": {"diff": "+x", "trace": {}, "displayContent": "big", "cells": [1], "newText": "a", "oldText": "b"}
+            }
+        });
+        slim_entry(&mut tr);
+        assert_eq!(tr["message"]["details"]["diff"], "+x");
+        for k in UNREAD_DETAILS_KEYS {
+            assert!(
+                tr["message"]["details"].get(*k).is_none(),
+                "expected {k} dropped"
+            );
+        }
+
+        let mut mu = json!({
+            "type": "model_usage", "id": "m1", "parentId": "p1", "activeLeafId": "p1",
+            "provider": "anthropic", "usage": {"input": 1000}, "runtime": {"pid": 1}
+        });
+        slim_entry(&mut mu);
+        assert_eq!(
+            mu,
+            json!({"type": "model_usage", "id": "m1", "parentId": "p1", "activeLeafId": "p1"})
+        );
+
+        let big = "x".repeat(600);
+        let mut start = json!({
+            "type": "custom", "customType": "tool_execution_start", "runtime": {"pid": 1},
+            "data": {"toolCallId": "c1", "startedAt": "2026-11-30T00:00:00Z", "args": {"path": "a.ts", "content": big}}
+        });
+        slim_entry(&mut start);
+        assert!(start.get("runtime").is_none());
+        assert_eq!(start["data"]["args"]["path"], "a.ts");
+        assert!(start["data"]["args"].get("content").is_none());
+    }
+
+    #[test]
+    fn large_settled_tool_outputs_keep_preview_and_mark_truncation_while_errors_stay_full() {
+        let body = "a".repeat(TOOL_RESULT_PREVIEW_BYTES + 500);
+        let mut ok_entry = json!({
+            "type": "message",
+            "message": {
+                "role": "toolResult",
+                "toolName": "bash",
+                "toolCallId": "c1",
+                "content": [{"type": "text", "text": body}]
+            }
+        });
+        slim_entry(&mut ok_entry);
+        assert_eq!(ok_entry["message"]["outputTruncated"], true);
+        assert_eq!(
+            ok_entry["message"]["outputBytes"],
+            TOOL_RESULT_PREVIEW_BYTES + 500
+        );
+        assert_eq!(
+            ok_entry["message"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .len(),
+            TOOL_RESULT_PREVIEW_BYTES
+        );
+
+        let mut err_entry = json!({
+            "type": "message",
+            "message": {
+                "role": "toolResult",
+                "toolName": "bash",
+                "toolCallId": "c2",
+                "isError": true,
+                "content": [{"type": "text", "text": body}]
+            }
+        });
+        slim_entry(&mut err_entry);
+        assert!(err_entry["message"].get("outputTruncated").is_none());
+        assert_eq!(
+            err_entry["message"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .len(),
+            TOOL_RESULT_PREVIEW_BYTES + 500
+        );
     }
 }

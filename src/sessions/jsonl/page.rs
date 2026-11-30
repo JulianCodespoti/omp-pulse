@@ -414,6 +414,85 @@ fn approval_request(
     })
 }
 
+/// On-demand hydration for a single `toolResult`'s full text output.
+///
+/// Scans backward from EOF in bounded chunks (up to 32 MiB) using a raw-byte
+/// `call_id` pre-filter so non-matching lines never pay `serde_json` parsing.
+/// Returns `(output, capped, total_bytes)` capped at 512 KiB.
+pub fn read_tool_result_output(path: &Path, call_id: &str) -> Option<(String, bool, usize)> {
+    const MAX_SCAN_BYTES: u64 = 32 * 1024 * 1024;
+    const MAX_OUTPUT_BYTES: usize = 512 * 1024;
+    if call_id.is_empty() || call_id.len() > 256 {
+        return None;
+    }
+    let needle = call_id.as_bytes();
+    let tail = RecentLines::read(path, MAX_SCAN_BYTES).ok()?;
+    for (_, line) in tail.newest_first() {
+        if !line.windows(needle.len()).any(|w| w == needle) {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        let Some(msg) = entry.get("message").and_then(Value::as_object) else {
+            continue;
+        };
+        if msg.get("role").and_then(Value::as_str) != Some("toolResult") {
+            continue;
+        }
+        if msg.get("toolCallId").and_then(Value::as_str) != Some(call_id) {
+            continue;
+        }
+        let mut full = String::new();
+        let mut total_bytes = 0usize;
+        let mut capped = false;
+        match msg.get("content") {
+            Some(Value::String(s)) => {
+                total_bytes = s.len();
+                if s.len() > MAX_OUTPUT_BYTES {
+                    let mut cut = MAX_OUTPUT_BYTES;
+                    while cut > 0 && !s.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    full.push_str(&s[..cut]);
+                    capped = true;
+                } else {
+                    full.push_str(s);
+                }
+            }
+            Some(Value::Array(items)) => {
+                for item in items {
+                    if item.get("type").and_then(Value::as_str) != Some("text") {
+                        continue;
+                    }
+                    let Some(s) = item.get("text").and_then(Value::as_str) else {
+                        continue;
+                    };
+                    total_bytes += s.len();
+                    if full.len() < MAX_OUTPUT_BYTES {
+                        let avail = MAX_OUTPUT_BYTES - full.len();
+                        if s.len() > avail {
+                            let mut cut = avail;
+                            while cut > 0 && !s.is_char_boundary(cut) {
+                                cut -= 1;
+                            }
+                            full.push_str(&s[..cut]);
+                            capped = true;
+                        } else {
+                            full.push_str(s);
+                        }
+                    } else {
+                        capped = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        return Some((full, capped, total_bytes));
+    }
+    None
+}
+
 /// Backward-growing read window: the accumulated bytes live right-aligned in
 /// a buffer with free headroom at the front, so prepending the next (older)
 /// chunk is O(chunk). The window is relocated only when it outgrows the

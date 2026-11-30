@@ -1,6 +1,9 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import { BottomSheet } from "@/app/ui/Sheet";
+import { readPairingToken } from "@/platform/browser-storage";
+import { DaemonApi } from "@/runtime/rpc-client";
 
 import { spokenDuration } from "./duration";
 import { ImagePart } from "./ImagePart";
@@ -10,6 +13,63 @@ import { GenericTool } from "./tools/GenericTool";
 import { DetailNote } from "./tools/OutputBlock";
 import { SearchTool } from "./tools/SearchTool";
 import { filePathFromArgs, toolFace, toolKind, type ToolUiPart } from "./tools/describe";
+
+// Bounded LRU of hydrated full tool outputs so re-opening a chip costs 0 ms.
+const MAX_HYDRATED = 48;
+const hydratedOutputs = new Map<string, string>();
+
+function rememberHydrated(key: string, output: string): void {
+  hydratedOutputs.delete(key);
+  hydratedOutputs.set(key, output);
+  if (hydratedOutputs.size > MAX_HYDRATED) {
+    const oldest = hydratedOutputs.keys().next().value;
+    if (oldest !== undefined) hydratedOutputs.delete(oldest);
+  }
+}
+
+/**
+ * Hydrate full tool output on demand when `/api/history` shipped a 2 KB preview.
+ * Returns the hydrated part (or the instant preview while loading / offline).
+ */
+function useHydratedToolPart(part: ToolUiPart, sessionPath: string | null | undefined): { part: ToolUiPart; loading: boolean } {
+  const key = part.outputTruncated && sessionPath ? `${sessionPath}\0${part.callId}` : null;
+  const cached = key ? hydratedOutputs.get(key) : undefined;
+  const [loaded, setLoaded] = useState<{ key: string; output: string } | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!key || cached !== undefined || !sessionPath) {
+      setLoading(false);
+      return;
+    }
+    if (typeof fetch !== "function") return;
+    const controller = new AbortController();
+    setLoading(true);
+    const api = new DaemonApi(readPairingToken() ?? "");
+    void api
+      .getToolOutput(sessionPath, part.callId, controller.signal)
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        if (data && typeof data.output === "string") {
+          rememberHydrated(key, data.output);
+          setLoaded({ key, output: data.output });
+        }
+      })
+      .catch(() => {
+        // Offline or unreachable: keep the instant preview cleanly.
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [key, cached, sessionPath, part.callId]);
+
+  const hydrated = cached ?? (loaded && loaded.key === key ? loaded.output : undefined);
+  if (hydrated !== undefined) {
+    return { part: { ...part, output: hydrated, outputTruncated: false }, loading: false };
+  }
+  return { part, loading };
+}
 
 /**
  * A call without a result is only RUNNING while its turn is live; once the
@@ -23,7 +83,7 @@ export function callState(part: ToolUiPart, live: boolean, resultUnknown: boolea
 }
 
 /** Everything one call did: command, arguments, output or diff, duration, exit. */
-export function ToolDetail({ part, sessionPath, live, resultUnknown = false, images = true }: {
+export function ToolDetail({ part: rawPart, sessionPath, live, resultUnknown = false, images = true }: {
   part: ToolUiPart;
   sessionPath?: string | null;
   live: boolean;
@@ -31,6 +91,7 @@ export function ToolDetail({ part, sessionPath, live, resultUnknown = false, ima
   /** Off where the caller already shows the call's photos. */
   images?: boolean;
 }) {
+  const { part, loading } = useHydratedToolPart(rawPart, sessionPath);
   const { interrupted, state } = callState(part, live, resultUnknown);
   const took = state !== "running" && !interrupted && part.startedAt !== undefined && part.endedAt !== undefined
     ? spokenDuration(part.endedAt - part.startedAt)
@@ -49,6 +110,7 @@ export function ToolDetail({ part, sessionPath, live, resultUnknown = false, ima
       ) : (
         <GenericTool part={part} />
       )}
+      {loading ? <DetailNote>Loading full output…</DetailNote> : null}
       {took ? <DetailNote>Took {took}</DetailNote> : null}
       {images ? part.images?.map((image, index) => (
         <ImagePart key={`${part.callId}:${index}`} src={image.src} mimeType={image.mimeType} />

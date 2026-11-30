@@ -90,10 +90,131 @@ pub fn foreign_session_owner(session_path: &str, our_pids: &[i32]) -> Option<For
             cmdline: cmdline_for(rec.pid, &rec.kind),
         });
     }
-    // Layers (b) + (c): one sysinfo sweep, replacing the old /proc walk
-    // (which only exists on Linux). exe() is refreshed too: when argv is
-    // unreadable it still tells us whether the process is an omp binary,
-    // which is enough to apply layer (c).
+    let target = Path::new(session_path);
+    // Fully-resolved form of the target, computed ONCE before the pid loop:
+    // fd links are already resolved, so this catches paths that differ from
+    // the fd link only by symlinks.
+    let canonical = std::fs::canonicalize(session_path).ok();
+
+    #[cfg(target_os = "linux")]
+    {
+        scan_linux_proc(me, our_pids, session_path, target, canonical.as_deref())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        scan_sysinfo_procs(me, our_pids, session_path, target, canonical.as_deref())
+    }
+}
+
+/// Fast Linux process scan: reads `/proc/<pid>/comm` (≤16 bytes) first and
+/// skips ~98% of processes on the host (browsers, editors, language servers,
+/// workers) without allocating a `sysinfo::System` or inspecting `/cmdline`
+/// and `/fd` on unrelated PIDs.
+#[cfg(target_os = "linux")]
+fn scan_linux_proc(
+    me: i32,
+    our_pids: &[i32],
+    session_path: &str,
+    target: &Path,
+    canonical: Option<&Path>,
+) -> Option<ForeignOwner> {
+    let entries = std::fs::read_dir("/proc").ok()?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid_str) = name.to_str() else {
+            continue;
+        };
+        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(pid) = pid_str.parse::<i32>() else {
+            continue;
+        };
+        if pid == me || our_pids.contains(&pid) {
+            continue;
+        }
+        // Pre-filter on `/proc/<pid>/comm`: omp binaries are named `omp`,
+        // `omp_pulse`, an interpreter (`bun`/`node`/`deno`), or a Tern-managed
+        // version binary whose filename starts with a digit (`18.18.7`).
+        if let Ok(comm_raw) = std::fs::read_to_string(format!("/proc/{pid}/comm")) {
+            let comm = comm_raw.trim();
+            let candidate = matches!(comm, "omp" | "omp_pulse" | "bun" | "node" | "deno")
+                || comm.as_bytes().first().is_some_and(u8::is_ascii_digit);
+            if !candidate {
+                continue;
+            }
+        }
+        let cmdline = read_linux_cmdline(pid);
+        let Some(cmdline) = cmdline else {
+            let Ok(exe_path) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
+                continue;
+            };
+            let Some(exe) = exe_path.to_str() else {
+                continue;
+            };
+            if !looks_like_omp(exe) {
+                continue;
+            }
+            if fd_evidence(pid, target, canonical) == Some(true) {
+                return Some(ForeignOwner {
+                    pid,
+                    cmdline: truncate_120(exe),
+                });
+            }
+            continue;
+        };
+        if cmdline.contains("--mode rpc") || !looks_like_omp(&cmdline) {
+            continue;
+        }
+        if cmdline_references_session(&cmdline, session_path) {
+            return Some(ForeignOwner {
+                pid,
+                cmdline: truncate_120(&cmdline),
+            });
+        }
+        if fd_evidence(pid, target, canonical) == Some(true) {
+            return Some(ForeignOwner {
+                pid,
+                cmdline: truncate_120(&cmdline),
+            });
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn read_linux_cmdline(pid: i32) -> Option<String> {
+    let raw = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    if raw.is_empty() {
+        return None;
+    }
+    let mut rendered = String::with_capacity(raw.len());
+    for part in raw.split(|&b| b == 0) {
+        if part.is_empty() {
+            continue;
+        }
+        if !rendered.is_empty() {
+            rendered.push(' ');
+        }
+        rendered.push_str(&String::from_utf8_lossy(part));
+    }
+    let trimmed = rendered.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Cross-platform fallback sweep (macOS, Windows): layers (b) + (c) via `sysinfo`.
+#[cfg(not(target_os = "linux"))]
+fn scan_sysinfo_procs(
+    me: i32,
+    our_pids: &[i32],
+    session_path: &str,
+    target: &Path,
+    canonical: Option<&Path>,
+) -> Option<ForeignOwner> {
     let mut sys = System::new();
     sys.refresh_processes_specifics(
         ProcessesToUpdate::All,
@@ -103,28 +224,19 @@ pub fn foreign_session_owner(session_path: &str, our_pids: &[i32]) -> Option<For
             .with_cmd(UpdateKind::OnlyIfNotSet)
             .with_exe(UpdateKind::OnlyIfNotSet),
     );
-    let target = Path::new(session_path);
-    // Fully-resolved form of the target, computed ONCE before the pid loop:
-    // fd links are already resolved, so this catches paths that differ from
-    // the fd link only by symlinks.
-    let canonical = std::fs::canonicalize(session_path).ok();
-
     for (pid, proc) in sys.processes() {
         let pid = pid.as_u32() as i32;
         if pid == me || our_pids.contains(&pid) {
             continue;
         }
         let Some(cmdline) = render_cmdline(proc.cmd()) else {
-            // argv unavailable (raced exit, kernel thread, unreadable). The
-            // executable path still classifies the binary, so layer (c) can
-            // apply; layer (b) cannot — naming the session needs argv.
             let Some(exe) = proc.exe().and_then(|e| e.to_str()) else {
                 continue;
             };
             if !looks_like_omp(exe) {
                 continue;
             }
-            if fd_evidence(pid, target, canonical.as_deref()) == Some(true) {
+            if fd_evidence(pid, target, canonical) == Some(true) {
                 return Some(ForeignOwner {
                     pid,
                     cmdline: truncate_120(exe),
@@ -132,25 +244,16 @@ pub fn foreign_session_owner(session_path: &str, our_pids: &[i32]) -> Option<For
             }
             continue;
         };
-        // A substring test on purpose: it covers `--mode rpc-ui` (our own
-        // children) as well as plain `--mode rpc` hosts.
         if cmdline.contains("--mode rpc") || !looks_like_omp(&cmdline) {
             continue;
         }
-        // Layer (b): the process was LAUNCHED for this session (`omp -r
-        // <path>` or `--resume <id-prefix>`), so it owns the file's in-memory
-        // copy even before its first write — and its eventual rewrite would
-        // clobber us.
         if cmdline_references_session(&cmdline, session_path) {
             return Some(ForeignOwner {
                 pid,
                 cmdline: truncate_120(&cmdline),
             });
         }
-        // Layer (c): open-fd evidence (best effort). `None` means "unknown"
-        // (could not inspect) and contributes nothing — it must never be read
-        // as "checked and clear".
-        if fd_evidence(pid, target, canonical.as_deref()) == Some(true) {
+        if fd_evidence(pid, target, canonical) == Some(true) {
             return Some(ForeignOwner {
                 pid,
                 cmdline: truncate_120(&cmdline),

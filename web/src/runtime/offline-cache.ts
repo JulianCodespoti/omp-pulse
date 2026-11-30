@@ -684,7 +684,7 @@ export function warmTail(sessionPath: string, namespace?: string): void {
   const now = Date.now();
   const existing = warmedTails.get(key);
   if (existing && now - existing.at < WARM_TAIL_TTL_MS) return;
-  while (warmedTails.size >= 4) {
+  while (warmedTails.size >= 6) {
     const oldest = warmedTails.keys().next().value;
     if (oldest === undefined) break;
     warmedTails.delete(oldest);

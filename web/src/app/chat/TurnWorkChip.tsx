@@ -1,5 +1,5 @@
 import { ChevronRightIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { cn } from "@/lib/utils";
 import { messageStartMs, type UiMessage } from "@/domain/messages";
 import { PREVIEW_AFTER_MS } from "@/domain/work-timing";
@@ -186,7 +186,7 @@ function useNewestPreview(root: RefObject<HTMLElement | null>, wants: boolean): 
  * which then reads like a settled one ("Worked for 42s"). A tap opens the
  * whole timeline in place (never a sheet: the reader keeps their place).
  */
-export function WorkGroup({ title, liveTitle, since, shimmer = true, failed = false, children, testId = "work-group" }: {
+export const WorkGroup = memo(function WorkGroup({ title, liveTitle, since, shimmer = true, failed = false, children, testId = "work-group" }: {
   /** The settled title ("Worked for 42s"): every group but the newest live one reads this. */
   title: string;
   /** Set while the group is the newest open one: its body is expanded and grows as steps arrive. */
@@ -281,7 +281,7 @@ export function WorkGroup({ title, liveTitle, since, shimmer = true, failed = fa
       ) : null}
     </div>
   );
-}
+});
 
 /** Anything a settled group would show: a call, or a thought unless Thinking is Hidden (empty thinking never). */
 export function hasShownWork(messages: readonly UiMessage[], thinking: string): boolean {
@@ -343,7 +343,7 @@ function coalesceWorkItems(items: readonly WorkItem[]): WorkItem[] {
 }
 
 /** A settled stretch of a turn's work as its group, drawn where it happened. */
-export function TurnWorkChip({ work, render, sessionPath }: { work: TurnWork; render: (item: WorkItem, sectioned: boolean) => ReactNode; sessionPath?: string | null }) {
+export const TurnWorkChip = memo(function TurnWorkChip({ work, render, sessionPath }: { work: TurnWork; render: (item: WorkItem, sectioned: boolean) => ReactNode; sessionPath?: string | null }) {
   const coalesced = useMemo(() => coalesceWorkItems(work.items), [work.items]);
   // Past a dozen calls a multi-part stretch uses section rows; a single coalesced rail sections
   // itself naturally (and skips double-folding when there is only one section).
@@ -364,4 +364,4 @@ export function TurnWorkChip({ work, render, sessionPath }: { work: TurnWork; re
       <PluginFlowCards messages={messages} live={false} sessionPath={sessionPath} />
     </>
   );
-}
+});

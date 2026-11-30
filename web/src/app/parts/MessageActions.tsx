@@ -20,8 +20,13 @@ import {
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { loadMessageImages } from "@/runtime/message-images";
 import { fetchWithDeadline } from "@/runtime/request";
-import { EditResendSheet } from "@/app/chat/EditResendSheet";
+import { LazyMount } from "@/app/ui/LazyMount";
+import { retryableLazy as lazy } from "@/app/ui/retryable-lazy";
 import { ConfirmSheet } from "@/app/ui/Sheet";
+
+const EditResendSheet = lazy(() =>
+  import("@/app/chat/EditResendSheet").then((module) => ({ default: module.EditResendSheet })),
+);
 import {
   CopyIcon,
   MessageSquareQuoteIcon,
@@ -738,21 +743,23 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
         </>
       ) : null}
 
-      <EditResendSheet
-        key={editor?.generation ?? "closed"}
-        open={editOpen}
-        onOpenChange={(next) => {
-          if (editor?.generation !== editGeneration.current) return;
-          if (!next) cancelEditTransition();
-          else setEditOpen(true);
-        }}
-        initialText={editor?.text ?? ""}
-        initialImages={editor?.images}
-        sessionPath={editor?.sessionPath ?? null}
-        rewind={editor?.mode === "rewind"}
-        branchFromEntryId={editor?.mode === "rewind" ? editor.sourceEntryId : null}
-        onBranched={onBranched}
-      />
+      <LazyMount open={editOpen} onClose={cancelEditTransition}>
+        <EditResendSheet
+          key={editor?.generation ?? "closed"}
+          open={editOpen}
+          onOpenChange={(next) => {
+            if (editor?.generation !== editGeneration.current) return;
+            if (!next) cancelEditTransition();
+            else setEditOpen(true);
+          }}
+          initialText={editor?.text ?? ""}
+          initialImages={editor?.images}
+          sessionPath={editor?.sessionPath ?? null}
+          rewind={editor?.mode === "rewind"}
+          branchFromEntryId={editor?.mode === "rewind" ? editor.sourceEntryId : null}
+          onBranched={onBranched}
+        />
+      </LazyMount>
     </>
   );
 

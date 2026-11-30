@@ -551,6 +551,25 @@ export class DaemonApi {
     return text.join("\n") || null;
   }
 
+  // GET /api/tool-output  src/server/http.rs .route("/tool-output", get(tool_output))
+  async getToolOutput(
+    sessionPath: string,
+    callId: string,
+    signal?: AbortSignal,
+  ): Promise<{ output: string; truncated: boolean; totalBytes: number } | null> {
+    const params = new URLSearchParams({ session: sessionPath, callId });
+    const data = await this.fetchJson<{ ok?: boolean; output?: unknown; truncated?: unknown; totalBytes?: unknown }>(
+      `/api/tool-output?${params}`,
+      { signal },
+    );
+    if (!data?.ok || typeof data.output !== "string") return null;
+    return {
+      output: data.output,
+      truncated: data.truncated === true,
+      totalBytes: typeof data.totalBytes === "number" ? data.totalBytes : data.output.length,
+    };
+  }
+
   // ── Browse (home directory picker) ─────────────────────────────────
   // GET /api/browse  src/server/http.rs:2769 .route("/browse", get(browse))
   //              handler src/server/http.rs:1057 ok(json!({ "ok": true, "path": ..., "parent": ..., "dirs": dirs }))

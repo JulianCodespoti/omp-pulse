@@ -24,7 +24,7 @@ use tail::*;
 
 pub use listing::{line_count, list_sessions};
 pub(crate) use page::{RecentLines, pending_tool_approval};
-pub use page::{read_backward, read_forward};
+pub use page::{read_backward, read_forward, read_tool_result_output};
 pub use refile::{
     RefileReport, RefileSkip, project_session_dir, refile_root_sessions, stranded_root_sessions,
 };

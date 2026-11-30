@@ -68,7 +68,6 @@ import {
   usePanels,
 } from "./nav/panels";
 import { PushedScreen, previewBack, resetBackPreview } from "./nav/PushedScreen";
-import { ProjectsScreen } from "./nav/ProjectsScreen";
 import { pluginHost } from "../runtime/plugin-host";
 import { openChatSender } from "./plugins/open-chat";
 import { ScreenActivityContext } from "./nav/screen-activity";
@@ -84,6 +83,9 @@ const ChatScreen = lazy(() =>
 
 const PairScreen = lazy(() =>
   import("./PairScreen").then((module) => ({ default: module.PairScreen })),
+);
+const ProjectsScreen = lazy(() =>
+  import("./nav/ProjectsScreen").then((module) => ({ default: module.ProjectsScreen })),
 );
 const importSettingsScreen = () => import("./SettingsScreen");
 const importNewSessionScreen = () => import("./sessions/NewSessionScreen");

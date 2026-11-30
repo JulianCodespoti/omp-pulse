@@ -320,6 +320,45 @@ pub(super) async fn turns(
     ok(json!({ "ok": true, "turns": turns, "more": ut.more }))
 }
 
+/// On-demand hydration for a single settled `toolResult` whose output was
+/// truncated to a preview in `/api/history`. Called only when the user taps a
+/// tool chip to open `ToolSheet`.
+pub(super) async fn tool_output(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ToolOutputQuery>,
+) -> Response {
+    let Some(raw) = q.session.as_deref() else {
+        return err("invalid session path");
+    };
+    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+        return err("invalid session path");
+    };
+    let Some(call_id) = q
+        .call_id
+        .as_deref()
+        .filter(|s| !s.is_empty() && s.len() <= 256)
+    else {
+        return err("invalid callId");
+    };
+    if !path.is_file() {
+        return err_status(StatusCode::NOT_FOUND, "session file not found");
+    }
+    let call_id = call_id.to_owned();
+    let Some(found) = off_runtime(move || jsonl::read_tool_result_output(&path, &call_id)).await
+    else {
+        return err_status(StatusCode::INTERNAL_SERVER_ERROR, "tool output read failed");
+    };
+    match found {
+        Some((output, truncated, total_bytes)) => ok(json!({
+            "ok": true,
+            "output": output,
+            "truncated": truncated,
+            "totalBytes": total_bytes,
+        })),
+        None => err_status(StatusCode::NOT_FOUND, "tool output not found"),
+    }
+}
+
 /// Every subagent the session spawned, read from the transcript.
 ///
 /// `get_subagents` is an RPC, and an RPC is exactly what a desktop-owned

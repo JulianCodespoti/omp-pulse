@@ -189,6 +189,8 @@ import { loadMessageImages } from "../runtime/message-images";
 import { canCancelRetry } from "../domain/run-status";
 // For chat-chunk.ts: warming the chat chunk also warms its rich markdown layer.
 export { preloadMarkdown } from "@/components/markdown";
+import { preloadCodePlugin } from "@/components/markdown";
+import { getPerformance } from "@/platform/performance";
 
 // The daemon names a dead agent process "agent process <why>" (exited, open
 // failure, terminated…). That is the one signal the child is gone, whatever
@@ -592,21 +594,42 @@ export const ChatScreen = memo(function ChatScreen({
   const canQueue = useStoreValue(store, (s) => selectSessionCapability(s, s.sessionPath ?? "", "queue"));
   const canInterrupt = useStoreValue(store, (s) => selectSessionCapability(s, s.sessionPath ?? "", "interrupt"));
   const openGeneration = useStoreValue(store, (s) => s.openGeneration);
+  // Pre-warm the Shiki syntax-highlighting chunk during idle time once the chat
+  // has painted (skipped in Data Saver so metered links never fetch it early).
+  useEffect(() => {
+    if (!getPerformance().profile.preloadChunks) return;
+    const win = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void };
+    if (typeof win.requestIdleCallback === "function") {
+      const id = win.requestIdleCallback(() => preloadCodePlugin(), { timeout: 2500 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(() => preloadCodePlugin(), 1200);
+    return () => window.clearTimeout(timer);
+  }, []);
   const sessionSlice = useStoreSlice(
     store,
-    (s) => ({
-      sessionPath: s.sessionPath,
-      sessions: s.sessions,
-      historyCursor: s.historyCursor,
-      loadingEarlier: s.loadingEarlier,
-      evictedTop: s.evictedTop,
-      evictedBottomAfter: s.evictedBottomAfter,
-      trimmedTop: s.trimmedTop,
-      staleHistory: s.staleHistory,
-    }),
+    (s) => {
+      const listedSummary = s.sessionPath
+        ? (s.sessions.find((session) => session.path === s.sessionPath) ?? null)
+        : null;
+      return {
+        sessionPath: s.sessionPath,
+        listedSummary,
+        // Track list reloads only for unlisted chats (opened from search/notification) so
+        // heartbeats from OTHER desktop sessions never re-render the open ChatScreen.
+        unlistedRefreshKey: s.sessionPath && !listedSummary ? s.sessionsUpdatedAt : null,
+        historyCursor: s.historyCursor,
+        loadingEarlier: s.loadingEarlier,
+        evictedTop: s.evictedTop,
+        evictedBottomAfter: s.evictedBottomAfter,
+        trimmedTop: s.trimmedTop,
+        staleHistory: s.staleHistory,
+      };
+    },
     (a, b) =>
       a.sessionPath === b.sessionPath &&
-      a.sessions === b.sessions &&
+      a.listedSummary === b.listedSummary &&
+      a.unlistedRefreshKey === b.unlistedRefreshKey &&
       a.historyCursor === b.historyCursor &&
       a.loadingEarlier === b.loadingEarlier &&
       a.evictedTop === b.evictedTop &&
@@ -616,7 +639,8 @@ export const ChatScreen = memo(function ChatScreen({
   );
   const {
     sessionPath,
-    sessions,
+    listedSummary,
+    unlistedRefreshKey,
     historyCursor,
     loadingEarlier,
     evictedTop,
@@ -1116,20 +1140,14 @@ export const ChatScreen = memo(function ChatScreen({
     [sessionPath],
   );
 
-  // The open conversation's listing row. `sessions` is the Sessions screen's
-  // scoped page (search, project, pins), so a chat opened outside that view —
-  // a search hit, another project's notification, an older paged row — had no
-  // summary, and the laptop-question answer, header model, interruption
-  // notice and `/new` all quietly did nothing. Fetch the row itself then.
-  const listedSummary = useMemo(
-    () => sessions.find((session) => session.path === sessionPath) ?? null,
-    [sessions, sessionPath],
-  );
+  // The open conversation's listing row (`listedSummary` comes directly from
+  // `sessionSlice` so unrelated session updates never re-render this screen).
+  // A chat opened outside the current listing view fetches its own row.
   const [ownRow, setOwnRow] = useState<OmpSessionSummary | null>(null);
   useEffect(() => {
     if (!sessionPath || listedSummary) return;
     let cancelled = false;
-    // Re-fetched whenever the list reloads (`sessions`), so it ages with it.
+    // Re-fetched whenever the list reloads (`unlistedRefreshKey`), so it ages with it.
     void new DaemonApi(readPairingToken() ?? "").sessionRow(sessionPath).then(
       (row) => { if (!cancelled) setOwnRow(row); },
       () => undefined,
@@ -1137,7 +1155,7 @@ export const ChatScreen = memo(function ChatScreen({
     return () => {
       cancelled = true;
     };
-  }, [sessionPath, listedSummary, sessions]);
+  }, [sessionPath, listedSummary, unlistedRefreshKey]);
   const summary = listedSummary ?? (ownRow?.path === sessionPath ? ownRow : null);
   // A turn a kill cut off: offered back (Continue) until the user acts on it
   // or a new turn starts. Acting is remembered locally so the cached list
@@ -2068,8 +2086,19 @@ export const ChatScreen = memo(function ChatScreen({
   // Every Tool calls mode folds each settled turn's work into its groups (the mode picks what a group holds);
   // the live turn keeps its groups inline, the newest one previewing.
   const foldLive = useLiveWhileSheetOpen(liveEdge);
+  const previousFoldRef = useRef<ReturnType<typeof foldTurnWork> | null>(null);
   const { folded: workFolded, workHidden, steps: workSteps, preSteps: preWorkSteps, worked: workedTurns } = useMemo(
-    () => foldTurnWork(timeline, turnSummaries, foldLive, !hasExtensionDialog ? summary?.pendingAsk : undefined),
+    () => {
+      const next = foldTurnWork(
+        timeline,
+        turnSummaries,
+        foldLive,
+        !hasExtensionDialog ? summary?.pendingAsk : undefined,
+        previousFoldRef.current,
+      );
+      previousFoldRef.current = next;
+      return next;
+    },
     [timeline, turnSummaries, foldLive, hasExtensionDialog, summary?.pendingAsk],
   );
   const longRuns = useMemo(() => longTurnRuns(timeline, SECTION_CALLS), [timeline]);
@@ -2138,25 +2167,32 @@ export const ChatScreen = memo(function ChatScreen({
   };
 
   // grouped: a run still in the flow (not folded into a settled group) draws as its own work group.
-  const renderRun = (item: Pick<Extract<WorkItem, { kind: "run" }>, "messages" | "continued" | "reply">, expanded = false, sectioned = false, grouped = false) => (
-    <WorkRun
-      group={grouped ? (liveEdge && item.messages.at(-1)?.id === lastAssistantId ? "live" : "done") : undefined}
-      messages={item.messages}
-      sessionPath={sessionPath}
-      toolsLive={liveEdge && item.messages.at(-1)?.id === lastAssistantId}
-      latestThought={latestThoughtId !== null && item.messages.some((message) => message.id === latestThoughtId)}
-      continued={item.continued}
-      reply={item.reply}
-      liveMessageId={lastAssistantId}
-      pendingAsk={!hasExtensionDialog ? summary?.pendingAsk : undefined}
-      onOtherQuestion={openQuestionSheet}
-      onAnswerSent={refreshQuestions}
-      defaultExpanded={expanded}
-      sectioned={sectioned}
-    />
+  const pendingAskForRun = !hasExtensionDialog ? summary?.pendingAsk : undefined;
+  const renderRun = useCallback(
+    (item: Pick<Extract<WorkItem, { kind: "run" }>, "messages" | "continued" | "reply">, expanded = false, sectioned = false, grouped = false) => (
+      <WorkRun
+        group={grouped ? (liveEdge && item.messages.at(-1)?.id === lastAssistantId ? "live" : "done") : undefined}
+        messages={item.messages}
+        sessionPath={sessionPath}
+        toolsLive={liveEdge && item.messages.at(-1)?.id === lastAssistantId}
+        latestThought={latestThoughtId !== null && item.messages.some((message) => message.id === latestThoughtId)}
+        continued={item.continued}
+        reply={item.reply}
+        liveMessageId={lastAssistantId}
+        pendingAsk={pendingAskForRun}
+        onOtherQuestion={openQuestionSheet}
+        onAnswerSent={refreshQuestions}
+        defaultExpanded={expanded}
+        sectioned={sectioned}
+      />
+    ),
+    [liveEdge, lastAssistantId, sessionPath, latestThoughtId, pendingAskForRun, openQuestionSheet, refreshQuestions],
   );
-  // The turn-work sheet: every run open, edits as in the flow.
-  const renderWork = (item: WorkItem, sectioned: boolean) => (item.kind === "edits" ? <EditSummary messages={item.messages} /> : renderRun(item, true, sectioned));
+  // The turn-work sheet: every run open, edits as in the flow. Stable identity keeps `memo(TurnWorkChip)` effective.
+  const renderWork = useCallback(
+    (item: WorkItem, sectioned: boolean) => (item.kind === "edits" ? <EditSummary messages={item.messages} /> : renderRun(item, true, sectioned)),
+    [renderRun],
+  );
 
   // The composer's Send path for this conversation. Extracted so a plugin's
   // prompt takes the same route (slash-command routing, receipts, outbox).
