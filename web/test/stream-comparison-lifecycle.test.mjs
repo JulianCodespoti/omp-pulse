@@ -566,3 +566,40 @@ test('terminal drain preserves the existing persisted-response authority', async
  assert.equal(f.controller.pendingDeltas.length, 0); assert.equal(f.frames.size, 0);
  assert.equal(f.live() === null, true);
 });
+
+// The daemon sends a full frame whenever a block appears and `th` between them,
+// so the live tail keeps the order the agent produced and a thought grows live.
+const turn = (thinking, text) => wire('r1', '', {content: [
+ {type: 'thinking', thinking}, ...(text === undefined ? [] : [{type: 'text', text}]),
+]});
+// Array.from: the parts belong to the synthetic window's realm, deepEqual's to this one.
+const parts = f => Array.from(f.live().parts, part => [part.kind, part.text]);
+
+test('thinking deltas grow the live thought, and the answer that follows lands after it', async t => {
+ const f = await fixture(t);
+ await f.event({type: 'message_start', message: turn('Let me')});
+ await f.event({type: 'message_update', message: turn('Let me')});
+ await f.frame({type: 'md', id: 'r1', a: '', th: {a: ' think'}, g: 12}); await f.flush();
+ assert.deepEqual(parts(f), [['thinking', 'Let me think']]);
+ assert.equal(f.live().generated, 12);
+ // The text block appears: a full frame says so, in order.
+ await f.event({type: 'message_update', message: turn('Let me think', 'Done')});
+ assert.deepEqual(parts(f), [['thinking', 'Let me think'], ['text', 'Done']]);
+ await f.frame({type: 'md', id: 'r1', a: '.', th: {a: ' more'}}); await f.flush();
+ assert.deepEqual(parts(f), [['thinking', 'Let me think more'], ['text', 'Done.']]);
+ await f.event({type: 'message_end', message: turn('Let me think more', 'Done.')});
+ assert.deepEqual(Array.from(f.store.getState().messages[0].parts, part => [part.kind, part.text]), [['thinking', 'Let me think more'], ['text', 'Done.']]);
+});
+
+test('a thought edit keeps its shared prefix and a later thought grows in its own place', async t => {
+ const f = await fixture(t);
+ const second = thinking => wire('r1', '', {content: [
+  {type: 'thinking', thinking: 'Plan A'}, {type: 'text', text: 'Reading.'}, tool, {type: 'thinking', thinking},
+ ]});
+ const shown = () => parts(f).filter(([kind]) => kind !== 'tool');
+ await f.event({type: 'message_update', message: second('Next')});
+ await f.frame({type: 'md', id: 'r1', a: '', th: {a: ' step'}}); await f.flush();
+ assert.deepEqual(shown(), [['thinking', 'Plan A'], ['text', 'Reading.'], ['thinking', 'Next step']]);
+ await f.frame({type: 'md', id: 'r1', a: '', th: {k: 12, a: 'econd'}}); await f.flush();
+ assert.deepEqual(shown(), [['thinking', 'Plan A'], ['text', 'Reading.'], ['thinking', 'Next second']]);
+});

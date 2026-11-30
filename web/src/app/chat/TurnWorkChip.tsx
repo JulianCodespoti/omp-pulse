@@ -1,7 +1,8 @@
 import { ChevronRightIcon } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { cn } from "@/lib/utils";
 import type { UiMessage } from "@/domain/messages";
+import { PREVIEW_AFTER_MS } from "@/domain/work-timing";
 import { prefersReducedMotion, useAppearance } from "@/platform/appearance";
 import { spokenDuration } from "../parts/duration";
 import { ShimmerText } from "../parts/ShimmerText";
@@ -72,6 +73,26 @@ export function liveWorkLabel(messages: readonly UiMessage[]): string {
   const used = toolsIn(messages);
   if (spoken) return `${used ? "Worked" : "Thought"} for ${spoken}`;
   return used ? `Used ${used} ${used === 1 ? "tool" : "tools"}` : "Thought";
+}
+
+/**
+ * When this device first saw each live group, by what survives the live row being replaced by the saved
+ * one: the response it belongs to. The preview delay is measured from here, so the new instance that a
+ * commit mounts does not wait again, and neither does a thought that has been open for a while when its
+ * call arrives. This device's own clock, so a skewed daemon clock cannot make a young step look old.
+ */
+const firstSeen = new Map<string, number>();
+const MAX_FIRST_SEEN = 64;
+
+function groupFirstSeen(messages: readonly UiMessage[]): number {
+  const first = messages[0];
+  const key = first?.responseKey ?? first?.id ?? "";
+  const seen = firstSeen.get(key);
+  if (seen !== undefined) return seen;
+  const now = Date.now();
+  firstSeen.set(key, now);
+  if (firstSeen.size > MAX_FIRST_SEEN) firstSeen.delete(firstSeen.keys().next().value as string);
+  return now;
 }
 
 /**
@@ -156,11 +177,13 @@ function useNewestPreview(root: RefObject<HTMLElement | null>, wants: boolean): 
  * which then reads like a settled one ("Worked for 42s"). A tap opens the
  * whole timeline in place (never a sheet: the reader keeps their place).
  */
-export function WorkGroup({ title, liveTitle, shimmer = true, failed = false, children, testId = "work-group" }: {
+export function WorkGroup({ title, liveTitle, since, shimmer = true, failed = false, children, testId = "work-group" }: {
   /** The settled title ("Worked for 42s"): every group but the newest live one reads this. */
   title: string;
   /** Set while the group is the newest open one: its body is expanded and grows as steps arrive. */
   liveTitle?: string;
+  /** When its work began. Work that is already older than the preview delay opens at once, wherever it is mounted from. */
+  since?: number;
   /** False when the live title already reads like a settled one (nothing in flight): no shimmer. */
   shimmer?: boolean;
   failed?: boolean;
@@ -171,7 +194,27 @@ export function WorkGroup({ title, liveTitle, shimmer = true, failed = false, ch
   const root = useRef<HTMLDivElement>(null);
   const newest = useNewestPreview(root, liveTitle !== undefined);
   const live = liveTitle !== undefined && newest;
-  const mode: Mode = expanded ? "expanded" : live ? "preview" : "collapsed";
+  // The wait is measured from when this device first saw the group, not from this instance: the row that
+  // replaces a live one when its message is saved mounts a new group, and one that waited again would
+  // close an open group and open it a second later.
+  const remaining = () => Math.max(0, PREVIEW_AFTER_MS - (since === undefined ? 0 : Date.now() - since));
+  const [ripe, setRipe] = useState(() => liveTitle !== undefined && since !== undefined && remaining() === 0);
+  useEffect(() => {
+    if (!live) {
+      setRipe(false);
+      return;
+    }
+    const wait = remaining();
+    if (wait === 0) {
+      setRipe(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setRipe(true), wait);
+    return () => window.clearTimeout(timer);
+    // `remaining` reads `since`, which only moves when the stretch's first step does.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live, since]);
+  const mode: Mode = expanded ? "expanded" : live && ripe ? "preview" : "collapsed";
   const body = useRef<HTMLDivElement>(null);
   const previous = useRef(mode);
   // A collapse keeps the body mounted until its exit has played. Set during render, so the body is still
@@ -254,7 +297,7 @@ export function RunGroup({ messages, live, toolsLive = live, sessionPath, childr
   const current = live ? liveWorkTitle(messages) : null;
   return (
     <>
-      <WorkGroup title={liveWorkLabel(messages)} liveTitle={live ? current ?? liveWorkLabel(messages) : undefined} shimmer={current !== null} testId="turn-work">
+      <WorkGroup title={liveWorkLabel(messages)} liveTitle={live ? current ?? liveWorkLabel(messages) : undefined} since={live ? groupFirstSeen(messages) : undefined} shimmer={current !== null} testId="turn-work">
         <ToolCardsSuppressed.Provider value>{children}</ToolCardsSuppressed.Provider>
       </WorkGroup>
       {/* A claimed call's plugin card stays in the flow, beside the group, whatever the Tool calls mode. */}

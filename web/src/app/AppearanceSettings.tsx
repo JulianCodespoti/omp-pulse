@@ -133,8 +133,8 @@ export function AppearanceSettings(): JSX.Element {
 
       {tab === "chat" ? (
         <RowGroup title="Conversation" inset>
-          {choose("streaming", "Streaming", STREAMING, "How replies appear while the agent is writing.")}
-          {choose("autoScroll", "Auto-scroll", AUTO_SCROLL, "Stay put lets a reply grow below the screen while you read.")}
+          {choose("streaming", "Streaming", STREAMING, "Smooth types a reply out at a steady pace. Instant shows text the moment it arrives; Fade in and Caret add a soft entrance or a cursor.")}
+          {choose("autoScroll", "Auto-scroll", AUTO_SCROLL, "Follow keeps up with a reply once it runs past the bottom of the screen. Stay put lets it grow below while you read.")}
           {choose("toolCalls", "Tool calls", TOOL_CALLS, "Summary folds a finished turn's work into one \u201cWorked for\u2026\u201d line that opens it. Grouped folds each run of calls into a row in place.")}
           {choose("thinking", "Thinking", THINKING, "Latest keeps only the newest thinking open; earlier thinking folds away.")}
           {choose("longReplies", "Long replies", LONG_REPLIES, "Preview shortens earlier long replies; the newest is always in full.")}
@@ -356,7 +356,7 @@ function AppearancePreview({ appearance }: { appearance: Appearance }): JSX.Elem
 
 function StreamingTail({ streaming, children }: { streaming: Appearance["streaming"]; children: string }): JSX.Element {
   if (streaming === "fade") return <span className="opacity-40">{children}</span>;
-  if (streaming === "caret") {
+  if (streaming === "caret" || streaming === "smooth") {
     return (
       <>
         {children}

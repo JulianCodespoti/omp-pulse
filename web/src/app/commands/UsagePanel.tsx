@@ -26,23 +26,27 @@ function LimitWindow({ provider, limit }: { provider: string; limit: UsageLimit 
     : limit.resets
       ? `Resets in ${limit.resets}`
       : undefined;
-  return (
-    <div className="flex flex-col">
-      <MeterBlock
-        label={limit.label}
-        valueText={`${rounded}%`}
-        detail={detail}
-        detailMono={false}
-        percent={percent}
-        ariaLabel={`${provider} ${limit.label}: ${rounded}% used`}
-        testId="usage-limit"
-        className="px-4 py-3"
-      />
-      {creditText ? <span className="px-4 pb-2 text-meta tabular-nums text-muted-foreground">{creditText}</span> : null}
+  const hasSecondary = Boolean(creditText || limit.notes?.length);
+  const secondary = hasSecondary ? (
+    <div className="flex flex-col gap-1">
+      {creditText ? <span className="tabular-nums">{creditText}</span> : null}
       {limit.notes?.map((note, index) => (
-        <p key={index} className="px-4 pb-2 text-meta text-muted-foreground">{note}</p>
+        <p key={index}>{note}</p>
       ))}
     </div>
+  ) : undefined;
+  return (
+    <MeterBlock
+      label={limit.label}
+      valueText={`${rounded}%`}
+      detail={detail}
+      detailMono={false}
+      secondary={secondary}
+      percent={percent}
+      ariaLabel={`${provider} ${limit.label}: ${rounded}% used`}
+      testId="usage-limit"
+      className="px-4 py-3"
+    />
   );
 }
 

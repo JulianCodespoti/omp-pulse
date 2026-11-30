@@ -111,7 +111,8 @@ pub fn read_forward(path: &Path, after: u64, limit: usize) -> ForwardRead {
             if entries.len() < limit {
                 let line = &buf[line_start as usize..nl];
                 if !line.is_empty() {
-                    if let Ok(v) = serde_json::from_slice::<Value>(line) {
+                    if let Ok(mut v) = serde_json::from_slice::<Value>(line) {
+                        super::slim::slim_entry(&mut v);
                         entries.push(v);
                     }
                     consumed_end = line_end;
@@ -243,7 +244,10 @@ pub fn read_backward(path: &Path, before: Option<u64>, limit: usize) -> Backward
             // newest_first stays newest-first.
             for &ri in real[real.len() - take..].iter().rev() {
                 match serde_json::from_slice::<Value>(complete[ri].0) {
-                    Ok(v) => newest_first.push(v),
+                    Ok(mut v) => {
+                        super::slim::slim_entry(&mut v);
+                        newest_first.push(v);
+                    }
                     Err(_) if torn_tail == Some(lo + ri) => {
                         end_offset = acc_start + parts[lo + ri].1;
                     }

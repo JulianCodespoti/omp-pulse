@@ -308,6 +308,8 @@ export interface OmpDeltaFrame extends JsonObject {
   id: string;
   a: string;
   k?: number;
+  /** The same suffix edit for the aggregate thinking text; absent while thinking stands still (src/server/delta.rs `delta_frame`). */
+  th?: { k?: number; a: string };
   /** Bytes generated so far across text, thinking and tool-call args (src/server/delta.rs `generated_len`). */
   g?: number;
 }

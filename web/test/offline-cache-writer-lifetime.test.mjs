@@ -148,6 +148,12 @@ async function fixture({ unavailable = false } = {}) {
         this.setExport('offlineQueueNamespaceForCredential', value => `synthetic-${value}`);
       }, { context });
     }
+    if (name.endsWith('/performance')) {
+      // Balanced: the budgets this file's expectations were written against.
+      return new vm.SyntheticModule(['getPerformance'], function() {
+        this.setExport('getPerformance', () => ({ profile: { cachedChats: 8, cacheBytes: 4 * 1024 * 1024 } }));
+      }, { context });
+    }
     const url = new URL(`${name}.ts`, parent.identifier);
     if (!url.href.startsWith(domainRoot)) throw new Error(`Unexpected source dependency: ${name}`);
     if (!domainModules.has(url.href)) {

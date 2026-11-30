@@ -259,6 +259,15 @@ PULSE_TEST_EXE="$fixture/unsafe-parent/omp-pulse" expect_refusal symlink-parent
 rm "$fixture/unsafe-parent"
 rm -rf "$fixture/real-target"
 reset_case
+# Another checkout's cargo output is that checkout's to deploy, never ours to overwrite.
+mkdir -p "$fixture/other-worktree/target/release"
+printf 'other branch build\n' >"$fixture/other-worktree/target/release/omp-pulse"
+chmod 755 "$fixture/other-worktree/target/release/omp-pulse"
+PULSE_TEST_EXE="$fixture/other-worktree/target/release/omp-pulse" expect_refusal foreign-checkout
+grep -q "another checkout's build" "$fixture/foreign-checkout.log"
+grep -qx 'other branch build' "$fixture/other-worktree/target/release/omp-pulse"
+rm -rf "$fixture/other-worktree"
+reset_case
 PULSE_TEST_LOCAL_EMPTY=1 "$fixture/scripts/deploy/pulse-restart.sh" --run >"$fixture/local-empty.log" 2>&1 && { echo 'accepted a missing local release ID' >&2; exit 1; }
 grep -q 'FAIL local release <missing>' "$fixture/local-empty.log"
 reset_case

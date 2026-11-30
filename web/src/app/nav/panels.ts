@@ -19,6 +19,7 @@ export type SettingsPage =
   | "run-on"
   | "phone-access"
   | "appearance"
+  | "performance"
   | "notifications"
   | "computer"
   | "pair"

@@ -3,7 +3,7 @@
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronDownIcon, InfoIcon } from "lucide-react";
 
-import { useAppearance } from "@/platform/appearance";
+import { prefersReducedMotion, useAppearance } from "@/platform/appearance";
 
 import { MessageResponse } from "@/components/ai-elements/message";
 import { cn } from "@/lib/utils";
@@ -27,6 +27,7 @@ import { MagicKeywordProvider } from "./MagicKeywordText";
 import { SessionResources } from "./SessionResources";
 
 import { BackgroundActivity } from "./BackgroundActivity";
+import { useRevealedText } from "./use-revealed-text";
 import { ImagePart } from "./ImagePart";
 import { AgentBubble } from "./Bubble";
 import { AGENT_THREAD, PROSE } from "./prose";
@@ -69,6 +70,7 @@ function ClampedTextPart({
   userClamp,
   onOpenPath,
   keywords,
+  arrival,
 }: {
   text: string;
   isStreaming?: boolean;
@@ -85,11 +87,14 @@ function ClampedTextPart({
   userClamp?: boolean;
   onOpenPath?: (path: string) => void;
   keywords?: readonly MagicKeyword[] | null;
+  /** An assistant reply that has just reached the live edge: if it never streamed here it is typed out, not dropped in whole. */
+  arrival?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
   const bodyRef = useRef<HTMLDivElement>(null);
-  const preview = useAppearance().longReplies === "preview" && collapseReply;
+  const appearance = useAppearance();
+  const preview = appearance.longReplies === "preview" && collapseReply;
   // A user text over the markdown budget is certainly over eight lines, so it
   // folds (and truncates) on first paint instead of parsing 15k+ unclipped.
   const needsClamp = userClamp ? overflows || text.length > CLAMP : text.length > (preview ? REPLY_COLLAPSE : CLAMP);
@@ -105,6 +110,11 @@ function ClampedTextPart({
       : text,
     [collapsed, text],
   );
+  // Smooth streaming paces what is drawn, never what is stored, copied or compared:
+  // the store holds the full text and only this row shows a prefix of it.
+  const smooth = appearance.streaming === "smooth" && !prefersReducedMotion();
+  const paced = useRevealedText(display, !!isStreaming && smooth, !!arrival && smooth);
+  const drawn = paced.text;
 
   // Only a folded user message can be over its eight lines, so unfolding ends
   // measuring. Width and late markdown both change the height: watch the box
@@ -144,15 +154,15 @@ function ClampedTextPart({
         // Keyboard navigation must reveal links/chips below the visual crop.
         onFocusCapture={() => { if (collapsed) setExpanded(true); }}
       >
-        <MagicKeywordProvider text={display} keywords={keywords ?? null}>
+        <MagicKeywordProvider text={drawn} keywords={keywords ?? null}>
           <MessageResponse
-            isAnimating={!!isStreaming}
+            isAnimating={!!isStreaming || paced.active}
             readableTables={collapseReply}
             onOpenPath={onOpenPath}
             progressive={(expanded || finalReply) && text.length > 16000}
             eager={eagerMarkdown}
           >
-            {display}
+            {drawn}
           </MessageResponse>
         </MagicKeywordProvider>
       </div>
@@ -302,6 +312,7 @@ function MessagePartsContent({
   onRetry,
   retryDisabled,
   hideWork,
+  arriving,
 }: {
   message: UiMessage;
   isStreaming?: boolean;
@@ -330,6 +341,8 @@ function MessagePartsContent({
   retryDisabled?: boolean;
   /** Summary mode: thoughts and tool calls are shown by the turn's "Worked for" chip instead. */
   hideWork?: boolean;
+  /** The row arrived at the live edge just now (not from history): its reply is typed out when it never streamed. */
+  arriving?: boolean;
 }) {
   const transcriptActions = useContext(TranscriptActionsContext);
   const { thinking, messageStyle, toolCalls } = useAppearance();
@@ -347,20 +360,37 @@ function MessagePartsContent({
   const railGroups = useMemo(() => {
     if (hideWork || message.role !== "assistant") return null;
     const groups = new Map<number, UiMessage>();
+    /** Where each group's parts stop (exclusive), so the tail group is known even after groups merge. */
+    const ends = new Map<number, number>();
     let start = -1;
     let parts: UiMessage["parts"] = [];
-    const flush = (): void => {
-      if (start >= 0 && parts.length) groups.set(start, { ...message, parts, text: "", errorMessage: undefined });
+    const flush = (end: number): void => {
+      if (start >= 0 && parts.length) {
+        groups.set(start, { ...message, parts, text: "", errorMessage: undefined });
+        ends.set(start, end);
+      }
       start = -1;
       parts = [];
     };
     message.parts.forEach((part, idx) => {
-      if (part.kind !== "thinking" && part.kind !== "tool") { flush(); return; }
+      if (part.kind !== "thinking" && part.kind !== "tool") { flush(idx); return; }
       if (start < 0) start = idx;
       parts.push(part.kind === "tool" && part.startedAt === undefined && message.createdAt && soleCall ? { ...part, startedAt: message.createdAt.getTime() } : part);
     });
-    flush();
-    return groups;
+    flush(message.parts.length);
+    // A step that thinks, says what it is about to do and then does it would draw a
+    // "Thought" chip, a sentence and a "Worked for" chip. The thought joins the work
+    // that follows the sentence, so the step is one sentence and one chip.
+    const starts = [...groups.keys()];
+    for (let i = 0; i + 1 < starts.length; i++) {
+      const lead = groups.get(starts[i])!;
+      if (!lead.parts.every((part) => part.kind === "thinking")) continue;
+      const next = groups.get(starts[i + 1])!;
+      groups.set(starts[i + 1], { ...next, parts: [...lead.parts, ...next.parts] });
+      groups.delete(starts[i]);
+      ends.delete(starts[i]);
+    }
+    return { groups, ends };
   }, [hideWork, message, soleCall]);
 
   const dropEcho = transcriptActions?.dropOptimisticEcho;
@@ -490,6 +520,7 @@ function MessagePartsContent({
                 finalReply={!!finalReply && message.role === "assistant"}
                 userClamp={message.role === "user"}
                 onOpenPath={onOpenPath}
+                arrival={!!arriving && message.role === "assistant"}
               />
             </BubbleWrap>
           )
@@ -506,11 +537,11 @@ function MessagePartsContent({
     <div className={cn(PROSE, message.role === "user" && "[word-break:break-word]")}>
       {message.parts.map((part, idx) => {
         if (railGroups && (part.kind === "thinking" || part.kind === "tool")) {
-          const group = railGroups.get(idx);
+          const group = railGroups.groups.get(idx);
           if (!group) return null;
           const working = !!isStreaming || !!toolsLive;
           // Previewing while it is the message's tail: anything written after it means the answer moved on.
-          const tail = idx + group.parts.length === message.parts.length;
+          const tail = railGroups.ends.get(idx) === message.parts.length;
           // Settled with nothing to show (only thoughts, Thinking → Hidden): no group and no gap where it would be.
           if (!(working && tail) && !hasShownWork([group], thinking)) return null;
           return (
@@ -544,6 +575,7 @@ function MessagePartsContent({
                 finalReply={!!finalReply && message.role === "assistant"}
                 userClamp={message.role === "user"}
                 onOpenPath={onOpenPath}
+                arrival={!!arriving && message.role === "assistant"}
               />
             </BubbleWrap>
           );

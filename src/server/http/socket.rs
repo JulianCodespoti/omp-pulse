@@ -24,10 +24,10 @@ use std::{
 const HISTORY_BACKWARD_DEFAULT: usize = 50;
 const HISTORY_BACKWARD_MAX: usize = 200;
 
-/// Parse the WS `caps` query parameter (`&caps=delta,defl,bundle`):
+/// Parse the WS `caps` query parameter (`&caps=delta,defl,bundle,lean`):
 /// comma-separated capability tokens, unknown tokens ignored so the list
 /// stays forward-compatible. A client that sends no `caps` gets every
-/// legacy frame byte-identical (delta/deflate/bundle all off).
+/// legacy frame byte-identical (delta/deflate/bundle/lean all off).
 pub(super) fn parse_caps(raw: Option<&str>) -> ClientCaps {
     let mut caps = ClientCaps::default();
     let Some(raw) = raw else { return caps };
@@ -36,6 +36,7 @@ pub(super) fn parse_caps(raw: Option<&str>) -> ClientCaps {
             "delta" => caps.delta = true,
             "defl" => caps.deflate = true,
             "bundle" => caps.bundle = true,
+            "lean" => caps.lean = true,
             _ => {} // unknown token — ignore, keep the rest
         }
     }

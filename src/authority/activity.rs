@@ -241,7 +241,12 @@ pub fn observe(session: &str, event: &Value) {
                 .and_then(|e| e.get("type"))
                 .and_then(Value::as_str);
             let state = match delta {
-                Some("text_delta" | "text_start") => "writing",
+                // Composing a tool call is the model writing, not thinking: a
+                // large `write` call streams for tens of seconds, and the
+                // phone read "Thinking…" for all of it.
+                Some("text_delta" | "text_start" | "toolcall_start" | "toolcall_delta") => {
+                    "writing"
+                }
                 Some("thinking_delta" | "thinking_start") => "thinking",
                 _ => return,
             };
@@ -483,6 +488,24 @@ mod tests {
             now_for(s).is_none(),
             "a terminal end clears the preserved turn"
         );
+    }
+
+    #[test]
+    fn composing_a_tool_call_reads_as_writing_not_thinking() {
+        let s = "/tmp/activity-test-toolcall.jsonl";
+        fresh(s);
+        observe(s, &json!({"type": "agent_start"}));
+        let delta = |kind: &str| {
+            json!({"type": "message_update", "message": {"role": "assistant"},
+                   "assistantMessageEvent": {"type": kind}})
+        };
+        observe(s, &delta("thinking_delta"));
+        assert_eq!(now_for(s).unwrap()["state"], "thinking");
+        observe(s, &delta("toolcall_start"));
+        assert_eq!(now_for(s).unwrap()["state"], "writing");
+        observe(s, &delta("toolcall_delta"));
+        assert_eq!(now_for(s).unwrap()["state"], "writing");
+        fresh(s);
     }
 
     #[test]

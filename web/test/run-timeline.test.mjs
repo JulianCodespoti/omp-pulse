@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { bundleDomFixture, createDomFixture, root } from "./support/react-dom.mjs";
+import { pastPreviewDelay } from "./support/preview-delay.mjs";
 
 const require = createRequire(resolve(root, "web/package.json"));
 const react = `import {createElement as h} from ${JSON.stringify(require.resolve("react"))};`;
@@ -205,7 +206,7 @@ async function mountChat(t) {
   await act(async () => { mounted = w.fixture.mount(); });
   t.after(async () => { try { await act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
   const count = needle => w.document.body.textContent.split(needle).length - 1;
-  return { w, store, count, change: fn => act(async () => fn(store.getState())) };
+  return { w, store, count, change: fn => act(async () => fn(store.getState())), ripen: () => pastPreviewDelay(act) };
 }
 
 const user = { id: "u1", role: "user", text: "Fix the build", parts: [{ kind: "text", text: "Fix the build" }] };
@@ -217,6 +218,7 @@ test("live reasoning streams once, inside the run that follows it", async t => {
   await f.change(s => { s.setAgentWorking(true); s.setHistory([user, assistant("m1", [thought("Earlier thought"), tool()])]); });
   await f.change(s => s.setStreamingMessage(assistant("live:r2", [thought("LIVE-REASONING-MARKER")])));
   await f.change(s => s.setStreamingMessage(assistant("live:r2", [thought(LIVE)])));
+  await f.ripen();
   assert.equal(f.count(LIVE), 1);
   const rails = f.w.document.querySelectorAll('[data-testid="work-rail"]');
   assert.equal(rails.length, 1, "the live step joins the run instead of opening a second one");
@@ -234,6 +236,7 @@ test("a first live step with no run before it opens the timeline by itself", asy
   const f = await mountChat(t);
   await f.change(s => s.setHistory([user]));
   await f.change(s => s.setStreamingMessage(assistant("live:r1", [thought(LIVE)])));
+  await f.ripen();
   assert.equal(f.count(LIVE), 1);
   const rail = f.w.document.querySelector('[data-testid="work-rail"]');
   assert.equal(rail.dataset.live, "true");
@@ -247,6 +250,7 @@ test("a streamed thought stays readable in the rail, once, through its calls, th
   const thoughts = () => Array.from(f.w.document.querySelectorAll('[data-testid="rail-thought"]'), node => node.textContent);
   await f.change(s => { s.setHistory([user]); s.setAgentWorking(true); });
   await f.change(s => s.setStreamingMessage(assistant("live:first", [thought("First words")])));
+  await f.ripen();
   assert.deepEqual(thoughts(), ["First words"]);
   await f.change(s => s.setStreamingMessage(assistant("live:first", [thought(long(1))])));
   assert.deepEqual(thoughts(), [long(1)], "the thought grows in place");

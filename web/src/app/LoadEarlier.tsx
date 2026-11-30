@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { cn } from "@/lib/utils";
 import { useTranscriptViewport } from "@/components/ai-elements/transcript-viewport";
+import { getPerformance } from "@/platform/performance";
 
 import { Spinner } from "@/components/ui/spinner";
 import { useNavigationOwnership } from "@/components/ai-elements/navigation-ownership";
@@ -153,7 +154,7 @@ export function LoadEarlier({
   // who scrolls up right away finds history already there. Once per thread:
   // if the sentinel already paged, there is nothing to prefetch.
   useEffect(() => {
-    if (requestedAny.current || !armed || !hasEarlier || paused || loading || failed || navigating) return;
+    if (!getPerformance().profile.prefetchEarlier || requestedAny.current || !armed || !hasEarlier || paused || loading || failed || navigating) return;
     const run = () => { if (!requestedAny.current) request(); };
     const w = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;

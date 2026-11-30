@@ -54,8 +54,12 @@ export function ThumbNav({ controller, messageCount, hidden }: ThumbNavProps): J
     };
     update();
     el.addEventListener("scroll", update, { passive: true });
+    // The reader can stay put while the reply grows under them: no scroll event and no
+    // scroller resize, yet the distance to the end passes the threshold. Without watching
+    // the content too, a reader who stopped just inside the threshold never got the button.
     const ro = new ResizeObserver(update);
     ro.observe(el);
+    if (el.firstElementChild) ro.observe(el.firstElementChild);
     return () => { el.removeEventListener("scroll", update); ro.disconnect(); };
   }, [scrollRef]);
 
@@ -168,7 +172,7 @@ export function ThumbNav({ controller, messageCount, hidden }: ThumbNavProps): J
       className={cn(
         // Above the floating composer, which covers the transcript's bottom edge.
         // Right-aligned, not centred: centred it sat over a message's own action row (copy, read aloud,
-// retry) and hid the controls it was floating above.
+        // retry) and hid the controls it was floating above.
         "pointer-events-none absolute inset-x-0 bottom-[calc(var(--composer-height,7rem)+0.75rem)] z-raised flex justify-end pr-4 transition-[opacity,transform] duration-[var(--dur-slow)] ease-[var(--ease-spring)] motion-reduce:transition-none",
         shown ? "translate-y-0 opacity-100" : "translate-y-2 opacity-0",
       )}

@@ -72,6 +72,26 @@ pub enum Collapse {
     Partial(u64),
 }
 
+/// What a `lean` client (data saver) is sent for a frame, when that differs
+/// from everyone else. Nothing here changes what a frame MEANS: `text` stays
+/// canonical and valid for every client, and a lean client is only ever sent
+/// less than a full one, never different content.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Lean {
+    /// The same frame as everyone else.
+    #[default]
+    Same,
+    /// Live tool output. A lean client shows a running tool and then its
+    /// result, so it is never sent the progress in between.
+    Progress,
+    /// A delta that moves only the thinking text: nothing a lean client
+    /// shows. Unlike `Progress` it is sent in full when it replaced an older
+    /// pending frame, because that frame's content lives only in this one.
+    Thinking,
+    /// The delta without its thinking edit.
+    Delta(Arc<str>),
+}
+
 /// One broadcast frame. `text` is canonical and valid for EVERY client,
 /// always; `delta` is a smaller increment that is valid ONLY for a client
 /// whose last delivered seq equals `base_seq`.
@@ -84,9 +104,11 @@ pub struct OutFrame {
     /// frame's collapse chain is exactly `base_seq`.
     pub delta: Option<(u64, Arc<str>)>,
     pub collapse: Collapse,
+    /// What a lean client is sent instead; see [`Lean`].
+    pub lean: Lean,
 }
 
-/// Capabilities a client advertises on attach (`?caps=delta,defl,bundle`;
+/// Capabilities a client advertises on attach (`?caps=delta,defl,bundle,lean`;
 /// unknown tokens are ignored upstream). The default is a legacy client that
 /// gets byte-identical frames to yesterday's protocol.
 #[derive(Clone, Copy, Default, Debug)]
@@ -97,6 +119,8 @@ pub struct ClientCaps {
     pub deflate: bool,
     /// accepts the first-screen `bundle` frame.
     pub bundle: bool,
+    /// data saver: no live tool output and no live thinking text (see [`Lean`]).
+    pub lean: bool,
 }
 
 /// One pending frame plus whether a newer frame ever superseded it. `collapsed`
@@ -412,6 +436,7 @@ fn resync_frame(reason: &'static str) -> Arc<OutFrame> {
         text: Arc::from(format!(r#"{{"type":"resync","reason":"{reason}"}}"#)),
         delta: None,
         collapse: Collapse::None,
+        lean: Lean::Same,
     })
 }
 
@@ -433,20 +458,48 @@ struct Resolved {
 ///
 /// Full text is ALWAYS correct (frames are idempotent snapshots), so every
 /// fallback below is safe by construction.
-fn resolve(entry: &Queued, caps: ClientCaps, chains: &ChainPos) -> Resolved {
-    if let Some((_, d)) = entry.frame.delta.as_ref().filter(|(base, _)| {
-        !entry.collapsed && caps.delta && chains.get(&entry.frame.collapse) == Some(*base)
-    }) {
-        Resolved {
-            text: Arc::clone(d),
-            was_delta: true,
-        }
-    } else {
-        Resolved {
-            text: Arc::clone(&entry.frame.text),
-            was_delta: false,
+fn resolve(entry: &Queued, caps: ClientCaps, chains: &ChainPos) -> Option<Resolved> {
+    let in_step = |base: u64| {
+        !entry.collapsed && caps.delta && chains.get(&entry.frame.collapse) == Some(base)
+    };
+    if caps.lean {
+        match &entry.frame.lean {
+            Lean::Progress => return None,
+            Lean::Thinking if !entry.collapsed => return None,
+            Lean::Delta(lean) => {
+                if entry
+                    .frame
+                    .delta
+                    .as_ref()
+                    .is_some_and(|(base, _)| in_step(*base))
+                {
+                    return Some(Resolved {
+                        text: Arc::clone(lean),
+                        was_delta: true,
+                    });
+                }
+            }
+            Lean::Same | Lean::Thinking => {}
         }
     }
+    Some(
+        if let Some((_, d)) = entry
+            .frame
+            .delta
+            .as_ref()
+            .filter(|(base, _)| in_step(*base))
+        {
+            Resolved {
+                text: Arc::clone(d),
+                was_delta: true,
+            }
+        } else {
+            Resolved {
+                text: Arc::clone(&entry.frame.text),
+                was_delta: false,
+            }
+        },
+    )
 }
 
 /// Where a client stands in each independent delta CHAIN.
@@ -532,41 +585,50 @@ impl ClientRx {
     /// pop also gives the frame's bytes back to the queue's budget, so a
     /// draining client regains headroom exactly as fast as it consumes.
     fn try_recv(&mut self) -> Option<Arc<str>> {
-        let (entry, audience_restored) = {
-            let mut state = match self.queue.q.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
+        loop {
+            let (entry, audience_restored) = {
+                let mut state = match self.queue.q.lock() {
+                    Ok(g) => g,
+                    Err(p) => p.into_inner(),
+                };
+                let was_full = state.len() >= self.queue.cap || state.bytes >= self.queue.budget;
+                let entry = state.pop_front()?;
+                let has_headroom = state.len() < self.queue.cap && state.bytes < self.queue.budget;
+                // Serialize clearing with resync insertion: a later recovery
+                // order must not have its stall erased by this earlier pop.
+                let unstalled = self.queue.stalled.load(Ordering::Relaxed)
+                    && self.queue.stalled.swap(false, Ordering::Relaxed);
+                (entry, unstalled || (was_full && has_headroom))
             };
-            let was_full = state.len() >= self.queue.cap || state.bytes >= self.queue.budget;
-            let entry = state.pop_front()?;
-            let has_headroom = state.len() < self.queue.cap && state.bytes < self.queue.budget;
-            // Serialize clearing with resync insertion: a later recovery
-            // order must not have its stall erased by this earlier pop.
-            let unstalled = self.queue.stalled.load(Ordering::Relaxed)
-                && self.queue.stalled.swap(false, Ordering::Relaxed);
-            (entry, unstalled || (was_full && has_headroom))
-        };
-        // A full queue can drain between the watcher's headroom check and its
-        // resync insertion. Wake on that transition even without a stall marker,
-        // or the watcher can park after the only available wake has passed.
-        if audience_restored {
-            fire(&self.audience_wake);
+            // A full queue can drain between the watcher's headroom check and its
+            // resync insertion. Wake on that transition even without a stall marker,
+            // or the watcher can park after the only available wake has passed.
+            if audience_restored {
+                fire(&self.audience_wake);
+            }
+            let Some(resolved) = resolve(&entry, self.caps, &self.chains) else {
+                // A frame this lean client is never sent. It was popped, so its
+                // bytes are back in the budget, but it was not delivered, so the
+                // client's chain positions stay where they were: the next delta
+                // then names a base this client does not hold and ships whole.
+                metrics::inc("ws_lean_skipped");
+                continue;
+            };
+            // A resync (the only frame that can carry seq 0) resets every stream
+            // position: the client is refetching history, so nothing it "has" from
+            // before is a valid delta base anymore. Next delivery per chain is full.
+            if entry.frame.seq == 0 {
+                self.chains.clear();
+            } else {
+                self.chains.set(&entry.frame.collapse, entry.frame.seq);
+            }
+            if resolved.was_delta {
+                self.counters.delta_sent.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.counters.full_sent.fetch_add(1, Ordering::Relaxed);
+            }
+            return Some(resolved.text);
         }
-        let resolved = resolve(&entry, self.caps, &self.chains);
-        // A resync (the only frame that can carry seq 0) resets every stream
-        // position: the client is refetching history, so nothing it "has" from
-        // before is a valid delta base anymore. Next delivery per chain is full.
-        if entry.frame.seq == 0 {
-            self.chains.clear();
-        } else {
-            self.chains.set(&entry.frame.collapse, entry.frame.seq);
-        }
-        if resolved.was_delta {
-            self.counters.delta_sent.fetch_add(1, Ordering::Relaxed);
-        } else {
-            self.counters.full_sent.fetch_add(1, Ordering::Relaxed);
-        }
-        Some(resolved.text)
     }
 
     /// The capability bits this client advertised on attach — the socket
@@ -800,6 +862,7 @@ impl WsHub {
                 text: Arc::from(msg),
                 delta: None,
                 collapse: Collapse::None,
+                lean: Lean::Same,
             },
         );
     }
@@ -1043,6 +1106,7 @@ mod tests {
             text: Arc::from(text),
             delta: delta.map(|(base, d)| (base, Arc::from(d))),
             collapse,
+            lean: Lean::Same,
         })
     }
 
@@ -1369,6 +1433,131 @@ mod tests {
         );
         assert_eq!(&*r.try_recv().unwrap(), "FULL-5");
         assert_eq!(pos(&r, "m1"), Some(5));
+    }
+
+    fn lean_update(
+        id: &str,
+        seq: u64,
+        full: &str,
+        delta: Option<(u64, &str)>,
+        lean: Lean,
+    ) -> Arc<OutFrame> {
+        Arc::new(OutFrame {
+            seq,
+            text: Arc::from(full),
+            delta: delta.map(|(base, d)| (base, Arc::from(d))),
+            collapse: Collapse::Update(Arc::from(id)),
+            lean,
+        })
+    }
+
+    const LEAN_CAPS: ClientCaps = ClientCaps {
+        delta: true,
+        deflate: false,
+        bundle: false,
+        lean: true,
+    };
+
+    #[test]
+    fn a_lean_client_is_not_sent_tool_progress_and_keeps_its_chains() {
+        let (q, _) = queue(8);
+        q.push(lean_update("tool:c1", 5, "PROGRESS", None, Lean::Progress));
+        q.push(frame(6, "RESULT", None, Collapse::None));
+        let mut lean = rx(Arc::clone(&q), LEAN_CAPS, None);
+        assert_eq!(&*lean.try_recv().unwrap(), "RESULT");
+        assert_eq!(
+            pos(&lean, "tool:c1"),
+            None,
+            "a frame never sent moves no position"
+        );
+        assert!(lean.try_recv().is_none());
+        assert_eq!(
+            accounted_bytes(&q),
+            (0, 0),
+            "a skipped frame gives its bytes back"
+        );
+
+        let (q, _) = queue(8);
+        q.push(lean_update("tool:c1", 5, "PROGRESS", None, Lean::Progress));
+        let mut full = rx(
+            Arc::clone(&q),
+            ClientCaps {
+                delta: true,
+                ..Default::default()
+            },
+            None,
+        );
+        assert_eq!(
+            &*full.try_recv().unwrap(),
+            "PROGRESS",
+            "everyone else still gets it"
+        );
+    }
+
+    #[test]
+    fn a_lean_client_gets_the_delta_without_thinking_when_in_step() {
+        let build = || {
+            let (q, _) = queue(8);
+            q.push(lean_update(
+                "m1",
+                5,
+                "FULL-5",
+                Some((4, "D5+THINK")),
+                Lean::Delta(Arc::from("D5")),
+            ));
+            q
+        };
+        let mut lean = rx(build(), LEAN_CAPS, Some(4));
+        assert_eq!(&*lean.try_recv().unwrap(), "D5");
+        assert_eq!(pos(&lean, "m1"), Some(5));
+        let mut full = rx(
+            build(),
+            ClientCaps {
+                delta: true,
+                ..Default::default()
+            },
+            Some(4),
+        );
+        assert_eq!(&*full.try_recv().unwrap(), "D5+THINK");
+        // Out of step it is the canonical text, thinking included: that is
+        // what re-bases a chain.
+        let mut behind = rx(build(), LEAN_CAPS, Some(3));
+        assert_eq!(&*behind.try_recv().unwrap(), "FULL-5");
+    }
+
+    #[test]
+    fn a_thinking_only_update_is_skipped_unless_it_replaced_a_pending_frame() {
+        // Alone, it says nothing a lean client shows.
+        let (q, _) = queue(8);
+        q.push(lean_update(
+            "m1",
+            5,
+            "FULL-5",
+            Some((4, "TH")),
+            Lean::Thinking,
+        ));
+        let mut lean = rx(Arc::clone(&q), LEAN_CAPS, Some(4));
+        assert!(lean.try_recv().is_none());
+        assert_eq!(pos(&lean, "m1"), Some(4), "the client still holds seq 4");
+        // The next delta names the skipped frame as its base, which this
+        // client never held: it gets the whole text.
+        q.push(lean_update("m1", 6, "FULL-6", Some((5, "D6")), Lean::Same));
+        assert_eq!(&*lean.try_recv().unwrap(), "FULL-6");
+        assert_eq!(pos(&lean, "m1"), Some(6));
+
+        // Replacing an older pending update, it carries that update's text
+        // too, so it must be delivered.
+        let (q, _) = queue(8);
+        q.push(lean_update("m1", 5, "FULL-5", Some((4, "D5")), Lean::Same));
+        q.push(lean_update(
+            "m1",
+            6,
+            "FULL-6",
+            Some((5, "TH")),
+            Lean::Thinking,
+        ));
+        let mut lean = rx(Arc::clone(&q), LEAN_CAPS, Some(4));
+        assert_eq!(&*lean.try_recv().unwrap(), "FULL-6");
     }
 
     #[test]
@@ -1982,6 +2171,7 @@ mod tests {
                 text: Arc::from("hello"),
                 delta: None,
                 collapse: Collapse::None,
+                lean: Lean::Same,
             },
         );
         assert_eq!(r.recv().await.as_deref(), Some("hello"));
@@ -2008,6 +2198,7 @@ mod tests {
                 text: Arc::from("F1"),
                 delta: None,
                 collapse: Collapse::Update(Arc::from("m1")),
+                lean: Lean::Same,
             },
         );
         assert_eq!(r_delta.recv().await.as_deref(), Some("F1"));
@@ -2021,6 +2212,7 @@ mod tests {
                 text: Arc::from("F1F2"),
                 delta: Some((1, Arc::from("F2"))),
                 collapse: Collapse::Update(Arc::from("m1")),
+                lean: Lean::Same,
             },
         );
         assert_eq!(r_delta.recv().await.as_deref(), Some("F2"));

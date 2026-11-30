@@ -892,7 +892,7 @@ fn reduce_state(state: &mut SessionState, source: &SourceIdentity, event: &Value
                     .pointer("/assistantMessageEvent/type")
                     .and_then(Value::as_str)
                 {
-                    Some("text_delta" | "text_start") => {
+                    Some("text_delta" | "text_start" | "toolcall_start" | "toolcall_delta") => {
                         update_activity(state, source, "writing", None, at)
                     }
                     Some("thinking_delta" | "thinking_start") => {

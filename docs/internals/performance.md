@@ -118,6 +118,27 @@ turns those into "keep k units, append the rest". `k` counts UTF-16 code units
 because the consumer is `String.prototype.slice` in a browser: a byte offset or a
 scalar count would split an emoji.
 
+**A delta may only describe a message whose blocks have not changed.** The delta
+base is the concatenated visible text, so a delta cannot say that a block
+appeared. While a model thought, the phone held the thought from the chain's
+first frame (often a few words) and read `g` only as a byte count; text then
+landed after that stale thought, and tool calls appeared only at `message_end`,
+so the live tail did not match what the agent was doing. The encoder now keeps
+each message's block sequence (text and thinking blocks that are still empty are
+left out, as the phone leaves them out; a tool call counts by type and id, its
+streaming arguments do not). An update with the same sequence ships a delta
+that also carries the thinking text as `th` (the same `k`/`a` edit); an update
+that changes the sequence ships the full frame, which re-bases the chain
+(`delta_skip_structure`). A message has a handful of blocks, so this costs a few
+full frames per message against one per token.
+
+**An update chain never crosses a message boundary.** A collapsing frame takes
+the older frame's queue slot, ahead of everything queued since. A message with
+neither `responseId` nor `id` shares the `live` chain with the next one, so on a
+backed-up phone the next message's first update was delivered before the
+previous message's `message_end`. The collapse key carries a count of
+`message_start`/`message_end` events, so a chain stays inside one message.
+
 **Admission control for children** (`src/omp/child.rs`). In-flight spawns count
 against the cap through a `Drop` guard, eviction loops, and a 5 s minimum lifetime
 stops a burst from cannibalising boots its siblings just paid for. At a saturated
@@ -189,6 +210,78 @@ while children exist and once more when the last one goes; with no children it
 parks until one registers instead of waking every 10 s (musl builds, including
 the phone's, have no `malloc_trim` at all).
 
+**Delta frames restate the authority only when it moves.** Every streaming frame
+used to carry the session's `sessionState` fence (about 600 B) on a delta of
+about 45 B: a real turn cost 26.6 KB for roughly 250 characters, 93% of it the
+same object repeated. `DeltaEncoder::stamp_changed` remembers the last stamp
+per session and the delta omits it while it is unchanged (the authority's
+`revision` moves only on a semantic change, so unchanged state serializes
+byte-identically). Full frames always carry it, a delta is valid only against a
+frame the client holds, and the memo is cleared when a turn ends, so a fence is
+never missing where one was needed. Frames are not dropped: the `base_seq`
+chain is unchanged.
+
+**Paced reveal on the phone.** Providers deliver text in bursts (Muse Spark
+sent a 213-character answer in about 200 ms after 1.7 s of silence), so painting
+on arrival reads as lumps, and a pacer that only drains quickly reads as a fast
+fade-in. `web/src/domain/stream-pacing.ts` reveals at the rate that clears the
+backlog in `REVEAL_TAU_MS` (450 ms), clamped to 80 to 240 characters per second,
+raised so the display is never more than `REVEAL_LAG_CEIL_MS` (1.5 s) behind, and
+to `REVEAL_FINISH_CPS` (360) once the turn has ended. A reply that settles with
+text waiting keeps typing it out, and the saved row that replaces the live row
+continues from where the live one stopped (`leaveHandoff`/`takeHandoff`)
+instead of snapping. Appearance → Streaming → Instant turns it off, and a
+hidden page or reduced motion shows everything at once. Settings → Diagnostics
+→ Technical details shows the measured lag and paint gap ("Reply streaming").
+
+**Following a long reply after a send.** The send anchor holds the sent message
+at the top and the reply grows into the room below. Once the reply outgrows
+that room the view follows it (Auto-scroll "Follow"), unless the reader has
+touched the transcript since the send. Two things broke this when measured in a
+browser: the hold cannot be the signal (it ends when the echo's element is
+swapped for the committed one), and removing the marker shortens the scroll
+area, so the browser clamps `scrollTop` a few pixels and the viewport read that
+as the reader scrolling up. `TranscriptViewport` now ignores an upward scroll
+explained by `scrollHeight` shrinking. Measured on a long Muse Spark reply the
+gap behind the end stayed under about 60 px and ended at 0.
+
+**Lifecycle events are trimmed for the phone.** On a four-tool turn `turn_end`
+was 55 KB, `agent_end` 69 KB and an assistant `message_end` about 10 KB, against
+about 1 KB of content: omp keeps `providerPayload` (the raw provider request,
+13 KB, repeated inside `toolResults` and the message), `toolResults` and the
+whole turn again in `agent_end.messages`, and none of it is read by the phone.
+`trim_for_wire` (in `main.rs`) drops those from the wire copy only; push text,
+abort detection and the session authority still read the event as the child sent
+it. Measured through a remote-style connection (the daemon compresses only for
+clients that arrive with a forwarding header, as through `tailscale serve`), the
+same small turn went from 222 KB to 130 KB of decoded socket traffic and from
+about 284 KB to 209 KB on the wire (one run each).
+
+**"The bottom" is where the content ends.** The send anchor leaves a viewport of
+blank room under the sent message and keeps it after a short reply. Distance
+from the bottom, the Jump to latest button and the follow target were all
+measured to the end of the scroll area, so with a tall history above, a short
+reply showed the button with nothing below, and tapping it scrolled everything
+off the screen into blank room. `contentEnd` in `transcript-viewport.tsx` bounds
+all three by the content's own end.
+
+**The Down button keeps measuring while the reply grows.** Its "far enough to show"
+test (half a viewport plus the composer from the end) ran only on a scroll or a
+resize of the scroller. A reader parked just inside the threshold while a long
+tool run grew the reply below them sent neither, so the gap reached 900 px and the
+button never appeared until they scrolled again. It now also watches the content's
+size.
+
+**A follow-up sent while a reply streams goes after that reply.** omp delivers it
+after the reply it interrupted and writes it there (a reload shows prompt, reply,
+follow-up), but its optimistic echo is appended at send time, so the commit used
+to push the reply after the echo and the live view read follow-up first until the
+chat was reopened. The store records which local echoes exist when a reply starts
+(`streamEchoBaseline`, a set of ids, so no clock is compared), the chat holds back
+any echo that is not in it while the reply is live (a failed send stays visible,
+its Retry is on the echo), and `commitStreamingMessage` inserts the reply before
+those echoes (`midStreamEchoIndex`).
+
 ### Corrections found only by running it
 
 Each of these compiled, read correctly, and was wrong:
@@ -197,7 +290,8 @@ Each of these compiled, read correctly, and was wrong:
   `responseId`; `id` appears on the committed entry. Keying on `id` produced ZERO
   deltas for a whole turn, and the wire measurement could only show their absence,
   never the reason. `/api/status` now names the reason
-  (`delta_built`, `delta_first_frame`, `delta_skip_rewrite`, `delta_skip_no_audience`).
+  (`delta_built`, `delta_first_frame`, `delta_skip_rewrite`, `delta_skip_structure`,
+  `delta_skip_no_audience`).
 - **Client and daemon disagreeing on that key.** The phone derived the chain from
   `message.id`, so every delta looked unknown and triggered a refetch. The A/B's
   text-equivalence check caught it: 4110 chars vs 4049.
@@ -507,6 +601,168 @@ inline transform per frame, which is style (cheap algebra on one property) and
 not layout. The non-zero `layout` counts are first-mount work inside the
 measured window (the drawer builds its list, the sheet builds its body), not
 per-frame layout; a warm measurement would be needed to claim zero.
+
+### Long-running jobs (soak, one browser, one daemon)
+
+Muse Spark through a remote-style connection (forwarding header, so compression
+on), a 390x844 phone viewport at 2x, about 17 minutes of continuous agent work:
+nine large build jobs of 40 to 130 s each (up to 29 tool calls per job, six
+modules and their tests, an SQLite backend, backup and restore), with typing,
+scrolling up and jumping back, a 15 s network cut and a reload in the middle of a
+job. The page held a conversation of 1,300 DOM nodes and about 11,000 px.
+
+| | Measured |
+|---|---|
+| Page JS heap | 16 to 32 MB, no trend |
+| Frames over 33 ms | 1 in over 10,000 (worst 50 ms); no long tasks |
+| Keystroke to painted frame while the agent works | p50 25 ms, p95 32 ms |
+| Socket traffic | about 730 KB for a 2 min, 29-tool job (about 6 KB/s) |
+| Daemon | 17 to 35 MB RSS, mean CPU 0.2% |
+| omp child | 309 to 395 MB RSS, mean CPU 1.6%, peak 33% |
+| Follow after a scroll up and Jump to latest | gap 0 to 2 px, one 81 px blip |
+| 15 s outage | banner within 1 s, view caught up and following within 2 s of the link returning |
+| Reload mid-job | composer in 115 ms, reattached to the running job in 369 ms |
+
+The agent's own work was checked independently (the 78-test suite it left behind
+passed). Two renderer aborts of the test browser (the same instruction in the
+same Chromium build, memory about 300 MB, no symbols available) happened during
+the session and could not be reproduced in four further minutes of the same
+stress with and without the page harness; they are recorded here as unexplained,
+not as a finding about the app.
+
+### Wire diet, the lean stream and the Performance setting
+
+DeepSeek V4.1 Flash on a 25-step shell chain, one phone-sized client, loopback:
+961 KB in 859 frames over 50 s (19 KB/s before compression). Where it went:
+live `bash` output updates 21.6%, `message_update` 13%, watcher `entries` 12%, and
+the three frames each tool result travels in (`message_start`, `message_end`,
+`tool_execution_end`) 28%. Two findings:
+
+- Every bash result carries omp's own execution trace in `details.trace` (about
+  3 KB of nanosecond spans), sent three times per call, and read by nothing on the
+  phone.
+- `get_state` was 54.7 KB (system prompt 27 KB, a tool dump 22 KB, provider
+  compatibility flags 3.7 KB) and the client asks for it three times per chat open.
+  The client reads none of those fields.
+
+Both are now dropped on the daemon for every client (`src/sessions/jsonl/slim.rs`:
+live events through `trim_for_wire`, history and `entries` through `read_forward` /
+`read_backward`, `get_state` replies in `src/server/http/rpc.rs`). A `get_state`
+reply is now 1.6 KB, and a 60-entry history page carries no trace.
+
+**The lean stream** (`lean` socket capability, sent by the app in Data saver) skips
+what a phone cannot show yet, at the frame level in `src/server/ws.rs`:
+
+| Frame | Lean client gets |
+|---|---|
+| `tool_execution_update` (running tool output) | nothing; the finished result arrives in `tool_execution_end` |
+| text delta that moved only thinking text | nothing |
+| text delta that moved text and thinking | the delta without its thinking edit |
+| a conflated (collapsed) frame, a full frame, everything else | exactly what a full client gets |
+
+It is structurally safe: a skipped frame is never one the hub conflated, the chain
+positions of what is skipped are untouched, and the canonical message text always
+arrives in full with `message_end`. Two sockets on one live session, one asking for
+`lean`, received 338 KB against 405 KB over the same 10-step turn: 16% fewer, almost
+all of it live tool output (that turn listed a large directory). The saving scales
+with tool output and thinking; a chat that is mostly prose saves little, and is
+said to.
+
+**Settings → Performance** (`web/src/platform/performance.ts`) is one choice,
+Auto / Saver / Balanced / Max, that sets a profile other modules read when they act:
+
+| | Saver | Balanced | Max |
+|---|---|---|---|
+| Lean stream | yes | no | no |
+| Idle prefetch of the page above | no | yes | yes |
+| Chats kept on the device | 4 (1 MB) | 8 (4 MB) | 24 (16 MB) |
+| Sessions-list poll | 2x slower | as before | as before |
+| Screens preloaded while idle | no | yes | yes |
+
+Balanced is the app as it was. Auto picks Saver on `saveData` or a 2G link,
+Balanced on cellular, 3G or a browser that reports nothing, and Max only on a
+reported 4G link that is not cellular; it follows the browser's `change` event. A
+change takes hold at once on the open chat (a lean change reconnects the socket and
+catches up) and at the next save for the cache. Memory is not part of the profile:
+the in-memory hot cache stays at 8 chats.
+
+The page also shows a data meter (`web/src/platform/data-meter.ts`): bytes received
+on the live socket plus the `Content-Length` of daemon responses, per day for two
+weeks, kept on the device. It undercounts chunked replies and non-ASCII text frames
+and does not see the app's own downloads, so the mobile plan's figure is the one to
+trust for billing.
+
+Not built, on purpose: an optimistic Stop at the moment of sending. A Stop tapped
+before the computer has the message interrupts an idle agent, and the message then
+starts a run anyway, so the tap would silently do nothing. The "Sending…" row
+already says where the message is. Prefetching other chats' transcripts was also
+left out: turning stored entries into rows is entwined with the open chat's state,
+and the on-device cache plus the pointer-down prewarm already open a visited chat
+from memory.
+
+**Perceived speed, from a phone screenshot of a live turn.** An agent that narrates
+each step produced a "Thought" chip, a sentence and a "Worked for 1s" chip per step,
+and the transcript visibly jumped as each arrived. Three changes, checked on a
+12-step narrated run in a 390x844 page:
+
+- A step's thinking now merges into the work chip after its sentence: one chip per
+  step (12 for 12 steps). The old layout showed two per step for a model that thinks
+  before each one, as on the phone; the DeepSeek run here thinks rarely and showed
+  13 chips before, so it does not demonstrate the saving.
+- A live work group opens its preview only after `PREVIEW_AFTER_MS` (2 s) of being
+  seen on this device, measured per response. The steps ran 1 to 2 s, and each used
+  to spring open (200 ms) and shut (175 ms) with everything below it moving. Sampled
+  every 500 ms, the preview changed state 16 times in 24 s with a 1.2 s delay and
+  twice with 2 s. No run with no delay was sampled on this build, so there is no
+  before figure beyond the code path.
+- Text that arrives whole (a reload, a reconnect, a batch) is typed in under 600 ms
+  by the same pacer as streamed text, instead of appearing in one frame. Text that
+  already streamed on this device is never retyped.
+
+### A recorded run, read frame by frame
+
+The three changes above were judged from counts and screenshots, and the live phone still
+flickered. So the next pass recorded a whole run: `tab.recordStart` of a 390x844 page
+through an 8-step narrated turn (DeepSeek V4.1 Flash, throwaway daemon), the video cut
+into frames and compared by pixels, and an in-page probe logging every row mount and
+unmount, the newest row's height and opacity, and `scrollTop`, once per frame. The
+tools are in `scripts/ui/recording/` (method in
+[ui-review.md](../contributing/ui-review.md#a-recorded-run-frame-by-frame-scriptsuirecording)).
+Reading it found what counts had missed, all of it present in the shipped build:
+
+| Found in the recording | Cause | Fix |
+|---|---|---|
+| Every new reply was a 440 px block for a frame or two, then its real 60 to 150 px. The page jumped 350 to 400 px down and back on each arrival, and the follow scroll chased both | `content-visibility: auto` starts a row skipped, standing in for it at `contain-intrinsic-size` (440 px) until the next frame | Rows among the newest three, and arriving rows, are laid out at once |
+| The sent bubble appeared, vanished, faded back in, and did it again when the turn ended | The optimistic echo and its saved copy have different ids, so each swap remounted the row and replayed the entrance; at the end of the turn the user row also changed wrapper type | Rows keep a `slotKey`, the id they had when the swap happened; React keys and the entrance follow it. Every user row has the same owner |
+| At the end of a reply the whole paragraph showed for one frame, vanished, and was typed again from where it had been | The saved row mounts before the live row's cleanup runs, so a handoff left at unmount was never found | The live row records what it has drawn as it draws; the saved row reads that |
+| "Running Running a command…" in a live group's title | The verb was glued onto a label that already held it, while a command's arguments were still arriving | One phrase |
+| (My own) Text that arrives whole was never typed, and the new row's entrance never played | `animate` is worked out in a layout effect, after the row mounted, and the row's memo ignored it | The row compares it; the reveal reads a late arrival before paint |
+
+Same prompt, same model, before and after:
+
+| | Before | After |
+|---|---|---|
+| Rows removed and re-added | 12 | 1 |
+| Placeholder-height frames | 14 | 0 |
+| `scrollTop` jumps over 150 px in one frame | 17 | 0 |
+| Flicker frames in the video (a change undone within three) | 2 | 0 |
+| Frames over 33 ms | 0 | 0 |
+
+A second pass, on a 14-step narrated job, took the rest:
+
+| Found | Change | Measured after |
+|---|---|---|
+| Sending cut to the new message in one frame (540 px in a step) | The send hold eases: each frame closes a fifth of the remaining distance for 420 ms (`hold(..., { ease: true })`), reduced motion keeps the cut | One send scrolled 2490 to 2903 px over 25 frames, no step over 100 px |
+| Twelve narrated steps left twelve sentences and twelve "Worked for" lines | Past six narrated steps in a turn the older ones fold behind one "N earlier steps" line; the newest three stay, a tap opens it in place (`planStepFolds`) | A 12-step turn read as one fold line plus the last two steps |
+| The "new version is ready" banner faded in and out over the transcript, text showing through | The banner moves and scales but never changes opacity | Not re-recorded: the banner did not appear in the second pass |
+| An arriving reply both faded up and typed in | A row whose text types in skips the fade | One motion per arrival |
+| New steps moved a reader who had scrolled up | The fold plan is held while the reader is away from the end; the "N new" pill was already there | A watched row stayed at the same y for a whole 14-step turn |
+
+Still true after both passes: the newest step's group previews until the answer starts
+(the command it ran stays on screen while the model writes the answer), then closes in about
+200 ms. That is the preview doing its job, not a glitch, and it was left alone. A cold open
+(page reloaded into a chat, caches and storage cleared) is one black gap of about 100 ms,
+then the transcript at its end with no jump: nothing to fix there.
 
 ### The worst-phone standard
 

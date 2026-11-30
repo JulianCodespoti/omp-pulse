@@ -213,6 +213,17 @@ test('live reasoning, tools, reconnecting and idle truth remain live while times
   assert.equal(f.status() === null, true);
 });
 
+test('the footer names what the newest block is, not whether the message ever held a thought', async t => {
+  const f = await fixture(t, Object.freeze([message('u', 'user', new Date(980_000))]));
+  const thought = { kind: 'thinking', text: 'Let me look.' }, answer = { kind: 'text', text: 'Reading the file.' };
+  await f.update({ streamingMessage: { ...f.stream(''), parts: [thought, answer] } });
+  assert.equal(f.step(), 'Working…', 'the agent has moved on from its thought to writing');
+  await f.update({ activity: { state: 'thinking', since: 1, turnStartedAt: 1, tools: 0 } });
+  assert.equal(f.step(), 'Working…', 'a stale thinking activity does not outrank the newest block');
+  await f.update({ streamingMessage: { ...f.stream(''), parts: [answer, thought] } });
+  assert.equal(f.step(), 'Thinking…', 'a thought opened after the text is the newest block');
+});
+
 test('first-frame markdown ownership replaces history; further stream-only updates retain it', t => {
   const { createOmpStore, createLastUserMessageAtSelector } = selectorFixture(t), store = createOmpStore();
   const select = createLastUserMessageAtSelector();

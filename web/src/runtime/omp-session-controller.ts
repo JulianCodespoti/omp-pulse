@@ -10,11 +10,13 @@ import { clearAttachmentDrafts } from "./attachment-draft";
 import { clearFileDraftMemory } from "./file-draft";
 import { clearNewSessionDraftMemory } from "./new-session-draft";
 import { prepareForReload } from "./prepare-for-reload";
-import { mergeStreamText } from "../domain/stream-text";
+import { mergeStreamText, mergeStreamThinking, streamedThinking } from "../domain/stream-text";
 import { appendStreamDisplay, replaceStreamDisplay, streamDisplaySnapshot, type StreamDisplay } from "../domain/stream-display";
 import { getAssistantDisplayBoundaries, getRawAssistantText, withRawAssistantText } from "../domain/message-provenance";
 import { acknowledgeNativeSave, usesNativeOutbox } from "./native-outbox";
 import { startVisibleInterval } from "./visible-interval";
+import { noteLive } from "../platform/data-meter";
+import { getPerformance, subscribePerformance } from "../platform/performance";
 import { deliveryFailed } from "./receipt-outcome";
 import {
   createUserMessage,
@@ -355,6 +357,8 @@ interface OpeningHistoryPage {
 interface PendingDelta {
   keep: number | null;
   text: string;
+  /** The frame's `th`: the same suffix edit, applied to the aggregate thinking text. */
+  thinking?: { keep: number | null; text: string };
   generated: number | undefined;
 }
 
@@ -668,6 +672,10 @@ export class OmpSessionController {
   /** The `lastFrameAt` value already probed, so one silence costs one probe. */
   private probedSilenceAt = 0;
   private unsubscribeLink: (() => void) | null = null;
+  private unsubscribePerformance: (() => void) | null = null;
+  private performanceTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Whether the open socket asked for the lean stream (Settings → Performance), to tell when a change needs a new one. */
+  private socketLean = false;
   private offlineTicker: (() => void) | null = null;
   private reconcilingReceipts = false;
   private maintainingPendingSends = false;
@@ -1563,7 +1571,7 @@ export class OmpSessionController {
     this.pauseSessionsPoll();
     if (document.visibilityState === "hidden") return;
     const delay = this.sessionsPollDelay();
-    this.sessionsPollRelaxed = delay > this.sessionsPollIntervalMs;
+    this.sessionsPollRelaxed = delay > this.sessionsPollInterval();
     const timer = window.setTimeout(() => {
       if (this.sessionsTimer !== timer) return;
       this.sessionsTimer = null;
@@ -1579,10 +1587,15 @@ export class OmpSessionController {
 
   private sessionsPollDelay(): number {
     const socket = this.sessionsSocket;
-    if (!socket || socket.readyState !== WebSocket.OPEN) return this.sessionsPollIntervalMs;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return this.sessionsPollInterval();
     const untilStale = STALE_SOCKET_MS - (Date.now() - this.sessionsLastFrameAt);
     // Wake no later than the first evidence that an OPEN socket died silently.
-    return Math.max(this.sessionsPollIntervalMs, Math.min(SESSIONS_FALLBACK_POLL_MS, untilStale));
+    return Math.max(this.sessionsPollInterval(), Math.min(SESSIONS_FALLBACK_POLL_MS * getPerformance().profile.pollScale, untilStale));
+  }
+
+  /** The short cadence, stretched on Data saver. */
+  private sessionsPollInterval(): number {
+    return this.sessionsPollIntervalMs * getPerformance().profile.pollScale;
   }
 
   private pauseSessionsPoll(): void {
@@ -3654,6 +3667,29 @@ export class OmpSessionController {
       if (was !== "live" && kind === "live" && this.activeSession && !this.socketOpen())
         this.reviveSocket(false, true);
     });
+    // A change in Settings → Performance reaches the open chat now, not at its next reconnect.
+    // An automatic link change (2g ↔ 3g flapping on a marginal cellular edge) is debounced so
+    // transient signal drops do not trigger WebSocket reconnect + catch-up storms.
+    this.unsubscribePerformance = subscribePerformance(() => {
+      if (this.performanceTimer !== null) {
+        clearTimeout(this.performanceTimer);
+        this.performanceTimer = null;
+      }
+      const perf = getPerformance();
+      if (!this.activeSession || perf.profile.lean === this.socketLean) return;
+      const apply = () => {
+        this.performanceTimer = null;
+        if (!this.activeSession || getPerformance().profile.lean === this.socketLean) return;
+        this.lastCatchUpAt = 0;
+        this.reviveSocket(true, true);
+        void this.catchUpWithResult("performance");
+      };
+      if (perf.source === "connection") {
+        this.performanceTimer = setTimeout(apply, 10_000);
+      } else {
+        apply();
+      }
+    });
   }
 
   private unbindVisibility(): void {
@@ -3661,6 +3697,12 @@ export class OmpSessionController {
     this.visibilityBound = false;
     this.unsubscribeLink?.();
     this.unsubscribeLink = null;
+    this.unsubscribePerformance?.();
+    this.unsubscribePerformance = null;
+    if (this.performanceTimer !== null) {
+      clearTimeout(this.performanceTimer);
+      this.performanceTimer = null;
+    }
     document.removeEventListener("visibilitychange", this.onVisible);
     window.removeEventListener("focus", this.onVisible);
     window.removeEventListener("online", this.onOnline);
@@ -3721,8 +3763,11 @@ export class OmpSessionController {
     url.searchParams.set("token", this.token);
     url.searchParams.set("releaseId", LOADED_RELEASE_ID);
     url.searchParams.set("protocolVersion", String(CLIENT_PROTOCOL_VERSION));
+    const lean = getPerformance().profile.lean;
+    this.socketLean = lean;
     const caps = ["delta", "bundle"];
     if ("DecompressionStream" in globalThis) caps.splice(1, 0, "defl");
+    if (lean) caps.push("lean");
     url.searchParams.set("caps", caps.join(","));
     // Only the opening socket asks for the short first page; a reconnect's
     // bundle is a catch-up merge and keeps the daemon's default depth.
@@ -3773,6 +3818,7 @@ export class OmpSessionController {
     socket.onmessage = (event) => {
       if (!this.isCurrent(generation, path) || this.socket !== socket) return;
       this.lastFrameAt = Date.now();
+      noteLive(typeof event.data === "string" ? event.data.length : event.data instanceof ArrayBuffer ? event.data.byteLength : 0);
       reportLinkOk();
       this.receiveSocketData(event.data, generation, path, socket);
     };
@@ -4425,9 +4471,13 @@ export class OmpSessionController {
       void this.reloadHistory();
       return;
     }
+    const th = frame.th;
     this.pendingDeltas.push({
       keep: typeof frame.k === "number" ? frame.k : null,
       text: frame.a,
+      thinking: th && typeof th.a === "string"
+        ? { keep: typeof th.k === "number" ? th.k : null, text: th.a }
+        : undefined,
       generated: typeof frame.g === "number" ? frame.g : undefined,
     });
     this.scheduleStreamFlush(generation, path);
@@ -4532,8 +4582,15 @@ export class OmpSessionController {
       buffer = [];
     };
     let generated: number | undefined;
+    // Thinking text lives only in the parts, so it is read out of them on the
+    // first `th` of a flush and edited as a string from there.
+    let thinking: string | null = null;
     for (const delta of deltas) {
       if (delta.generated !== undefined) generated = delta.generated;
+      if (delta.thinking) {
+        thinking ??= streamedThinking(current.parts);
+        thinking = (delta.thinking.keep === null ? thinking : thinking.slice(0, delta.thinking.keep)) + delta.thinking.text;
+      }
       if (delta.keep === null) {
         if (delta.text) buffer.push(delta.text);
       } else {
@@ -4548,12 +4605,13 @@ export class OmpSessionController {
     this.streamDisplay = display;
     this.streamText = display.text;
     this.streamRawText = hasSource ? display.raw : null;
+    const parts = mergeStreamText(current.parts, this.streamText);
     this.store.getState().setStreamingMessage(withRawAssistantText({
       ...current,
       text: this.streamText,
-      parts: mergeStreamText(current.parts, this.streamText),
-      // Thinking and tool-call args never reach the phone as delta text,
-      // so this count is the only sign they are growing (live tokens/s).
+      parts: thinking === null ? parts : mergeStreamThinking(parts, thinking),
+      // Tool-call args never reach the phone as delta text, so this count
+      // is the only sign they are growing (live tokens/s).
       generated: generated ?? current.generated,
     }, this.streamRawText, display.anchors));
   }

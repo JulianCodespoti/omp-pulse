@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 import {bundleDomFixture,createDomFixture,root} from './support/react-dom.mjs';
+import {pastPreviewDelay} from './support/preview-delay.mjs';
 const require=createRequire(resolve(root,'web/package.json'));
 const code=await bundleDomFixture(`
 import {createElement as h,act,useSyncExternalStore} from ${JSON.stringify(require.resolve('react'))};
@@ -24,7 +25,7 @@ async function fixture(t){const dom=createDomFixture(code),w=dom.window,{act,sto
 test('history plus fresh live tool metadata renders the answer once and keeps the tool',async t=>{
  const f=await fixture(t),history=reply('persisted'),tool={kind:'tool',callId:'t1',name:'bash',args:{command:'synthetic command'},state:'ok',output:'fixture output'};
  const live={...reply('live:r1'),parts:[{kind:'text',text},tool]};
- await f.set({messages:[history],streamingMessage:live});assert.equal(f.count(),1);assert.match(f.w.document.querySelector('[data-live]').textContent,/synthetic command/);
+ await f.set({messages:[history],streamingMessage:live});assert.equal(f.count(),1);await pastPreviewDelay(f.act);assert.match(f.w.document.querySelector('[data-live]').textContent,/synthetic command/);
  assert.equal(f.store.getState().streamingMessage.text,text);await f.set({messages:[{...history,parts:live.parts}]});assert.equal(f.count(),1);assert.equal(f.w.document.querySelector('[data-live]') === null, true);
 });
 test('error-only live projection remains visible without a second answer',async t=>{

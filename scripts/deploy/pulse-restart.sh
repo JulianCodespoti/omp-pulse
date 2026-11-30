@@ -114,6 +114,22 @@ require_built_executable() {
   fi
 }
 
+# The service may run another checkout's cargo output directly (a systemd
+# drop-in pointing ExecStart at a feature worktree). Copying this checkout's
+# build over it silently swaps branches: a public-main deploy (2026-11-23)
+# overwrote the feat/tern-parity daemon this way, the desktop link endpoint
+# vanished with it, and every phone send to a desktop-owned chat was refused.
+# Only an installed copy (outside any target/ directory) is ours to replace.
+require_own_service_target() {
+  case "$PULSE_EXE" in
+  "$BUILT_EXE") return 0 ;;
+  */target/release/omp-pulse | */target/*/release/omp-pulse)
+    echo "the service runs another checkout's build ($PULSE_EXE), not this one ($BUILT_EXE); deploy from that checkout, or point the service at this build" >&2
+    return 1
+    ;;
+  esac
+}
+
 # Fail closed unless the daemon explicitly reports the complete list of busy
 # daemon-hosted turns. Missing fields, malformed JSON, and transport failures
 # are not evidence that it is safe to restart.
@@ -207,6 +223,7 @@ if [ "$MODE" = run ]; then
   require_build_endpoint || exit 1
   require_built_executable || exit 1
   safe_service_target || exit 1
+  require_own_service_target || exit 1
   INITIAL_SCOPE="$PULSE_SCOPE"
   INITIAL_UNIT="$PULSE_UNIT"
   INITIAL_EXE="$PULSE_EXE"
@@ -320,6 +337,7 @@ fi
 require_built_executable || { echo "build first (scripts/deploy/pulse-deploy.sh --no-restart)" >&2; exit 1; }
 want="$(require_built_release)" || exit 1
 require_build_endpoint || exit 1
+require_own_service_target || exit 1
 if [ "$FORCE" -eq 0 ] && [ "$want" = "$(live_release || true)" ]; then
   if [ "$(phone_live_release || true)" = "$want" ]; then
     echo "release $want is already live locally and at the phone endpoint; nothing to do"

@@ -450,13 +450,15 @@ function BannerRow({
       className={cn(
         "pointer-events-auto mx-auto w-fit max-w-full touch-none select-none",
         bannerAt === "bottom" && "fixed inset-x-3 bottom-[calc(env(safe-area-inset-bottom)+1rem)]",
-        "transition-[opacity,translate,scale] motion-reduce:translate-y-0 motion-reduce:scale-100",
+        // Position and scale only, never opacity: a half-faded pill let the transcript's text show
+        // through it while it came and went (and it overlaps the first lines by design).
+        "transition-[translate,scale] motion-reduce:translate-y-0 motion-reduce:scale-100",
         // DeepSeek's toast pop: 150ms in, 150ms out. The 520ms spring
         // outlived the message it was introducing.
         exiting
-          ? "opacity-0 duration-150 ease-[var(--ease-smooth)]"
+          ? cn("scale-90 duration-150 ease-[var(--ease-smooth)]", bannerAt === "top" ? "-translate-y-3" : "translate-y-3")
           : "duration-[150ms] ease-[var(--ease-position)]",
-        entered ? "translate-y-0 scale-100 opacity-100" : cn("scale-90 opacity-0", bannerAt === "top" ? "-translate-y-3" : "translate-y-3"),
+        entered && !exiting ? "translate-y-0 scale-100" : cn("scale-90", bannerAt === "top" ? "-translate-y-3" : "translate-y-3"),
       )}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}

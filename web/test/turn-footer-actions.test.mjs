@@ -59,6 +59,21 @@ test('without a stall the footer shows only the step, and a retry (no activityAt
   assert.doesNotMatch(byId('turn-footer').textContent, /Taking longer/);
 });
 
+test('a stopped reply says so even when a work group above already shows the duration', async (t) => {
+  const { f, byId } = fixture(t);
+  const at = Date.now();
+  await f.act(async () => { f.mount({ running: false, stopped: true, durationShown: true, startedAt: at - 9_000, endedAt: at }); });
+  assert.equal(byId('turn-footer').getAttribute('data-state'), 'stopped');
+  assert.equal(byId('turn-duration').textContent.trim(), 'Stopped');
+});
+
+test('a finished reply under a work group that shows the duration does not repeat it', async (t) => {
+  const { f, byId } = fixture(t);
+  const at = Date.now();
+  await f.act(async () => { f.mount({ running: false, durationShown: true, startedAt: at - 9_000, endedAt: at }); });
+  assert.equal(byId('turn-duration'), null);
+});
+
 async function open(w, f, trigger) {
   await f.act(async () => {
     for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {

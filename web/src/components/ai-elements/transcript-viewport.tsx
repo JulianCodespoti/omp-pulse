@@ -76,6 +76,10 @@ const HOLD_MS = 600;
 const HOLD_DRIFT_PX = 0.5;
 /** A hold ends once the scroll height has not changed for this many frames (rows above the view re-measure over several). */
 const HOLD_STABLE_FRAMES = 8;
+/** A hold that eases in takes this long at most; after it, the target is placed exactly. */
+const HOLD_EASE_MS = 420;
+/** Share of the remaining distance an easing hold covers per 60 fps frame: about 250 ms to be within a pixel or two of a 500 px move. */
+const HOLD_EASE_RATE = 0.2;
 /** A row that moved by less than this against the reader's own scrolling is rounding, not layout. */
 const PLACE_DRIFT_PX = 0.5;
 /** Frames without a scroll or a layout shift before the place-keeper stops asking for frames. */
@@ -158,7 +162,7 @@ export interface TranscriptViewport {
   /** A program write: never read as the reader scrolling, never changes the mode. `smooth` uses the browser's smooth scroll and ignores its scroll events for lock decisions until `scrollend` (or 700 ms). */
   scrollTo(top: number, options?: { smooth?: boolean }): void;
   /** Keep `target` at `offsetPx` from the scroller's top edge while layout settles. See the rules at the top of this file. */
-  hold(target: Element, offsetPx: number, options?: { maxMs?: number; persistent?: boolean }): { cancel(): void; done: Promise<void> };
+  hold(target: Element, offsetPx: number, options?: { maxMs?: number; persistent?: boolean; ease?: boolean }): { cancel(): void; done: Promise<void> };
 }
 
 interface Snapshot {
@@ -179,6 +183,10 @@ interface ActiveHold {
   goal: number;
   readonly persistent: boolean;
   readonly deadline: number;
+  /** While `performance.now()` is before this, the hold travels to its goal over several frames instead of one. 0: not easing. */
+  readonly easeUntil: number;
+  /** When the hold last wrote, for scaling an easing step by the real frame gap. */
+  lastWrite: number;
   /** scrollTop after the hold's own last write (or last observation): anything else is somebody else moving the view. */
   lastTop: number;
   lastHeight: number;
@@ -252,9 +260,26 @@ function offsetOf(target: Element, scroller: HTMLElement): number {
   return target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
 }
 
+/**
+ * Where the content ends, from the scroller's top. The scroll area can end well
+ * beyond it: the send anchor leaves a viewport of room under the sent message so
+ * it can rest at the top, and that room stays after a short reply. It scrolls but
+ * holds nothing, so measuring "the bottom" to it showed Jump to latest with the
+ * whole reply in view, and tapping it scrolled the reply off the screen into a
+ * blank one. A box with no layout (zero) says nothing, and the area's own end applies.
+ */
+function contentEnd(scroller: HTMLElement, content: HTMLElement | null): number {
+  const end = scroller.scrollHeight;
+  if (!content) return end;
+  const box = content.getBoundingClientRect();
+  if (box.height <= 0) return end;
+  const bottom = box.bottom - scroller.getBoundingClientRect().top + scroller.scrollTop;
+  return bottom > 0 && bottom < end ? Math.ceil(bottom) : end;
+}
+
 /** The spring's goal. One short of the true end, as the library has it, so sub-pixel scroll sizes still arrive. */
-function targetTop(scroller: HTMLElement): number {
-  return scroller.scrollHeight - 1 - scroller.clientHeight;
+function targetTop(scroller: HTMLElement, content: HTMLElement | null): number {
+  return contentEnd(scroller, content) - 1 - scroller.clientHeight;
 }
 
 /**
@@ -294,6 +319,8 @@ class ViewportEngine {
   private scrollerHeight: number | undefined;
   private contentHeight: number | undefined;
   private committedScrollHeight: number | undefined;
+  /** `scrollHeight` as of the last scroll event or content resize: what a clamp is measured against. */
+  private scrollHeightSeen = 0;
   private openingUntil = 0;
   private populatedSeen = false;
   /** `undefined` = legacy/unspecified (spring after openingUntil); `false` = idle/static (always pin synchronously). */
@@ -305,6 +332,8 @@ class ViewportEngine {
   private resizeTicket = 0;
   private smoothing = false;
   private smoothTimer: number | null = null;
+  private scrollDecisionTimer: number | null = null;
+  private scrollDecision: { startTop: number; endTop: number; shrinkPx: number } | null = null;
 
   private activeHold: ActiveHold | null = null;
 
@@ -346,7 +375,7 @@ class ViewportEngine {
 
   readonly distanceFromBottom = (): number => {
     const el = this.scrollRef.current;
-    return el ? Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop) : 0;
+    return el ? Math.max(0, contentEnd(el, this.contentEl) - el.clientHeight - el.scrollTop) : 0;
   };
 
   readonly release = (by: ReleaseBy = "program"): void => {
@@ -387,7 +416,7 @@ class ViewportEngine {
   readonly hold = (
     target: Element,
     offsetPx: number,
-    options: { maxMs?: number; persistent?: boolean } = {},
+    options: { maxMs?: number; persistent?: boolean; ease?: boolean } = {},
   ): { cancel(): void; done: Promise<void> } => {
     this.endHold();
     const el = this.scrollRef.current;
@@ -398,6 +427,8 @@ class ViewportEngine {
       goal: offsetPx,
       persistent: options.persistent === true,
       deadline: performance.now() + (options.maxMs ?? HOLD_MS),
+      easeUntil: options.ease === true && !prefersReducedMotion() ? performance.now() + HOLD_EASE_MS : 0,
+      lastWrite: performance.now(),
       lastTop: el.scrollTop,
       lastHeight: el.scrollHeight,
       stableFrames: 0,
@@ -410,7 +441,8 @@ class ViewportEngine {
       for (const stop of stops) stop();
     };
     this.activeHold = hold;
-    this.correct(hold, el);
+    // An easing hold sets off from the next frame: its first step is a fraction of the distance, not all of it.
+    if (hold.easeUntil === 0) this.correct(hold, el);
     hold.frame = this.frame(this.holdTick);
     return { cancel: () => this.endHold(hold), done: promise };
   };
@@ -549,7 +581,7 @@ class ViewportEngine {
 
   private pinEnd(): void {
     const el = this.scrollRef.current;
-    if (el) this.write(el.scrollHeight - el.clientHeight);
+    if (el) this.write(contentEnd(el, this.contentEl) - el.clientHeight);
   }
 
   // ---- The spring ----------------------------------------------------------
@@ -569,7 +601,7 @@ class ViewportEngine {
     const now = performance.now();
     const delta = (now - (this.lastTick ?? now)) / SIXTY_FPS_INTERVAL_MS;
     this.lastTick = now;
-    const target = targetTop(el);
+    const target = targetTop(el, this.contentEl);
     const top = el.scrollTop;
     if (top < target) {
       if (this.forceInstant || now < this.openingUntil || prefersReducedMotion()) {
@@ -602,7 +634,7 @@ class ViewportEngine {
   }
 
   private resolveIfArrived(el: HTMLElement): boolean {
-    if (el.scrollTop < targetTop(el)) return false;
+    if (el.scrollTop < targetTop(el, this.contentEl)) return false;
     this.resolveArrivals(true);
     return true;
   }
@@ -616,11 +648,35 @@ class ViewportEngine {
 
   // ---- Holds ---------------------------------------------------------------
 
-  private correct(hold: ActiveHold, el: HTMLElement): void {
+  /** Returns true when a correction was written (drift exceeded sub-pixel tolerance). */
+  private correct(hold: ActiveHold, el: HTMLElement): boolean {
     const drift = offsetOf(hold.target, el) - hold.goal;
-    if (Math.abs(drift) < HOLD_DRIFT_PX) return;
-    this.write(el.scrollTop + drift);
+    if (Math.abs(drift) < HOLD_DRIFT_PX) return false;
+    const now = performance.now();
+    if (hold.easeUntil > now) {
+      // A long way to go: cover a share of it per frame scaled to real elapsed time
+      // so 120 Hz and 60 Hz panels travel at the exact same wall-clock speed, while
+      // capping a stalled frame at 4 steps so a hitch still glides instead of snapping.
+      const elapsedFrames = Math.min(4, Math.max(0.05, (now - hold.lastWrite) / SIXTY_FPS_INTERVAL_MS));
+      const share = 1 - Math.pow(1 - HOLD_EASE_RATE, elapsedFrames);
+      const step = drift * share;
+      this.write(el.scrollTop + (Math.abs(step) < 1 ? Math.sign(drift) : step));
+    } else {
+      this.write(el.scrollTop + drift);
+    }
+    hold.lastWrite = now;
     hold.lastTop = el.scrollTop;
+    return true;
+  }
+
+  /** Resume a parked persistent hold when layout, scroll, or touch activity arrives. */
+  private wakeHold(): void {
+    const hold = this.activeHold;
+    if (!hold) return;
+    hold.stableFrames = 0;
+    if (hold.frame === null && this.scrollRef.current) {
+      hold.frame = this.frame(this.holdTick);
+    }
   }
 
   private readonly holdTick = (): void => {
@@ -633,6 +689,7 @@ class ViewportEngine {
       return;
     }
     const top = el.scrollTop;
+    let moved = false;
     if (this.touching || (!this.smoothing && top !== hold.lastTop)) {
       // A finger is down, or the view moved by something other than this hold's
       // own write: the reader, a fling, or native scroll anchoring. Take where
@@ -640,17 +697,27 @@ class ViewportEngine {
       // against a finger was the 964 px yank when an older page landed.
       hold.goal = offsetOf(hold.target, el);
       hold.lastTop = top;
+      moved = true;
     } else if (this.smoothing) {
       // Our own smooth scroll is travelling; correct what is left when it lands.
       hold.lastTop = top;
+      moved = true;
     } else {
-      this.correct(hold, el);
+      moved = this.correct(hold, el);
     }
+    const now = performance.now();
     const height = el.scrollHeight;
-    hold.stableFrames = height === hold.lastHeight ? hold.stableFrames + 1 : 0;
+    const easing = hold.easeUntil > now;
+    hold.stableFrames = !moved && !easing && height === hold.lastHeight ? hold.stableFrames + 1 : 0;
     hold.lastHeight = height;
-    if (!hold.persistent && (hold.stableFrames >= HOLD_STABLE_FRAMES || performance.now() >= hold.deadline)) {
+    if (!hold.persistent && (hold.stableFrames >= HOLD_STABLE_FRAMES || now >= hold.deadline)) {
       this.endHold(hold);
+      return;
+    }
+    // A persistent hold (SendAnchor) stays armed until interrupted or cancelled,
+    // but parks its rAF loop once eased and settled instead of spinning at 60–120 Hz
+    // while idle. Layout, scroll, and touch callbacks wake it immediately via `wakeHold()`.
+    if (hold.persistent && !this.touching && !this.smoothing && hold.stableFrames >= HOLD_STABLE_FRAMES) {
       return;
     }
     hold.frame = this.frame(this.holdTick);
@@ -706,6 +773,8 @@ class ViewportEngine {
     this.timers.clear();
     this.smoothTimer = null;
     this.smoothing = false;
+    this.scrollDecisionTimer = null;
+    this.scrollDecision = null;
     this.resizing = false;
     this.placeFrame = null;
     this.place = null;
@@ -738,23 +807,47 @@ class ViewportEngine {
     const ignored = this.ignoreTop;
     this.lastTop = top;
     this.ignoreTop = undefined;
+    // A scroll area that got shorter clamps scrollTop upward, and not only when the
+    // content resized: the send anchor's end marker (absolute, so invisible to the
+    // content observer) is taken away while a reply grows, and its clamp arrived
+    // here a tick after the view had been told to follow. Read as the reader
+    // scrolling up, it freed the view and the reply ran off the bottom.
+    const height = el.scrollHeight;
+    const shrinkPx = Math.max(0, this.scrollHeightSeen - height);
+    this.scrollHeightSeen = height;
     this.measureNear();
     this.watchPlace();
     // Our own write, or the native smooth scroll we started, is not the reader.
     if (top === ignored || this.smoothing) return;
+    this.wakeHold();
     // A scroll event can arrive before the ResizeObserver callback for the layout
     // that caused it (https://github.com/WICG/resize-observer/issues/25), so the
-    // decision waits a tick. Only UP is suspect inside a resize window: content
-    // that shrinks clamps scrollTop upward. A downward move is the reader's (or
-    // an anchoring jump far from the end), and while a reply streams the window
-    // never closes, so ignoring it too would make returning to the end impossible.
-    this.timer(() => {
-      if (top < previous) {
-        if (!this.resizing) this.apply({ kind: "reader-up" });
-      } else if (top > previous) {
-        this.apply({ kind: "reader-down" });
-      }
-    }, 1);
+    // decision waits a tick. Coalesced into ONE pending timer instead of spawning
+    // a fresh closure/timer on every 120 Hz scroll event during a fling.
+    // Only UP is suspect inside a resize window or clamp: content that shrinks by
+    // `shrinkPx` clamps `scrollTop` upward by at most `shrinkPx`, whereas a user
+    // swiping further up than the shrink is a real reader-up.
+    if (this.scrollDecision === null) {
+      this.scrollDecision = { startTop: previous, endTop: top, shrinkPx };
+    } else {
+      this.scrollDecision.endTop = top;
+      this.scrollDecision.shrinkPx += shrinkPx;
+    }
+    if (this.scrollDecisionTimer === null) {
+      this.scrollDecisionTimer = this.timer(() => {
+        this.scrollDecisionTimer = null;
+        const pending = this.scrollDecision;
+        this.scrollDecision = null;
+        if (!pending) return;
+        if (pending.endTop < pending.startTop) {
+          const upPx = pending.startTop - pending.endTop;
+          const clamped = pending.shrinkPx > 0 && upPx <= pending.shrinkPx + 2;
+          if (!this.resizing && !clamped) this.apply({ kind: "reader-up" });
+        } else if (pending.endTop > pending.startTop) {
+          this.apply({ kind: "reader-down" });
+        }
+      }, 1);
+    }
   };
 
   private readonly onScrollEnd = (): void => {
@@ -781,6 +874,7 @@ class ViewportEngine {
     if (!el) return;
     this.gesture();
     this.touching = event.touches.length > 0;
+    this.wakeHold();
     const touch = event.touches[0];
     this.drag =
       touch && event.touches.length === 1
@@ -807,6 +901,7 @@ class ViewportEngine {
   private readonly onTouchEnd = (event: TouchEvent): void => {
     this.touching = event.touches.length > 0;
     if (!this.touching) this.drag = null;
+    this.wakeHold();
   };
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
@@ -857,6 +952,7 @@ class ViewportEngine {
     const el = this.scrollRef.current;
     if (!entry || !el) return;
     this.watchPlace(true);
+    this.wakeHold();
     // The border box, so padding counts: the composer's height lands in the content's padding-bottom.
     const height = entry.borderBoxSize[0].blockSize;
     const populated = height > 0 || el.scrollHeight > el.clientHeight || this.contentEl?.querySelector(PLACE_ROW) !== null;
@@ -866,6 +962,7 @@ class ViewportEngine {
     const difference = height - (this.contentHeight ?? height);
     this.contentHeight = height;
     this.committedScrollHeight = el.scrollHeight;
+    this.scrollHeightSeen = el.scrollHeight;
     this.openResizeWindow();
     const now = performance.now();
     if (first || firstPopulated) {
@@ -948,6 +1045,7 @@ class ViewportEngine {
     const hold = this.activeHold;
     if (hold) {
       if (!this.touching) this.correct(hold, el);
+      this.wakeHold();
     } else if (
       this.mode.kind === "following" ||
       // Judged with the height from BEFORE the change: measured afterwards, a
@@ -1008,7 +1106,10 @@ class ViewportEngine {
     this.contentEl = el;
     this.contentObserver = new ResizeObserver(this.onContentResize);
     this.contentObserver.observe(el, { box: "border-box" });
-    this.contentMutations = new MutationObserver(() => this.watchPlace(true));
+    this.contentMutations = new MutationObserver(() => {
+      this.watchPlace(true);
+      this.wakeHold();
+    });
     this.contentMutations.observe(el, { childList: true, subtree: true });
   };
 

@@ -8,7 +8,9 @@ import {
   type ExtensionFeedback as FeedbackState,
   type ExtensionNotice,
 } from "../../runtime/extension-feedback";
+import { parseNarration, NARRATION_WIDGET_KEY } from "../../runtime/narration";
 import { Notice } from "../ui/Notice";
+import { NarrationCard } from "./Narration";
 import { PluginNodeView } from "../plugins/NodeView";
 import { usePluginSlot } from "../plugins/use-plugin-host";
 
@@ -219,28 +221,32 @@ export function ExtensionFeedback({
           </div>
         </details>
       ) : null}
-      {widgets.map(widget => (
-        <details key={widget.key} className="rounded-lg bg-surface-1 px-3 text-muted-foreground">
-          <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 break-words py-2 leading-6">
-            <span className="min-w-0 flex-1">{widget.key}</span>
-            {onDismissWidget ? (
-              <button
-                type="button"
-                aria-label={`Dismiss widget ${widget.key}`}
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onDismissWidget(widget.key);
-                }}
-                className={MINI_DISMISS}
-              >
-                <XIcon aria-hidden className="size-4" />
-              </button>
-            ) : null}
-          </summary>
-          <pre className="mb-2 mt-1 whitespace-pre-wrap break-words font-sans text-foreground">{widget.lines.join("\n")}</pre>
-        </details>
-      ))}
+      {widgets.map(widget => {
+        const narration = widget.key === NARRATION_WIDGET_KEY ? parseNarration(widget.lines) : null;
+        if (narration) return <NarrationCard key={widget.key} narration={narration} onDismiss={onDismissWidget ? () => onDismissWidget(widget.key) : undefined} />;
+        return (
+          <details key={widget.key} className="rounded-lg bg-surface-1 px-3 text-muted-foreground">
+            <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 break-words py-2 leading-6">
+              <span className="min-w-0 flex-1">{widget.key}</span>
+              {onDismissWidget ? (
+                <button
+                  type="button"
+                  aria-label={`Dismiss widget ${widget.key}`}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onDismissWidget(widget.key);
+                  }}
+                  className={MINI_DISMISS}
+                >
+                  <XIcon aria-hidden className="size-4" />
+                </button>
+              ) : null}
+            </summary>
+            <pre className="mb-2 mt-1 whitespace-pre-wrap break-words font-sans text-foreground">{widget.lines.join("\n")}</pre>
+          </details>
+        );
+      })}
     </section>
   );
 }

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { bundleDomFixture, createDomFixture, root } from './support/react-dom.mjs';
+import { pastPreviewDelay } from './support/preview-delay.mjs';
 import { pluginHostStub } from './support/plugin-host-stub.mjs';
 
 const require = createRequire(resolve(root, 'web/package.json'));
@@ -151,7 +152,9 @@ test("a turn's edit summary repeating a claimed call does not draw its card a se
 });
 
 test('a live Summary-mode run shows the plugin card in the flow, beside the rail rather than inside it', async t => {
-  const { q, retained } = await fixture(t, 'mountLiveClaimed');
+  const { act, q, retained } = await fixture(t, 'mountLiveClaimed');
+  // A live group opens its body only after a short delay (work-timing.ts); the title alone shows until then.
+  await pastPreviewDelay(act);
   assert.equal(q("[data-testid='work-rail']").length, 1);
   const cards = q("[data-testid='plugin-tool-card']");
   assert.equal(cards.length, 1);

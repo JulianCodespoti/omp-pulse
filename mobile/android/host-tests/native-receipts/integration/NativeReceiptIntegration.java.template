@@ -449,6 +449,10 @@ final class NativeOutbox {
         newer=snapshot(); check("terminal evidence ignores current-revision nonterminal",applyReceipt(CONTEXT,TOKEN,ORIGIN,intent(),envelope("running"))==null && snapshot().equals(newer));
         check("terminal evidence ignores delayed local error",!markIfCurrent(CONTEXT,TOKEN,ORIGIN,intent(),"failed","late") && snapshot().equals(newer));
         check("conflicting terminal observation preserves existing terminal",applyReceipt(CONTEXT,TOKEN,ORIGIN,intent(),envelope("failed"))==null && snapshot().equals(newer));
+        reset(); seed("uncertain",false,false); applyReceipt(CONTEXT,TOKEN,ORIGIN,intent(),envelope("running")); StoredIntent held=intent(); String settled=snapshot();
+        check("a status read that confirms the stored evidence writes nothing, so Remove's fence stays valid",applyReceipt(CONTEXT,TOKEN,ORIGIN,held,envelope("running"))!=null && snapshot().equals(settled) && intent().revision==held.revision);
+        reset(); seed("uncertain",false,false); markIfCurrent(CONTEXT,TOKEN,ORIGIN,intent(),"uncertain","lost"); held=intent(); settled=snapshot();
+        check("re-marking the state and reason a row already carries writes nothing",markIfCurrent(CONTEXT,TOKEN,ORIGIN,held,"uncertain","lost") && snapshot().equals(settled) && intent().revision==held.revision);
         reset(); seed("uncertain",false,false); applyReceipt(CONTEXT,TOKEN,ORIGIN,intent(),envelope(ID,CANONICAL,"running",200,500,true));
         check("clock rollback terminal settles current revision",applyReceipt(CONTEXT,TOKEN,ORIGIN,intent(),envelope(ID,CANONICAL,"completed",200,100,true))!=null && intent().state.equals("completed"));
         reset(); seed("uncertain",false,false); original=intent(); DB.tables.get("commands").clear();

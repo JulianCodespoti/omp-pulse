@@ -240,6 +240,34 @@ test('a scroll event that moved up inside a resize window is the layout, not the
   assert.equal(f.viewport().isFollowing(),false,'once the window has closed, up is the reader again');
 });
 
+test('a clamp from the scroll area getting shorter with no content resize is not the reader either',async t=>{
+  const f=await open(t,{scrollTop:1400});
+  await f.scrollEvent(1400);
+  // The send anchor's end marker is taken away: the content observer sees nothing,
+  // scrollHeight drops and the browser clamps scrollTop a few pixels up.
+  await f.act(async()=>{
+    f.geometry.scrollHeight=1980;
+    f.scroller.scrollTop=1380;
+    f.scroller.dispatchEvent(new f.w.Event('scroll'));
+    await f.frames(15);
+  });
+  assert.equal(f.viewport().isFollowing(),true,'a clamp is not the reader');
+  await f.scrollEvent(1000);
+  assert.equal(f.viewport().isFollowing(),false,'the next upward scroll is the reader again');
+});
+
+test('the blank room under a short reply is not the bottom: no distance to it, and jumping ends at the content',async t=>{
+  // The send anchor keeps a viewport of room under the sent message, so the scroll
+  // area (3000) runs past where the content (2000) ends.
+  const f=await open(t,{scrollTop:1500,scrollHeight:3000,clientHeight:600});
+  f.content.getBoundingClientRect=()=>({top:-f.scroller.scrollTop,bottom:2000-f.scroller.scrollTop,height:2000});
+  assert.equal(f.viewport().distanceFromBottom(),0,'the content already ends inside the view');
+  f.scroller.scrollTop=800;
+  assert.equal(f.viewport().distanceFromBottom(),600,'measured to the content, not to the room');
+  await f.act(async()=>{await f.viewport().follow('instant')});
+  assert.equal(f.scroller.scrollTop,1400,'the content ends at the bottom of the view, not in blank room');
+});
+
 test('a program scrollTo is not the reader: it neither frees nor re-locks',async t=>{
   const f=await open(t,{scrollTop:1400});
   await f.scrollEvent(1400);
@@ -352,6 +380,25 @@ test('a hold adopts a view somebody else moved instead of pulling it back',async
   assert.equal(f.scroller.scrollTop,260,'writing the old offset back is the 964 px yank');
 });
 
+test('an easing hold travels to its goal over several frames and then places it exactly; a plain hold goes at once',async t=>{
+  const plain=await open(t,{scrollTop:0});
+  await plain.act(async()=>plain.viewport().release('reader'));
+  const plainRow=stubRow(plain).row;
+  plain.viewport().hold(plainRow,100,{persistent:true});
+  assert.equal(plain.scroller.scrollTop,200,'the row is 300 from the top and wants 100: 200 in one write');
+  const f=await open(t,{scrollTop:0});
+  await f.act(async()=>f.viewport().release('reader'));
+  const {row}=stubRow(f);
+  f.viewport().hold(row,100,{persistent:true,ease:true});
+  assert.equal(f.scroller.scrollTop,0,'it sets off on the next frame, not in this one');
+  const seen=[];
+  for(let i=0;i<4;i++){await f.act(async()=>{await f.frames(20)});seen.push(f.scroller.scrollTop)}
+  assert.ok(seen[0]>0&&seen[0]<200,`the first steps are part of the way: ${seen}`);
+  assert.ok(seen.every((top,i)=>i===0||top>=seen[i-1]),`never backwards: ${seen}`);
+  await f.act(async()=>{await f.frames(600)});
+  assert.ok(Math.abs(f.scroller.scrollTop-200)<=1,`then where a plain hold puts it, to the pixel: ${f.scroller.scrollTop}`);
+});
+
 test('a finger on the scroller keeps a hold from writing, and what it adopts becomes the goal',async t=>{
   const f=await open(t,{scrollTop:200});
   await f.act(async()=>f.viewport().release('reader'));
@@ -411,4 +458,34 @@ test('unmounting leaves no frame, timer or listener, and settles what was pendin
   assert.equal(own.length,0,'no listener');
   assert.equal(await following,false,'a follow that never arrived is settled, not left hanging');
   await held.done;
+});
+
+test('a persistent hold parks its rAF loop once settled and wakes on resize',async t=>{
+  const f=await open(t,{scrollTop:0});
+  await f.act(async()=>f.viewport().release('reader'));
+  const {row,layoutGrowsAbove}=stubRow(f);
+  f.viewport().hold(row,100,{persistent:true});
+  assert.equal(f.scroller.scrollTop,200);
+  await f.act(async()=>{await f.frames(250)});
+  assert.equal(f.pending.frames.size,0,'a settled persistent hold must not spin rAF while idle');
+  layoutGrowsAbove(60);
+  await f.act(async()=>{
+    f.ro.fire(f.content,f.geometry.scrollHeight);
+    await f.frames(60);
+  });
+  assert.equal(f.scroller.scrollTop,260,'resizing wakes the parked hold and restores the anchor');
+  await f.act(async()=>{await f.frames(250)});
+  assert.equal(f.pending.frames.size,0,'and it parks again once layout settles');
+});
+
+test('an upward scroll much larger than a tiny shrink still frees the view',async t=>{
+  const f=await open(t,{scrollTop:1400});
+  await f.scrollEvent(1400);
+  await f.act(async()=>{
+    f.geometry.scrollHeight=1998;
+    f.scroller.scrollTop=1100;
+    f.scroller.dispatchEvent(new f.w.Event('scroll'));
+    await f.frames(15);
+  });
+  assert.equal(f.viewport().isFollowing(),false,'a 300 px upward scroll is not explained by a 2 px shrink');
 });

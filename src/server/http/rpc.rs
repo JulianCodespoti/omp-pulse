@@ -558,7 +558,12 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
             .or_else(|| session_owner(&state, &session).map(|owner| owner.pid));
         if let Some(owner_pid) = owner_pid {
             return match crate::omp::desktop::call(&session, owner_pid, cmd, params.clone()).await {
-                Ok(response) => ok(response),
+                Ok(mut response) => {
+                    if cmd == "get_state" {
+                        jsonl::slim::slim_state(&mut response);
+                    }
+                    ok(response)
+                }
                 Err(e) => err(&e),
             };
         }
@@ -709,7 +714,10 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
     };
     match state.children.rpc(&session, cmd, child_params).await {
         Ok(data) => {
-            let model_data = if data.is_null() { json!({}) } else { data };
+            let mut model_data = if data.is_null() { json!({}) } else { data };
+            if cmd == "get_state" {
+                jsonl::slim::slim_state(&mut model_data);
+            }
             let Some(level) = requested_thinking else {
                 return ok(json!({ "ok": true, "data": model_data }));
             };
@@ -720,7 +728,8 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
             {
                 Ok(_) => match state.children.rpc(&session, "get_state", json!({})).await {
                     Ok(actual) => {
-                        let actual = if actual.is_null() { json!({}) } else { actual };
+                        let mut actual = if actual.is_null() { json!({}) } else { actual };
+                        jsonl::slim::slim_state(&mut actual);
                         if actual
                             .get("configuredThinkingLevel")
                             .or_else(|| actual.get("thinkingLevel"))

@@ -41,6 +41,7 @@ import { consumeNewChatLink, readDeepLink, readNewChatLink } from "./deep-link";
 import { Notices, showToast } from "./Notices";
 import { updateClientNow } from "./update-client";
 import { importChatScreen, preloadChat } from "./chat-chunk";
+import { getPerformance } from "../platform/performance";
 import { useStoreValue } from "./store-hooks";
 import { useOpenChatReadState } from "./read-state";
 import { NativeUpgradeBoundary } from "./NativeUpgradeBoundary";
@@ -250,7 +251,7 @@ export function App() {
   // idle so the push slides in a rendered screen, not a blank page that
   // fills in a frame later.
   useEffect(() => {
-    if (!nativeReady) return;
+    if (!nativeReady || !getPerformance().profile.preloadChunks) return;
     const preload = () => {
       preloadChat();
       void SettingsScreen.preload().catch(() => undefined);

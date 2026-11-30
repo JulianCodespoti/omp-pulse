@@ -111,19 +111,23 @@ export interface UndoableDiscard {
 export function useUndoableDiscard(): UndoableDiscard {
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
   const timers = useRef(new Map<string, { timer: number; fire: () => void }>());
+  const commit = useCallback(() => {
+    for (const { timer, fire } of [...timers.current.values()]) { window.clearTimeout(timer); fire(); }
+  }, []);
+  // The owner going away always commits what is waiting. The page-level listeners exist only while
+  // something is: every user row in the transcript owns one of these, and almost none ever discards.
+  useEffect(() => commit, [commit]);
+  const waiting = hidden.size > 0;
   useEffect(() => {
-    const commit = () => {
-      for (const { timer, fire } of [...timers.current.values()]) { window.clearTimeout(timer); fire(); }
-    };
+    if (!waiting) return;
     const onVisibility = () => { if (document.visibilityState === "hidden") commit(); };
     window.addEventListener("pagehide", commit);
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       window.removeEventListener("pagehide", commit);
       document.removeEventListener("visibilitychange", onVisibility);
-      commit();
     };
-  }, []);
+  }, [waiting, commit]);
   const discard = useCallback((id: string, cancel: () => Promise<unknown>) => {
     const unhide = () => setHidden((ids) => { const next = new Set(ids); next.delete(id); return next; });
     const fire = () => {
@@ -225,8 +229,8 @@ export function QueuedMessage({
     entry.state === "failed"
       ? (reason ?? (entry.error ? humanizeReceiptError(entry.error) : ""))
       : busy && entry.error
-      ? humanizeReceiptError(entry.error)
-      : "";
+        ? humanizeReceiptError(entry.error)
+        : "";
   const recovery = entry.state === "failed"
     ? errorRecoveryAction({ message: entry.error ?? entry.receipt?.error, code: entry.receipt?.code }, transcriptActions?.switchModel)
     : undefined;
@@ -239,9 +243,9 @@ export function QueuedMessage({
   // says what is happening, so no hint competes.
   const hint = entry.state === "uncertain" ? UNCERTAIN_HINT
     : entry.state === "failed" ? (why || undefined)
-    : waiting ? undefined
-    : slow ? "This message wasn’t sent. Try again, or remove it."
-    : undefined;
+      : waiting ? undefined
+        : slow ? "This message wasn’t sent. Try again, or remove it."
+          : undefined;
   return (
     <div
       className="mt-2 flex min-w-0 flex-wrap items-center gap-1.5 text-meta"
@@ -263,10 +267,10 @@ export function QueuedMessage({
       <span className="text-muted-foreground">
         {busy ? "Waiting for a free agent"
           : waiting ? "Waiting for connection"
-          : phase === "retrying" ? "Trying again…"
-          : sending ? "Sending…"
-          : entry.state === "uncertain" ? UNCERTAIN_LABEL
-          : "Not sent"}
+            : phase === "retrying" ? "Trying again…"
+              : sending ? "Sending…"
+                : entry.state === "uncertain" ? UNCERTAIN_LABEL
+                  : "Not sent"}
       </span>
       {entry.state === "failed" ? (
         <button type="button" className={textButton} aria-label="Edit" onClick={() => void onEdit()}>

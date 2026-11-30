@@ -13,9 +13,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::omp::desktop::{
-    read_file_bounded, write_private_atomic as write_managed_atomic,
-};
+use crate::omp::desktop::{read_file_bounded, write_private_atomic as write_managed_atomic};
 
 const SKILL_DIR: &str = "pulse-plugin";
 const COMMAND_FILE: &str = "pulse-plugin.md";

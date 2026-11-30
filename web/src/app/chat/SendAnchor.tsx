@@ -1,11 +1,16 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { useTranscriptViewport } from "@/components/ai-elements/transcript-viewport";
+import { useAppearance } from "@/platform/appearance";
 
 /**
  * ChatGPT's send: your message scrolls to the top of the view and the reply
- * streams into the room below it. The view never chases the stream; once the
- * reply outgrows that room the reader scrolls, or taps the Down button.
+ * streams into the room below it. While the reply fits in that room the view
+ * stays put. Once it outgrows the room, the view starts following the growing
+ * edge (Appearance → Auto-scroll "Follow"), so a long reply can be watched as
+ * it is written; with "Stay put" the reader scrolls, or taps the Down button.
+ * A reader who touched the view since the send is never followed: their
+ * gesture ended the hold, and a hold that ended is not resumed.
  *
  * The room is NOT given back when the turn ends. Removing the marker clamps
  * `scrollTop` to the shorter content, which moved every row in a single frame:
@@ -39,6 +44,15 @@ export function SendAnchor({ sentId }: { sentId: string | null }) {
   const shown = useRef(false);
   // Opening a chat whose newest message is still an echo is not a send.
   const seen = useRef(sentId);
+  // Read by observers that outlive a render, so refs rather than closed-over values.
+  const followRef = useRef(false);
+  followRef.current = useAppearance().autoScroll === "follow";
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  // True once the reader has touched the transcript since the send. The hold is
+  // not the signal: it ends by itself when the echo's element is swapped for the
+  // committed message, long before the reply outgrows the room.
+  const readerTouched = useRef(false);
 
   /** Places and shows the marker; returns the clearance the sent message keeps under the header, or null when there is no turn to anchor. */
   const place = (): number | null => {
@@ -74,19 +88,25 @@ export function SendAnchor({ sentId }: { sentId: string | null }) {
     el.style.display = "none";
     anchor.current = null;
     shown.current = false;
+    // The reply has reached the bottom of the room: keep up with it from here,
+    // unless the reader has taken the view into their own hands.
+    if (followRef.current && !readerTouched.current) void viewportRef.current.follow("smooth");
   };
 
   useLayoutEffect(() => {
     if (!sentId || sentId === seen.current) return;
     seen.current = sentId;
     anchor.current = null;
+    readerTouched.current = false;
     // Leave the follow lock before the view moves, so the reply grows below the
     // view instead of dragging it, and a "program" release is not undone by
     // the hold's own scroll.
     viewport.release("program");
     const gap = place();
     if (gap === null || !anchor.current) return;
-    viewport.hold(anchor.current, gap, { persistent: true });
+    // Eased: the old reply slides away and the sent message rises to the top, instead of one frame
+    // replacing the other (measured: 540 px of scroll in a single step).
+    viewport.hold(anchor.current, gap, { persistent: true, ease: true });
     // `place` closes over refs only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sentId]);
@@ -104,10 +124,17 @@ export function SendAnchor({ sentId }: { sentId: string | null }) {
     const grown = new ResizeObserver(releaseIfHarmless);
     grown.observe(content);
     scroller.addEventListener("scroll", releaseIfHarmless, { passive: true });
+    // The reader's own gestures on the transcript (not the composer, not the send button).
+    const touched = () => {
+      readerTouched.current = true;
+    };
+    const gestures = ["pointerdown", "touchstart", "wheel", "keydown"] as const;
+    for (const type of gestures) scroller.addEventListener(type, touched, { passive: true, capture: true });
     return () => {
       resized.disconnect();
       grown.disconnect();
       scroller.removeEventListener("scroll", releaseIfHarmless);
+      for (const type of gestures) scroller.removeEventListener(type, touched, { capture: true });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [scrollRef]);

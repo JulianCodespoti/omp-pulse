@@ -10,6 +10,7 @@ import {
   CopyIcon,
   CpuIcon,
   DownloadIcon,
+  GaugeIcon,
   FileTextIcon,
   ImageIcon,
   InfoIcon,
@@ -33,6 +34,7 @@ import { Button } from "@/components/ui/button";
 
 import { bindPairingRecovery, readPairingRecovery, readPairingRecoveryEntries, readPairingRecoveryEntry, readPairingRecoveryText, readPairingRecoveryImage, savePairingRecoveryAttachment, type PairingRecoveryArchive, type PairingRecoveryEntry } from "../runtime/offline-queue";
 import { AppearanceSettings } from "./AppearanceSettings";
+import { PerformanceSettings } from "./PerformanceSettings";
 import { CopyButton } from "./parts/CopyButton";
 import { clearPairingToken, readPairingToken } from "../platform/browser-storage";
 import { ClipboardAttempt } from "../platform/clipboard";
@@ -85,6 +87,7 @@ const TITLE: Record<Page, string> = {
   "run-on": "Run on",
   "phone-access": "Phone access",
   appearance: "Appearance",
+  performance: "Performance",
   computer: "Computer",
   pair: "Pair another device",
   providers: "Model providers",
@@ -348,6 +351,8 @@ export function SettingsScreen({
         return <AppearanceSettings />;
       case "plugins":
         return <PluginsSettings />;
+      case "performance":
+        return <PerformanceSettings />;
       case "computer":
         return <DeviceAccess onPairAnother={() => push("pair")} />;
       case "pair":
@@ -855,6 +860,13 @@ function RootPage({
           chevron
           onClick={() => push("appearance")}
           testId="settings-appearance"
+        />
+        <Row
+          leading={<GaugeIcon />}
+          title="Performance"
+          chevron
+          onClick={() => push("performance")}
+          testId="settings-performance"
         />
         <Row
           leading={<PuzzleIcon />}

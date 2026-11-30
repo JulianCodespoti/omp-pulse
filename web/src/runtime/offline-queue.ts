@@ -1286,7 +1286,16 @@ export async function editSavedPrompt(
   return true;
 }
 
-/** All server status application validates against the latest durable witness. */
+/**
+ * All server status application validates against the latest durable witness.
+ *
+ * A status read that only confirms what the row already holds writes nothing
+ * and returns the row as it stands. The controller reads status for every
+ * unsettled row once a second; stamping `updatedAt` on each of those reads made
+ * every Remove/Edit fence (`removeIntent`, the confirm sheet's reset on
+ * `updatedAt`) go stale within a second of the tap, so a message that did not
+ * send could not be discarded.
+ */
 export async function applyReceipt(
   expected: QueuedPrompt,
   response: unknown,
@@ -1294,11 +1303,18 @@ export async function applyReceipt(
   isCurrent = captureQueueScope(scopeOf(namespace)),
 ): Promise<QueuedPrompt | null> {
   const scope = scopeOf(namespace);
-  return mutateIntent(expected, current => {
+  const confirmed: { row?: QueuedPrompt } = {};
+  const applied = await mutateIntent(expected, current => {
     const { receipt, receiptBinding } = validateBoundReceiptResponse(response, current);
+    if (current.state === receipt.state && current.error === receipt.error
+      && sameReceiptEvidence(current, { receipt, receiptBinding } as QueuedPrompt)) {
+      confirmed.row = toPublic(current);
+      return null;
+    }
     return { ...current, state: receipt.state, receipt, receiptBinding,
       error: receipt.error, updatedAt: Date.now() };
   }, scope, isCurrent);
+  return applied ?? confirmed.row ?? null;
 }
 
 /** An action on a painted row cannot delete its replacement or a claim that

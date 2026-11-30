@@ -3,7 +3,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 
 import type { OmpActivity, OmpProjectSummary, OmpSessionAuthority, OmpSessionSummary, OmpTurnState } from "../domain/protocol";
 import { onPhoneClock, parseOmpActivity, parseSessionAuthority, sessionTurn } from "../domain/protocol";
-import { applyToolResults, mergeToolParts, type UiAgentStatus, type UiContextBoundary, type UiMessage, type UiTodoPhase, type UiToolResult } from "../domain/messages";
+import { applyToolResults, inheritSlot, mergeToolParts, type UiAgentStatus, type UiContextBoundary, type UiMessage, type UiTodoPhase, type UiToolResult } from "../domain/messages";
 import { contextPercent, sessionCost } from "../domain/usage-meter";
 import type { CompactingStatus, RetryStatus } from "../domain/run-status";
 import { parseModelFallback, type ModelFallback } from "../domain/model-fallback";
@@ -12,6 +12,7 @@ import { EMPTY_EXTENSION_DIALOGS, type ExtensionDialogState } from "./extension-
 import { EMPTY_EXTENSION_FEEDBACK, type ExtensionFeedback } from "./extension-feedback";
 import type { GoalSnapshot } from "./goal-state";
 import type { PlanModeState } from "./plan-state";
+import { localEchoIds, midStreamEchoIndex } from "./held-echo-presentation";
 
 /** Carry presentation ownership only while its message is held in this session.
  * Positional fallback ids and equal prose cannot identify a response. Incoming
@@ -234,6 +235,12 @@ export interface OmpSessionState {
   /** Metadata-only transcript entries must repaint without inventing a message. */
   timelineRevision: number;
   streamingMessage: UiMessage | null;
+  /**
+   * The local echoes on screen when the live reply began, `null` while none is
+   * streaming. An echo that is not in it was sent during the reply and belongs
+   * after it (see `midStreamEchoIndex`).
+   */
+  streamEchoBaseline: ReadonlySet<string> | null;
   agentWorking: boolean;
   connection: ConnectionState;
   /**
@@ -688,6 +695,7 @@ const EMPTY_SESSION: SessionScopedState = {
   evictedBottomAfter: null,
   compacting: null,
   streamingMessage: null,
+  streamEchoBaseline: null,
   agentWorking: false,
   queuedMessages: NO_QUEUED_MESSAGES,
   isOpening: false,
@@ -856,6 +864,25 @@ export function createOmpStore(): OmpStoreApi {
       state: accepted.some(Boolean) ? { sessionAuthorities, legacySessionTurns, sessions, activity, agentWorking, sessionModel, sessionModelProvenance, sessionModelAuthority, ownerTodos, todoEditingSupported } : state,
     };
   };
+  /** The patch for a new or updated live message; `setStreamingMessage` adds the echo baseline to it. */
+  const nextStreamingPatch = (state: OmpStore, message: UiMessage | null): Partial<OmpStore> => {
+    if (!message || message.role !== "assistant") return { streamingMessage: message };
+    const observed = responseRecovery.observe({ ...message, eagerMarkdown: true });
+    const recovered = responseRecovery.needsReconcile
+      ? responseRecovery.reconcile(state.messages, observed)
+      : { messages: state.messages, streamingMessage: observed };
+    const streamingMessage = recovered.streamingMessage;
+    if (recovered.messages !== state.messages) return { messages: recovered.messages, streamingMessage };
+    const previous = state.streamingMessage;
+    // Token updates keep touching only the live object. History ingress
+    // already transfers ownership for any rows arriving during this stream.
+    if (previous?.eagerMarkdown && previous.id === message.id && previous.responseKey === message.responseKey) {
+      return { streamingMessage };
+    }
+    // A history row can arrive before the first live event for the response.
+    const messages = inheritLiveMarkdown(state.messages, [...state.messages, streamingMessage]);
+    return { streamingMessage, ...(messages.some((item, i) => item !== state.messages[i]) ? { messages } : {}) };
+  };
   return createStore<OmpStore>()((set) => ({
     sessions: [],
     sessionAuthorities: {},
@@ -1016,7 +1043,7 @@ export function createOmpStore(): OmpStoreApi {
             );
             if (!echo) continue;
             claimed.add(echo.id);
-            settled.set(echo.id, message);
+            settled.set(echo.id, inheritSlot(message, echo));
           }
         }
         // A streamed assistant message and its persisted entry are one
@@ -1031,7 +1058,7 @@ export function createOmpStore(): OmpStoreApi {
           const live = message.responseKey ? byResponse.get(message.responseKey) : undefined;
           if (!live || live.id === message.id) continue;
           claimed.add(live.id);
-          settled.set(live.id, mergeToolParts(message, live));
+          settled.set(live.id, inheritSlot(mergeToolParts(message, live), live));
         }
 
         let baseMessages: UiMessage[];
@@ -1044,7 +1071,10 @@ export function createOmpStore(): OmpStoreApi {
             if (replacement) byId.set(replacement.id, replacement);
             else byId.set(message.id, message);
           }
-          for (const message of incoming) byId.set(message.id, mergeToolParts(message, byId.get(message.id) ?? null));
+          for (const message of incoming) {
+            const prior = byId.get(message.id) ?? null;
+            byId.set(message.id, inheritSlot(mergeToolParts(message, prior), prior));
+          }
           baseMessages = [...byId.values()];
         }
 
@@ -1108,22 +1138,11 @@ export function createOmpStore(): OmpStoreApi {
       messages: [...state.messages, ...inheritLiveMarkdown([message], [...state.messages, state.streamingMessage])],
     })),
     setStreamingMessage: (message) => set((state) => {
-      if (!message || message.role !== "assistant") return { streamingMessage: message };
-      const observed = responseRecovery.observe({ ...message, eagerMarkdown: true });
-      const recovered = responseRecovery.needsReconcile
-        ? responseRecovery.reconcile(state.messages, observed)
-        : { messages: state.messages, streamingMessage: observed };
-      const streamingMessage = recovered.streamingMessage;
-      if (recovered.messages !== state.messages) return { messages: recovered.messages, streamingMessage };
-      const previous = state.streamingMessage;
-      // Token updates keep touching only the live object. History ingress
-      // already transfers ownership for any rows arriving during this stream.
-      if (previous?.eagerMarkdown && previous.id === message.id && previous.responseKey === message.responseKey) {
-        return { streamingMessage };
-      }
-      // A history row can arrive before the first live event for the response.
-      const messages = inheritLiveMarkdown(state.messages, [...state.messages, streamingMessage]);
-      return { streamingMessage, ...(messages.some((item, i) => item !== state.messages[i]) ? { messages } : {}) };
+      const patch = nextStreamingPatch(state, message);
+      if (patch.streamingMessage === null) return { ...patch, streamEchoBaseline: null };
+      // A reply is starting: remember which echoes it already has behind it.
+      if (state.streamingMessage === null) return { ...patch, streamEchoBaseline: localEchoIds(patch.messages ?? state.messages) };
+      return patch;
     }),
     commitStreamingMessage: () => set((state) => {
       const streaming = state.streamingMessage;
@@ -1138,10 +1157,15 @@ export function createOmpStore(): OmpStoreApi {
       const messages = state.messages.slice();
       if (recoveredIndex >= 0) messages[recoveredIndex] = mergeRecoveredDetails(messages[recoveredIndex], streaming);
       else if (persisted >= 0) messages[persisted] = mergeToolParts(messages[persisted], streaming);
-      else if (index < 0) messages.push(streaming);
+      else if (index < 0) {
+        // A follow-up sent while this reply streamed goes after it, as omp writes it.
+        const late = midStreamEchoIndex(messages, state.streamEchoBaseline);
+        if (late >= 0) messages.splice(late, 0, streaming);
+        else messages.push(streaming);
+      }
       else messages[index] = mergeToolParts(streaming, messages[index]);
       const recovered = responseRecovery.reconcile(messages, null);
-      return { messages: inheritLiveMarkdown(recovered.messages, [...state.messages, streaming]), streamingMessage: null };
+      return { messages: inheritLiveMarkdown(recovered.messages, [...state.messages, streaming]), streamingMessage: null, streamEchoBaseline: null };
     }),
     setAgentWorking: (agentWorking, ingressSequence) => set((state) => {
       const path = state.sessionPath;

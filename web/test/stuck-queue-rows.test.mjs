@@ -64,6 +64,27 @@ test('a repeated prompt: the newer send is not confirmed by the older twin, even
   assert.equal(pendingIds(w, [oldRow, newRow], [older, newer], shift), '');
 });
 
+test('a delivered message the transcript window has scrolled past stops waiting for a row that cannot be there', t => {
+  // A long turn: the messages sent during it are hundreds of rows above the loaded window, so no row can ever
+  // match them. They stayed in the bar as "Queued" and "Delivered" for as long as the turn ran.
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const w = dom.window;
+  const sent = [
+    entry('a', 'running', { text: 'First', createdAt: NOW }),
+    entry('b', 'accepted', { text: 'Second', createdAt: NOW + 60_000 }),
+    entry('c', 'received', { text: 'Third', createdAt: NOW + 11 * 60_000 }),
+  ];
+  const loaded = [row('w', 'Something the agent said later', NOW + 10 * 60_000)];
+  const queue = { steering: [], followUp: [], liveSteered: null };
+  const ids = (messages, queued) => Array.from(w.fixture.projectPendingIntents(messages, sent, path, 'scope', {}, 'native', queued, 0).pending, e => e.commandId).join(',');
+  assert.equal(ids(loaded, queue), 'c', 'the two sent before the window began are consumed; the one sent after it is still waiting for its row');
+  assert.equal(ids(loaded, undefined), 'a,b,c', 'without a queue snapshot nothing is assumed');
+  assert.equal(ids([], queue), 'a,b,c', 'with nothing loaded there is nothing to judge by');
+  // What omp still holds in its own queue is shown by the queue rows, never as delivered.
+  const held = { steering: [], followUp: ['Second'], liveSteered: null };
+  assert.equal(ids(loaded, held), 'c', 'a message omp is holding stays out of the outbox rows too');
+});
+
 async function mountBar(t, entries) {
   const dom = createDomFixture(code), w = dom.window, f = w.fixture;
   w.Element.prototype.getAnimations = () => [];

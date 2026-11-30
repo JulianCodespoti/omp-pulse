@@ -791,7 +791,15 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         },
     );
 
-    let serve = axum::serve(listener, app);
+    // Live frames are 100-200 B. With Nagle on, a frame written while the last
+    // one is unacknowledged waits for that ACK (up to ~40 ms with delayed ACKs
+    // on the phone's side), which shows up as stutter in a streaming reply.
+    let nodelay = |tcp: &mut tokio::net::TcpStream| {
+        if let Err(e) = tcp.set_nodelay(true) {
+            tracing::debug!(error = %e, "could not set TCP_NODELAY on a connection");
+        }
+    };
+    let serve = axum::serve(axum::serve::ListenerExt::tap_io(listener, nodelay), app);
     tokio::select! {
         res = serve => {
             if let Err(e) = res {
@@ -897,6 +905,100 @@ fn clip_tool_update(event: &mut serde_json::Value) {
     }
 }
 
+/// Shallow-copy an event sub-object (`message`, `result`, `partialResult`)
+/// without ever cloning `providerPayload` or `details.trace`.
+fn clone_without_wire_bloat(
+    value: &serde_json::Value,
+    drop_provider_payload: bool,
+) -> serde_json::Value {
+    let Some(obj) = value.as_object() else {
+        return value.clone();
+    };
+    let mut out = serde_json::Map::with_capacity(obj.len());
+    for (k, v) in obj {
+        if drop_provider_payload && k == "providerPayload" {
+            continue;
+        }
+        if k == "details"
+            && let Some(details) = v.as_object()
+            && details.contains_key("trace")
+        {
+            let mut slim_details = serde_json::Map::with_capacity(details.len().saturating_sub(1));
+            for (dk, dv) in details {
+                if dk != "trace" {
+                    slim_details.insert(dk.clone(), dv.clone());
+                }
+            }
+            out.insert(k.clone(), serde_json::Value::Object(slim_details));
+            continue;
+        }
+        out.insert(k.clone(), v.clone());
+    }
+    serde_json::Value::Object(out)
+}
+
+/// A lifecycle event as the phone needs it, or `None` for any other event.
+///
+/// Measured on a four-tool turn (a 600 ms, 40 KB/s link made it visible):
+/// `turn_end` was 55 KB, `agent_end` 69 KB and an assistant `message_end`
+/// about 10 KB, against ~1 KB of content. The rest is what omp keeps for
+/// itself: `providerPayload` (the raw provider request, 13 KB, repeated inside
+/// `toolResults` and the message), `toolResults` (the phone reads tool output
+/// from `tool_execution_end` and the session file) and `agent_end.messages`
+/// (the whole turn again; the desktop bridge already sends it empty). The phone
+/// reads `isTerminal`, `bridgeLost` and the message body from these, nothing
+/// else. A tool's result adds `details.trace` (omp's own execution trace, about
+/// 3 KB per bash call) to `tool_execution_end` and to the toolResult's
+/// `message_start` and `message_end` alike: see `sessions::jsonl::slim`. Only
+/// the wire copy is trimmed: push text, abort detection and the authority read
+/// the event as the child sent it.
+///
+/// Copies only surviving keys so dropped 50–70 KB subtrees (`messages`,
+/// `toolResults`, `providerPayload`, `details.trace`) are never cloned.
+fn trim_for_wire(event: &serde_json::Value) -> Option<serde_json::Value> {
+    let obj = event.as_object()?;
+    let kind = obj.get("type")?.as_str()?;
+    if !matches!(
+        kind,
+        "message_start" | "message_end" | "turn_end" | "agent_end" | "tool_execution_end"
+    ) {
+        return None;
+    }
+    let mut out = serde_json::Map::with_capacity(obj.len());
+    for (k, v) in obj {
+        match (kind, k.as_str()) {
+            ("agent_end", "messages") => {
+                out.insert(k.clone(), serde_json::Value::Array(Vec::new()));
+            }
+            ("turn_end", "toolResults") => {}
+            (_, "message") => {
+                out.insert(k.clone(), clone_without_wire_bloat(v, true));
+            }
+            (_, "result" | "partialResult") => {
+                out.insert(k.clone(), clone_without_wire_bloat(v, false));
+            }
+            _ => {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Some(serde_json::Value::Object(out))
+}
+
+/// Wire envelope serialized directly from borrowed `&Value` / `&SessionState`
+/// so streaming tokens never deep-clone the accumulating `event` tree into an
+/// intermediate `serde_json::Value`.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EventEnvelope<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    event: &'a serde_json::Value,
+    session_state: Option<&'a omp_pulse::authority::session_state::SessionState>,
+    now: Option<serde_json::Value>,
+    at: u64,
+}
+
 /// Serialize a `ChildEvent` to its WS frame string ONCE and broadcast it.
 fn handle_child_event(
     ev: ChildEvent,
@@ -965,26 +1067,19 @@ fn handle_child_event(
             }
             clip_tool_update(&mut event);
             let authority = state.session_states.current(&session);
+            let wire = trim_for_wire(&event);
+            let envelope = EventEnvelope {
+                kind: "event",
+                event: wire.as_ref().unwrap_or(&event),
+                session_state: authority.as_ref(),
+                now: authority.as_ref().map(|state| state.legacy_now()),
+                at: omp_pulse::authority::activity::now_ms(),
+            };
             let frame = Arc::<str>::from(
-                serde_json::json!({
-                    "type": "event", "event": event, "sessionState": authority,
-                    "now": authority.as_ref().map(|state| state.legacy_now()),
-                    "at": omp_pulse::authority::activity::now_ms(),
-                })
-                .to_string(),
+                serde_json::to_string(&envelope).expect("event envelope serializes"),
             );
             let mut out = delta.encode_event(hub, &session, frame, &event);
-            if let Some((_, payload)) = out.delta.as_mut() {
-                // Deltas carry the same authority fence as their full fallback.
-                let metadata =
-                    serde_json::to_string(&authority).expect("session authority serializes");
-                let mut stamped = String::with_capacity(payload.len() + metadata.len() + 17);
-                stamped.push_str(&payload[..payload.len() - 1]);
-                stamped.push_str(",\"sessionState\":");
-                stamped.push_str(&metadata);
-                stamped.push('}');
-                *payload = Arc::from(stamped);
-            }
+            delta.stamp_delta_authority(&session, &mut out, authority.as_ref());
             hub.broadcast_frame(&session, out);
             omp_pulse::authority::activity::observe(&session, &event);
             // The turn journal follows the authority's turn: a turn the
@@ -1440,5 +1535,68 @@ mod tests {
         assert_eq!(worker_threads_from(Some("6"), 8), 6);
         assert_eq!(worker_threads_from(Some("0"), 8), 2);
         assert_eq!(worker_threads_from(Some("lots"), 8), 2);
+    }
+
+    #[test]
+    fn the_phone_gets_lifecycle_events_without_what_omp_keeps_for_itself() {
+        use serde_json::json;
+        let payload = "x".repeat(4096);
+        let message = json!({"role": "assistant", "content": [{"type": "text", "text": "done"}],
+            "stopReason": "stop", "usage": {"output": 3}, "providerPayload": payload});
+
+        let end =
+            trim_for_wire(&json!({"type": "message_end", "message": message, "commandId": "c1"}))
+                .unwrap();
+        assert!(end["message"].get("providerPayload").is_none());
+        assert_eq!(end["message"]["content"][0]["text"], "done");
+        assert_eq!(end["message"]["stopReason"], "stop");
+        assert_eq!(end["message"]["usage"]["output"], 3);
+        assert_eq!(end["commandId"], "c1");
+
+        let turn = trim_for_wire(&json!({"type": "turn_end", "message": message,
+            "toolResults": [{"role": "toolResult", "providerPayload": payload}]}))
+        .unwrap();
+        assert!(turn.get("toolResults").is_none());
+        assert!(turn["message"].get("providerPayload").is_none());
+        assert_eq!(turn["message"]["content"][0]["text"], "done");
+
+        let agent = trim_for_wire(&json!({"type": "agent_end", "messages": [message],
+            "isTerminal": true, "stopReason": "stop"}))
+        .unwrap();
+        assert_eq!(agent["messages"], json!([]));
+        assert_eq!(agent["isTerminal"], true);
+        assert_eq!(agent["stopReason"], "stop");
+
+        // An `agent_end` that never carried messages does not gain a field, and
+        // streaming updates are left alone: they are the hot path.
+        let bare = trim_for_wire(&json!({"type": "agent_end", "isTerminal": false})).unwrap();
+        assert!(bare.get("messages").is_none());
+        assert!(trim_for_wire(&json!({"type": "message_update", "message": message})).is_none());
+    }
+
+    #[test]
+    fn a_tool_result_reaches_the_phone_without_omps_execution_trace() {
+        use serde_json::json;
+        let trace = json!({"history": [{"kind": "RunStart", "t_ns": 0}]});
+        let content = json!([{"type": "text", "text": "7692c3ad  -\n"}]);
+        let end = trim_for_wire(&json!({"type": "tool_execution_end", "toolName": "bash",
+            "result": {"content": content, "details": {"timeoutSeconds": 300, "trace": trace}}}))
+        .unwrap();
+        assert!(end["result"]["details"].get("trace").is_none());
+        assert_eq!(end["result"]["content"][0]["text"], "7692c3ad  -\n");
+        assert_eq!(end["result"]["details"]["timeoutSeconds"], 300);
+
+        for kind in ["message_start", "message_end"] {
+            let result = trim_for_wire(&json!({"type": kind, "message": {"role": "toolResult",
+                "content": content, "details": {"trace": trace}}}))
+            .unwrap();
+            assert!(
+                result["message"]["details"].get("trace").is_none(),
+                "{kind}"
+            );
+            assert_eq!(result["message"]["content"][0]["text"], "7692c3ad  -\n");
+        }
+        // Progress frames are the hot path and never carried a trace.
+        assert!(trim_for_wire(&json!({"type": "tool_execution_update"})).is_none());
     }
 }

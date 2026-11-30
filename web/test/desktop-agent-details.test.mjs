@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import { bundleDomFixture, createDomFixture, root } from './support/react-dom.mjs';
 import { agentsTabHarness } from './support/agents-tab.mjs';
+import { pastPreviewDelay } from './support/preview-delay.mjs';
 
 const require = createRequire(resolve(root, 'web/package.json'));
 // Exercise the real tab, reader, normalizer, MessageParts and expandable tools.
@@ -1085,6 +1086,7 @@ test('normal chat keeps live and completed File, Bash, Search and Generic labels
   let mounted;
   await f.act(async () => { mounted = f.mountNormal(message('running'), { toolsLive: true, sessionPath: '/synthetic/normal' }); });
   t.after(async () => { try { await f.act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
+  await pastPreviewDelay(f.act);
   const rows = () => [...w.document.querySelectorAll('button[data-testid="tool-row"]')];
   assert.equal(rows().length, names.length);
   const liveLabels = [/^Reading /, /^Writing /, /^Editing /, /^Editing /, /^Running /, /^Searching /, /^Running code/];

@@ -544,6 +544,7 @@ public final class NativeOutbox {
         final String receipt;
         final String binding;
         final String editToken;
+        final String error;
         final long revision;
         final boolean mayPost;
         final boolean legacy;
@@ -559,6 +560,7 @@ public final class NativeOutbox {
             receipt = row.getString(row.getColumnIndexOrThrow("receipt"));
             binding = row.getString(row.getColumnIndexOrThrow("receipt_binding"));
             editToken = row.getString(row.getColumnIndexOrThrow("edit_token"));
+            error = row.getString(row.getColumnIndexOrThrow("error"));
             revision = row.getLong(row.getColumnIndexOrThrow("receipt_revision"));
             mayPost = row.getInt(row.getColumnIndexOrThrow("may_post")) != 0;
             legacy = row.getInt(row.getColumnIndexOrThrow("legacy")) != 0;
@@ -1407,6 +1409,17 @@ public final class NativeOutbox {
             String error = evidence.receipt.optString("error", evidence.receipt.optString("code", ""));
             if (error.isEmpty() && "uncertain".equals(state)) error = "Daemon receipt is uncertain";
             if (error.isEmpty() && "failed".equals(state)) error = "Command failed";
+            String receiptJson = evidence.receipt.toString();
+            String bindingJson = evidence.binding == null ? null : evidence.binding.toString();
+            // A status read that confirms what the row already holds writes nothing. Every
+            // drain re-reads each unsettled row's receipt; stamping updated_at and bumping the
+            // revision on each read made Remove's expected-intent fence stale within seconds,
+            // so a message that did not send could not be discarded.
+            if (!current.mayPost && state.equals(current.state) && receiptJson.equals(current.receipt)
+                    && Objects.equals(bindingJson, current.binding)
+                    && Objects.equals(error.isEmpty() ? null : error, current.error)) {
+                return evidence;
+            }
             ContentValues values = new ContentValues();
             values.put("state", state);
             values.put("receipt", evidence.receipt.toString());
@@ -1623,6 +1636,8 @@ public final class NativeOutbox {
         try {
             StoredIntent current = readIntent(db, expected.namespace, expected.origin, expected.commandId);
             if (!expected.matches(current) || current.revision != expected.revision || current.editToken != null || isTerminal(current.state)) return false;
+            // Re-marking the state and reason the row already carries is not a change.
+            if (!current.mayPost && state.equals(current.state) && Objects.equals(error, current.error)) return true;
             ContentValues values = new ContentValues();
             values.put("state", state);
             values.put("error", error);

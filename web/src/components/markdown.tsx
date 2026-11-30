@@ -939,7 +939,7 @@ async function buildHeavyMarkdown() {
             rehypePlugins={rehypePlugins}
             isAnimating={isAnimating}
             animated={animated}
-            caret={isAnimating && streaming === "caret" ? "block" : undefined}
+            caret={isAnimating && (streaming === "caret" || streaming === "smooth") ? "block" : undefined}
             controls={CONTROLS}
             plugins={pluginOptions}
           >

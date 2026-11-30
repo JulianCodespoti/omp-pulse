@@ -30,8 +30,8 @@ export type Font = "system" | "serif" | "mono";
 export type LineSpacing = "tight" | "default" | "relaxed";
 /** "neutral": your messages stay grey whatever the accent. */
 export type UserBubble = "tinted" | "neutral";
-/** How assistant text arrives while streaming. "fade" is ChatGPT's word-by-word arrival. */
-export type Streaming = "instant" | "fade" | "caret";
+/** How assistant text arrives while streaming. "fade" is ChatGPT's word-by-word arrival; "smooth" types at a steady pace, with a caret, however unevenly the text arrives. */
+export type Streaming = "instant" | "fade" | "caret" | "smooth";
 /** "summary": a settled turn's work folds into one "Worked for 42s ›" line that opens it in a sheet. "grouped": settled runs fold into one summary row each. "expanded": runs stay open, every live step shown. */
 export type ToolCalls = "summary" | "grouped" | "expanded";
 /** "latest": the newest turn's thinking stays open after it settles. */
@@ -136,6 +136,7 @@ export const STREAMING: readonly Choice<Streaming>[] = [
   { value: "instant", label: "Instant" },
   { value: "fade", label: "Fade in" },
   { value: "caret", label: "Caret" },
+  { value: "smooth", label: "Smooth" },
 ];
 export const TOOL_CALLS: readonly Choice<ToolCalls>[] = [
   { value: "summary", label: "Summary" },
@@ -198,7 +199,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   font: "system",
   lineSpacing: "default",
   userBubble: "tinted",
-  streaming: "fade",
+  streaming: "smooth",
   toolCalls: "summary",
   thinking: "collapsed",
   longReplies: "preview",

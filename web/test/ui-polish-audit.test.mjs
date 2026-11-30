@@ -23,7 +23,7 @@ const code = await bundleDomFixture(`
   import { createOmpStore } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
   import { DaemonApi } from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
   import { Markdown } from ${JSON.stringify(resolve(root, 'web/src/components/markdown.tsx'))};
-  import { SessionRow } from ${JSON.stringify(resolve(root, 'web/src/app/sessions/SessionRow.tsx'))};
+  import { DrawerSessionRow } from ${JSON.stringify(resolve(root, 'web/src/app/nav/DrawerSessionRow.tsx'))};
   import { foldTurnWork, summarizeTurns } from ${JSON.stringify(resolve(root, 'web/src/app/chat/TranscriptRows.tsx'))};
   import { buildTimeline } from ${JSON.stringify(resolve(root, 'web/src/domain/timeline.ts'))};
 
@@ -53,7 +53,7 @@ const code = await bundleDomFixture(`
     createOmpStore,
     DaemonApi,
     Markdown,
-    SessionRow,
+    DrawerSessionRow,
     foldTurnWork,
     summarizeTurns,
     buildTimeline,
@@ -318,12 +318,17 @@ test('5 & 9. Markdown table renders inside a bordered surface card with edge-fad
   assert.match(css, /\.edge-fade-x\b|@utility edge-fade-x\b/, 'styles.css actually defines edge-fade-x');
 
   await act(async () => {
-    reactRoot.render(f.h(f.SessionRow, {
+    reactRoot.render(f.h(f.DrawerSessionRow, {
       session: { path: '/s.jsonl', cwd: '/home/u/RSM', title: 'Review RSM', activeAt: Date.now() },
+      selected: false,
+      pinned: false,
+      ambiguousTitle: false,
+      raised: false,
       onOpen: () => {},
+      onActions: () => {},
     }));
   });
   const rowBtn = w.document.querySelector('[data-testid="session-row"]');
   assert.ok(rowBtn);
-  assert.match(rowBtn.className, /min-h-11/, 'session-row button itself meets the 44px minimum touch height');
+  assert.match(rowBtn.className, /min-h-1[12]/, 'session-row button itself meets the >= 44px minimum touch height');
 });

@@ -7,6 +7,7 @@
 //! one-level-deep session listing. Missing/vanished/racing files yield empty
 //! results — never an error or panic.
 
+pub mod slim;
 pub mod usage;
 
 pub(crate) mod ask_form;

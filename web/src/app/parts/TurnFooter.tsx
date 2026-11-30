@@ -168,9 +168,11 @@ export function TurnFooter({
     );
   }
   const took = !durationShown && startedAt !== undefined && endedAt !== undefined ? spokenDuration(endedAt - startedAt) : null;
+  // A stopped reply says so even when a work group above shows the duration: that
+  // group says how long the work took, not that this reply was cut off.
   const duration = took
     ? stopped ? `Stopped after ${took}` : error ? `Failed after ${took}` : `Worked for ${took}`
-    : stopped && !durationShown ? "Stopped" : null;
+    : stopped ? "Stopped" : null;
   return (
     <div className={cn("-ml-2 flex min-h-8 min-w-0 items-center gap-1 text-meta text-muted-foreground", bubbles && "ml-6")} data-testid="turn-footer" data-state={stopped ? "stopped" : error ? "error" : "done"}>
       {bubbles && endedAt !== undefined ? (

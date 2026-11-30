@@ -5,11 +5,13 @@
  * footer follows.
  */
 import { memo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { ChevronRightIcon } from "lucide-react";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { cn } from "@/lib/utils";
 import { useAppearance } from "@/platform/appearance";
 import { hasReplyActions } from "@/domain/reply-actions";
-import type { UiMessage } from "@/domain/messages";
+import { slotOf, type UiMessage } from "@/domain/messages";
+import { REVEAL_ARRIVAL_MIN } from "@/domain/stream-pacing";
 import type { TimelineItem } from "@/domain/timeline";
 import type { QueuedPrompt } from "@/runtime/offline-queue";
 import type { UserRowStatus } from "@/runtime/user-row-status";
@@ -290,7 +292,7 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
         stretches.push([index, []]);
       }
       if (!post || hasQuestion) return;
-      const own: MessageWork = { kind: "message-work", key: `work:${item.message.id}`, messages: [post], continued: true, reply: "" };
+      const own: MessageWork = { kind: "message-work", key: `work:${slotOf(item.message)}`, messages: [post], continued: true, reply: "" };
       items.push(own);
       stretchAt(index).push(own);
       if (!hidden.includes(index)) hidden.push(index);
@@ -304,6 +306,101 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
   });
   close(true);
   return { folded, workHidden, steps, preSteps, worked };
+}
+
+/** A turn with more narrated steps than this folds the older ones into one line. */
+export const FOLD_STEPS_AFTER = 6;
+/** The newest narrated steps a folded turn keeps in view (its final reply is always one of them). */
+export const KEEP_STEPS = 3;
+
+export interface StepFold {
+  /** Stable while the turn grows: the first folded item's own identity. */
+  key: string;
+  /** Narrated steps behind the line. */
+  count: number;
+  open: boolean;
+}
+
+export interface StepFolds {
+  /** Where each line is drawn: the first item of the folded stretch. */
+  starts: Map<number, StepFold>;
+  /** Rows that are not drawn: a closed fold's whole stretch, its first item included. */
+  hidden: Set<number>;
+}
+
+const isNarration = (item: TimelineItem): boolean =>
+  item.kind === "message" && item.message.role === "assistant" && item.message.text.trim() !== "";
+const isStepItem = (item: TimelineItem): boolean =>
+  item.kind === "run" || (item.kind === "message" && item.message.role === "assistant");
+
+/**
+ * An agent that narrates every step leaves a sentence and a "Worked for 1s" line per step, and a dozen of
+ * them push everything that matters off the screen. A turn with more than `after` narrated steps keeps its
+ * newest `keep` and folds the older ones behind one line ("9 earlier steps"), as it goes: the line counts up
+ * as steps arrive and the rows it replaces leave from above the reader's place. A tap opens them in place.
+ * Only steps fold; a marker, a retry or the turn's edit summary stays where it is and ends the stretch.
+ */
+export function planStepFolds(
+  timeline: readonly TimelineItem[],
+  open: ReadonlySet<string>,
+  after = FOLD_STEPS_AFTER,
+  keep = KEEP_STEPS,
+): StepFolds {
+  const starts = new Map<number, StepFold>();
+  const hidden = new Set<number>();
+  let from = 0;
+  const fold = (start: number, end: number): void => {
+    const narrated: number[] = [];
+    for (let i = start; i < end; i++) if (isNarration(timeline[i]!)) narrated.push(i);
+    if (narrated.length <= after) return;
+    const firstKept = narrated[narrated.length - keep]!;
+    // The stretch to fold: the steps before the first one kept, up to anything that is not a step.
+    let stretchStart = start;
+    let stretchCount = 0;
+    for (let i = start; i < firstKept; i++) {
+      const item = timeline[i]!;
+      if (!isStepItem(item)) {
+        if (stretchCount >= 2) emit(stretchStart, i, stretchCount);
+        stretchStart = i + 1;
+        stretchCount = 0;
+      } else if (isNarration(item)) {
+        stretchCount++;
+      }
+    }
+    if (stretchCount >= 2) emit(stretchStart, firstKept, stretchCount);
+  };
+  const emit = (start: number, end: number, count: number): void => {
+    const first = timeline[start]!;
+    const key = `fold:${first.kind === "message" ? slotOf(first.message) : "key" in first ? first.key : String(start)}`;
+    const isOpen = open.has(key);
+    starts.set(start, { key, count, open: isOpen });
+    if (!isOpen) for (let i = start; i < end; i++) hidden.add(i);
+  };
+  for (let i = 0; i <= timeline.length; i++) {
+    const item = timeline[i];
+    if (i === timeline.length || (item!.kind === "message" && item!.message.role === "user")) {
+      fold(from, i);
+      from = i + 1;
+    }
+  }
+  return { starts, hidden };
+}
+
+/** The line a fold leaves in the flow. */
+export function FoldedSteps({ fold, onToggle }: { fold: StepFold; onToggle: (key: string) => void }) {
+  return (
+    <button
+      type="button"
+      data-testid="folded-steps"
+      aria-expanded={fold.open}
+      onClick={() => onToggle(fold.key)}
+      // The visual is 28px tall; the pseudo-element extends the hit area to 44px, as a work group's title does.
+      className="relative inline-flex h-7 max-w-full items-center gap-1 rounded-md text-ui text-muted-foreground outline-none after:absolute after:inset-x-0 after:-inset-y-2 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring active:text-foreground"
+    >
+      <span className="min-w-0 truncate">{fold.open ? "Hide earlier steps" : `${fold.count} earlier steps`}</span>
+      <ChevronRightIcon aria-hidden className={cn("size-4 shrink-0 transition-transform duration-[var(--dur-disclosure)] motion-reduce:transition-none", fold.open && "rotate-90")} />
+    </button>
+  );
 }
 
 // INVARIANT: helper for content-visibility intrinsic size.
@@ -351,6 +448,7 @@ export const ChatMessageRow = memo(
   function ChatMessageRow({
     message,
     animate,
+    nearTail,
     bindings,
     sessionPath,
     rowStatus,
@@ -366,6 +464,8 @@ export const ChatMessageRow = memo(
   }: {
     message: UiMessage;
     animate: boolean;
+    /** Among the newest rows: they are still arriving, and are laid out at once (see `content-visibility` below). */
+    nearTail?: boolean;
     sessionPath: string | null;
     bindings: {
       onTouchStart?: (e: React.TouchEvent) => void;
@@ -392,7 +492,10 @@ export const ChatMessageRow = memo(
   }) {
     const isUser = message.role === "user";
     const intrinsic = intrinsicSizeForMessage(message);
-    const bubbles = useAppearance().messageStyle === "bubbles";
+    const appearance = useAppearance();
+    const bubbles = appearance.messageStyle === "bubbles";
+    // Text that is typed in has its entrance already: fading the row up as well was two motions for one arrival.
+    const typedIn = !isUser && appearance.streaming === "smooth" && message.text.trim().length >= REVEAL_ARRIVAL_MIN;
     const info = useBubbleInfo();
     const turn = (undoable?: UndoableDiscard) => (
       <Message
@@ -400,7 +503,13 @@ export const ChatMessageRow = memo(
         style={{ containIntrinsicSize: intrinsic } as React.CSSProperties}
         className={cn(
           // Message owns the bubble widths (user 85%, assistant full).
-          "[content-visibility:auto]",
+          // Not for a row that is arriving: `content-visibility: auto` starts an
+          // element skipped, standing in for it at `contain-intrinsic-size` (440px
+          // for a reply) until the next frame decides it is on screen. Every new
+          // reply was a 440px block for a frame or two, the transcript below it
+          // jumping down and back, and the follow scroll chasing both. A row that
+          // has arrived is laid out, and `auto` then remembers its real height.
+          !(animate || nearTail) && "[content-visibility:auto]",
           // Entrance is reserved for turns that ARRIVE at the live edge.
           // Animating on every mount broke history paging: a prepended page
           // mounts 50 rows at opacity 0, and scroll anchoring skips invisible
@@ -410,7 +519,7 @@ export const ChatMessageRow = memo(
           animate &&
             (isUser
               ? "origin-bottom-right motion-safe:animate-[pop-in_var(--dur-spring)_var(--ease-spring)] motion-reduce:animate-none"
-              : "motion-safe:animate-[fade-up_var(--dur-base)_var(--ease-smooth)] motion-reduce:animate-none"),
+              : !typedIn && "motion-safe:animate-[fade-up_var(--dur-base)_var(--ease-smooth)] motion-reduce:animate-none"),
         )}
         data-entry-id={message.sourceEntryId ?? undefined}
         data-testid="chat-message"
@@ -442,18 +551,22 @@ export const ChatMessageRow = memo(
             retryDisabled={retryDisabled}
             toolResultUnknown={toolResultUnknown}
             hideWork={hideWork}
+            arriving={animate}
           />
         </MessageContent>
         {bubbles && isUser ? <BubbleInfo text={messageInfo(message)} open={info.open} className="self-end" /> : null}
       </Message>
     );
     const echoId = isUser && !message.sourceEntryId && message.id.startsWith("local:") ? message.id.slice("local:".length) : null;
-    return isUser && (localPendingEntry || rowStatus?.pills?.length)
-      ? <UndoableTurn echoId={echoId}>{turn}</UndoableTurn>
-      : turn();
+    // Every user row has the same owner, whether or not it carries delivery rows right now: the
+    // echo of a send is swapped for its saved copy when the turn ends, and a row that changed
+    // from owned to plain at that moment was remounted (its bubble flashing in again).
+    return isUser ? <UndoableTurn echoId={echoId}>{turn}</UndoableTurn> : turn();
   },
   (previous, next) =>
     previous.message === next.message &&
+    previous.animate === next.animate &&
+    previous.nearTail === next.nearTail &&
     previous.bindings === next.bindings &&
     previous.sessionPath === next.sessionPath &&
     previous.rowStatus === next.rowStatus &&

@@ -30,7 +30,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import type { UiMessage } from "../domain/messages";
-import { provisionalTextFromPartial } from "../domain/messages";
+import { provisionalTextFromPartial, slotOf } from "../domain/messages";
 import { visibleStreamingMessage } from "../domain/stream-visibility";
 import { parseCompactionDraft, pluginPromptRefusal, routeComposerText, type CompactDraft, type CompactionChoice } from "../domain/composer-route";
 import { deliveryForSend, sendBlockedReason, type PromptDelivery } from "../domain/send-mode";
@@ -57,7 +57,7 @@ import {
 } from "../runtime/extension-feedback";
 import { OpenReveal } from "./chat/OpenReveal";
 import { ThumbNav } from "./chat/ThumbNav";
-import { ChatMessageRow, foldTurnWork, longTurnRuns, SenderLine, summarizeTurns, TIMELINE_NAMES, turnHeads, useLiveWhileSheetOpen, type TurnSummary, type WorkItem } from "./chat/TranscriptRows";
+import { ChatMessageRow, foldTurnWork, FoldedSteps, longTurnRuns, planStepFolds, SenderLine, summarizeTurns, TIMELINE_NAMES, turnHeads, useLiveWhileSheetOpen, type StepFolds, type TurnSummary, type WorkItem } from "./chat/TranscriptRows";
 import { EmptyChatHero } from "./chat/EmptyChatHero";
 import { TurnWorkChip } from "./chat/TurnWorkChip";
 import { TrackStrip } from "./chat/TrackStrip";
@@ -68,7 +68,7 @@ import { useBlurComposerOnScroll } from "./composer/blur-on-scroll";
 import { getServerSnapshot as getEmptyOutboxSnapshot, subscribe as subscribeOutbox } from "../runtime/offline-queue";
 import { usesNativeOutbox } from "../runtime/native-outbox";
 import { projectPendingIntents } from "../runtime/browser-pending-presentation";
-import { hideHeldEchoes } from "../runtime/held-echo-presentation";
+import { hideHeldEchoes, hideMidStreamEchoes } from "../runtime/held-echo-presentation";
 import { bindUserRowStatus } from "../runtime/user-row-status";
 import { deliveryFailed } from "../runtime/receipt-outcome";
 import { buildTimeline, isRunMessage, type TimelineItem } from "../domain/timeline";
@@ -402,6 +402,16 @@ function ViewportBridge({ target }: { target: MutableRefObject<TranscriptViewpor
   return null;
 }
 
+/** Tells the screen whether the reader is away from the end: someone reading older rows must not have them fold away. */
+function ReaderAway({ onChange }: { onChange: (away: boolean) => void }) {
+  const { following, nearBottom } = useTranscriptViewport();
+  const away = !following && !nearBottom;
+  useLayoutEffect(() => {
+    onChange(away);
+  }, [away, onChange]);
+  return null;
+}
+
 function TranscriptContent({ className, ...props }: ConversationContentProps) {
   // --composer-height is the floating composer's own height (Composer writes it on <html>). Constant: the Down button now
   // appears only far from the end, where nothing needs the extra room, and a padding that toggled with it shifted the layout.
@@ -630,9 +640,11 @@ export const ChatScreen = memo(function ChatScreen({
     messages, outbox, sessionPath, outboxScope, controller, browserPending ? "browser" : "native", queuedMessages, clockShift,
   ), [messages, outbox, sessionPath, outboxScope, controller, browserPending, queuedMessages, clockShift]);
   const pendingSends = pendingPresentation.pending;
+  // Changes when a reply starts and when it commits, never with its tokens.
+  const streamEchoBaseline = useStoreValue(store, (s) => s.streamEchoBaseline);
   const shownMessages = useMemo(
-    () => hideHeldEchoes(pendingPresentation.messages, queuedMessages, outbox),
-    [pendingPresentation.messages, queuedMessages, outbox],
+    () => hideMidStreamEchoes(hideHeldEchoes(pendingPresentation.messages, queuedMessages, outbox), streamEchoBaseline, outbox),
+    [pendingPresentation.messages, queuedMessages, outbox, streamEchoBaseline],
   );
 
   const chromeSlice = useStoreSlice(
@@ -735,6 +747,26 @@ export const ChatScreen = memo(function ChatScreen({
     }
     return null;
   }, [messages, outbox, sessionPath]);
+  // Which folds of many narrated steps the reader has opened. Keyed by the first folded item, which
+  // stays put while the turn grows, so a fold opened mid-turn stays open as more steps arrive.
+  const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleFold = useCallback((key: string) => {
+    setOpenFolds((previous) => {
+      const next = new Set(previous);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  }, []);
+  // The folds follow the newest steps, but never move rows out from under a reader who has scrolled up to
+  // them: while the reader is away the plan stays as it was (as long as it still describes this timeline).
+  const [readerAway, setReaderAway] = useState(false);
+  const plannedFolds = useMemo(() => planStepFolds(timeline, openFolds), [timeline, openFolds]);
+  const heldFolds = useRef<{ plan: StepFolds; first: unknown; length: number; open: ReadonlySet<string> } | null>(null);
+  const held = heldFolds.current;
+  const stepFolds = readerAway && held && held.first === timeline[0] && held.length <= timeline.length && held.open === openFolds ? held.plan : plannedFolds;
+  useLayoutEffect(() => {
+    if (!readerAway) heldFolds.current = { plan: plannedFolds, first: timeline[0], length: timeline.length, open: openFolds };
+  }, [readerAway, plannedFolds, timeline, openFolds]);
   // Only the newest failed turn offers Retry, and only until something newer
   // (including the retry's own echo) lands after it.
   const failedTurn = useMemo(() => capFailure ? null : failedTurnToRetry(shownMessages), [capFailure, shownMessages]);
@@ -1350,7 +1382,7 @@ export const ChatScreen = memo(function ChatScreen({
       if (messages.length === 0) {
         seenMessageIdsRef.current = null;
       } else {
-        seenMessageIdsRef.current = new Set(messages.map((m) => m.id));
+        seenMessageIdsRef.current = new Set(messages.map(slotOf));
       }
       setArrivingIds((prev) => (prev.size === 0 ? prev : new Set<string>()));
       // When we invalidated (empty case) the next invocation will populate
@@ -1359,10 +1391,13 @@ export const ChatScreen = memo(function ChatScreen({
       if (seenMessageIdsRef.current !== null) return;
     }
     if (seenMessageIdsRef.current === null) {
-      seenMessageIdsRef.current = new Set(messages.map((m) => m.id));
+      // The first page that is not empty is what the chat opened with, never an arrival. An empty
+      // one seeds nothing: StrictMode runs this effect twice at a session switch, and the second
+      // run used to seed from the still-empty list, so the page that followed was all "new".
+      if (messages.length > 0) seenMessageIdsRef.current = new Set(messages.map(slotOf));
       return;
     }
-    const ids = messages.map((m) => m.id);
+    const ids = messages.map(slotOf);
     const seen = seenMessageIdsRef.current;
     const fresh = new Set<string>();
     for (let i = ids.length - 1; i >= 0; i--) {
@@ -1951,8 +1986,11 @@ export const ChatScreen = memo(function ChatScreen({
           if (rpcName === "set_session_name") {
             await api.rpc(sessionPath, rpcName, { name: trimmed });
             // The header follows at once; the listing catches up on its own
-            // refresh (and the transcript's title_change entry agrees).
+            // refresh (and the transcript's title_change entry agrees). A chat
+            // opened from a search hit is not in the listing: its header reads
+            // its own fetched row, which nothing else updates.
             store.getState().setSessionTitle(sessionPath, trimmed);
+            setOwnRow((row) => (row?.path === sessionPath ? { ...row, title: trimmed } : row));
             showToast(`Renamed to “${trimmed}”`, "success");
           } else {
             const data = await api.rpc(sessionPath, rpcName, { name: trimmed });
@@ -2402,6 +2440,14 @@ export const ChatScreen = memo(function ChatScreen({
                   />
                   {timeline.map((item, index) => {
                     const gap = { marginTop: scaledGap(transcriptGap(index > 0 ? timeline[index - 1]! : null, item)) };
+                    // A turn with many narrated steps keeps its newest and folds the rest behind one line.
+                    const foldHere = stepFolds.starts.get(index);
+                    const foldLine = foldHere ? (
+                      <div key={`fold:${foldHere.key}`} style={gap}>
+                        <FoldedSteps fold={foldHere} onToggle={toggleFold} />
+                      </div>
+                    ) : null;
+                    if (stepFolds.hidden.has(index)) return foldLine;
                     const summaryForTurn = turnSummaries.get(index);
                     const footer = summaryForTurn && !(tailLive && index === tailTurnIndex) ? (
                       <div key={`footer:${index}`} style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}>
@@ -2415,23 +2461,24 @@ export const ChatScreen = memo(function ChatScreen({
                     const preStepsHere = preWorkSteps.get(index);
                     const preSteps = preStepsHere ? (
                       <div className={cn("mb-2", bubbles && AGENT_THREAD)}>
-                        <TurnWorkChip work={preStepsHere} render={renderWork} />
+                        <TurnWorkChip work={preStepsHere} render={renderWork} sessionPath={sessionPath} />
                       </div>
                     ) : null;
                     const stepsHere = workSteps.get(index);
                     // A group after a message's text sits below it; a run's group stands in the run's place.
                     const steps = stepsHere ? (
                       <div className={cn(item.kind === "message" && "mt-2", bubbles && AGENT_THREAD)}>
-                        <TurnWorkChip work={stepsHere} render={renderWork} />
+                        <TurnWorkChip work={stepsHere} render={renderWork} sessionPath={sessionPath} />
                       </div>
                     ) : null;
                     const row = item.kind === "message" ? (
                       // A flex column: the user bubble aligns itself to the end.
-                      <div key={item.message.id} className="flex flex-col" style={gap} data-user-turn={item.message.role === "user" ? "" : undefined}>
+                      <div key={slotOf(item.message)} className="flex flex-col" style={gap} data-user-turn={item.message.role === "user" ? "" : undefined}>
                         {head}
                         {preSteps}
                         <ChatMessageRow
-                          animate={arrivingIds.has(item.message.id)}
+                          animate={arrivingIds.has(slotOf(item.message))}
+                          nearTail={index >= timeline.length - 3}
                           bindings={messageActions.bind(item.message)}
                           message={item.message}
                           sessionPath={sessionPath}
@@ -2505,7 +2552,7 @@ export const ChatScreen = memo(function ChatScreen({
                     // appearing when a turn settles swapped the row between a keyed
                     // child and an index-keyed array, remounting the reply that had
                     // just finished streaming (reparse, a one-frame height jump).
-                    return <Fragment key={item.kind === "message" ? item.message.id : item.key}>{row}{footer}</Fragment>;
+                    return <Fragment key={item.kind === "message" ? slotOf(item.message) : item.key}>{foldLine}{row}{footer}</Fragment>;
                   })}
                   {/* The mirror of LoadEarlier: a window that dropped its newest rows
                   reads them back by cursor as the reader nears the end. */}
@@ -2581,6 +2628,7 @@ export const ChatScreen = memo(function ChatScreen({
               onReveal={revealNow}
             />
             <ViewportBridge target={viewportRef} />
+            <ReaderAway onChange={setReaderAway} />
             <ThumbNav
               controller={controller}
               messageCount={messageCountForJump}

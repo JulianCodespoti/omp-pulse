@@ -8,6 +8,7 @@ import { Row, RowGroup } from "./ui/Row";
 import { StatusDot } from "./ui/Status";
 import { humanizeDaemonError } from "./ui/OwnedBySession";
 import { Button } from "@/components/ui/button";
+import { streamSmoothness } from "@/domain/stream-pacing";
 import type { OmpSessionSummary } from "@/domain/protocol";
 import { readPairingToken } from "@/platform/browser-storage";
 import { DaemonApi } from "@/runtime/rpc-client";
@@ -301,6 +302,15 @@ export function HealthDetails({ controller }: { controller: OmpSessionController
     { label: "Activity observed", value: ageLabel(selected?.activityObservedAt, sampleAt) },
     { label: "Model", value: sample.model },
     { label: "Provider", value: sample.provider },
+    {
+      label: "Reply streaming",
+      value: (() => {
+        const smooth = streamSmoothness();
+        return smooth
+          ? `Smooth · ${smooth.medianLagMs} ms behind · gaps ≤ ${smooth.p95GapMs} ms (p95) · ≤ ${smooth.maxChars} chars per paint`
+          : null;
+      })(),
+    },
     { label: "Outbox", value: `${sample.queuedCount} command${sample.queuedCount === 1 ? "" : "s"}` },
     {
       label: "Cached conversation",

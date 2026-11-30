@@ -51,7 +51,9 @@ export function useLiveTurn(controller: OmpSessionController): LiveTurn | null {
   const lastUserMessageAt = useMemo(createLastUserMessageAtSelector, []);
   const userAt = useStoreValue(store, lastUserMessageAt);
   const step = useStoreValue(store, (s) => runningStepTitle(s.messages, s.streamingMessage));
-  const thinking = useStoreValue(store, (s) => s.streamingMessage?.parts.some((part) => part.kind === "thinking") ?? false);
+  // What the newest streamed block is. Any thought earlier in the message does not make the agent
+  // "Thinking…" once it has moved on to writing or a call.
+  const tail = useStoreValue(store, (s) => s.streamingMessage?.parts.at(-1)?.kind ?? null);
   const retry = useStoreValue(store, (s) => s.autoRetry);
   const [cancelling, setCancelling] = useState(false);
 
@@ -125,6 +127,6 @@ export function useLiveTurn(controller: OmpSessionController): LiveTurn | null {
     activityAt: () => lastActivity.current,
     currentStep: currentStep?.trim()
       ? `${currentStep.trim().replace(/[.…]+$/, "")}…`
-      : activity?.state === "thinking" || thinking ? "Thinking…" : "Working…",
+      : (tail === "thinking" || (tail !== "text" && activity?.state === "thinking")) ? "Thinking…" : "Working…",
   };
 }

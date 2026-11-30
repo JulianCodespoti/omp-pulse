@@ -54,3 +54,48 @@ export function hideHeldEchoes(
   }
   return filtered ?? messages;
 }
+
+/** The optimistic echo of a message sent from this phone, not yet replaced by its transcript entry. */
+function isLocalEcho(message: UiMessage): boolean {
+  return message.role === "user" && !message.sourceEntryId && message.id.startsWith("local:");
+}
+
+/** The local echoes on screen at this moment: the baseline a live reply is measured against. */
+export function localEchoIds(messages: readonly UiMessage[]): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const message of messages) if (isLocalEcho(message)) ids.add(message.id);
+  return ids;
+}
+
+/**
+ * Where a reply that streamed while a follow-up was sent belongs: before the
+ * first local echo that was not on screen when the reply began, or -1 when
+ * there is none.
+ *
+ * omp delivers a follow-up after the reply it interrupted, and writes it there:
+ * a reload shows prompt, reply, follow-up. The echo of that follow-up is
+ * appended to the list at send time, long before the reply commits, and the
+ * commit used to push the reply after it. The follow-up read as sent before the
+ * agent had started, and stayed so until the chat was reopened. Only the
+ * phone's own sends are compared (the baseline is a set of ids, so no clock is
+ * involved): the echo of the prompt that started this reply is in the baseline.
+ */
+export function midStreamEchoIndex(messages: readonly UiMessage[], baseline: ReadonlySet<string> | null): number {
+  if (!baseline) return -1;
+  return messages.findIndex((message) => isLocalEcho(message) && !baseline.has(message.id));
+}
+
+/**
+ * Hold back an echo sent while a reply is streaming until that reply commits,
+ * so it appears after the reply it follows rather than above it. A failed send
+ * stays visible: its Retry is on the echo.
+ */
+export function hideMidStreamEchoes(
+  messages: UiMessage[],
+  baseline: ReadonlySet<string> | null,
+  outbox: readonly QueuedPrompt[],
+): UiMessage[] {
+  if (midStreamEchoIndex(messages, baseline) < 0) return messages;
+  const failed = new Set(outbox.filter((entry) => entry.state === "failed" && !turnOutcome(entry)).map((entry) => entry.commandId));
+  return messages.filter((message) => !(isLocalEcho(message) && !baseline!.has(message.id) && !failed.has(message.id.slice(6))));
+}

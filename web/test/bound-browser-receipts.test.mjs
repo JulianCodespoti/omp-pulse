@@ -77,6 +77,14 @@ test('status never replaces previously bound canonical evidence',async t=>{
  const before=JSON.stringify(await f.get());f.configure(envelope({sessionPath:'/synthetic/canonical-b'}));
  await f.controller.reconcileReceipts();assert.equal(JSON.stringify(await f.get()),before);assert.equal(f.calls.length,1);
 });
+test('a status read that confirms the stored evidence leaves the row untouched, so Remove stays valid',async t=>{
+ const f=fixture(t);await f.seed();const prior=envelope({state:'uncertain',error:'the desktop omp did not answer in time',code:'desktop_transport_unacknowledged'});
+ await f.queue.update('bound-id',{state:'uncertain',receipt:prior.receipt,receiptBinding:prior.receiptBinding,error:prior.receipt.error},f.namespace);
+ const before=await f.get();await new Promise(resolve=>setTimeout(resolve,5));
+ f.configure(prior);await f.controller.reconcileReceipts();await f.controller.reconcileReceipts();
+ const after=await f.get();assert.equal(f.calls.length,2);assert.equal(after.updatedAt,before.updatedAt);assert.equal(JSON.stringify(after),JSON.stringify(before));
+ assert.equal(await f.queue.removeIntent(before,f.namespace,()=>true),true);assert.equal(await f.get(),null);
+});
 test('404 preserves entire prior row instead of manufacturing uncertainty evidence',async t=>{
  const f=fixture(t);await f.seed();const prior=envelope({state:'accepted'});
  await f.queue.update('bound-id',{state:'accepted',receipt:prior.receipt,receiptBinding:prior.receiptBinding},f.namespace);

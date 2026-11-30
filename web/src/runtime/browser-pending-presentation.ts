@@ -48,6 +48,21 @@ function canonicalIntents(
   return matched;
 }
 
+/**
+ * The earliest transcript row loaded, on the phone's clock, or null when there is none to judge by.
+ * The transcript is a window on the end of the conversation. A turn that runs for a long time scrolls
+ * the messages sent during it out of that window, where no row can ever be matched to them.
+ */
+function windowStart(messages: readonly UiMessage[], clockShift: number): number | null {
+  let start: number | null = null;
+  for (const message of messages) {
+    if (!message.createdAt || (!message.sourceEntryId && message.id.startsWith("local:"))) continue;
+    const at = message.createdAt.getTime() + clockShift;
+    if (start === null || at < start) start = at;
+  }
+  return start;
+}
+
 /** Read-only projection of the active credential's retained intents. Native
  * persistence survives a WebView/controller; its rowless intents need no local
  * echo proof. Existing local echoes still require their exact live provenance. */
@@ -74,6 +89,18 @@ export function projectPendingIntents(
       held.set(entry.text.trim(), count - 1);
     }
   }
+  // A delivered message sent before everything the transcript still shows has been consumed long since (a
+  // steer lands at the next step, a follow-up when the turn ends and omp's own queue, above, still holds
+  // it until then). Its row is further up, out of the window: waiting to match it left "Queued" and
+  // "Delivered" rows in the bar for the rest of a long turn.
+  const start = mode === "native" && queued ? windowStart(messages, clockShift) : null;
+  const passed = new Set<string>();
+  if (start !== null) {
+    for (const entry of scoped) {
+      if (entry.state !== "accepted" && entry.state !== "received" && entry.state !== "running") continue;
+      if (!canonical.has(entry.commandId) && !heldIds.has(entry.commandId) && entry.createdAt + CLOCK_SLACK_MS < start) passed.add(entry.commandId);
+    }
+  }
   const intents = new Map(scoped.filter(entry => isPendingIntent(entry) || (mode === "native"
     && (entry.state === "accepted" || entry.state === "received" || entry.state === "running"
       || entry.state === "failed" || turnOutcome(entry) === "refused")))
@@ -94,7 +121,7 @@ export function projectPendingIntents(
     filtered?.push(message);
   }
   const pending = [...intents.values()].filter(entry => !owned.has(entry.commandId)
-    && !canonical.has(entry.commandId) && !heldIds.has(entry.commandId))
+    && !canonical.has(entry.commandId) && !heldIds.has(entry.commandId) && !passed.has(entry.commandId))
     .sort((a, b) => a.createdAt - b.createdAt || a.commandId.localeCompare(b.commandId));
   return { messages: filtered ?? messages, pending, localEntries };
 }

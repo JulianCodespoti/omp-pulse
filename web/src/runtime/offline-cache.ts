@@ -1,3 +1,4 @@
+import { getPerformance } from "../platform/performance";
 import { withoutLocalSendOwner } from "../domain/local-send-provenance";
 import { withoutResponseItem } from "../domain/response-item-provenance";
 import { isActivityOnlyCustomMessageType, type UiContextBoundary, type UiMessage, type UiPart } from "../domain/messages";
@@ -11,8 +12,8 @@ const STORE_NAME = "history";
 const SESSION_STORE_NAME = "sessions";
 const DB_VERSION = 3;
 const MAX_TAIL = 50;
+/** Tails kept in memory for a synchronous paint on reopening; what is kept on disk follows Settings → Performance. */
 const MAX_SESSIONS = 8;
-const MAX_TOTAL_BYTES = 4 * 1024 * 1024;
 const MAX_SESSION_LIST_ROWS = 200;
 const MAX_SESSION_LIST_BYTES = 512 * 1024;
 const TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -330,16 +331,18 @@ function compact(
   now: number,
   namespace: string,
 ): RecordMeta[] {
+  // The budget is read at each save, so a change in Settings → Performance takes hold at the next one.
+  const { cachedChats, cacheBytes } = getPerformance().profile;
   let kept = records
     .filter((record) => now - record.savedAt <= TTL_MS)
     .sort((a, b) => b.savedAt - a.savedAt);
   let retainedSessions = 0;
   kept = kept.filter(
     (record) =>
-      record.namespace !== namespace || retainedSessions++ < MAX_SESSIONS,
+      record.namespace !== namespace || retainedSessions++ < cachedChats,
   );
   let total = kept.reduce((sum, record) => sum + record.bytes, 0);
-  while (total > MAX_TOTAL_BYTES && kept.length > 0) {
+  while (total > cacheBytes && kept.length > 0) {
     const removed = kept.pop();
     if (removed) total -= removed.bytes;
   }
@@ -369,7 +372,7 @@ function readMetaIndex(value: unknown): RecordMeta[] | null {
 // record it did not change.
 //
 // Pruning reads only the META_KEY index. Walking the store with a value cursor
-// structured-cloned every retained tail (up to MAX_TOTAL_BYTES of message
+// structured-cloned every retained tail (up to the byte budget of message
 // bodies) on every save just to read four fields. The full scan remains the
 // fallback whenever the index is missing: a cache from before it existed, or
 // one a delete path invalidated.

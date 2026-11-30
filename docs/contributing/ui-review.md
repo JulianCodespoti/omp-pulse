@@ -1,11 +1,11 @@
 # UI review
 
-Three tools for looking at the web client without touching real conversations:
+Four tools for looking at the web client without touching real conversations:
 a photograph of every UI state with a diff against a baseline, a long-lived
-isolated daemon to click through by hand, and the generator of the README
-media. None of them is in the gate.
+isolated daemon to click through by hand, a recording of a live run read frame
+by frame, and the generator of the README media. None of them is in the gate.
 
-All three need what the browser suites need: a release build with the web
+All of them need what the browser suites need: a release build with the web
 client embedded, `npm ci` in `web/`, and a Chromium (`OMP_PULSE_CHROMIUM`; see
 [e2e/README.md](../../e2e/README.md#overrides)). They photograph the build
 embedded in `target/release/omp-pulse` unless told otherwise, so rebuild first
@@ -74,6 +74,29 @@ It serves the client embedded by the last `cargo build --release` at `/app/`
 (no vite) and runs in the foreground so a supervisor owns its lifetime. Never
 print its credential or a URL containing it. `scripts/ui/review-daemon.test.mjs`
 covers it in the gate's tooling tests.
+
+## A recorded run, frame by frame: `scripts/ui/recording/`
+
+For what a screenshot cannot show: a row that blinks, a page that leaps when a reply
+arrives, text that appears whole and is typed again. Record a real turn against a
+throwaway daemon (`e2e/with-test-daemon.sh`, never your own), then read the video as
+numbers and as pictures.
+
+1. Install `probe.js` before the page loads (`tab.addInitScript`). It logs every row
+   mount and unmount, the newest row's height and opacity, and `scrollTop`, per frame.
+2. `tab.recordStart('/tmp/run.mp4')`, drive the turn, `tab.recordStop()`, then save
+   `JSON.stringify(window.__probe)`.
+3. `ffmpeg -i run.mp4 -fps_mode passthrough frames/%04d.png`, then
+   `python3 scripts/ui/recording/frames.py frames/` lists each burst of change and every
+   flicker (a large change undone within three frames).
+4. `python3 scripts/ui/recording/report.py probe.json` counts remounts, placeholder-height
+   rows, `scrollTop` jumps and entrance restarts.
+5. `python3 scripts/ui/recording/sheet.py frames/ FIRST LAST out.png` makes a contact
+   sheet of a burst to look at. The frame-to-probe clock offset is the recorder's start-up
+   (about 0.9 s); line them up by an event both show, such as the send.
+
+The recorder emits a frame only when the page changes, so the 30 fps file repeats frames
+between changes; the counts above are per changed frame. Needs ffmpeg, numpy and Pillow.
 
 ## README media: `scripts/docs/capture-readme-media.mjs`
 

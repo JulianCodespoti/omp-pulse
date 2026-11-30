@@ -70,6 +70,12 @@ export interface UiMessage {
   localAttachmentCount?: number;
   /** Shared stream/history identity, including replies stopped before a provider id exists. */
   responseKey?: string;
+  /**
+   * The id this row had on screen before the message that replaced it took its place
+   * (a sent prompt's optimistic echo, a streamed reply's live copy). React keys and the
+   * entrance animation follow `slotOf`, so the swap is not a remount that fades in again.
+   */
+  slotKey?: string;
   /** Client-only live-ingested Markdown policy; never persisted or proof of paint. */
   eagerMarkdown?: boolean;
   stopReason?: string;
@@ -113,6 +119,16 @@ export interface UiMessage {
    * error a turn ended on.
    */
   retry?: { status: "superseded" | "recovered"; attempt: number };
+}
+
+/** The identity a message's row keeps for as long as it is on screen. */
+export const slotOf = (message: UiMessage): string => message.slotKey ?? message.id;
+
+/** `next`, taking the row `prior` had: the message that replaces another inherits its slot. */
+export function inheritSlot(next: UiMessage, prior: UiMessage | null | undefined): UiMessage {
+  if (!prior || next.slotKey) return next;
+  const slot = slotOf(prior);
+  return slot === next.id ? next : { ...next, slotKey: slot };
 }
 
 /** A `role: "toolResult"` entry that has not found its call yet. */

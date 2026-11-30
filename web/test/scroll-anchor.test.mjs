@@ -110,7 +110,8 @@ const pillCode=await bundleDomFixture(`
  window.fixture={act,state,mount:()=>{
   window.atBottom=false;
   const scroller=document.createElement('div');scroller.className='chat-scroll';
-  Object.defineProperties(scroller,{scrollHeight:{value:1000},clientHeight:{value:200}});
+  Object.defineProperties(scroller,{scrollHeight:{get:()=>window.contentHeight??1000},clientHeight:{value:200}});
+  scroller.append(document.createElement('div'));
   scroller.scrollTop=100;document.body.append(scroller);window.scroller=scroller;
   const r=createRoot(document.getElementById('root'));
   const props={controller:{getStore:()=>store},messageCount:0,hidden:false};
@@ -122,6 +123,9 @@ const pillCode=await bundleDomFixture(`
 
 async function pill(t){
   const dom=createDomFixture(pillCode),w=dom.window,{act}=w.fixture;
+  // Driven by hand: it fires only for what the component asked to watch, as a browser does.
+  const observers=[];
+  w.ResizeObserver=class{constructor(cb){this.cb=cb;this.targets=[];observers.push(this)}observe(target){this.targets.push(target)}unobserve(){}disconnect(){this.targets=[]}};
   let r;await act(async()=>{r=w.fixture.mount()});
   t.after(async()=>{try{await act(async()=>r.unmount());assert.deepEqual(dom.blocked,[])}finally{dom.close()}});
   const button=()=>w.document.querySelector('[data-testid="jump-next"]');
@@ -131,7 +135,9 @@ async function pill(t){
     arrive:count=>act(async()=>w.render({messageCount:count})),
     // A streamed token replaces the message objects without adding a message.
     stream:async tokens=>{for(let i=0;i<tokens;i++)await act(async()=>{w.fixture.state.messages=[{id:'a',role:'assistant',text:'x'.repeat(i)}];w.render()})},
-    scrollTo:(atBottom,top)=>act(async()=>{w.atBottom=atBottom;w.scroller.scrollTop=top;w.render()})};
+    scrollTo:(atBottom,top)=>act(async()=>{w.atBottom=atBottom;w.scroller.scrollTop=top;w.render()}),
+    // The reply grows under a reader who has not moved: no scroll event, no scroller resize.
+    growTo:height=>act(async()=>{w.contentHeight=height;for(const o of observers)if(o.targets.includes(w.scroller.firstElementChild))o.cb([])})};
 }
 
 test('the button is a bare jump until something new arrives',async t=>{
@@ -148,6 +154,14 @@ test('Down waits until the end is more than half a viewport plus the composer aw
   assert.equal(p.nav().getAttribute('aria-hidden'),'true','100px from the end is still reading the last lines');
   await p.scrollTo(false,500);
   assert.equal(p.nav().getAttribute('aria-hidden'),'false');
+});
+
+test('Down appears when the reply grows past the threshold under a reader who has not moved',async t=>{
+  const p=await pill(t);
+  await p.scrollTo(false,700);
+  assert.equal(p.nav().getAttribute('aria-hidden'),'true','100px from the end, inside the threshold');
+  await p.growTo(1500);
+  assert.equal(p.nav().getAttribute('aria-hidden'),'false','600px from the end now; no scroll happened to say so');
 });
 
 test('the count follows new messages, not streamed tokens',async t=>{

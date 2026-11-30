@@ -23,7 +23,11 @@ import type {
   Settings,
 } from "@oh-my-pi/pi-coding-agent";
 import type { AnySetting } from "@oh-my-pi/pi-coding-agent/config/registry";
-import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
+// omp 19 removed @oh-my-pi/pi-tui/tools/todo; this is the shape parseTodoPhases builds.
+type TodoPhase = {
+  name: string;
+  tasks: { content: string; status: "pending" | "in_progress" | "completed" | "abandoned"; details?: string; notes?: string[] }[];
+};
 import { OwnerQueueAccess, type QueueOwner } from "./pulse-queue.ts";
 
 /**

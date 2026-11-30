@@ -216,7 +216,7 @@ export function buildTimeline(
   };
   const flushRun = (end: number): void => {
     if (runStart < 0) return;
-    emitGroup("run", runStart, end, `run:${messages[runStart]!.id}`);
+    emitGroup("run", runStart, end, `run:${messages[runStart]!.slotKey ?? messages[runStart]!.id}`);
     runStart = -1;
     runHidden = false;
   };
@@ -299,7 +299,7 @@ export function buildTimeline(
       flushRun(i);
       emit({ kind: "message", message });
     }
-    if (i === editReply) emitGroup("edits", turnStart, turnEnd, `edits:${message.id}`);
+    if (i === editReply) emitGroup("edits", turnStart, turnEnd, `edits:${message.slotKey ?? message.id}`);
   }
   flushRun(messages.length);
   while (markerIndex < markers.length) emitMarker(markers[markerIndex++]!);

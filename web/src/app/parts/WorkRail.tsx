@@ -119,6 +119,9 @@ export function liveStepLabel(part: ToolUiPart): string {
   const category = categoryOf(part);
   const doing = category === "tool" ? `Using ${sourceOf(part).label}` : VERB[category][0];
   const target = category === "tool" ? "" : chipText(part, category);
+  // Before a command's arguments have streamed, its face has no target and its label is already the
+  // whole phrase ("Running a command"): gluing the verb on front said "Running Running a command…".
+  if (target.startsWith(`${doing} a `)) return target;
   return target && target !== doing ? `${doing} ${target}` : doing;
 }
 
