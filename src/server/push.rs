@@ -38,8 +38,8 @@ use webpush::*;
 
 pub use alerts::{
     KIND_AGENT_END, KIND_CHILD_DIED, KIND_LINK_LOST, KIND_NEEDS_INPUT, KIND_PROMPT_FAILED,
-    maybe_push_alert, maybe_push_link_lost, maybe_push_needs_input,
-    maybe_push_needs_input_with_req_id, rearm_needs_input, session_title,
+    maybe_push_alert, maybe_push_needs_input, maybe_push_needs_input_with_req_id,
+    rearm_needs_input, session_title,
 };
 pub use turns::{
     LAST_ASSISTANT_TEXT, LAST_TURN_FAILED, TURN_FAILED_STALENESS, clear_turn_aborted,

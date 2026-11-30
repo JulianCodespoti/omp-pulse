@@ -878,7 +878,7 @@ html[data-font="mono"] .dark {
  }
 }
 
-/* Bottom sheets. Referenced by Sheet.tsx and CollabDialog.tsx since the
+/* Bottom sheets. Referenced by Sheet.tsx since the
    sheet shell was written, but never defined until now: every sheet in the
    app appeared and vanished in one frame. `--sheet-from` lets a flick-to-
    dismiss exit from where the finger let go instead of snapping back first. */
@@ -1360,6 +1360,21 @@ html[data-hidden] *::after {
 }
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
  .composer-scrim { display: none; }
+}
+
+/* Horizontal scroll cue for wide tables and unwrapped diffs: subtle inward
+   surface shadows that appear only when content extends past the left/right
+   edges, disappearing automatically as the reader reaches either end. */
+.edge-fade-x {
+ background-image:
+  linear-gradient(to right, var(--surface-1), var(--surface-1)),
+  linear-gradient(to right, var(--surface-1), var(--surface-1)),
+  linear-gradient(to right, oklch(0 0 0 / 0.36), transparent),
+  linear-gradient(to left, oklch(0 0 0 / 0.36), transparent);
+ background-position: left center, right center, left center, right center;
+ background-repeat: no-repeat;
+ background-size: 18px 100%, 18px 100%, 14px 100%, 14px 100%;
+ background-attachment: local, local, scroll, scroll;
 }
 
 /* The session header's working edge: an accent highlight sweeping left to

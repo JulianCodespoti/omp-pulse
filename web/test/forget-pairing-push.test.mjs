@@ -10,6 +10,7 @@ const stubs = {
   '../platform/native-notifications': `export const hasNativeNotificationControls=()=>false,clearNativeNotificationToken=async()=>{},openNativeNotificationControls=()=>{};`,
   '../runtime/rpc-client': `export class DaemonApi {
     constructor(token){this.token=token}
+    async deviceRole(){return 'read'}
     async fetchJson(path,init){
       if(path==='/api/device'){if(window.services.offline)throw Error('Offline');return {device:{id:'phone-1'}}}
       if(init?.method==='DELETE'){if(this.token!=='test-pairing')throw Error('Credential lost before revoke');window.services.revoked=decodeURIComponent(path.split('/').pop());return {ok:true}}

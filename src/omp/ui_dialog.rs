@@ -1,16 +1,16 @@
-//! Dialogs raised by the daemon's own omp children (`extension_ui_request`)
-//! and the one reply shape each of them accepts.
+//! Store blocking omp dialogs and validate phone answers before either an
+//! RPC child or a desktop link sees them.
 //!
 //! WHY: omp resolves a dialog only from the field its method reads
 //! (rpc-mode.ts `RpcExtensionUIContext`): `confirm` reads `confirmed`,
-//! `select`/`input`/`editor` read `value`, `ask` reads `answers`, and any other
-//! shape silently resolves as "no answer". The phone used to reply
+//! `select`/`input`/`editor` read `value`, `ask` reads `answers`, and
+//! `form` reads `data`. The phone used to reply
 //! `{value: text}` to everything, so every confirm and every tool approval came
 //! back as a denial (a select must even match an option label exactly). This
 //! module is the single place that knows each method's reply, and it checks a
 //! phone answer against the request that is still pending before anything
-//! reaches the child: omp throws on a malformed `ask` answer, which would fail
-//! the agent's tool call instead of answering it.
+//! reaches omp: it throws on a malformed `ask` or `form` answer, which would
+//! fail the agent's tool call instead of answering it.
 //!
 //! Two answer paths share it:
 //! - structured (`reply_frame`): the chat's dialog sheet sends exactly what the
@@ -20,15 +20,26 @@
 //!   takes every answer in ONE reply, so per-question text answers are held
 //!   here until the last one arrives.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use serde_json::{Map, Value, json};
 
+use super::form_dialog;
+use crate::sessions::jsonl::ask_form::Form;
+
 /// Methods that block the agent until the phone answers. Every other method
 /// (`notify`, `setStatus`, `setWidget`, `setTitle`, `set_editor_text`,
 /// `open_url`) is fire-and-forget, and `cancel` closes an earlier request.
-pub const BLOCKING_METHODS: [&str; 5] = ["select", "confirm", "input", "editor", "ask"];
+pub const BLOCKING_METHODS: [&str; 6] = [
+    "select",
+    "confirm",
+    "input",
+    "editor",
+    "ask",
+    form_dialog::METHOD,
+];
 
 /// True for a request the agent is blocked on until a reply arrives.
 pub fn is_blocking(method: Option<&str>) -> bool {
@@ -43,40 +54,164 @@ pub fn text_answer_target(pending: &[Value]) -> Option<&Value> {
         .find(|request| request.get("pulseDelivery").is_none())
 }
 
-/// Private key holding the daemon's receipt time on a STORED request; stripped
-/// before the payload leaves the daemon (see `replay_payload`).
-const RECEIVED_KEY: &str = "pulseReceivedAtMs";
-
 /// Upper bound on one typed value. An editor reply carries a whole document,
 /// so this is generous; it only stops a runaway client from wedging the pipe.
 const MAX_VALUE_BYTES: usize = 256 * 1024;
 
-/// Copy of a request as the daemon keeps it while it is pending: the receipt
-/// time lets a later replay shorten `timeout` by the time already spent.
-pub fn stored_request(request: &Value, now_ms: u64) -> Value {
-    let mut stored = request.clone();
-    if let Some(obj) = stored.as_object_mut() {
-        obj.insert(RECEIVED_KEY.to_string(), json!(now_ms));
+/// A plain-text answer is one line from a quick-reply chip or the answer
+/// sheet, never a document.
+const MAX_TEXT_ANSWER_CHARS: usize = 500;
+
+/// The rules for a plain-text answer: non-empty, bounded, no control
+/// characters (the chips and the answer sheet send one line; a structured
+/// reply is checked against its dialog instead).
+pub fn validate_answer_text(text: &str) -> Result<(), &'static str> {
+    let n = text.chars().count();
+    if n == 0 {
+        return Err("answer text required");
     }
-    stored
+    if n > MAX_TEXT_ANSWER_CHARS {
+        return Err("answer too long (500 characters)");
+    }
+    if text.chars().any(|c| c.is_control()) {
+        return Err("answer must be plain text");
+    }
+    Ok(())
 }
 
-/// The payload a newly attached client receives for a still-pending request.
-/// `timeout` counts from when omp sent the request, so a dialog replayed after
-/// a reload gets only the time it has left (0 when omp is about to cancel it):
-/// otherwise a phone would show a question omp has already given up on.
-pub fn replay_payload(stored: &Value, now_ms: u64) -> Value {
-    let mut payload = stored.clone();
-    let Some(obj) = payload.as_object_mut() else {
-        return payload;
-    };
-    let received = obj.remove(RECEIVED_KEY).and_then(|v| v.as_u64());
-    if let (Some(received), Some(timeout)) = (received, obj.get("timeout").and_then(Value::as_u64))
-    {
-        let left = timeout.saturating_sub(now_ms.saturating_sub(received));
-        obj.insert("timeout".to_string(), json!(left));
+/// How many plain-text answers the phone has given each session's current
+/// `ask` (session -> (tool call id, count)). omp's `ask` walks its questions
+/// in one call and records nothing until the last is answered, so this ledger
+/// is the only record of which question the answer sheet is on. A new call id
+/// resets it. Answers given in the terminal are not seen here; the endpoint's
+/// index guard keeps a stale sheet from misapplying one.
+static ASK_ANSWERS: std::sync::LazyLock<Mutex<HashMap<String, (String, usize)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Answers delivered so far to `call_id` in `session`.
+pub fn ask_answers_delivered(session: &str, call_id: &str) -> usize {
+    let ledger = ASK_ANSWERS.lock().unwrap_or_else(|p| p.into_inner());
+    match ledger.get(session) {
+        Some((id, n)) if id == call_id => *n,
+        _ => 0,
     }
-    payload
+}
+
+/// Record one delivered answer to `call_id` in `session`.
+pub fn record_ask_answer(session: &str, call_id: &str) {
+    let mut ledger = ASK_ANSWERS.lock().unwrap_or_else(|p| p.into_inner());
+    let entry = ledger
+        .entry(session.to_string())
+        .or_insert_with(|| (call_id.to_string(), 0));
+    if entry.0 != call_id {
+        *entry = (call_id.to_string(), 0);
+    }
+    entry.1 += 1;
+}
+
+/// A phone-visible question and the original form's field map, retained until
+/// settlement. Both owners answer through this record; the HTML never becomes
+/// part of a live or replayed phone request.
+#[derive(Debug)]
+pub(super) struct PendingDialog {
+    payload: Value,
+    form: Option<Form>,
+    received_at_ms: u64,
+    pub(super) delivery: Option<DialogDelivery>,
+    pub(super) scope: Option<String>,
+    pub(super) ask_call: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DialogDelivery {
+    Sending,
+    Handoff,
+    Uncertain,
+}
+
+impl DialogDelivery {
+    pub(super) fn wire(self) -> &'static str {
+        match self {
+            Self::Sending => "sending",
+            Self::Handoff => "handoff",
+            Self::Uncertain => "uncertain",
+        }
+    }
+}
+
+/// Form validation can refuse a submission before it reserved a pipe write.
+/// The phone may correct that answer, unlike one of uncertain delivery.
+#[derive(Debug)]
+pub(crate) enum ChildAnswerError {
+    Invalid(String),
+    Undelivered(String),
+}
+
+impl PendingDialog {
+    /// Parse a blocking dialog that can be offered to the phone.
+    pub(super) fn open(frame: &Value, now_ms: u64) -> Option<Self> {
+        let id = request_id(frame).ok()?;
+        let method = frame.get("method").and_then(Value::as_str);
+        let (payload, form) = match method {
+            Some(form_dialog::METHOD) => {
+                let (payload, form) = form_dialog::open(frame, id)?;
+                (payload, Some(form))
+            }
+            _ if is_blocking(method) => (frame.clone(), None),
+            _ => return None,
+        };
+        Some(Self {
+            payload,
+            form,
+            received_at_ms: now_ms,
+            delivery: None,
+            scope: None,
+            ask_call: None,
+        })
+    }
+
+    pub(super) fn payload(&self) -> &Value {
+        &self.payload
+    }
+
+    pub(super) fn id(&self) -> &str {
+        self.payload["id"].as_str().unwrap_or_default()
+    }
+
+    pub(super) fn waiting(&self) -> bool {
+        self.delivery.is_none()
+    }
+
+    /// Native `ask` predates form requests and can settle without a call stamp.
+    /// A projected form still needs its exact call or scope, not any ask end.
+    pub(super) fn is_legacy_ask(&self) -> bool {
+        self.form.is_none() && self.payload["method"] == "ask"
+    }
+
+    /// Replay the phone's question with the time left on omp's original
+    /// deadline. A reservation stays replayable until omp proves closure.
+    pub(super) fn replay(&self, now_ms: u64) -> Value {
+        let mut payload = self.payload.clone();
+        if let Some(timeout) = payload.get("timeout").and_then(Value::as_u64) {
+            payload["timeout"] =
+                json!(timeout.saturating_sub(now_ms.saturating_sub(self.received_at_ms)));
+        }
+        if let Some(delivery) = self.delivery {
+            payload["pulseDelivery"] = json!(delivery.wire());
+        }
+        payload
+    }
+
+    /// Convert a reply already checked against the sheet to the owner's
+    /// protocol. Plain dialogs and cancellations use the same frame unchanged.
+    pub(super) fn owner_response<'a>(&self, reply: &'a Value) -> Result<Cow<'a, Value>, String> {
+        match &self.form {
+            Some(form) if reply.get("cancelled").and_then(Value::as_bool) != Some(true) => {
+                form_dialog::submit(form, reply).map(Cow::Owned)
+            }
+            _ => Ok(Cow::Borrowed(reply)),
+        }
+    }
 }
 
 /// What a `needs_input` push should say: the question itself, never the
@@ -388,8 +523,11 @@ pub fn text_reply(request: &Value, text: &str, option: Option<usize>) -> Result<
                     total: questions.len(),
                 });
             }
-            let answers = map.remove(id).unwrap_or_default();
-            Ok(TextReply::Send(frame(id, json!({ "answers": answers }))))
+            // The owner can refuse the last answer (for example a number
+            // outside a form's range). Keep earlier answers for the retry.
+            let reply = frame(id, json!({ "answers": held.as_slice() }));
+            held.pop();
+            Ok(TextReply::Send(reply))
         }
         _ => Err("this dialog does not take an answer".into()),
     }
@@ -413,6 +551,31 @@ pub fn socket_reply(pending: &[Value], frame: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_text_answer_is_one_bounded_line() {
+        assert!(validate_answer_text("1").is_ok());
+        assert!(validate_answer_text("use the mock, then re-run src/foo.rs; don't wait").is_ok());
+        assert!(validate_answer_text("").is_err());
+        assert!(validate_answer_text("   ").is_ok());
+        assert!(validate_answer_text(&"x".repeat(500)).is_ok());
+        assert!(validate_answer_text(&"x".repeat(501)).is_err());
+        assert!(validate_answer_text("1\n").is_err());
+        assert!(validate_answer_text("\u{1b}").is_err());
+    }
+
+    #[test]
+    fn the_ask_ledger_counts_per_call_and_restarts_for_a_new_call() {
+        let session = "/tmp/ui-dialog-ledger.jsonl";
+        assert_eq!(ask_answers_delivered(session, "call-1"), 0);
+        record_ask_answer(session, "call-1");
+        record_ask_answer(session, "call-1");
+        assert_eq!(ask_answers_delivered(session, "call-1"), 2);
+        assert_eq!(ask_answers_delivered(session, "call-2"), 0);
+        record_ask_answer(session, "call-2");
+        assert_eq!(ask_answers_delivered(session, "call-2"), 1);
+        assert_eq!(ask_answers_delivered(session, "call-1"), 0);
+    }
 
     #[test]
     fn typed_answers_skip_all_reserved_phases_without_forgetting_them() {
@@ -580,6 +743,18 @@ mod tests {
                 ]})
             )
         );
+        // A form can reject the final field before dispatch. A correction
+        // must preserve the earlier question and replace only the last one.
+        assert_eq!(
+            text_reply(&req, "limits instead", None).unwrap(),
+            TextReply::Send(
+                json!({"type": "extension_ui_response", "id": "a3", "answers": [
+                    {"id": "db", "selectedOptions": ["SQLite"]},
+                    {"id": "extras", "selectedOptions": [], "customInput": "limits instead"}
+                ]})
+            )
+        );
+        forget_partial("a3");
         // A structured answer or a dismissal discards held answers.
         let req = ask_request("a4");
         assert!(matches!(
@@ -617,21 +792,18 @@ mod tests {
 
     #[test]
     fn replay_spends_the_time_already_waited() {
-        let stored = stored_request(
+        let stored = PendingDialog::open(
             &json!({"id": "s6", "method": "select", "options": [], "timeout": 30_000}),
             1_000,
-        );
-        let replay = replay_payload(&stored, 11_000);
+        )
+        .unwrap();
+        let replay = stored.replay(11_000);
         assert_eq!(replay["timeout"], json!(20_000));
-        assert!(
-            replay.get(RECEIVED_KEY).is_none(),
-            "the daemon's stamp never leaves the daemon"
-        );
-        assert_eq!(replay_payload(&stored, 99_000)["timeout"], json!(0));
-        let untimed = replay_payload(
-            &stored_request(&json!({"id": "e", "method": "editor"}), 5),
-            9,
-        );
+        assert!(replay.get("pulseReceivedAtMs").is_none());
+        assert_eq!(stored.replay(99_000)["timeout"], json!(0));
+        let untimed = PendingDialog::open(&json!({"id": "e", "method": "editor"}), 5)
+            .unwrap()
+            .replay(9);
         assert_eq!(untimed, json!({"id": "e", "method": "editor"}));
     }
 

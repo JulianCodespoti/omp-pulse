@@ -15,7 +15,6 @@ const calls=[];
 controller.request=async(path,init)=>{calls.push({path,method:init?.method??'GET'});throw Error('Synthetic network unavailable')};
 controller.fetchAuthed=async(path,init)=>{calls.push({path,method:init?.method??'GET'});return {status:404,ok:false}};
 controller.refreshSessions=async()=>{};controller.reviveSocket=()=>{};controller.catchUpWithResult=async()=>false;
-controller.flushHeldCollabResponse=()=>{};
 window.fixture={controller,store,queue,namespace,calls,
  seed:(id='recover',images=[])=>queue.enqueue({commandId:id,sessionPath:'/synthetic/raw-alias',text:'Exact \\n  retained 🔒',images,namespace}),
  get:()=>queue.getQueued('recover',namespace),

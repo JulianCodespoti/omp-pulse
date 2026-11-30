@@ -116,7 +116,7 @@ export function NoticePill({
       {...data}
       onClick={tap}
       className={cn(
-        "relative flex min-h-12 w-fit max-w-full min-w-0 items-center gap-3 overflow-hidden rounded-xl bg-surface-2 py-2 pl-2.5 text-foreground shadow-[var(--shadow-float)]",
+        "relative flex min-h-12 w-fit max-w-[min(100%,calc(100vw-2rem))] min-w-0 items-center gap-3 overflow-hidden rounded-xl bg-surface-2 py-2 pl-2.5 text-foreground shadow-[var(--shadow-float)]",
         action || onDismiss ? "pr-2" : "pr-3",
         interactive && "cursor-pointer",
         className,
@@ -144,11 +144,11 @@ export function NoticePill({
             variant="primary"
             size="sm"
             data-testid={action.testId}
-            className="max-w-[45%] shrink-0 truncate"
+            className="max-w-[45%] shrink-0"
             onClick={(event) => { event.stopPropagation(); action.onClick(); }}
           >
             {action.icon ? <action.icon aria-hidden /> : null}
-            {action.label}
+            <span className="truncate">{action.label}</span>
           </Button>
         ) : (
           <button

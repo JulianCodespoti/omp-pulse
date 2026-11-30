@@ -11,7 +11,7 @@ const TARGET = '/synthetic/queue preparation α.jsonl';
 const TARGET_B = '/synthetic/queue preparation beta.jsonl';
 const allowedPaths = new Set([TARGET, TARGET_B]);
 const plain = value => JSON.parse(JSON.stringify(value));
-const authority = (kind, revision=1, confidence='confirmed') => ({daemonInstanceId:'synthetic-queue-authority',revision,bindingEpoch:revision,observedAt:revision,owner:{kind},turn:'running',confidence,connection:'connected',activity:null,capabilities:{read:true,stream:true,control:true,send:true,stop:true,queue:kind!=='collab'}});
+const authority = (kind, revision=1, confidence='confirmed') => ({daemonInstanceId:'synthetic-queue-authority',revision,bindingEpoch:revision,observedAt:revision,owner:{kind},turn:'running',confidence,connection:'connected',activity:null,capabilities:{read:true,stream:true,control:true,send:true,stop:true,queue:true}});
 const code = await bundleDomFixture(`
 import { createElement as h, act } from ${JSON.stringify(require.resolve('react'))};
 import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
@@ -297,7 +297,7 @@ test('queued promotion follows confirmed owner transitions; bridge preserves Edi
   await withQueue(t,async c=>{
     await c.update(actionableQueue(0));
     const follow=()=>rows(c.w).at(-1);
-    for(const [index,kind] of ['bridge','child','collab','child','ambiguous'].entries()){
+    for(const [index,kind] of ['bridge','child','foreign','child','ambiguous'].entries()){
       await c.act(()=>c.store.getState().reconcileSessionState(TARGET,{sessionState:authority(kind,index+2)},index+2));
       assert.equal(!!follow().querySelector('button[aria-label="Send now"]'),kind==='child');
       assert.equal(!!follow().querySelector('button[aria-label="Edit"]'),true);
@@ -308,7 +308,7 @@ test('queued promotion follows confirmed owner transitions; bridge preserves Edi
   });
 });
 
-for(const [kind,confidence,restore] of [['collab','confirmed',false],['child','confirmed',true],['bridge','confirmed',true],['collab','inferred',true],['ambiguous','confirmed',true]])test(`Stop owner=${kind}/${confidence} uses restoreQueue=${restore}`,async t=>{
+for(const [kind,confidence,restore] of [['child','confirmed',true],['bridge','confirmed',true],['ambiguous','confirmed',true]])test(`Stop owner=${kind}/${confidence} uses restoreQueue=${restore}`,async t=>{
   await withQueue(t,async c=>{
     await c.act(()=>c.store.getState().reconcileSessionState(TARGET,{sessionState:authority(kind,2,confidence)},2));
     let recovered;

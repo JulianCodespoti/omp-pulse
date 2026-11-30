@@ -15,13 +15,13 @@ coding sessions over authenticated HTTP/WebSocket APIs. The same web client ship
 in a Capacitor Android app, which can also run omp and the daemon on the phone
 itself ("phone mode").
 
-Live data reaches the phone four ways: `omp --mode rpc-ui` children the daemon
-spawns (`src/omp/child.rs`), the desktop bridge extension (`src/omp/bridge.rs`),
-the collab relay (`src/omp/collab.rs`), and session-file tailing
+Live data reaches the phone three ways: `omp --mode rpc-ui` children the daemon
+spawns (`src/omp/child.rs`), the desktop link each desktop omp's extension dials
+(`src/omp/desktop.rs`), and session-file tailing
 (`src/sessions/watcher.rs` → `src/sessions/jsonl.rs`). `src/server/ws.rs` is
 the bounded per-client fan-out hub; `src/server/delta.rs` encodes streaming
-text deltas. Why four, and how they meet:
-[docs/internals/architecture.md](docs/internals/architecture.md#the-live-paths-and-why-there-are-four).
+text deltas. Why three, and how they meet:
+[docs/internals/architecture.md](docs/internals/architecture.md#the-live-paths-and-why-there-are-three).
 
 ## The gate: `scripts/ci.sh`
 
@@ -50,10 +50,10 @@ one: [docs/contributing/testing.md](docs/contributing/testing.md).
 **Two targets, both at zero warnings.** `cargo build --release` and
 `cargo build --release --target x86_64-pc-windows-gnu` must each emit zero
 warnings. Windows-only warnings are invisible from a host build. Platform-gated
-code is real here: `src/bin/omp-pulse/term.rs` compiles only on Unix
-(`src/bin/omp-pulse/main.rs` supplies a Windows stub), and
-`src/terminal/adopt.rs` compiles everywhere but is unreachable on Windows.
-Check both targets after touching either.
+code is real here: `src/authority/guard.rs` gates open-file inspection by OS,
+`src/service.rs` builds systemd/launchd/Task Scheduler definitions per platform,
+and `src/bin/omp-pulse/native_publish.rs` compiles its publisher only on Linux.
+Check both targets after touching platform-gated code.
 
 ## Changing the web client: the fast loop
 
@@ -182,9 +182,9 @@ cargo check --target x86_64-pc-windows-gnu --all-targets
 - **One writer per session file.** omp rewrites a session file wholesale from
   memory, so a second writer destroys history. Route writes through the existing
   ownership decision (`src/authority/guard.rs`, `src/authority/owner.rs`,
-  `src/omp/child.rs`, `src/omp/collab.rs`). When no detection layer can prove
-  who owns a file, refuse and tell the user to share with `/collab`; never write
-  and hope.
+  `src/omp/child.rs`, `src/omp/desktop.rs`). When no detection layer can prove
+  who owns a file, refuse and explain that the desktop omp needs the bundled
+  control extension; never write and hope.
 - **Bounded hot path.** The watcher skips reading and parsing when no client is
   listening. `ws.rs` caps each client by frame count and bytes, and a client over
   either cap gets one resync order. `delta.rs` deltas are keyed by `base_seq`; a
@@ -206,7 +206,7 @@ cargo check --target x86_64-pc-windows-gnu --all-targets
   `#[cfg(target_os = "linux")]` with a comment saying why.
 - Never hold a mutex or other blocking lock across `.await`. No `unwrap`/`expect`
   outside tests or genuinely infallible local operations.
-- Never log tokens, collab links, push endpoints or session content.
+- Never log tokens, push endpoints or session content.
 
 ## Conventions
 

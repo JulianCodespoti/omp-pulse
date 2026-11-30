@@ -5,15 +5,11 @@ import type { SessionModel } from "../../runtime/omp-store";
 /** omp's effort ladder, weakest to strongest (packages/catalog/src/effort.ts). */
 const LADDER = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
-/**
- * Match OMP 18.10.4 ModelControls.getAvailableEffortSelectors: Auto is a
- * selector, not a concrete effort. Unverified models require an explicit
- * concrete pick, so never offer Auto for them.
- */
+/** Catalogue fallback for omp 18.22+: reasoning models offer Auto even before effort discovery. */
 export function thinkingChoices(model: ModelInfo | undefined): string[] {
   if (!model || model.reasoning === false) return [];
   const efforts = model.thinking?.efforts?.filter((effort) => typeof effort === "string") ?? [];
-  const auto = model.reasoning === true && model.thinking?.unverified !== true;
+  const auto = model.reasoning === true;
   return efforts.length > 0 || auto ? ["off", ...(auto ? ["auto"] : []), ...efforts] : [];
 }
 
@@ -31,30 +27,26 @@ export function findSessionModel(models: ModelInfo[], model: string | undefined,
  * The level a NEW session is asked to start with when its model is picked: a
  * request (`set_model` carries it and the daemon verifies it), never a claim
  * about an open session, whose level is whatever omp reports after a switch
- * (see `provenModelSwitch`). Mirrors `ModelControls.setModel`: the new model's
- * own `defaultLevel` wins, otherwise the current level is kept and clamped DOWN
- * to the nearest supported effort (or up to the weakest when it is below all of
- * them). `off` survives. A model without a thinking control has no level: `""`.
+ * (see `provenModelSwitch`). Keep the selector as in omp 19; use the model's
+ * default only when none was chosen. Clamp an unsupported concrete effort to
+ * the strongest supported one no higher than it, or to the weakest when all
+ * are higher.
  */
 export function levelAfterModelSwitch(model: ModelInfo, current: string | undefined): string {
   // Native model changes retain the selector, even if the new model cannot
   // expose a reasoning control. A provisional/turn effort must not pin Auto.
   if (current === "auto") return "auto";
-  const efforts = thinkingChoices(model).filter((level) => level !== "off" && level !== "auto");
-  if (efforts.length === 0) return "";
-  const fallback = model.thinking?.defaultLevel;
-  if (fallback && efforts.includes(fallback)) return fallback;
-  if (current === "off") return "off";
-  if (!current || efforts.includes(current)) return current ?? "";
-  const requested = LADDER.indexOf(current as (typeof LADDER)[number]);
-  if (requested < 0) return current;
-  let clamped: string | undefined;
-  for (const effort of LADDER) {
-    if (!efforts.includes(effort)) continue;
-    if (LADDER.indexOf(effort) > requested) break;
-    clamped = effort;
+  const levels = thinkingChoices(model);
+  if (current && levels.includes(current)) return current;
+  if (!current || current === "inherit") {
+    const fallback = model.thinking?.defaultLevel;
+    return fallback && levels.includes(fallback) ? fallback : "";
   }
-  return clamped ?? efforts[0];
+  const requested = LADDER.findIndex((effort) => effort === current);
+  if (requested < 0) return "";
+  const weakest = LADDER.find((effort) => levels.includes(effort));
+  if (!weakest) return levels.includes("off") ? "off" : "";
+  return LADDER.findLast((effort, index) => index <= requested && levels.includes(effort)) ?? weakest;
 }
 
 /**

@@ -114,6 +114,7 @@ export interface FoldedTurnWork {
   folded: Set<number>;
   workHidden: Set<number>;
   steps: Map<number, TurnWork>;
+  preSteps: Map<number, TurnWork>;
   worked: Set<number>;
 }
 
@@ -168,18 +169,31 @@ function stretchSummary(items: readonly WorkItem[], endedAt: number | undefined)
   return startedAt !== undefined && end !== undefined ? { startedAt, endedAt: end, stopped: false, error: false, reply: null } : undefined;
 }
 
-// One projection per message, so an open sheet keeps its rows' identity across re-folds.
-const WORK_OF = new WeakMap<UiMessage, UiMessage | null>();
+// Projections per message, split around its prose so thoughts/calls BEFORE text
+// join the pre-reply stretch while calls AFTER text start the next stretch.
+const PRE_WORK_OF = new WeakMap<UiMessage, UiMessage | null>();
+const POST_WORK_OF = new WeakMap<UiMessage, UiMessage | null>();
 
-function workOf(message: UiMessage): UiMessage | null {
-  if (message.role !== "assistant") return null;
-  let work = WORK_OF.get(message);
-  if (work === undefined) {
-    const parts = message.parts.filter((part) => part.kind === "thinking" || part.kind === "tool");
-    work = parts.length ? { ...message, parts, text: "", errorMessage: undefined } : null;
-    WORK_OF.set(message, work);
+function splitWorkOf(message: UiMessage): { pre: UiMessage | null; post: UiMessage | null } {
+  if (message.role !== "assistant") return { pre: null, post: null };
+  let pre = PRE_WORK_OF.get(message);
+  let post = POST_WORK_OF.get(message);
+  if (pre === undefined || post === undefined) {
+    const firstText = message.parts.findIndex((part) => part.kind === "text" && part.text.trim() !== "");
+    if (firstText < 0) {
+      const parts = message.parts.filter((part) => part.kind === "thinking" || part.kind === "tool");
+      pre = null;
+      post = parts.length ? { ...message, parts, text: "", errorMessage: undefined } : null;
+    } else {
+      const preParts = message.parts.slice(0, firstText).filter((part) => part.kind === "thinking" || part.kind === "tool");
+      const postParts = message.parts.slice(firstText + 1).filter((part) => part.kind === "thinking" || part.kind === "tool");
+      pre = preParts.length ? { ...message, parts: preParts, text: "", errorMessage: undefined } : null;
+      post = postParts.length ? { ...message, parts: postParts, text: "", errorMessage: undefined } : null;
+    }
+    PRE_WORK_OF.set(message, pre);
+    POST_WORK_OF.set(message, post);
   }
-  return work;
+  return { pre, post };
 }
 
 /**
@@ -194,13 +208,14 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
   const folded = new Set<number>();
   const workHidden = new Set<number>();
   const steps = new Map<number, TurnWork>();
+  const preSteps = new Map<number, TurnWork>();
   const worked = new Set<number>();
   let last = -1;
   let items: WorkItem[] = [];
   let indexes: number[] = [];
   let hidden: number[] = [];
-  // The turn's stretches: [key index, the items that stretch spans, when the prose that ended it began].
-  let stretches: [number, WorkItem[], number?][] = [];
+  // The turn's stretches: [key index, the items that stretch spans, when the prose that ended it began, true when drawn BEFORE a prose message].
+  let stretches: [number, WorkItem[], number?, boolean?][] = [];
   const close = (newest: boolean): void => {
     if (items.length && !(live && newest)) {
       // Only the turn's final item can be the one it ended on; any earlier message's work was continued past.
@@ -216,15 +231,16 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
       for (const index of hidden) workHidden.add(index);
       const groups = stretches.filter(([, stretch]) => stretch.length > 0);
       if (groups.length) worked.add(last);
-      for (const [key, stretch, endedAt] of groups) {
+      for (const [key, stretch, endedAt, beforeProse] of groups) {
         const final = stretches.at(-1)?.[1] === stretch;
         const timed = stretchSummary(stretch, endedAt ?? (final ? summary?.endedAt : undefined));
         // The turn's own stop or failure belongs to the stretch it ended in.
-        steps.set(key, {
+        const group: TurnWork = {
           items: stretch,
           summary: timed && final ? { ...timed, stopped: !!summary?.stopped } : timed,
           failed: itemsFailed(stretch) || (final && !!summary?.error),
-        });
+        };
+        (beforeProse ? preSteps : steps).set(key, group);
       }
     }
     last = -1;
@@ -254,19 +270,30 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
     }
     last = index;
     if (item.kind === "message") {
+      const hasProse = Boolean(item.message.text.trim());
+      const { pre, post } = splitWorkOf(item.message);
+      const hasQuestion = pendingQuickQuestion([item.message], pendingAsk) !== null;
+      if (pre && !hasQuestion) {
+        const preOwn: MessageWork = { kind: "message-work", key: `prework:${item.message.id}`, messages: [pre], continued: true, reply: "" };
+        items.push(preOwn);
+        if (!stretches.length || (splitNext && stretches.at(-1)![1].length)) {
+          stretches.push([index, [], undefined, hasProse]);
+          splitNext = false;
+        }
+        stretches.at(-1)![1].push(preOwn);
+        hidden.push(index);
+      }
       // Prose ends the stretch before it; the message's own calls (written after its text) open the next.
-      if (item.message.text.trim()) {
+      if (hasProse) {
         const open = stretches.at(-1);
         if (open) open[2] = timeOf(item.message.createdAt);
         stretches.push([index, []]);
       }
-      const work = workOf(item.message);
-      // A message holding the pending question keeps its calls inline.
-      if (!work || pendingQuickQuestion([item.message], pendingAsk) !== null) return;
-      const own: MessageWork = { kind: "message-work", key: `work:${item.message.id}`, messages: [work], continued: true, reply: "" };
+      if (!post || hasQuestion) return;
+      const own: MessageWork = { kind: "message-work", key: `work:${item.message.id}`, messages: [post], continued: true, reply: "" };
       items.push(own);
       stretchAt(index).push(own);
-      hidden.push(index);
+      if (!hidden.includes(index)) hidden.push(index);
     } else if (item.kind === "run" || item.kind === "edits") {
       // The run holding the pending question stays in the flow: its quick replies render only inline.
       if (item.kind === "run" && pendingQuickQuestion(item.messages, pendingAsk) !== null) return;
@@ -276,7 +303,7 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
     }
   });
   close(true);
-  return { folded, workHidden, steps, worked };
+  return { folded, workHidden, steps, preSteps, worked };
 }
 
 // INVARIANT: helper for content-visibility intrinsic size.

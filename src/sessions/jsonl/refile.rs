@@ -160,6 +160,7 @@ enum RefileDecision {
 /// here so the real migration and the diagnostic dry run make the SAME
 /// decisions:
 ///   - never move a file whose first 4096 bytes carry no session header;
+///   - never move a session belonging to the Chrome side panel;
 ///   - never overwrite an existing destination file;
 ///   - never move a file another process holds open (`/proc/*/fd` on Linux);
 ///   - never move into a directory that cannot be created (that check lives
@@ -171,6 +172,9 @@ fn refile_decision(
     held: &HashSet<PathBuf>,
 ) -> RefileDecision {
     let hdr = parse_header(src);
+    if hdr.is_chrome() {
+        return RefileDecision::Skip("session belongs to the Chrome side panel");
+    }
     // A session header (`id` — the same check scan_sessions uses to tell a
     // real session from a headerless scratch/sidecar file) is the proof this
     // is phone material. Files without one never move.
@@ -267,8 +271,10 @@ pub fn stranded_root_sessions(sessions_root: &Path) -> Vec<PathBuf> {
         if !ent.file_name().to_string_lossy().ends_with(".jsonl") {
             continue;
         }
-        if parse_header(&ent.path()).id.is_some() {
-            out.push(ent.path());
+        let path = ent.path();
+        let header = parse_header(&path);
+        if header.id.is_some() && !header.is_chrome() {
+            out.push(path);
         }
     }
     out
@@ -502,6 +508,20 @@ mod tests {
         assert_eq!(second.skipped, 0);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn startup_does_not_move_or_report_chrome_side_panel_sessions_as_stranded() {
+        let root = scratch_dir("refile-chrome");
+        let home = Path::new("/home/omp-test-user");
+        let file = root.join("chrome.jsonl");
+        let contents = "{\"type\":\"session\",\"id\":\"chrome\",\"cwd\":\"/home/omp-test-user/Coding/App\",\"origin\":\"chrome\"}\n";
+        fs::write(&file, contents).unwrap();
+
+        assert!(stranded_root_sessions(&root).is_empty());
+        assert_eq!(refile_root_sessions(&root, home).moved, 0);
+        assert_eq!(fs::read_to_string(&file).unwrap(), contents);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

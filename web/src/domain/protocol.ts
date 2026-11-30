@@ -3,7 +3,7 @@ export type JsonObject = Record<string, unknown>;
 export type OmpTurnState = "running" | "idle" | "unknown";
 export type OmpSessionConfidence = "confirmed" | "inferred";
 export type OmpConnectionState = "connected" | "reconnecting" | "unavailable";
-export type OmpSessionOwnerKind = "none" | "child" | "bridge" | "collab" | "foreign" | "ambiguous";
+export type OmpSessionOwnerKind = "none" | "child" | "bridge" | "foreign" | "ambiguous";
 export type OmpSessionCapability = "read" | "stream" | "control" | "send" | "stop" | "answer" | "settings" | "bash" | "queue" | "interrupt";
 
 export interface OmpSessionOwner extends JsonObject {
@@ -34,8 +34,12 @@ export interface OmpSessionAuthority extends JsonObject {
   observedAt: number;
   activity: OmpAuthorityActivity | null;
   pendingInput?: JsonObject | null;
+  /** A tool approval waiting at the owning omp, not an ask to answer in Pulse. */
+  pendingApproval?: { toolCallId: string; toolName: string };
   /** omp reported a background job that can still wake the session (daemon `backgroundWork`). */
   backgroundWork?: boolean;
+  /** Running subagents of the bound owner; omitted when there are none. */
+  activeAgents?: number;
   capabilities: Partial<Record<OmpSessionCapability, boolean>>;
 }
 
@@ -43,7 +47,7 @@ export interface OmpSessionAuthority extends JsonObject {
 // after an earlier listing row has already updated accepted authority.
 export function parseSessionAuthority(value: unknown): OmpSessionAuthority | null {
   if (!isJsonObject(value) || !isJsonObject(value.owner) || !isJsonObject(value.capabilities)) return null;
-  const ownerKinds: readonly string[] = ["none", "child", "bridge", "collab", "foreign", "ambiguous"];
+  const ownerKinds: readonly string[] = ["none", "child", "bridge", "foreign", "ambiguous"];
   const turns: readonly string[] = ["running", "idle", "unknown"];
   const confidences: readonly string[] = ["confirmed", "inferred"];
   const connections: readonly string[] = ["connected", "reconnecting", "unavailable"];
@@ -69,6 +73,13 @@ export function parseSessionAuthority(value: unknown): OmpSessionAuthority | nul
     || !Number.isFinite(activity.observedAt)
     || typeof activity.stale !== "boolean"
     || (activity.label !== undefined && typeof activity.label !== "string"))) return null;
+  const approval = value.pendingApproval;
+  if (approval !== undefined && (!isJsonObject(approval)
+    || typeof approval.toolCallId !== "string" || !approval.toolCallId
+    || typeof approval.toolName !== "string" || !approval.toolName)) return null;
+  const activeAgents = value.activeAgents;
+  if (activeAgents !== undefined && (typeof activeAgents !== "number"
+    || !Number.isInteger(activeAgents) || activeAgents < 0 || activeAgents > 0xffff_ffff)) return null;
   const capabilityKeys: readonly OmpSessionCapability[] = ["read", "stream", "control", "send", "stop", "answer", "settings", "bash", "queue", "interrupt"];
   for (const key of capabilityKeys) {
     if (value.capabilities[key] !== undefined && typeof value.capabilities[key] !== "boolean") return null;
@@ -111,8 +122,6 @@ export interface OmpSessionCapabilities {
   stream?: boolean;
   control?: boolean;
 }
-
-export type SessionActivitySource = "herdr" | "daemon" | "collab" | string;
 
 /** Current turn, not a transcript event. Null on the wire ends the activity. */
 export interface OmpActivity {
@@ -192,14 +201,11 @@ export interface OmpSessionSummary extends JsonObject {
   status?: string;
   live?: boolean;
   ownerPid?: number | null;
-  /** Writable collab attachment held by the daemon (writes route via host). Absent on old payloads. */
-  shared?: boolean;
   streaming?: boolean;
   /** Stable content revision of the newest visible entry: a u64 sent as a
    * decimal string, because a JSON number above 2^53 arrives rounded. */
   revision?: string;
   latestEntryId?: string | null;
-  activitySource?: SessionActivitySource;
   activityObservedAt?: number;
   activityStale?: boolean;
   lastTurnOutcome?: "completed" | "failed" | string;

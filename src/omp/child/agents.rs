@@ -1,5 +1,6 @@
 //! Bounded agent conversation discovery for one native child binding.
-//! Native running rosters drop terminal agents before their transcript refs expire.
+//! Native rosters can drop terminal agents before their transcript refs expire.
+//! Keep live activity independent of that retained history and the parent turn.
 
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -60,11 +61,19 @@ fn retain_row(source: &Value) -> Value {
     Value::Object(fields)
 }
 
+fn row_is_running(row: &Value) -> bool {
+    matches!(
+        row.get("status").and_then(Value::as_str),
+        Some("started" | "running" | "in_progress" | "working" | "pending" | "queued" | "starting")
+    )
+}
+
 #[derive(Default)]
 pub(super) struct RetainedAgents {
     epoch: u64,
     rows: VecDeque<Value>,
     event_sequences: HashMap<String, u64>,
+    running: u32,
 }
 
 impl RetainedAgents {
@@ -79,6 +88,38 @@ impl RetainedAgents {
         self.epoch = epoch;
         self.rows.clear();
         self.event_sequences.clear();
+        self.running = 0;
+    }
+
+    pub(super) fn running(&self) -> u32 {
+        self.running
+    }
+
+    fn remove_row(&mut self, index: usize) -> Option<Value> {
+        let row = self.rows.remove(index)?;
+        self.running = self.running.saturating_sub(u32::from(row_is_running(&row)));
+        Some(row)
+    }
+
+    fn push_row(&mut self, row: Value) {
+        self.running = self.running.saturating_add(u32::from(row_is_running(&row)));
+        self.rows.push_back(row);
+    }
+
+    fn trim(&mut self) {
+        while self.rows.len() > RETAINED_LIMIT {
+            // A completion burst must not evict the one agent still working.
+            let oldest = self
+                .rows
+                .iter()
+                .position(|row| !row_is_running(row))
+                .unwrap_or_default();
+            if let Some(row) = self.remove_row(oldest)
+                && let Some(id) = row.get("id").and_then(Value::as_str)
+            {
+                self.event_sequences.remove(id);
+            }
+        }
     }
 
     /// Caller proves the source identity before locking this catalogue. No child
@@ -133,12 +174,8 @@ impl RetainedAgents {
         {
             return;
         }
-        let mut row = previous
-            .and_then(|index| self.rows.remove(index))
-            .unwrap_or_else(|| json!({"id": id}));
-        if started {
-            row = json!({"id": id});
-        }
+        let old = previous.and_then(|index| self.remove_row(index));
+        let mut row = (if started { None } else { old }).unwrap_or_else(|| json!({"id": id}));
         let Some(fields) = row.as_object_mut() else {
             return;
         };
@@ -154,14 +191,8 @@ impl RetainedAgents {
             Value::String(if started { "running" } else { status }.to_string()),
         );
         self.event_sequences.insert(id.to_string(), sequence);
-        self.rows.push_back(row);
-        while self.rows.len() > RETAINED_LIMIT {
-            if let Some(oldest) = self.rows.pop_front()
-                && let Some(id) = oldest.get("id").and_then(Value::as_str)
-            {
-                self.event_sequences.remove(id);
-            }
-        }
+        self.push_row(row);
+        self.trim();
     }
 
     /// Native snapshots are authoritative unless a newer lifecycle/progress
@@ -220,17 +251,11 @@ impl RetainedAgents {
                 continue;
             }
             if let Some(index) = previous {
-                self.rows.remove(index);
+                self.remove_row(index);
             }
-            self.rows.push_back(retain_row(row));
+            self.push_row(retain_row(row));
         }
-        while self.rows.len() > RETAINED_LIMIT {
-            if let Some(oldest) = self.rows.pop_front()
-                && let Some(id) = oldest.get("id").and_then(Value::as_str)
-            {
-                self.event_sequences.remove(id);
-            }
-        }
+        self.trim();
         for retained in &mut self.rows {
             if current.iter().any(|row| row["id"] == retained["id"]) {
                 continue;
@@ -240,8 +265,9 @@ impl RetainedAgents {
                 .and_then(Value::as_str)
                 .and_then(|id| self.event_sequences.get(id))
                 .is_some_and(|sequence| *sequence > request_sequence);
-            if retained["status"].as_str() == Some("running") && !newer_event {
+            if row_is_running(retained) && !newer_event {
                 retained["status"] = Value::String("unknown".to_string());
+                self.running = self.running.saturating_sub(1);
             }
             current.push(retained.clone());
         }
@@ -347,5 +373,30 @@ mod tests {
         let mut old = json!({"subagents":[]});
         roster.merge(7, request_sequence, &mut old);
         assert_eq!(old["subagents"][0]["status"], "running");
+    }
+
+    #[test]
+    fn active_agents_survive_history_pressure_but_not_an_empty_native_roster() {
+        let mut roster = RetainedAgents::new(7);
+        roster.observe(7, 1, &lifecycle("still-running", "started"));
+        for index in 0..RETAINED_LIMIT {
+            roster.observe(
+                7,
+                index as u64 + 2,
+                &lifecycle(&index.to_string(), "completed"),
+            );
+        }
+        assert_eq!(roster.running(), 1);
+
+        let mut data = json!({"subagents":[]});
+        roster.merge(7, 1, &mut data);
+        assert_eq!(roster.running(), 0);
+        assert!(
+            data["subagents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| { row["id"] == "still-running" && row["status"] == "unknown" })
+        );
     }
 }

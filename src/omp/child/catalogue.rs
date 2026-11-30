@@ -1,11 +1,12 @@
-//! The read-only command and model catalogues: answered by any live child in
-//! the project or a short-lived unregistered one, cached in memory and on disk.
+//! Read-only command and model catalogues cached per project. Runtime command
+//! updates and omp's settings/plugin files invalidate cached commands.
 
 use super::*;
 use crate::metrics;
 
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, hash_map::DefaultHasher};
+use std::hash::{Hash, Hasher};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -18,13 +19,34 @@ use tracing::debug;
 /// is fetched on every chat open, so 5 minutes spawned one on most opens.
 const CATALOGUE_TTL_MS: u64 = 30 * 60 * 1000;
 
-/// Command catalogues keyed by command + cwd, with the unix-ms time they were
-/// fetched. Process-wide because the answer does not belong to any one
-/// session, which is the whole point of fetching it this way. Mirrored on disk
-/// (`catalogue_dir`) so a restart does not cost a child boot per project, and
-/// so a full pool can still answer from the last known catalogue.
-static CATALOGUE: std::sync::LazyLock<Mutex<HashMap<String, (u64, Value)>>> =
+/// Process-wide because a catalogue does not belong to any one session.
+/// Each command update invalidates the in-memory and persisted answer for
+/// just that cwd, without doing filesystem I/O on the child stdout path.
+#[derive(Default)]
+struct CatalogueSlot {
+    revision: u64,
+    cached: Option<CachedCatalogue>,
+}
+
+struct CachedCatalogue {
+    fetched_at: u64,
+    inputs: Option<u64>,
+    data: Value,
+}
+
+static CATALOGUE: std::sync::LazyLock<Mutex<HashMap<String, CatalogueSlot>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn command_key(cwd: &str) -> String {
+    format!("get_available_commands\u{0}templates-v2\u{0}{cwd}")
+}
+
+pub(super) fn invalidate_commands(cwd: &str) {
+    let mut cache = lock_poisoned(&CATALOGUE);
+    let slot = cache.entry(command_key(cwd)).or_default();
+    slot.revision = slot.revision.saturating_add(1);
+    slot.cached = None;
+}
 
 /// One in-flight fetch per catalogue key: concurrent misses (several phones,
 /// the palette and model picker opening together) queued a child EACH.
@@ -39,46 +61,167 @@ fn catalogue_file(dir: &Path, key: &str) -> std::path::PathBuf {
     dir.join(format!("{name}.json"))
 }
 
-/// The catalogue for `key`: memory first, then the disk mirror (which also
-/// refills memory). `fresh_only` drops answers older than the TTL; a full
-/// pool asks for any age, because last hour's command list beats none.
-fn catalogue_lookup(dir: &Path, key: &str, fresh_only: bool, now: u64) -> Option<Value> {
-    let fresh = |fetched: u64| !fresh_only || now.saturating_sub(fetched) < CATALOGUE_TTL_MS;
-    if let Some((fetched, commands)) = lock_poisoned(&CATALOGUE).get(key)
-        && fresh(*fetched)
-    {
-        return Some(commands.clone());
-    }
-    let bytes = std::fs::read(catalogue_file(dir, key)).ok()?;
-    let stored: Value = serde_json::from_slice(&bytes).ok()?;
-    // The file name is a hash prefix: the stored key is the real identity.
-    if stored.get("key").and_then(Value::as_str) != Some(key) {
-        return None;
-    }
-    let fetched = stored.get("fetchedAt").and_then(Value::as_u64)?;
-    let commands = stored.get("data")?.clone();
-    {
-        let mut map = lock_poisoned(&CATALOGUE);
-        let newer_in_memory = map.get(key).is_some_and(|(at, _)| *at >= fetched);
-        if !newer_in_memory {
-            map.insert(key.to_string(), (fetched, commands.clone()));
-        }
-    }
-    fresh(fetched).then_some(commands)
+struct Catalogue<'a> {
+    dir: &'a Path,
+    key: &'a str,
+    inputs: Option<u64>,
 }
 
-/// Remember a fetched catalogue in memory and, best-effort, on disk (written
-/// to a temp file and renamed, so a reader never sees half a catalogue).
-fn catalogue_store(dir: &Path, key: &str, commands: Value, now: u64) {
-    let stored = json!({ "key": key, "fetchedAt": now, "data": commands });
-    lock_poisoned(&CATALOGUE).insert(key.to_string(), (now, commands));
-    let path = catalogue_file(dir, key);
-    let tmp = path.with_extension("json.tmp");
-    let written = std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::write(&tmp, stored.to_string()))
-        .and_then(|()| std::fs::rename(&tmp, &path));
-    if let Err(e) = written {
-        debug!(path = %path.display(), error = %e, "catalogue cache not persisted");
+impl Catalogue<'_> {
+    fn revision(&self) -> u64 {
+        lock_poisoned(&CATALOGUE)
+            .get(self.key)
+            .map_or(0, |slot| slot.revision)
+    }
+
+    /// A full pool can take older commands, but never ones known to predate a
+    /// configuration change or omp's own command-update frame.
+    fn lookup(&self, fresh_only: bool, now: u64) -> Option<Value> {
+        let fresh = |fetched: u64| !fresh_only || now.saturating_sub(fetched) < CATALOGUE_TTL_MS;
+        if let Some(slot) = lock_poisoned(&CATALOGUE).get(self.key) {
+            if let Some(cached) = slot.cached.as_ref()
+                && cached.inputs == self.inputs
+                && fresh(cached.fetched_at)
+            {
+                return Some(cached.data.clone());
+            }
+            if slot.revision != 0 {
+                return None;
+            }
+        }
+        let bytes = std::fs::read(catalogue_file(self.dir, self.key)).ok()?;
+        let mut stored: Value = serde_json::from_slice(&bytes).ok()?;
+        // The file name is a hash prefix: the stored key is the real identity.
+        if stored.get("key").and_then(Value::as_str) != Some(self.key)
+            || stored.get("inputs").and_then(Value::as_u64) != self.inputs
+        {
+            return None;
+        }
+        let fetched_at = stored.get("fetchedAt").and_then(Value::as_u64)?;
+        let data = stored.get_mut("data")?.take();
+        let mut cache = lock_poisoned(&CATALOGUE);
+        let slot = cache.entry(self.key.to_owned()).or_default();
+        if slot.revision != 0 {
+            return None;
+        }
+        if slot
+            .cached
+            .as_ref()
+            .is_none_or(|cached| cached.fetched_at < fetched_at)
+        {
+            slot.cached = Some(CachedCatalogue {
+                fetched_at,
+                inputs: self.inputs,
+                data: data.clone(),
+            });
+        }
+        fresh(fetched_at).then_some(data)
+    }
+
+    /// An update can arrive while a catalogue RPC is in flight. Its reply
+    /// must not repopulate the cache that the newer metadata just invalidated.
+    fn store(&self, observed_revision: u64, data: &Value, fetched_at: u64) {
+        {
+            let mut cache = lock_poisoned(&CATALOGUE);
+            let slot = cache.entry(self.key.to_owned()).or_default();
+            if slot.revision != observed_revision {
+                return;
+            }
+            slot.cached = Some(CachedCatalogue {
+                fetched_at,
+                inputs: self.inputs,
+                data: data.clone(),
+            });
+        }
+        #[derive(serde::Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Stored<'a> {
+            key: &'a str,
+            fetched_at: u64,
+            inputs: Option<u64>,
+            data: &'a Value,
+        }
+        let path = catalogue_file(self.dir, self.key);
+        let tmp = path.with_extension("json.tmp");
+        let written = std::fs::create_dir_all(self.dir)
+            .and_then(|()| {
+                let bytes = serde_json::to_vec(&Stored {
+                    key: self.key,
+                    fetched_at,
+                    inputs: self.inputs,
+                    data,
+                })?;
+                std::fs::write(&tmp, bytes)
+            })
+            .and_then(|()| std::fs::rename(&tmp, &path));
+        if let Err(e) = written {
+            debug!(path = %path.display(), error = %e, "catalogue cache not persisted");
+        }
+    }
+}
+
+/// Cold projects may have no child to emit an update. Observe omp's config
+/// and install manifests too, including the binary backing a persisted cache.
+/// Do not recurse through node_modules on every palette open.
+fn command_inputs(bin: &Path, agent: Option<&Path>, cwd: &Path, data_root: Option<&Path>) -> u64 {
+    let mut fingerprint = DefaultHasher::new();
+    let mut add = |path: &Path| {
+        path.hash(&mut fingerprint);
+        std::fs::metadata(path)
+            .ok()
+            .map(|metadata| (metadata.len(), metadata.modified().ok()))
+            .hash(&mut fingerprint);
+    };
+    add(bin);
+    let agent_plugins = agent
+        .and_then(Path::parent)
+        .map(|root| root.join("plugins"));
+    let data_plugins = data_root.map(|root| root.join("plugins"));
+    for plugins in agent_plugins.iter().chain(
+        data_plugins
+            .iter()
+            .filter(|p| Some(*p) != agent_plugins.as_ref()),
+    ) {
+        stamp_plugin_inputs(plugins, &mut add);
+    }
+    if let Some(agent) = agent {
+        stamp_command_config(agent, &mut add);
+    }
+    for ancestor in cwd.ancestors().take(16) {
+        let local = ancestor.join(".omp");
+        if local.is_dir() {
+            stamp_command_config(&local, &mut add);
+            add(&local.join("plugin-overrides.json"));
+            stamp_plugin_inputs(&local.join("plugins"), &mut add);
+        }
+        if ancestor.join(".git").exists() {
+            break;
+        }
+    }
+    fingerprint.finish()
+}
+
+fn stamp_plugin_inputs(plugins: &Path, add: &mut impl FnMut(&Path)) {
+    for name in [
+        "package.json",
+        "omp-plugins.lock.json",
+        "bun.lock",
+        "installed_plugins.json",
+    ] {
+        add(&plugins.join(name));
+    }
+}
+
+fn stamp_command_config(root: &Path, add: &mut impl FnMut(&Path)) {
+    for name in [
+        "config.yml",
+        "config.yaml",
+        "settings.json",
+        "extensions",
+        "skills",
+        "prompts",
+    ] {
+        add(&root.join(name));
     }
 }
 
@@ -128,15 +271,30 @@ impl ChildManager {
     /// need. Only pass commands whose answer is independent of WHICH session
     /// asks (see `CATALOGUE_RPC_COMMANDS`).
     pub async fn catalogue_rpc(&self, cwd: &str, command: &str) -> Result<Value, String> {
-        // Old command caches predate prompt-template discovery.
-        let version = if command == "get_available_commands" {
-            "templates-v1"
+        let commands = command == "get_available_commands";
+        let key = if commands {
+            command_key(cwd)
         } else {
-            "v1"
+            format!("{command}\u{0}v1\u{0}{cwd}")
         };
-        let key = format!("{command}\u{0}{version}\u{0}{cwd}");
         let dir = self.catalogue_dir();
-        if let Some(hit) = catalogue_lookup(&dir, &key, true, now_ms()) {
+        let inputs = || {
+            commands.then(|| {
+                let agent = crate::paths::omp_agent_dir(&self.config.home).ok();
+                command_inputs(
+                    &self.config.omp_bin,
+                    agent.as_deref(),
+                    Path::new(cwd),
+                    self.config.sessions_root.parent(),
+                )
+            })
+        };
+        let mut cache = Catalogue {
+            dir: &dir,
+            key: &key,
+            inputs: inputs(),
+        };
+        if let Some(hit) = cache.lookup(true, now_ms()) {
             metrics::inc("catalogue_cache_hit");
             return Ok(hit);
         }
@@ -146,10 +304,12 @@ impl ChildManager {
                 .or_default(),
         );
         let _fetching = gate.lock().await;
-        if let Some(hit) = catalogue_lookup(&dir, &key, true, now_ms()) {
+        cache.inputs = inputs();
+        if let Some(hit) = cache.lookup(true, now_ms()) {
             metrics::inc("catalogue_cache_hit");
             return Ok(hit);
         }
+        let revision = cache.revision();
         let normalize = |data: Value| match data {
             Value::Null => Value::Object(serde_json::Map::new()),
             other => other,
@@ -163,7 +323,7 @@ impl ChildManager {
                 let data = self
                     .augment_command_catalogue(&child, &binding, command, normalize(data))
                     .await?;
-                catalogue_store(&dir, &key, data.clone(), now_ms());
+                cache.store(revision, &data, now_ms());
                 metrics::inc("catalogue_from_live_child");
                 return Ok(data);
             }
@@ -199,7 +359,7 @@ impl ChildManager {
         let failure = match fetched {
             Some(Ok(data)) => {
                 let data = normalize(data);
-                catalogue_store(&dir, &key, data.clone(), now_ms());
+                cache.store(revision, &data, now_ms());
                 metrics::inc("catalogue_fetched");
                 return Ok(data);
             }
@@ -211,11 +371,47 @@ impl ChildManager {
         if command == "get_available_models" {
             return Err(failure);
         }
-        if let Some(stale) = catalogue_lookup(&dir, &key, false, now_ms()) {
+        cache.inputs = inputs();
+        if let Some(stale) = cache.lookup(false, now_ms()) {
             metrics::inc("catalogue_stale_hit");
             return Ok(stale);
         }
         Err(failure)
+    }
+
+    /// Persist roles through omp's own per-project writer. This child cannot
+    /// be routed to from a session or reused as a catalogue answer.
+    pub(crate) async fn write_project_model_roles(
+        &self,
+        cwd: &str,
+        roles: serde_json::Map<String, Value>,
+    ) -> Result<(), String> {
+        if roles.is_empty() {
+            return Ok(());
+        }
+        let reserved = self.try_reserve().await.ok_or_else(|| self.busy_error())?;
+        let (child, scope) = self.spawn_project_role_writer(cwd, reserved)?;
+        let result = async {
+            self.rpc_on(
+                &child,
+                "negotiate_protocol",
+                json!({ "protocolVersion": 2 }),
+                NEGOTIATE_TIMEOUT,
+            )
+            .await?;
+            self.extension_call(
+                &child,
+                "",
+                "pulse-project-model-roles",
+                json!({ "roles": roles }),
+                RPC_TIMEOUT,
+            )
+            .await?;
+            Ok(())
+        }
+        .await;
+        drop(scope);
+        result
     }
 
     /// Native command discovery omits prompt templates. Only call a metadata
@@ -307,6 +503,7 @@ mod tests {
             asr_python: None,
             asr_model_dir: None,
             asr_threads: 1,
+            terminal: crate::types::TerminalPreference::Auto,
         };
         // As in rpc's routing fixtures: no startup materialisation, ticker or
         // OMP runtime. The sole foreign-project child is a disposable cat.
@@ -336,10 +533,14 @@ mod tests {
         let key = format!("get_available_models\u{0}v1\u{0}{cwd}");
         for stale in [false, true] {
             if stale {
-                catalogue_store(
-                    &manager.catalogue_dir(),
-                    &key,
-                    json!({"models":[{"provider":"old","id":"removed"}]}),
+                Catalogue {
+                    dir: &manager.catalogue_dir(),
+                    key: &key,
+                    inputs: None,
+                }
+                .store(
+                    0,
+                    &json!({"models":[{"provider":"old","id":"removed"}]}),
                     now_ms().saturating_sub(CATALOGUE_TTL_MS),
                 );
             }
@@ -380,31 +581,112 @@ mod tests {
             std::process::id(),
             now_ms()
         ));
-        let key = format!("get_available_commands\u{0}{}", dir.display());
+        let key = command_key(&dir.to_string_lossy());
         let fetched = 1_000_000u64;
-        catalogue_store(&dir, &key, json!({"commands": [{"name": "plan"}]}), fetched);
+        let cache = Catalogue {
+            dir: &dir,
+            key: &key,
+            inputs: Some(1),
+        };
+        cache.store(0, &json!({"commands": [{"name": "plan"}]}), fetched);
         // A restart empties memory; the disk copy answers.
         lock_poisoned(&CATALOGUE).remove(&key);
         assert_eq!(
-            catalogue_lookup(&dir, &key, true, fetched + 1_000),
+            cache.lookup(true, fetched + 1_000),
             Some(json!({"commands": [{"name": "plan"}]}))
         );
         // Past the TTL it is stale: refused as fresh, served when the pool is
         // full and stale beats nothing.
         let later = fetched + CATALOGUE_TTL_MS;
-        assert_eq!(catalogue_lookup(&dir, &key, true, later), None);
+        assert_eq!(cache.lookup(true, later), None);
         lock_poisoned(&CATALOGUE).remove(&key);
-        assert_eq!(catalogue_lookup(&dir, &key, true, later), None);
+        assert_eq!(cache.lookup(true, later), None);
         assert_eq!(
-            catalogue_lookup(&dir, &key, false, later),
+            cache.lookup(false, later),
             Some(json!({"commands": [{"name": "plan"}]}))
         );
         // Another key never reads this file.
         assert_eq!(
-            catalogue_lookup(&dir, "other\u{0}/nowhere", false, later),
+            Catalogue {
+                key: "other\u{0}/nowhere",
+                ..cache
+            }
+            .lookup(false, later),
             None
         );
         lock_poisoned(&CATALOGUE).remove(&key);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn command_updates_invalidate_memory_disk_and_pre_reload_fetches_for_one_project() {
+        let dir = crate::paths::testenv::scratch("catalogue-command-update");
+        let project = command_key(&dir.join("project").to_string_lossy());
+        let other = command_key(&dir.join("other").to_string_lossy());
+        let cache = Catalogue {
+            dir: &dir,
+            key: &project,
+            inputs: Some(1),
+        };
+        let unrelated = Catalogue {
+            key: &other,
+            ..cache
+        };
+        let former = json!({"commands":[{"name":"old"}]});
+        let current = json!({"commands":[{"name":"new"}]});
+        let revision = cache.revision();
+        cache.store(revision, &former, 1_000);
+        unrelated.store(0, &former, 1_000);
+
+        invalidate_commands(&dir.join("project").to_string_lossy());
+        assert_eq!(cache.lookup(true, 1_001), None);
+        assert_eq!(
+            cache.lookup(false, 1_001),
+            None,
+            "disk must not restore revoked commands"
+        );
+        cache.store(revision, &former, 1_002);
+        assert_eq!(
+            cache.lookup(true, 1_002),
+            None,
+            "an in-flight old reply cannot repopulate it"
+        );
+        assert_eq!(unrelated.lookup(true, 1_002), Some(former));
+        cache.store(cache.revision(), &current, 1_003);
+        assert_eq!(cache.lookup(true, 1_004), Some(current));
+        lock_poisoned(&CATALOGUE).remove(&project);
+        lock_poisoned(&CATALOGUE).remove(&other);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn command_catalogue_rejects_persisted_commands_after_a_plugin_change() {
+        let dir = crate::paths::testenv::scratch("catalogue-plugin-change");
+        let cwd = dir.join("project");
+        let config = cwd.join(".omp");
+        let agent = dir.join("agent");
+        std::fs::create_dir_all(&config).unwrap();
+        let plugin_config = config.join("plugin-overrides.json");
+        std::fs::write(&plugin_config, "{}").unwrap();
+        let bin = dir.join("omp");
+        let key = command_key(&cwd.to_string_lossy());
+        let fingerprint = || command_inputs(&bin, Some(&agent), &cwd, None);
+        let mut cache = Catalogue {
+            dir: &dir,
+            key: &key,
+            inputs: Some(fingerprint()),
+        };
+        cache.store(0, &json!({"commands":[{"name":"old"}]}), 1_000);
+        assert!(cache.lookup(true, 1_001).is_some());
+
+        std::fs::write(&plugin_config, "{\"plugin\":{\"enabled\":false}}").unwrap();
+        cache.inputs = Some(fingerprint());
+        assert!(cache.lookup(true, 1_002).is_none());
+        lock_poisoned(&CATALOGUE).remove(&key);
+        assert!(
+            cache.lookup(false, 1_002).is_none(),
+            "stale plugin disk cache after restart"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

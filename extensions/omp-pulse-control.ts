@@ -1,5 +1,5 @@
 // omp-pulse managed extension
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   chmod,
   mkdir,
@@ -9,56 +9,78 @@ import {
   rename,
   stat,
   unlink,
-  writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
-import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { isDeepStrictEqual } from "node:util";
+import type {
+  CompactOptions,
+  ExtensionAPI,
+  ExtensionContext,
+  PlanReviewChoice,
+  PlanReviewOption,
+  PlanReviewRequestedEvent,
+  PlanReviewResolvedEvent,
+  Settings,
+} from "@oh-my-pi/pi-coding-agent";
+import type { AnySetting } from "@oh-my-pi/pi-coding-agent/config/registry";
+import type { TodoPhase } from "@oh-my-pi/pi-tui/tools/todo";
 import { OwnerQueueAccess, type QueueOwner } from "./pulse-queue.ts";
 
 /**
- * Desktop bridge for omp-pulse: settings, live events and prompt delivery.
+ * The desktop link for omp-pulse: live events, prompt delivery and settings.
  *
  * This file runs INSIDE the user's own omp process, which is the only process
  * allowed to write its session file. So instead of the daemon reconstructing
- * what the desktop is doing from the file tail, a collab relay and a pty
- * scrape, the owner itself streams its agent events (`GET /events`, NDJSON,
- * the same `AgentSessionEvent` shapes `omp --mode rpc` prints) and accepts
- * prompts/steers/aborts (`POST /control`), which it executes through omp's own
- * API. The phone therefore never becomes a second writer.
+ * what the desktop is doing from the file tail, a relay or a terminal scrape,
+ * the owner itself dials the daemon (one loopback WebSocket, see `openLink`),
+ * says which conversation it has open, streams its agent events (the same
+ * `AgentSessionEvent` shapes `omp --mode rpc` prints) and runs the prompts,
+ * steers, aborts and settings changes a phone asks for through omp's own API.
+ * The phone therefore never becomes a second writer, and nothing here
+ * depends on which terminal hosts omp.
  *
  * The launcher replaces the embedded state-directory expression with a JSON
  * string literal containing Config.state_dir before passing the file to omp.
  */
 const EMBEDDED_STATE_DIR = __OMP_PULSE_STATE_DIR_JSON__;
 
-const CONTROL_PATH = "/control";
-const EVENTS_PATH = "/events";
-const DESCRIPTOR_VERSION = 1;
+/** The link protocol this file speaks; the daemon refuses any other. */
+const LINK_PROTOCOL = 3;
+/** Published by the daemon in its state directory for as long as it runs. */
+const LINK_ENDPOINT_FILE = "link.json";
 const MAX_BODY_BYTES = 64 * 1024;
+const MAX_METADATA_BYTES = 256 * 1024;
 /** A prompt carries up to 8 images of <=5 MiB base64 each (daemon limits). */
 const MAX_PROMPT_BODY_BYTES = 48 * 1024 * 1024;
+/** An editor dialog's answer is a whole document; the daemon caps it at 256 KiB. */
+const MAX_DIALOG_BODY_BYTES = 512 * 1024;
+/** A message to a subagent; the phone and the daemon cap its text at 64 KiB. */
+const MAX_AGENT_BODY_BYTES = 128 * 1024;
+const MAX_AGENT_TEXT_BYTES = 64 * 1024;
+/** A roster is a phone list, not an archive: past this the rest stay local. */
+const MAX_ROSTER_AGENTS = 256;
+/** Registry changes arrive in bursts (spawn, status, activity); one frame each burst. */
+const ROSTER_DEBOUNCE_MS = 250;
 /** Queue recovery shares the native RPC reassembled-frame ceiling. */
 const MAX_QUEUE_RESPONSE_BYTES = 64 * 1024 * 1024;
 const MAX_PROMPT_TEXT_BYTES = 4 * 1024 * 1024;
 const MAX_PROMPT_IMAGES = 8;
 const MAX_STRING_BYTES = 16 * 1024;
-const DESKTOP_CONTROL_DIR = "desktop-controls";
 /**
- * Events queued for one slow reader before it is dropped. The daemon
- * reconnects and the phone resyncs from the session file, so dropping is
- * safe; buffering without bound inside the user's omp is not.
+ * Bytes queued on the socket before a daemon that stopped reading is dropped.
+ * The link redials and the phone resyncs from the session file, so dropping
+ * is safe; buffering without bound inside the user's omp is not. Sized for
+ * one queue recovery reply.
  */
-const MAX_QUEUED_EVENTS = 4096;
+const MAX_BUFFERED_BYTES = MAX_QUEUE_RESPONSE_BYTES;
 /**
- * Keepalive for the event stream. Must stay well under any idle timeout on
- * the socket: Bun.serve closes a connection after 10 s of silence by default,
- * and the old 15 s ping meant every quiet stream (an idle desktop, or one
- * blocked on an `ask`) was torn down and reconnected every ~12 s. Each drop
- * made the daemon end and restart the turn on the phone and left a window in
- * which writes found no bridge and were refused as "open on the desktop".
- * The events route also disables the idle timeout (see startServer).
+ * Waits between dials. The first is immediate: a daemon restart or a session
+ * switch should cost the phone nothing. The rest back off, so a machine with
+ * no daemon pays one small file read every 15 s per interactive omp.
  */
-const EVENT_PING_MS = 5_000;
+const RECONNECT_DELAYS_MS = [0, 250, 500, 1_000, 2_000, 5_000, 15_000];
+/** A link that lasted this long was healthy; its loss starts the delays over. */
+const STABLE_LINK_MS = 5_000;
 /**
  * OMP extension events otherwise match RPC events. agent_end is projected
  * separately: extensions receive the owner's willContinue, RPC isTerminal.
@@ -78,8 +100,8 @@ const FORWARDED_EVENTS = [
   "auto_retry_start",
   "auto_retry_end",
 ] as const;
-/** Advertised in the descriptor so the daemon knows which paths exist. */
-const LIVE_CAPABILITIES = ["control", "events", "prompt", "abort", "abort_and_restore_queue", "remove_queued_message", "rename", "close_if_idle"];
+/** Named in the hello so the daemon knows what this owner can do. */
+const LIVE_CAPABILITIES = ["control", "events", "prompt", "abort", "abort_and_restore_queue", "remove_queued_message", "rename", "close_if_idle", "agents"];
 
 const THINKING_LEVELS = [
   "minimal",
@@ -92,32 +114,70 @@ const THINKING_LEVELS = [
 type ThinkingEffort = (typeof THINKING_LEVELS)[number];
 type ThinkingSelector = "off" | "auto" | ThinkingEffort;
 type ApiThinkingLevel = Parameters<ExtensionAPI["setThinkingLevel"]>[0];
+type CacheWarming = "off" | "streaming" | "idle";
+type ShakeKind = "elide" | "images" | "thinking";
+type LoadSettingHandles = () => Promise<{ lookup: (id: string) => AnySetting | undefined }>;
+// Resolve inside the injected omp host. Standalone Node extension tests supply a fixture registry.
+const loadSettingHandles: LoadSettingHandles = () => import("@oh-my-pi/pi-coding-agent/config/registry");
 
-interface BunControlServer {
-  port: number;
-  stop(closeActiveConnections?: boolean): Promise<void> | void;
-}
-/** The per-request handle Bun passes to `fetch`; `timeout(req, 0)` disables idle close. */
-interface BunRequestServer {
-  timeout?(request: Request, seconds: number): void;
-}
+const CONTROL_METHODS = [
+  "get_state",
+  "get_available_commands",
+  "get_prompt_config",
+  "get_model_mention_choices",
+  "get_session_controls",
+  "set_cost_caps",
+  "set_auto_compaction",
+  "set_cache_warming",
+  "session_command",
+  "set_model",
+  "set_thinking_level",
+  "set_session_name",
+  "set_todos",
+  "compact",
+  "prompt",
+  "abort",
+  "resume",
+  "abort_and_deliver_queue",
+  "abort_and_restore_queue",
+  "remove_queued_message",
+  "close_if_idle",
+  "answer_dialog",
+  "agent_command",
+] as const;
+type ControlMethod = (typeof CONTROL_METHODS)[number];
 
 interface ControlRequest {
   sessionPath: string;
-  method:
-    | "get_state"
-    | "get_prompt_config"
-    | "get_model_mention_choices"
-    | "set_model"
-    | "set_thinking_level"
-    | "set_session_name"
-    | "compact"
-    | "prompt"
-    | "abort"
-    | "abort_and_restore_queue"
-    | "remove_queued_message"
-    | "close_if_idle";
+  method: ControlMethod;
   params: Record<string, unknown>;
+}
+
+/** What a control method answers: its `{ok, ...}` envelope, serialised once. */
+interface ControlReply {
+  /** 200 for an answer, 4xx for a refused request, 5xx for a failed one. */
+  status: number;
+  json: string;
+}
+
+/** The part of a WebSocket this file uses. */
+interface LinkSocket {
+  readonly bufferedAmount: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  onopen: (() => void) | null;
+  onmessage: ((event: { data: unknown }) => void) | null;
+  onclose: (() => void) | null;
+  onerror: (() => void) | null;
+}
+type LinkSocketConstructor = new (
+  url: string,
+  options: { headers: Record<string, string> },
+) => LinkSocket;
+
+interface LinkEndpoint {
+  port: number;
+  token: string;
 }
 
 
@@ -130,33 +190,79 @@ type OwnerSession = QueueOwner & {
   prompt?: (text: string, options: Record<string, unknown>) => Promise<boolean>;
   promptCustomMessage?: (message: Record<string, unknown>, options: Record<string, unknown>) => Promise<boolean>;
   clearQueue?: (options: { forInterrupt: true }) => OwnerQueue;
-  abort?: (options: { reason: string }) => Promise<void>;
+  abort?: (options: { reason: string; deliverQueuedMessages?: boolean }) => Promise<void>;
+  resume?: (options: { onAdmitted: () => void }) => Promise<void>;
+  readonly isStreaming?: boolean;
+  readonly isCompacting?: boolean;
+  readonly isRunActive?: boolean;
+  readonly wakeSources?: object;
+  readonly hasInterruptibleInput?: boolean;
+  readonly messages?: readonly { role: string }[];
   getQueuedMessages?: () => QueueState;
   readonly steeringMode?: "all" | "one-at-a-time";
   readonly followUpMode?: "all" | "one-at-a-time";
   readonly interruptMode?: "immediate" | "wait";
   subscribe?: (listener: (event: unknown) => void) => () => void;
   configuredThinkingLevel?: () => string | undefined;
+  getAvailableEffortSelectors?: () => readonly ThinkingSelector[];
+  getTodoPhases?: () => TodoPhase[];
+  commitTodoPhases?: (phases: TodoPhase[]) => void;
+  subscribeCommandMetadataChanged?: (listener: () => void) => () => void;
+  readonly slashCommands?: ReadonlyArray<{ name: string; description: string; argumentHint?: string }>;
   isFastModeEnabled?: () => boolean;
   isUltrafastModeEnabled?: () => boolean;
+  readonly autoCompactionEnabled?: boolean;
+  setAutoCompactionEnabled?: (enabled: boolean) => void;
+  setCacheWarmingMode?: (mode: CacheWarming) => CacheWarming;
+  costGate?: { readonly spent: number };
+  isAdvisorEnabled?: () => boolean;
+  formatAdvisorStatus?: () => string;
+  getPrewalkState?: () => { target: { provider: string; id: string } } | undefined;
+  compact?: (focus: string | undefined, options?: CompactOptions) => Promise<{ tokensBefore: number }>;
+  shake?: (mode: ShakeKind) => Promise<{
+    toolResultsDropped: number; blocksDropped: number; imagesDropped?: number; thinkingBlocksDropped?: number;
+  }>;
   extensionRunner?: {
     hasHandlers: (event: string) => boolean;
     emitInput: (text: string, images: QueuedImage[] | undefined, source: "rpc") => Promise<{ handled?: boolean; text?: string; images?: QueuedImage[] }>;
+    getUIContext?: () => ExtensionContext["ui"];
   };
   setThinkingLevel?: (level: string | undefined) => void;
+  setModel?: (model: NonNullable<ExtensionContext["model"]>, role: string) => Promise<{ switched: boolean }>;
   settings?: { rawValue?: (setting: { segments: string[]; definition: object }) => unknown };
   getEnabledToolNames?: () => string[];
   scopedModels?: Array<{ model: { provider: string; id: string; name?: string } }>;
   modelRegistry?: { getAvailable?: () => Array<{ provider: string; id: string; name?: string }> };
+  resolveModelMention?: (selector: string) => { selector: string; name: string } | undefined;
   findMentionableModel?: (selector: string) => unknown;
   skillsSettings?: { enableSkillCommands?: boolean };
   skills?: Array<{ name: string }>;
 };
 type OwnerHost = {
-  AgentRegistry?: { global?: () => { get?: (id: string) => { session?: OwnerSession } | undefined } };
+  AgentRegistry?: { global?: () => AgentRegistryLike };
+  MAIN_AGENT_ID?: string;
+  USER_INTERRUPT_LABEL?: string;
+  isUserAuthoredMessage?: (message: { role: string }) => boolean;
   parseSkillInvocation?: (text: string) => { name: string; args: string; prompt: string } | undefined;
   buildSkillPromptMessage?: (skill: unknown, invocation: unknown, attribution: "user") => Promise<{ message: string; details: unknown }>;
   SKILL_PROMPT_MESSAGE_TYPE?: string;
+};
+/** One entry of omp's process-wide agent registry, as far as Pulse reads it. */
+type AgentEntry = {
+  id?: unknown;
+  displayName?: unknown;
+  kind?: unknown;
+  parentId?: unknown;
+  status?: unknown;
+  sessionFile?: unknown;
+  createdAt?: unknown;
+  lastActivity?: unknown;
+  session?: OwnerSession | null;
+};
+type AgentRegistryLike = {
+  get?: (id: string) => AgentEntry | undefined;
+  list?: () => AgentEntry[];
+  onChange?: (listener: () => void) => () => void;
 };
 
 function ownerHost(state: BridgeState): OwnerHost | undefined {
@@ -164,11 +270,17 @@ function ownerHost(state: BridgeState): OwnerHost | undefined {
   return api.pi;
 }
 
-function ownerSession(state: BridgeState): OwnerSession {
-  let session: OwnerSession | undefined;
+function linkedOwnerSession(state: BridgeState): OwnerSession | undefined {
+  const host = ownerHost(state);
   try {
-    session = ownerHost(state)?.AgentRegistry?.global?.()?.get?.(state.agentId ?? "Main")?.session;
-  } catch {}
+    return host?.AgentRegistry?.global?.()?.get?.(state.agentId ?? host.MAIN_AGENT_ID ?? "Main")?.session ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function ownerSession(state: BridgeState): OwnerSession {
+  const session = linkedOwnerSession(state);
   if (!session || typeof session !== "object") {
     throw new BridgeError("This omp version cannot expose the desktop prompt owner; update omp and reload the desktop-control extension.", {
       status: 502, code: "unsupported_owner_api",
@@ -178,34 +290,39 @@ function ownerSession(state: BridgeState): OwnerSession {
 }
 
 function promptConfig(session: OwnerSession) {
-  if (typeof session.settings?.rawValue !== "function" || typeof session.getEnabledToolNames !== "function") {
+  const settings = session.settings;
+  if (typeof settings?.rawValue !== "function" || typeof session.getEnabledToolNames !== "function") {
     throw new BridgeError("The desktop prompt configuration is unavailable in this omp version.", {
       status: 502, code: "prompt_config_unavailable",
     });
   }
-  // OMP 18.8.6 modes/magic-keywords.ts and modes/settings.ts. rawValue
-  // resolves the live session's runtime/project/global layers; these keyword
-  // settings have registered true defaults, including invalid-value fallback.
+  // Match modes/magic-keywords.ts. getEnabledToolNames includes bash-mounted
+  // tool commands in omp 19.1; getActiveTools would hide keywords that use them.
+  const rawValue = settings.rawValue.bind(settings);
   const enabled = (id: string) => {
-    const value = session.settings!.rawValue!({ segments: ["magicKeywords", id], definition: {} });
+    const value = rawValue({ segments: ["magicKeywords", id], definition: {} });
     return typeof value === "boolean" ? value : true;
   };
   if (!enabled("enabled")) return { magicKeywords: [] };
   const tools = session.getEnabledToolNames();
   const definitions = [
     { id: "ultrathink", word: "ultrathink", hue: [0, 330], requires: [] },
+    { id: "chillax", word: "chillax", hue: [180, 235], requires: [] },
     { id: "orchestrate", word: "orchestrate", hue: [150, 280], requires: ["task"] },
     { id: "workflow", word: "workflowz", hue: [30, 150], requires: ["task", "eval"] },
     { id: "jevify", word: "jevify", hue: [300, 420], requires: ["eval"] },
   ];
-  return { magicKeywords: definitions
-    .filter((keyword) => enabled(keyword.id) && keyword.requires.every((tool) => tools.includes(tool)))
-    .map(({ id, word, hue }) => ({ id, word, hue })) };
+  return {
+    magicKeywords: definitions
+      .filter((keyword) => enabled(keyword.id) && keyword.requires.every((tool) => tools.includes(tool)))
+      .map(({ id, word, hue }) => ({ id, word, hue }))
+  };
 }
 
 function modelMentionChoices(session: OwnerSession) {
+  const lookup = session.resolveModelMention ?? session.findMentionableModel;
   if (!Array.isArray(session.scopedModels) || typeof session.modelRegistry?.getAvailable !== "function" ||
-      typeof session.findMentionableModel !== "function") {
+    typeof lookup !== "function") {
     throw new BridgeError("Model mention choices are unavailable in this omp version.", {
       status: 502, code: "model_mentions_unavailable",
     });
@@ -214,42 +331,147 @@ function modelMentionChoices(session: OwnerSession) {
     ? session.scopedModels.map(({ model }) => model) : session.modelRegistry.getAvailable();
   return models.flatMap((model) => {
     const selector = `${model.provider}/${model.id}`;
-    return session.findMentionableModel!(selector)
-      ? [{ selector, name: model.name || model.id, provider: model.provider }] : [];
+    const resolved = lookup.call(session, selector);
+    if (!resolved) return [];
+    // The current owner canonicalises the selector; older owners only confirmed the match.
+    return [{
+      selector: isRecord(resolved) && typeof resolved.selector === "string" ? resolved.selector : selector,
+      name: isRecord(resolved) && typeof resolved.name === "string" ? resolved.name : model.name || model.id,
+      provider: model.provider,
+    }];
   });
 }
 
-interface EventSubscriber {
-  controller: ReadableStreamDefaultController<Uint8Array>;
-  timer: Timer | undefined;
-  closed: boolean;
+interface SlashCommandRow {
+  name: string;
+  aliases?: readonly string[];
+  description?: string;
+  source: "builtin" | "extension" | "skill" | "custom" | "mcp_prompt" | "file";
+  input?: { hint: string };
+  subcommands?: ReadonlyArray<{ name: string; description?: string; usage?: string }>;
 }
+
+type BuiltinCommandSpec = Omit<SlashCommandRow, "source" | "input"> & {
+  handle?: unknown;
+  acpDescription?: string;
+  acpInputHint?: string;
+  inlineHint?: string;
+};
+
+let builtinCatalogue: Promise<readonly SlashCommandRow[]> | undefined;
+
+function readBuiltinCatalogue(): Promise<readonly SlashCommandRow[]> {
+  // Keep the existing RPC entries (e.g. /model and /compact): getCommands
+  // deliberately excludes all builtins. omp packages this named subpath for
+  // extensions; it is optional so a host without it can still update plugins.
+  builtinCatalogue ??= import("@oh-my-pi/pi-coding-agent/slash-commands/builtin-registry")
+    .then(({ BUILTIN_SLASH_COMMANDS_INTERNAL }: { BUILTIN_SLASH_COMMANDS_INTERNAL: readonly BuiltinCommandSpec[] }): SlashCommandRow[] =>
+      BUILTIN_SLASH_COMMANDS_INTERNAL.filter((command) => command.handle).map((command) => {
+        const hint = command.acpInputHint ?? command.inlineHint;
+        return {
+          name: command.name,
+          aliases: command.aliases,
+          description: command.acpDescription ?? command.description,
+          subcommands: command.subcommands,
+          input: hint ? { hint } : undefined,
+          source: "builtin",
+        };
+      })
+    ).catch(() => []);
+  return builtinCatalogue;
+}
+
+async function readCommandsJson(state: BridgeState): Promise<string> {
+  if (typeof state.api.getCommands !== "function") {
+    throw new BridgeError("The desktop command catalogue is unavailable in this omp version.", {
+      status: 502, code: "commands_unavailable",
+    });
+  }
+  const builtins = await readBuiltinCatalogue();
+  // Use file templates from the active owner rather than rediscovering its
+  // project, and reserve builtin names and aliases as RPC does.
+  const commands = [...builtins];
+  const seen = new Set(builtins.flatMap(({ name, aliases }) => [name, ...(aliases ?? [])]));
+  for (const { name, description, source, path } of state.api.getCommands()) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    commands.push({
+      name, ...(description !== undefined ? { description } : {}),
+      source: source === "prompt" ? (path?.startsWith("mcp:") ? "mcp_prompt" : "custom") : source,
+      input: { hint: "arguments" },
+    });
+  }
+  for (const { name, description, argumentHint } of linkedOwnerSession(state)?.slashCommands ?? []) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    commands.push({ name, description, source: "file", ...(argumentHint ? { input: { hint: argumentHint } } : {}) });
+  }
+  const json = JSON.stringify(commands);
+  // Do not retain a catalogue too large for a settings RPC reply.
+  if (Buffer.byteLength(json, "utf8") > MAX_METADATA_BYTES) {
+    throw new BridgeError("The desktop command catalogue is too large for the link.", {
+      status: 502, code: "commands_unavailable",
+    });
+  }
+  return json;
+}
+
+async function publishCommands(state: BridgeState): Promise<void> {
+  const socket = state.socket;
+  const binding = state.boundSessionPath;
+  if (!socket || state.linkedAt === undefined || typeof state.api.getCommands !== "function") return;
+  try {
+    const commands = await readCommandsJson(state);
+    if (state.socket !== socket || state.boundSessionPath !== binding || state.linkedAt === undefined) return;
+    const frame = `{"type":"available_commands_update","commands":${commands}}`;
+    if (frame === state.lastCommandsFrame) return;
+    state.lastCommandsFrame = frame;
+    sendFrame(state, socket, frame);
+  } catch {
+    // Optional metadata must not break the owner or its link. The RPC read
+    // reports why the catalogue is unavailable.
+  }
+}
+
+interface RunControls {
+  resume: boolean;
+  deliverQueue: boolean;
+}
+
+function supportedRunControls(session: OwnerSession | undefined): RunControls {
+  return {
+    resume: typeof session?.resume === "function",
+    deliverQueue: typeof session?.abort === "function" &&
+      typeof session.isStreaming === "boolean" && typeof session.hasInterruptibleInput === "boolean",
+  };
+}
+
+type RunState = "idle" | "running" | "awaiting";
 
 interface StateData {
   model: unknown;
   thinkingLevel: string | null;
-  /** Pulse bridge field: native get_state exposes only the effective effort. */
+  /** The owner's chosen selector, which can differ from the effective effort. */
   configuredThinkingLevel?: string;
+  thinkingLevels?: readonly ThinkingSelector[];
   /** Pulse bridge field: native get_state has a boolean that cannot tell ultrafast from fast. */
   fastModeTier?: "off" | "fast" | "ultrafast";
   modelFallback?: Record<string, unknown> | null;
   isStreaming: boolean;
+  isCompacting?: boolean;
+  autoCompactionEnabled?: boolean;
+  compactionStyles?: boolean;
+  shakeSupported?: boolean;
+  hasPendingAsyncWork: boolean;
+  runControls: RunControls;
+  todoPhases?: TodoPhase[];
+  todoEditingSupported: boolean;
   contextMeasuredAfter: number;
   queuedMessages?: QueueState;
   steeringMode: "all" | "one-at-a-time" | null;
   followUpMode: "all" | "one-at-a-time" | null;
   interruptMode: "immediate" | "wait" | null;
   settingsReadOnly: true;
-}
-
-interface Descriptor {
-  version: typeof DESCRIPTOR_VERSION;
-  pid: number;
-  agentId?: string;
-  sessionPath: string;
-  port: number;
-  token: string;
-  capabilities: string[];
 }
 
 interface BridgeErrorOptions {
@@ -286,20 +508,28 @@ interface RetainedFeedback {
 
 interface BridgeState {
   api: ExtensionAPI;
+  loadHandles: LoadSettingHandles;
+  capOverrides?: { path: string; settings: Settings; warn: unknown; max: unknown; restore: () => void };
   context: ExtensionContext | undefined;
-  server: BunControlServer | undefined;
-  starting: Promise<void> | undefined;
-  descriptorPath: string | undefined;
-  descriptorSessionPath: string | undefined;
-  token: string;
+  /** The socket to the daemon, from dial to close; undefined between dials. */
+  socket: LinkSocket | undefined;
+  /** When the daemon was sent this socket's hello; undefined until then. */
+  linkedAt: number | undefined;
+  /** True while the endpoint file is being read for a dial. */
+  dialling: boolean;
+  reconnectTimer: Timer | undefined;
+  reconnectAttempt: number;
+  /** A refusal is shown once; the daemon repeats it on every dial. */
+  refusalShown: boolean;
+  /** The conversation this owner is bound to, which every hello names. */
+  boundSessionPath: string | undefined;
   closed: boolean;
   applyingSettings: boolean;
   operationTail: Promise<unknown>;
-  shutdownPromise: Promise<void> | undefined;
-  subscribers: Set<EventSubscriber>;
+  stopping: Promise<void> | undefined;
   agentId: string | undefined;
-  /** Logical turn state survives owner compaction/retry/continuation pauses. */
-  turnRunning: boolean;
+  /** A yielded run still owns its pending work, even when it is not streaming. */
+  runState: RunState;
   feedback: Map<string, RetainedFeedback>;
   feedbackBytes: number;
   feedbackSessionPath: string | undefined;
@@ -307,8 +537,25 @@ interface BridgeState {
   feedbackSequence: number;
   feedbackUI: ExtensionContext["ui"] | undefined;
   restoreFeedbackUI: (() => void) | undefined;
-  unsubscribeQueue: (() => void) | undefined;
+  /** Dialogs the terminal is showing that a phone may answer, by request id. */
+  dialogs: Map<string, PendingDialog>;
+  planReview: { reviewId: string; dialog: PendingDialog } | undefined;
+  dialogSequence: number;
+  dialogUI: DialogUI | undefined;
+  restoreDialogUI: (() => void) | undefined;
+  unsubscribeOwner: (() => void) | undefined;
+  lastCommandsFrame: string | undefined;
+  unsubscribeAgents: (() => void) | undefined;
+  rosterTimer: Timer | undefined;
   queueAccess: OwnerQueueAccess;
+  /** Whether the daemon currently has a viewer attached to this conversation. */
+  watching: boolean;
+  /** Monotonic sequence for assistant message_update snapshots and deltas. */
+  streamSeq: number;
+  /** Deep clone of the last sent assistant message snapshot/delta base. */
+  streamBase: Record<string, unknown> | undefined;
+  /** Last assistantMessageEvent.type sent when unwatched, to deduplicate marks. */
+  lastMarkKind: string | undefined;
 }
 
 function envStateDir(): string {
@@ -319,20 +566,8 @@ function envStateDir(): string {
   return EMBEDDED_STATE_DIR.trim();
 }
 
-function descriptorPathFor(stateDir: string): string {
-  return join(stateDir, DESKTOP_CONTROL_DIR, `${process.pid}.json`);
-}
-
 function isUnix(): boolean {
   return process.platform !== "win32";
-}
-
-async function setMode(path: string, mode: number): Promise<void> {
-  try {
-    await chmod(path, mode);
-  } catch (error) {
-    if (isUnix()) throw error;
-  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -358,17 +593,11 @@ function boundedString(
   return value;
 }
 
-function jsonResponse(value: unknown, status = 200): Response {
-  return new Response(JSON.stringify(value), {
-    status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-    },
-  });
+function jsonResponse(value: unknown, status = 200): ControlReply {
+  return { status, json: JSON.stringify(value) };
 }
 
-function errorResponse(error: unknown): Response {
+function errorResponse(error: unknown): ControlReply {
   if (error instanceof BridgeError) {
     const body: { ok: false; error: string; code: string; data?: StateData } = {
       ok: false,
@@ -388,122 +617,37 @@ function errorResponse(error: unknown): Response {
   );
 }
 
-async function readBoundedBody(request: Request): Promise<string> {
-  const contentLength = request.headers.get("content-length");
-  if (contentLength !== null) {
-    if (!/^\d+$/.test(contentLength.trim())) {
-      throw new BridgeError("invalid content length", {
-        code: "invalid_request",
-      });
-    }
-    const declared = Number(contentLength);
-    if (!Number.isSafeInteger(declared) || declared > MAX_PROMPT_BODY_BYTES) {
-      throw new BridgeError("request body is too large", {
-        status: 413,
-        code: "request_too_large",
-      });
-    }
-  }
-
-  if (!request.body) return "";
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    for (;;) {
-      const next = await reader.read();
-      if (next.done) break;
-      const chunk = next.value;
-      total += chunk.byteLength;
-      if (total > MAX_PROMPT_BODY_BYTES) {
-        await reader.cancel();
-        throw new BridgeError("request body is too large", {
-          status: 413,
-          code: "request_too_large",
-        });
-      }
-      chunks.push(chunk);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
-}
-
-function parseControlRequest(raw: string): ControlRequest {
-  if (Buffer.byteLength(raw, "utf8") === 0) {
-    throw new BridgeError("request body is required", {
-      code: "invalid_request",
-    });
-  }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new BridgeError("request body must be valid JSON", {
-      code: "invalid_json",
-    });
-  }
-  if (!isRecord(parsed)) {
-    throw new BridgeError("request body must be a JSON object", {
-      code: "invalid_request",
-    });
-  }
-
-  const sessionPath = boundedString(parsed.sessionPath, "sessionPath");
-  const method = boundedString(parsed.method, "method");
-  if (
-    method !== "get_state" &&
-    method !== "get_prompt_config" &&
-    method !== "get_model_mention_choices" &&
-    method !== "set_model" &&
-    method !== "set_thinking_level" &&
-    method !== "set_session_name" &&
-    method !== "compact" &&
-    method !== "prompt" &&
-    method !== "abort" &&
-    method !== "abort_and_restore_queue" &&
-    method !== "remove_queued_message" &&
-    method !== "close_if_idle"
-  ) {
+/** Validate one `rpc` frame of `bytes` wire bytes into a control request. */
+function parseControlRequest(frame: Record<string, unknown>, bytes: number): ControlRequest {
+  const sessionPath = boundedString(frame.sessionPath, "sessionPath");
+  const name = boundedString(frame.method, "method");
+  const method = CONTROL_METHODS.find((known) => known === name);
+  if (method === undefined) {
     throw new BridgeError("unsupported desktop control method; reload the desktop-control extension to update it", {
       code: "unsupported_method",
       status: 404,
     });
   }
-  // The body ceiling is sized for image prompts (the bearer check runs
-  // before the body is read); every other method keeps the settings limit.
-  if (method !== "prompt" && Buffer.byteLength(raw, "utf8") > MAX_BODY_BYTES) {
+  // The frame ceiling is sized for image prompts; every other method keeps
+  // the settings limit.
+  const limit = method === "prompt"
+    ? MAX_PROMPT_BODY_BYTES
+    : method === "answer_dialog"
+      ? MAX_DIALOG_BODY_BYTES
+      : method === "agent_command" ? MAX_AGENT_BODY_BYTES : MAX_BODY_BYTES;
+  if (bytes > limit) {
     throw new BridgeError("request body is too large", {
       status: 413,
       code: "request_too_large",
     });
   }
-  const paramsValue = parsed.params;
-  const params = paramsValue === undefined ? {} : paramsValue;
+  const params = frame.params === undefined ? {} : frame.params;
   if (!isRecord(params)) {
     throw new BridgeError("params must be a JSON object", {
       code: "invalid_request",
     });
   }
-  return { sessionPath, method, params } as ControlRequest;
-}
-
-function bearerMatches(request: Request, token: string): boolean {
-  const supplied = request.headers.get("authorization");
-  if (supplied === null) return false;
-  const expectedBytes = Buffer.from(`Bearer ${token}`, "utf8");
-  const suppliedBytes = Buffer.from(supplied, "utf8");
-  if (expectedBytes.byteLength !== suppliedBytes.byteLength) return false;
-  return timingSafeEqual(expectedBytes, suppliedBytes);
+  return { sessionPath, method, params };
 }
 
 function sensitiveKey(key: string): boolean {
@@ -571,6 +715,10 @@ function currentSessionPath(context: ExtensionContext): string | undefined {
     : undefined;
 }
 
+function isStreaming(state: BridgeState, context: ExtensionContext): boolean {
+  return state.runState === "running" || (state.runState === "idle" && !context.isIdle());
+}
+
 function currentState(state: BridgeState): StateData {
   const contextMeasuredAfter = Date.now();
   const context = state.context;
@@ -583,22 +731,34 @@ function currentState(state: BridgeState): StateData {
   const level = state.api.getThinkingLevel();
   let queuedMessages: QueueState | undefined;
   let configuredThinkingLevel: string | undefined;
+  let thinkingLevels: StateData["thinkingLevels"];
+  let todoPhases: StateData["todoPhases"];
   let fastModeTier: StateData["fastModeTier"];
   let steeringMode: StateData["steeringMode"] = null;
   let followUpMode: StateData["followUpMode"] = null;
   let interruptMode: StateData["interruptMode"] = null;
-  try {
-    const session = ownerSession(state);
+  const session = linkedOwnerSession(state);
+  const runControls = supportedRunControls(session);
+  if (runControls.resume) {
+    // Mirror the owner's #resumeIdle guard, including skill prompts and
+    // summaries; a new chat with only assistant/system messages can't resume.
+    const isUserAuthored = ownerHost(state)?.isUserAuthoredMessage;
+    runControls.resume = session?.messages?.some((message) =>
+      message.role === "compactionSummary" || message.role === "branchSummary" ||
+      (isUserAuthored ? isUserAuthored(message) : message.role === "user")
+    ) === true;
+  }
+  if (session) {
     queuedMessages = state.queueAccess.snapshot(session) ?? session.getQueuedMessages?.();
     if (session.configuredThinkingLevel) configuredThinkingLevel = session.configuredThinkingLevel() ?? "";
+    thinkingLevels = session.getAvailableEffortSelectors?.();
+    todoPhases = session.getTodoPhases?.();
     if (typeof session.isFastModeEnabled === "function" && typeof session.isUltrafastModeEnabled === "function") {
       fastModeTier = session.isUltrafastModeEnabled() ? "ultrafast" : session.isFastModeEnabled() ? "fast" : "off";
     }
     steeringMode = session.steeringMode === "all" || session.steeringMode === "one-at-a-time" ? session.steeringMode : null;
     followUpMode = session.followUpMode === "all" || session.followUpMode === "one-at-a-time" ? session.followUpMode : null;
     interruptMode = session.interruptMode === "immediate" || session.interruptMode === "wait" ? session.interruptMode : null;
-  } catch {
-    // Settings and plain Stop remain available on older owner APIs.
   }
   let modelFallback: Record<string, unknown> | null | undefined;
   const branch = context.sessionManager.getBranch?.();
@@ -612,13 +772,24 @@ function currentState(state: BridgeState): StateData {
       break;
     }
   }
+  const isCompacting = session?.isCompacting;
+  const compactionStyles = typeof context.compact === "function" && typeof session?.compact === "function";
   return {
     model: sanitizeModel(context.model),
     thinkingLevel: typeof level === "string" ? level : null,
     ...(configuredThinkingLevel !== undefined ? { configuredThinkingLevel } : {}),
+    ...(thinkingLevels !== undefined ? { thinkingLevels } : {}),
     ...(fastModeTier !== undefined ? { fastModeTier } : {}),
     ...(modelFallback !== undefined ? { modelFallback } : {}),
-    isStreaming: state.turnRunning || !context.isIdle(),
+    isStreaming: isStreaming(state, context),
+    ...(isCompacting !== undefined ? { isCompacting } : {}),
+    autoCompactionEnabled: session?.autoCompactionEnabled,
+    compactionStyles,
+    shakeSupported: typeof session?.shake === "function",
+    hasPendingAsyncWork: state.runState === "awaiting",
+    runControls,
+    todoEditingSupported: typeof session?.getTodoPhases === "function" && typeof session.commitTodoPhases === "function",
+    ...(todoPhases !== undefined ? { todoPhases } : {}),
     contextMeasuredAfter,
     steeringMode,
     followUpMode,
@@ -661,10 +832,11 @@ function modelLevels(model: unknown): Set<string> {
 function validateThinkingLevel(
   value: unknown,
   model: unknown,
+  ownerLevels?: readonly ThinkingSelector[],
 ): ThinkingSelector {
   const level = boundedString(value, "level", 128);
   if (level === "auto") {
-    if (!isRecord(model) || model.reasoning !== true || (isRecord(model.thinking) && model.thinking.unverified === true)) {
+    if (ownerLevels ? !ownerLevels.includes("auto") : !isRecord(model) || model.reasoning !== true) {
       throw new BridgeError("automatic thinking is not supported by the selected model", { code: "unsupported_level" });
     }
     return "auto";
@@ -675,7 +847,7 @@ function validateThinkingLevel(
       code: "unsupported_level",
     });
   }
-  if (!modelLevels(model).has(level)) {
+  if (ownerLevels ? !ownerLevels.includes(level as ThinkingEffort) : !modelLevels(model).has(level)) {
     throw new BridgeError(
       "thinking level is not supported by the selected model",
       {
@@ -690,6 +862,7 @@ function parseModelParams(params: Record<string, unknown>): {
   provider: string;
   modelId: string;
   thinkingLevel: unknown;
+  role?: string;
   hasThinkingLevel: boolean;
 } {
   const provider = boundedString(params.provider, "provider");
@@ -704,20 +877,80 @@ function parseModelParams(params: Record<string, unknown>): {
       code: "invalid_request",
     });
   }
-  return { provider, modelId, thinkingLevel, hasThinkingLevel };
+  const role = params.role === undefined ? undefined : boundedString(params.role, "role", 128);
+  return { provider, modelId, ...(role !== undefined ? { role } : {}), thinkingLevel, hasThinkingLevel };
 }
 
 function findModel(state: BridgeState, provider: string, modelId: string) {
   return state.context?.modelRegistry.find(provider, modelId);
 }
 
-function assertIdle(state: BridgeState, context: ExtensionContext): void {
-  if (state.turnRunning || !context.isIdle()) {
+function assertIdle(state: BridgeState, context: ExtensionContext, session?: OwnerSession): void {
+  if (state.runState !== "idle" || !context.isIdle() || session?.isCompacting) {
     throw new BridgeError("desktop session is busy", {
       status: 409,
       code: "session_busy",
     });
   }
+}
+
+function parseTodoPhases(value: unknown): TodoPhase[] {
+  if (!Array.isArray(value)) throw new BridgeError("phases must be a list of todo phases");
+  return value.map((phase: unknown) => {
+    if (!isRecord(phase) || typeof phase.name !== "string" || !Array.isArray(phase.tasks)) {
+      throw new BridgeError("a todo phase must have a name and a list of tasks");
+    }
+    return {
+      name: phase.name,
+      tasks: phase.tasks.map((task: unknown) => {
+        if (!isRecord(task) || typeof task.content !== "string") {
+          throw new BridgeError("a todo task must have text");
+        }
+        const { status, details, notes } = task;
+        if (status !== "pending" && status !== "in_progress" && status !== "completed" && status !== "abandoned") {
+          throw new BridgeError("a todo task must have a valid status");
+        }
+        if ((details !== undefined && typeof details !== "string") ||
+          (notes !== undefined && (!Array.isArray(notes) || !notes.every((note: unknown) => typeof note === "string")))) {
+          throw new BridgeError("invalid todo details or notes");
+        }
+        return {
+          content: task.content,
+          status,
+          ...(details !== undefined ? { details } : {}),
+          ...(notes !== undefined ? { notes } : {}),
+        };
+      }),
+    };
+  });
+}
+
+function publishTodos(state: BridgeState, todoPhases: TodoPhase[] | undefined): void {
+  const socket = state.socket;
+  if (!socket || state.linkedAt === undefined || todoPhases === undefined) return;
+  const frame = JSON.stringify({ type: "todo_update", todoPhases });
+  // Large tool output remains available in history; it must not exhaust
+  // the bounded socket buffer on an otherwise idle link.
+  if (Buffer.byteLength(frame, "utf8") <= MAX_METADATA_BYTES) sendFrame(state, socket, frame);
+}
+
+function commitTodos(state: BridgeState, context: ExtensionContext, params: Record<string, unknown>): ControlReply {
+  const session = linkedOwnerSession(state);
+  if (typeof session?.getTodoPhases !== "function" || typeof session.commitTodoPhases !== "function") {
+    throw new BridgeError("This desktop omp cannot edit todos.", { status: 502, code: "unsupported_owner_api" });
+  }
+  // The TUI's isIdle only describes streaming; a manual compaction can be
+  // active without a model loop. Check it before accepting a whole board.
+  assertIdle(state, context, session);
+  // Compare the raw snapshots and commit in the same JS turn: a stale
+  // full-board write must not erase an edit made on the laptop.
+  if (params.expectedPhases !== undefined && !isDeepStrictEqual(params.expectedPhases, session.getTodoPhases())) {
+    throw new BridgeError("The todo list has changed. Refresh it before editing.", { status: 409, code: "todos_changed" });
+  }
+  session.commitTodoPhases(parseTodoPhases(params.phases));
+  const todoPhases = session.getTodoPhases();
+  publishTodos(state, todoPhases);
+  return jsonResponse({ ok: true, data: { todoPhases } });
 }
 
 function assertBoundSession(
@@ -778,41 +1011,127 @@ function parseCompactParams(params: Record<string, unknown>): string | undefined
   return trimmed;
 }
 
+function validUsd(value: unknown): value is number | null {
+  return value === null || typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+/** Only these session-only native builtins may run through the desktop link. */
+export function validConversationSlash(text: unknown): text is string {
+  if (typeof text !== "string" || text !== text.trim()) return false;
+  return /^\/advisor (?:on|off|status)$/.test(text) ||
+    /^\/prewalk(?: (?:off|[^\s/]+\/[^\s]+))?$/.test(text);
+}
+
+async function runConversationSlash(state: BridgeState, request: ControlRequest): Promise<ControlReply> {
+  const text = request.params.text;
+  if (!validConversationSlash(text)) throw new BridgeError("This desktop command is not available by phone.");
+  // Resolved by omp’s compiled host; the Node extension tests have no omp package.
+  const { executeAcpBuiltinSlashCommand } = await import("@oh-my-pi/pi-coding-agent/slash-commands/acp-builtins");
+  const context = assertBoundSession(state, request.sessionPath);
+  type Runtime = Parameters<typeof executeAcpBuiltinSlashCommand>[1];
+  const session = ownerSession(state) as unknown as Runtime["session"];
+  let output = "";
+  const result = await executeAcpBuiltinSlashCommand(text, {
+    session, sessionManager: session.sessionManager, settings: session.settings, cwd: context.cwd,
+    output: (line) => { output += output ? `\n${line}` : line; },
+    refreshCommands() { throw new BridgeError("This command cannot reload settings."); },
+    async reloadPlugins() { throw new BridgeError("This command cannot reload plugins."); },
+  });
+  if (!result || "prompt" in result || result.agentInvoked) throw new BridgeError("This desktop command is not available by phone.");
+  if (result.failed) throw new BridgeError(output || "The desktop did not apply that setting.");
+  return jsonResponse({ ok: true, data: { output } });
+}
+
+async function conversationControls(state: BridgeState, request: ControlRequest): Promise<ControlReply> {
+  const { lookup } = await state.loadHandles();
+  assertBoundSession(state, request.sessionPath);
+  const session = ownerSession(state);
+  const settings = session.settings as unknown as Settings | undefined;
+  const warn = lookup("session.warnCost");
+  const max = lookup("session.maxCost");
+  const spent = session.costGate?.spent;
+  const canCap = settings && warn && max && typeof spent === "number" && Number.isFinite(spent) && spent >= 0;
+  if (request.method === "set_cost_caps") {
+    const { warnCost, maxCost } = request.params;
+    if (!validUsd(warnCost) || !validUsd(maxCost) || warnCost !== null && maxCost !== null && warnCost > maxCost)
+      throw new BridgeError("Enter positive USD amounts, with Warn at no higher than Stop at, or leave a field blank.");
+    if (!canCap) throw new BridgeError("Spending limits aren’t available in this omp version.", { code: "unsupported_owner_api" });
+    if (state.capOverrides && (state.capOverrides.path !== request.sessionPath || state.capOverrides.settings !== settings)) {
+      state.capOverrides.restore();
+      state.capOverrides = undefined;
+    }
+    const originalWarn = state.capOverrides ? state.capOverrides.warn : warn.provenance(settings) === "runtime" ? warn.get(settings) : undefined;
+    const originalMax = state.capOverrides ? state.capOverrides.max : max.provenance(settings) === "runtime" ? max.get(settings) : undefined;
+    const baseline = state.capOverrides ?? {
+      path: request.sessionPath, settings, warn: originalWarn, max: originalMax,
+      restore: () => {
+        warn.override(settings, originalWarn);
+        max.override(settings, originalMax);
+      },
+    };
+    warn.override(settings, warnCost ?? baseline.warn);
+    max.override(settings, maxCost ?? baseline.max);
+    state.capOverrides = warnCost !== null || maxCost !== null ? baseline : undefined;
+  }
+  const target = session.getPrewalkState?.()?.target;
+  return jsonResponse({
+    ok: true, data: {
+      cost: canCap ? { spent, warnCost: warn.get(settings) ?? null, maxCost: max.get(settings) ?? null } : undefined,
+      cacheWarming: typeof session.setCacheWarmingMode === "function" && settings
+        ? lookup("providers.cacheWarming")?.get(settings)
+        : undefined,
+      advisor: session.isAdvisorEnabled && session.formatAdvisorStatus
+        ? { enabled: session.isAdvisorEnabled(), status: session.formatAdvisorStatus() }
+        : undefined,
+      prewalk: session.getPrewalkState ? target ? { target: `${target.provider}/${target.id}` } : null : undefined,
+    }
+  });
+}
+
 async function compactSession(
   state: BridgeState,
   context: ExtensionContext,
   params: Record<string, unknown>,
-): Promise<Response> {
+): Promise<ControlReply> {
   const instructions = parseCompactParams(params);
-  const usageBefore = context.getContextUsage()?.tokens ?? null;
-  let completed: unknown;
+  const session = linkedOwnerSession(state);
+  assertIdle(state, context, session);
+  const { mode, shake } = params;
+  if (mode !== undefined && mode !== "remote" && mode !== "snapcompact" && mode !== "handoff" && mode !== "soft")
+    throw new BridgeError("Unknown compaction style.");
+  if (mode === "snapcompact" && instructions) throw new BridgeError("Snapcompact doesn’t accept focus instructions.");
+  const explicit = mode !== undefined || shake !== undefined;
   try {
-    if (instructions === undefined) {
-      await context.compact({
-        onComplete: (result) => {
-          completed = result;
-        },
-      });
-    } else {
-      await context.compact(instructions);
+    if (shake !== undefined) {
+      if ((shake !== "elide" && shake !== "images" && shake !== "thinking") || mode || instructions)
+        throw new BridgeError("Choose what to remove: elide, images or thinking.");
+      if (!session?.shake) throw new BridgeError("This desktop omp does not support Shake.", { code: "unsupported_owner_api" });
+      const result = await session.shake(shake);
+      const changed = result.toolResultsDropped > 0 || result.blocksDropped > 0 ||
+        (result.imagesDropped ?? 0) > 0 || (result.thinkingBlocksDropped ?? 0) > 0;
+      return jsonResponse({ ok: true, data: changed ? { status: "done" } : { status: "refused", output: "Nothing to shake." } });
     }
-  } catch {
-    throw new BridgeError("failed to compact desktop session", {
-      status: 502,
-      code: "compact_failed",
-      data: actualStateOrUndefined(state),
-    });
+    const usageBefore = context.getContextUsage()?.tokens;
+    let tokensBefore = usageBefore;
+    if (mode && instructions) {
+      // The extension API can take focus (string) or mode (options), not
+      // both. Use the same underlying owner when supplying both.
+      if (!session?.compact) throw new BridgeError("This desktop omp does not support focused compaction styles.", { code: "unsupported_owner_api" });
+      tokensBefore = (await session.compact(instructions, { mode })).tokensBefore;
+    } else if (instructions) {
+      await context.compact(instructions);
+    } else {
+      await context.compact({ mode, onComplete(result) { tokensBefore = result.tokensBefore; } });
+    }
+    return jsonResponse({ ok: true, data: { ...(explicit ? { status: "done" } : {}), tokensBefore } });
+  } catch (error) {
+    if (error instanceof BridgeError) throw error;
+    const message = error instanceof Error ? error.message : "Couldn’t compact the desktop conversation.";
+    if (explicit && /nothing to compact|too small|already compacted|cancel/i.test(message)) {
+      return jsonResponse({ ok: true, data: { status: "refused", output: message } });
+    }
+    throw new BridgeError(message, { status: 400, code: "compact_failed", data: actualStateOrUndefined(state) });
   }
-  const tokensBefore =
-    isRecord(completed) && typeof completed.tokensBefore === "number"
-      ? completed.tokensBefore
-      : usageBefore;
-  // The phone reports "Compacted — N tokens before" when the key is present
-  // and falls back to "Compaction requested" without it; never send null.
-  return jsonResponse({
-    ok: true,
-    data: typeof tokensBefore === "number" ? { tokensBefore } : {},
-  });
 }
 
 /**
@@ -874,9 +1193,9 @@ async function promptSession(
   state: BridgeState,
   context: ExtensionContext,
   params: Record<string, unknown>,
-): Promise<Response> {
+): Promise<ControlReply> {
   let { text, images, deliverAs } = parsePromptParams(params);
-  const streaming = state.turnRunning || !context.isIdle();
+  const streaming = isStreaming(state, context);
   const session = ownerSession(state);
   if (typeof session.prompt !== "function") {
     throw new BridgeError("This omp version cannot process desktop prompts normally; update omp and reload the desktop-control extension.", {
@@ -890,7 +1209,7 @@ async function promptSession(
       const result = await runner.emitInput(text, images, "rpc");
       // A handler consumed it (a `fileMention` skip, a local command): omp ran
       // no turn, so the daemon must not wait for one.
-      if (result.handled) return jsonResponse({ ok: true, data: { delivery: "local", isStreaming: state.turnRunning || !context.isIdle() } });
+      if (result.handled) return jsonResponse({ ok: true, data: { delivery: "local", isStreaming: isStreaming(state, context) } });
       // A native navigation can happen while an async handler runs. Its
       // transformed input must never leak into the newly selected session.
       assertBoundSession(state, boundPath ?? "");
@@ -910,7 +1229,7 @@ async function promptSession(
       const skill = invocation && session.skills?.find((entry) => entry.name === invocation.name);
       if (skill) {
         if (typeof host.buildSkillPromptMessage !== "function" ||
-            typeof session.promptCustomMessage !== "function" || typeof host.SKILL_PROMPT_MESSAGE_TYPE !== "string") {
+          typeof session.promptCustomMessage !== "function" || typeof host.SKILL_PROMPT_MESSAGE_TYPE !== "string") {
           throw new Error("This omp version cannot process skill prompts.");
         }
         const built = await host.buildSkillPromptMessage(skill, invocation, "user");
@@ -1000,18 +1319,18 @@ async function pruneRecovery(directory: string): Promise<void> {
 
 /**
  * The withdrawal is already committed in omp, so the journal write must come
- * before the HTTP reply: a lost connection must not lose the text. A record
- * too large for the bridge frame stays intact on disk and the reply carries
- * only its id; the daemon replays it one record at a time. A journal that
- * cannot be written falls back to the plain reply rather than dropping the
- * content the caller can still receive.
+ * before the reply: a lost connection must not lose the text. A record too
+ * large for a link frame stays intact on disk and the reply carries only its
+ * id; the daemon replays it one record at a time. A journal that cannot be
+ * written falls back to the plain reply rather than dropping the content the
+ * caller can still receive.
  */
 async function retainWithdrawal(
   sessionPath: string,
   kind: "queue" | "message",
   data: Record<string, unknown>,
   itemId?: string,
-): Promise<Response> {
+): Promise<ControlReply> {
   const plain = () => jsonResponse({ ok: true, data });
   const id = itemId ? itemRecoveryId(itemId) : randomBytes(16).toString("hex");
   let directory: string;
@@ -1034,16 +1353,54 @@ async function retainWithdrawal(
   } catch {
     return plain();
   }
-  const body = JSON.stringify({ ok: true, data: { ...data, recoveryId: id } });
-  return Buffer.byteLength(body, "utf8") <= MAX_QUEUE_RESPONSE_BYTES
-    ? new Response(body, { headers: { "content-type": "application/json", "cache-control": "no-store" } })
+  const withId = jsonResponse({ ok: true, data: { ...data, recoveryId: id } });
+  return Buffer.byteLength(withId.json, "utf8") <= MAX_QUEUE_RESPONSE_BYTES
+    ? withId
     : jsonResponse({ ok: true, data: { recoveryId: id, recoveryPending: true } });
+}
+
+function applyThinkingLevel(state: BridgeState, level: ThinkingSelector): void {
+  if (level !== "auto") {
+    // The concrete selector was validated against the host model.
+    state.api.setThinkingLevel(level as ApiThinkingLevel);
+    return;
+  }
+  const session = ownerSession(state);
+  if (!session.setThinkingLevel || !session.configuredThinkingLevel) {
+    throw new Error("automatic thinking is unavailable in this owner");
+  }
+  session.setThinkingLevel(level);
+}
+
+async function resumeSession(state: BridgeState, sessionPath: string): Promise<ControlReply> {
+  const session = ownerSession(state);
+  if (typeof session.resume !== "function") {
+    throw new BridgeError("The desktop omp does not support resuming a run.", { code: "unsupported_owner_api" });
+  }
+  const admitted = Promise.withResolvers<void>();
+  const resuming = session.resume({ onAdmitted: admitted.resolve });
+  try {
+    // Some resumes schedule a continuation directly, without claiming a prompt.
+    await Promise.race([resuming, admitted.promise]);
+  } catch (error) {
+    throw new BridgeError(error instanceof Error ? error.message : "The desktop could not resume the run.", {
+      status: 409, code: "resume_failed",
+    });
+  }
+  void resuming.catch((error: unknown) => {
+    if (state.boundSessionPath !== sessionPath) return;
+    broadcastEvent(state, {
+      type: "notice", level: "error", source: "omp-pulse-control",
+      message: `Couldn't resume on the desktop: ${error instanceof Error ? error.message : String(error)}`,
+    });
+  });
+  return jsonResponse({ ok: true });
 }
 
 async function dispatch(
   state: BridgeState,
   request: ControlRequest,
-): Promise<Response> {
+): Promise<ControlReply> {
   if (state.closed) {
     throw new BridgeError("desktop control bridge is shutting down", {
       status: 503,
@@ -1052,14 +1409,45 @@ async function dispatch(
   }
   const context = assertBoundSession(state, request.sessionPath);
 
+  if (request.method === "answer_dialog") {
+    return answerDialog(state, request.params);
+  }
+  // A subagent runs while the main turn does: talking to it cannot wait for idle.
+  if (request.method === "agent_command") {
+    return agentCommand(state, request.params);
+  }
   if (request.method === "get_state") {
     return jsonResponse({ ok: true, data: currentState(state) });
+  }
+  if (request.method === "get_available_commands") {
+    const commands = await readCommandsJson(state);
+    assertBoundSession(state, request.sessionPath);
+    return { status: 200, json: `{"ok":true,"data":{"commands":${commands}}}` };
   }
   if (request.method === "get_prompt_config") {
     return jsonResponse({ ok: true, data: promptConfig(ownerSession(state)) });
   }
   if (request.method === "get_model_mention_choices") {
     return jsonResponse({ ok: true, data: { choices: modelMentionChoices(ownerSession(state)) } });
+  }
+  if (request.method === "get_session_controls" || request.method === "set_cost_caps") {
+    return conversationControls(state, request);
+  }
+  if (request.method === "session_command") return runConversationSlash(state, request);
+  if (request.method === "set_auto_compaction") {
+    const session = ownerSession(state);
+    const enabled = request.params.enabled;
+    if (typeof enabled !== "boolean") throw new BridgeError("enabled must be true or false");
+    if (!session.setAutoCompactionEnabled) throw new BridgeError("This desktop omp does not support automatic compaction control.", { code: "unsupported_owner_api" });
+    session.setAutoCompactionEnabled(enabled);
+    return jsonResponse({ ok: true, data: { enabled: session.autoCompactionEnabled } });
+  }
+  if (request.method === "set_cache_warming") {
+    const session = ownerSession(state);
+    const mode = request.params.mode;
+    if (mode !== "off" && mode !== "streaming" && mode !== "idle") throw new BridgeError("Choose Off, Streaming or Idle.");
+    if (!session.setCacheWarmingMode) throw new BridgeError("This desktop omp does not support cache warming control.", { code: "unsupported_owner_api" });
+    return jsonResponse({ ok: true, data: { mode: session.setCacheWarmingMode(mode) } });
   }
 
   // Prompts and aborts are the reason a phone exists: they must work while
@@ -1070,6 +1458,21 @@ async function dispatch(
   if (request.method === "abort") {
     context.abort();
     return jsonResponse({ ok: true, data: currentState(state) });
+  }
+  if (request.method === "resume") {
+    return resumeSession(state, request.sessionPath);
+  }
+  if (request.method === "abort_and_deliver_queue") {
+    const session = ownerSession(state);
+    if (!supportedRunControls(session).deliverQueue || typeof session.abort !== "function") {
+      throw new BridgeError("The desktop omp cannot interrupt and deliver queued input.", { code: "unsupported_owner_api" });
+    }
+    if (!session.isStreaming || !session.hasInterruptibleInput) {
+      return jsonResponse({ ok: true, data: { aborted: false } });
+    }
+    const reason = ownerHost(state)?.USER_INTERRUPT_LABEL ?? "Interrupted by user";
+    await session.abort({ reason, deliverQueuedMessages: true });
+    return jsonResponse({ ok: true, data: { aborted: true } });
   }
   if (request.method === "abort_and_restore_queue") {
     const session = ownerSession(state);
@@ -1116,7 +1519,12 @@ async function dispatch(
   }
 
   if (request.method === "close_if_idle") {
-    if (state.turnRunning || !context.isIdle() || context.hasPendingMessages()) {
+    // An open dialog is someone mid-answer at the laptop (a /model picker is
+    // open while idle), or a turn waiting on input: neither is closable.
+    const busy = (session: ExtensionContext) =>
+      state.runState !== "idle" || !session.isIdle() || session.hasPendingMessages() ||
+      state.dialogs.size > 0 || pendingPlanReview(session) !== undefined;
+    if (busy(context)) {
       return jsonResponse({
         ok: false,
         code: "turn_running",
@@ -1129,7 +1537,7 @@ async function dispatch(
     setTimeout(() => {
       try {
         const current = assertBoundSession(state, request.sessionPath);
-        if (state.turnRunning || !current.isIdle() || current.hasPendingMessages()) {
+        if (busy(current)) {
           state.closed = false;
           return;
         }
@@ -1141,6 +1549,10 @@ async function dispatch(
     return jsonResponse({ ok: true, data: { shutdownRequested: true } });
   }
 
+  if (request.method === "set_todos") {
+    return commitTodos(state, context, request.params);
+  }
+
   assertIdle(state, context);
 
   if (request.method === "compact") {
@@ -1149,18 +1561,9 @@ async function dispatch(
 
   if (request.method === "set_thinking_level") {
     const model = context.model;
-    const level = validateThinkingLevel(request.params.level, model);
+    const level = validateThinkingLevel(request.params.level, model, linkedOwnerSession(state)?.getAvailableEffortSelectors?.());
     try {
-      if (level === "auto") {
-        const session = ownerSession(state);
-        if (!session.setThinkingLevel || !session.configuredThinkingLevel) {
-          throw new Error("automatic thinking is unavailable in this owner");
-        }
-        session.setThinkingLevel(level);
-      } else {
-        // The concrete selector was validated against the host model.
-        state.api.setThinkingLevel(level as ApiThinkingLevel);
-      }
+      applyThinkingLevel(state, level);
     } catch {
       throw new BridgeError("failed to set thinking level", {
         status: 502,
@@ -1180,7 +1583,7 @@ async function dispatch(
     return jsonResponse({ ok: true, data: actual });
   }
 
-  const { provider, modelId, thinkingLevel, hasThinkingLevel } =
+  const { provider, modelId, thinkingLevel, hasThinkingLevel, role } =
     parseModelParams(request.params);
   const model = findModel(state, provider, modelId);
   if (!isRecord(model) || model.provider !== provider || model.id !== modelId) {
@@ -1189,13 +1592,17 @@ async function dispatch(
       code: "model_not_found",
     });
   }
-  const level = hasThinkingLevel
-    ? validateThinkingLevel(thinkingLevel, model)
-    : undefined;
+  const session = linkedOwnerSession(state);
+  const currentLevels = sameModel(context.model, model) ? session?.getAvailableEffortSelectors?.() : undefined;
+  const level = hasThinkingLevel ? validateThinkingLevel(thinkingLevel, model, currentLevels) : undefined;
 
   try {
-    const selected = await state.api.setModel(model);
-    if (selected === false) {
+    if (role !== undefined && role !== "default") {
+      if (typeof session?.setModel !== "function") {
+        throw new BridgeError("The desktop omp does not support selecting a model by role.", { code: "unsupported_owner_api" });
+      }
+      await session.setModel(model, role);
+    } else if (await state.api.setModel(model) === false) {
       throw new BridgeError("requested model has no available credentials", {
         status: 502,
         code: "model_unavailable",
@@ -1222,15 +1629,8 @@ async function dispatch(
 
   if (level !== undefined) {
     try {
-      if (level === "auto") {
-        const session = ownerSession(state);
-        if (!session.setThinkingLevel || !session.configuredThinkingLevel) {
-          throw new Error("automatic thinking is unavailable in this owner");
-        }
-        session.setThinkingLevel(level);
-      } else {
-        state.api.setThinkingLevel(level as ApiThinkingLevel);
-      }
+      validateThinkingLevel(level, context.model, actual.thinkingLevels);
+      applyThinkingLevel(state, level);
     } catch {
       actual = actualStateOrUndefined(state) ?? actual;
       throw new BridgeError("model changed but thinking level failed", {
@@ -1265,154 +1665,258 @@ function enqueue<T>(
   return next;
 }
 
-async function publishDescriptor(
-  state: BridgeState,
-  context: ExtensionContext,
-): Promise<void> {
-  const stateDir = envStateDir();
-  if (!stateDir) {
-    throw new Error("omp-pulse state directory is not configured");
+/**
+ * Stop using the current socket, if any, without scheduling a dial. The
+ * handlers are cleared first: a socket this file let go of must not report
+ * back into a newer one's state.
+ */
+function detachLink(state: BridgeState, reason: string): void {
+  const socket = state.socket;
+  state.socket = undefined;
+  const linkedAt = state.linkedAt;
+  state.linkedAt = undefined;
+  resetStreamState(state);
+  if (linkedAt !== undefined && Date.now() - linkedAt >= STABLE_LINK_MS) {
+    state.reconnectAttempt = 0;
   }
-  const sessionPath = currentSessionPath(context);
-  const server = state.server;
-  if (!server || !sessionPath) {
-    await removeDescriptor(state);
+  if (!socket) return;
+  socket.onopen = null;
+  socket.onmessage = null;
+  socket.onclose = null;
+  socket.onerror = null;
+  try {
+    socket.close(1000, reason);
+  } catch {
+    // Already closed, or never opened.
+  }
+}
+
+function scheduleDial(state: BridgeState): void {
+  if (state.closed || state.reconnectTimer !== undefined) return;
+  const last = RECONNECT_DELAYS_MS.length - 1;
+  const delay = RECONNECT_DELAYS_MS[Math.min(state.reconnectAttempt, last)];
+  state.reconnectAttempt = Math.min(state.reconnectAttempt + 1, last);
+  state.reconnectTimer = setTimeout(() => {
+    state.reconnectTimer = undefined;
+    void openLink(state);
+  }, delay);
+  // Never hold the user's omp open for a daemon that is not there.
+  state.reconnectTimer.unref?.();
+}
+
+/** The socket ended or misbehaved: let go of it and dial again. */
+function dropLink(state: BridgeState, socket: LinkSocket, reason: string): void {
+  if (state.socket !== socket) return;
+  detachLink(state, reason);
+  scheduleDial(state);
+}
+
+/**
+ * Queue one frame for the daemon. A daemon that stopped draining is dropped
+ * instead of buffered without bound inside the user's omp; the link redials
+ * and the phone catches up from the session file.
+ */
+function sendFrame(state: BridgeState, socket: LinkSocket, frame: string): void {
+  if (state.socket !== socket || state.linkedAt === undefined) return;
+  if (socket.bufferedAmount > MAX_BUFFERED_BYTES) {
+    dropLink(state, socket, "daemon is not reading");
     return;
   }
-
-  const directory = join(stateDir, DESKTOP_CONTROL_DIR);
-  const targetPath = descriptorPathFor(stateDir);
-  await mkdir(directory, { recursive: true });
-  await setMode(directory, 0o700);
-
-  const descriptor: Descriptor = {
-    version: DESCRIPTOR_VERSION,
-    pid: process.pid,
-    ...(state.agentId ? { agentId: state.agentId } : {}),
-    sessionPath,
-    port: server.port,
-    token: state.token,
-    capabilities: LIVE_CAPABILITIES,
-  };
-  const temporaryPath = join(
-    directory,
-    `.${process.pid}.${randomBytes(8).toString("hex")}.tmp`,
-  );
-  let published = false;
   try {
-    await writeFile(temporaryPath, `${JSON.stringify(descriptor)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    await setMode(temporaryPath, 0o600);
-    await rename(temporaryPath, targetPath);
-    published = true;
-    state.descriptorPath = targetPath;
-    state.descriptorSessionPath = sessionPath;
-  } finally {
-    if (!published) {
-      try {
-        await unlink(temporaryPath);
-      } catch {
-        // Best-effort cleanup of a failed atomic publication.
+    socket.send(frame);
+  } catch {
+    dropLink(state, socket, "send failed");
+  }
+}
+
+/**
+ * Send one agent event to the daemon. Not serialised at all while no daemon
+ * is linked, so an unpaired desktop pays nothing per token.
+ */
+function resetStreamState(state: BridgeState): void {
+  state.streamBase = undefined;
+  state.lastMarkKind = undefined;
+}
+
+/**
+ * Compute a minimal structural patch from `prev` to `next` matching
+ * `src/omp/desktop/stream.rs::apply`. Returns `undefined` when identical.
+ */
+function diffValue(prev: unknown, next: unknown): Record<string, unknown> | undefined {
+  if (Object.is(prev, next)) return undefined;
+  if (typeof prev === "string" && typeof next === "string" && next.length > prev.length && next.startsWith(prev)) {
+    return { "+": next.slice(prev.length) };
+  }
+  if (Array.isArray(prev) && Array.isArray(next)) {
+    const a: Record<string, unknown> = {};
+    let changed = false;
+    for (let i = 0; i < next.length; i++) {
+      if (i < prev.length) {
+        const sub = diffValue(prev[i], next[i]);
+        if (sub !== undefined) {
+          a[String(i)] = sub;
+          changed = true;
+        }
+      } else {
+        a[String(i)] = { "=": next[i] };
+        changed = true;
       }
     }
+    const truncated = next.length < prev.length;
+    if (!changed && !truncated) return undefined;
+    return {
+      ...(changed ? { a } : {}),
+      ...(truncated ? { n: next.length } : {}),
+    };
   }
+  if (isRecord(prev) && isRecord(next)) {
+    const o: Record<string, unknown> = {};
+    let hasO = false;
+    const x: string[] = [];
+    for (const key of Object.keys(prev)) {
+      if (!(key in next) || next[key] === undefined) {
+        x.push(key);
+      }
+    }
+    for (const [key, val] of Object.entries(next)) {
+      if (val === undefined) continue;
+      if (!(key in prev) || prev[key] === undefined) {
+        o[key] = { "=": val };
+        hasO = true;
+      } else {
+        const sub = diffValue(prev[key], val);
+        if (sub !== undefined) {
+          o[key] = sub;
+          hasO = true;
+        }
+      }
+    }
+    if (!hasO && x.length === 0) return undefined;
+    return {
+      ...(hasO ? { o } : {}),
+      ...(x.length > 0 ? { x } : {}),
+    };
+  }
+  return { "=": next };
 }
 
-async function removeDescriptor(state: BridgeState): Promise<void> {
-  const targetPath =
-    state.descriptorPath ??
-    (envStateDir() ? descriptorPathFor(envStateDir()) : undefined);
-  if (!targetPath) return;
-
+function cloneJsonRecord(value: Record<string, unknown>): Record<string, unknown> | undefined {
   try {
-    const current = JSON.parse(
-      await readFile(targetPath, "utf8"),
-    ) as Partial<Descriptor>;
-    if (current.token !== state.token || current.pid !== process.pid) return;
-  } catch (error) {
-    const code =
-      isRecord(error) && typeof error.code === "string"
-        ? error.code
-        : undefined;
-    if (code !== "ENOENT") return;
-  }
-
-  try {
-    await unlink(targetPath);
-  } catch (error) {
-    const code =
-      isRecord(error) && typeof error.code === "string"
-        ? error.code
-        : undefined;
-    if (code !== "ENOENT") throw error;
-  }
-  state.descriptorPath = undefined;
-  state.descriptorSessionPath = undefined;
-}
-
-const lineEncoder = new TextEncoder();
-
-function closeSubscriber(state: BridgeState, subscriber: EventSubscriber): void {
-  if (subscriber.closed) return;
-  subscriber.closed = true;
-  clearInterval(subscriber.timer);
-  state.subscribers.delete(subscriber);
-  try {
-    subscriber.controller.close();
+    const parsed: unknown = JSON.parse(JSON.stringify(value));
+    return isRecord(parsed) ? parsed : undefined;
   } catch {
-    // Already closed or errored by the reader going away.
+    return undefined;
   }
 }
 
-function closeAllSubscribers(state: BridgeState): void {
-  for (const subscriber of [...state.subscribers]) {
-    closeSubscriber(state, subscriber);
-  }
-}
-
-/**
- * Queue one NDJSON line. A reader that stopped draining is dropped instead of
- * buffered without bound inside the user's omp; the daemon reconnects and the
- * phone catches up from the session file.
- */
-function sendLine(
+function broadcastAssistantUpdate(
   state: BridgeState,
-  subscriber: EventSubscriber,
-  line: Uint8Array,
+  socket: LinkSocket,
+  event: Record<string, unknown>,
 ): void {
-  if (subscriber.closed) return;
-  // desiredSize is highWaterMark minus the queued chunks; the ceiling is
-  // counted below zero so it does not depend on how the runtime applies the
-  // strategy's highWaterMark.
-  const desired = subscriber.controller.desiredSize;
-  if (desired !== null && desired < -MAX_QUEUED_EVENTS) {
-    closeSubscriber(state, subscriber);
+  const message = event.message;
+  if (!isRecord(message) || message.role !== "assistant") {
+    let frame: string;
+    try {
+      frame = JSON.stringify(event);
+    } catch {
+      return;
+    }
+    sendFrame(state, socket, frame);
     return;
   }
-  try {
-    subscriber.controller.enqueue(line);
-  } catch {
-    closeSubscriber(state, subscriber);
+
+  const ame = isRecord(event.assistantMessageEvent) ? event.assistantMessageEvent : undefined;
+  const ameType = typeof ame?.type === "string" ? ame.type : undefined;
+
+  if (!state.watching) {
+    // Nobody is watching on the phone: skip token serialisation and cloning,
+    // sending at most one tiny activity mark when the phase (writing vs
+    // thinking) changes so the session list stays accurate.
+    state.streamBase = undefined;
+    if (ameType && ameType !== state.lastMarkKind) {
+      state.lastMarkKind = ameType;
+      sendFrame(
+        state,
+        socket,
+        JSON.stringify({ type: "message_mark", assistantMessageEvent: { type: ameType } }),
+      );
+    }
+    return;
   }
+
+  state.lastMarkKind = undefined;
+  const snapshot = cloneJsonRecord(message);
+  if (!snapshot) return;
+
+  const prev = state.streamBase;
+  if (!prev) {
+    const seq = ++state.streamSeq;
+    state.streamBase = snapshot;
+    let frame: string;
+    try {
+      frame = JSON.stringify({ ...event, linkSeq: seq });
+    } catch {
+      state.streamBase = undefined;
+      return;
+    }
+    sendFrame(state, socket, frame);
+    return;
+  }
+
+  const patch = diffValue(prev, snapshot) ?? { o: {} };
+  const seq = ++state.streamSeq;
+  state.streamBase = snapshot;
+
+  // omp sets assistantMessageEvent.partial === event.message on streaming updates;
+  // strip `partial` on the wire when identical so we never ship the message twice.
+  let partialSame = false;
+  let strippedEvent: Record<string, unknown> = { ...event };
+  delete strippedEvent.message;
+  if (ame && isRecord(ame.partial)) {
+    partialSame = ame.partial === message || diffValue(snapshot, ame.partial) === undefined;
+    if (partialSame) {
+      const slimAme: Record<string, unknown> = { ...ame };
+      delete slimAme.partial;
+      strippedEvent = { ...strippedEvent, assistantMessageEvent: slimAme };
+    }
+  }
+  let frame: string;
+  try {
+    frame = JSON.stringify({
+      type: "message_delta",
+      linkSeq: seq,
+      patch,
+      ...(partialSame ? { partial: true } : {}),
+      event: strippedEvent,
+    });
+  } catch {
+    state.streamBase = undefined;
+    return;
+  }
+  sendFrame(state, socket, frame);
 }
 
-/**
- * Fan one agent event out to every daemon reader. Serialised once, and not at
- * all while nobody listens, so an unpaired desktop pays nothing per token.
- */
 function broadcastEvent(state: BridgeState, event: unknown): void {
-  if (state.subscribers.size === 0) return;
-  let line: Uint8Array;
+  const socket = state.socket;
+  if (!socket || state.linkedAt === undefined) return;
+  if (isRecord(event)) {
+    const etype = event.type;
+    if (etype === "message_update") {
+      broadcastAssistantUpdate(state, socket, event);
+      return;
+    }
+    if (etype === "message_start" || etype === "message_end" || etype === "agent_end") {
+      resetStreamState(state);
+    }
+  }
+  let frame: string;
   try {
-    line = lineEncoder.encode(`${JSON.stringify(event)}\n`);
+    frame = JSON.stringify(event);
   } catch {
     return;
   }
-  for (const subscriber of [...state.subscribers]) {
-    sendLine(state, subscriber, line);
-  }
+  sendFrame(state, socket, frame);
 }
 
 const MAX_FEEDBACK_ENTRIES = 64;
@@ -1460,7 +1964,7 @@ function publishFeedback(
   const notice = method === "notify";
   const key = method === "setStatus" ? `status:${fields.statusKey}` :
     method === "setWidget" ? `widget:${fields.widgetKey}` :
-    notice ? `notice:${frame.id}` : "editor";
+      notice ? `notice:${frame.id}` : "editor";
   feedbackRequests(state);
   removeFeedback(state, key);
   const present = method === "setStatus" ? typeof fields.statusText === "string" :
@@ -1483,12 +1987,12 @@ function publishFeedback(
 }
 
 /**
- * ExtensionRunner.createContext returns its shared UI object (OMP 18.8.6).
+ * Wrap the runner's shared UI: omp can give individual extension handlers a
+ * facade, so patching one handler's UI misses notices from other extensions.
  * Mutate only real methods, call the terminal implementation first, and restore
  * our wrappers on shutdown/object replacement. Never synthesize unsupported UI.
  */
-function mirrorFeedbackUI(state: BridgeState, context: ExtensionContext): void {
-  const ui = context.ui;
+function mirrorFeedbackUI(state: BridgeState, ui: ExtensionContext["ui"]): void {
   if (state.feedbackUI === ui) return;
   if (state.feedbackUI !== undefined) {
     state.feedback.clear();
@@ -1506,7 +2010,7 @@ function mirrorFeedbackUI(state: BridgeState, context: ExtensionContext): void {
   };
   if (typeof ui.notify === "function") {
     const original = ui.notify;
-    const wrapped: typeof original = function (...args) {
+    const wrapped: typeof original = function(...args) {
       const result = original.apply(ui, args);
       forward("notify", { message: args[0], notifyType: args[1] });
       return result;
@@ -1516,7 +2020,7 @@ function mirrorFeedbackUI(state: BridgeState, context: ExtensionContext): void {
   }
   if (typeof ui.setStatus === "function") {
     const original = ui.setStatus;
-    const wrapped: typeof original = function (...args) {
+    const wrapped: typeof original = function(...args) {
       const result = original.apply(ui, args);
       forward("setStatus", { statusKey: args[0], statusText: args[1] });
       return result;
@@ -1526,7 +2030,7 @@ function mirrorFeedbackUI(state: BridgeState, context: ExtensionContext): void {
   }
   if (typeof ui.setWidget === "function") {
     const original = ui.setWidget;
-    const wrapped: typeof original = function (...args) {
+    const wrapped: typeof original = function(...args) {
       const result = original.apply(ui, args);
       // Like RPC mode, custom component factories remain terminal-only.
       if (args[1] === undefined || (Array.isArray(args[1]) && args[1].every((line) => typeof line === "string"))) {
@@ -1546,7 +2050,7 @@ function mirrorFeedbackUI(state: BridgeState, context: ExtensionContext): void {
   }
   if (typeof ui.setEditorText === "function") {
     const original = ui.setEditorText;
-    const wrapped: typeof original = function (...args) {
+    const wrapped: typeof original = function(...args) {
       const result = original.apply(ui, args);
       forward("set_editor_text", { text: args[0] });
       return result;
@@ -1556,7 +2060,7 @@ function mirrorFeedbackUI(state: BridgeState, context: ExtensionContext): void {
   }
   if (typeof ui.pasteToEditor === "function" && typeof ui.getEditorText === "function") {
     const original = ui.pasteToEditor;
-    const wrapped: typeof original = function (...args) {
+    const wrapped: typeof original = function(...args) {
       const result = original.apply(ui, args);
       // Paste inserts at the terminal cursor; mirror the actual resulting draft.
       try { forward("set_editor_text", { text: ui.getEditorText() }); } catch { /* terminal is authoritative */ }
@@ -1572,179 +2076,866 @@ function mirrorFeedbackUI(state: BridgeState, context: ExtensionContext): void {
   };
 }
 
-/**
- * `GET /events`: a long-lived NDJSON stream. The first line is a
- * `bridge_hello` naming the bound session and whether a turn is running (so
- * a daemon that connects mid-turn shows it at once); then forwarded agent
- * events, with agent_end normalized to RPC terminality and a ping every 5 s
- * so a dead reader is noticed. A session switch closes the stream: the daemon re-reads the
- * descriptor and reconnects bound to the new session.
- */
-function openEventStream(state: BridgeState): Response {
-  const context = state.context;
-  const sessionPath = context ? currentSessionPath(context) : undefined;
-  if (!context || !sessionPath) {
-    throw new BridgeError("desktop session has no session file", {
-      status: 503,
-      code: "no_session",
-    });
+/** omp's blocking dialog methods and the position of their dialog-options argument. */
+const DIALOG_OPTIONS_INDEX = {
+  select: 2,
+  confirm: 2,
+  input: 2,
+  editor: 2,
+  askDialog: 1,
+  formDialog: 1,
+  approve: 1,
+} as const;
+type DialogMethod = keyof typeof DIALOG_OPTIONS_INDEX;
+const DIALOG_METHODS: readonly DialogMethod[] = ["select", "confirm", "input", "editor", "askDialog", "formDialog", "approve"];
+type DialogFunction = (...args: unknown[]) => unknown;
+type DialogUI = Partial<Record<DialogMethod, DialogFunction>>;
+/** A dialog larger than this stays terminal-only rather than ride every hello. */
+const MAX_DIALOG_FRAME_BYTES = 256 * 1024;
+/** omp shows one dialog at a time and queues the rest; more than this is a runaway. */
+const MAX_PENDING_DIALOGS = 64;
+/** Leave room for the choices on a phone; longer drafts remain in the terminal. */
+const MAX_PLAN_PREVIEW_CHARS = 4_000;
+
+/** How one terminal dialog is put to a phone, and what a phone's reply means to it. */
+interface DialogPlan {
+  /** The request in the shape `omp --mode rpc-ui` gives the same dialog. */
+  request: Record<string, unknown> & { method: string };
+  /** The terminal method's result for a phone's answer; throws when it does not fit. */
+  answered(response: Record<string, unknown>): unknown;
+  /** The terminal method's result when the phone dismisses the dialog. */
+  cancelled: unknown;
+}
+
+interface PendingDialog {
+  /** The request as the daemon and phone see it; repeated in every hello. */
+  frame: FeedbackFrame;
+  /** Apply a phone's `extension_ui_response`; throws when it does not fit. */
+  settle(response: Record<string, unknown>): void;
+}
+
+function invalidAnswer(message: string): BridgeError {
+  return new BridgeError(message, { status: 400, code: "invalid_answer" });
+}
+
+function dialogGone(): BridgeError {
+  return new BridgeError("that question is no longer waiting", { status: 409, code: "dialog_gone" });
+}
+
+function answerText(response: Record<string, unknown>): string {
+  if (typeof response.value !== "string") throw invalidAnswer("this question takes a text answer");
+  return response.value;
+}
+
+function selectPlan(title: unknown, items: unknown, given: unknown): DialogPlan | undefined {
+  if (typeof title !== "string" || !Array.isArray(items) || items.length === 0) return undefined;
+  const labels: string[] = [];
+  const details: Array<{ description?: string }> = [];
+  for (const item of items) {
+    const label = typeof item === "string" ? item : isRecord(item) && typeof item.label === "string" ? item.label : undefined;
+    if (label === undefined) return undefined;
+    labels.push(label);
+    details.push(isRecord(item) && typeof item.description === "string" ? { description: item.description } : {});
   }
-  let subscriber: EventSubscriber | undefined;
-  const stream = new ReadableStream<Uint8Array>(
-    {
-      start(controller) {
-        const created: EventSubscriber = {
-          controller,
-          timer: undefined,
-          closed: false,
-        };
-        subscriber = created;
-        state.subscribers.add(created);
-        const hello = {
-          type: "bridge_hello",
-          sessionPath,
-          pid: process.pid,
-          isStreaming: state.turnRunning || !context.isIdle(),
-          feedbackRequests: feedbackRequests(state),
-        };
-        sendLine(state, created, lineEncoder.encode(`${JSON.stringify(hello)}\n`));
-        const ping = lineEncoder.encode('{"type":"bridge_ping"}\n');
-        // A raw timer that throws would crash the whole omp session, so the
-        // body is fenced; unref keeps it from holding the process open.
-        created.timer = setInterval(() => {
-          try {
-            sendLine(state, created, ping);
-          } catch {
-            closeSubscriber(state, created);
+  const described = details.some((detail) => detail.description !== undefined);
+  const { selectionMarker, checkedIndices, markableCount, initialIndex } = isRecord(given) ? given : {};
+  return {
+    request: {
+      method: "select", title, options: labels, ...(described ? { optionDetails: details } : {}),
+      ...(selectionMarker === "radio" || selectionMarker === "checkbox" ? { selectionMarker } : {}),
+      ...(Array.isArray(checkedIndices) && checkedIndices.every(Number.isSafeInteger) ? { checkedIndices: [...checkedIndices] } : {}),
+      ...(Number.isSafeInteger(markableCount) ? { markableCount } : {}),
+      ...(Number.isSafeInteger(initialIndex) ? { initialIndex } : {}),
+    },
+    answered: (response) => {
+      const value = answerText(response);
+      if (!labels.includes(value)) throw invalidAnswer("pick one of the offered options");
+      return value;
+    },
+    cancelled: undefined,
+  };
+}
+
+/** `ask` as one request carrying every question; answers are checked the way omp's RPC host checks them. */
+function askPlan(questions: unknown): DialogPlan | undefined {
+  if (!Array.isArray(questions) || questions.length === 0) return undefined;
+  const asked: Array<{ id: string; question: string; labels: string[]; multi: boolean }> = [];
+  for (const question of questions) {
+    if (!isRecord(question) || typeof question.id !== "string" || typeof question.question !== "string" ||
+      !Array.isArray(question.options)) return undefined;
+    const labels: string[] = [];
+    for (const option of question.options) {
+      if (!isRecord(option) || typeof option.label !== "string") return undefined;
+      labels.push(option.label);
+    }
+    asked.push({ id: question.id, question: question.question, labels, multi: question.multi === true });
+  }
+  return {
+    request: { method: "ask", questions },
+    answered: (response) => {
+      const answers = response.answers;
+      if (!Array.isArray(answers) || answers.length !== asked.length) {
+        throw invalidAnswer(`answer all ${asked.length} questions, in order`);
+      }
+      return {
+        kind: "submit",
+        results: asked.map((question, index) => {
+          const answer: unknown = answers[index];
+          if (!isRecord(answer) || answer.id !== question.id || !Array.isArray(answer.selectedOptions)) {
+            throw invalidAnswer("an answer does not match its question");
           }
-        }, EVENT_PING_MS);
-        created.timer.unref?.();
-      },
-      cancel() {
-        if (subscriber) closeSubscriber(state, subscriber);
-      },
+          const selected = answer.selectedOptions.filter(
+            (label): label is string => typeof label === "string" && question.labels.includes(label),
+          );
+          if (selected.length !== answer.selectedOptions.length) {
+            throw invalidAnswer("an answer selects an option that was not offered");
+          }
+          if (answer.customInput !== undefined && typeof answer.customInput !== "string") {
+            throw invalidAnswer("a custom answer must be text");
+          }
+          const custom = typeof answer.customInput === "string" ? answer.customInput.trim() : "";
+          if (!question.multi && (selected.length > 1 || (selected.length > 0 && custom !== ""))) {
+            throw invalidAnswer("a single-choice question takes one answer");
+          }
+          return {
+            id: question.id,
+            question: question.question,
+            options: question.labels,
+            multi: question.multi,
+            selectedOptions: selected,
+            customInput: custom === "" ? undefined : custom,
+          };
+        }),
+      };
     },
-    { highWaterMark: MAX_QUEUED_EVENTS },
-  );
-  return new Response(stream, {
-    headers: {
-      "content-type": "application/x-ndjson",
-      "cache-control": "no-store",
+    cancelled: undefined,
+  };
+}
+
+/**
+ * A tool approval as the select omp itself offers a host without an approval
+ * dialog (its `approvalChoiceLabels`): each grant for this session, each grant
+ * across sessions, this call only, the session answer when offered, and Deny.
+ */
+function approvePlan(prompt: unknown): DialogPlan | undefined {
+  if (!isRecord(prompt) || typeof prompt.full !== "string") return undefined;
+  const session = typeof prompt.session === "string" && prompt.session ? prompt.session : undefined;
+  const grants: Array<{ label: string; alwaysLabel: string; scope: unknown }> = [];
+  if (prompt.grants !== undefined) {
+    if (!Array.isArray(prompt.grants)) return undefined;
+    for (const grant of prompt.grants) {
+      if (!isRecord(grant) || typeof grant.label !== "string" || typeof grant.alwaysLabel !== "string") return undefined;
+      grants.push({ label: grant.label, alwaysLabel: grant.alwaysLabel, scope: grant.scope });
+    }
+  }
+  const once = grants.length ? "Approve Once" : "Approve";
+  const labels = [
+    ...grants.map((grant) => grant.label),
+    ...grants.map((grant) => grant.alwaysLabel),
+    once,
+    ...(session ? [session] : []),
+    "Deny",
+  ];
+  return {
+    request: { method: "select", title: prompt.full, options: labels },
+    answered: (response) => {
+      const choice = answerText(response);
+      if (choice === once) return "once";
+      if (session !== undefined && choice === session) return "session";
+      for (const grant of grants) {
+        if (choice === grant.label) return { grant: grant.scope, always: false };
+        if (choice === grant.alwaysLabel) return { grant: grant.scope, always: true };
+      }
+      if (choice === "Deny") return "deny";
+      throw invalidAnswer("pick one of the offered options");
     },
+    // Dismissing an approval denies it, as Escape does in the terminal.
+    cancelled: "deny",
+  };
+}
+
+function planDialog(method: DialogMethod, args: unknown[]): DialogPlan | undefined {
+  const title = args[0];
+  switch (method) {
+    case "select":
+      return selectPlan(title, args[1], args[2]);
+    case "confirm":
+      if (typeof title !== "string") return undefined;
+      return {
+        request: { method: "confirm", title, ...(typeof args[1] === "string" ? { message: args[1] } : {}) },
+        answered: (response) => {
+          if (typeof response.confirmed !== "boolean") throw invalidAnswer("this question takes yes or no");
+          return response.confirmed;
+        },
+        cancelled: false,
+      };
+    case "input":
+      if (typeof title !== "string") return undefined;
+      return {
+        request: {
+          method: "input", title, ...(typeof args[1] === "string" ? { placeholder: args[1] } : {}),
+          ...(isRecord(args[2]) && typeof args[2].secret === "boolean" ? { secret: args[2].secret } : {}),
+        },
+        answered: answerText,
+        cancelled: undefined,
+      };
+    case "editor":
+      if (typeof title !== "string") return undefined;
+      return {
+        request: { method: "editor", title, ...(typeof args[1] === "string" ? { prefill: args[1] } : {}) },
+        answered: answerText,
+        cancelled: undefined,
+      };
+    case "askDialog":
+      return askPlan(title);
+    case "formDialog":
+      // omp 18.18.6+ raises `ask` as an HTML form. The daemon reads the form
+      // and turns a phone's answers into its field values.
+      if (typeof title !== "string" || title.length === 0) return undefined;
+      return {
+        request: { method: "form", html: title },
+        answered: (response) => {
+          if (!isRecord(response.data)) throw invalidAnswer("a form answer carries its field values");
+          return { data: response.data };
+        },
+        cancelled: undefined,
+      };
+    case "approve":
+      return approvePlan(title);
+  }
+}
+
+function nextDialogId(state: BridgeState): string {
+  return `pulse-dialog:${state.feedbackInstance}:${++state.dialogSequence}`;
+}
+
+function newDialogFrame(state: BridgeState, request: DialogPlan["request"]): FeedbackFrame | undefined {
+  const frame = { type: "extension_ui_request" as const, id: nextDialogId(state), ...request };
+  return Buffer.byteLength(JSON.stringify(frame), "utf8") <= MAX_DIALOG_FRAME_BYTES ? frame : undefined;
+}
+
+function withdrawDialog(state: BridgeState, dialog: PendingDialog): void {
+  // Every hello re-keys a live dialog, so use its current id.
+  const id = dialog.frame.id;
+  if (state.dialogs.get(id) !== dialog) return;
+  state.dialogs.delete(id);
+  broadcastEvent(state, { type: "extension_ui_request", id: `${id}:end`, method: "cancel", targetId: id });
+}
+
+const PLAN_CHOICE_DESCRIPTIONS: Record<PlanReviewChoice, string> = {
+  execute: "Start afresh with just the plan.",
+  compact: "Summarise this conversation, then execute.",
+  keep: "Execute with the current conversation in context.",
+  refine: "Send feedback for the next planning turn.",
+  save: "Save a copy without leaving plan review.",
+};
+
+function pendingPlanReview(context: ExtensionContext): PlanReviewRequestedEvent | undefined {
+  if (typeof context.getPendingPlanReview === "function" && typeof context.resolvePlanReview === "function") {
+    return context.getPendingPlanReview();
+  }
+  return undefined;
+}
+
+function withdrawPlanReview(state: BridgeState, reviewId: string): void {
+  const pending = state.planReview;
+  if (pending?.reviewId !== reviewId) return;
+  state.planReview = undefined;
+  withdrawDialog(state, pending.dialog);
+}
+
+function requirePlanReview(state: BridgeState, reviewId: string): PlanReviewRequestedEvent {
+  const review = state.context && pendingPlanReview(state.context);
+  if (review?.reviewId === reviewId) return review;
+  withdrawPlanReview(state, reviewId);
+  throw dialogGone();
+}
+
+function resolvePlanOnPhone(state: BridgeState, reviewId: string, choice: PlanReviewChoice, feedback?: string): void {
+  // This synchronous owner call arbitrates the race. A local pick can already
+  // have won even when its plan_review_resolved event has not reached us yet.
+  const input = feedback === undefined ? undefined : { feedback };
+  if (!state.context?.resolvePlanReview?.(reviewId, choice, input)) {
+    requirePlanReview(state, reviewId);
+    throw invalidAnswer("that choice is no longer available for this plan");
+  }
+  withdrawPlanReview(state, reviewId);
+  // Saving consumes the phone's request, but leaves omp's review open.
+  if (choice === "save" && state.context) {
+    const pending = pendingPlanReview(state.context);
+    if (pending?.reviewId === reviewId) offerPlanReview(state, pending);
+  }
+}
+
+function offerPlanReview(
+  state: BridgeState,
+  review: PlanReviewRequestedEvent,
+  stage: "choice" | "feedback" = "choice",
+  delivery: "live" | "hello" = "live",
+): void {
+  if (state.closed) return;
+  if (state.planReview) withdrawPlanReview(state, state.planReview.reviewId);
+  if (state.dialogs.size >= MAX_PENDING_DIALOGS) return;
+  const { reviewId } = review;
+  const choices: PlanReviewOption[] = stage === "choice" ? review.options.filter((option: PlanReviewOption) => !option.disabled) : [];
+  let request: DialogPlan["request"];
+  if (stage === "choice") {
+    if (choices.length === 0) return;
+    // The select wire has no body; the sheet renders the title with line breaks.
+    const content = review.planContent.trim();
+    const preview = content.length > MAX_PLAN_PREVIEW_CHARS
+      ? `${content.slice(0, MAX_PLAN_PREVIEW_CHARS).trimEnd()}\n\n[Plan preview shortened]` : content;
+    request = {
+      method: "select",
+      title: `Plan ready: ${review.title}${preview ? `\n\n${preview}` : ""}`,
+      options: choices.map(({ label }) => label),
+      optionDetails: choices.map(({ id }) => ({ description: PLAN_CHOICE_DESCRIPTIONS[id] })),
+    };
+  } else {
+    request = { method: "input", title: `Feedback on ${review.title}`, placeholder: "What should change?" };
+  }
+  const frame = newDialogFrame(state, request);
+  if (!frame) return;
+  const dialog: PendingDialog = {
+    frame,
+    settle(response) {
+      if (response.cancelled === true) {
+        withdrawPlanReview(state, reviewId);
+        if (stage === "feedback") offerPlanReview(state, requirePlanReview(state, reviewId));
+        return;
+      }
+      const value = answerText(response);
+      if (stage === "feedback") {
+        if (!value.trim()) throw invalidAnswer("enter feedback for the next planning turn");
+        resolvePlanOnPhone(state, reviewId, "refine", value);
+        return;
+      }
+      const choice = choices.find(({ label }) => label === value);
+      if (!choice) throw invalidAnswer("pick one of the offered options");
+      if (choice.id === "refine") {
+        offerPlanReview(state, requirePlanReview(state, reviewId), "feedback");
+      } else {
+        // Let omp use its selected execution role; it also checks the choice
+        // against that role if the terminal slider moved after this offer.
+        resolvePlanOnPhone(state, reviewId, choice.id);
+      }
+    },
+  };
+  state.planReview = { reviewId, dialog };
+  state.dialogs.set(frame.id, dialog);
+  if (delivery === "live") broadcastEvent(state, frame);
+}
+
+/**
+ * The open dialogs for a hello, each under a new id. The daemon closes a
+ * link's dialogs on the phone when the link drops, and a phone ignores a
+ * request whose id it has seen close, so a dialog that outlives a connection
+ * must come back as a new request.
+ */
+function reofferDialogs(state: BridgeState): FeedbackFrame[] {
+  const open = [...state.dialogs.values()];
+  state.dialogs.clear();
+  return open.map((dialog) => {
+    dialog.frame = { ...dialog.frame, id: nextDialogId(state) };
+    state.dialogs.set(dialog.frame.id, dialog);
+    return dialog.frame;
   });
 }
 
-async function startServer(state: BridgeState): Promise<void> {
-  if (state.server) return;
-  if (state.starting) return state.starting;
-  state.starting = (async () => {
-    if (state.closed) return;
-    state.server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: async (request: Request, server?: BunRequestServer) => {
-        try {
-          const url = new URL(request.url);
-          const isEvents =
-            request.method === "GET" && url.pathname === EVENTS_PATH;
-          if (!isEvents && request.method !== "POST") {
-            throw new BridgeError("desktop control endpoint requires POST", {
-              status: 405,
-              code: "method_not_allowed",
-            });
-          }
-          if (!isEvents && url.pathname !== CONTROL_PATH) {
-            throw new BridgeError("desktop control endpoint not found", {
-              status: 404,
-              code: "not_found",
-            });
-          }
-          if (request.headers.has("origin")) {
-            throw new BridgeError("browser-origin requests are not accepted", {
-              status: 403,
-              code: "origin_rejected",
-            });
-          }
-          if (!bearerMatches(request, state.token)) {
-            throw new BridgeError("invalid desktop control credentials", {
-              status: 401,
-              code: "unauthorized",
-            });
-          }
-          if (isEvents) {
-            // A long-lived stream: never idle-close it. The ping above keeps
-            // it busy anyway; this makes the timeout irrelevant.
-            server?.timeout?.(request, 0);
-            return openEventStream(state);
-          }
-          const body = parseControlRequest(await readBoundedBody(request));
-          if (body.method === "prompt") {
-            // Native input handlers and local commands may await session lifecycle
-            // hooks. Do not hold the control queue those hooks must publish through,
-            // and do not mark settings as applying: that would cancel their navigation.
-            await state.operationTail;
-            return await dispatch(state, body);
-          }
-          return await enqueue(state, async () => {
-            state.applyingSettings = body.method !== "get_state";
-            try {
-              return await dispatch(state, body);
-            } finally {
-              state.applyingSettings = false;
-            }
-          });
-        } catch (error) {
-          return errorResponse(error);
-        }
-      },
-    }) as BunControlServer;
-    if (!state.server)
-      throw new Error("desktop control server failed to start");
-  })();
+/**
+ * Show a dialog in the terminal as omp asked, and offer it to the phone too.
+ * Whoever answers first wins: a phone's answer dismisses the terminal dialog
+ * through the dialog's own abort signal, and a terminal answer withdraws the
+ * phone's copy. Mirroring must never change what the terminal shows or
+ * returns on its own: a dialog that cannot be put to a phone, or one raised
+ * after shutdown, runs exactly as omp called it.
+ */
+function raceDialog(
+  state: BridgeState,
+  ui: DialogUI,
+  method: DialogMethod,
+  original: DialogFunction,
+  args: unknown[],
+): unknown {
+  const plan = state.closed || state.dialogs.size >= MAX_PENDING_DIALOGS ? undefined : planDialog(method, args);
+  if (!plan) return original.apply(ui, args);
+  const optionsIndex = DIALOG_OPTIONS_INDEX[method];
+  const given = isRecord(args[optionsIndex]) ? args[optionsIndex] : {};
+  const timeout = typeof given.timeout === "number" && given.timeout > 0 ? given.timeout : undefined;
+  const frame = newDialogFrame(state, { ...plan.request, ...(timeout !== undefined ? { timeout } : {}) });
+  if (!frame) return original.apply(ui, args);
+
+  const outer = given.signal instanceof AbortSignal ? given.signal : undefined;
+  const dismiss = new AbortController();
+  const shownWith = [...args];
+  while (shownWith.length <= optionsIndex) shownWith.push(undefined);
+  shownWith[optionsIndex] = {
+    ...given,
+    signal: outer ? AbortSignal.any([outer, dismiss.signal]) : dismiss.signal,
+  };
+  // A synchronous throw from the terminal is omp's to see; nothing is registered yet.
+  const terminal = Promise.resolve(original.apply(ui, shownWith));
+
+  const phone = Promise.withResolvers<unknown>();
+  const dialog: PendingDialog = {
+    frame,
+    settle: (response) => {
+      const value = response.cancelled === true ? plan.cancelled : plan.answered(response);
+      withdrawDialog(state, dialog);
+      phone.resolve(value);
+    },
+  };
+  state.dialogs.set(frame.id, dialog);
+  broadcastEvent(state, frame);
+  return Promise.race([
+    terminal.then((value) => ({ value, byPhone: false })),
+    phone.promise.then((value) => ({ value, byPhone: true })),
+  ]).then(
+    (winner) => {
+      withdrawDialog(state, dialog);
+      if (winner.byPhone) {
+        // The dismissed terminal dialog still settles; a late rejection must
+        // not surface as unhandled in the user's omp.
+        terminal.catch(() => undefined);
+        dismiss.abort();
+      }
+      return winner.value;
+    },
+    (error: unknown) => {
+      withdrawDialog(state, dialog);
+      throw error;
+    },
+  );
+}
+
+/**
+ * Interpose on the UI object omp's tools and every extension's dialogs go
+ * through. OMP 18.18 gives each extension a facade (`context.ui`) over the
+ * runner's shared object, and the `ask` tool and tool approvals call that
+ * shared object directly: wrapping only the facade would see this
+ * extension's own dialogs, and wrapping both made every dialog call itself
+ * without end. So exactly one object is wrapped, the shared one when omp
+ * exposes it, and its methods are put back on shutdown or replacement.
+ */
+function mirrorDialogs(state: BridgeState, sharedUI: ExtensionContext["ui"]): void {
+  // Every method is feature-detected below; the object is omp's own.
+  const ui = isRecord(sharedUI) ? (sharedUI as DialogUI) : undefined;
+  if (state.dialogUI === ui) return;
+  state.restoreDialogUI?.();
+  state.dialogUI = ui;
+  if (!ui) return;
+  const restores: Array<() => void> = [];
+  for (const method of DIALOG_METHODS) {
+    const original = ui[method];
+    if (typeof original !== "function") continue;
+    const wrapped: DialogFunction = (...args) => raceDialog(state, ui, method, original, args);
+    ui[method] = wrapped;
+    restores.push(() => { if (ui[method] === wrapped) ui[method] = original; });
+  }
+  state.restoreDialogUI = () => {
+    for (const restore of restores) restore();
+    state.dialogUI = undefined;
+    state.restoreDialogUI = undefined;
+  };
+}
+
+function agentRegistry(state: BridgeState): AgentRegistryLike | undefined {
   try {
-    await state.starting;
-  } finally {
-    state.starting = undefined;
+    return ownerHost(state)?.AgentRegistry?.global?.();
+  } catch {
+    return undefined;
   }
 }
 
-async function stopServer(state: BridgeState): Promise<void> {
-  if (state.shutdownPromise) return state.shutdownPromise;
-  state.shutdownPromise = (async () => {
+/**
+ * This omp's subagents, in the row shape omp's own Collab host publishes
+ * (`displayName`, `status`, `createdAt`, ...), plus `sessionFile`, which the
+ * daemon keeps for transcript reads and never forwards to a phone.
+ */
+function agentRoster(state: BridgeState): Record<string, unknown>[] {
+  let entries: AgentEntry[];
+  try {
+    entries = agentRegistry(state)?.list?.() ?? [];
+  } catch {
+    return [];
+  }
+  const rows: Record<string, unknown>[] = [];
+  for (const entry of entries) {
+    if (entry.kind !== "sub" || typeof entry.id !== "string") continue;
+    const sessionFile = typeof entry.sessionFile === "string" && entry.sessionFile !== "" ? entry.sessionFile : undefined;
+    rows.push({
+      id: entry.id,
+      displayName: entry.displayName,
+      kind: "sub",
+      parentId: entry.parentId,
+      status: entry.status,
+      hasSessionFile: sessionFile !== undefined,
+      createdAt: entry.createdAt,
+      lastActivity: entry.lastActivity,
+      ...(sessionFile ? { sessionFile } : {}),
+    });
+    if (rows.length >= MAX_ROSTER_AGENTS) break;
+  }
+  return rows;
+}
+
+function scheduleRoster(state: BridgeState): void {
+  if (state.rosterTimer !== undefined) return;
+  state.rosterTimer = setTimeout(() => {
+    state.rosterTimer = undefined;
+    if (!state.closed) broadcastEvent(state, { type: "live_agents", agents: agentRoster(state) });
+  }, ROSTER_DEBOUNCE_MS);
+}
+
+/**
+ * A phone talking to a subagent: `chat` steers a message into a live agent,
+ * `kill` stops a running one. omp's extension API reaches the registry but
+ * not its agent lifecycle manager, so a parked agent cannot be revived from
+ * here (omp's Collab host could): that is refused, never faked.
+ */
+async function agentCommand(state: BridgeState, params: Record<string, unknown>): Promise<ControlReply> {
+  const { cmd, agentId } = params;
+  if ((cmd !== "chat" && cmd !== "kill") || typeof agentId !== "string" || agentId === "") {
+    throw new BridgeError("agent commands are chat or kill, naming an agent", { code: "invalid_request" });
+  }
+  const entry = agentRegistry(state)?.get?.(agentId);
+  if (!entry || entry.kind !== "sub") {
+    throw new BridgeError("that agent is not part of this omp", { status: 404, code: "agent_missing" });
+  }
+  const session = entry.session ?? undefined;
+  if (cmd === "chat") {
+    const text = typeof params.text === "string" ? params.text.trim() : "";
+    if (!text || Buffer.byteLength(text, "utf8") > MAX_AGENT_TEXT_BYTES) {
+      throw new BridgeError("a message of at most 64 KiB is required", { code: "invalid_request" });
+    }
+    const prompt = session?.prompt;
+    if (!session || typeof prompt !== "function") {
+      throw new BridgeError("This agent is parked; continue it on the computer.", { status: 409, code: "agent_parked" });
+    }
+    // The reply confirms the message reached the agent, not the end of its
+    // turn, which can outlast any request. A later failure is shown where
+    // the agent runs.
+    void Promise.resolve()
+      .then(() => prompt.call(session, text, { streamingBehavior: "steer" }))
+      .catch((error: unknown) => {
+        try {
+          state.context?.ui?.notify?.(`omp-pulse: agent ${agentId}: ${error instanceof Error ? error.message : String(error)}`, "warning");
+        } catch {
+          // The notice is a courtesy; the terminal may have no UI to show it.
+        }
+      });
+    return jsonResponse({ ok: true, data: { delivered: true } });
+  }
+  const abort = session?.abort;
+  if (entry.status !== "running" || !session || typeof abort !== "function") {
+    throw new BridgeError("That agent is not running.", { status: 409, code: "agent_not_running" });
+  }
+  await abort.call(session, { reason: "Stopped from the phone" });
+  return jsonResponse({ ok: true, data: { stopped: true } });
+}
+
+/** A phone's answer to a dialog the terminal is showing. */
+function answerDialog(state: BridgeState, params: Record<string, unknown>): ControlReply {
+  const response = params.response;
+  if (!isRecord(response) || typeof response.id !== "string") {
+    throw new BridgeError("response must name the dialog it answers", { code: "invalid_request" });
+  }
+  const dialog = state.dialogs.get(response.id);
+  if (!dialog) {
+    throw dialogGone();
+  }
+  dialog.settle(response);
+  return jsonResponse({ ok: true, data: { answered: true } });
+}
+
+/** Where the daemon listens, or undefined while none is running. */
+async function readEndpoint(): Promise<LinkEndpoint | undefined> {
+  const stateDir = envStateDir();
+  if (!stateDir) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFile(join(stateDir, LINK_ENDPOINT_FILE), "utf8"));
+  } catch {
+    // No daemon, or one caught mid-publish: the next dial reads it again.
+    return undefined;
+  }
+  if (!isRecord(parsed) || parsed.version !== 1) return undefined;
+  const { port, token } = parsed;
+  if (typeof port !== "number" || !Number.isInteger(port) || port <= 0 || port > 65_535) return undefined;
+  if (typeof token !== "string" || token.length === 0) return undefined;
+  return { port, token };
+}
+
+/** Run one request the daemon sent and serialise its answer. */
+async function control(
+  state: BridgeState,
+  frame: Record<string, unknown>,
+  bytes: number,
+): Promise<ControlReply> {
+  try {
+    const request = parseControlRequest(frame, bytes);
+    if (request.method === "answer_dialog") {
+      // A dialog can be raised BY a queued control operation (a model change
+      // that asks for confirmation), so its answer must not wait behind it.
+      return await dispatch(state, request);
+    }
+    if (request.method === "prompt" || request.method === "resume" || request.method === "abort_and_deliver_queue") {
+      // Native input handlers and local commands may await session lifecycle
+      // hooks. Do not hold the control queue those hooks must publish through,
+      // and do not mark settings as applying: that would cancel their navigation.
+      await state.operationTail;
+      return await dispatch(state, request);
+    }
+    return await enqueue(state, async () => {
+      state.applyingSettings = request.method !== "get_state";
+      try {
+        return await dispatch(state, request);
+      } finally {
+        state.applyingSettings = false;
+      }
+    });
+  } catch (error) {
+    return errorResponse(error);
+  }
+}
+
+async function receiveFrame(state: BridgeState, socket: LinkSocket, raw: string): Promise<void> {
+  let frame: unknown;
+  try {
+    frame = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!isRecord(frame)) return;
+  if (frame.type === "refused") {
+    // The daemon will refuse every dial until one side is updated: say why
+    // once, and fall back to the slowest cadence.
+    state.reconnectAttempt = RECONNECT_DELAYS_MS.length - 1;
+    if (!state.refusalShown && typeof frame.reason === "string") {
+      state.refusalShown = true;
+      try {
+        state.context?.ui?.notify?.(`omp-pulse: ${frame.reason}`, "warning");
+      } catch {
+        // The notice is a courtesy; the terminal may have no UI to show it.
+      }
+    }
+    return;
+  }
+  if (frame.type === "watch" && typeof frame.watching === "boolean") {
+    if (state.watching !== frame.watching) {
+      state.watching = frame.watching;
+      // Watching resumed mid-message (or stopped): drop base so the next
+      // token sends a complete snapshot first.
+      resetStreamState(state);
+    }
+    return;
+  }
+  if (frame.type === "resync") {
+    state.streamBase = undefined;
+    return;
+  }
+  if (frame.type !== "rpc" || typeof frame.id !== "number" || !Number.isSafeInteger(frame.id)) return;
+  const reply = await control(state, frame, Buffer.byteLength(raw, "utf8"));
+  // Answer on the socket that asked; after a rebind the daemon has already
+  // failed that request.
+  sendFrame(state, socket, `{"type":"rpc_result","id":${frame.id},"status":${reply.status},"body":${reply.json}}`);
+}
+
+/**
+ * Tell the daemon which conversation this owner has open. Sent first on
+ * every socket, and again on the same socket when omp moves to another
+ * conversation (`/resume`, `/new`, a branch): the daemon rebinds in place, so
+ * a request in flight across the switch still gets its answer.
+ */
+function sayHello(state: BridgeState, socket: LinkSocket): void {
+  const context = state.context;
+  const sessionPath = state.boundSessionPath;
+  if (state.socket !== socket || !context || sessionPath === undefined) return;
+  // Every fresh hello starts watched until the daemon says otherwise, with no
+  // delta base carried over from an earlier socket or conversation.
+  state.watching = true;
+  resetStreamState(state);
+  const session = linkedOwnerSession(state);
+  try {
+    const pending = pendingPlanReview(context);
+    if (pending) {
+      // Re-read the options: keep-context can change when the terminal moves
+      // the execution slider. Preserve an in-progress feedback step.
+      const offered = state.planReview;
+      if (!offered || offered.reviewId !== pending.reviewId || offered.dialog.frame.method !== "input") {
+        offerPlanReview(state, pending, "choice", "hello");
+      }
+    } else if (state.planReview) {
+      withdrawPlanReview(state, state.planReview.reviewId);
+    }
+    const controls = supportedRunControls(session);
+    const capabilities = [
+      ...LIVE_CAPABILITIES,
+      ...(typeof state.api.getCommands === "function" ? ["commands"] : []),
+      ...(controls.resume ? ["resume"] : []),
+      ...(controls.deliverQueue ? ["abort_and_deliver_queue"] : []),
+      ...(session?.settings ? ["session_controls"] : []),
+      ...(typeof context.compact === "function" && typeof session?.compact === "function" ? ["compaction_styles"] : []),
+      ...(typeof session?.getTodoPhases === "function" && typeof session.commitTodoPhases === "function" ? ["set_todos"] : []),
+    ];
+    socket.send(JSON.stringify({
+      type: "hello",
+      protocol: LINK_PROTOCOL,
+      pid: process.pid,
+      ...(state.agentId ? { agentId: state.agentId } : {}),
+      sessionPath,
+      isStreaming: isStreaming(state, context),
+      ...(state.runState === "awaiting" ? { awaitingAsyncWork: true } : {}),
+      capabilities,
+      feedbackRequests: feedbackRequests(state),
+      dialogRequests: reofferDialogs(state),
+      agents: agentRoster(state),
+    }));
+  } catch {
+    dropLink(state, socket, "hello failed");
+    return;
+  }
+  state.linkedAt ??= Date.now();
+  // A phone's state read may have landed just before this writer bound.
+  // Send the current board after hello so it belongs to the new binding.
+  publishTodos(state, session?.getTodoPhases?.());
+  state.lastCommandsFrame = undefined;
+  void publishCommands(state);
+}
+
+/**
+ * Dial the daemon and say hello. One socket carries everything: the hello
+ * names the bound conversation and whether a turn is running (so a daemon
+ * that connects mid-turn shows it at once), then agent events flow out, with
+ * agent_end normalized to RPC terminality, and the daemon's requests flow in.
+ * The connection is the liveness: when omp exits the daemon sees it close.
+ */
+async function openLink(state: BridgeState): Promise<void> {
+  if (state.closed || state.socket || state.dialling) return;
+  if (state.boundSessionPath === undefined) return;
+  clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = undefined;
+  state.dialling = true;
+  let endpoint: LinkEndpoint | undefined;
+  try {
+    endpoint = await readEndpoint();
+  } finally {
+    state.dialling = false;
+  }
+  if (state.closed || state.socket || state.boundSessionPath === undefined) return;
+  if (!endpoint) {
+    scheduleDial(state);
+    return;
+  }
+  let socket: LinkSocket;
+  try {
+    // Bun's WebSocket client takes request headers as a second argument,
+    // which the DOM typing of the global does not describe.
+    const Socket = WebSocket as unknown as LinkSocketConstructor;
+    socket = new Socket(`ws://127.0.0.1:${endpoint.port}/link`, {
+      headers: { authorization: `Bearer ${endpoint.token}` },
+    });
+  } catch {
+    scheduleDial(state);
+    return;
+  }
+  state.socket = socket;
+  socket.onopen = () => sayHello(state, socket);
+  socket.onmessage = (event) => {
+    if (state.socket !== socket || typeof event.data !== "string") return;
+    // A raw handler that rejects would surface as an unhandled rejection in
+    // the user's omp; `control` already turns every failure into a reply.
+    receiveFrame(state, socket, event.data).catch(() => undefined);
+  };
+  socket.onclose = () => dropLink(state, socket, "closed");
+  socket.onerror = () => dropLink(state, socket, "error");
+}
+
+function subscribeOwner(state: BridgeState, session: OwnerSession, binding: string): () => void {
+  let active = true;
+  const isCurrent = () => active && !state.closed && state.boundSessionPath === binding;
+  const events = session.subscribe?.((event) => {
+    if (!isCurrent() || state.linkedAt === undefined || !isRecord(event)) return;
+    switch (event.type) {
+      case "queue_update": {
+        const queue = state.queueAccess.snapshot(session);
+        broadcastEvent(state, queue ? { ...event, ...queue } : event);
+        break;
+      }
+      case "tool_execution_end":
+        // The todo tool installs the new board before returning (including
+        // during maintenance). Never poll the board on token updates.
+        if (event.toolName === "todo" && event.isError !== true) publishTodos(state, session.getTodoPhases?.());
+        break;
+      case "todo_auto_clear":
+        publishTodos(state, session.getTodoPhases?.());
+        break;
+      case "thinking_level_changed":
+      case "model_changed":
+      case "notice":
+        // `notice` never reaches pi.on(): both RPC and the TUI read it directly
+        // from AgentSession, preserving source and severity.
+        broadcastEvent(state, event);
+        break;
+    }
+  });
+  const commands = session.subscribeCommandMetadataChanged?.(() => {
+    if (isCurrent()) void publishCommands(state);
+  });
+  return () => {
+    active = false;
+    events?.();
+    commands?.();
+  };
+}
+
+async function stopLink(state: BridgeState): Promise<void> {
+  if (state.stopping) return state.stopping;
+  state.stopping = (async () => {
     state.closed = true;
-    state.unsubscribeQueue?.();
-    state.unsubscribeQueue = undefined;
+    clearTimeout(state.reconnectTimer);
+    state.reconnectTimer = undefined;
+    state.unsubscribeOwner?.();
+    state.unsubscribeOwner = undefined;
+    state.unsubscribeAgents?.();
+    state.unsubscribeAgents = undefined;
+    clearTimeout(state.rosterTimer);
+    state.rosterTimer = undefined;
     state.restoreFeedbackUI?.();
+    state.restoreDialogUI?.();
+    state.dialogs.clear();
+    state.planReview = undefined;
+    state.lastCommandsFrame = undefined;
     state.feedback.clear();
     state.feedbackBytes = 0;
     state.feedbackSessionPath = undefined;
-    await enqueue(state, async () => {
-      closeAllSubscribers(state);
-      await removeDescriptor(state);
-      const server = state.server;
-      state.server = undefined;
-      if (server) await server.stop(true);
+    // After any control request already running, so its reply still goes out.
+    await enqueue(state, () => {
+      detachLink(state, "shutdown");
+      state.boundSessionPath = undefined;
     });
   })();
-  return state.shutdownPromise;
+  return state.stopping;
 }
 
-export default function ompPulseControl(pi: ExtensionAPI): void {
+export default function ompPulseControl(pi: ExtensionAPI, loadHandles = loadSettingHandles): void {
   const state: BridgeState = {
     api: pi,
+    loadHandles,
     context: undefined,
-    server: undefined,
-    starting: undefined,
-    descriptorPath: undefined,
-    descriptorSessionPath: undefined,
-    token: randomBytes(32).toString("hex"),
+    socket: undefined,
+    linkedAt: undefined,
+    dialling: false,
+    reconnectTimer: undefined,
+    reconnectAttempt: 0,
+    refusalShown: false,
+    boundSessionPath: undefined,
     closed: false,
     applyingSettings: false,
     operationTail: Promise.resolve(),
-    shutdownPromise: undefined,
-    subscribers: new Set(),
+    stopping: undefined,
     agentId: undefined,
-    turnRunning: false,
+    runState: "idle",
     feedback: new Map(),
     feedbackBytes: 0,
     feedbackSessionPath: undefined,
@@ -1752,91 +2943,101 @@ export default function ompPulseControl(pi: ExtensionAPI): void {
     feedbackSequence: 0,
     feedbackUI: undefined,
     restoreFeedbackUI: undefined,
-    unsubscribeQueue: undefined,
+    dialogs: new Map(),
+    planReview: undefined,
+    dialogSequence: 0,
+    dialogUI: undefined,
+    restoreDialogUI: undefined,
+    unsubscribeOwner: undefined,
+    lastCommandsFrame: undefined,
+    unsubscribeAgents: undefined,
+    rosterTimer: undefined,
     queueAccess: new OwnerQueueAccess(),
+    watching: true,
+    streamSeq: 0,
+    streamBase: undefined,
+    lastMarkKind: undefined,
   };
 
   const onSessionReady = async (
-    _event: unknown,
+    event: unknown,
     context: ExtensionContext,
   ): Promise<void> => {
     // Only the interactive desktop session is the phone's counterpart.
     // Subagents are identified explicitly via context.agent (kind "sub",
-    // 18.3.2+); older binaries fall back to the hasUI heuristic. Without
-    // this, every task call overwrote the pid-keyed descriptor with the
-    // child's session (and removed it at the child's shutdown), leaving the
-    // real desktop conversation with no bridge at all. The daemon's own RPC
-    // children (OMP_PULSE_CHILD) are already driven over their stdio; a
-    // bridge there would deliver every event to the phone twice.
+    // 18.3.2+); older binaries fall back to the hasUI heuristic. Under the
+    // earlier per-omp descriptor, every task call overwrote the desktop's
+    // entry with the child's session (and removed it at the child's
+    // shutdown), leaving the real desktop conversation unreachable; a
+    // subagent's hello would rebind the link the same way. The daemon's own
+    // RPC children (OMP_PULSE_CHILD) are already driven over their stdio; a
+    // link there would deliver every event to the phone twice.
     const agent = (
       context as ExtensionContext & {
         agent?: { kind?: string; id?: string };
       }
     ).agent;
-    if (agent ? agent.kind !== "main" : !context.hasUI) return;
+    if ((agent && agent.kind !== "main") ||
+      (context.mode !== undefined ? context.mode !== "tui" : !context.hasUI)) return;
     if (process.env.OMP_PULSE_CHILD === "1") return;
-    // Navigation starts a different owner binding; never carry the old turn
-    // into a new conversation. Reconnecting readers retain this latch.
-    if (
-      state.closed ||
-      state.descriptorSessionPath !== currentSessionPath(context)
-    ) {
-      state.turnRunning = !context.isIdle();
-    }
-    state.context = context;
-    state.agentId = typeof agent?.id === "string" ? agent.id : undefined;
-    const feedbackSessionPath = currentSessionPath(context);
-    if (state.feedbackSessionPath !== feedbackSessionPath) {
-      state.feedback.clear();
-      state.feedbackBytes = 0;
-      state.feedbackSessionPath = feedbackSessionPath;
-    }
-    mirrorFeedbackUI(state, context);
-    // session_shutdown tears the bridge down for the whole process. Without
-    // re-arming here, the next start/switch in the same process would hit the
-    // closed early-return in startServer and never republish, leaving the
-    // phone's settings path dead until omp restarts.
-    if (state.shutdownPromise) {
+    // session_shutdown closes the link for the whole process. Without
+    // re-arming here, the next start/switch in the same process would never
+    // dial again, leaving the phone without this conversation until omp
+    // restarts.
+    if (state.stopping) {
       try {
-        await state.shutdownPromise;
+        await state.stopping;
       } catch {
         // Teardown is best-effort; re-arm regardless.
       }
-      state.shutdownPromise = undefined;
-      state.closed = false;
-      state.server = undefined;
-      state.token = randomBytes(32).toString("hex");
+      state.stopping = undefined;
     }
-    await startServer(state);
+    state.closed = false;
     await enqueue(state, async () => {
-      const previous = state.descriptorSessionPath;
-      await publishDescriptor(state, context);
-      state.unsubscribeQueue?.();
-      state.unsubscribeQueue = undefined;
+      const previous = state.boundSessionPath;
+      const binding = currentSessionPath(context);
+      const switched = previous !== binding || (isRecord(event) && event.type === "session_clear");
+      if (previous !== binding) {
+        state.capOverrides?.restore();
+        state.capOverrides = undefined;
+      }
+      state.context = context;
+      state.agentId = typeof agent?.id === "string" ? agent.id : undefined;
+      state.boundSessionPath = binding;
+      const session = linkedOwnerSession(state);
+      if (switched) {
+        // Navigation retires a run even if omp abandons it without agent_end.
+        state.runState = session?.isRunActive && session.isStreaming === false && session.wakeSources !== undefined
+          ? "awaiting"
+          : session?.isRunActive || !context.isIdle() ? "running" : "idle";
+        state.dialogs.clear();
+        state.planReview = undefined;
+        state.feedback.clear();
+        state.feedbackBytes = 0;
+        state.feedbackSessionPath = binding;
+      }
+      const ui = session?.extensionRunner?.getUIContext?.() ?? context.ui;
+      mirrorFeedbackUI(state, ui);
+      mirrorDialogs(state, ui);
+      state.unsubscribeOwner?.();
+      state.unsubscribeOwner = session && binding !== undefined ? subscribeOwner(state, session, binding) : undefined;
+      // The registry is process-wide, so one subscription serves every
+      // conversation this omp moves through; stopLink drops it.
       try {
-        const session = ownerSession(state);
-        const binding = state.descriptorSessionPath;
-        let active = true;
-        const unsubscribe = session.subscribe?.((event) => {
-          if (active && !state.closed && state.descriptorSessionPath === binding && isRecord(event) &&
-              ["queue_update", "thinking_level_changed", "model_changed"].includes(String(event.type))) {
-            const queue = event.type === "queue_update" ? state.queueAccess.snapshot(session) : null;
-            broadcastEvent(state, queue ? { ...event, ...queue } : event);
-          }
-        });
-        state.unsubscribeQueue = () => {
-          active = false;
-          unsubscribe?.();
-        };
+        state.unsubscribeAgents ??= agentRegistry(state)?.onChange?.(() => scheduleRoster(state));
       } catch {
-        // Older owners can still serve settings and plain Stop.
+        // An omp without an agent registry has no subagents to show.
       }
-      // Streams are bound to one conversation. After /resume, /new or a
-      // branch, readers reconnect and pick the new binding up from the
-      // republished descriptor rather than mislabel events.
-      if (previous !== undefined && previous !== state.descriptorSessionPath) {
-        closeAllSubscribers(state);
+      // A link speaks for one conversation at a time. After /resume, /new or
+      // a branch the owner says hello again, naming the new one, so the
+      // daemon never labels events with the conversation left behind. With
+      // no session file there is nothing to speak for.
+      if (binding === undefined) {
+        detachLink(state, "no session file");
+      } else if (switched && state.socket && state.linkedAt !== undefined) {
+        sayHello(state, state.socket);
       }
+      await openLink(state);
     });
   };
 
@@ -1854,14 +3055,31 @@ export default function ompPulseControl(pi: ExtensionAPI): void {
     // continues the turn. isIdle() only describes the underlying model call
     // and can be true here even though that logical turn has not finished.
     const isTerminal = event.willContinue !== true && event.isTerminal !== false;
-    state.turnRunning = !isTerminal;
-    broadcastEvent(state, { ...event, isTerminal });
+    // Since omp 18.21 the extension runner projects native agent_pause to
+    // `agent_end` with these flags. Match the RPC wire's awaiting loop end.
+    const awaiting = !isTerminal && event.awaitingAsyncWork === true;
+    if (isTerminal) state.runState = "idle";
+    else if (awaiting) state.runState = "awaiting";
+    broadcastEvent(state, { ...event, isTerminal, ...(awaiting ? { yielded: true } : {}) });
+  });
+
+  pi.on("plan_review_requested", (event: PlanReviewRequestedEvent) => {
+    const context = state.context;
+    if (!context || !state.boundSessionPath || currentSessionPath(context) !== state.boundSessionPath ||
+      typeof context.resolvePlanReview !== "function" || typeof context.getPendingPlanReview !== "function" ||
+      event.reviewId === state.planReview?.reviewId) return;
+    const sessionId = context.sessionManager.getSessionId?.();
+    if (sessionId !== undefined && sessionId !== event.sessionId) return;
+    offerPlanReview(state, event);
+  });
+  pi.on("plan_review_resolved", (event: PlanReviewResolvedEvent) => {
+    withdrawPlanReview(state, event.reviewId);
   });
 
   pi.on("retry_fallback_applied", (event, context) => {
     // The daemon installs its own child owner hook; globally installed
     // desktop extensions can also load there and must not journal twice.
-    if (process.env.OMP_PULSE_CHILD === "1") return;
+    if (!state.context || process.env.OMP_PULSE_CHILD === "1") return;
     // OMP persists only the ephemeral model switch, not its explanation.
     // Append through the sole owner, never from the daemon/file reader.
     pi.appendEntry("omp-pulse-model-fallback", event);
@@ -1876,16 +3094,19 @@ export default function ompPulseControl(pi: ExtensionAPI): void {
 
   for (const name of FORWARDED_EVENTS) {
     pi.on(name, (event: unknown) => {
-      if (name === "agent_start") state.turnRunning = true;
+      if (name === "agent_start") state.runState = "running";
       broadcastEvent(state, event);
     });
   }
 
   pi.on("session_start", onSessionReady);
   pi.on("session_switch", onSessionReady);
+  pi.on("session_clear", onSessionReady);
   pi.on("session_branch", onSessionReady);
   pi.on("session_tree", onSessionReady);
   pi.on("session_shutdown", async () => {
-    await stopServer(state);
+    state.capOverrides?.restore();
+    state.capOverrides = undefined;
+    await stopLink(state);
   });
 }

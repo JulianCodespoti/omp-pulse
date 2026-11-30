@@ -22,8 +22,8 @@ export function isPromptDelivery(value: unknown): value is PromptDelivery {
 }
 
 /**
- * `false` only when the daemon REPORTED the session cannot (collab host always
- * steers; the desktop bridge has no abort-and-prompt). Unreported (`null`)
+ * `false` only when the daemon REPORTED the session cannot (the desktop
+ * bridge has no abort-and-prompt). Unreported (`null`)
  * keeps the option: the daemon falls back to queue for a mode it cannot
  * express, so offering it never loses a message.
  */
@@ -50,7 +50,7 @@ export function sendModeChoiceVisible(context: SendModeContext & { focused: bool
 export function sendBlockedReason(sendAllowed: boolean, ownerKind: string | undefined): string | null {
   if (sendAllowed) return null;
   return ownerKind === "foreign"
-    ? "This chat is open on your computer. Run /collab there to send from here."
+    ? "This chat is open on your computer, so it can’t be controlled from here."
     : "Sending isn’t available for this chat right now.";
 }
 

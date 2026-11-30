@@ -90,7 +90,7 @@ window.sheetFixture = { act, calls, store,
 async function sheet(t) {
   const dom = createDomFixture(sheetCode), w = dom.window, f = w.sheetFixture;
   w.Element.prototype.getAnimations = () => [];
-  w.HTMLElement.prototype.scrollIntoView = () => {};
+  w.HTMLElement.prototype.scrollIntoView = () => { };
   let mounted, dead = false;
   await f.act(async () => { mounted = f.mount(); });
   const unmount = async () => { if (!dead) { dead = true; await f.act(async () => mounted.unmount()); } };
@@ -206,6 +206,20 @@ for (const departure of ['credential', 'unmount']) {
     assert.equal(f.store.getState(), before);
   });
 }
+
+test('an answer can be copied as plain Markdown once it settles', async t => {
+  const f = await sheet(t);
+  const copied = [];
+  Object.defineProperty(f.w.navigator, 'clipboard', { value: { writeText: async text => { copied.push(text); } } });
+  const copy = () => f.w.document.querySelector('[data-testid="btw-copy-answer"]');
+  await f.ask('What should I retain?');
+  const finished = record({ id: 'copy', answer: 'Keep **the answer**.', status: 'complete' });
+  await f.finish(f.rpc('btw')[0], { record: { ...finished, status: 'running' } });
+  assert.equal(copy(), null);
+  await f.frame('/a', { type: 'btw_record', record: finished });
+  await f.act(async () => copy().click());
+  assert.deepEqual(copied, ['Keep **the answer**.']);
+});
 
 test('current follow-up survives history and HTTP snapshots that predate its streamed turn', async t => {
   const f = await sheet(t);

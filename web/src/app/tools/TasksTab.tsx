@@ -5,7 +5,6 @@ import {
   CircleCheckIcon,
   CircleDotIcon,
   CircleIcon,
-  CirclePauseIcon,
   CircleSlashIcon,
   CornerUpLeftIcon,
   EllipsisIcon,
@@ -35,15 +34,16 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { readPairingToken } from "@/platform/browser-storage";
 import { DaemonApi } from "@/runtime/rpc-client";
-import { selectSessionCapability, selectSessionTurn } from "@/runtime/omp-store";
+import { isJsonObject } from "../../domain/protocol";
+import { sameSessionBinding, selectSessionAuthority, selectSessionCapability, selectSessionTurn } from "@/runtime/omp-store";
 import { formatCost } from "../../domain/usage-meter";
-import { parseTodoPhases, type UiMessage, type UiTodoPhase } from "../../domain/messages";
+import { parseTodoBoard, todoNotes, todoStatus, type UiMessage, type UiTodoPhase, type UiTodoStatus } from "../../domain/messages";
 import { findCurrent, readTargets } from "../chat/message-navigation";
 import { seedDraft } from "../composer/use-draft";
 import { CARD_FORM, CARD_INPUT } from "./card-field";
 import { shortModel } from "../session-format";
 import { formatDuration } from "./format";
-import { appendTodo, applyTodoAction, todoActionLabel, todoActions, todoCommand, todoTargetError, type TodoAction } from "./todo-edit";
+import { applyTodoEdit, TODO_ACTION_LABEL, todoActionLabel, todoActions, type TodoBatchAction, type TodoEdit, type TodoSelection } from "./todo-edit";
 import { latestTodos, todoProgress } from "./todo-state";
 import { useWorkspaceHost } from "./workspace-host";
 import { prefersReducedMotion } from "../../platform/appearance";
@@ -51,8 +51,8 @@ import { prefersReducedMotion } from "../../platform/appearance";
 const TRIGGER_PX = 320;
 /** Longest label the inline editor takes; it shows on a one-line caption. */
 const LABEL_MAX = 48;
-// omp answers a `/todo` it could not apply with printed text, not an error.
-const NOT_APPLIED = /^(no task|usage:|unknown \/todo|failed)/i;
+const BATCH_TODO_ACTIONS = ["done", "drop", "rm"] satisfies readonly TodoBatchAction[];
+const TODO_CHANGED = "The task list changed. Reopen Tasks before changing it.";
 
 /** What a turn cost and produced (src/sessions/jsonl.rs `TurnStats`); absent fields are unknown. */
 type TurnStats = {
@@ -100,7 +100,7 @@ function parseTreeRows(raw: unknown): TreeRow[] | null {
       if (!raw || typeof raw !== "object") continue;
       const target = raw as Record<string, unknown>;
       if (typeof target.id !== "string" || !target.id || target.id === o.id ||
-          typeof target.text !== "string" || seenTargets.has(target.id)) continue;
+        typeof target.text !== "string" || seenTargets.has(target.id)) continue;
       seenTargets.add(target.id);
       resumeTargets.push({ id: target.id, text: target.text });
     }
@@ -153,23 +153,22 @@ function readTranscriptPosition(): { currentId: string | null; order: string[] }
   };
 }
 
-const TODO_ICON: Record<string, { Icon: typeof CircleIcon; tone: string; label: string }> = {
+const TODO_ICON: Record<UiTodoStatus, { Icon: typeof CircleIcon; tone: string; label: string }> = {
   completed: { Icon: CircleCheckIcon, tone: "text-success", label: "Done" },
   in_progress: { Icon: CircleDotIcon, tone: "text-running", label: "In progress" },
-  blocked: { Icon: CirclePauseIcon, tone: "text-warning", label: "Blocked" },
   abandoned: { Icon: CircleSlashIcon, tone: "text-tertiary", label: "Dropped" },
   pending: { Icon: CircleIcon, tone: "text-tertiary", label: "To do" },
 };
 
 const isClosed = (status: string) => status === "completed" || status === "abandoned";
 
-/** Board editing through omp's `/todo` verbs; absent when there is no conversation to edit. */
+/** Edits use the writer's durable `set_todos` and its returned board. */
 type TodoEditor = {
   busy: boolean;
-  onAct: (action: TodoAction, phase: number, task: number, content: string) => void;
+  onEdit: (edit: TodoEdit) => Promise<boolean>;
 };
 
-/** "Add a task" for the board: `/todo append`, the last phase or a new one. */
+/** "Add a task" writes to the last phase, or creates one on an empty board. */
 function TodoAddRow({ busy, onAdd }: { busy: boolean; onAdd: (text: string) => Promise<boolean> }): JSX.Element {
   const [draft, setDraft] = useState("");
   return (
@@ -212,6 +211,9 @@ function PlanCard({ phases, editor, children }: { phases: readonly UiTodoPhase[]
   const [openPhases, setOpenPhases] = useState<ReadonlySet<number>>(() => new Set());
   /** `phase:task` whose actions are showing. */
   const [expandedTask, setExpandedTask] = useState<string | null>(null);
+  const [selection, setSelection] = useState<ReadonlyMap<string, TodoSelection> | null>(null);
+  const selecting = editor !== null && selection !== null;
+  const selected = selection ? [...selection.values()] : [];
   if (!progress) return null;
   const now = phases.flatMap((phase) => phase.tasks).find((task) => task.status === "in_progress");
   const percent = progress.total > 0 ? Math.round((progress.done / progress.total) * 100) : 0;
@@ -240,12 +242,46 @@ function PlanCard({ phases, editor, children }: { phases: readonly UiTodoPhase[]
       </button>
       {open ? (
         <div className="flex flex-col pb-1">
+          {editor ? (
+            <div className="flex flex-wrap items-center gap-2 px-4 pt-3">
+              <Chip
+                size="md"
+                tone="neutral"
+                testId="todo-select"
+                disabled={editor.busy}
+                onClick={() => {
+                  setExpandedTask(null);
+                  setSelection(selecting ? null : new Map());
+                }}
+              >
+                {selecting ? "Cancel selection" : "Select tasks"}
+              </Chip>
+              {selecting ? <span className="text-meta text-muted-foreground">{selected.length} selected</span> : null}
+              {selecting ? BATCH_TODO_ACTIONS.map((action) => (
+                <Chip
+                  key={action}
+                  size="md"
+                  tone={action === "rm" ? "danger" : "neutral"}
+                  testId={`todo-batch-${action}`}
+                  disabled={editor.busy || selected.length === 0 || selected.some(({ phase, task }) =>
+                    !todoActions(phases[phase]?.tasks[task]?.status ?? "pending").includes(action))}
+                  onClick={() => {
+                    void editor.onEdit({ action, selection: selected }).then((changed) => {
+                      if (changed) setSelection(null);
+                    });
+                  }}
+                >
+                  {TODO_ACTION_LABEL[action]}
+                </Chip>
+              )) : null}
+            </div>
+          ) : null}
           {phases.map((phase, index) => {
-            // A `/todo rm` can empty a phase; an empty phase is not shown.
+            // Removing tasks may empty a phase; never show a 0/0 row.
             if (phase.tasks.length === 0) return null;
             const done = phase.tasks.filter((task) => isClosed(task.status)).length;
             const complete = phase.tasks.length > 0 && done === phase.tasks.length;
-            const expanded = !complete || openPhases.has(index);
+            const expanded = selecting || !complete || openPhases.has(index);
             const toggle = () =>
               setOpenPhases((prev) => {
                 const next = new Set(prev);
@@ -269,58 +305,80 @@ function PlanCard({ phases, editor, children }: { phases: readonly UiTodoPhase[]
                 ) : null}
                 {expanded
                   ? phase.tasks.map((task, taskIndex) => {
-                      const icon = TODO_ICON[task.status] ?? TODO_ICON.pending!;
-                      const key = `${index}:${taskIndex}`;
-                      const actionsOpen = editor !== null && expandedTask === key;
-                      const body = (
-                        <>
-                          <icon.Icon role="img" aria-label={icon.label} className={cn("mt-0.5 size-4 shrink-0", icon.tone)} />
-                          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <span className={cn("break-words text-ui", isClosed(task.status) ? "text-muted-foreground" : "text-foreground", task.status === "abandoned" && "line-through")}>
-                              {task.content}
-                            </span>
-                            {task.status === "blocked" ? <span className="break-words text-meta text-warning">Blocked{task.blocker ? `: ${task.blocker}` : ""}</span> : null}
-                            {task.notes ? <span className="break-words text-meta text-muted-foreground">{task.notes}</span> : null}
+                    const status = todoStatus(task.status);
+                    const icon = TODO_ICON[status];
+                    const notes = todoNotes(task);
+                    const key = `${index}:${taskIndex}`;
+                    const actionsOpen = editor !== null && !selecting && expandedTask === key;
+                    const body = (
+                      <>
+                        <icon.Icon role="img" aria-label={icon.label} className={cn("mt-0.5 size-4 shrink-0", icon.tone)} />
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className={cn("break-words text-ui", isClosed(status) ? "text-muted-foreground" : "text-foreground", status === "abandoned" && "line-through")}>
+                            {task.content}
                           </span>
-                        </>
-                      );
-                      return (
-                        <div key={taskIndex} data-testid="todo-task" data-status={task.status}>
-                          {editor ? (
-                            <button
-                              type="button"
-                              aria-expanded={actionsOpen}
+                          {notes ? <span className="whitespace-pre-wrap break-words text-meta text-muted-foreground">{notes}</span> : null}
+                        </span>
+                      </>
+                    );
+                    return (
+                      <div key={taskIndex} data-testid="todo-task" data-status={status}>
+                        {selecting ? (
+                          <label className="mx-1 flex min-w-0 items-start gap-3 px-3 py-2">
+                            <input
+                              type="checkbox"
+                              className="mt-0.5 size-4 shrink-0"
+                              aria-label={`Select ${task.content}`}
+                              data-testid="todo-select-task"
+                              checked={selection.get(key)?.content === task.content}
                               disabled={editor.busy}
-                              onClick={() => setExpandedTask(actionsOpen ? null : key)}
-                              className="pressable mx-1 flex w-[calc(100%-0.5rem)] min-w-0 items-start gap-3 rounded-xl px-3 py-2 text-left outline-none focus-visible:bg-surface-2 disabled:opacity-60"
-                            >
-                              {body}
-                            </button>
-                          ) : (
-                            <div className="mx-1 flex min-w-0 items-start gap-3 px-3 py-2">{body}</div>
-                          )}
-                          {actionsOpen ? (
-                            <div className="flex flex-wrap gap-2 pb-2 pl-11 pr-4" data-testid="todo-actions">
-                              {todoActions(task.status).map((action) => (
-                                <Chip
-                                  key={action}
-                                  size="md"
-                                  tone={action === "rm" ? "danger" : "neutral"}
-                                  disabled={editor.busy}
-                                  testId={`todo-action-${action}`}
-                                  onClick={() => {
-                                    setExpandedTask(null);
-                                    editor.onAct(action, index, taskIndex, task.content);
-                                  }}
-                                >
-                                  {todoActionLabel(action, task.status)}
-                                </Chip>
-                              ))}
-                            </div>
-                          ) : null}
-                        </div>
-                      );
-                    })
+                              onChange={(event) => {
+                                const checked = event.currentTarget.checked;
+                                setSelection((previous) => {
+                                  const next = new Map(previous);
+                                  if (checked) next.set(key, { phase: index, task: taskIndex, content: task.content });
+                                  else next.delete(key);
+                                  return next;
+                                });
+                              }}
+                            />
+                            {body}
+                          </label>
+                        ) : editor ? (
+                          <button
+                            type="button"
+                            aria-expanded={actionsOpen}
+                            disabled={editor.busy}
+                            onClick={() => setExpandedTask(actionsOpen ? null : key)}
+                            className="pressable mx-1 flex w-[calc(100%-0.5rem)] min-w-0 items-start gap-3 rounded-xl px-3 py-2 text-left outline-none focus-visible:bg-surface-2 disabled:opacity-60"
+                          >
+                            {body}
+                          </button>
+                        ) : (
+                          <div className="mx-1 flex min-w-0 items-start gap-3 px-3 py-2">{body}</div>
+                        )}
+                        {actionsOpen ? (
+                          <div className="flex flex-wrap gap-2 pb-2 pl-11 pr-4" data-testid="todo-actions">
+                            {todoActions(status).map((action) => (
+                              <Chip
+                                key={action}
+                                size="md"
+                                tone={action === "rm" ? "danger" : "neutral"}
+                                disabled={editor.busy}
+                                testId={`todo-action-${action}`}
+                                onClick={() => {
+                                  setExpandedTask(null);
+                                  void editor.onEdit({ action, selection: [{ phase: index, task: taskIndex, content: task.content }] });
+                                }}
+                              >
+                                {todoActionLabel(action, status)}
+                              </Chip>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })
                   : null}
               </div>
             );
@@ -496,19 +554,20 @@ function rowMark(row: TreeRow, viewed: boolean): { mark: RowMark; label: string 
   const exception = failed
     ? row.stats.stop === "error" ? "Failed" : "Stopped"
     : row.current ? "Latest"
-    : row.active ? ""
-    : row.connector === "last" ? "End of branch" : "Other branch";
+      : row.active ? ""
+        : row.connector === "last" ? "End of branch" : "Other branch";
   if (viewed) return { mark: "viewed", label: exception ? `Viewing · ${exception.toLowerCase()}` : "Viewing" };
   const mark: RowMark = failed ? "failed" : row.current ? "current" : row.active ? "plain" : "branch";
   return { mark, label: exception };
 }
 
 const NO_MESSAGES: readonly UiMessage[] = [];
-const noSubscribe = () => () => {};
+const noSubscribe = () => () => { };
 
 export function TasksTab({ sessionPath, active, focused }: { sessionPath: string; active: boolean; focused: boolean }): JSX.Element {
   const host = useWorkspaceHost();
-  const store = host?.controller.getStore() ?? null;
+  const controller = host?.controller;
+  const store = controller?.getStore() ?? null;
   const messages = useSyncExternalStore(
     store ? store.subscribe : noSubscribe,
     () => (store ? store.getState().messages : NO_MESSAGES),
@@ -525,24 +584,39 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
     },
     () => null,
   );
-  // The board is derived from the loaded transcript. `/todo` edits live in the
-  // session, not the transcript, so the session's real board replaces it, but
-  // only while the transcript's board is the one it replaced: the agent's
-  // next todo call is newer and wins.
-  const transcriptTodos = useMemo(() => latestTodos(messages), [messages]);
-  const transcriptTodosKey = useMemo(() => JSON.stringify(transcriptTodos ?? null), [transcriptTodos]);
-  const [liveTodos, setLiveTodos] = useState<{ session: string; base: string; phases: UiTodoPhase[] } | null>(null);
-  const phases = liveTodos && liveTodos.session === sessionPath && liveTodos.base === transcriptTodosKey
-    ? liveTodos.phases
-    : transcriptTodos;
-  const boardBase = useRef(transcriptTodosKey);
-  boardBase.current = transcriptTodosKey;
+  const ownerTodos = useSyncExternalStore(
+    store ? store.subscribe : noSubscribe,
+    () => store?.getState().ownerTodos,
+    () => undefined,
+  );
+  const todoEditing = useSyncExternalStore(
+    store ? store.subscribe : noSubscribe,
+    () => {
+      if (!store) return false;
+      const state = store.getState();
+      const writer = selectSessionAuthority(state, sessionPath);
+      if (selectSessionTurn(state, sessionPath) === "running") return false;
+      // Settings and durable todo edits are distinct desktop capabilities.
+      return writer?.owner.kind === "bridge" ? state.todoEditingSupported === true
+        : state.todoEditingSupported !== false && selectSessionCapability(state, sessionPath, "settings") !== false;
+    },
+    () => false,
+  );
+  const openGeneration = useSyncExternalStore(
+    store ? store.subscribe : noSubscribe,
+    () => store?.getState().openGeneration,
+    () => undefined,
+  );
+  const board = useMemo(() => ownerTodos ?? latestTodos(messages), [ownerTodos, messages]);
+  const [optimistic, setOptimistic] = useState<{ session: string; base: typeof board; phases: UiTodoPhase[] } | null>(null);
+  const phases = optimistic?.session === sessionPath && optimistic.base === board ? optimistic.phases : board;
   const [todoBusy, setTodoBusy] = useState(false);
   const [todoError, setTodoError] = useState<string | null>(null);
   const [todoRefresh, setTodoRefresh] = useState(0);
   // One visit owns its board requests: a reply landing after the tab left or
   // moved to another chat must not touch the new view.
   const todoVisit = useRef(0);
+  const todoPending = useRef(false);
 
   const [treeRows, setTreeRows] = useState<TreeRow[] | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
@@ -699,71 +773,103 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
     return invalidate;
   }, [active, sessionPath, load, invalidate]);
 
-  // Binds a board update to the chat it was made for: a reply after a chat
-  // switch lands on the chat it changed, never on the one now open. `null`
-  // returns that chat to the transcript's board.
-  const boardSetter = useCallback((session: string) => {
-    const base = boardBase.current;
-    return (next: UiTodoPhase[] | null) =>
-      setLiveTodos((prev) => (next ? { session, base, phases: next } : prev?.session === session ? null : prev));
-  }, []);
-
-  // The transcript only holds the agent's own todo calls; edits made with
-  // `/todo` (here or in the terminal) live in the session. A live session
-  // answers with its real board; `peek` never boots an agent just to look.
+  // A board read is passive. Looking at Tasks must not start a child on a
+  // file-only conversation, and a late peek must not resurrect old todos.
   useEffect(() => {
     const visit = ++todoVisit.current;
+    todoPending.current = false;
     setTodoBusy(false);
     setTodoError(null);
-    if (!active) return;
-    const change = boardSetter(sessionPath);
-    void new DaemonApi(readPairingToken() ?? "").getState(sessionPath, { peek: true }).then((state) => {
-      const live = parseTodoPhases("todo", { phases: state.todoPhases });
-      if (todoVisit.current === visit && live) change(live);
-    }, () => {});
-  }, [active, sessionPath, boardSetter, todoRefresh]);
+    setOptimistic(null);
+    if (!active || !store) return;
+    const previous = store.getState();
+    void new DaemonApi(readPairingToken() ?? "").rpc<unknown>(sessionPath, "get_state", {}, { peek: true }).then((snapshot) => {
+      const current = store.getState();
+      if (todoVisit.current !== visit || current.sessionPath !== sessionPath || current.authRejected
+        || current.openGeneration !== previous.openGeneration
+        || !sameSessionBinding(selectSessionAuthority(previous, sessionPath), selectSessionAuthority(current, sessionPath))
+        || !isJsonObject(snapshot) || snapshot.source === "file") return;
+      const ownerTodos = current.ownerTodos === previous.ownerTodos ? parseTodoBoard(snapshot.todoPhases) : undefined;
+      if (ownerTodos !== undefined || typeof snapshot.todoEditingSupported === "boolean") store.setState({
+        ownerTodos: ownerTodos ?? current.ownerTodos,
+        todoEditingSupported: typeof snapshot.todoEditingSupported === "boolean"
+          ? snapshot.todoEditingSupported : current.todoEditingSupported,
+      });
+    }, () => { });
+    return () => { ++todoVisit.current; };
+  }, [active, sessionPath, openGeneration, store, todoRefresh]);
 
-  const runTodo = async (command: string, optimistic: UiTodoPhase[]): Promise<boolean> => {
-    if (todoBusy) return false;
+  const runTodo = async (edit: TodoEdit): Promise<boolean> => {
+    if (todoPending.current || !active || !controller || !store || !todoEditing) return false;
+    const estimate = applyTodoEdit(board ?? [], edit);
+    if (!estimate.ok) {
+      setTodoError(estimate.error);
+      return false;
+    }
     const visit = todoVisit.current;
-    const before = phases ? [...phases] : null;
-    const change = boardSetter(sessionPath);
+    const before = store.getState();
+    const binding = selectSessionAuthority(before, sessionPath);
+    const currentVisit = () => {
+      const current = store.getState();
+      return todoVisit.current === visit && view.current.active && current.sessionPath === sessionPath
+        && current.openGeneration === before.openGeneration && !current.authRejected;
+    };
+    todoPending.current = true;
     setTodoBusy(true);
     setTodoError(null);
-    change(optimistic);
+    setOptimistic({ session: sessionPath, base: board, phases: estimate.phases });
     try {
-      const api = new DaemonApi(readPairingToken() ?? "");
-      const printed = (await api.runCommand(sessionPath, command)).output.trim();
-      const state = await api.getState(sessionPath);
-      change(parseTodoPhases("todo", { phases: state.todoPhases }) ?? before);
-      if (todoVisit.current !== visit) return false;
-      if (NOT_APPLIED.test(printed)) {
-        setTodoError(printed);
-        return false;
+      // Read the actual board, not a saved tool result. Unlike a passive
+      // peek, this edit may need to resume the child, so use its command
+      // route rather than a short read deadline.
+      const reply = await controller.execRpc("get_state");
+      const snapshot = isJsonObject(reply) ? reply.data : undefined;
+      if (!currentVisit()) return false;
+      const current = store.getState();
+      const writer = selectSessionAuthority(current, sessionPath);
+      if (binding && binding.owner.kind !== "none" && !sameSessionBinding(binding, writer)) throw new Error(TODO_CHANGED);
+      if (!isJsonObject(snapshot) || snapshot.todoEditingSupported === false || snapshot.source === "file"
+        || (writer?.owner.kind === "bridge" && snapshot.todoEditingSupported !== true)) {
+        throw new Error("The session owner cannot edit this task list.");
+      }
+      if (snapshot.isStreaming === true || snapshot.isCompacting === true || selectSessionTurn(current, sessionPath) === "running") {
+        throw new Error("Wait for the agent to stop before editing tasks.");
+      }
+      const expectedPhases = snapshot.todoPhases;
+      const latest = parseTodoBoard(expectedPhases);
+      if (latest === undefined) throw new Error("The session owner did not return the task list.");
+      if (before.ownerTodos !== current.ownerTodos && JSON.stringify(latest) !== JSON.stringify(current.ownerTodos)) {
+        throw new Error(TODO_CHANGED);
+      }
+      const next = applyTodoEdit(latest, edit);
+      if (!next.ok) throw new Error(next.error);
+      // The desktop owner compares `expectedPhases` at commit. Child omp
+      // accepts the same durable `set_todos`, but does not expose a compare.
+      const result = await controller.execRpc("set_todos", { phases: next.phases, expectedPhases });
+      if (!currentVisit()) return false;
+      const returned = isJsonObject(result) && isJsonObject(result.data) ? parseTodoBoard(result.data.todoPhases) : undefined;
+      if (returned === undefined) throw new Error("The session owner did not confirm the updated task list.");
+      const after = store.getState();
+      if (sameSessionBinding(writer, selectSessionAuthority(after, sessionPath)) && after.ownerTodos === current.ownerTodos) {
+        store.setState({ ownerTodos: returned });
       }
       return true;
-    } catch (e) {
-      change(before);
-      if (todoVisit.current === visit) setTodoError(humanizeDaemonError(e));
+    } catch (error) {
+      if (currentVisit()) setTodoError(error instanceof Error && "code" in error && error.code === "todos_changed"
+        ? TODO_CHANGED : humanizeDaemonError(error));
       return false;
     } finally {
-      if (todoVisit.current === visit) setTodoBusy(false);
+      if (currentVisit()) {
+        todoPending.current = false;
+        setTodoBusy(false);
+        setOptimistic(null);
+      }
     }
   };
 
-  const todoEditor: TodoEditor = {
-    busy: todoBusy,
-    onAct: (action, phase, task, content) => {
-      const target = { phase, task };
-      const error = todoTargetError(phases ?? [], target, content);
-      if (error) {
-        setTodoError(error);
-        return;
-      }
-      void runTodo(todoCommand(action, content), applyTodoAction(phases ?? [], action, target));
-    },
-  };
-  const addTodo = (text: string) => runTodo(todoCommand("append", text), appendTodo(phases ?? [], text));
+  const todoEditor: TodoEditor | null = todoEditing
+    ? { busy: todoBusy, onEdit: runTodo } : null;
+  const addTodo = (content: string) => runTodo({ action: "append", content });
 
   const jump = (entryId: string) => {
     closePanels();
@@ -1195,11 +1301,11 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
         <div className="flex flex-col gap-4 px-4 pb-6 pt-3">
           {todoError ? <Notice tone="danger" action={/reopen tasks/i.test(todoError) ? { label: "Refresh tasks", onClick: () => setTodoRefresh((value) => value + 1) } : /distinct name/i.test(todoError) ? { label: "Open chat", onClick: closePanels } : errorRecoveryAction(todoError)} onDismiss={() => setTodoError(null)}>{todoError}</Notice> : null}
           {phases && hasTodo ? (
-            <PlanCard phases={phases} editor={todoEditor}>
-              <TodoAddRow busy={todoBusy} onAdd={addTodo} />
+            <PlanCard key={`${sessionPath}:${openGeneration ?? ""}`} phases={phases} editor={todoEditor}>
+              {todoEditor ? <TodoAddRow busy={todoBusy} onAdd={addTodo} /> : null}
             </PlanCard>
           ) : (
-            <TodoAddRow busy={todoBusy} onAdd={addTodo} />
+            todoEditor ? <TodoAddRow busy={todoBusy} onAdd={addTodo} /> : null
           )}
           {pageError ? <Notice tone="danger" action={errorRecoveryAction(pageError)} onDismiss={() => setPageError(null)}>{pageError}</Notice> : null}
           {!hasTodo && !loading && !error && isEmpty ? (
@@ -1278,15 +1384,15 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
               />
             ))}
             {actionRow?.kind !== "ask" ? (
-            <Row
-              leadingSize="sm-tile"
-              leading={<RowTile><GitForkIcon aria-hidden /></RowTile>}
-              title="Rewind into a new chat"
-              subtitle="This message goes back in the composer to edit"
-              disabled={branchingId !== null}
-              onClick={() => askRewind(actionsId)}
-              testId="timeline-rewind-new"
-            />
+              <Row
+                leadingSize="sm-tile"
+                leading={<RowTile><GitForkIcon aria-hidden /></RowTile>}
+                title="Rewind into a new chat"
+                subtitle="This message goes back in the composer to edit"
+                disabled={branchingId !== null}
+                onClick={() => askRewind(actionsId)}
+                testId="timeline-rewind-new"
+              />
             ) : null}
             {actionRow ? (
               <Row

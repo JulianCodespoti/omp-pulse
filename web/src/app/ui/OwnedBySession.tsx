@@ -58,6 +58,7 @@ const AGENT_STOPPED = "The agent stopped unexpectedly.";
 const NO_MODEL = "No model is selected.";
 const GENERIC = "Something went wrong. Try again.";
 const GONE_SESSION = "That conversation no longer exists.";
+const SPENDING_CAP = "This conversation reached its spending cap, so the next model request was not sent. Raise the cap in Session settings to continue.";
 
 // Terse daemon codes that deserve a real sentence. Keys are lowercase, with
 // trailing punctuation removed. The git and session rows are the
@@ -98,6 +99,7 @@ const TIMEOUT = /timed? ?out\b|\btimeout\b|deadline exceeded/i;
 // closing under it, and the kill reason on its own.
 const AGENT_DEATH =
   /agent process\b|rpc channel closed|\bopen failure\b|child (?:exited|terminated|died)|sidecar exited/i;
+const AGENT_STARTUP_DIAGNOSTIC = "agent process exited during startup: ";
 
 /**
  * The daemon's notice that a session's agent process died or is gone:
@@ -172,7 +174,7 @@ function byStatus(status: number | null): string | null {
   return null;
 }
 
-export type DaemonErrorCause = "model" | "provider-auth" | "pairing" | "access" | "connection" | "runtime" | "ownership";
+export type DaemonErrorCause = "model" | "provider-auth" | "pairing" | "access" | "connection" | "runtime" | "ownership" | "cost-cap";
 
 /** Classify the original failure, before human wording discards codes or stderr. */
 export function daemonErrorCause(error: unknown): DaemonErrorCause | undefined {
@@ -186,10 +188,11 @@ export function daemonErrorCause(error: unknown): DaemonErrorCause | undefined {
   // These classes are transport/device authentication, never model credentials.
   if (name === "AuthError") return "pairing";
   if (name === "ForbiddenError") return "access";
+  if (code === "cost_cap" || /^(?:cost_cap(?:$|:)|Cost cap reached:)/i.test(raw)) return "cost-cap";
   // Specific boot/provider causes beat a generic child exit or HTTP status.
   if (/no[_ ]default[_ ]model[_ ]selected|no model (?:is )?selected|no model to use yet/i.test(original)) return "model";
   if (/authentication_error|invalid_api_key|invalid (?:x-api-key|api key)|(?:no|missing) api key|api key (?:is )?(?:missing|invalid|expired)|(?:oauth|access|refresh|authentication) token (?:has )?(?:expired|invalid)|not logged in to (?:the )?provider|sign in to (?:a|the) provider|model provider needs you to sign in/i.test(original)) return "provider-auth";
-  if (/session_owned_by_terminal|collab-hosted|connect via \/collab|run \/collab/i.test(original)) return "ownership";
+  if (/session_owned_by_terminal/i.test(original)) return "ownership";
   if (code === "unauthorized" || code === "authentication_failed" || /^(?:unauthorized|authentication failed)\.?$/i.test(raw) || statusOf(error) === 401
     || /no longer paired/i.test(raw)) return "pairing";
   if (code === "forbidden" || /^(?:forbidden|this device is not allowed to perform that operation)\.?$/i.test(raw)
@@ -208,7 +211,7 @@ export function daemonErrorCause(error: unknown): DaemonErrorCause | undefined {
  * command) must not drift into hand-written variants of the same sentence.
  */
 export const NO_REASON_OWNED =
-  "This session is open on your computer, so it can\u2019t be controlled from here. Run /collab there to share it.";
+  "This session is open on your computer, so it can\u2019t be controlled from here.";
 
 /** The pre-hold pool refusal (and a bare busy code), however worded. */
 const AGENTS_BUSY = /child pool saturated|every child is busy|^agents_busy$/i;
@@ -222,6 +225,7 @@ const AGENTS_BUSY = /child pool saturated|every child is busy|^agents_busy$/i;
 export function humanizeDaemonError(e: unknown): string {
   const cause = daemonErrorCause(e);
   if (cause === "model") return NO_MODEL;
+  if (cause === "cost-cap") return SPENDING_CAP;
   if (cause === "provider-auth") return "Your model provider needs you to sign in again.";
   const name = nameOf(e);
   if (name === "ForbiddenError") return FORBIDDEN;
@@ -231,8 +235,13 @@ export function humanizeDaemonError(e: unknown): string {
 
   const original = extractRaw(e).trim();
   if (AGENTS_BUSY.test(original)) return "Your computer is busy with other sessions. Try again in a moment.";
-  const raw = unwrapJsonBody(original).trim();
+  const raw = original.startsWith(AGENT_STARTUP_DIAGNOSTIC) ? original : unwrapJsonBody(original).trim();
   if (!raw) return byStatus(statusOf(e)) ?? GENERIC;
+  // This prefix is reserved for the daemon's bounded, escape-stripped boot
+  // stderr. The path and entry in an invalid configuration are the remedy.
+  if (raw.startsWith(AGENT_STARTUP_DIAGNOSTIC)) {
+    return `Couldn’t start the agent. ${raw.slice(AGENT_STARTUP_DIAGNOSTIC.length)}`;
+  }
   const known = KNOWN_ERRORS[raw.toLowerCase().replace(/[.\s]+$/, "")];
   if (known) return known;
   if (/session header is missing|malformed|file was not modified/i.test(raw)) return "This chat\u2019s file couldn\u2019t be read.";
@@ -243,21 +252,6 @@ export function humanizeDaemonError(e: unknown): string {
     let after = m ? m[1].trim() : raw.replace(/session_owned_by_terminal/g, "").trim();
     after = after.replace(/^[:\s,;-]+/, "").trim();
     after = stripPidAndCmdline(after);
-    // Preserve the daemon's already-human collab messages (bash + generic write-path)
-    if (/collab-hosted|connect via \/collab|run the command in the desktop|change this setting in the desktop/i.test(after)) {
-      return after;
-    }
-    // The daemon appends WHY automatic sharing failed after the guard
-    // boilerplate: `… (pid N, …) — auto-sharing failed: <reason>`. The
-    // boilerplate is the part that reads as "go open it on the desktop" —
-    // exactly what the user just did before tapping send — so the reason is
-    // the only part worth showing. Rendering the generic sentence instead is
-    // the reported complaint verbatim: "it just says this conversation is
-    // held on my desktop", while the laptop's collab box is open on screen.
-    const failure = after.match(/auto-sharing failed:\s*([\s\S]+)$/i);
-    if (failure?.[1]?.trim()) {
-      return `This session is open on your computer, and automatic sharing failed: ${failure[1].trim()}`;
-    }
     if (/session file is held open|held open by another/i.test(after) || after.length < 24) {
       return NO_REASON_OWNED;
     }
@@ -309,8 +303,9 @@ export function humanizeReceiptError(
   fallback = "Command failed",
 ): string {
   if (!error) return fallback;
+  if (error.startsWith(AGENT_STARTUP_DIAGNOSTIC)) return humanizeDaemonError(error);
   const cause = daemonErrorCause(error);
-  if (cause === "model" || cause === "provider-auth") return humanizeDaemonError(error);
+  if (cause === "model" || cause === "provider-auth" || cause === "cost-cap") return humanizeDaemonError(error);
   // A turn error carries the provider's raw body (`403 {"error":{…}}`, an
   // HTML page); only its message is worth reading.
   const body = error.replace(/^[a-z][a-z0-9_]*:\s*/, "");

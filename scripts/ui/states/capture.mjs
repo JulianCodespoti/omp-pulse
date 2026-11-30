@@ -46,7 +46,7 @@
 // daemon. That keeps the daemon read-only, which is what makes the recipes
 // parallel-safe, and it means no recipe can spawn a ~270 MB omp child or cost
 // a model call. States that need a live agent (streaming, running tools,
-// collab questions) are produced by injecting protocol frames into the real
+// desktop questions) are produced by injecting protocol frames into the real
 // conversation socket instead.
 
 import { execFileSync } from "node:child_process";

@@ -1,15 +1,7 @@
 #!/usr/bin/env node
-// Proof that /compact keeps its terminal shape on the phone.
-//
-// On the laptop /compact does not ask you anything — no argument prompt, no
-// "are you sure". It just starts compacting, and that is acceptable precisely
-// because stopping is immediate (see verify-stop.mjs). Two commands in the same
-// palette behave differently on purpose: /model opens a picker, /compact fires.
-// Flattening them into "every command opens a sheet" would lose the thing that
-// makes the command set feel like omp.
-//
-// Asserts the UI contract (fires with no intervening dialog) AND that the
-// daemon actually starts compacting.
+// Proof that the palette's /compact opens the style sheet and confirming Auto
+// reaches omp. Opening the sheet is not enough: the session must compact or
+// the phone must show omp's reason for not compacting.
 //
 // Runs under e2e/with-test-daemon.sh. Costs a model call, so run it alone.
 // Exit code = number of failures.
@@ -77,9 +69,10 @@ await fetch(`${BASE}/api/open`, { method: "POST", headers: H, body: JSON.stringi
 await new Promise((r) => setTimeout(r, 12_000));
 
 const webApp = await startWebApp({ base: BASE, port: 5236 });
+let browser;
 
 try {
-  const browser = await puppeteer.launch({
+  browser = await puppeteer.launch({
     headless: true,
     executablePath: chromium(),
     args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(`${tmpdir()}/omp-cmp-`)}`],
@@ -153,32 +146,16 @@ try {
   });
   check("/compact can be tapped", tapped);
 
-  // The shape contract: no argument sheet, no confirmation. Checked promptly —
-  // a dialog that appears and is dismissed later would still be a wrong shape.
-  await wait(900);
-  const interposed = await page.evaluate(() => {
-    const sheet = document.querySelector("[data-testid='command-input-sheet']");
-    const dialogs = Array.from(document.querySelectorAll("[role='dialog']"));
-    return {
-      inputSheet: sheet !== null,
-      dialogText: dialogs.map((d) => (d.textContent || "").trim().slice(0, 60)),
-    };
-  });
-  check(
-    "/compact asks nothing first — no argument sheet",
-    interposed.inputSheet === false,
-    "a command-input sheet appeared",
-  );
-  check(
-    "/compact asks nothing first — no confirmation dialog",
-    !interposed.dialogText.some((t) => /confirm|are you sure|proceed/i.test(t)),
-    interposed.dialogText.join(" | "),
-  );
+  // Bare /compact asks for a style before it runs. Auto preserves omp's
+  // configured choice, without pinning this fixture to a particular method.
+  const sheet = "[data-testid='compact-sheet'][data-open]";
+  const style = await page.waitForSelector(`${sheet} [data-testid='compact-style']`, { visible: true, timeout: 15000 });
+  check("/compact opens the compaction style sheet", true);
+  check("Auto can be selected", (await style.select("auto")).includes("auto"));
+  await page.locator(`${sheet} ::-p-aria([name="Compact"][role="button"])`).setTimeout(5000).click();
 
-  // And it must actually do something. Accept any of: the transient flag if we
-  // happen to catch it, a `compaction` entry appended to the session (durable),
-  // or context usage dropping. The phone's own answer (the compaction row
-  // settling on Compacted, a refusal, or an error sheet) ends the wait too.
+  // A running pill or isCompacting flag alone could still end in failure.
+  // Look for a durable context change or omp's reason shown on the phone.
   const surfaced = () => page.evaluate(() => window.__compactSeen ?? []);
   const answered = (log) => log.some((entry) => /^(done|refused|result-sheet):/.test(entry));
   let evidence = null;
@@ -187,7 +164,6 @@ try {
   while (Date.now() < deadline && evidence === null) {
     const st = await rpc("get_state");
     const d = st.data ?? {};
-    if (d.isCompacting === true) { evidence = "isCompacting flag observed"; break; }
     const now = (d.contextUsage ?? {}).tokens ?? null;
     if (tokensBefore !== null && now !== null && now < tokensBefore * 0.9) {
       evidence = `context dropped ${tokensBefore} -> ${now} tokens`;
@@ -195,11 +171,11 @@ try {
     }
     try {
       const raw = readFileSync(sessionPath, "utf8");
-      if (raw.includes('"type":"compaction"') || raw.includes('"compaction"')) {
+      if (raw.includes('"type":"compaction"')) {
         evidence = "compaction entry written to the session";
         break;
       }
-    } catch {}
+    } catch { }
     log = await surfaced();
     if (answered(log)) break;
     await wait(1500);
@@ -219,7 +195,7 @@ try {
   const OMP_REFUSAL = /nothing to compact|already compacted|compaction already in progress|no configured compaction method/i;
   const reported = evidence === null ? log.find((entry) => /^(refused|result-sheet):/.test(entry) && OMP_REFUSAL.test(entry)) ?? null : null;
   check(
-    "tapping /compact is never a silent no-op",
+    "confirming Auto is never a silent no-op",
     evidence !== null || reported !== null,
     `no compaction (from ${tokensBefore} tokens) and no explanation surfaced; the phone showed ${JSON.stringify(log)}`,
   );
@@ -228,8 +204,8 @@ try {
   console.log(`      the phone showed: ${JSON.stringify(log)}`);
 
   console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
-  await browser.close();
 } finally {
+  await browser?.close();
   webApp.stop();
 }
 

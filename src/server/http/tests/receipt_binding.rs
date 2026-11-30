@@ -50,6 +50,7 @@ impl Fixture {
             asr_python: None,
             asr_model_dir: None,
             asr_threads: 1,
+            terminal: crate::types::TerminalPreference::Auto,
         }
     }
 
@@ -79,6 +80,29 @@ impl Drop for Fixture {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.root).unwrap();
     }
+}
+
+#[test]
+fn session_path_does_not_resolve_a_chrome_side_panel_session() {
+    let fixture = Fixture::new();
+    let config = fixture.config();
+    let chrome = fixture.path("chrome");
+    let terminal = fixture.path("terminal");
+    fs::write(
+        &chrome,
+        "{\"type\":\"session\",\"id\":\"chrome\",\"cwd\":\"/work\",\"origin\":\"chrome\"}\n",
+    )
+    .unwrap();
+    fs::write(
+        &terminal,
+        "{\"type\":\"session\",\"id\":\"terminal\",\"cwd\":\"/work\"}\n",
+    )
+    .unwrap();
+    assert!(resolve_session_path(&config, &chrome).is_none());
+    assert_eq!(
+        resolve_session_path(&config, &terminal),
+        Some(fs::canonicalize(&terminal).unwrap())
+    );
 }
 
 async fn body(response: Response) -> Value {

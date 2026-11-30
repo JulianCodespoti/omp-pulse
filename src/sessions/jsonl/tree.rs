@@ -160,10 +160,6 @@ static TREE_CACHE: std::sync::LazyLock<Mutex<TreeCacheEntries>> =
 /// evicted first when the cap is exceeded.
 const TREE_CACHE_MAX: usize = 4;
 
-/// Cap on a form ask's first-question text read from its HTML; the same
-/// bound the session listing's pending question uses.
-const FORM_QUESTION_MAX: usize = 500;
-
 /// Build the phone's branch tree for a session file: every user turn — a
 /// `message`/user entry or a `custom_message`/collab-prompt entry with
 /// non-whitespace text — as one row, parented to its NEAREST user-turn
@@ -370,30 +366,32 @@ fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
                     {
                         continue;
                     }
-                    let Some(call_id) = part.get("id").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    // omp 18.18.3 replaced `questions[]` with one HTML form;
-                    // reading only `questions` dropped every later decision
-                    // from the timeline, and with it the Re-answer action.
-                    let text = if let Some(questions) = part
-                        .pointer("/arguments/questions")
-                        .and_then(Value::as_array)
-                    {
-                        questions
-                            .iter()
-                            .filter_map(|q| q.get("question").and_then(Value::as_str))
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    } else if let Some(html) =
-                        part.pointer("/arguments/html").and_then(Value::as_str)
-                    {
-                        super::tail::form_question(html, FORM_QUESTION_MAX)
-                    } else {
-                        continue;
-                    };
-                    if !text.trim().is_empty() {
-                        calls.insert(call_id.to_string(), text);
+                    if let Some(call_id) = part.get("id").and_then(Value::as_str) {
+                        let text = match part
+                            .pointer("/arguments/questions")
+                            .and_then(Value::as_array)
+                        {
+                            Some(questions) => questions
+                                .iter()
+                                .filter_map(|q| q.get("question").and_then(Value::as_str))
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                            // omp 18.18 sends the questions as an `html` form.
+                            None => part
+                                .pointer("/arguments/html")
+                                .and_then(Value::as_str)
+                                .map(|html| {
+                                    super::ask_form::questions(html)
+                                        .iter()
+                                        .map(|q| q.question.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join("\n")
+                                })
+                                .unwrap_or_default(),
+                        };
+                        if !text.trim().is_empty() {
+                            calls.insert(call_id.to_string(), text);
+                        }
                     }
                 }
             }
@@ -918,12 +916,12 @@ mod tests {
         assert_eq!(answer.kind, "ask");
         assert_eq!(answer.text, "Which database?\nNotes");
         assert_eq!(answer.answer.as_deref(), Some("Postgres"));
-        // Without `details.answers` the form's own first question still names it.
+        // Without `details.answers` the form's own fields still name it.
         let bare = rows
             .iter()
             .find(|r| r.id == "bare")
             .expect("form decision without details");
-        assert_eq!(bare.text, "Which database?");
+        assert_eq!(bare.text, "Which database?\nNotes");
         assert_eq!(bare.answer.as_deref(), Some("Ask input was cancelled"));
     }
 

@@ -1,4 +1,4 @@
-// OMP 18.10.4 session/queued-messages.ts and agent-core's public replaceQueue.
+// Mirrors OMP's session/queued-messages.ts grouping and agent-core's public replaceQueue.
 // Object identity, not chip text or array position, identifies held input.
 type Message = Record<string, unknown>;
 type QueueName = "steering" | "followUp";
@@ -13,7 +13,20 @@ export type QueueOwner = {
 };
 const userMessage = (message: Message): boolean => message.attribution !== "agent" &&
   (message.role === "user" || (message.role === "custom" && message.attribution === "user" && message.display !== false));
-const companionTypes: Record<string, true> = { "ultrathink-notice": true, "orchestrate-notice": true, "workflow-notice": true, "jevify-notice": true, "image-attachment-description": true, "video-attachment": true, "image-attachment": true };
+const companionTypes: Readonly<Record<string, true>> = {
+  "ultrathink-notice": true, "chillax-notice": true, "orchestrate-notice": true,
+  "workflow-notice": true, "jevify-notice": true, "image-attachment-description": true,
+  "video-attachment": true, "image-attachment": true,
+};
+
+function hiddenCompanion(message: Message): boolean {
+  if (message.role !== "custom" || message.display !== false) return false;
+  // Model-mention notices have system authority but are still part of their
+  // user prompt. Leaving one behind would tag an agent in an unrelated turn.
+  return message.customType === "session-agent-notice" ||
+    (message.attribution === "user" && typeof message.customType === "string" &&
+      Object.hasOwn(companionTypes, message.customType));
+}
 function chip(message: Message): string {
   const details = message.details;
   if (message.role === "custom" && details && typeof details === "object" && typeof (details as Message).__queueChipText === "string") {
@@ -36,7 +49,7 @@ export class OwnerQueueAccess {
   snapshot(owner: QueueOwner) {
     const agent = owner.agent;
     if (!agent || typeof agent.peekSteeringQueue !== "function" || typeof agent.peekFollowUpQueue !== "function" ||
-        typeof agent.peekLiveSteeredMessages !== "function" || typeof agent.replaceQueue !== "function") return null;
+      typeof agent.peekLiveSteeredMessages !== "function" || typeof agent.replaceQueue !== "function") return null;
     const identify = (message: Message) => {
       let id = this.ids.get(message);
       if (!id) { id = `${this.prefix}-${++this.sequence}`; this.ids.set(message, id); }
@@ -63,12 +76,7 @@ export class OwnerQueueAccess {
     const selected = messages[index];
     if (messages.some((message, position) => position !== index && message === selected)) return undefined;
     let start = index;
-    while (start > 0) {
-      const previous = messages[start - 1];
-      if (previous.role !== "custom" || previous.attribution !== "user" || previous.display !== false ||
-          !Object.hasOwn(companionTypes, String(previous.customType))) break;
-      start--;
-    }
+    while (start > 0 && hiddenCompanion(messages[start - 1])) start--;
     const images = Array.isArray(selected.content) ? selected.content.filter(part => part?.type === "image" &&
       typeof part.data === "string" && typeof part.mimeType === "string") : [];
     const restored = { text: chip(selected), ...(images.length ? { images } : {}) };

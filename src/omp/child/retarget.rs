@@ -1,5 +1,5 @@
-//! Re-keying a live idle child to another session file: retargeting it at the
-//! cap instead of evicting it, and following omp's fork to the copy.
+//! Re-keying a live child to another file: retargeting an idle child at the
+//! cap or following omp's fork, with an explicit stop before a busy fork.
 
 use super::*;
 use crate::{metrics, types::ChildEvent};
@@ -13,6 +13,12 @@ fn retarget_ready(child: &Child, gate: &ChildGate) -> bool {
     child.alive.load(Ordering::SeqCst)
         && !child_busy_locked(child, gate, now_ms())
         && lock_poisoned(&child.active_prompt).command_id().is_none()
+}
+
+#[derive(PartialEq, Eq)]
+enum ForkMode {
+    Idle,
+    Stop,
 }
 
 impl ChildManager {
@@ -157,17 +163,46 @@ impl ChildManager {
     /// file and the child carries on there, exactly as the TUI's
     /// `handleForkCommand`. The child is then re-keyed to the copy, so a later
     /// request for the source boots or retargets a writer for the untouched
-    /// original instead of landing in the fork. Exclusive from the idle check
-    /// through the re-key, like a retarget: no request can reach the child
-    /// while its file changes under the old key, and an outcome that leaves
-    /// the child's file unknown quarantines it (the lease's drop).
+    /// original instead of landing in the fork. Exclusive from admission
+    /// through the re-key: calls cannot reach the writer under its old key
+    /// once its file changes. An unknown binding is quarantined.
     ///
     /// Returns the new session file, or None when omp cancelled the fork.
     pub async fn fork_session(&self, session_path: &str) -> Result<Option<String>, String> {
+        self.fork_session_with_mode(session_path, ForkMode::Idle, |_| std::future::ready(Ok(())))
+            .await
+    }
+
+    /// Stop a live turn before following omp's fork. This never opens a new
+    /// writer and uses the same exclusive binding for the abort and the fork.
+    /// Persist any withdrawn queue on the source before the writer moves.
+    pub async fn stop_and_fork_session<F, R>(
+        &self,
+        session_path: &str,
+        retain_queue: F,
+    ) -> Result<Option<String>, String>
+    where
+        F: FnOnce(Value) -> R,
+        R: Future<Output = Result<(), String>>,
+    {
+        self.fork_session_with_mode(session_path, ForkMode::Stop, retain_queue)
+            .await
+    }
+
+    async fn fork_session_with_mode<F, R>(
+        &self,
+        session_path: &str,
+        mode: ForkMode,
+        retain_queue: F,
+    ) -> Result<Option<String>, String>
+    where
+        F: FnOnce(Value) -> R,
+        R: Future<Output = Result<(), String>>,
+    {
         let child = self
             .child(session_path)
             .ok_or_else(|| "agent process not running".to_string())?;
-        let (epoch, lease) = {
+        let (epoch, lease, stop_turn) = {
             let map = lock_poisoned(&self.children);
             let mut gate = lock_poisoned(&child.gate);
             if !map
@@ -177,13 +212,29 @@ impl ChildManager {
             {
                 return Err("agent process session binding changed".to_string());
             }
-            // omp refuses a fork while work could still write into the
-            // transcript (`requireIdle`); say so before taking the child.
-            if !retarget_ready(&child, &gate) {
-                return Err(
-                    "Wait for the current response to finish or abort it before forking."
-                        .to_string(),
-                );
+            let idle = retarget_ready(&child, &gate);
+            if !idle {
+                // Do not turn "Stop and fork" into permission to interrupt an
+                // unrelated side operation or bypass an uncertain pipe write.
+                let running = child.streaming.load(Ordering::SeqCst)
+                    || child.compacting.load(Ordering::SeqCst)
+                    || lock_poisoned(&child.active_prompt).outstanding(now_ms());
+                // A normal prompt leaves a maintenance reservation until a
+                // native state sample clears it. Stop itself joins that
+                // unwind, so only outstanding pipe work fences admission.
+                if mode == ForkMode::Idle
+                    || !child.alive.load(Ordering::SeqCst)
+                    || !gate.ordinary_ready()
+                    || !gate.pending.is_empty()
+                    || gate.raw_writes != 0
+                    || !running
+                    // A dialog may need an ordinary UI reply to unwind. Do
+                    // not lock its replies out while waiting for abort.
+                    || !lock_poisoned(&child.pending_ui).is_empty()
+                    || !lock_poisoned(&child.extension_replies).is_empty()
+                {
+                    return Err("Wait for the current work to finish before forking.".to_string());
+                }
             }
             let token = gate.token()?;
             gate.phase = ChildPhase::Retargeting(token);
@@ -192,8 +243,31 @@ impl ChildManager {
                 child: Arc::clone(&child),
                 token,
             };
-            (child.binding_epoch.load(Ordering::SeqCst), lease)
+            (child.binding_epoch.load(Ordering::SeqCst), lease, !idle)
         };
+        if stop_turn {
+            // The native reply waits for the agent loop and its unwind. A
+            // plain abort can immediately run queued steering, so withdraw
+            // input as Stop does and keep it with the original conversation.
+            let stopped = Self::rpc_with_id(
+                &child,
+                &self.next_rpc_id(),
+                "abort_and_restore_queue",
+                Value::Null,
+                ABORT_TIMEOUT,
+                RpcAccess::Retarget(lease.token),
+            )
+            .await;
+            let retained = match stopped {
+                Ok(queue) => retain_queue(queue).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = retained {
+                // No operation that can move the binding was submitted.
+                lock_poisoned(&child.gate).end_retarget(lease.token, true);
+                return Err(error);
+            }
+        }
         let forked = Self::rpc_with_id(
             &child,
             &self.next_rpc_id(),

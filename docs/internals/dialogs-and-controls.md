@@ -8,62 +8,73 @@ helper extension (plan mode, Go here, labels, `!!`). The overview is in
 
 ## Interactive dialogs (the `ask` tool)
 
-Two transports carry a question to the phone, and they are NOT the same shape.
+Both owners offer questions as `extension_ui_request` frames, so the phone uses
+one `ExtensionDialogSheet` and the daemon uses one set of reply checks
+(`src/omp/ui_dialog.rs`). Native HTML forms from either owner appear on the
+phone as an `ask` with the same request ID.
 
 **Desktop-owned sessions (the normal case).** A phone usually watches a session a
-desktop `omp` holds open. The desktop raises the dialog, its collab host broadcasts
-`{t:"ui-request", request}` to writable peers, `src/omp/collab.rs` re-wraps it as a
-`collab_ui_request` WS event, and the phone answers with `collab-ui-response`, which
-`send_ui_response` turns back into `{t:"ui-response", reqId, value?}`. An ABSENT
-`value` is how that protocol spells cancelled. Before this existed the phone
-rendered nothing and the desktop agent blocked forever on an answer only the desktop
-could give.
-
-Desktop `editor` requests remain multiline editors, not plain text questions.
-Their `prefill` is editable initial content. The exact question token owns the
-draft, including an intentional empty string across hide/reopen; Enter inserts
-a newline. Send with an empty value is distinct from Skip question.
+desktop `omp` holds open. That omp's Pulse control extension
+(`extensions/omp-pulse-control.ts`) wraps the blocking methods of omp's shared UI
+context (`select`, `confirm`, `input`, `editor`, the `ask` dialog, the HTML form
+dialog and tool approval), shows the dialog in the terminal exactly as omp asked,
+and offers the same dialog over the desktop link. A tool approval is offered as a
+`select` of the terminal's choices and mapped back to omp's approval value. omp
+18.18.6+ raises the `ask` tool as an HTML form: the extension forwards it as
+`method:"form"` with the HTML, and the daemon uses the shared form adapter
+described below. The terminal and the phone race, and the extension settles
+it: a phone answer (sent as the
+`answer_dialog` request, which skips the operation queue) dismisses the terminal
+dialog through its abort signal, a terminal answer withdraws the phone's copy
+with a `cancel`, and a phone dismissal resolves the dialog as cancelled (a
+denial for an approval). Every hello re-offers the open dialogs under fresh ids,
+and a closed link withdraws them, so a phone never answers a dialog no omp is
+showing. An extension older than the link speaks no WebSocket and is not linked
+at all; its dialogs stay in the terminal.
 
 **Phone-driven sessions.** The daemon's own child runs `omp --mode rpc-ui` and speaks
 `extension_ui_request` / `extension_ui_response`. `rpc-ui`, not `rpc`: only it sets
 `session.hasUI`, and `AskTool.createIf` returns null without a UI, so an `rpc` child
-could only ask in prose. After `negotiate_protocol` the daemon sends
-`set_ask_dialog{enabled:true}` (non-fatal), so an `ask` arrives as ONE
-`method:"ask"` request carrying every question. The same path carries
-select/confirm/input/editor from hooks, extensions, tool approval and login flows.
-The chat renders them in `ExtensionDialogSheet`; the reply must carry the field the
-method reads (`confirmed`, `value` = exact option label, `answers[]`, or
-`cancelled`), or omp resolves it as a denial. `src/omp/ui_dialog.rs` builds and
-checks every reply; `/api/panes/answer` takes `requestId` + `response` for it, and
-plain `text` from the answer sheet is mapped per method (an `ask` is held per
-question until its last answer).
+could only ask in prose. omp 19.1+ sends the whole `ask` form in one
+`method:"form"` request. Older omp versions can still walk that form through
+one `select`, `input` or `editor` per field. The daemon still opts in with
+`set_ask_dialog{enabled:true}` (non-fatal) for hosts that offer a structured
+`method:"ask"` dialog directly. The same path carries prompts from hooks,
+extensions, tool approval and login flows. The sheet uses a select request's
+`initialIndex` to bring that choice into focus; it never selects or submits it.
 
-The collab wire is RICHER than the RPC one: it preserves per-option `description`
-and checkbox state, which omp's `getExtensionUISelectOptionLabel` discards on the RPC
-bridge. So the phone normalises collab requests into the RPC-shaped internal dialog
-and renders whatever extra survived, rather than keeping two renderers.
-
-Desktop checkbox dialogs are not batch answers. Native `selectionMarker`,
-`checkedIndices` and `markableCount` identify the checkbox prefix; trailing
-Continue and custom-answer options remain ordinary actions. Each toggle is a
-round trip: the desktop re-issues the list with confirmed checked state. The phone
-does not infer selection from labels or tick optimistically. Native help text is
-retained, and option values go back verbatim even when their display labels differ.
+`/api/panes/answer` takes `requestId` and a structured `response`: `confirmed`
+for a confirm, the exact `value` (option label or text) for a select, input or
+editor, `answers[]` for an ask, or `cancelled` to dismiss. The answer sheet
+can also send plain `text`, held per question for a structured ask until its
+last answer.
 
 Structured `method:"ask"` permits an explicit empty selection for a multi-select;
 single-choice still requires a choice or custom answer. Supplied option previews
 are independent disclosures: inspecting one neither selects nor submits it.
 
+An ask with several questions is a pager (`AskPager`, a scroll-snap track, so a swipe
+and the progress bar's segments both change the page; `AskProgress` is pinned in the
+sheet's sub-header). Next stays disabled until a single-choice question has an answer;
+the last page is a review listing every answer, where a row jumps back to its question
+and Submit enables once `askDraftComplete` holds. A single question skips paging and
+review. "Other…" is a choice row that reveals the text field: on a single-choice
+question opening it drops the pick it replaces (`askUseOther`) and choosing an option
+closes it, so no hidden pick is ever submitted. A question with no options shows the
+field directly. What counts as answered lives in `askQuestionAnswered`,
+`askQuestionNeedsAnswer` and `askAnswerSummary` (`web/src/runtime/extension-dialogs.ts`),
+the same rule `askResponse` sends.
+
 Cancelling an OMP ask throws `ToolAbortError` and aborts its turn, so its action is
-`Stop turn` (behind a confirmation). Any other extension question or collab request
-is dismissed with `Skip question`. Close hides the sheet without answering or
+`Stop turn` (behind a confirmation). Any other extension question is dismissed with
+`Skip question`. Close hides the sheet without answering or
 cancelling.
 
 A pending dialog survives a reload. The child manager retains the full request
 payload per id and replays it with its remaining timeout and transport delivery
 state. A completed pipe write is only a handoff, not proof that OMP's callback
-accepted the value. Structured asks retire on their real exclusive ask tool result,
-native cancellation or terminal turn end; generic dialogs await native closure.
+accepted the value. Asks retire on native cancellation, the matching ask tool
+result, or terminal turn end; generic dialogs await native closure.
 The child extension brackets its planning selects with private callback-scope
 markers, allowing the monitor to close the exact native ID after its promise
 settles even when no agent turn runs. Settlement uses the already-held session
@@ -85,48 +96,43 @@ answerable. Terminal responses have submission identities, not guessed question
 IDs: they retain text/status across reopening, require an explicit action to write
 another response, and offer local removal without claiming remote settlement.
 
-`launchUrl` on an `open_url` is deliberately not a tap target: it is a loopback
-address, so on a phone it resolves to the phone. Sign-in shows the host only, with
-Copy and Open, and says that finishing needs the machine running omp. That card
-exists for collab only: an `open_url` from the daemon's own child is forwarded but
-not rendered, so omp's `login` RPC stays off the phone allowlist.
+An `open_url` request from the daemon's own child is forwarded on the socket but not
+rendered as a tap target on the phone (loopback sign-in URLs resolve to the phone
+rather than the computer running omp), so omp's interactive `login` stays off the
+phone allowlist; provider sign-in uses `/api/providers` instead.
 
 ## Form asks (omp 18.18.3 and later)
 
-omp 18.18.3 replaced the `ask` tool's `questions[]` with ONE HTML form
-(`arguments.html`). The daemon reads a pending ask from the session file
-(`pending_ask`), and an `html` call yields a `PendingAsk` with `form: true`: its
-question is the form's first legend, last paragraph before the first control, or
-first label, and it has no options. The session list projects it as
-`pendingAsk: {form: true, index: 0, total: 1, options: []}`. The laptop TUI shows a
-form dialog, not the Ask picker, so `/api/panes/answer` refuses (409) to type into a
-laptop pane for a form ask, with or without `terminalOnly`, and the answer sheet
-offers no options, text box or terminal prompt for it, only Open session. A daemon
-child walks the same form field by field as ordinary `select`/`input`/`editor`
-dialogs, which the chat's dialog sheet answers by exact request ID.
+omp 18.18.3 replaced the `ask` tool's `questions[]` with one HTML form
+(`arguments.html`). The same parser (`src/sessions/jsonl/ask_form.rs`) reads
+questions from the session file and from live `form` requests. The shared
+adapter (`src/omp/form_dialog.rs`) offers those requests as `method:"ask"`,
+without sending raw HTML or hidden values to the phone. It retains the form's
+field map and submits `extension_ui_response` with `data` keyed by control
+name, or `cancelled: true`. A rejected field value does not reserve a child
+pipe write, so the phone can correct it. Push notifications use the first
+question, and reconnects replay the same questions with the remaining timeout.
+
+The native terminal can attach images to option notes, but omp 19.1's RPC
+form result only reads `data`; it does not accept notes or image attachments.
 
 RPC gives no receipt for an answer, so an answered dialog stays pending (marked
 `pulseDelivery`) until something proves it settled. For a form, that proof is the
-`ask` call's `tool_execution_end`: the daemon stamps every dialog raised after the
-call's `tool_execution_start` with its call id (`pulseAskCall`) and retires every
-answered one when it ends. Re-answering from the timeline runs the ask outside a
-tool call, so the child extension wraps it in an `omp-pulse-dialog-scope` marker;
-every dialog raised between `begin` and `end` carries the scope, and `end` retires
+matching ask call's `tool_execution_end`: the daemon associates dialogs
+with the call at `tool_execution_start` and retires its answered dialogs
+when it ends. Re-answering from the timeline runs the ask outside a tool
+call, so the child extension wraps it in an `omp-pulse-dialog-scope` marker;
+dialogs raised between `begin` and `end` belong to that scope, and `end` retires
 every answered one. Unanswered dialogs are left for omp's own `cancel`. The
 timeline reads a form decision's questions and answers from the result's
-`details.answers`, and its first question from the HTML when the result has none.
+`details.answers`, and its questions from the HTML when the result has none.
 
 An answered dialog is no longer a question. The chat's dialog sheet never shows a
 handed-off dialog as the one to answer: it shows the next unanswered one, else one
-whose delivery is in flight, refused or unknown, else (only while the `ask` call is
-still running, so the sheet does not drop and reopen between fields) the field just
-answered; otherwise it closes, with no "Question waiting" pill. `/api/awaiting` and
-the listing's `waiting` status ignore handed-off child dialogs. A conversation whose
-questions arrive through a collab room never opens the laptop answer sheet by
-itself: between two collab fields, and right after the last, the listing can still
-say `waiting` (herdr's blocked state and the listing poll lag), and that sheet used
-to reappear on the form's first question. A form ask never opens it by itself either,
-since the sheet can only say to answer on the computer.
+whose delivery is in flight, refused or unknown, else the one just answered
+while the ask is still running. This keeps the sheet open between older
+omp's per-field prompts. Otherwise it closes, with no "Question waiting" pill.
+`/api/awaiting` and the listing ignore handed-off child dialogs.
 
 ## A question must outlive the socket
 
@@ -136,48 +142,42 @@ restarted) used to lose the frame entirely: it fanned out to zero clients and th
 desktop agent then blocked forever on an answer nobody could be asked for. Measured
 exactly that (`clients: 0` at the moment an `ask` was raised).
 
-It is NOT sufficient that the collab host replays pending requests to joining peers.
-The phone is not a collab peer; it is a WS client of this daemon, and the daemon's
-relay tap does not re-trigger the host's replay. So `collab.rs` keeps its own
-per-session store of outstanding dialogs. `src/server/http/socket.rs` captures a
-complete pending snapshot after subscribing and before awaiting history, then
-replays it on attach. Session, daemon generation and revision fence that snapshot
-against queued older events. It settles a missed end without retaining a growing
-log of closed IDs; a new daemon's empty cache cannot settle old-generation
-uncertainty.
-
-Protocol 5 binds requests, responses, queued answers, acknowledgements and editor
-state to an exact `pulseQuestionToken`, not just a reusable numeric `reqId`.
-Entries remain after queueing or transport handoff; only host `ui-request-end`,
-actual room retirement or an authoritative same-generation pending snapshot
-retires them. Ending a question also removes its queued answer. Distinct new
-tokens remain answerable without overwriting an older uncertain value.
-Unsent collab drafts share the controller's bounded answer cache rather than
-accumulating in component state. Rendered actions carry their original token,
-so a tap queued before question replacement cannot answer its successor.
-Queued, sending, handoff, explicit refusal and uncertain delivery remain distinct.
-An uncertain answer is not automatically resent; an explicit refusal is retryable
-only while that same request remains actionable.
+It is NOT sufficient that the owner re-offers its dialogs. The phone is a WS client
+of this daemon, and a frame broadcast while it was away is gone. So the daemon keeps
+every owner's outstanding dialogs: the child manager for its children, and the
+desktop link per linked omp (`src/omp/desktop/dialogs.rs`).
+`src/server/http/socket.rs` captures a complete pending snapshot after subscribing
+and before awaiting history, then replays it on attach. Session, daemon generation
+and revision fence that snapshot against queued older events, settling a missed
+closure without retaining an unbounded log of closed IDs.
 
 ## Finding the blocked conversation
 
-Native/collab dialogs without a persisted ask ID open in their own conversation,
-where the exact request identity is available. Structured asks can also be
-answered from the list using their ask ID and question index. Unidentified
-terminal prompts retain the separate, explicit remote-response path; that path
-refuses to send text into a native/collab dialog which appeared in the meantime.
+Dialogs without a persisted ask ID open in their own conversation, where the exact
+request identity is available. Structured asks can also be answered from the list
+using their ask ID and question index; `/api/panes/answer` maps that plain text onto
+the oldest pending dialog and refuses an answer whose question has moved on. Nothing
+is ever typed into a terminal.
 
 `GET /api/awaiting` answers "which sessions are holding a question", from the child
-manager's pending dialogs and the collab store together. It is deliberately NOT part
-of `/api/sessions`: that payload is ETag-validated against file state (1.87 MB down
-to zero bytes on a steady poll), and a pending dialog is not a property of the file,
-so folding it in would either defeat the validator or make it churn every poll.
+manager's pending dialogs and the desktop link's together. It is
+deliberately NOT part of `/api/sessions`: that payload is ETag-validated against
+file state (1.87 MB down to zero bytes on a steady poll), and a pending dialog is not
+a property of the file, so folding it in would either defeat the validator or make
+it churn every poll.
 
 The inbox fetches it alongside the listing and re-renders only when the set changes,
 because the list's own re-render is keyed on a signature the flag is not part of.
 `asking` outranks every other row state (`inboxState` in
 `web/src/app/session-format.ts`): it is the one case where the agent cannot proceed
 without this person.
+
+## Child startup errors
+
+If omp exits during a cold start, the daemon drains its stderr before settling
+the open or send. The phone keeps the bounded, escape-stripped diagnostic
+instead of replacing it with a generic stopped-agent message. This preserves
+the configuration file and entry when omp reports an invalid rule.
 
 ## Phone controls in the child
 
@@ -245,14 +245,24 @@ What each control uses (tree navigation verified with omp 18.10.4):
   - Entering plan mode follows the TUI's `#enterPlanMode`: the goal guard,
     `setPlanModeState`, the built-in `write` added to the active tools, a
     plan-proposal handler, a steer of the plan context when mid-turn, and a
-    `mode_change` `plan` entry. Leaving restores the tool presentation and appends
-    `mode_change` `none`; a mid-turn exit aborts the turn the way the TUI does. The
-    plan-role model swap is not done: the phone shows and picks the session model
-    itself.
+    `mode_change` `plan` entry. Leaving restores the saved tool presentation and
+    appends `mode_change` `none`; a mid-turn exit aborts the turn the way the TUI
+    does. omp 19.1 replaced `xd://` tool devices with tool commands: the extension
+    reads the mounted set from `getMountedToolCommandNames()` there and from
+    `getMountedXdevToolNames()` on 18.22, and the model proposes through omp's
+    `propose` command (inside `bash` when bash is active, a top-level tool
+    otherwise) instead of a `write` to `xd://propose`.
   - The proposal handler follows ACP's `#handleAcpPlanProposal`. It asks the phone
-    through `ctx.ui.select` ("Plan ready: …" with Approve and run / Keep planning /
-    Discard), which is the existing dialog sheet, and it survives reconnects like any
-    dialog. Approval exits plan mode and lets the same turn continue with full tools.
+    through `ctx.ui.select` ("Plan ready: …" with Approve and run, Approve with
+    compaction, Approve in a fresh conversation, Keep planning, Discard), which is
+    the existing dialog sheet, and it survives reconnects like any dialog. Approval
+    exits plan mode, restores the tools and keeps the plan file readable for the
+    execution turn. A desktop omp's own plan review reaches the phone the same way
+    (see [desktop-integration.md](desktop-integration.md#plan-review-from-the-terminal)).
+  - Re-answering a historical question runs omp's `AskTool` inside an
+    `omp-pulse-dialog-scope`. omp 18.22+ recovers only HTML forms, so an older
+    `questions[]` call is converted to the equivalent form first; on 19.1 the ask
+    raises one `form` request, which the daemon handles like any child form.
   - Both `!` and `!!` call
     `session.executeBash(cmd, onChunk, {excludeFromContext, useUserShell: true})`.
     Plain `!` includes its output in context; `!!` marks the `bashExecution`

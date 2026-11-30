@@ -69,11 +69,6 @@ function captureSelection(controller: OmpSessionController): HealthSelection {
   const selected = state.sessions.find(
     (session) => session.path === state.sessionPath,
   );
-  const rawModel = state.collabState?.model;
-  const model =
-    rawModel !== null && typeof rawModel === "object"
-      ? (rawModel as Record<string, unknown>)
-      : null;
   return {
     selected,
     sessionPath: state.sessionPath,
@@ -82,13 +77,8 @@ function captureSelection(controller: OmpSessionController): HealthSelection {
     sessionsUpdatedAt: state.sessionsUpdatedAt,
     queuedCount: state.queuedCount,
     cachedAt: state.staleHistory?.savedAt ?? null,
-    model:
-      typeof model?.id === "string"
-        ? model.id
-        : typeof selected?.model === "string"
-          ? selected.model
-          : null,
-    provider: typeof model?.provider === "string" ? model.provider : null,
+    model: state.sessionModel?.model ?? selected?.model ?? null,
+    provider: state.sessionModel?.provider ?? null,
   };
 }
 
@@ -273,7 +263,7 @@ export function HealthPanel({
 }
 
 const ROUTE_LABEL: Record<string, string> = {
-  "desktop-relay": "Computer app relay",
+  "desktop-link": "Desktop omp link",
   "daemon-child": "Agent run by omp-pulse",
   unestablished: "Chosen when sending",
 };

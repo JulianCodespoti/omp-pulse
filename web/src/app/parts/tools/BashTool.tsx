@@ -12,6 +12,7 @@ import { DiffPart, looksLikeDiff } from "../DiffPart";
 import { toolSummary } from "../tool-summary";
 import { TranscriptActionsContext } from "../TurnNotices";
 import { ArgsDetails, DetailNote, OutputBlock } from "./OutputBlock";
+import { ToolCommandCards } from "./ToolCommandCards";
 import { parseBashOutput } from "./bash-output";
 import { commandFromArgs, shellOutcome, shellStatusLabel, toolKind, type ToolUiPart } from "./describe";
 
@@ -99,6 +100,7 @@ export function BashTool({ part, sessionPath, live }: {
   ) : null;
   return (
     <div className="flex min-w-0 flex-col gap-3">
+      {part.presentation?.kind === "tool-commands" ? <ToolCommandCards commands={part.presentation.commands} /> : null}
       <OutputBlock
         text={isDiff ? "" : output}
         command={command}

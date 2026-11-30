@@ -1,4 +1,4 @@
-import { sessionTurn, type OmpSessionSummary } from "../domain/protocol";
+import type { OmpSessionSummary } from "../domain/protocol";
 import { hasUnread, inboxState } from "./session-format";
 
 /**
@@ -7,7 +7,7 @@ import { hasUnread, inboxState } from "./session-format";
  * and "Live" in another.
  *
  * Precedence is the order a person acts on: a question waiting on them beats
- * a turn in progress, which beats unread output, which beats "your computer
+ * work in progress, which beats unread output, which beats "your computer
  * has it open". Idle shows nothing.
  */
 export type SessionState = "needs-you" | "working" | "unread" | "on-computer" | "idle";
@@ -28,11 +28,11 @@ const NO_AWAITING: ReadonlySet<string> = new Set();
  * by the daemon's `status === "waiting"`.
  *
  * INVARIANT: running and on-computer are orthogonal (see session-format.ts
- * `sessionStatus`). Working comes from turn evidence only, never from the
- * `live` ownership flag, which once marked every open session busy. A session
- * whose authority is reconnecting ("unknown") and not open on the computer is
- * Idle: a sixth "Reconnecting" label is exactly the vocabulary drift this
- * module exists to stop.
+ * `sessionStatus`). Working comes from the turn or running subagents, never
+ * from the `live` ownership flag, which once marked every open session busy.
+ * A session whose authority is reconnecting ("unknown") and not open on the
+ * computer is Idle: a sixth "Reconnecting" label is exactly the vocabulary
+ * drift this module exists to stop.
  */
 export function sessionStatus(
   summary: OmpSessionSummary,
@@ -40,7 +40,7 @@ export function sessionStatus(
 ): SessionState {
   const inbox = inboxState(summary, awaiting);
   if (inbox === "asking" || inbox === "needs") return "needs-you";
-  if (sessionTurn(summary) === "running") return "working";
+  if (inbox === "running") return "working";
   if (hasUnread(summary)) return "unread";
   if (summary.live === true || inbox === "live") return "on-computer";
   return "idle";

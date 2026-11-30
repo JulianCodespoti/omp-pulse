@@ -1,7 +1,8 @@
 // omp-pulse child helper extension
 import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
-import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, Settings } from "@oh-my-pi/pi-coding-agent";
+import type { AnySetting } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { OwnerQueueAccess, type QueueOwner } from "./pulse-queue.ts";
 
 /**
@@ -18,6 +19,8 @@ import { OwnerQueueAccess, type QueueOwner } from "./pulse-queue.ts";
  *   /pulse-goto  <reqId> {"entryId":string}
  *   /pulse-label <reqId> {"entryId":string,"label":string|null}
  *   /pulse-bash  <reqId> {"command":string,"excludeFromContext"?:bool,"stream"?:string}
+ *   /pulse-session-controls <reqId> {}
+ *   /pulse-cost-caps <reqId> {"warnCost":number|null,"maxCost":number|null}
  *
  * Extension commands produce no RPC output of their own, so every reply goes
  * back as a fire-and-forget `setStatus` UI frame keyed `omp-pulse:<reqId>`;
@@ -122,9 +125,10 @@ type Reply = Record<string, unknown>;
 type Ui = ExtensionContext["ui"];
 
 type PlanState = { enabled: boolean; planFilePath: string; workflow?: string; reentry?: boolean };
-type ToolPresentation = { enabled: string[]; mounted: string[] };
+type ToolSelection = { enabled: string[]; mounted: string[] };
+type ToolPresentation = ToolSelection & { registered: readonly string[] };
 
-
+type AskInput = { html: string } | { questions: unknown[] };
 type AskResult = { content: unknown[]; details?: Record<string, unknown>; isError?: boolean };
 type TreeOptions = {
   summarize: boolean;
@@ -161,10 +165,20 @@ type LiveSession = QueueOwner & {
   setThinkingLevel?: (level: string | undefined) => unknown;
   getRoleModelCycle?: (roles: string[]) => { models: PlanRoleModel[]; currentIndex: number } | undefined;
   applyRoleModel?: (choice: PlanRoleModel) => Promise<void>;
+  costGate?: { readonly spent: number };
+  isAdvisorEnabled?: () => boolean;
+  formatAdvisorStatus?: () => string;
+  getPrewalkState?: () => { target: PlanModel } | undefined;
   setActiveToolPresentation?: (enabled: string[], mounted: string[]) => Promise<void>;
-  settings?: { rawValue?: (setting: { segments: string[]; definition: object }) => unknown };
-  scopedModels?: Array<{ model: { provider: string; id: string; name?: string } }>;
+  settings?: {
+    rawValue?: (setting: { segments: string[]; definition: object }) => unknown;
+    setProjectModelRole?: (role: string, modelId: string) => void;
+    clearProjectModelRole?: (role: string) => void;
+    flush?: () => Promise<void>;
+  };
+  scopedModels?: ReadonlyArray<{ model: PlanModel }>;
   modelRegistry?: { getAvailable?: () => Array<{ provider: string; id: string; name?: string }> };
+  resolveModelMention?: (selector: string) => { selector: string; name: string } | undefined;
   findMentionableModel?: (selector: string) => unknown;
   navigateTree?: (entryId: string, options: TreeOptions) => Promise<TreeResult>;
   abortBranchSummary?: () => void;
@@ -177,14 +191,17 @@ type LiveSession = QueueOwner & {
   getPlanReferencePath?: () => string;
   setPlanReferencePath?: (path: string) => void;
   getEnabledToolNames?: () => string[];
+  getAllToolNames?: () => string[];
+  getMountedToolCommandNames?: () => string[];
   getMountedXdevToolNames?: () => string[];
   hasBuiltInTool?: (name: string) => boolean;
   setActiveToolsByName?: (names: string[]) => Promise<void>;
-  restoreNonMCPToolPresentation?: (enabled: string[], mounted: string[]) => Promise<void>;
+  restoreNonMCPToolPresentation?: (enabled: string[], mounted: string[], registered: readonly string[]) => Promise<void>;
   sendPlanModeContext?: (options: { deliverAs: "steer" }) => Promise<void>;
   runModeExitTeardown?: (teardown: () => Promise<void>) => Promise<void>;
   abort?: (options?: { reason?: string }) => Promise<void>;
   getGoalModeState?: () => { enabled?: boolean } | undefined;
+  getVibeModeState?: () => { enabled?: boolean } | undefined;
   promptTemplates?: ReadonlyArray<{ name: string; description?: string }>;
   executeBash?: (
     command: string,
@@ -193,13 +210,11 @@ type LiveSession = QueueOwner & {
   ) => Promise<unknown>;
 };
 
-/** A journal entry, reduced to the fields `draftOf` reads. */
+/** The journal fields used to identify a historical ask. */
 type Entry = {
-  id?: string;
   parentId?: string | null;
   type?: string;
   message?: { role?: string; content?: unknown; toolName?: string; toolCallId?: string };
-  content?: unknown;
 };
 
 /** The SessionManager surface this file uses (typed read-only upstream). */
@@ -209,13 +224,13 @@ type Manager = {
   appendModeChange?: (mode: string, data?: Record<string, unknown>) => string;
   appendCustomEntry?: (customType: string, data?: unknown) => string;
   buildSessionContext?: () => { mode?: string; modeData?: Record<string, unknown>; models?: Record<string, unknown> };
-  getArtifactsDir?: () => string | undefined;
+  getArtifactsDir?: () => string | null | undefined;
   getCwd?: () => string;
   getSessionFile?: () => string | undefined;
   flush?: () => Promise<void>;
 };
 
-class PhoneError extends Error {}
+class PhoneError extends Error { }
 
 type PlanModel = { provider: string; id: string; name?: string };
 type PlanModelState = { model: PlanModel; thinkingLevel: string | undefined };
@@ -246,9 +261,75 @@ type HostNamespace = {
     getSessionSpawns: () => null;
     getPlanModeState: () => PlanState | undefined;
   }) => {
-    execute: (id: string, args: { questions: unknown[] } | { html: string }, signal: AbortSignal | undefined, update: undefined, context: unknown) => Promise<AskResult>;
+    execute: (id: string, args: AskInput, signal: AbortSignal | undefined, update: undefined, context: unknown) => Promise<AskResult>;
   };
 };
+
+type AskRecovery = { kind: "native" } | { kind: "converted"; html: string };
+
+function originalAskArguments(sm: Manager, entry: Entry): unknown {
+  const callId = entry.message?.toolCallId;
+  if (!callId) return undefined;
+  const seen = new Set<string>();
+  for (let parent = entry.parentId; parent && !seen.has(parent);) {
+    seen.add(parent);
+    const ancestor = sm.getEntry?.(parent);
+    if (!ancestor) break;
+    if (ancestor.type === "message" && ancestor.message?.role === "user") break;
+    if (ancestor.type === "message" && ancestor.message?.role === "assistant") {
+      const content = ancestor.message.content;
+      if (!Array.isArray(content)) break;
+      return content.find((part: unknown): part is { arguments: unknown } =>
+        !!part && typeof part === "object" && "type" in part && part.type === "toolCall" &&
+        "id" in part && part.id === callId && "name" in part && part.name === "ask" && "arguments" in part)?.arguments;
+    }
+    parent = ancestor.parentId;
+  }
+  return undefined;
+}
+
+const htmlEntities: Readonly<Record<string, string>> = {
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+};
+const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (character) => htmlEntities[character] ?? character);
+
+/** Match v19.1's legacyQuestionsHtml for hosts whose ask accepts only HTML. */
+function legacyQuestionsHtml(questions: unknown[]): string | undefined {
+  if (!questions.length) return undefined;
+  const fields: string[] = [];
+  for (const [index, question] of questions.entries()) {
+    if (!question || typeof question !== "object" || !("question" in question) || typeof question.question !== "string") return undefined;
+    const id = "id" in question ? question.id : undefined;
+    const name = escapeHtml(typeof id === "string" && id ? id : `q${index + 1}`);
+    const type = "multi" in question && question.multi === true ? "checkbox" : "radio";
+    const options = "options" in question && Array.isArray(question.options) ? question.options : [];
+    const recommended = "recommended" in question ? question.recommended : undefined;
+    const controls: string[] = [];
+    for (const [optionIndex, option] of options.entries()) {
+      const label = option && typeof option === "object" && "label" in option ? option.label : option;
+      if (typeof label !== "string") return undefined;
+      const text = escapeHtml(label);
+      const description = option && typeof option === "object" && "description" in option && typeof option.description === "string"
+        ? ` — ${escapeHtml(option.description)}` : "";
+      const checked = recommended === optionIndex ? " checked" : "";
+      controls.push(`<label><input type="${type}" name="${name}" value="${text}"${checked}> ${text}${description}</label>`);
+    }
+    const control = controls.length ? controls.join("") : `<textarea name="${name}"></textarea>`;
+    fields.push(`<fieldset><legend>${escapeHtml(question.question)}</legend>${control}</fieldset>`);
+  }
+  return `<form>${fields.join("")}</form>`;
+}
+
+function recoverHistoricalAsk(host: HostNamespace, input: unknown): AskRecovery | undefined {
+  if (host.recoverAskHtml) {
+    if (host.recoverAskHtml(input)) return { kind: "native" };
+    if (!input || typeof input !== "object" || !("questions" in input) || !Array.isArray(input.questions)) return undefined;
+    const html = legacyQuestionsHtml(input.questions);
+    return html ? { kind: "converted", html } : undefined;
+  }
+  if (host.recoverAskQuestions?.(input)?.length) return { kind: "native" };
+  return undefined;
+}
 
 /**
  * Native AgentSession expands the first template with a matching name.
@@ -287,12 +368,27 @@ export function fitQueueRemovalReply(reply: Reply, reqId: string, maxBytes = 64 
 
 const READ_ONLY_CONTROLS: Record<string, true> = {
   "pulse-prompt-config": true,
+  "pulse-session-controls": true,
   "pulse-model-mention-choices": true,
   "pulse-command-templates": true,
   "pulse-queue-state": true,
 };
 
-export default function ompPulseChild(pi: ExtensionAPI): void {
+type LoadSettingHandles = () => Promise<{ lookup: (id: string) => AnySetting | undefined }>;
+// Resolve inside the injected omp host. Standalone Node extension tests supply a fixture registry.
+const loadSettingHandles: LoadSettingHandles = () => import("@oh-my-pi/pi-coding-agent/config/registry");
+
+function validUsd(value: unknown): value is number | null {
+  return value === null || typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function capState(session: LiveSession, settings: Settings, warn: AnySetting | undefined, max: AnySetting | undefined) {
+  const spent = session.costGate?.spent;
+  if (!warn || !max || typeof spent !== "number" || !Number.isFinite(spent) || spent < 0) return undefined;
+  return { spent, warnCost: warn.get(settings) ?? null, maxCost: max.get(settings) ?? null };
+}
+
+export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettingHandles): void {
   pi.on("retry_fallback_applied", (event, ctx) => {
     // Native OMP records the model switch but not the recovery explanation.
     // Keep a non-prompt journal entry so returning readers can explain it.
@@ -334,7 +430,19 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
   let freshTransition = false;
   let lifecycle = 0;
   let activePlanSession: LiveSession | undefined;
-  let treeMovePending = false;
+  let treeMoveAbort: AbortController | undefined;
+  let capOverrides: {
+    sessionId: string; settings: Settings; warn: unknown; max: unknown; restore: () => void;
+  } | undefined;
+
+  const restoreCapsOnRebind = (context: ExtensionContext): void => {
+    const previous = capOverrides;
+    if (!previous || previous.sessionId === context.sessionManager.getSessionId()) return;
+    // Overrides live on the owner’s Settings instance, which may survive
+    // /new or /resume. Restore only what Pulse replaced before serving B.
+    capOverrides = undefined;
+    previous.restore();
+  };
 
   // `pi.pi` is typed as the whole package namespace; only these members are
   // used, and each is feature-detected before use.
@@ -363,8 +471,9 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
       modelFallback = null;
       for (let i = branch.length - 1; i >= 0; i--) {
         const entry = branch[i];
+        if (entry.type === "reset_boundary") break;
         if (entry.type !== "custom" || entry.customType !== "omp-pulse-model-fallback"
-            || !entry.data || typeof entry.data !== "object" || Array.isArray(entry.data)) continue;
+          || !entry.data || typeof entry.data !== "object" || Array.isArray(entry.data)) continue;
         const at = Date.parse(entry.timestamp);
         modelFallback = { ...entry.data, entryId: entry.id, ...(Number.isFinite(at) ? { at } : {}) };
         break;
@@ -382,6 +491,24 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     if (snapshot) ctx.ui.setStatus("omp-pulse-queue", JSON.stringify(snapshot));
   };
 
+  const watchOwnerState = (ctx: ExtensionContext, session: LiveSession, generation: number): void => {
+    // Session-switch hooks run before omp restores the destination thinking
+    // selector. Wait outside the hook so the transition can finish.
+    if (session.waitForSessionTransition) {
+      void session.waitForSessionTransition().then(() => {
+        if (generation === lifecycle) publishModelState(ctx, session);
+      }).catch((error: unknown) => {
+        if (generation === lifecycle) ctx.ui.notify(`Could not read restored thinking level: ${String(error)}`, "warning");
+      });
+    } else {
+      publishModelState(ctx, session);
+    }
+    unsubscribeQueue?.();
+    unsubscribeQueue = session.subscribe?.(event => {
+      if (event.type === "queue_update" && generation === lifecycle) publishQueueState(ctx, session);
+    });
+    publishQueueState(ctx, session);
+  };
 
   const requireMethods = <K extends keyof LiveSession>(session: LiveSession, ...names: K[]): void => {
     for (const name of names) {
@@ -389,6 +516,29 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
         throw new PhoneError("This omp version can't do that from the phone yet.");
       }
     }
+  };
+
+  const selectedTools = (session: LiveSession): ToolSelection => {
+    const getMounted = session.getMountedToolCommandNames ?? session.getMountedXdevToolNames;
+    if (typeof getMounted !== "function") {
+      throw new PhoneError("This omp version can't do that from the phone yet.");
+    }
+    return { enabled: session.getEnabledToolNames!(), mounted: getMounted.call(session) };
+  };
+
+  const snapshotTools = (session: LiveSession, tools: ToolSelection): ToolPresentation => ({
+    enabled: tools.enabled.filter((name) => !name.startsWith("mcp__")),
+    mounted: tools.mounted.filter((name) => !name.startsWith("mcp__")),
+    // The full registry distinguishes late extension tools, which should stay
+    // active, from existing tools that were enabled only during planning.
+    registered: session.getAllToolNames!(),
+  });
+
+  const restoreTools = (session: LiveSession, tools: ToolPresentation, purpose: "exit" | "approval"): Promise<void> => {
+    // Even when `read` was disabled, an execution turn must be able to open
+    // the approved artifact after the inline plan falls out of context.
+    const enabled = purpose === "approval" && !tools.enabled.includes("read") ? [...tools.enabled, "read"] : tools.enabled;
+    return session.restoreNonMCPToolPresentation!(enabled, tools.mounted, tools.registered);
   };
 
   // abort() stops the native loop synchronously, before its first await.
@@ -480,18 +630,17 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     ctx: ExtensionContext,
     session: LiveSession,
     persist: boolean,
-    options: { deferModelRestore?: boolean; preserveRestoredModel?: boolean } = {},
+    options: { deferModelRestore?: boolean; preserveRestoredModel?: boolean; approvedPlanFilePath?: string } = {},
   ): Promise<void> => {
     const memory = memoryFor(session);
     const state = session.getPlanModeState?.();
     const currentModel = modelState(session);
-    const tools = session.getEnabledToolNames!();
-    const mounted = session.getMountedXdevToolNames!();
+    const tools = selectedTools(session);
     const pending = memory.pending;
     session.setPlanModeState!(undefined);
     try {
       if (memory.saved) {
-        await session.restoreNonMCPToolPresentation!(memory.saved.enabled, memory.saved.mounted);
+        await restoreTools(session, memory.saved, options.approvedPlanFilePath ? "approval" : "exit");
       }
       memory.pending = undefined;
       if (memory.original && !options.deferModelRestore && !options.preserveRestoredModel) {
@@ -501,12 +650,12 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
       session.setPlanModeState!(state);
       memory.pending = pending;
       if (currentModel && (!sameModel(session.model, currentModel.model) ||
-          session.configuredThinkingLevel!() !== currentModel.thinkingLevel)) {
+        session.configuredThinkingLevel!() !== currentModel.thinkingLevel)) {
         try { await applyModel(session, currentModel); } catch (rollbackError) {
           (ui ?? ctx.ui).notify(`Could not restore planning model: ${String(rollbackError)}`, "warning");
         }
       }
-      try { await session.setActiveToolPresentation!(tools, mounted); } catch (rollbackError) {
+      try { await session.setActiveToolPresentation!(tools.enabled, tools.mounted); } catch (rollbackError) {
         (ui ?? ctx.ui).notify(`Could not restore planning tools: ${String(rollbackError)}`, "warning");
       }
       throw error;
@@ -515,7 +664,9 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     memory.saved = undefined;
     if (!options.deferModelRestore) memory.original = undefined;
     if (persist) {
-      manager(ctx).appendModeChange?.("none");
+      const path = options.approvedPlanFilePath;
+      if (path) session.setPlanReferencePath!(path);
+      manager(ctx).appendModeChange?.("none", path ? { approvedPlanFilePath: path } : undefined);
       await manager(ctx).flush?.().catch(() => undefined);
     }
   };
@@ -552,7 +703,7 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     // The native default-role preference doesn't override the saved reasoning
     // unless that role explicitly configures a different thinking level.
     if (original && sameModel(original.model, choice.model) &&
-        (!choice.explicitThinkingLevel || choice.thinkingLevel === original.thinkingLevel)) return undefined;
+      (!choice.explicitThinkingLevel || choice.thinkingLevel === original.thinkingLevel)) return undefined;
     return choice;
   };
 
@@ -589,21 +740,30 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
 
   const handleProposal = async (ctx: ExtensionContext, session: LiveSession, title: string): Promise<unknown> => {
     const proposalGeneration = lifecycle;
-    const reviewedSource = manager(ctx).getSessionFile?.();
+    const sm = manager(ctx);
+    const reviewedSource = sm.getSessionFile?.();
+    const requireCurrentProposal = () => {
+      if (proposalGeneration !== lifecycle || sm.getSessionFile?.() !== reviewedSource) {
+        throw new PhoneError("The planning session changed while approval was open. Review the plan again.");
+      }
+    };
     requireMethods(session, "preparePlanForReview");
     // Validates that the plan file exists and resolves the title; throws the
     // agent-facing ToolError itself when it does not.
     const review = await session.preparePlanForReview!(title);
+    requireCurrentProposal();
     const details = review?.details ?? {};
-    const state = session.getPlanModeState?.();
+    let state = session.getPlanModeState?.();
     const planFilePath = details.planFilePath || state?.planFilePath || DEFAULT_PLAN_FILE;
     const planTitle = details.title || title;
     if (state?.enabled && state.planFilePath !== planFilePath) {
       // The next planning turn must target the plan just reviewed.
-      session.setPlanModeState?.({ ...state, planFilePath });
-      manager(ctx).appendModeChange?.("plan", { planFilePath });
+      state = { ...state, planFilePath };
+      session.setPlanModeState?.(state);
+      sm.appendModeChange?.("plan", { planFilePath });
     }
     const preview = planPreview(await readPlan(ctx, planFilePath));
+    requireCurrentProposal();
     const ask = ui ?? ctx.ui;
     const choice = await scopedDialog(ask, () => ask.select(`Plan ready: ${planTitle}${preview ? `\n\n${preview}` : ""}`, [
       { label: APPROVE, description: "Leave plan mode and start the work" },
@@ -612,48 +772,42 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
       { label: KEEP_PLANNING, description: "Stay in plan mode; reply with changes" },
       { label: DISCARD, description: "Leave plan mode without running it" },
     ]));
-    const execution = choice === APPROVE || choice === APPROVE_COMPACT || choice === APPROVE_FRESH
-      ? await chooseExecution(session, ask) : undefined;
-    if (execution === null) {
-      return {
-        content: [{ type: "text", text: "Execution model selection cancelled. Stay in plan mode and wait for the user's next message." }],
-        details: { planFilePath, title: planTitle, planExists: true },
-      };
-    }
-    if ((choice === APPROVE || choice === APPROVE_COMPACT || choice === APPROVE_FRESH || choice === DISCARD) &&
-        (proposalGeneration !== lifecycle || manager(ctx).getSessionFile?.() !== reviewedSource)) {
-      throw new PhoneError("The planning session changed while approval was open. Review the plan again.");
+    requireCurrentProposal();
+    let execution: PlanRoleModel | undefined;
+    if (choice === APPROVE || choice === APPROVE_COMPACT || choice === APPROVE_FRESH) {
+      const selected = await chooseExecution(session, ask);
+      requireCurrentProposal();
+      if (selected === null) {
+        return {
+          content: [{ type: "text", text: "Execution model selection cancelled. Stay in plan mode and wait for the user's next message." }],
+          details: { planFilePath, title: planTitle, planExists: true },
+        };
+      }
+      execution = selected;
     }
     if (choice === APPROVE_FRESH) {
       requireMethods(session, "newSession", "switchSession", "prompt", "markPlanReferenceSent",
         "markPlanInternalAbortPending", "clearPlanInternalAbortPending", "abort", "setPlanReferencePath");
-      const sm = manager(ctx);
-      const source = sm.getSessionFile?.();
+      const source = reviewedSource;
       const original = memoryFor(session).original ?? modelState(session);
       const content = await readPlan(ctx, planFilePath);
+      requireCurrentProposal();
       if (!source || !sm.getArtifactsDir?.() || !original || !state || !content || typeof ask.confirm !== "function") {
         throw new PhoneError("Fresh-context approval is unavailable: the original session and durable plan must be accessible.");
       }
       if (typeof session.queuedMessageCount !== "number" || session.queuedMessageCount > 0) {
         throw new PhoneError("Finish or remove queued messages before approving a plan with fresh context.");
       }
-      if (proposalGeneration !== lifecycle || source !== reviewedSource || freshAfterTurn) {
-        throw new PhoneError("The planning session changed while approval was open. Review the plan again.");
-      }
+      if (freshAfterTurn) throw new PhoneError("Fresh-context approval is already in progress.");
       if (!await ask.confirm("omp-pulse-plan-transition",
         `omp-pulse:${JSON.stringify({ phase: "probe", from: source, to: source })}`, { timeout: 10000 })) {
         throw new PhoneError("This daemon cannot safely follow a fresh planning session. No work was started.");
       }
-      if (proposalGeneration !== lifecycle || sm.getSessionFile?.() !== source) {
-        throw new PhoneError("The planning session changed while approval was open. Review the plan again.");
-      }
+      requireCurrentProposal();
       freshAfterTurn = {
         session, ctx, path: planFilePath, source, content, execution, original,
         state: { ...state },
-        tools: memoryFor(session).saved ?? {
-          enabled: session.getEnabledToolNames!().filter((name) => !name.startsWith("mcp__")),
-          mounted: session.getMountedXdevToolNames!().filter((name) => !name.startsWith("mcp__")),
-        },
+        tools: memoryFor(session).saved ?? snapshotTools(session, selectedTools(session)),
       };
       const pending = freshAfterTurn;
       pending.stopped = stopForApproval(session, ask, () => {
@@ -680,11 +834,10 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
       };
     }
     if (choice === APPROVE_COMPACT) {
-      requireMethods(session, "abort", "markPlanInternalAbortPending", "clearPlanInternalAbortPending");
-      await tearDown(ctx, session, true, { deferModelRestore: true });
-      // Pinned before compaction so the plan is re-inlined on the next prompt
-      // (AgentSession's plan reference), as the TUI does.
-      session.setPlanReferencePath?.(planFilePath);
+      requireMethods(session, "abort", "markPlanInternalAbortPending", "clearPlanInternalAbortPending", "setPlanReferencePath");
+      // Pin before compaction, so the approved plan remains available after
+      // compaction or a respawn even if the original plan prompt is gone.
+      await tearDown(ctx, session, true, { deferModelRestore: true, approvedPlanFilePath: planFilePath });
       compactAfterTurn = { session, path: planFilePath, execution };
       const pending = compactAfterTurn;
       pending.stopped = stopForApproval(session, ask, () => {
@@ -733,27 +886,31 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     options: { persist: boolean; planFilePath?: string; preserveRestoredModel?: boolean },
   ): Promise<void> => {
     if (planEnabled(session)) return;
-    requireMethods(session, "setPlanModeState", "setPlanProposalHandler", "getEnabledToolNames",
-      "getMountedXdevToolNames", "setActiveToolsByName", "setActiveToolPresentation",
+    requireMethods(session, "getPlanModeState", "setPlanModeState", "setPlanProposalHandler", "preparePlanForReview",
+      "getEnabledToolNames", "getAllToolNames", "hasBuiltInTool", "setActiveToolsByName", "setActiveToolPresentation",
       "restoreNonMCPToolPresentation", "configuredThinkingLevel", "resolveRoleModelWithThinking",
       "setModelTemporary", "setThinkingLevel", "getRoleModelCycle", "applyRoleModel");
     if (session.isStreaming) requireMethods(session, "sendPlanModeContext");
-    if (session.getGoalModeState?.()?.enabled) {
-      throw new PhoneError("Finish or pause the goal first.");
+    if (session.getGoalModeState?.()?.enabled || manager(ctx).buildSessionContext?.()?.mode === "goal_paused") {
+      throw new PhoneError("Exit goal mode first.");
     }
+    if (session.getVibeModeState?.()?.enabled) throw new PhoneError("Exit vibe mode first.");
     const memory = memoryFor(session);
     const resolved = options.preserveRestoredModel ? undefined : session.resolveRoleModelWithThinking!("plan");
     const original = resolved?.model ? modelState(session) : undefined;
     const planFilePath = options.planFilePath || session.getPlanReferencePath?.() || DEFAULT_PLAN_FILE;
-    const previousTools = session.getEnabledToolNames!();
-    const previousMounted = session.getMountedXdevToolNames!();
-    // The plan prompt drafts the plan with `write` and approval itself is a
-    // `write` to xd://propose; only the BUILT-IN write qualifies (a shadowing
-    // extension tool would bypass plan mode's read-only guard).
-    const planTools = session.hasBuiltInTool?.("write") ? ["write"] : [];
+    const previousTools = selectedTools(session);
+    const saved = snapshotTools(session, previousTools);
+    const planTools = previousTools.enabled.filter((name) => name !== "write");
+    // A shadowing extension tool bypasses omp's built-in write guard (#14030).
+    if (session.hasBuiltInTool!("write")) planTools.push("write");
+    else if (previousTools.enabled.includes("write")) {
+      (ui ?? ctx.ui).notify("Plan mode: the extension's `write` tool is disabled while planning.", "warning");
+    }
     const previousState = session.getPlanModeState?.();
-    // State before tools: under Code Mode the direct surface keeps `write`
-    // only while plan mode says it needs it (TUI ordering).
+    // Apply mode before selection. omp 19.1 presents `propose` automatically:
+    // a command in the existing built-in Bash or a top-level tool without it.
+    // omp 18.22 uses the active built-in `write` to submit via xd://propose.
     session.setPlanModeState!({
       enabled: true,
       planFilePath,
@@ -761,15 +918,12 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
       reentry: memory.entered,
     });
     try {
-      await session.setActiveToolsByName!([...new Set([...previousTools, ...planTools])]);
+      await session.setActiveToolsByName!(planTools);
     } catch (error) {
       session.setPlanModeState!(previousState);
       throw error;
     }
-    memory.saved = {
-      enabled: previousTools.filter((name) => !name.startsWith("mcp__")),
-      mounted: previousMounted.filter((name) => !name.startsWith("mcp__")),
-    };
+    memory.saved = saved;
     session.setPlanProposalHandler!((title) => handleProposal(ctx, session, title));
     activePlanSession = session;
     memory.pending = undefined;
@@ -804,35 +958,33 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
    * branch, so the live session is made to agree with it whenever the
    * branch or the session changes: a respawned child, a switch, a tree move.
    */
-  const reconcile = async (_event: unknown, ctx: ExtensionContext): Promise<void> => {
+  const reconcile = async (event: { type: string }, ctx: ExtensionContext): Promise<void> => {
     ui = ctx.ui;
-    if (freshTransition) return;
+    const cleared = event.type === "session_clear";
     const agent = ctx.agent;
     if (agent && agent.kind !== "main") return;
-    lifecycle++;
-    compactAfterTurn = undefined;
-    runAfterTurn = undefined;
-    freshAfterTurn = undefined;
     try {
+      // Even a fresh-context plan transition rebinds the spending limits,
+      // although it handles plan and model state itself.
+      restoreCapsOnRebind(ctx);
+      if (freshTransition && !cleared) return;
+      lifecycle++;
+      compactAfterTurn = undefined;
+      runAfterTurn = undefined;
+      freshAfterTurn = undefined;
+      if (cleared) treeMoveAbort?.abort();
       const session = liveSession(ctx);
-      const generation = lifecycle;
-      // omp awaits session_switch hooks *before* restoring the destination's
-      // thinking selector. Wait outside the hook: awaiting here would deadlock
-      // the switch, and reading here cached the departing default (often Medium).
-      if (session.waitForSessionTransition) {
-        void session.waitForSessionTransition().then(() => {
-          if (generation === lifecycle) publishModelState(ctx, session);
-        }).catch((error: unknown) => {
-          if (generation === lifecycle) ctx.ui.notify(`Could not read restored thinking level: ${String(error)}`, "warning");
-        });
-      } else {
-        publishModelState(ctx, session);
+      if (cleared) {
+        // A context clear keeps the current model and plan mode, unlike a
+        // switch. Only work waiting on the discarded turns is invalidated.
+        if (treeMoveAbort) session.abortBranchSummary?.();
+        const memory = planMemory.get(session);
+        if (memory && planEnabled(session)) memory.pending = undefined;
+        else planMemory.delete(session);
+        watchOwnerState(ctx, session, lifecycle);
+        return;
       }
-      unsubscribeQueue?.();
-      unsubscribeQueue = session.subscribe?.(event => {
-        if (event.type === "queue_update" && generation === lifecycle) publishQueueState(ctx, session);
-      });
-      publishQueueState(ctx, session);
+      watchOwnerState(ctx, session, lifecycle);
       const context = manager(ctx).buildSessionContext?.();
       if (!context) return;
       // Native lifecycle restoration already selected the destination journal's
@@ -894,10 +1046,7 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     let reserved = true;
     let dispatched = false;
     const planningModel = modelState(session);
-    const planningTools = {
-      enabled: session.getEnabledToolNames!(),
-      mounted: session.getMountedXdevToolNames!(),
-    };
+    const planningTools = selectedTools(session);
     try {
       if (generation !== lifecycle || sm.getSessionFile?.() !== source || session.isStreaming) return;
       if (session.queuedMessageCount !== 0) {
@@ -924,13 +1073,13 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
       await writeFile(planFile, fresh.content, "utf8");
       session.setPlanModeState!(undefined);
       session.setPlanProposalHandler!(null);
-      const tools = fresh.tools.enabled.includes("read") ? fresh.tools.enabled : [...fresh.tools.enabled, "read"];
-      await session.restoreNonMCPToolPresentation!(tools, fresh.tools.mounted);
+      await restoreTools(session, fresh.tools, "approval");
       await applyModel(session, fresh.original);
       // Unlike the keep-context path, a failed executor change MUST NOT
       // dispatch work with a different model.
       if (fresh.execution) await session.applyRoleModel!(fresh.execution);
       session.setPlanReferencePath!(planPath);
+      sm.appendModeChange?.("none", { approvedPlanFilePath: planPath });
       sm.appendCustomEntry?.("omp-pulse-approved-plan", {
         sourceSession: source, sourcePlanPath: fresh.path, planFilePath: planPath,
       });
@@ -939,12 +1088,11 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
         throw new PhoneError("The daemon could not follow the new execution session.");
       }
       reserved = false;
-      memoryFor(session).pending = undefined;
-      memoryFor(session).original = undefined;
-      memoryFor(session).saved = undefined;
+      planMemory.delete(session);
       activePlanSession = session;
       lifecycle++;
       freshTransition = false;
+      watchOwnerState(ctx, session, lifecycle);
       session.markPlanReferenceSent!();
       dispatched = true;
       await session.prompt!([
@@ -1000,14 +1148,13 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
         if (run?.session === session) {
           runAfterTurn = undefined;
           const memory = memoryFor(session);
-          await tearDown(run.ctx, session, true, { deferModelRestore: true });
+          await tearDown(run.ctx, session, true, { deferModelRestore: true, approvedPlanFilePath: run.path });
           if (generation !== lifecycle) return;
           if (run.original) await applyModel(session, run.original);
           if (generation !== lifecycle) return;
           if (run.execution) await session.applyRoleModel!(run.execution);
           if (generation !== lifecycle || session.isStreaming) return;
           memory.original = undefined;
-          session.setPlanReferencePath!(run.path);
           await session.prompt!(`Plan approved at ${run.path}. Execute it now. The planning discussion has been preserved.`, { synthetic: true });
           return;
         }
@@ -1059,26 +1206,32 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
   pi.on("session_switch", reconcile);
   pi.on("session_branch", reconcile);
   pi.on("session_tree", reconcile);
+  pi.on("session_clear", reconcile);
   pi.on("session_shutdown", () => {
+    capOverrides?.restore();
+    capOverrides = undefined;
     ++lifecycle;
     unsubscribeQueue?.();
     unsubscribeQueue = undefined;
   });
 
-  const textOf = (content: unknown): string | undefined => {
-    if (typeof content === "string") return content;
-    if (!Array.isArray(content)) return undefined;
-    return content
-      .filter((part) => part && typeof part === "object" && part.type === "text" && typeof part.text === "string")
-      .map((part) => part.text as string)
-      .join("");
-  };
-
-  /** The prompt the TUI would put back in the editor for a rewound user turn. */
-  const draftOf = (entry: Entry): string | undefined => {
-    if (entry?.type === "message" && entry.message?.role === "user") return textOf(entry.message.content);
-    if (entry?.type === "custom_message") return textOf(entry.content);
-    return undefined;
+  const askReopen = (ctx: ExtensionContext, session: LiveSession, sm: Manager, entry: Entry) => {
+    requireMethods(session, "buildAskReanswerContext", "resumeAfterAskReanswer");
+    if (!host?.AskTool || (!host.recoverAskHtml && !host.recoverAskQuestions) || !session.settings ||
+      typeof sm.getCwd !== "function" || typeof sm.getSessionFile !== "function") {
+      throw new PhoneError("Re-answering questions is unavailable in this omp version.");
+    }
+    // Native navigateTree falls through to an ordinary move if recovery fails.
+    // Prove the matching call before probing, and don't probe converted input.
+    const recovery = recoverHistoricalAsk(host, originalAskArguments(sm, entry));
+    if (!recovery) throw new PhoneError("The original question is unavailable; no branch was changed.");
+    const tool = new host.AskTool({
+      cwd: sm.getCwd(), hasUI: true, settings: session.settings,
+      getSessionFile: () => sm.getSessionFile?.() ?? null,
+      getSessionSpawns: () => null,
+      getPlanModeState: () => session.getPlanModeState?.(),
+    });
+    return { recovery, tool, context: session.buildAskReanswerContext!(ctx.ui) };
   };
 
   const handlers: Record<string, (args: Record<string, unknown>, ctx: ExtensionCommandContext) => Promise<Reply>> = {
@@ -1097,6 +1250,53 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     "pulse-queue-promote": async (args, ctx) => {
       if (typeof args.itemId !== "string" || !args.itemId) throw new PhoneError("Choose the queued message again.");
       return { promoted: queueAccess.promote(liveSession(ctx), args.itemId) };
+    },
+    "pulse-session-controls": async (_args, ctx) => {
+      const { lookup } = await loadHandles();
+      const session = liveSession(ctx);
+      const settings = session.settings as unknown as Settings | undefined;
+      const target = session.getPrewalkState?.()?.target;
+      const prewalk = session.getPrewalkState
+        ? target ? { target: `${target.provider}/${target.id}` } : null
+        : undefined;
+      return {
+        cost: settings && capState(session, settings, lookup("session.warnCost"), lookup("session.maxCost")),
+        cacheWarming: settings && lookup("providers.cacheWarming")?.get(settings),
+        advisor: session.isAdvisorEnabled && session.formatAdvisorStatus
+          ? { enabled: session.isAdvisorEnabled(), status: session.formatAdvisorStatus() }
+          : undefined,
+        prewalk,
+      };
+    },
+    "pulse-cost-caps": async ({ warnCost, maxCost }, ctx) => {
+      if (!validUsd(warnCost) || !validUsd(maxCost) || warnCost !== null && maxCost !== null && warnCost > maxCost)
+        throw new PhoneError("Enter positive USD amounts, with Warn at no higher than Stop at, or leave a field blank.");
+      const sessionId = ctx.sessionManager.getSessionId();
+      const { lookup } = await loadHandles();
+      if (sessionId !== ctx.sessionManager.getSessionId()) throw new PhoneError("The conversation changed before the limits could be applied.");
+      const session = liveSession(ctx);
+      const settings = session.settings as unknown as Settings | undefined;
+      const warn = lookup("session.warnCost");
+      const max = lookup("session.maxCost");
+      if (!settings || !warn || !max || !capState(session, settings, warn, max))
+        throw new PhoneError("Spending limits aren’t available in this omp version.");
+      if (capOverrides && (capOverrides.sessionId !== sessionId || capOverrides.settings !== settings)) {
+        capOverrides.restore();
+        capOverrides = undefined;
+      }
+      const originalWarn = capOverrides ? capOverrides.warn : warn.provenance(settings) === "runtime" ? warn.get(settings) : undefined;
+      const originalMax = capOverrides ? capOverrides.max : max.provenance(settings) === "runtime" ? max.get(settings) : undefined;
+      const baseline = capOverrides ?? {
+        sessionId, settings, warn: originalWarn, max: originalMax,
+        restore: () => {
+          warn.override(settings, originalWarn);
+          max.override(settings, originalMax);
+        },
+      };
+      warn.override(settings, warnCost ?? baseline.warn);
+      max.override(settings, maxCost ?? baseline.max);
+      capOverrides = warnCost !== null || maxCost !== null ? baseline : undefined;
+      return { cost: capState(session, settings, warn, max) };
     },
     "pulse-prompt-config": async (_args, ctx) => {
       const session = liveSession(ctx);
@@ -1123,23 +1323,28 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
         { id: "workflow", word: "workflowz", hue: [30, 150], requires: ["task", "eval"] },
         { id: "jevify", word: "jevify", hue: [300, 420], requires: ["eval"] },
       ];
-      return { fastModeTier, magicKeywords: definitions
-        .filter((keyword) => enabled(keyword.id) && keyword.requires.every((tool) => tools.includes(tool)))
-        .map(({ id, word, hue }) => ({ id, word, hue })) };
+      return {
+        fastModeTier, magicKeywords: definitions
+          .filter((keyword) => enabled(keyword.id) && keyword.requires.every((tool) => tools.includes(tool)))
+          .map(({ id, word, hue }) => ({ id, word, hue }))
+      };
     },
     "pulse-model-mention-choices": async (_args, ctx) => {
       const session = liveSession(ctx);
+      const resolveMention = session.resolveModelMention ?? session.findMentionableModel;
       if (!Array.isArray(session.scopedModels) || typeof session.modelRegistry?.getAvailable !== "function" ||
-          typeof session.findMentionableModel !== "function") {
+        typeof resolveMention !== "function") {
         throw new PhoneError("Model mention choices are unavailable in this omp version.");
       }
       const models = session.scopedModels.length
         ? session.scopedModels.map(({ model }) => model) : session.modelRegistry.getAvailable();
-      return { choices: models.flatMap((model) => {
-        const selector = `${model.provider}/${model.id}`;
-        return session.findMentionableModel!(selector)
-          ? [{ selector, name: model.name || model.id, provider: model.provider }] : [];
-      }) };
+      return {
+        choices: models.flatMap((model) => {
+          const selector = `${model.provider}/${model.id}`;
+          return resolveMention.call(session, selector)
+            ? [{ selector, name: model.name || model.id, provider: model.provider }] : [];
+        })
+      };
     },
     "pulse-plan": async (args, ctx) => {
       const session = liveSession(ctx);
@@ -1167,51 +1372,15 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
       if (typeof sm.appendCustomEntry !== "function" || typeof sm.flush !== "function") {
         throw new PhoneError("This omp version can't persist a tree move from the phone.");
       }
-      const isAsk = entry.type === "message" && entry.message?.role === "toolResult" && entry.message.toolName === "ask";
-      if (isAsk) {
-        requireMethods(session, "buildAskReanswerContext", "resumeAfterAskReanswer");
-        // omp 18.18.3 replaced `recoverAskQuestions` with `recoverAskHtml`;
-        // requiring the old name made every re-answer fail as unsupported.
-        const recover = host?.recoverAskHtml ?? host?.recoverAskQuestions;
-        if (!host?.AskTool || typeof recover !== "function" || !session.settings ||
-            typeof sm.getCwd !== "function" || typeof sm.getSessionFile !== "function") {
-          throw new PhoneError("Re-answering questions is unavailable in this omp version.");
-        }
-        // Native navigateTree falls through to an ordinary move if recovery
-        // fails. Prove the matching call first, so missing questions never move.
-        let parent = entry.parentId;
-        const seen = new Set<string>();
-        let recovered: unknown;
-        while (parent && !seen.has(parent)) {
-          seen.add(parent);
-          const ancestor = sm.getEntry?.(parent);
-          if (!ancestor) break;
-          if (ancestor.type === "message" && ancestor.message?.role === "user") break;
-          if (ancestor.type === "message" && ancestor.message?.role === "assistant") {
-            const content = ancestor.message.content;
-            if (Array.isArray(content)) {
-              const call: unknown = content.find((part: unknown) => {
-                if (!part || typeof part !== "object") return false;
-                const candidate = part as Record<string, unknown>;
-                return candidate.type === "toolCall" && candidate.id === entry.message?.toolCallId && candidate.name === "ask";
-              });
-              if (call && typeof call === "object" && "arguments" in call) recovered = recover(call.arguments);
-            }
-            break;
-          }
-          parent = ancestor.parentId;
-        }
-        if (Array.isArray(recovered) ? !recovered.length : !recovered) {
-          throw new PhoneError("The original question is unavailable; no branch was changed.");
-        }
-      }
+      const ask = entry.type === "message" && entry.message?.role === "toolResult" && entry.message.toolName === "ask"
+        ? askReopen(ctx, session, sm, entry) : undefined;
       const options: TreeOptions = {
         summarize: args.summarize === true,
         ...(typeof args.customInstructions === "string" ? { customInstructions: args.customInstructions } : {}),
-        ...(isAsk ? { allowAskReopen: true } : {}),
+        ...(ask ? { allowAskReopen: true } : {}),
       };
-      treeMovePending = true;
       const abort = new AbortController();
+      treeMoveAbort = abort;
       const closeCancelChannel = new AbortController();
       let cancelWait: Promise<void> | undefined;
       try {
@@ -1227,25 +1396,25 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
           });
         // The public ctx wrapper forwards only summarize in OMP 18.8.6.
         // Use the feature-detected native API for full native tree semantics.
-        let result = await session.navigateTree!(entryId, options);
-        if (result.reopenAsk && abort.signal.aborted) return { cancelled: true };
-        if (result.reopenAsk) {
+        let result: TreeResult;
+        if (ask) {
+          let input: AskInput;
+          if (ask.recovery.kind === "converted") {
+            input = { html: ask.recovery.html };
+          } else {
+            const probe = await session.navigateTree!(entryId, options);
+            if (probe.cancelled || probe.aborted) return { cancelled: true, ...(probe.aborted ? { aborted: true } : {}) };
+            const reopen = probe.reopenAsk;
+            if (reopen?.html) input = { html: reopen.html };
+            else if (reopen?.questions?.length) input = { questions: reopen.questions };
+            else throw new PhoneError("Could not re-open the original question.");
+          }
+          if (abort.signal.aborted) return { cancelled: true };
           let answer: AskResult;
           try {
-            const AskTool = host!.AskTool!;
-            const tool = new AskTool({
-              cwd: sm.getCwd!(), hasUI: true, settings: session.settings!,
-              getSessionFile: () => sm.getSessionFile!() ?? null,
-              getSessionSpawns: () => null,
-              getPlanModeState: () => session.getPlanModeState?.(),
-            });
-            const reopen = result.reopenAsk;
-            const args = typeof reopen.html === "string" ? { html: reopen.html } : { questions: reopen.questions ?? [] };
-            // A form re-answer raises one dialog per field over RPC; the scope
-            // lets the daemon retire every answered one when this returns,
-            // instead of leaving them waiting until the next turn ends.
-            answer = await scopedDialog(ctx.ui, () => tool.execute("tree-reanswer", args,
-              abort.signal, undefined, session.buildAskReanswerContext!(ctx.ui)));
+            // omp 19.1 sends a single form; earlier RPC hosts can use several
+            // field dialogs. Retire them all when the standalone tool settles.
+            answer = await scopedDialog(ctx.ui, () => ask.tool.execute("tree-reanswer", input, abort.signal, undefined, ask.context));
           } catch (error) {
             if (error instanceof Error && (error.name === "ToolAbortError" || error.name === "AbortError")) {
               return { cancelled: true };
@@ -1255,16 +1424,19 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
           if (answer.details?.chatRedirect) {
             return { cancelled: true, error: "Choose an option or type a custom answer; chat redirect cannot re-answer a historical question." };
           }
+          if (answer.isError) throw new PhoneError("The original question could not be re-opened; no branch was changed.");
           if (abort.signal.aborted) return { cancelled: true };
           if (!ctx.isIdle()) return { cancelled: true, error: "The agent started while the question was open; stop it before re-answering." };
           result = await session.navigateTree!(entryId, { ...options, reanswerAskResult: answer });
+        } else {
+          result = await session.navigateTree!(entryId, options);
         }
         if (result.cancelled || result.aborted) return { cancelled: true, ...(result.aborted ? { aborted: true } : {}) };
         // A physical metadata-only entry keeps the selected leaf on reload.
         sm.appendCustomEntry(GOTO_MARKER, { targetId: entryId });
         await sm.flush();
         if (result.askReanswerCommitted) session.resumeAfterAskReanswer!();
-        const editorText = result.editorText ?? (!isAsk ? draftOf(entry) : undefined);
+        const editorText = result.editorText;
         return {
           cancelled: false,
           ...(result.askReanswerCommitted ? { askReanswerCommitted: true } : {}),
@@ -1272,7 +1444,7 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
         };
       } finally {
         closeCancelChannel.abort();
-        treeMovePending = false;
+        treeMoveAbort = undefined;
         await cancelWait;
       }
     },
@@ -1317,6 +1489,30 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     },
   };
 
+  // This command can write project settings. Only the daemon’s isolated,
+  // explicitly flagged project-role writer may load it, never a phone chat.
+  if (process.env.OMP_PULSE_PROJECT_ROLES === "1") {
+    handlers["pulse-project-model-roles"] = async ({ roles }, ctx) => {
+      const settings = liveSession(ctx).settings;
+      if (!settings?.setProjectModelRole || !settings.clearProjectModelRole || !settings.flush)
+        throw new PhoneError("Project model roles aren’t writable in this omp version.");
+      if (!roles || typeof roles !== "object" || Array.isArray(roles))
+        throw new PhoneError("Pass a model role map.");
+      const changes = Object.entries(roles);
+      for (const [role, model] of changes) {
+        if (!role.trim() || role === "__proto__" || role === "prototype" || role === "constructor" ||
+          (model !== null && (typeof model !== "string" || !model.trim())))
+          throw new PhoneError("Use a role name and a model selector, or unset the role.");
+      }
+      for (const [role, model] of changes) {
+        if (typeof model === "string") settings.setProjectModelRole(role, model);
+        else settings.clearProjectModelRole(role);
+      }
+      await settings.flush();
+      return {};
+    };
+  }
+
   for (const [name, run] of Object.entries(handlers)) {
     pi.registerCommand(name, {
       description: "omp-pulse phone control (internal)",
@@ -1327,7 +1523,7 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
         const reqId = space === -1 ? trimmed : trimmed.slice(0, space);
         let reply: Reply;
         try {
-          if (treeMovePending && !Object.hasOwn(READ_ONLY_CONTROLS, name)) {
+          if (treeMoveAbort && !Object.hasOwn(READ_ONLY_CONTROLS, name)) {
             throw new PhoneError("Finish or cancel the current tree move first.");
           }
           const payload = space === -1 ? {} : JSON.parse(trimmed.slice(space + 1));

@@ -25,6 +25,7 @@ const models = [
 const history = [{ id: 'turn', role: 'assistant', parts: [], contextSnapshot: { promptTokens: 95000 } }];
 let stateResponse = {};
 DaemonApi.prototype.getAvailableModels = path => new Promise((resolve, reject) => catalogues.push({ path, resolve, reject }));
+DaemonApi.prototype.getModelPicker = async () => null;
 DaemonApi.prototype.getRecentModels = async () => [];
 DaemonApi.prototype.getState = async (...args) => { stateCalls.push(args); return stateResponse; };
 DaemonApi.prototype.setModel = async (...args) => { mutations.push(args); };
@@ -73,7 +74,8 @@ async function fixture(t, { strict = false } = {}) {
   });
   assert.equal(f.catalogues.length, 1);
   assert.equal(f.catalogues[0].path, '/synthetic/session');
-  return { ...f, w,
+  return {
+    ...f, w,
     patch: patch => f.act(async () => f.store.getState().setSessionModel(patch)),
     finish: (index = 0, models = f.models) => f.act(async () => f.catalogues[index].resolve(models)),
     render: show => f.act(async () => mounted.render(show)),
@@ -287,8 +289,10 @@ test('derived context uses only a usable newest assistant snapshot, ignoring tra
     assert.equal(f.selectContextPercent({ ...state, messages }), undefined, String(promptTokens));
   }
   const newest = { id: 'newest', role: 'assistant', parts: [], contextSnapshot: { promptTokens: 40000 } };
-  assert.equal(f.selectContextPercent({ ...state, messages: [...f.history, newest,
-    { id: 'user', role: 'user', parts: [] }, { id: 'tool', role: 'tool', parts: [] }] }), 40);
+  assert.equal(f.selectContextPercent({
+    ...state, messages: [...f.history, newest,
+    { id: 'user', role: 'user', parts: [] }, { id: 'tool', role: 'tool', parts: [] }]
+  }), 40);
   assert.equal(f.selectContextPercent({ ...state, sessionModel: { model: 'unknown-model' } }), undefined);
   assert.equal(f.selectContextPercent({ ...state, sessionModel: { ...state.sessionModel, ctxPercent: 12 } }), 12);
   assert.equal(f.selectContextPercent({ ...state, sessionModel: { ...state.sessionModel, ctxPercent: 0 } }), 0);

@@ -129,9 +129,8 @@ export function EditResendSheet({
     } catch (e) {
       if (!current()) return;
       if (isOwnershipError(e)) {
-        // `humanizeDaemonError` strips the guard's pid/command line and shows
-        // WHY automatic sharing failed; the raw message here used to be shown
-        // verbatim whenever it merely mentioned "collab", boilerplate and all.
+        // `humanizeDaemonError` strips the guard's pid/command line; the raw
+        // message here used to be shown verbatim, boilerplate and all.
         showBanner(humanizeDaemonError(e), "warn");
       } else {
         showToast(humanizeDaemonError(e), "error");

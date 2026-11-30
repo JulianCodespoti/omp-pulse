@@ -119,6 +119,25 @@ fn apply_lean_js_env(cmd: &mut std::process::Command, inherited: impl Fn(&str) -
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EphemeralPurpose {
+    Read,
+    ProjectRoles,
+}
+
+fn configure_project_role_writer(
+    command: &mut tokio::process::Command,
+    purpose: Option<EphemeralPurpose>,
+) {
+    let writer = purpose == Some(EphemeralPurpose::ProjectRoles);
+    // Ordinary children may be reachable from Control devices. Override even
+    // an inherited value so only this unroutable child advertises the writer.
+    command.env("OMP_PULSE_PROJECT_ROLES", if writer { "1" } else { "0" });
+    if writer {
+        command.args(["--no-session", "--no-extensions"]);
+    }
+}
+
 /// The argument list of every `omp` child this module spawns.
 ///
 /// `rpc-ui`, not `rpc`: only rpc-ui gives the agent a UI (omp main.ts
@@ -202,6 +221,10 @@ fn child_settings_overlay(state_dir: &Path) -> Option<std::path::PathBuf> {
 
 impl ChildManager {
     pub(super) async fn do_open(&self, session_path: &str) -> Result<(), String> {
+        // The browser owns these even when no current process can be found.
+        if crate::sessions::jsonl::parse_header(Path::new(session_path)).is_chrome() {
+            return Err("This conversation belongs to the Chrome side panel.".to_string());
+        }
         // Guard: refuse to spawn a NEW writer for a session file another omp
         // process (typically the desktop TUI) has open — its whole-file
         // rewrite would silently destroy entries we append. Our own live
@@ -216,7 +239,7 @@ impl ChildManager {
         // through its extension owns it even when no guard layer can see it
         // (a TUI that /resume'd holds no fd and carries no path in argv).
         // Every write path (prompt, prewarm, open) funnels through here.
-        if let Some(pid) = crate::omp::bridge::live_pid(session_path) {
+        if let Some(pid) = crate::omp::desktop::live_pid(session_path) {
             return Err(format!(
                 "session_owned_by_terminal: session is open in omp on the desktop (pid {pid}); the phone drives it through that process"
             ));
@@ -294,7 +317,7 @@ impl ChildManager {
                 .await
             {
                 Ok(_) => {}
-                Err(e) => warn!("set_subagent_subscription failed (non-fatal): {e}"),
+                Err(_) => warn!("set_subagent_subscription failed (non-fatal)"),
             }
             let switch = |extra: Value| {
                 let mut params = json!({ "sessionPath": session_path });
@@ -368,13 +391,11 @@ impl ChildManager {
         }
     }
 
-    /// Opt in to omp's structured `ask` dialog (all questions in one
-    /// `extension_ui_request` with `method:"ask"`, answered by one `answers`
-    /// reply). Without it an `--mode rpc-ui` child still asks, but as one
-    /// select per question with a "Done" pick for multi-select. Best-effort:
-    /// an omp that refuses keeps that fallback, which the phone also answers.
+    /// Older extensions can request the structured `ask` dialog by opt-in.
+    /// omp 19.1's ask tool emits a native form regardless of this setting;
+    /// older ask tools can still send their `select` / `input` field prompts.
     pub(super) async fn enable_ask_dialog(&self, child: &Arc<Child>) {
-        if let Err(e) = self
+        if self
             .rpc_on(
                 child,
                 "set_ask_dialog",
@@ -382,8 +403,9 @@ impl ChildManager {
                 SUBSCRIBE_TIMEOUT,
             )
             .await
+            .is_err()
         {
-            warn!("set_ask_dialog failed (non-fatal): {e}");
+            warn!("set_ask_dialog failed (non-fatal)");
         }
     }
 
@@ -398,7 +420,9 @@ impl ChildManager {
                 .get(session)
                 .is_some_and(|current| !Arc::ptr_eq(current, child))
         {
-            return Err("agent process ended or session route changed during boot".to_string());
+            return Err(child.boot_failure.get().cloned().unwrap_or_else(|| {
+                "agent process ended or session route changed during boot".to_string()
+            }));
         }
         let Some(owner) = &child.physical else {
             return Err("unregistered child cannot publish a session route".to_string());
@@ -431,8 +455,25 @@ impl ChildManager {
         cwd: &str,
         reserved: Reservation,
     ) -> Result<(Arc<Child>, ephemeral::RequestScope), String> {
+        self.spawn_ephemeral_for(cwd, reserved, EphemeralPurpose::Read)
+    }
+
+    pub(super) fn spawn_project_role_writer(
+        &self,
+        cwd: &str,
+        reserved: Reservation,
+    ) -> Result<(Arc<Child>, ephemeral::RequestScope), String> {
+        self.spawn_ephemeral_for(cwd, reserved, EphemeralPurpose::ProjectRoles)
+    }
+
+    fn spawn_ephemeral_for(
+        &self,
+        cwd: &str,
+        reserved: Reservation,
+        purpose: EphemeralPurpose,
+    ) -> Result<(Arc<Child>, ephemeral::RequestScope), String> {
         let (scope, ended) = ephemeral::request_scope();
-        let child = self.spawn_inner(cwd, String::new(), reserved, Some(ended))?;
+        let child = self.spawn_inner(cwd, String::new(), reserved, Some((ended, purpose)))?;
         Ok((child, scope))
     }
 
@@ -450,7 +491,7 @@ impl ChildManager {
         cwd: &str,
         session: String,
         reserved: Reservation,
-        ephemeral: Option<oneshot::Receiver<()>>,
+        ephemeral: Option<(oneshot::Receiver<()>, EphemeralPurpose)>,
     ) -> Result<Arc<Child>, String> {
         // omp's per-project session directory (session-paths.ts
         // getDefaultSessionDirName). The old code passed the sessions ROOT
@@ -527,6 +568,7 @@ impl ChildManager {
         // loads in them too, and without this marker it would ALSO stream
         // their events over the desktop bridge — every token twice.
         cmd.env("OMP_PULSE_CHILD", "1");
+        configure_project_role_writer(&mut cmd, ephemeral.as_ref().map(|(_, purpose)| *purpose));
         if self.config.child_lean_js {
             apply_lean_js_env(cmd.as_std_mut(), |key| std::env::var_os(key).is_some());
         }
@@ -554,7 +596,7 @@ impl ChildManager {
         // even if pipe extraction or a later boot/caller/monitor fails.
         let charge = reserved.retain();
         let pid = proc.id().map(|p| p as i32).unwrap_or(0);
-        let (proc, physical, ephemeral, pipes) = if let Some(ended) = ephemeral {
+        let (proc, physical, ephemeral, pipes) = if let Some((ended, _)) = ephemeral {
             let pipes = take_child_pipes(&mut proc);
             (Some(proc), None, Some((charge, ended)), pipes)
         } else {
@@ -616,6 +658,7 @@ impl ChildManager {
             context_percent: Mutex::new(None),
             gate: Mutex::new(ChildGate::default()),
             pending_ui: Mutex::new(HashMap::new()),
+            boot_failure: OnceLock::new(),
             dialog_scope: Mutex::new(None),
             ask_call: Mutex::new(None),
             tree_cancel: Mutex::new(TreeCancellation::default()),
@@ -722,6 +765,29 @@ impl ChildManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_isolated_child_can_advertise_project_role_writes() {
+        for (purpose, expected) in [
+            (None, "0"),
+            (Some(EphemeralPurpose::Read), "0"),
+            (Some(EphemeralPurpose::ProjectRoles), "1"),
+        ] {
+            let mut command = tokio::process::Command::new("omp");
+            command.env("OMP_PULSE_PROJECT_ROLES", "1");
+            configure_project_role_writer(&mut command, purpose);
+            let inner = command.as_std();
+            assert!(inner.get_envs().any(|(key, value)| {
+                key == "OMP_PULSE_PROJECT_ROLES" && value.is_some_and(|value| value == expected)
+            }));
+            let args: Vec<_> = inner.get_args().collect();
+            if expected == "1" {
+                assert_eq!(args, ["--no-session", "--no-extensions"]);
+            } else {
+                assert!(args.is_empty());
+            }
+        }
+    }
 
     #[test]
     fn only_an_unrestorable_model_retries_with_the_current_model() {

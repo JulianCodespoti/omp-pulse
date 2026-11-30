@@ -36,12 +36,13 @@ Directory guides:
 
 ## Internals
 
-- [Architecture](internals/architecture.md): the problem, the shape, where code lives, the four live paths, boundaries and invariants.
+- [Architecture](internals/architecture.md): the problem, the shape, where code lives, the three live paths, boundaries and invariants.
 - [Module index](internals/modules.md): one line per Rust module, generated from the `//!` headers by `scripts/docs/codemap.sh`.
 - [Session state](internals/session-state.md): the per-session authority record, turns, and the pool of omp children.
 - [Delivery](internals/delivery.md): command ledger, receipts, device enrolment, browser and Android outboxes, drafts.
-- [Desktop integration](internals/desktop-integration.md): desktop bridge, collab relay, desktop control, laptop handoff and herdr.
+- [Desktop integration](internals/desktop-integration.md): desktop link, desktop control, subagent transcripts and follow-ups, laptop handoff (herdr and Tern).
 - [Dialogs and controls](internals/dialogs-and-controls.md): `ask` dialogs, blocked conversations, phone controls.
+- [omp administration](internals/omp-admin.md): settings, agents and roles, plugins, skills, jobs and MCP through omp's own CLI; compaction styles, spending caps and other session controls.
 - [Web client](internals/web-client.md): read state, session listing, usage meters, workspace tabs, images, offline cache.
 - [I/O bounds](internals/io-bounds.md): file-I/O admission, session-index memos, watcher boundaries, socket queue accounting.
 - [Notifications](internals/notifications.md): Web Push and the Android native stream.

@@ -69,8 +69,6 @@ shape change forces a re-seed.
   1.2 MiB. File **count** drives the listing cost, so list numbers transfer; if a
   future finding depends on per-file size, raise the size mix first
   (`seed-corpus.py --big-mb`/`--mid-mb`).
-- `collab_state` re-broadcast cadence (rank 7 in the original wire findings) could
-  not be measured: the bench has no desktop host. It needs a TUI-hosted session.
 - `bench/mem.py`'s slow-consumer metric measures parse-and-forward throughput for a
   client that IS consuming, not a queue bound; see "Still open" in
   [performance.md](../internals/performance.md#still-open).

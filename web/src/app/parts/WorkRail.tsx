@@ -7,7 +7,7 @@ import type { UiMessage } from "@/domain/messages";
 import { RunSummary } from "./RunSummary";
 import { spokenDuration } from "./duration";
 import { callState, ToolSheet } from "./ToolSheet";
-import { filePathLabel, filePathsForTool, toolFace, toolKind, toolSource, type ToolUiPart } from "./tools/describe";
+import { askTimeoutLabel, filePathLabel, filePathsForTool, toolFace, toolKind, toolSource, type ToolUiPart } from "./tools/describe";
 import { useAppearance } from "@/platform/appearance";
 import { RunGroup } from "../chat/TurnWorkChip";
 
@@ -101,12 +101,8 @@ function plainThought(text: string): string {
 }
 
 function chipText(part: ToolUiPart, category: Category): string {
-  // A started agent's chip read "# Target +1": the first line of its prompt. Its name is what the reader knows it by.
-  if (category === "task") {
-    const tasks = (part.args as { tasks?: unknown } | undefined)?.tasks;
-    const names = Array.isArray(tasks) ? tasks.map((task) => (task as { name?: unknown } | null)?.name).filter((name): name is string => typeof name === "string" && name !== "") : [];
-    if (names.length) return names.join(", ");
-  }
+  const askTimeout = askTimeoutLabel(part);
+  if (askTimeout) return `Ask · ${askTimeout}`;
   if (category === "read" || category === "edit") {
     const paths = filePathsForTool(part);
     if (paths.length > 1) return `${paths.length} files`;
@@ -200,12 +196,12 @@ function ActRow({ item, live, liveMessageId, sessionPath, toolResultUnknown, new
             );
           })}
           {!all && item.calls.length > CHIP_MAX ? (
-            <button type="button" data-testid="rail-more" onClick={() => setAll(true)} className="pressable flex min-h-8 items-center self-start text-meta text-muted-foreground">
+            <button type="button" data-testid="rail-more" onClick={() => setAll(true)} className="pressable relative flex min-h-8 items-center self-start text-meta text-muted-foreground after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-['']">
               {item.calls.length - CHIP_MAX} more
             </button>
           ) : null}
           {all && item.calls.length > CHIP_MAX ? (
-            <button type="button" data-testid="rail-less" onClick={() => setAll(false)} className="pressable flex min-h-8 items-center self-start text-meta text-muted-foreground">
+            <button type="button" data-testid="rail-less" onClick={() => setAll(false)} className="pressable relative flex min-h-8 items-center self-start text-meta text-muted-foreground after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-['']">
               Show less
             </button>
           ) : null}
@@ -377,8 +373,9 @@ export const WorkRail = memo(function WorkRail({ messages, toolsLive, liveMessag
   // Settings → Appearance → Thinking: "hidden" leaves settled thoughts out (the
   // live line still says Thinking); "latest" opens the newest thought in full.
   const items = useMemo(() => (thinking === "hidden" ? all.filter((item) => item.kind !== "thought") : all), [all, thinking]);
-  // Live, the newest thought streams in full (the group's preview window shows its newest words, as DeepSeek's does).
-  const newestThought = thinking === "latest" || toolsLive ? items.findLast((item) => item.kind === "thought")?.key : undefined;
+  // Settled `thinking === "latest"` opens the newest thought in full; while live,
+  // thoughts stay clamped to 3 lines until tapped so long reasoning never pushes the chat off screen.
+  const newestThought = !toolsLive && thinking === "latest" ? items.findLast((item) => item.kind === "thought")?.key : undefined;
   const sections = useMemo(
     () => {
       const calls = items.reduce((sum, item) => sum + (item.kind === "act" ? item.calls.length : 0), 0);

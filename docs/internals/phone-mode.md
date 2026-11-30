@@ -105,7 +105,7 @@ non-reference-counted) now follows the daemon's own busy signal.
   guard that kills the sidecar if the request is cancelled. Every write that can flip
   it pokes a watcher task; while busy it also re-checks every 30 s for the time-based
   expiry of background work and prompt reservations, and while idle nothing ticks.
-  `version` moves on every flip. Desktop-bridged and collab turns run on the laptop
+  `version` moves on every flip. Desktop-linked turns run on the laptop
   and do not count; detached extension work has no general completion signal and is
   not covered. `GET /api/busy?after=<version>&wait=<s>` (authenticated like
   `/api/status`, `wait` capped at 300 s) answers at once when the version differs

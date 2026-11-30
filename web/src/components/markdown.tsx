@@ -240,8 +240,8 @@ function TableWrapper(props: {
   const scroller = React.useRef<HTMLDivElement>(null);
   const streaming = React.useContext(TableStreaming);
   return (
-    <div className="my-3 w-full min-w-0 max-w-full">
-      <div className="flex h-8 items-center justify-between text-meta text-muted-foreground">
+    <div className="my-3 w-full min-w-0 max-w-full overflow-hidden rounded-[var(--radius-lg)] border border-hairline bg-surface-1">
+      <div className="flex h-9 items-center justify-between border-b border-hairline px-3 text-meta text-muted-foreground">
         <span>Table</span>
         <TableCopy scroller={scroller} disabled={streaming} />
       </div>
@@ -672,6 +672,11 @@ export function preloadMarkdown(): void {
   loadHeavyMarkdown().catch(() => {});
 }
 
+/** Synchronous check so `OpenReveal` needs no async microtask once Streamdown is warm. */
+export function isMarkdownLoaded(): boolean {
+  return loadedHeavy !== null;
+}
+
 /**
  * Resolves once the rich markdown layer is usable (or has failed to load: the
  * plain fallback is then what the reader gets). The chat's opening reveal
@@ -681,7 +686,6 @@ export function preloadMarkdown(): void {
 export function markdownReady(): Promise<void> {
   return loadHeavyMarkdown().then(() => undefined, () => undefined);
 }
-
 const HeavyStreamdown = lazy(loadHeavyMarkdown);
 
 interface HeavyProps {

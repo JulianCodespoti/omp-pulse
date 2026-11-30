@@ -6,15 +6,17 @@ import { useTranscriptViewport } from "@/components/ai-elements/transcript-viewp
 import { Spinner } from "@/components/ui/spinner";
 import { useNavigationOwnership } from "@/components/ai-elements/navigation-ownership";
 
-/** How far above the viewport the next page starts loading, in CSS pixels. Large enough that a page is usually there before the reader reaches the top. */
-const PRELOAD_PX = 2400;
+/** How far above the viewport the next page starts loading, in CSS pixels (~1.3 phone screenfuls). */
+const PRELOAD_PX = 1200;
 /**
- * Pages fetched back to back without the reader touching the screen. A
- * conversation that is tool entries for thousands of rows in a row would
- * otherwise chain forever; a gesture resets the budget.
+ * Pages fetched back to back on a single touch/wheel gesture once the screen
+ * already overflows (`MAX_UNATTENDED_PAGES = 4`), plus a higher safety ceiling
+ * (`MAX_FILL_PAGES = 20`) while a tool-heavy session has NOT even overflowed
+ * `clientHeight` yet so the reader is never left stranded at `scrollTop === 0`
+ * with an unscrollable screen!
  */
-const MAX_UNATTENDED_PAGES = 40;
-
+const MAX_UNATTENDED_PAGES = 4;
+const MAX_FILL_PAGES = 20;
 /** Treated as "pinned to the newest message". */
 const BOTTOM_EPSILON_PX = 8;
 /** How long a freshly opened thread has to lay out before it can arm without reaching the bottom. */
@@ -62,6 +64,7 @@ export function LoadEarlier({
   hasEarlier,
   paused,
   loading,
+  revealed = true,
   messageCount,
   onLoadEarlier,
 }: {
@@ -69,6 +72,8 @@ export function LoadEarlier({
   /** The computer is unreachable: nothing is requested, and the top says why. */
   paused: boolean;
   loading: boolean;
+  /** Whether `OpenReveal` has revealed the transcript (keeps pills hidden during initial settle). */
+  revealed?: boolean;
   messageCount: number;
   /** Resolves false when the page could not be loaded. */
   onLoadEarlier: () => Promise<boolean> | void;
@@ -119,22 +124,27 @@ export function LoadEarlier({
       unattended.current = 0;
       setFailed(false);
       setArmed(true);
+      if (element.scrollTop <= PRELOAD_PX) request();
     };
     element.addEventListener("scroll", onScroll, { passive: true });
     element.addEventListener("touchstart", onGesture, { passive: true });
     element.addEventListener("wheel", onGesture, { passive: true });
     if (messageCount > 0 && atBottom()) setArmed(true);
+    const frame = messageCount > 0
+      ? requestAnimationFrame(() => { if (atBottom()) setArmed(true); })
+      : undefined;
     // A thread opened away from the bottom (a jump from search, a restored
     // position) never pins there. Once it has had time to lay out and settle,
     // arm anyway: the opening race this guards against lasts a few frames.
     const settle = messageCount > 0 ? window.setTimeout(() => setArmed(true), SETTLE_MS) : undefined;
     return () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
       if (settle !== undefined) window.clearTimeout(settle);
       element.removeEventListener("scroll", onScroll);
       element.removeEventListener("touchstart", onGesture);
       element.removeEventListener("wheel", onGesture);
     };
-  }, [messageCount, scrollRef]);
+  }, [messageCount, request, scrollRef]);
 
   // IDLE PREFETCH. A chat opens on a short first page (the controller's
   // FIRST_HISTORY_PAGE) so its first rows render sooner. The page above is
@@ -153,7 +163,6 @@ export function LoadEarlier({
       const handle = w.requestIdleCallback(run, { timeout: 1_000 });
       return () => w.cancelIdleCallback?.(handle);
     }
-    // Safari has no requestIdleCallback; a short timer is close enough.
     const timer = window.setTimeout(run, 200);
     return () => window.clearTimeout(timer);
   }, [armed, failed, hasEarlier, loading, navigating, paused, request]);
@@ -162,10 +171,19 @@ export function LoadEarlier({
     const root = scrollRef.current;
     const node = sentinel.current;
     if (!root || !node || !armed || !hasEarlier || paused || loading || failed || navigating) return;
-    if (unattended.current >= MAX_UNATTENDED_PAGES) return;
+    const overflows = root.scrollHeight > root.clientHeight + 48;
+    if (unattended.current >= (overflows ? MAX_UNATTENDED_PAGES : MAX_FILL_PAGES)) return;
+    // While following at the bottom, `PRELOAD_PX` would otherwise keep matching
+    // the top sentinel past `clientHeight + 120` — chaining dozens of backward
+    // history requests on open once the screen is already full. While the
+    // screen has NOT overflowed yet (`!overflows`), keep chaining until the
+    // reader actually has a scrollable screenful!
+    if (viewport.following && root.scrollHeight > root.clientHeight + 120) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) request();
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        if (viewport.isFollowing() && root.scrollHeight > root.clientHeight + 120) return;
+        request();
       },
       { root, rootMargin: `${PRELOAD_PX}px 0px 0px 0px` },
     );
@@ -173,7 +191,7 @@ export function LoadEarlier({
     return () => observer.disconnect();
     // messageCount: re-observe after the rows change so a still-visible
     // sentinel reports again (an observer only reports transitions).
-  }, [armed, failed, hasEarlier, loading, messageCount, paused, request, scrollRef, navigating]);
+  }, [armed, failed, hasEarlier, loading, messageCount, paused, request, scrollRef, navigating, viewport]);
 
   // Within the pill distance of the top: a page loading far above the view is silent.
   const [nearTop, setNearTop] = useState(false);
@@ -203,7 +221,7 @@ export function LoadEarlier({
               </span>
             ) : null
           ) : loading ? (
-            nearTop ? (
+            revealed && nearTop && !viewport.following ? (
               <span role="status" className={cn(pill, "inline-flex items-center gap-2")}>
                 <Spinner size={14} label={null} />
                 Loading earlier messages…

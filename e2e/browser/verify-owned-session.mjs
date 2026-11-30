@@ -96,14 +96,8 @@ const fakeOmp = `${fakeBin}/omp`;
 // stops bash tail-call-exec'ing into `sleep`, which would replace argv0 and
 // hide the process. The open descriptor satisfies the guard's fd layer.
 //
-// The holder must NOT inherit this process's terminal identity. Adoption
-// resolves a session owner's pane from /proc/<pid>/environ, and an
-// owner-resolved pane skips the content fingerprint by design — so a holder
-// that inherited the developer's HERDR_PANE_ID was resolved to the REAL pane
-// running their conversation: the daemon typed `/collab` into it and forwarded
-// this suite's prompt into it as a guest on the live relay (measured
-// 2026-09-14, the exact class of leak the harness header warns about).
-// A synthetic owner has no pane, and its environment must say so.
+// The holder must NOT inherit this process's terminal identity: a synthetic
+// owner has no pane, and its environment must say so.
 const TERMINAL_ENV_VARS = [
   "HERDR_PANE_ID",
   "HERDR_SOCKET_PATH",
@@ -238,6 +232,15 @@ try {
     await page
       .waitForFunction(() => !document.querySelector("[data-testid='workspace-tab-agents'] [data-testid='agents-loading']"), { timeout: 10000 })
       .catch(() => undefined);
+    // Row groups use content-visibility:auto, so innerText leaves their rows out
+    // until the browser has painted the tab that just slid into view; reading at
+    // once saw only the summary line ("1 finished") and failed a correct page.
+    await page
+      .waitForFunction(() => {
+        const tab = document.querySelector("[data-testid='workspace-tab-agents']");
+        return tab instanceof HTMLElement && /From this chat|No agents yet|Couldn.t load agents/i.test(tab.innerText);
+      }, { timeout: 5000 })
+      .catch(() => undefined);
     await scanForLeaks("agents tab");
     const agents = await page.evaluate(() => {
       const tab = document.querySelector("[data-testid='workspace-tab-agents']");
@@ -296,19 +299,11 @@ try {
   }
   await closeSheets();
 
-  // The refusal is the message the owner reported as useless: "it just says
-  // this conversation is held on my desktop" — while the laptop's collab box
-  // was visibly open, i.e. the share looked like it had worked. The daemon
-  // appends WHY automatic sharing failed after the guard's boilerplate, and the
-  // phone used to render only the boilerplate. Nothing here asserts the guard's
-  // own wording: it asserts the screen says sharing failed at all — and
-  // `scanForLeaks` below is what asserts the boilerplate (pid, command line,
-  // `/proc/`) never reaches it.
+  // When an unlinked foreign omp process holds the session file, sending is
+  // refused cleanly without leaking pid, command line, or `/proc/` paths.
   const input = await page.$("[data-testid='composer-input']");
   if (input) {
-    // Clear any refusal already on screen from an earlier step, so the
-    // assertion below is about THIS send and not a stale banner.
-    const REFUSAL = /(auto|automatic)[- ]?sharing failed/i;
+    const REFUSAL = /open on your computer|can[\u2019']t be controlled/i;
     for (let i = 0; i < 20; i++) {
       const dismissed = await page.evaluate(() => {
         const b = document.querySelector("[data-testid='chat-error'] button[aria-label='Dismiss']");

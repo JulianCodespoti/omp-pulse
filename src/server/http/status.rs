@@ -41,8 +41,8 @@ pub(super) async fn health(
         let Ok(session) = session_str(&path) else {
             return err_status(StatusCode::BAD_REQUEST, "invalid session path");
         };
-        let route = if state.collab.can_write(&session) {
-            "desktop-relay"
+        let route = if crate::omp::desktop::live_pid(&session).is_some() {
+            "desktop-link"
         } else if state.children.has_child(&session) {
             "daemon-child"
         } else {
@@ -202,21 +202,13 @@ fn status_json(state: &Arc<AppState>) -> Value {
         // for the phone wake lock, which follows `/api/busy`; `busyChildren`
         // above stays the restart gate.
         "busyWork": state.children.any_busy(),
-        // The desktop collab link state: attached / reconnecting / lost when
-        // a desktop omp shares a session, else "none".
-        "desktopLink": desktop_link_state(),
+        // The desktop link state: attached / reconnecting when a desktop omp
+        // holds or recently held a link, else "none".
+        "desktopLink": crate::omp::desktop::link_state_summary(),
         "hub": state.hub.stats(),
         "index": index::stats(),
         "sessions_cached": index::is_cached(),
     })
-}
-
-/// The desktop collab link state published by `/api/status`: the summary
-/// accessor in collab.rs (attached wins, then reconnecting, then lost, else
-/// none). It covers the guest-attach path — the self-hosted relay/tap path
-/// reports its own stream-lost notices and never touches this.
-fn desktop_link_state() -> &'static str {
-    crate::omp::collab::link_state_summary()
 }
 
 /// Machine-readable doctor run for the phone (contract 4):

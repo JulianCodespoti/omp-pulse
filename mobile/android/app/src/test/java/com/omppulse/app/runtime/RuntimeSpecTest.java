@@ -37,8 +37,8 @@ public class RuntimeSpecTest {
         RuntimeSpec s = RuntimeSpec.parse(json, new String[] {"arm64-v8a", "armeabi-v7a"});
         assertTrue(s.supported());
         assertEquals("arm64-v8a", s.target.abi);
-        assertEquals("v18.10.4", s.ompVersion());
-        assertEquals(230166448L, s.target.omp.bytes);
+        assertEquals("v19.1.0", s.ompVersion());
+        assertEquals(250027112L, s.target.omp.bytes);
         assertTrue(s.packages.contains("python3"));
         assertEquals(s.target.rootfs.url, s.target.rootfs.urls().get(0));
     }

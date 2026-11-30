@@ -25,8 +25,8 @@ pub(super) fn catalogue_order(a: &SessionInfo, b: &SessionInfo) -> std::cmp::Ord
 /// produced (`{"sessions":[...]}`, per-row `status` + `snippet`), so a client
 /// change is contract 7: rows for sessions with a LIVE child gain the
 /// optional `model` / `messageCount` / `ctxPercent` fields — plus `pendingAsk`
-/// (`{question, options}`, answer-sheet fuel) on rows in `waiting` with an
-/// unanswered ask at the tail. Both are absent-not-null when inapplicable.
+/// (`{question, options}`, answer-sheet fuel) for blocking dialogs with an
+/// unanswered ask; file-recorded tool approvals also set `status: "waiting"`.
 fn encode_cursor(cursor: &PageCursor) -> String {
     URL_SAFE_NO_PAD.encode(serde_json::to_vec(cursor).expect("cursor serializes"))
 }
@@ -89,25 +89,17 @@ fn project_inferred_authority(state: &AppState, session: &SessionInfo) {
     use crate::authority::session_state::{
         Capabilities, Confidence, Connection, Owner, Seed, Turn,
     };
-    let observation = crate::terminal::herdr_state::observation_for_owner(session.owner_pid);
-    let stale = observation
-        .as_ref()
-        .is_some_and(|observation| observation.stale);
-    let turn = if stale {
-        Turn::Unknown
-    } else if session.running {
+    let turn = if session.running {
         Turn::Running
     } else {
         Turn::Idle
     };
     let activity = (turn == Turn::Running).then(|| {
         json!({
-            "source": if observation.is_some() { "herdr" } else { "daemon" },
+            "source": "daemon",
             "kind": "working",
-            "observedAt": observation.as_ref().map_or_else(
-                || daemon_activity_observation(&session.path, session.running),
-                |observation| observation.observed_at_ms),
-            "stale": stale,
+            "observedAt": daemon_activity_observation(&session.path, session.running),
+            "stale": false,
         })
     });
     state.session_states.project(
@@ -124,18 +116,12 @@ fn project_inferred_authority(state: &AppState, session: &SessionInfo) {
                 process_start: session
                     .owner_pid
                     .and_then(crate::authority::session_state::process_start_time),
-                peer_id: None,
-                room_id: None,
-                can_write: None,
             },
             turn,
             confidence: Confidence::Inferred,
-            connection: if stale {
-                Connection::Unavailable
-            } else {
-                Connection::Connected
-            },
+            connection: Connection::Connected,
             activity,
+            active_agents: 0,
             capabilities: Capabilities::default(),
             source: None,
             sequence: 0,
@@ -151,16 +137,13 @@ pub(super) fn serialize_listing(
 ) -> Arc<str> {
     let live = state.children.live_rows();
     let mut waiting: HashSet<String> = state.children.sessions_awaiting_ui().into_iter().collect();
+    // A desktop omp showing a dialog is waiting exactly like a daemon child.
+    waiting.extend(crate::omp::desktop::sessions_awaiting_dialog());
     for session in rows {
         project_inferred_authority(state, session);
-        if crate::terminal::herdr_state::status_for_owner(session.owner_pid)
-            == Some(crate::terminal::herdr_state::HerdrStatus::Blocked)
-        {
-            waiting.insert(session.path.clone());
-        }
     }
 
-    let page = select_page(rows, key);
+    let page = select_page(rows, key, &live);
     let next_cursor = page.has_more.then(|| {
         let session = &rows[page.rows[key.limit - 1]];
         encode_cursor(&PageCursor {
@@ -205,7 +188,7 @@ struct PageSelection {
 }
 
 /// Select one page: the rows it serves and the overlays the first page adds.
-/// Pure over the catalogue and the key — no state, no serialization.
+/// Pure over the catalogue, query key and live-child snapshot.
 ///
 /// `rows` is the scan catalogue in `catalogue_order` (every caller hands it
 /// `scan` output). An archived page therefore resumes at the first row its
@@ -213,7 +196,11 @@ struct PageSelection {
 /// are a prefix — and stops after `limit + 1` eligible rows. The first page
 /// has no cursor, so it still walks the entire catalogue: its live and pinned
 /// rows come from every match, not just the page.
-fn select_page(rows: &[SessionInfo], key: &ListingKey) -> PageSelection {
+fn select_page(
+    rows: &[SessionInfo],
+    key: &ListingKey,
+    live_children: &HashMap<String, LiveRow>,
+) -> PageSelection {
     let pin_paths: HashSet<&str> = key.pinned.iter().map(String::as_str).collect();
     let resume = key
         .cursor
@@ -222,6 +209,9 @@ fn select_page(rows: &[SessionInfo], key: &ListingKey) -> PageSelection {
     let mut page = Vec::with_capacity(key.limit + 1);
     let mut live_rows = Vec::with_capacity(MAX_PAGE_SIZE);
     let mut pinned_rows = Vec::with_capacity(MAX_PINNED_PATHS);
+    let has_active_agents = key.include_live
+        && key.cursor.is_none()
+        && live_children.values().any(|row| row.active_agents > 0);
     // Sliced rather than `skip`ped: an archived page must not touch the rows
     // the cursor already covered.
     for (offset, session) in rows[resume..].iter().enumerate() {
@@ -233,7 +223,14 @@ fn select_page(rows: &[SessionInfo], key: &ListingKey) -> PageSelection {
             page.push(index);
         }
         if key.cursor.is_none() {
-            if key.include_live && session.live && live_rows.len() < MAX_PAGE_SIZE {
+            if key.include_live
+                && live_rows.len() < MAX_PAGE_SIZE
+                && (session.live
+                    || (has_active_agents
+                        && live_children
+                            .get(&session.path)
+                            .is_some_and(|row| row.active_agents > 0)))
+            {
                 live_rows.push(index);
             }
             if pin_paths.contains(session.path.as_str()) && pinned_rows.len() < MAX_PINNED_PATHS {
@@ -282,7 +279,7 @@ fn serialize_selected_rows_with_live(
     // so a baked-in `now` outlived its turn (a chat header kept showing the
     // last tool after the turn ended). The listing socket delivers activity
     // instead, with a snapshot of every working session on connect.
-    let bridged = crate::omp::bridge::live_sessions();
+    let bridged = crate::omp::desktop::live_sessions();
     let row_count = selected_indices.map_or(rows.len(), |indices| indices.len());
     let mut out: Vec<Value> = Vec::with_capacity(row_count);
     // Shared by every row of this payload, page rows first, so a cold page
@@ -293,7 +290,17 @@ fn serialize_selected_rows_with_live(
         let s = &rows[index];
         let file_stamp = stamp(&s.path);
         let snippet = snippet_at(&s.path, file_stamp);
-        let status = if waiting.contains(&s.path) {
+        let authority = state.map(|state| {
+            crate::server::http::session_authority_with_approval(state, &s.path, || {
+                pending_tool_approval_at(&s.path, file_stamp)
+            })
+        });
+        let waiting_for_approval = authority.as_ref().map_or_else(
+            || pending_tool_approval_at(&s.path, file_stamp).is_some(),
+            |authority| authority.pending_approval.is_some(),
+        );
+        let waiting_for_dialog = waiting.contains(&s.path);
+        let status = if waiting_for_dialog || waiting_for_approval {
             "waiting"
         } else if s.running {
             "streaming"
@@ -316,39 +323,25 @@ fn serialize_selected_rows_with_live(
         if let Some(outcome) = metadata.last_turn_outcome {
             row["lastTurnOutcome"] = json!(outcome);
         }
-        if status == "waiting"
+        if waiting_for_dialog
             && let Some(ask) = crate::sessions::jsonl::pending_ask(FsPath::new(&s.path))
         {
             // The question the laptop is on NOW: omp records nothing until
             // the last answer, so the phone's delivered-answer count is the
             // position. Past the end (answered from the phone, file not yet
             // written) stays on the last question rather than vanishing.
-            // A form ask (omp >= 18.18.3) is one question the phone cannot
-            // answer by position, so it never counts deliveries.
-            row["pendingAsk"] = if ask.form {
-                json!({
-                    "id": ask.call_id,
-                    "question": ask.question,
-                    "form": true,
-                    "index": 0,
-                    "total": 1,
-                    "options": [],
-                })
-            } else {
-                let total = ask.questions.len();
-                let index =
-                    crate::terminal::herdr_state::ask_answers_delivered(&s.path, &ask.call_id)
-                        .min(total.saturating_sub(1));
-                let q = &ask.questions[index];
-                json!({
-                    "id": ask.call_id,
-                    "index": index,
-                    "total": total,
-                    "question": q.question,
-                    "options": q.options,
-                    "recommended": q.recommended,
-                })
-            };
+            let total = ask.questions.len();
+            let index = crate::omp::ui_dialog::ask_answers_delivered(&s.path, &ask.call_id)
+                .min(total.saturating_sub(1));
+            let q = &ask.questions[index];
+            row["pendingAsk"] = json!({
+                "id": ask.call_id,
+                "index": index,
+                "total": total,
+                "question": q.question,
+                "options": q.options,
+                "recommended": q.recommended,
+            });
         }
         if let Some(st) = live.get(&s.path) {
             row["model"] = json!(st.model);
@@ -391,19 +384,12 @@ fn serialize_selected_rows_with_live(
             row["activitySource"] = json!("omp");
             row["activityObservedAt"] = json!(daemon_observed_at);
             row["activityStale"] = json!(false);
-        } else if let Some(observation) =
-            crate::terminal::herdr_state::observation_for_owner(s.owner_pid)
-        {
-            row["activitySource"] = json!("herdr");
-            row["activityObservedAt"] = json!(observation.observed_at_ms);
-            row["activityStale"] = json!(observation.stale);
         } else if s.running {
             row["activitySource"] = json!("daemon");
             row["activityObservedAt"] = json!(daemon_observed_at);
             row["activityStale"] = json!(false);
         }
-        if let Some(state) = state {
-            let authority = crate::server::http::session_authority(state, &s.path);
+        if let Some(authority) = authority {
             row["running"] = match authority.turn {
                 crate::authority::session_state::Turn::Running => json!(true),
                 crate::authority::session_state::Turn::Idle => json!(false),
@@ -640,6 +626,28 @@ mod tests {
     }
 
     #[test]
+    fn a_file_recorded_approval_marks_the_row_waiting_without_an_ask_to_answer() {
+        let request = "{\"type\":\"custom\",\"customType\":\"tool_approval_requested\",\"data\":{\"toolCallId\":\"req\",\"toolName\":\"bash\",\"requestedAt\":\"2026-11-20T01:23:45.001Z\"}}\n";
+        let path = scratch_session("approval-row", request);
+        let rows = [row(path.to_str().unwrap(), "approval", "Approval", "/work")];
+        let listing = || {
+            let payload = serialize_rows_for_tests(&rows, "", &HashMap::new(), &HashSet::new());
+            serde_json::from_str::<Value>(&payload).unwrap()
+        };
+        let waiting = listing();
+        assert_eq!(waiting["sessions"][0]["status"], "waiting");
+        assert!(waiting["sessions"][0].get("pendingAsk").is_none());
+
+        std::fs::write(
+            &path,
+            format!("{request}{{\"type\":\"custom\",\"customType\":\"tool_approval_resolved\",\"data\":{{\"toolCallId\":\"req\",\"approved\":true}}}}\n"),
+        )
+        .unwrap();
+        assert_eq!(listing()["sessions"][0]["status"], "idle");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn enrichment_present_for_live_child_only() {
         let rows = vec![
             row("/sessions/a.jsonl", "a", "A", "/work/a"),
@@ -654,6 +662,7 @@ mod tests {
                 model: "openai/gpt-5".to_string(),
                 message_count: 42,
                 ctx_percent: Some(95),
+                active_agents: 0,
             },
         );
         // Live child that has not reported contextUsage (no context window):
@@ -664,6 +673,7 @@ mod tests {
                 model: "anthropic/claude-x".to_string(),
                 message_count: 7,
                 ctx_percent: None,
+                active_agents: 0,
             },
         );
         let payload = serialize_rows_for_tests(&rows, "", &live, &HashSet::new());
@@ -765,6 +775,7 @@ mod tests {
                     model: "provider/model".into(),
                     message_count: 1,
                     ctx_percent: Some(17),
+                    active_agents: 0,
                 },
             )]);
             let updated: Value =
@@ -815,9 +826,10 @@ mod tests {
     /// Every path an archive walk serves, page by page, in order.
     fn walk_archive(rows: &[SessionInfo], limit: usize) -> Vec<String> {
         let mut cursor: Option<PageCursor> = None;
+        let no_live_children = HashMap::new();
         let mut served: Vec<String> = Vec::new();
         for _ in 0..=rows.len() {
-            let page = select_page(rows, &page_key(limit, cursor.clone()));
+            let page = select_page(rows, &page_key(limit, cursor.clone()), &no_live_children);
             served.extend(page.rows.iter().map(|&index| rows[index].path.clone()));
             match (page.has_more, page.rows.last()) {
                 (true, Some(&last)) => cursor = Some(next_token(rows, last)),
@@ -852,12 +864,17 @@ mod tests {
     #[test]
     fn a_page_stops_at_the_limit_and_its_last_row_becomes_the_next_cursor() {
         let rows = sorted_catalogue(&[("/s/a", 30.0), ("/s/b", 20.0), ("/s/c", 10.0)]);
-        let first = select_page(&rows, &page_key(2, None));
+        let no_live_children = HashMap::new();
+        let first = select_page(&rows, &page_key(2, None), &no_live_children);
         assert_eq!(first.rows, vec![0, 1]);
         assert!(first.has_more);
         // The last row of the served page — never the limit+1 row the scan
         // looked at — is what the client carries forward.
-        let second = select_page(&rows, &page_key(2, Some(next_token(&rows, 1))));
+        let second = select_page(
+            &rows,
+            &page_key(2, Some(next_token(&rows, 1))),
+            &no_live_children,
+        );
         assert_eq!(second.rows, vec![2]);
         assert!(!second.has_more);
     }
@@ -892,16 +909,33 @@ mod tests {
             path: path.to_string(),
             project: None,
         };
-        let page = select_page(&rows, &page_key(50, Some(cursor(15.0, "/s/c"))));
+        let no_live_children = HashMap::new();
+        let page = select_page(
+            &rows,
+            &page_key(50, Some(cursor(15.0, "/s/c"))),
+            &no_live_children,
+        );
         assert_eq!(page.rows, vec![1]);
         assert!(!page.has_more);
         // Ahead of everything: the whole catalogue is still behind it.
-        let ahead = select_page(&rows, &page_key(50, Some(cursor(30.0, "/s/z"))));
+        let ahead = select_page(
+            &rows,
+            &page_key(50, Some(cursor(30.0, "/s/z"))),
+            &no_live_children,
+        );
         assert_eq!(ahead.rows, vec![0, 1]);
         // Behind everything: the walk is over and says so, with no next cursor.
-        let behind = select_page(&rows, &page_key(50, Some(cursor(0.0, "/s/a"))));
+        let behind = select_page(
+            &rows,
+            &page_key(50, Some(cursor(0.0, "/s/a"))),
+            &no_live_children,
+        );
         assert!(behind.rows.is_empty() && !behind.has_more);
-        assert!(select_page(&[], &page_key(50, None)).rows.is_empty());
+        assert!(
+            select_page(&[], &page_key(50, None), &no_live_children)
+                .rows
+                .is_empty()
+        );
     }
 
     #[test]
@@ -911,17 +945,36 @@ mod tests {
         // session buried in the archive still shows up on the first screen.
         let mut rows = sorted_catalogue(&[("/s/a", 30.0), ("/s/b", 20.0), ("/s/c", 10.0)]);
         rows[2].live = true;
+        let mut live_children = HashMap::from([(
+            "/s/b".to_owned(),
+            LiveRow {
+                model: String::new(),
+                message_count: 0,
+                ctx_percent: None,
+                active_agents: 1,
+            },
+        )]);
         let mut key = page_key(1, None);
         key.pinned = vec!["/s/c".to_string()];
-        let page = select_page(&rows, &key);
+        let page = select_page(&rows, &key, &live_children);
         assert_eq!(page.rows, vec![0]);
         assert!(page.has_more);
-        assert_eq!(page.live, vec![2]);
+        assert_eq!(
+            page.live,
+            vec![1, 2],
+            "a child with workers outliving its turn is live too"
+        );
         assert_eq!(page.pinned, vec![2]);
         // An archived page is the plain walk: overlays never ride along.
-        let archived = select_page(&rows, &page_key(1, Some(next_token(&rows, 0))));
+        let archived = select_page(
+            &rows,
+            &page_key(1, Some(next_token(&rows, 0))),
+            &live_children,
+        );
         assert_eq!(archived.rows, vec![1]);
         assert!(archived.live.is_empty() && archived.pinned.is_empty());
+        live_children.get_mut("/s/b").unwrap().active_agents = 0;
+        assert_eq!(select_page(&rows, &key, &live_children).live, vec![2]);
     }
 
     #[test]
@@ -947,14 +1000,15 @@ mod tests {
             q: "migration".into(),
             ..page_key(2, None)
         };
-        let first = select_page(&rows, &key);
+        let no_live_children = HashMap::new();
+        let first = select_page(&rows, &key, &no_live_children);
         assert_eq!(first.rows, vec![2, 3]);
         assert!(first.has_more);
         let next = ListingKey {
             cursor: Some(next_token(&rows, 3)),
             ..key
         };
-        let second = select_page(&rows, &next);
+        let second = select_page(&rows, &next, &no_live_children);
         assert_eq!(second.rows, vec![4]);
         assert!(!second.has_more);
     }

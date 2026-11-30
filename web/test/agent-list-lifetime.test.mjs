@@ -15,7 +15,7 @@ window.clearInterval=id=>intervals.delete(id);
 DaemonApi.prototype.getDesktopAgentRoster = async () => { throw Object.assign(new Error('Synthetic no desktop read lease'), { code: 'host_unavailable' }); };
 DaemonApi.prototype.getSubagents=session=>new Promise((resolve,reject)=>requests.push({session,resolve,reject}));
 DaemonApi.prototype.getSubagentMessages=async(session,options)=>{transcriptReads.push({session,options});return {entries:options.fromByte?[]:[{type:'message',id:'agent-answer',message:{role:'assistant',content:[{type:'text',text:'Retained agent conversation'}]}}],nextByte:100}};
-for(const method of ['cancelSubagent','collabAttach'])DaemonApi.prototype[method]=(...args)=>new Promise((resolve,reject)=>actions.push({method,args,resolve,reject}));
+for(const method of ['cancelSubagent'])DaemonApi.prototype[method]=(...args)=>new Promise((resolve,reject)=>actions.push({method,args,resolve,reject}));
 const store=createOmpStore(),otherStore=createOmpStore();
 for (const fixtureStore of [store,otherStore]) fixtureStore.setState({ connection: 'open', sessionAuthorities: Object.fromEntries(['/synthetic/a','/synthetic/b','/synthetic/steer'].map(path => [path, { owner: { kind: 'child' }, confidence: 'confirmed', connection: 'connected' }])) });
 const hosts=[agentsTab.host({getStore:()=>store}),agentsTab.host({getStore:()=>otherStore})];
@@ -67,9 +67,6 @@ test('older action followup cannot launch reads into a reactivated visit',async 
  const f=await fixture(t);await f.respond(0,'Running agent','running');await f.click('Stop agent');await f.render(false);await f.render(true);await f.respond(1);await f.finishAction(0);
  assert.equal(f.requests.length,2);assert.ok(f.text().includes('Current agent'));
 });
-test('older attach followup cannot launch reads after session change',async t=>{
- const f=await fixture(t);await f.reject(0,'session_owned_by_terminal');await f.click('Ask your computer to share');await f.render(true,'/synthetic/b');await f.respond(1);await f.finishAction(0);assert.equal(f.requests.length,2);
-});
 test('current failure stays retryable; ownership and successful retry still render',async t=>{
  const f=await fixture(t);await f.reject(0);assert.ok(f.text().includes('Couldn’t load agents.'));assert.ok(f.text().includes('Synthetic list failure'));await f.click('Retry');await f.respond(1);assert.ok(f.text().includes('Current agent'));
 });
@@ -93,9 +90,6 @@ test('strict effect replay cancels its first passive probe before it can start R
 test('current quiet failure stops polling and remains explicitly retryable',async t=>{
  const f=await fixture(t);await f.respond(0,'Running agent','running');await f.tick();await f.reject(1);await f.tick();assert.equal(f.requests.length,2);assert.ok(f.text().includes('Synthetic list failure'));
  await f.click('Retry');await f.respond(2,'Recovered','running');await f.tick();assert.equal(f.requests.length,4);
-});
-test('current attach followup refreshes ownership into a usable list',async t=>{
- const f=await fixture(t);await f.reject(0,'session_owned_by_terminal');await f.click('Ask your computer to share');await f.finishAction(0);assert.equal(f.requests.length,2);await f.respond(1);assert.ok(f.text().includes('Current agent'));
 });
 
 // Structural contracts for the original hosted long-title failure. JSDOM has

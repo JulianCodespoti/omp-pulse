@@ -6,4 +6,5 @@ pub mod branch;
 pub mod index;
 pub mod jsonl;
 pub mod model_usage;
+pub(crate) mod sqlite_read;
 pub mod watcher;

@@ -1,5 +1,5 @@
-//! The WebSocket endpoints: the per-session `/ws` stream, the sessions-list
-//! socket and the self-hosted relay socket.
+//! The WebSocket endpoints: the per-session `/ws` stream and the sessions-list
+//! socket.
 
 use super::*;
 use crate::{
@@ -7,7 +7,7 @@ use crate::{
 };
 use axum::{
     extract::{
-        Path, Query, State,
+        Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode, header},
@@ -16,7 +16,6 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
     path::Path as FsPath,
     sync::{Arc, Mutex},
     time::Duration,
@@ -98,9 +97,6 @@ fn bundle_frame(state: &Arc<AppState>, session: &str, history_limit: usize) -> S
             "model": model,
             "messageCount": message_count,
             "streaming": streaming,
-            // Same liveness rule as /api/open: registry membership alone once
-            // reported a live badge over a link that could not carry a write.
-            "collabAttached": state.collab.is_live(session),
         }),
         None => Value::Null,
     };
@@ -373,50 +369,26 @@ async fn handle_ws(
     let (client_id, mut hub_rx) = attach_viewer(&state, &session, caps);
     // Capture before the first await: subsequent live frames queue behind this
     // authoritative replay rather than a slow history bundle's newer snapshot.
-    let feedback = crate::omp::bridge::feedback_snapshot(&session)
+    let feedback = crate::omp::desktop::feedback_snapshot(&session)
         .unwrap_or_else(|| state.children.feedback_snapshot(&session));
-    let collab_questions = crate::omp::collab::collab_ui_snapshot(&session);
     // PRE-WARM on socket attach — gated behind cfg.prewarm_on_attach
     // (default false): merely ATTACHING a socket must not cost a ~281 MiB
     // child (measured F1/F8 in docs/internals/performance.md). The phone signals intent
     // explicitly via POST /api/prewarm on composer focus instead. Set
     // OMP_REMOTE_PREWARM_ON_ATTACH=1 to restore the old eager behavior.
-    // Same exemptions as /api/open: a live collab path needs no child of
-    // ours, a stored collab link means the host path is the likely route,
-    // and a session a terminal owns must not get a second writer.
+    // Same exemptions as /api/open: a linked desktop session needs no child of
+    // ours, and a session a terminal owns must not get a second writer.
     if state.cfg.prewarm_on_attach
-        && !state.collab.is_attached(&session)
-        && !state.relay.is_attached(&session)
+        && crate::omp::desktop::live_pid(&session).is_none()
         && !state.children.has_child(&session)
-        && state.collab.stored_link(&session).is_none()
     {
         let children = Arc::clone(&state.children);
         let warm = session.clone();
         tokio::spawn(async move {
-            if let Err(e) = children.open(&warm).await {
-                tracing::debug!(session = %warm, error = %e, "ws pre-warm skipped");
+            if children.open(&warm).await.is_err() {
+                tracing::debug!(session = %warm, "ws pre-warm skipped");
             }
         });
-    }
-    // Best-effort auto-attach: a session with a stored or announced collab
-    // link that is not attached yet gets a background attach attempt. Skipped
-    // when the relay tap already streams this session — the tap and a
-    // redundant guest must not both run. Failures are log-only (info) —
-    // viewing must never break on collab trouble.
-    if !state.collab.is_attached(&session) && !state.relay.is_attached(&session) {
-        let session_id = jsonl::parse_header(std::path::Path::new(&session)).id;
-        if let Some(link) = state
-            .collab
-            .auto_attach_link(&session, session_id.as_deref())
-        {
-            let collab = Arc::clone(&state.collab);
-            let s = session.clone();
-            tokio::spawn(async move {
-                if let Err(e) = collab.attach(&s, &link).await {
-                    tracing::info!(%s, error = %e, "auto collab attach failed");
-                }
-            });
-        }
     }
     let (mut sink, mut stream) = socket.split();
     // First-screen bundle BEFORE the pump loop starts: the hub's receiver
@@ -455,7 +427,8 @@ async fn handle_ws(
         detach_viewer(&state, client_id, &session);
         return;
     }
-    // Replay every still-pending child dialog (extension_ui_request payloads)
+    // Replay every still-pending dialog (extension_ui_request payloads, from
+    // a daemon child or from a desktop omp whose terminal shows the dialog)
     // straight to THIS client: a phone that reloads mid-prompt must re-render
     // the agent's question or the turn hangs forever. Sent directly to the
     // attaching client's sink (NOT broadcast) because the hub has no
@@ -464,7 +437,12 @@ async fn handle_ws(
     // The frames use the same `{"type":"event","event":<payload>}` shape the
     // router emits (with `timeout` shortened by the time already waited), so
     // the chat's dialog sheet renders them exactly like a live request.
-    for payload in state.children.pending_ui_requests(&session) {
+    for payload in state
+        .children
+        .pending_ui_requests(&session)
+        .into_iter()
+        .chain(crate::omp::desktop::pending_dialogs(&session))
+    {
         let frame: Arc<str> = Arc::from(format!(r#"{{"type":"event","event":{payload}}}"#));
         if context
             .device_id()
@@ -474,18 +452,6 @@ async fn handle_ws(
             detach_viewer(&state, client_id, &session);
             return;
         }
-    }
-    // One complete pending set is also exact settlement evidence for retained
-    // answers whose end frame was missed. Captured before the first await,
-    // its lifecycle revision fences older live frames already in hub_rx.
-    let frame: Arc<str> = Arc::from(format!(r#"{{"type":"event","event":{collab_questions}}}"#));
-    if context
-        .device_id()
-        .is_some_and(|id| state.devices.is_revoked(id))
-        || !send_frame(&mut sink, caps, &state.cfg, frame).await
-    {
-        detach_viewer(&state, client_id, &session);
-        return;
     }
     // Heartbeat. An idle session broadcasts NOTHING (measured: zero frames over
     // 50s), which costs us twice:
@@ -551,29 +517,18 @@ async fn handle_ws(
                                 continue;
                             }
                         };
-                        if matches!(frame.get("type").and_then(Value::as_str), Some("extension_ui_response" | "agent-cmd" | "collab-ui-response")) {
+                        if matches!(
+                            frame.get("type").and_then(Value::as_str),
+                            Some("extension_ui_response" | "agent-cmd")
+                        ) {
                             let refusal = if session_authority(&state, &session).owner.kind == "ambiguous" {
                                 Some("Conflicting session owners; the answer was not sent")
                             } else if !context.can_control() {
                                 Some("This connection is read-only; the answer was not sent")
-                            } else { None };
+                            } else {
+                                None
+                            };
                             if let Some(error) = refusal {
-                                // A silent drop would leave the phone's answer "sending"
-                                // forever: tell it the answer was refused.
-                                if frame["type"] == "collab-ui-response"
-                                    && frame["reqId"].is_u64()
-                                    && frame["pulseQuestionToken"].is_string()
-                                {
-                                    let ack: Arc<str> = Arc::from(json!({
-                                        "type":"event",
-                                        "event":{
-                                            "type":"ui_response_ack","reqId":frame["reqId"],
-                                            "pulseQuestionToken":frame["pulseQuestionToken"],
-                                            "ok":false,"error":error
-                                        }
-                                    }).to_string());
-                                    if !send_frame(&mut sink, caps, &state.cfg, ack).await { break; }
-                                }
                                 tracing::debug!(%session, error, "refused websocket control");
                                 continue;
                             }
@@ -589,28 +544,16 @@ async fn handle_ws(
                                 }
                             }
                             Some("agent-cmd") if context.can_control() => {
-                                let cmd = frame.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
-                                let agent_id = frame.get("agentId").and_then(|v| v.as_str()).unwrap_or("");
-                                let text = frame.get("text").and_then(|v| v.as_str());
-                                if let Err(e) = state.collab.send_agent_cmd(&session, cmd, agent_id, text) {
-                                    tracing::warn!(%session, error = %e, "agent-cmd failed");
-                                }
-                            }
-                            Some("collab-ui-response") if context.can_control() => {
-                                // A phone answer to a collab dialog; `value`
-                                // null or absent means cancelled.
-                                let Some(req_id) = frame.get("reqId").and_then(|v| v.as_u64()) else {
-                                    tracing::debug!(%session, "collab-ui-response without numeric reqId; ignoring");
-                                    continue;
-                                };
-                                let Some(question_token) = frame.get("pulseQuestionToken").and_then(Value::as_str) else {
-                                    tracing::debug!(%session, "collab-ui-response without exact question token; ignoring");
-                                    continue;
-                                };
-                                let value = frame.get("value").and_then(|v| v.as_str());
-                                if let Err(e) = state.collab.send_ui_response(&session, req_id, question_token, value) {
-                                    tracing::warn!(%session, error = %e, "collab-ui-response failed");
-                                }
+                                let cmd = frame.get("cmd").and_then(Value::as_str).unwrap_or("").to_owned();
+                                let agent_id = frame.get("agentId").and_then(Value::as_str).unwrap_or("").to_owned();
+                                let text = frame.get("text").and_then(Value::as_str).map(str::to_owned);
+                                // The owner answers in its own time; the socket keeps reading.
+                                let session = session.clone();
+                                tokio::spawn(async move {
+                                    if let Err(e) = crate::omp::desktop::agent_command(&session, &cmd, &agent_id, text.as_deref()).await {
+                                        tracing::warn!(%session, error = %e, "agent-cmd failed");
+                                    }
+                                });
                             }
                             Some("visibility") => {
                                 // Reaping only: a hidden page keeps its socket,
@@ -641,71 +584,6 @@ async fn handle_ws(
     detach_viewer(&state, client_id, &session);
 }
 
-// --- Relay WebSocket endpoint -------------------------------------------------
-
-/// UNAUTHENTICATED collab-relay endpoint (`GET /r/{token}`): the canonical
-/// room URL is `/r/<roomId>.<secret>` — ONE path segment (roomId and secret
-/// are dot-joined; base64url never contains dots, so the LAST dot splits
-/// them). The secret IS the auth (32B room key, or 48B key+write token), so
-/// this route lives outside the `/api` token middleware. The secret must
-/// NEVER be logged — this handler logs the room id only.
-pub(super) async fn relay_ws_handler(
-    State(state): State<Arc<AppState>>,
-    Path(token): Path<String>,
-    Query(q): Query<HashMap<String, String>>,
-    ws: WebSocketUpgrade,
-) -> Response {
-    let role = q.get("role").cloned();
-    match token.rsplit_once('.') {
-        Some((room, secret)) => {
-            let room = room.to_string();
-            let secret = secret.to_string();
-            ws.on_upgrade(move |socket| relay_handle_ws(socket, state, room, secret, role))
-        }
-        None => {
-            // Bare room id — the REAL omp client's connection form: T36 in
-            // the omp binary strips the link secret before connecting, so
-            // `/r/<roomId>` has no dot (the link's `<roomId>.<secret>` is
-            // one dot-joined segment only on paper). The relay ignores the
-            // secret, and the room id is not secret — pass it through with
-            // an empty secret and never log it.
-            ws.on_upgrade(move |socket| relay_handle_ws(socket, state, token, String::new(), role))
-        }
-    }
-}
-
-/// Two-segment form (`GET /r/{room}/{secret}`) kept for link-shape
-/// compatibility with the assignment spec; the relay ignores the secret
-/// (clients hold the key). Logs room id only.
-pub(super) async fn relay_ws_handler_with_secret(
-    State(state): State<Arc<AppState>>,
-    Path((room, secret)): Path<(String, String)>,
-    Query(q): Query<HashMap<String, String>>,
-    ws: WebSocketUpgrade,
-) -> Response {
-    let role = q.get("role").cloned();
-    ws.on_upgrade(move |socket| relay_handle_ws(socket, state, room, secret, role))
-}
-
-async fn relay_handle_ws(
-    socket: WebSocket,
-    state: Arc<AppState>,
-    room: String,
-    secret: String,
-    role: Option<String>,
-) {
-    if let Err(e) = state
-        .relay
-        .handle_ws(socket, &room, &secret, role.as_deref())
-        .await
-    {
-        // `handle_ws` closes refused sockets itself: 4004 for a missing room,
-        // 4009 for a competing host. This side is log-only and never logs the
-        // secret or the full URL, just the room id.
-        tracing::warn!(room = %room, error = %e, "relay session failed");
-    }
-}
-
 fn heartbeat_frame() -> axum::extract::ws::Utf8Bytes {
     static FRAME: std::sync::LazyLock<axum::extract::ws::Utf8Bytes> =
         std::sync::LazyLock::new(|| {
@@ -720,6 +598,28 @@ fn heartbeat_frame() -> axum::extract::ws::Utf8Bytes {
             .into()
         });
     FRAME.clone()
+}
+
+/// Retired `/r/{*room}` Collab relay tombstone.
+///
+/// WHY: desktop `omp` processes started before upgrading (or with stale
+/// `collab.relayUrl` pointing at this daemon) reconnect forever when HTTP
+/// returns 404 (reported by Bun's WebSocket as abnormal close 1006, which
+/// `relay-client.ts` treats as transient and surfaces as
+/// `"Collab relay connection lost (connection lost (code 1006)), reconnecting…"`).
+/// Close code 4001 (`"room closed"`) is in omp's terminal table for `role=host`,
+/// so upgrading and immediately closing with 4001 retires the host loop cleanly.
+pub(super) async fn retired_collab_relay(ws: WebSocketUpgrade) -> Response {
+    ws.max_message_size(1024)
+        .max_frame_size(1024)
+        .on_upgrade(|mut socket| async move {
+            let _ = socket
+                .send(Message::Close(Some(axum::extract::ws::CloseFrame {
+                    code: 4001,
+                    reason: "collab relay retired; use the omp-pulse desktop link extension".into(),
+                })))
+                .await;
+        })
 }
 
 #[cfg(test)]

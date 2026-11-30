@@ -130,24 +130,29 @@ export function TurnFooter({
     // `now` can predate the last activity between ticks; a negative idle is no stall.
     const stall = activityAt ? stallNotice(now - activityAt()) : null;
     const stepText = stall ?? currentStep;
+    const quietStep = stepShown && !stall;
     return (
       <div className="flex min-h-8 min-w-0 items-center gap-2 text-meta text-muted-foreground" data-testid="turn-footer" data-state="running">
-        {bubbles ? (
-          // A chat partner typing: ChatGPT's dot in a bubble.
-          <>
-          <AgentAvatar />
-          <span aria-hidden data-testid="typing-bubble" className="flex h-8 shrink-0 items-center rounded-[calc(1.125rem*var(--radius-scale,1))] rounded-tl-md bg-surface-2 px-3">
-            <LoadingDot />
-          </span>
-          </>
+        {quietStep ? (
+          <span className="flex-1" />
         ) : (
-          <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center"><LoadingDot /></span>
-        )}
-        {/* ChatGPT's RotatingShimmerText: each new step crossfades in over 0.18s and shimmers. */}
-        {stepShown && !stall ? <span className="flex-1" /> : (
-          <span key={stepText || ""} className="min-w-0 flex-1 truncate animate-[status-in_180ms_ease-in-out] motion-reduce:animate-none" aria-live="off">
-            <ShimmerText>{stepText || "Working…"}</ShimmerText>
-          </span>
+          <>
+            {bubbles ? (
+              // A chat partner typing: ChatGPT's dot in a bubble.
+              <>
+                <AgentAvatar />
+                <span aria-hidden data-testid="typing-bubble" className="flex h-8 shrink-0 items-center rounded-[calc(1.125rem*var(--radius-scale,1))] rounded-tl-md bg-surface-2 px-3">
+                  <LoadingDot />
+                </span>
+              </>
+            ) : (
+              <span aria-hidden className="flex size-3.5 shrink-0 items-center justify-center"><LoadingDot /></span>
+            )}
+            {/* ChatGPT's RotatingShimmerText: each new step crossfades in over 0.18s and shimmers. */}
+            <span key={stepText || ""} className="min-w-0 flex-1 truncate animate-[status-in_180ms_ease-in-out] motion-reduce:animate-none" aria-live="off">
+              <ShimmerText>{stepText || "Working…"}</ShimmerText>
+            </span>
+          </>
         )}
         {action ? (
           <button

@@ -8,10 +8,12 @@ import { cn } from "@/lib/utils"
  * Material 3 switch: a 52×32dp track whose thumb grows from 16dp (off) to
  * 24dp (on). Like a native Android switch it keeps that size at any text
  * scale: at 150% text a rem switch grew to 78×48 and squeezed its label into
- * hyphenated fragments. Track and thumb are both px, so they stay in step
- * (the old shadcn switch mixed a px track with a rem thumb). The
- * `after:` box widens the hit area to a 48dp target without changing the
- * drawn size.
+ * hyphenated fragments. Track and thumb are both px, so they stay in step.
+ * The track's size is set here, never derived from the thumb: the shadcn
+ * `data-[size=…]` classes this once carried never matched (nothing sets
+ * `data-size`), so the track shrank to the thumb's box and the "on" thumb
+ * slid out past its right edge. The `after:` box widens the hit area to a
+ * 48dp target without changing the drawn size.
  */
 function Switch({
   className,

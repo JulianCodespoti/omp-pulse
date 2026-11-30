@@ -5,7 +5,7 @@
 "use client";
 // Ported from use-stick-to-bottom 1.1.6 (MIT, StackBlitz) and rewritten for omp-pulse. The licence text is in NOTICE in this directory.
 
-import { createContext, useContext, useMemo, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { ComponentProps, MouseEvent, RefObject } from "react";
 
 import { prefersReducedMotion } from "@/platform/appearance";
@@ -293,7 +293,11 @@ class ViewportEngine {
   private ignoreTop: number | undefined;
   private scrollerHeight: number | undefined;
   private contentHeight: number | undefined;
+  private committedScrollHeight: number | undefined;
   private openingUntil = 0;
+  private populatedSeen = false;
+  /** `undefined` = legacy/unspecified (spring after openingUntil); `false` = idle/static (always pin synchronously). */
+  streaming: boolean | undefined = undefined;
   private touching = false;
   private drag: Drag | null = null;
   private mouseDown = false;
@@ -763,7 +767,7 @@ class ViewportEngine {
     this.gesture();
     // The browser may cancel a wheel scroll if the spring writes in the meantime,
     // so an upward wheel frees the view without waiting for the scroll event.
-    if (event.deltaY < 0 && el.scrollHeight > el.clientHeight && !insideNestedScroller(event.target, el)) {
+    if (event.deltaY < 0 && !insideNestedScroller(event.target, el)) {
       this.apply({ kind: "reader-up" });
     }
   };
@@ -794,7 +798,7 @@ class ViewportEngine {
     // Released from the touch itself, because while a reply streams the scroll
     // events land inside resize windows and the first drag would be swallowed,
     // after which the spring drags the reader back down.
-    if (dy >= DRAG_ESCAPE_PX && dy > Math.abs(touch.clientX - gesture.x) && el.scrollTop > 0) {
+    if (dy >= DRAG_ESCAPE_PX && dy > Math.abs(touch.clientX - gesture.x)) {
       gesture.done = true;
       this.apply({ kind: "reader-up" });
     }
@@ -855,24 +859,29 @@ class ViewportEngine {
     this.watchPlace(true);
     // The border box, so padding counts: the composer's height lands in the content's padding-bottom.
     const height = entry.borderBoxSize[0].blockSize;
+    const populated = height > 0 || el.scrollHeight > el.clientHeight || this.contentEl?.querySelector(PLACE_ROW) !== null;
+    const firstPopulated = !this.populatedSeen && populated;
+    if (firstPopulated) this.populatedSeen = true;
     const first = this.contentHeight === undefined;
     const difference = height - (this.contentHeight ?? height);
     this.contentHeight = height;
+    this.committedScrollHeight = el.scrollHeight;
     this.openResizeWindow();
     const now = performance.now();
-    if (first) {
-      // Opening. This callback runs before the first paint, so writing the end
-      // here means no frame shows the top of the page and nothing travels (the
-      // chat used to paint 5,546 px above the newest message and then spring
-      // for ~750 ms through ~45 visible positions, flashing the Down button).
-      this.openingUntil = now + OPEN_SETTLE_MS;
+    if (first || firstPopulated) {
+      // Opening. Do not burn OPEN_SETTLE_MS on an empty 0 px mount before the
+      // history read answers over Tailscale: arm the settle window on the first
+      // populated layout so arriving rows always pin before the first paint.
+      if (populated) this.openingUntil = now + OPEN_SETTLE_MS;
       if (this.mode.kind === "following") this.pinEnd();
     } else if (difference >= 0) {
-      // Height changes AFTER layout still need following: images are lazy and
-      // Shiki replaces code markup asynchronously, both of which grow the
-      // document under the reader.
+      // Static layout growth while idle (`streaming === false`: LoadEarlier
+      // idle prepend, async Shiki code blocks, lazy images, font swaps) must
+      // pin synchronously in 0 frames so the chat never jumps up and springs
+      // back down. Only live streaming (`streaming === true` or unspecified)
+      // glides on the spring once the opening settle window closes.
       if (this.mode.kind === "following") {
-        if (now < this.openingUntil) {
+        if (now < this.openingUntil || this.streaming === false) {
           this.pinEnd();
         } else {
           this.retainUntil = now + RETAIN_ANIMATION_MS;
@@ -885,6 +894,38 @@ class ViewportEngine {
       this.apply({ kind: "shrink" });
     }
     this.measureNear();
+  };
+
+  /**
+   * Synchronously pin `scrollTop` inside React's `useLayoutEffect` commit
+   * BEFORE the browser paints or queues `ResizeObserver`. Without this,
+   * `LoadEarlier` prepending rows above a following reader shifts `scrollHeight`
+   * during DOM commit while `scrollTop` stays at the old value for 1 painted
+   * frame, visibly teleporting the chat upward before `ResizeObserver` catches up.
+   */
+  readonly commitLayout = (): void => {
+    const el = this.scrollRef.current;
+    if (!el || !this.populatedSeen || this.activeHold !== null) return;
+    if (this.mode.kind !== "following") {
+      // Free reader (scrolled up): anchor their reference row synchronously
+      // inside `useLayoutEffect` BEFORE paint so a `LoadEarlier` prepend never
+      // shifts `scrollTop` back to `0` or makes the screen bounce for 1 frame!
+      this.watchPlace(true);
+      return;
+    }
+    if (el.scrollTop < this.lastTop - 1 && !this.resizing) return;
+    const scrollHeight = el.scrollHeight;
+    const prevScrollHeight = this.committedScrollHeight;
+    this.committedScrollHeight = scrollHeight;
+    if (prevScrollHeight === undefined || scrollHeight <= prevScrollHeight) return;
+    const now = performance.now();
+    if (now < this.openingUntil || this.streaming === false) {
+      const target = Math.max(0, scrollHeight - el.clientHeight);
+      if (Math.abs(el.scrollTop - target) >= 1) {
+        this.pinEnd();
+        this.measureNear();
+      }
+    }
   };
 
   /**
@@ -984,6 +1025,7 @@ class ViewportEngine {
     this.drag = null;
     this.mouseDown = false;
     this.openingUntil = 0;
+    this.populatedSeen = false;
   }
 
   private detachContent(): void {
@@ -993,17 +1035,23 @@ class ViewportEngine {
     this.contentMutations = null;
     this.contentEl = null;
     this.contentHeight = undefined;
+    this.committedScrollHeight = undefined;
+    this.populatedSeen = false;
   }
 }
 
 const EngineContext = createContext<ViewportEngine | null>(null);
 const ViewportContext = createContext<TranscriptViewport | null>(null);
 
-export type TranscriptViewportRootProps = ComponentProps<"div">;
+export type TranscriptViewportRootProps = ComponentProps<"div"> & {
+  /** Whether a live assistant turn is currently streaming tokens (`false` pins non-streaming layout shifts in 0 frames). */
+  streaming?: boolean;
+};
 
 /** The transcript's root: owns the viewport and provides it to everything inside. */
-export function TranscriptViewportRoot({ children, onClickCapture, ...props }: TranscriptViewportRootProps) {
+export function TranscriptViewportRoot({ children, onClickCapture, streaming, ...props }: TranscriptViewportRootProps) {
   const [engine] = useState(() => new ViewportEngine());
+  engine.streaming = streaming;
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot, engine.getSnapshot);
   const viewport = useMemo<TranscriptViewport>(
     () => ({
@@ -1047,6 +1095,9 @@ const SCROLLER_STYLE = { height: "100%", width: "100%", scrollbarGutter: "stable
 export function TranscriptViewportContent({ children, scrollClassName, ...props }: TranscriptViewportContentProps) {
   const engine = useContext(EngineContext);
   if (!engine) throw new Error("TranscriptViewportContent must be used within a TranscriptViewportRoot");
+  useLayoutEffect(() => {
+    engine.commitLayout();
+  }, [children, engine]);
   return (
     <div ref={engine.attachScroller} style={SCROLLER_STYLE} className={scrollClassName}>
       <div {...props} ref={engine.attachContent}>

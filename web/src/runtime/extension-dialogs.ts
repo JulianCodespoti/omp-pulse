@@ -7,8 +7,10 @@
 // answered (or omp cancelled) never comes back, even when a replay raced the
 // answer. Pure and import-free so a plain Node test can exercise it.
 
-/** omp's select-dialog presentation hints (RPC `select` and collab `select` frames). */
+/** omp's select-dialog presentation hints (RPC `select` frames). */
 export interface SelectMetadata {
+  /** First option to focus, not a selection. */
+  initialIndex?: number;
   selectionMarker?: "radio" | "checkbox";
   checkedIndices?: number[];
   /** Options before this index toggle; later ones are actions (e.g. "Done selecting"). */
@@ -18,13 +20,17 @@ export interface SelectMetadata {
 
 /** Native select metadata, never inferred from option labels. */
 export function selectMetadata(request: Record<string, unknown>, optionCount: number): SelectMetadata {
+  const index = request.initialIndex;
+  const focus = typeof index === "number" && Number.isSafeInteger(index) && index >= 0 && index < optionCount
+    ? { initialIndex: index } : {};
   const marker = request.selectionMarker;
-  if (marker !== "radio" && marker !== "checkbox") return {};
+  if (marker !== "radio" && marker !== "checkbox") return focus;
   const count = request.markableCount === undefined ? optionCount : request.markableCount;
-  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0 || count > optionCount) return {};
+  if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0 || count > optionCount) return focus;
   const checked = request.checkedIndices;
-  if (checked !== undefined && (!Array.isArray(checked) || !checked.every(index => typeof index === "number" && Number.isSafeInteger(index) && index >= 0 && index < count))) return {};
+  if (checked !== undefined && (!Array.isArray(checked) || !checked.every(index => typeof index === "number" && Number.isSafeInteger(index) && index >= 0 && index < count))) return focus;
   return {
+    ...focus,
     selectionMarker: marker,
     checkedIndices: Array.isArray(checked) ? [...new Set(checked as number[])] : [],
     markableCount: count,
@@ -44,7 +50,6 @@ export function displayOptionLabel(label: string): string {
   const stripped = label.replace(LEADING_ICON_GLYPH, "");
   return stripped || label;
 }
-
 export type ExtensionDialogMethod = "select" | "confirm" | "input" | "editor" | "ask";
 
 export interface ExtensionDialogOption {
@@ -72,6 +77,8 @@ export interface ExtensionDialog {
   message?: string;
   /** Select options, labels exactly as omp expects them back. */
   options?: ExtensionDialogOption[];
+  /** Where a select opens, independent of its marked choices. */
+  initialIndex?: number;
   placeholder?: string;
   /** `ctx.ui.input({ secret: true })` (omp 18.13.2): mask what is typed. */
   secret?: boolean;
@@ -183,9 +190,10 @@ export function parseExtensionDialog(raw: unknown, now: number): ExtensionDialog
     case "select": {
       const options = parseOptions(obj.options, obj.optionDetails);
       if (!options.length) return null;
-      const { selectionMarker, checkedIndices, markableCount } = selectMetadata(obj, options.length);
+      const { initialIndex, selectionMarker, checkedIndices, markableCount } = selectMetadata(obj, options.length);
       return {
         ...base, method, options,
+        ...(initialIndex !== undefined ? { initialIndex } : {}),
         ...(selectionMarker ? { selectionMarker, checkedIndices, markableCount } : {}),
       };
     }
@@ -320,11 +328,41 @@ export function setAskCustom(draft: AskDraft, question: ExtensionAskQuestion, va
   return { selected, custom: { ...draft.custom, [question.id]: value } };
 }
 
-/** Multi-select explicitly permits none; single-choice still needs an answer. */
+/**
+ * Open "Other" on a question. Single-choice drops the pick Other replaces, so
+ * nothing hidden can be sent; multi-select keeps its picks beside the text.
+ */
+export function askUseOther(draft: AskDraft, question: ExtensionAskQuestion): AskDraft {
+  return question.multi ? draft : { ...draft, selected: { ...draft.selected, [question.id]: [] } };
+}
+
+/**
+ * What the phone will send for one question, in words: the picked options and
+ * then the typed text (typed text replaces the pick on a single-choice
+ * question, as `askResponse` does). Null when nothing valid is chosen; a pick
+ * that is no longer among the options does not count.
+ */
+export function askAnswerSummary(question: ExtensionAskQuestion, draft: AskDraft): string | null {
+  const labels = new Set(question.options.map((option) => option.label));
+  const custom = draft.custom[question.id]?.trim();
+  const picked = (draft.selected[question.id] ?? []).filter((label) => labels.has(label));
+  const parts = [...(question.multi || !custom ? picked : []), ...(custom ? [custom] : [])];
+  return parts.length ? parts.join(", ") : null;
+}
+
+/** True once an option is picked or text is typed. */
+export function askQuestionAnswered(question: ExtensionAskQuestion, draft: AskDraft): boolean {
+  return askAnswerSummary(question, draft) !== null;
+}
+
+/** Multi-select permits none; single-choice still needs an answer. */
+export function askQuestionNeedsAnswer(question: ExtensionAskQuestion, draft: AskDraft): boolean {
+  return !question.multi && !askQuestionAnswered(question, draft);
+}
+
+/** Every question that requires an answer has one. */
 export function askDraftComplete(dialog: ExtensionDialog, draft: AskDraft): boolean {
-  return (dialog.questions ?? []).every(
-    (question) => question.multi || (draft.selected[question.id]?.length ?? 0) > 0 || Boolean(draft.custom[question.id]?.trim()),
-  );
+  return (dialog.questions ?? []).every((question) => !askQuestionNeedsAnswer(question, draft));
 }
 
 /** The `answers` reply omp validates: every question, in order. */

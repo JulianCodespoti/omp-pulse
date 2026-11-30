@@ -6,10 +6,12 @@ import {
   BookOpenIcon,
   CameraIcon,
   HistoryIcon,
+  GitForkIcon,
   InfoIcon,
   ImageIcon,
   Maximize2Icon,
   Minimize2Icon,
+  PlayIcon,
   PlusIcon,
   SquareIcon,
   SquareSlashIcon,
@@ -147,6 +149,9 @@ export interface ComposerProps {
     agentReference?: boolean,
   ) => Promise<void> | void;
   onStop: () => void;
+  /** Offered by the live owner only, never for an unsent local draft. */
+  runAction?: { kind: "continue" | "deliverQueue"; onClick: () => void; pending: boolean };
+  onStopAndFork?: () => void;
   /** Remembered Steer/Queue choice for sends while a turn runs. */
   sendMode?: SendMode;
   onSendModeChange?: (mode: SendMode) => void;
@@ -172,6 +177,8 @@ export interface ComposerProps {
   onModelChanged?: () => void;
   /** Banners that sit on the composer (interruption, a waiting question, extension notices). They float with it, so it never covers them. */
   above?: ReactNode;
+  /** Surfaces anchored beneath the composer card (e.g. `belowEditor` extension widgets), measured inside `--composer-height`. */
+  below?: ReactNode;
   /** With a controller the composer hosts the queue stack above its card. */
   controller?: OmpSessionController;
   /** Durable sends for this session that have no transcript bubble. */
@@ -198,6 +205,8 @@ export function Composer({
   commands,
   onSend,
   onStop,
+  runAction,
+  onStopAndFork,
   sendMode = DEFAULT_SEND_MODE,
   onSendModeChange,
   canQueue = null,
@@ -213,6 +222,7 @@ export function Composer({
   onOpenUsage,
   onModelChanged,
   above,
+  below,
   controller,
   pendingSends = [],
   stopping = false,
@@ -331,7 +341,7 @@ export function Composer({
   const getEditor = useCallback(() => composerRef.current?.querySelector<HTMLTextAreaElement>('textarea[name="message"]') ?? null, []);
   const getReferenceEditor = useCallback(() => sessionPathRef.current === sessionPath
     && getDraftNamespace() === persistenceNamespaceRef.current ? getEditor() : null,
-  [getEditor, sessionPath]);
+    [getEditor, sessionPath]);
   const preparedSelection = useRef<{ node: HTMLTextAreaElement; start: number; end: number; direction: "forward" | "backward" | "none"; text: string } | null>(null);
   const preserveSelection = useCallback((nextText: string) => {
     const node = getEditor();
@@ -605,7 +615,7 @@ export function Composer({
   }, [credentialNamespace]);
 
   const voiceIntentRef = useRef<VoiceIntent | null>(null);
-  const handleSendRef = useRef<() => Promise<void>>(async () => {});
+  const handleSendRef = useRef<() => Promise<void>>(async () => { });
   const dictation = useDictation({
     daemonApi: dictationApi,
     scope: sessionPath,
@@ -703,8 +713,8 @@ export function Composer({
   }, [dictation.status]);
   const dictationError =
     (dictation.status === "error" || dictation.status === "denied") &&
-    dictation.lastError &&
-    dictation.lastError !== dismissedDictationError
+      dictation.lastError &&
+      dictation.lastError !== dismissedDictationError
       ? dictation.lastError
       : null;
   const dictating =
@@ -1201,341 +1211,359 @@ export function Composer({
     // The anchor takes no height: the composer floats over the transcript
     // (which pads itself by --composer-clearance) instead of reserving a strip.
     <div className="relative h-0 shrink-0">
-    <div
-      ref={composerRef}
-      className="absolute inset-x-0 bottom-0 z-raised mx-auto w-full max-w-[48rem] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[calc(env(safe-area-inset-bottom)+0.5rem)] pt-1"
-    >
-      {/* Scrim: solid page colour behind the banners and the composer, fading in over its top 40px (ChatGPT's).
+      <div
+        ref={composerRef}
+        className="absolute inset-x-0 bottom-0 z-raised mx-auto w-full max-w-[48rem] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[calc(env(safe-area-inset-bottom)+0.5rem)] pt-1"
+      >
+        {/* Scrim: solid page colour behind the banners and the composer, fading in over its top 40px (ChatGPT's).
           The old "no backdrop band" stance avoided a translucent black fade smudging the reply; text
           scrolling under the pills and the Down button is the worse failure. Styled in styles.css. */}
-      <div aria-hidden className="composer-scrim pointer-events-none absolute inset-x-0 bottom-0 top-0 -z-10" />
-      {above ? <div className="-mx-3 flex flex-col pt-2">{above}</div> : null}
-      {extensionDraft ? <details key={extensionDraft.id} className="mb-2 rounded-md bg-surface-2 px-3 py-2 text-meta" data-testid="extension-editor-draft">
-        <summary className="min-h-12 cursor-pointer py-3 leading-6 text-muted-foreground">Extension prepared {extensionDraft.text === "" ? "an editor clear" : "text"} · Review</summary>
-        <p className="mt-2 text-muted-foreground">Your draft is kept unless you choose to replace it. Photos stay attached. Nothing is sent.</p>
-        {extensionDraft.text !== "" ? <pre className="my-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words font-sans">{extensionDraft.text}</pre> : null}
-        <div className="mt-2 flex flex-wrap gap-2">
-          {extensionDraft.text !== "" ? <Button type="button" size="sm" className="min-h-12" variant="secondary" disabled={!extensionReady} onClick={() => applyExtensionDraft("append")}>Add to draft</Button> : null}
-          <Button type="button" size="sm" className="min-h-12" variant="ghost" disabled={!extensionReady} onClick={() => applyExtensionDraft("replace")}>{extensionDraft.text === "" ? "Clear my text" : "Replace my text"}</Button>
-          <Button type="button" size="sm" className="min-h-12" variant="ghost" onClick={() => {
-            try { onConsumeExtensionDraft?.(extensionDraft.id); }
-            catch { setInlineError("Could not save your dismissal. Try again before closing this conversation."); }
-          }}>Dismiss prepared text</Button>
-        </div>
-      </details> : null}
-      {inlineError ? (
-        <Notice
-          tone="danger"
-          className="mb-2"
-          action={/no images found|try a jpeg or png/i.test(inlineError) && !intakePending
-            ? { label: "Choose image", onClick: () => fileRef.current?.click() }
-            : /fewer photos|remove one to add another/i.test(inlineError) && images.length
-              ? { label: "Review images", onClick: () => formRef.current?.querySelector<HTMLButtonElement>('[data-testid="attachment-remove"]')?.focus() }
-              : inlineError === COMPACT_COMMAND_ERROR ? { label: "Edit full draft", onClick: editFullDraft }
-                : errorRecoveryAction(inlineError, onOpenModelPicker)}
-          onDismiss={() => setInlineError(null)}
-          testId="composer-error"
-        >
-          {inlineError}
-        </Notice>
-      ) : null}
-      {dictationNotice ? (
-        <DictationNotice
-          dictation={dictation}
-          message={dictationNotice}
-          className="mb-2"
-          onDismiss={() => {
-            setDismissedDictationError(dictationNotice);
-            discardDictationRetry();
-          }}
+        <div aria-hidden className="composer-scrim pointer-events-none absolute inset-x-0 bottom-0 top-0 -z-10" />
+        {above ? <div className="-mx-3 flex flex-col pt-2">{above}</div> : null}
+        {extensionDraft ? <details key={extensionDraft.id} className="mb-2 rounded-md bg-surface-2 px-3 py-2 text-meta" data-testid="extension-editor-draft">
+          <summary className="min-h-12 cursor-pointer py-3 leading-6 text-muted-foreground">Extension prepared {extensionDraft.text === "" ? "an editor clear" : "text"} · Review</summary>
+          <p className="mt-2 text-muted-foreground">Your draft is kept unless you choose to replace it. Photos stay attached. Nothing is sent.</p>
+          {extensionDraft.text !== "" ? <pre className="my-2 max-h-40 overflow-y-auto whitespace-pre-wrap break-words font-sans">{extensionDraft.text}</pre> : null}
+          <div className="mt-2 flex flex-wrap gap-2">
+            {extensionDraft.text !== "" ? <Button type="button" size="sm" className="min-h-12" variant="secondary" disabled={!extensionReady} onClick={() => applyExtensionDraft("append")}>Add to draft</Button> : null}
+            <Button type="button" size="sm" className="min-h-12" variant="ghost" disabled={!extensionReady} onClick={() => applyExtensionDraft("replace")}>{extensionDraft.text === "" ? "Clear my text" : "Replace my text"}</Button>
+            <Button type="button" size="sm" className="min-h-12" variant="ghost" onClick={() => {
+              try { onConsumeExtensionDraft?.(extensionDraft.id); }
+              catch { setInlineError("Could not save your dismissal. Try again before closing this conversation."); }
+            }}>Dismiss prepared text</Button>
+          </div>
+        </details> : null}
+        {inlineError ? (
+          <Notice
+            tone="danger"
+            className="mb-2"
+            action={/no images found|try a jpeg or png/i.test(inlineError) && !intakePending
+              ? { label: "Choose image", onClick: () => fileRef.current?.click() }
+              : /fewer photos|remove one to add another/i.test(inlineError) && images.length
+                ? { label: "Review images", onClick: () => formRef.current?.querySelector<HTMLButtonElement>('[data-testid="attachment-remove"]')?.focus() }
+                : inlineError === COMPACT_COMMAND_ERROR ? { label: "Edit full draft", onClick: editFullDraft }
+                  : errorRecoveryAction(inlineError, onOpenModelPicker)}
+            onDismiss={() => setInlineError(null)}
+            testId="composer-error"
+          >
+            {inlineError}
+          </Notice>
+        ) : null}
+        {dictationNotice ? (
+          <DictationNotice
+            dictation={dictation}
+            message={dictationNotice}
+            className="mb-2"
+            onDismiss={() => {
+              setDismissedDictationError(dictationNotice);
+              discardDictationRetry();
+            }}
+          />
+        ) : null}
+        {compactCommand && !inlineError ? <Notice tone="warning" className="mb-2" testId="compact-reference-command-warning" action={{ label: "Edit full draft", onClick: editFullDraft }}>{COMPACT_COMMAND_ERROR}</Notice> : null}
+
+        {mention && mentionEntries !== null ? (
+          <MentionPicker id={mentionListId} entries={mentionEntries} selected={Math.min(mentionSelected, mentionEntries.length - 1)} onPick={pickMention} truncated={mentionListing.truncated} error={mentionListing.error} />
+        ) : null}
+        {showModelMention && modelMentionEntries ? (
+          <ModelMentionPicker entries={modelMentionEntries} selected={Math.min(modelMentionSelected, modelMentionEntries.length - 1)} onPick={pickModelMention} />
+        ) : null}
+
+        {mountSlash ? (
+          <SlashPalette
+            commands={commands}
+            onClose={handleSlashClose}
+            onPick={handleSlashPick}
+            text={visibleText}
+          />
+        ) : null}
+
+        {controller ? (
+          <QueuedMessagesBar controller={controller} pending={pendingSends} onChooseModel={onOpenModelPicker} />
+        ) : null}
+
+        <input
+          accept="image/*"
+          multiple
+          onChange={handleFileChange}
+          ref={fileRef}
+          className="hidden"
+          type="file"
         />
-      ) : null}
-      {compactCommand && !inlineError ? <Notice tone="warning" className="mb-2" testId="compact-reference-command-warning" action={{ label: "Edit full draft", onClick: editFullDraft }}>{COMPACT_COMMAND_ERROR}</Notice> : null}
-
-      {mention && mentionEntries !== null ? (
-        <MentionPicker id={mentionListId} entries={mentionEntries} selected={Math.min(mentionSelected, mentionEntries.length - 1)} onPick={pickMention} truncated={mentionListing.truncated} error={mentionListing.error} />
-      ) : null}
-      {showModelMention && modelMentionEntries ? (
-        <ModelMentionPicker entries={modelMentionEntries} selected={Math.min(modelMentionSelected, modelMentionEntries.length - 1)} onPick={pickModelMention} />
-      ) : null}
-
-      {mountSlash ? (
-        <SlashPalette
-          commands={commands}
-          onClose={handleSlashClose}
-          onPick={handleSlashPick}
-          text={visibleText}
+        <input
+          accept="image/*"
+          capture="environment"
+          onChange={handleFileChange}
+          ref={cameraRef}
+          className="hidden"
+          type="file"
         />
-      ) : null}
 
-      {controller ? (
-        <QueuedMessagesBar controller={controller} pending={pendingSends} onChooseModel={onOpenModelPicker} />
-      ) : null}
+        {sendBlockedReason ? (
+          <p data-testid="composer-send-blocked" className="mb-1.5 flex items-start gap-1.5 px-2 text-meta text-muted-foreground">
+            <InfoIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
+            <span>{sendBlockedReason}</span>
+          </p>
+        ) : null}
+        {showSendModes ? (
+          <Segmented
+            aria-label="When to send"
+            testId="send-mode"
+            options={SEND_MODE_OPTIONS}
+            value={sendMode}
+            onChange={(mode) => onSendModeChange?.(mode)}
+            // Compact 32px track; each segment's hit area still reaches 44px.
+            className="mb-1.5 h-8 w-fit [&>button]:px-4 [&>button]:after:-inset-y-1.5"
+          />
+        ) : null}
 
-      <input
-        accept="image/*"
-        multiple
-        onChange={handleFileChange}
-        ref={fileRef}
-        className="hidden"
-        type="file"
-      />
-      <input
-        accept="image/*"
-        capture="environment"
-        onChange={handleFileChange}
-        ref={cameraRef}
-        className="hidden"
-        type="file"
-      />
-
-      {sendBlockedReason ? (
-        <p data-testid="composer-send-blocked" className="mb-1.5 flex items-start gap-1.5 px-2 text-meta text-muted-foreground">
-          <InfoIcon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-          <span>{sendBlockedReason}</span>
-        </p>
-      ) : null}
-      {showSendModes ? (
-        <Segmented
-          aria-label="When to send"
-          testId="send-mode"
-          options={SEND_MODE_OPTIONS}
-          value={sendMode}
-          onChange={(mode) => onSendModeChange?.(mode)}
-          // Compact 32px track; each segment's hit area still reaches 44px.
-          className="mb-1.5 h-8 w-fit [&>button]:px-4 [&>button]:after:-inset-y-1.5"
-        />
-      ) : null}
-
-      {/* ChatGPT's composer: one rounded surface, no border or ring, two rows.
+        {/* ChatGPT's composer: one rounded surface, no border or ring, two rows.
           The field on top; below it the + menu, the model chip, the context
           ring, then mic and the round Send/Stop. Focus and a running turn
           change nothing about the surface. */}
-      <form
-        ref={formRef}
-        onSubmit={handlePromptSubmit}
-        onFocus={() => {
-          setFocused(true);
-          // A dead link is known before the message is finished, not after it fails.
-          controller?.noteUserActivity();
-        }}
-        onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
-        }}
-        data-testid="composer-card"
-        // `@container`: the chips drop words by the card's width in rem, so a
-        // smaller system font (which shrinks rem) keeps them.
-        className="@container flex flex-col rounded-[calc(28px*var(--radius-scale,1))] bg-surface-2 shadow-[var(--shadow-float)]"
-      >
-        {images.length > 0 || pendingFiles.length > 0 ? (
-          <div className="px-3 pt-3" data-testid="composer-attachments">
-            <AttachmentStrip images={images} pendingFiles={pendingFiles} onCancelPending={(id) => {
-              const tile = pendingFiles.find((item) => item.id === id);
-              if (tile) tile.cancelled = true;
-              setPendingFiles((pending) => pending.filter((item) => item.id !== id));
-            }} onRemove={handleRemoveImage} />
-          </div>
-        ) : null}
-        <AgentReferenceRows
-          key={`${persistenceNamespaceRef.current}:${sessionPath ?? ""}`}
-          references={projection?.references ?? []}
-          onRemove={removeReference}
-          onEditFullDraft={editFullDraft}
-          getEditor={getReferenceEditor}
-        />
-        {action.description ? <p role="status" data-testid="composer-action" className="px-4 pt-2.5 text-meta text-muted-foreground">
-          <strong>{action.label === "Run" ? "Run command. " : ""}</strong>{action.description}
-        </p> : null}
-        <div className={cn("relative px-2 pt-1.5", (overflowing || expanded) && "pr-10")}>
-          <HighlightedPromptInput
-            keywords={promptKeywords}
-            className="block max-h-40 min-h-11 min-w-0 px-2 py-[0.6875rem] text-body caret-primary placeholder:text-tertiary transition-[min-height,max-height] duration-[200ms] ease-[var(--ease-position)] motion-reduce:transition-none"
-            // About 60% of what the reader can see: dvh already drops an Android keyboard, the inset drops iOS's.
-            style={expanded ? { minHeight: `calc((100dvh - ${keyboardInset}px) * 0.6)`, maxHeight: `calc((100dvh - ${keyboardInset}px) * 0.6)` } : undefined}
-            aria-label="Message"
-            aria-autocomplete="list"
-            aria-controls={showMention ? mentionListId : showModelMention ? "model-mention-list" : undefined}
-            aria-activedescendant={showMention ? `${mentionListId}-${Math.min(mentionSelected, mentionEntries!.length - 1)}` : showModelMention ? `model-mention-list-${Math.min(modelMentionSelected, (modelMentionEntries?.length ?? 1) - 1)}` : undefined}
-            data-composer-input=""
-            data-testid="composer-input"
-            onChange={handleInput}
-            onCompositionStart={() => setComposing(true)}
-            onCompositionEnd={() => setComposing(false)}
-            onFocus={maybePrewarm}
-            onBlur={() => setCaret(null)}
-            onSelect={handleSelect}
-            onKeyDown={handleTextareaKeyDown}
-            onPaste={handlePaste}
-            // Offline the box says what happens to a message, so sending
-            // without a connection never feels like shouting into a void.
-            placeholder={sendBlockedReason ? "Can’t send from here" : linkDown ? "Message omp (sent when online)" : "Message omp"}
-            rows={1}
-            value={visibleText}
-          />
-          {overflowing || expanded ? (
-            <button
-              type="button"
-              onClick={() => setExpanded((open) => !open)}
-              // Keep the field focused (and the keyboard up) through the tap.
-              onPointerDown={(event) => event.preventDefault()}
-              aria-expanded={expanded}
-              aria-label={expanded ? "Collapse composer" : "Expand composer"}
-              data-testid="composer-expand"
-              className="press-bounce absolute right-2.5 top-2 flex size-8 items-center justify-center rounded-full text-muted-foreground outline-none after:absolute after:-inset-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {expanded ? <Minimize2Icon aria-hidden className="size-4" /> : <Maximize2Icon aria-hidden className="size-4" />}
-            </button>
-          ) : null}
-        </div>
-        {/* The toolbar. While dictating, the recording bar owns this row and is
-            the only send. 16px text: Android zooms into any smaller focused field. */}
-        <div className="flex items-center gap-0.5 px-1.5 pb-1.5">
-          {dictating ? (
-            <div className="min-w-0 flex-1">
-              <DictationBar
-                dictation={dictation}
-                onInsert={() => stopDictation(false)}
-                onInsertAndSend={() => stopDictation(true)}
-              />
+        <form
+          ref={formRef}
+          onSubmit={handlePromptSubmit}
+          onFocus={() => {
+            setFocused(true);
+            // A dead link is known before the message is finished, not after it fails.
+            controller?.noteUserActivity();
+          }}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
+          }}
+          data-testid="composer-card"
+          // `@container`: the chips drop words by the card's width in rem, so a
+          // smaller system font (which shrinks rem) keeps them.
+          className="@container flex flex-col rounded-[calc(28px*var(--radius-scale,1))] bg-surface-2 shadow-[var(--shadow-float)]"
+        >
+          {images.length > 0 || pendingFiles.length > 0 ? (
+            <div className="px-3 pt-3" data-testid="composer-attachments">
+              <AttachmentStrip images={images} pendingFiles={pendingFiles} onCancelPending={(id) => {
+                const tile = pendingFiles.find((item) => item.id === id);
+                if (tile) tile.cancelled = true;
+                setPendingFiles((pending) => pending.filter((item) => item.id !== id));
+              }} onRemove={handleRemoveImage} />
             </div>
-          ) : (
-            <>
-              <DropdownMenu open={plusOpen} onOpenChange={setPlusOpen}>
-                <DropdownMenuTrigger
-                  render={
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      aria-label="More actions"
-                      data-testid="composer-plus-btn"
-                      className="shrink-0 rounded-full text-foreground"
-                    />
-                  }
-                >
-                  <PlusIcon aria-hidden className="size-6" strokeWidth={1.75} />
-                </DropdownMenuTrigger>
-                {/* Items close the menu as they run, so a sheet they open is the only layer up. */}
-                <DropdownMenuContent side="top" align="start" sideOffset={10} className="w-72" data-testid="composer-plus-sheet">
-                  <DropdownMenuItem data-testid="composer-add-image" onClick={() => fileRef.current?.click()}>
-                    <ImageIcon aria-hidden className="size-5" />Add image
-                  </DropdownMenuItem>
-                  <DropdownMenuItem data-testid="composer-take-photo" onClick={() => cameraRef.current?.click()}>
-                    <CameraIcon aria-hidden className="size-5" />Take photo
-                  </DropdownMenuItem>
-                  {/* The touch route to prompt history; a hardware keyboard has Up. */}
-                  <DropdownMenuItem data-testid="composer-history" onClick={() => setHistoryOpen(true)}>
-                    <HistoryIcon aria-hidden className="size-5" />History
-                  </DropdownMenuItem>
-                  <DropdownMenuItem data-testid="composer-insert-skill" onClick={openSkillPicker}>
-                    <BookOpenIcon aria-hidden className="size-5" />Insert skill
-                  </DropdownMenuItem>
-                  <DropdownMenuItem data-testid="composer-commands" onClick={openCommands}>
-                    <SquareSlashIcon aria-hidden className="size-5" />Commands
-                  </DropdownMenuItem>
-                  <PluginMenuItems variant="dropdown" views={pluginActions.views} onAction={pluginActions.onAction} onClose={() => setPlusOpen(false)} />
-                </DropdownMenuContent>
-              </DropdownMenu>
-              {store ? <ModelChip store={store} sessionPath={sessionPath} fallbackModel={fallbackModel} onOpenModelPicker={onOpenModelPicker} onModelChanged={onModelChanged} /> : null}
-              <ContextChip percent={contextPercent} onOpen={onOpenUsage} />
-              <span className="min-w-0 flex-1" />
-              <VoiceButton dictation={dictation} />
-              {stopVisible ? (
-                // Stopping is not destructive: a neutral control, as in Paseo. With a draft
-                // Send holds the slot and Stop sits beside it, so a running agent can be
-                // stopped without clearing what was typed.
-                <Button
-                  type="button"
-                  variant={stopOnly ? "primary" : "secondary"}
-                  className={cn(
-                    "rounded-full",
-                    stopOnly ? "animate-[send-in_var(--dur-base)_var(--ease-spring)_both]" : "relative !size-9 bg-surface-3 after:absolute after:-inset-1 after:content-['']",
-                  )}
-                  size="icon"
-                  aria-label={stopping ? "Stopping" : "Stop"}
-                  aria-busy={stopping}
-                  disabled={stopping}
-                  data-testid="composer-stop-btn"
-                  // Keep the field focused (and the keyboard up) through the tap.
-                  onPointerDown={(event) => event.preventDefault()}
-                  // The haptic is fired where the stop is owned (ChatScreen).
-                  onClick={onStop}
-                >
-                  {stopping ? (
-                    <Spinner size={16} label={null} />
-                  ) : (
-                    <SquareIcon aria-hidden className={cn("size-3.5 fill-current", stopOnly ? "text-primary-foreground" : "text-foreground")} />
-                  )}
-                </Button>
-              ) : null}
-              {!stopOnly ? (
-                <Button
-                  type="submit"
-                  variant={sendDisabled ? "secondary" : "primary"}
-                  // Something to send: the filled accent circle grows in (0.85 → 1).
-                  // The animation restarts each time this class is re-added.
-                  className={cn("rounded-full", !sendDisabled && "animate-[send-in_var(--dur-base)_var(--ease-spring)_both]")}
-                  size={action.label === "Run" ? "sm" : "icon"}
-                  aria-label={intakePending ? "Preparing images" : cleanupPending ? "Retry saved draft cleanup" : action.label}
-                  aria-busy={intakePending || sendPending}
-                  data-testid="composer-send-btn"
-                  ref={sendRef}
-                  disabled={sendDisabled}
-                  // Long-press is wired only where a send option exists, so an
-                  // ordinary hold elsewhere can never swallow the tap.
-                  {...(canStopAndSend ? {
-                    "aria-haspopup": "menu" as const,
-                    onPointerDown: (e: React.PointerEvent) => { e.preventDefault(); sendPress.onPointerDown(e); },
-                    onPointerMove: sendPress.onPointerMove,
-                    onPointerUp: sendPress.onPointerUp,
-                    onPointerCancel: sendPress.onPointerCancel,
-                    onPointerLeave: sendPress.onPointerLeave,
-                    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
-                    onClick: (e: React.MouseEvent) => {
-                      // The release after a long-press is not a send.
-                      if (sendPress.shouldSuppressClick()) {
-                        e.preventDefault();
-                        sendPress.consumeFired();
-                      }
-                    },
-                  } : { onPointerDown: (e: React.PointerEvent) => e.preventDefault() })}
-                >
-                  {sendPending || intakePending ? (
-                    <Spinner size={20} label={null} />
-                  ) : action.label === "Run" ? (
-                    <><TerminalIcon aria-hidden className="size-4" />Run</>
-                  ) : (
-                    <ArrowUpIcon aria-hidden className="size-5" />
-                  )}
-                </Button>
-              ) : null}
-            </>
-          )}
-        </div>
-      </form>
-      {/* A bubble off the Send button it was held on; the row says what stopping costs before the reader commits. */}
-      <DropdownMenu open={stopAndSendOpen} onOpenChange={setStopAndSendOpen}>
-        <DropdownMenuContent anchor={sendRef} side="top" align="end" sideOffset={10} data-testid="stop-and-send-sheet">
-          <DropdownMenuChoice
-            data-testid="stop-and-send"
-            icon={<SquareIcon className="!size-4 fill-current" />}
-            title="Stop and send"
-            subtitle="Ends this reply, then sends yours"
-            onClick={() => {
-              void handleSend(true);
-            }}
+          ) : null}
+          <AgentReferenceRows
+            key={`${persistenceNamespaceRef.current}:${sessionPath ?? ""}`}
+            references={projection?.references ?? []}
+            onRemove={removeReference}
+            onEditFullDraft={editFullDraft}
+            getEditor={getReferenceEditor}
           />
-        </DropdownMenuContent>
-      </DropdownMenu>
-      <HistorySheet
-        open={historyOpen}
-        onOpenChange={setHistoryOpen}
-        api={dictationApi}
-        sessionPath={sessionPath}
-        prepareInsert={prepareHistoryInsert}
-      />
-      <SkillPicker open={skillPickerOpen} onOpenChange={setSkillPickerOpen} commands={commands} onPick={pickSkill} returnFocus={returnSkillFocus} />
-    </div>
+          {action.description ? <p role="status" data-testid="composer-action" className="px-4 pt-2.5 text-meta text-muted-foreground">
+            <strong>{action.label === "Run" ? "Run command. " : action.label === "Ask" ? "Side question. " : ""}</strong>{action.description}
+          </p> : null}
+          <div className={cn("relative px-2 pt-1.5", (overflowing || expanded) && "pr-10")}>
+            <HighlightedPromptInput
+              keywords={promptKeywords}
+              className="block max-h-40 min-h-11 min-w-0 px-2 py-[0.6875rem] text-body caret-primary placeholder:text-tertiary transition-[min-height,max-height] duration-[200ms] ease-[var(--ease-position)] motion-reduce:transition-none"
+              // About 60% of what the reader can see: dvh already drops an Android keyboard, the inset drops iOS's.
+              style={expanded ? { minHeight: `calc((100dvh - ${keyboardInset}px) * 0.6)`, maxHeight: `calc((100dvh - ${keyboardInset}px) * 0.6)` } : undefined}
+              aria-label="Message"
+              aria-autocomplete="list"
+              aria-controls={showMention ? mentionListId : showModelMention ? "model-mention-list" : undefined}
+              aria-activedescendant={showMention ? `${mentionListId}-${Math.min(mentionSelected, mentionEntries!.length - 1)}` : showModelMention ? `model-mention-list-${Math.min(modelMentionSelected, (modelMentionEntries?.length ?? 1) - 1)}` : undefined}
+              data-composer-input=""
+              data-testid="composer-input"
+              onChange={handleInput}
+              onCompositionStart={() => setComposing(true)}
+              onCompositionEnd={() => setComposing(false)}
+              onFocus={maybePrewarm}
+              onBlur={() => setCaret(null)}
+              onSelect={handleSelect}
+              onKeyDown={handleTextareaKeyDown}
+              onPaste={handlePaste}
+              // Offline the box says what happens to a message, so sending
+              // without a connection never feels like shouting into a void.
+              placeholder={sendBlockedReason ? "Can’t send from here" : linkDown ? "Message omp (sent when online)" : "Message omp"}
+              rows={1}
+              value={visibleText}
+            />
+            {overflowing || expanded ? (
+              <button
+                type="button"
+                onClick={() => setExpanded((open) => !open)}
+                // Keep the field focused (and the keyboard up) through the tap.
+                onPointerDown={(event) => event.preventDefault()}
+                aria-expanded={expanded}
+                aria-label={expanded ? "Collapse composer" : "Expand composer"}
+                data-testid="composer-expand"
+                className="press-bounce absolute right-2.5 top-2 flex size-8 items-center justify-center rounded-full text-muted-foreground outline-none after:absolute after:-inset-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {expanded ? <Minimize2Icon aria-hidden className="size-4" /> : <Maximize2Icon aria-hidden className="size-4" />}
+              </button>
+            ) : null}
+          </div>
+          {/* The toolbar. While dictating, the recording bar owns this row and is
+            the only send. 16px text: Android zooms into any smaller focused field. */}
+          <div className="flex items-center gap-0.5 px-1.5 pb-1.5">
+            {dictating ? (
+              <div className="min-w-0 flex-1">
+                <DictationBar
+                  dictation={dictation}
+                  onInsert={() => stopDictation(false)}
+                  onInsertAndSend={() => stopDictation(true)}
+                />
+              </div>
+            ) : (
+              <>
+                <DropdownMenu open={plusOpen} onOpenChange={setPlusOpen}>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        aria-label="More actions"
+                        data-testid="composer-plus-btn"
+                        className="shrink-0 rounded-full text-foreground"
+                      />
+                    }
+                  >
+                    <PlusIcon aria-hidden className="size-6" strokeWidth={1.75} />
+                  </DropdownMenuTrigger>
+                  {/* Items close the menu as they run, so a sheet they open is the only layer up. */}
+                  <DropdownMenuContent side="top" align="start" sideOffset={10} className="w-72" data-testid="composer-plus-sheet">
+                    <DropdownMenuItem data-testid="composer-add-image" onClick={() => fileRef.current?.click()}>
+                      <ImageIcon aria-hidden className="size-5" />Add image
+                    </DropdownMenuItem>
+                    <DropdownMenuItem data-testid="composer-take-photo" onClick={() => cameraRef.current?.click()}>
+                      <CameraIcon aria-hidden className="size-5" />Take photo
+                    </DropdownMenuItem>
+                    {/* The touch route to prompt history; a hardware keyboard has Up. */}
+                    <DropdownMenuItem data-testid="composer-history" onClick={() => setHistoryOpen(true)}>
+                      <HistoryIcon aria-hidden className="size-5" />History
+                    </DropdownMenuItem>
+                    <DropdownMenuItem data-testid="composer-insert-skill" onClick={openSkillPicker}>
+                      <BookOpenIcon aria-hidden className="size-5" />Insert skill
+                    </DropdownMenuItem>
+                    <DropdownMenuItem data-testid="composer-commands" onClick={openCommands}>
+                      <SquareSlashIcon aria-hidden className="size-5" />Commands
+                    </DropdownMenuItem>
+                    {runAction ? (
+                      <DropdownMenuItem
+                        data-testid={runAction.kind === "continue" ? "composer-continue" : "composer-deliver-queue"}
+                        disabled={runAction.pending}
+                        onClick={runAction.onClick}
+                      >
+                        <PlayIcon aria-hidden className="size-5" />
+                        {runAction.kind === "continue" ? "Continue" : "Stop and send queued"}
+                      </DropdownMenuItem>
+                    ) : null}
+                    {onStopAndFork ? (
+                      <DropdownMenuItem data-testid="composer-stop-and-fork" onClick={onStopAndFork}>
+                        <GitForkIcon aria-hidden className="size-5" />Stop and fork
+                      </DropdownMenuItem>
+                    ) : null}
+                    <PluginMenuItems variant="dropdown" views={pluginActions.views} onAction={pluginActions.onAction} onClose={() => setPlusOpen(false)} />
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                {store ? <ModelChip store={store} sessionPath={sessionPath} fallbackModel={fallbackModel} onOpenModelPicker={onOpenModelPicker} onModelChanged={onModelChanged} /> : null}
+                <ContextChip percent={contextPercent} onOpen={onOpenUsage} />
+                <span className="min-w-0 flex-1" />
+                <VoiceButton dictation={dictation} />
+                {stopVisible ? (
+                  // Stopping is not destructive: a neutral control, as in Paseo. With a draft
+                  // Send holds the slot and Stop sits beside it, so a running agent can be
+                  // stopped without clearing what was typed.
+                  <Button
+                    type="button"
+                    variant={stopOnly ? "primary" : "secondary"}
+                    className={cn(
+                      "rounded-full",
+                      stopOnly ? "animate-[send-in_var(--dur-base)_var(--ease-spring)_both]" : "relative !size-9 bg-surface-3 after:absolute after:-inset-1 after:content-['']",
+                    )}
+                    size="icon"
+                    aria-label={stopping ? "Stopping" : "Stop"}
+                    aria-busy={stopping}
+                    disabled={stopping}
+                    data-testid="composer-stop-btn"
+                    // Keep the field focused (and the keyboard up) through the tap.
+                    onPointerDown={(event) => event.preventDefault()}
+                    // The haptic is fired where the stop is owned (ChatScreen).
+                    onClick={onStop}
+                  >
+                    {stopping ? (
+                      <Spinner size={16} label={null} />
+                    ) : (
+                      <SquareIcon aria-hidden className={cn("size-3.5 fill-current", stopOnly ? "text-primary-foreground" : "text-foreground")} />
+                    )}
+                  </Button>
+                ) : null}
+                {!stopOnly ? (
+                  <Button
+                    type="submit"
+                    variant={sendDisabled ? "secondary" : "primary"}
+                    // Something to send: the filled accent circle grows in (0.85 → 1).
+                    // The animation restarts each time this class is re-added.
+                    className={cn("rounded-full", !sendDisabled && "animate-[send-in_var(--dur-base)_var(--ease-spring)_both]")}
+                    size={action.label === "Send" ? "icon" : "sm"}
+                    aria-label={intakePending ? "Preparing images" : cleanupPending ? "Retry saved draft cleanup" : action.label}
+                    aria-busy={intakePending || sendPending}
+                    data-testid="composer-send-btn"
+                    ref={sendRef}
+                    disabled={sendDisabled}
+                    // Long-press is wired only where a send option exists, so an
+                    // ordinary hold elsewhere can never swallow the tap.
+                    {...(canStopAndSend ? {
+                      "aria-haspopup": "menu" as const,
+                      onPointerDown: (e: React.PointerEvent) => { e.preventDefault(); sendPress.onPointerDown(e); },
+                      onPointerMove: sendPress.onPointerMove,
+                      onPointerUp: sendPress.onPointerUp,
+                      onPointerCancel: sendPress.onPointerCancel,
+                      onPointerLeave: sendPress.onPointerLeave,
+                      onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+                      onClick: (e: React.MouseEvent) => {
+                        // The release after a long-press is not a send.
+                        if (sendPress.shouldSuppressClick()) {
+                          e.preventDefault();
+                          sendPress.consumeFired();
+                        }
+                      },
+                    } : { onPointerDown: (e: React.PointerEvent) => e.preventDefault() })}
+                  >
+                    {sendPending || intakePending ? (
+                      <Spinner size={20} label={null} />
+                    ) : action.label === "Run" ? (
+                      <><TerminalIcon aria-hidden className="size-4" />Run</>
+                    ) : action.label === "Ask" ? (
+                      "Ask"
+                    ) : (
+                      <ArrowUpIcon aria-hidden className="size-5" />
+                    )}
+                  </Button>
+                ) : null}
+              </>
+            )}
+          </div>
+        </form>
+        {below ? <div className="-mx-3 mt-1.5 flex flex-col">{below}</div> : null}
+        {/* A bubble off the Send button it was held on; the row says what stopping costs before the reader commits. */}
+        <DropdownMenu open={stopAndSendOpen} onOpenChange={setStopAndSendOpen}>
+          <DropdownMenuContent anchor={sendRef} side="top" align="end" sideOffset={10} data-testid="stop-and-send-sheet">
+            <DropdownMenuChoice
+              data-testid="stop-and-send"
+              icon={<SquareIcon className="!size-4 fill-current" />}
+              title="Stop and send"
+              subtitle="Ends this reply, then sends yours"
+              onClick={() => {
+                void handleSend(true);
+              }}
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <HistorySheet
+          open={historyOpen}
+          onOpenChange={setHistoryOpen}
+          api={dictationApi}
+          sessionPath={sessionPath}
+          prepareInsert={prepareHistoryInsert}
+        />
+        <SkillPicker open={skillPickerOpen} onOpenChange={setSkillPickerOpen} commands={commands} onPick={pickSkill} returnFocus={returnSkillFocus} />
+      </div>
     </div>
   );
 }

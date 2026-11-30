@@ -99,7 +99,6 @@ pub(super) fn row(path: &str, id: &str, title: &str, cwd: &str) -> SessionInfo {
         running: false,
         owner_pid: None,
         live: false,
-        shared: false,
     }
 }
 

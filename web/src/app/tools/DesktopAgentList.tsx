@@ -11,6 +11,7 @@ import {
   agentMeta,
   agentRing,
   desktopAgentState,
+  runningAgentsFirst,
 } from "./agent-status";
 import { formatAgo, formatDuration } from "./format";
 
@@ -27,10 +28,9 @@ type DesktopAgentListProps = {
 export function DesktopAgentList({ agents, selectedId, onOpen }: DesktopAgentListProps): JSX.Element {
   return (
     <RowGroup aria-label="Agents on your computer">
-      {agents.map((agent) => {
+      {runningAgentsFirst(agents, (agent) => desktopAgentState(agent.status)).map(({ agent, state }) => {
         const name = agent.displayName ?? agent.id;
         const shown = agentDisplayName(name);
-        const state = desktopAgentState(agent.status);
         const label = AGENT_STATE_LABEL[state];
         const ring = agentRing(state);
         return (

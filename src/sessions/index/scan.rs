@@ -5,7 +5,6 @@ use super::*;
 
 use crate::{
     omp::child::ChildManager,
-    omp::collab::CollabManager,
     sessions::jsonl,
     types::{Config, SessionInfo},
 };
@@ -15,74 +14,12 @@ use std::path::{Path as FsPath, PathBuf};
 /// Full scan: directory walk + header parse + ONE `/proc` owner sweep +
 /// enrichment + total-order sort. This is the 134 ms part (measured) — it
 /// runs once per refresh in the background, never on a poll path.
-pub(super) fn scan(
-    children: &ChildManager,
-    collab: &CollabManager,
-    cfg: &Config,
-) -> Vec<SessionInfo> {
+pub(super) fn scan(children: &ChildManager, cfg: &Config) -> Vec<SessionInfo> {
     let mut out = jsonl::list_sessions(&cfg.sessions_root);
     // Enrich the snapshot BEFORE caching: ownership, live-path and running
     // state are part of the listing (at most TTL stale), exactly like mtime.
     let our_pids = children.live_pids();
     let (owners, procs) = foreign_ownership(&out, &our_pids);
-    // Oracle ownership: a pane's self-reported session resolves holders no
-    // fd or cmdline layer can see (a fresh TUI holding nothing yet, or one
-    // whose file the owner never keeps open). Display-only like every owner
-    // here — write-gating stays with the guard's fd proof. Sessions the fd
-    // walk already claimed keep their pid (direct proof beats self-report).
-    let mut owners = owners;
-    // No panes in the oracle snapshot means no herdr owners to find — skip
-    // the `/proc` environ sweep entirely (it costs a full process sweep).
-    if crate::terminal::herdr_state::pane_count_global() > 0 {
-        let pane_pids = crate::terminal::herdr_state::pane_pids();
-        if !pane_pids.is_empty() {
-            let me = std::process::id() as i32;
-            for s in &out {
-                let key = FsPath::new(&s.path);
-                if owners.contains_key(key) {
-                    continue;
-                }
-                let Some(pane) = crate::terminal::herdr_state::pane_for_session_global(&s.path)
-                else {
-                    continue;
-                };
-                let pid = pane_pids.get(&pane).into_iter().flatten().find(|pid| {
-                    if **pid == me || our_pids.contains(pid) {
-                        return false;
-                    }
-                    let Some(c) = read_cmdline(**pid) else {
-                        return false;
-                    };
-                    // The pane's own infrastructure (worker broker, LSP mux)
-                    // shares the pane environ but holds no session: owning to
-                    // it would pin running state to broker lifetime.
-                    looks_like_omp(&c) && !OWN_INFRA_MARKERS.iter().any(|m| c.contains(m))
-                });
-                if let Some(pid) = pid {
-                    owners.insert(key.to_path_buf(), *pid);
-                }
-            }
-        }
-    }
-    // Feed the oracle overlay back: every owner pid holding a session file
-    // while carrying a pane id proves that pane holds that session — direct
-    // fd evidence that overrides a stale self-report (and supplies sessions
-    // herdr never reported at all). Rebuilt per scan, so a closed pane
-    // cannot linger; empty when herdr is absent.
-    if let Some(herdr) = crate::terminal::herdr_state::global() {
-        let mut overlay = std::collections::HashMap::new();
-        if crate::terminal::herdr_state::pane_count_global() > 0 {
-            for (path, pid) in &owners {
-                if let (Some(pane), Some(s)) = (
-                    crate::terminal::adopt::herdr_pane_of(*pid),
-                    path.to_str().map(str::to_string),
-                ) {
-                    overlay.insert(pane, s);
-                }
-            }
-        }
-        herdr.set_session_overlay(overlay);
-    }
     // Fresh worker activity, once per scan: which owners grew a young,
     // non-infrastructure descendant (a tool run, subagent, or runner that
     // started minutes ago — as opposed to session-lifetime servers).
@@ -94,7 +31,7 @@ pub(super) fn scan(
     let busy_owners = young_worker_owners(&procs, &owner_pids, &read_cmdline, *BOOT_MS, now_ms);
     // Bridged desktops report their own session and turn state exactly;
     // that beats every inferred leg below for the sessions it covers.
-    let bridged = crate::omp::bridge::live_sessions();
+    let bridged = crate::omp::desktop::live_sessions();
     for s in &mut out {
         // Real activity, not file mtime: omp appends `session_exit` when a
         // process holding a session is terminated, which put conversations
@@ -110,14 +47,9 @@ pub(super) fn scan(
             .get(FsPath::new(&s.path))
             .copied()
             .or_else(|| bridged.get(&s.path).map(|(pid, _)| *pid));
-        // Live = session has a writer: daemon child, collab share, OR foreign
-        // desktop `omp` holding the file (ownerPid). This makes `Live`/`Open`
-        // chips work when collab is off, without streaming every session.
-        s.live =
-            children.is_streaming(&s.path) || collab.is_attached(&s.path) || s.owner_pid.is_some();
-        // Writable host path, per scan: attached AND writable (a view-only
-        // link is not a write path). Drives share-affordance visibility.
-        s.shared = collab.is_attached(&s.path) && collab.can_write(&s.path);
+        // Live = session has a writer: daemon child OR desktop `omp` holding
+        // the session (via the desktop link or open file).
+        s.live = children.is_streaming(&s.path) || s.owner_pid.is_some();
         if let Some((_, streaming)) = bridged.get(&s.path) {
             s.running = *streaming || children.is_streaming(&s.path);
             continue;
@@ -171,12 +103,6 @@ pub(super) fn scan(
             .owner_pid
             .is_some_and(|pid| read_cmdline(pid).is_some_and(|c| looks_like_omp(&c)));
         let young_workers = s.owner_pid.is_some_and(|pid| busy_owners.contains(&pid));
-        // Oracle leg: herdr reports the owner's pane state hook-by-hook from
-        // omp's own event bus (exact once the extension is loaded; screen
-        // detection until then). One environ read per owner per scan — the
-        // same price the cmdline check above already pays.
-        let herdr_working = crate::terminal::herdr_state::status_for_owner(s.owner_pid)
-            == Some(crate::terminal::herdr_state::HerdrStatus::Working);
         s.running = foreign_running(RunningSignals {
             child_streaming: children.is_streaming(&s.path),
             owned: s.owner_pid.is_some(),
@@ -185,7 +111,6 @@ pub(super) fn scan(
             user_last,
             owner_is_omp,
             young_workers,
-            herdr_working,
         });
     }
     // TOTAL order: most recent real activity first, ties broken by session
@@ -443,9 +368,7 @@ fn young_worker_owners(
 /// recent write) OR the transcript tail is still the user's prompt (the reply
 /// hasn't committed; closing the holder clears the owner, so an abandoned
 /// turn cannot read running forever) OR fresh worker activity under an
-/// omp-like owner OR the herdr oracle reports the owner's pane `working`
-/// (hook-driven from omp's own event bus — exact, including turns with no
-/// file side effects yet). The owner gate on the worker leg matters: any
+/// omp-like owner. The owner gate on the worker leg matters: any
 /// process can hold a session file open (a browser with a download dialog
 /// counts!), and only an omp process tree means agent turns — desktop-app
 /// children churn constantly and would pin `Running` for days. Assistant-last
@@ -461,16 +384,11 @@ struct RunningSignals {
     user_last: bool,
     owner_is_omp: bool,
     young_workers: bool,
-    herdr_working: bool,
 }
 fn foreign_running(s: RunningSignals) -> bool {
     s.child_streaming
         || (s.owned
-            && (s.partial
-                || s.recent
-                || s.user_last
-                || s.herdr_working
-                || (s.owner_is_omp && s.young_workers)))
+            && (s.partial || s.recent || s.user_last || (s.owner_is_omp && s.young_workers)))
 }
 
 /// Omp-like process detection, shared by owner discovery (fd walk) and the
@@ -490,7 +408,10 @@ fn looks_like_omp(rendered: &str) -> bool {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if stem == "omp" || stem == "omp_pulse" {
+    if stem == "omp"
+        || stem == "omp_pulse"
+        || crate::authority::guard::is_managed_omp(FsPath::new(argv0))
+    {
         return true;
     }
     if stem == "bun" || stem == "node" || stem == "deno" {
@@ -558,7 +479,6 @@ mod tests {
             user_last: true,
             owner_is_omp: true,
             young_workers: true,
-            herdr_working: true,
             ..Default::default()
         }));
         // Each foreign signal suffices with an owner present.
@@ -581,14 +501,6 @@ mod tests {
             owned: true,
             owner_is_omp: true,
             young_workers: true,
-            ..Default::default()
-        }));
-        // Oracle alone suffices: a pane herdr reports working is running even
-        // with a quiet file and no young workers (the thinking-no-side-effects
-        // case the file legs cannot see).
-        assert!(foreign_running(RunningSignals {
-            owned: true,
-            herdr_working: true,
             ..Default::default()
         }));
         // Young workers under a non-omp holder (browser, editor, tail) mean

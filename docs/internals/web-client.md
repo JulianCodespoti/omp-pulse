@@ -621,11 +621,11 @@ registered transcript path must still exist and match the reader's identity.
 Back and reopen retain access while that owner and registration remain available.
 
 Eligible desktop agents also offer a direct follow-up, separate from the local
-draft action below. This uses the authenticated, identity-fenced native collab
+draft action below. This uses the authenticated, identity-fenced desktop link
 route; it never sends through the main chat or starts a fallback child. Refused
-or unconfirmed text remains available. A connection handoff is not a callback
-receipt; see [desktop integration](desktop-integration.md#direct-agent-follow-ups)
-for the native protocol limit.
+or unconfirmed text remains available; see
+[desktop integration](desktop-integration.md#subagent-roster-transcripts-and-direct-follow-ups)
+for the native host limit.
 
 The selected agent conversation offers "Discuss in main chat". This is a local draft
 action: the Agents tab passes a typed stable agent reference through the workspace
@@ -722,7 +722,6 @@ error line above the composer for the whole session. Availability is a standing
 property of the environment, so it lives on the control; the status line is for
 things that HAPPEN. Setting up HTTPS is covered in
 [networking](../user/networking.md).
-
 ## The transcript viewport has one owner
 
 `web/src/components/ai-elements/transcript-viewport.tsx` owns every write to the
@@ -872,8 +871,8 @@ one haptic, including for the retained long-press "Stop and send" action.
 Send and Stop prevent pointer-down focus transfer, preserving the soft keyboard.
 After sending, the editor regains focus only if it had focus when Send was
 pressed. A sending restriction keeps the draft editable but changes the
-placeholder to "Can't send from here" and explains the authority reason above
-the field, including the `/collab` instruction for a chat open on the computer.
+placeholder to "Can't send from here" and explains above the field when the chat
+is open on the computer without the desktop link.
 
 The "When to send" control says "Send now" and "After this reply". While a turn
 runs and queueing is possible, it appears when the field is focused or contains

@@ -5,8 +5,8 @@ import { Chip } from "../ui/Chip";
 
 export interface TrackStripProps {
   sessionPath: string | null;
-  /** A question waits for an answer (or an answer is held until reconnect). */
-  question?: { held: boolean; onOpen?: () => void } | null;
+  /** A question waits for an answer. */
+  question?: { onOpen?: () => void } | null;
   /** The compaction pill (chat/CompactPill.tsx), when it has something to say. */
   compact?: ReactNode;
 }
@@ -29,12 +29,12 @@ export function TrackStrip({ sessionPath, question, compact }: TrackStripProps):
         <Chip
           tone="warning"
           size="md"
-          testId="collab-banner"
+          testId="question-banner"
           leading={<CircleAlertIcon className="size-4" aria-hidden />}
-          aria-label={question.held ? "Answer held until you reconnect" : "Question waiting. Answer it"}
+          aria-label="Question waiting. Answer it"
           onClick={question.onOpen}
         >
-          {question.held ? "Held" : "Question"}
+          Question
         </Chip>
       ) : null}
       {compact}

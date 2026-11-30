@@ -173,7 +173,7 @@ for (const page of ['first', 'next']) for (const path of ['constructor', '__prot
 test('authority and activity parsers preserve valid strings and ignore non-string enums', async t => {
  const f = await fixture(t);
  for (const [field, values] of Object.entries({
-  kind:['none','child','bridge','collab','foreign','ambiguous'],
+  kind:['none','child','bridge','foreign','ambiguous'],
   turn:['running','idle','unknown'], confidence:['confirmed','inferred'],
   connection:['connected','reconnecting','unavailable'],
  })) for (const value of values) {

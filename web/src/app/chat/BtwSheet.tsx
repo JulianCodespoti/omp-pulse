@@ -2,13 +2,15 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { JSX } from "react";
-import { ArrowLeftIcon } from "lucide-react";
+import { ArrowLeftIcon, CopyIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Markdown } from "@/components/markdown";
 import { SessionResources } from "@/app/parts/SessionResources";
 import { readPairingToken } from "@/platform/browser-storage";
+import { ClipboardAttempt } from "@/platform/clipboard";
+import { showToast } from "@/app/Notices";
 import { DaemonApi } from "@/runtime/rpc-client";
 import {
   adoptBtwRecord,
@@ -50,10 +52,21 @@ function statusText(turn: BtwTurn): string {
 
 function TurnView({ turn, sessionPath }: { turn: BtwTurn; sessionPath?: string | null }): JSX.Element {
   const running = turn.status === "running";
+  const [clipboard] = useState(() => new ClipboardAttempt());
+  useLayoutEffect(() => () => clipboard.cancel(), [clipboard, sessionPath]);
+  const copyAnswer = async () => {
+    const copied = await clipboard.run(turn.answer);
+    if (copied !== null) showToast(copied ? "Answer copied" : "Couldn’t copy the answer", copied ? "success" : "error");
+  };
   return (
     <div className="flex flex-col gap-2">
       <p className="self-end rounded-xl bg-surface-2 px-4 py-2.5 text-body text-foreground [overflow-wrap:anywhere]">{turn.question}</p>
       {turn.answer ? <SessionResources sessionPath={sessionPath}><Markdown isAnimating={running}>{turn.answer}</Markdown></SessionResources> : null}
+      {turn.answer && !running ? (
+        <Button type="button" variant="ghost" size="sm" className="min-h-11 self-start text-muted-foreground" onClick={() => void copyAnswer()} data-testid="btw-copy-answer">
+          <CopyIcon aria-hidden className="size-4" />Copy answer
+        </Button>
+      ) : null}
       {running && !turn.answer ? <p className="text-meta text-muted-foreground">Thinking…</p> : null}
       {turn.status === "error" ? (
         <ErrorNotice message={turn.error ? humanizeDaemonError(turn.error) : "Couldn't answer this one."} />

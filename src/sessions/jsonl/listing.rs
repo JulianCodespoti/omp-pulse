@@ -134,10 +134,12 @@ fn scan_sessions(
         // `omp-pulse doctor`'s live probe runs a real TUI in a temp scratch
         // dir, and every run leaves one conversation behind. Those were
         // showing up in the phone list as "Collaborate on a Shared Task".
-        // Only real sessions (first entry carries a session header) belong in
-        // the phone list — subagent transcripts and other sidecar jsonl have
-        // no header and would otherwise clutter the inbox.
-        let listed = hdr.id.is_some() && !hdr.cwd.as_deref().is_some_and(is_doctor_scratch);
+        // Only real terminal sessions belong in the phone list. Chrome
+        // side-panel sessions share the store but are hidden in omp's own
+        // terminal resume picker; headerless sidecars also stay hidden.
+        let listed = hdr.id.is_some()
+            && !hdr.is_chrome()
+            && !hdr.cwd.as_deref().is_some_and(is_doctor_scratch);
         if listed && fresh && prompt.is_none() && hdr.chosen_title().is_none() {
             prompt = first_prompt_title(&path);
         }
@@ -161,7 +163,6 @@ fn scan_sessions(
             running: false,
             owner_pid: None,
             live: false,
-            shared: false,
         });
     }
 }
@@ -201,6 +202,34 @@ mod tests {
     use super::*;
     use crate::sessions::jsonl::tests::folder_titled;
     use crate::sessions::jsonl::tests::scratch_dir;
+
+    #[test]
+    fn chrome_sessions_stay_out_of_the_terminal_listing() {
+        let root = scratch_dir("chrome-origin");
+        let project = root.join("-proj");
+        fs::create_dir_all(&project).unwrap();
+        let chrome = project.join("chrome.jsonl");
+        fs::write(
+            &chrome,
+            "{\"type\":\"session\",\"id\":\"panel\",\"cwd\":\"/w\",\"origin\":\"chrome\"}\n",
+        )
+        .unwrap();
+        for origin in [serde_json::Value::Null, serde_json::json!("tui")] {
+            fs::write(
+                project.join("terminal.jsonl"),
+                format!(
+                    "{}\n",
+                    serde_json::json!({"type":"session", "id":"terminal", "cwd":"/w", "origin":origin})
+                ),
+            )
+            .unwrap();
+            let rows = list_sessions(&root);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].id, "terminal");
+        }
+        assert!(parse_header(&chrome).is_chrome());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn list_sessions_header_memo_follows_mtime_and_length() {

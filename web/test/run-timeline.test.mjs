@@ -41,8 +41,7 @@ const chatCode = await bundleDomFixture(`
   DaemonApi.prototype.sessionRow = async () => null;
   const store = createOmpStore();
   store.setState({sessionPath:'/synthetic/run', connection:'open'});
-  const controller = {getReceiptScope:()=>"", getStore:()=>store, loadCommands:async()=>[],
-    canRetainCollabAnswer:()=>false,
+  const controller = {noteUserActivity(){},getReceiptScope:()=>"", getStore:()=>store, loadCommands:async()=>[],
     setAtBottom(){}, loadSessions:async()=>{}, startSessionsPolling(){}, stopSessionsPolling(){}, prewarm(){}};
   window.fixture = {act, store, mount(){const r=createRoot(document.getElementById('root'));r.render(h(ChatScreen,{controller,onBack(){}}));return r;}};
 `, [{name:"test-import-meta",options(options){return {...options,transform:{...options.transform,define:{...options.transform?.define,"import.meta":"{}"}}}}}]);

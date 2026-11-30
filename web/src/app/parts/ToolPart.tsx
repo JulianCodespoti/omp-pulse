@@ -58,6 +58,11 @@ export function ToolPart({
     return countLines(raw.replace(/\n+$/, ""));
   }, [kind, state, raw]);
   const error = useMemo(() => (state === "error" ? firstErrorLine(raw) : ""), [state, raw]);
+  const commands = part.presentation?.kind === "tool-commands" ? part.presentation.commands.length : 0;
+  const meta = [
+    commands ? `${commands} ${commands === 1 ? "tool command" : "tool commands"}` : "",
+    lines > 0 ? `${lines.toLocaleString()} ${lines === 1 ? "line" : "lines"}` : "",
+  ].filter(Boolean).join(" · ");
   // A transcript plugin that claims this tool draws its card under the row. Nothing is
   // retained for an unclaimed call: the claim check is a cheap boolean, the key stays null.
   // Inside a work group the flow card beside the group stands in (PluginFlowCards), so not twice.
@@ -82,7 +87,7 @@ export function ToolPart({
         state={state}
         interrupted={interrupted}
         startedAt={part.startedAt}
-        meta={lines > 0 ? `${lines.toLocaleString()} ${lines === 1 ? "line" : "lines"}` : null}
+        meta={meta || null}
         error={error}
         mono={kind === "bash"}
         onOpen={() => setOpen(true)}

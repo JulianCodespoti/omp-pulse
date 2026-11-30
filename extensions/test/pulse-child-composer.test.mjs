@@ -10,23 +10,28 @@ function fixture(session) {
     on(name, handler) { events.set(name, handler); },
     registerCommand(name, spec) { commands.set(name, spec.handler); },
   });
-  const ctx = { agent: { id: 'Main', kind: 'main' },
+  const ctx = {
+    agent: { id: 'Main', kind: 'main' },
     ui: { setStatus(key, value) { frames.push({ key, data: JSON.parse(value) }); }, notify(message) { throw Error(message); } },
     sessionManager: { buildSessionContext: () => ({ mode: 'default' }) },
   };
-  return { frames, event: name => events.get(name)({}, ctx), async call(name, args = {}) {
-    const id = `req-${++sequence}`;
-    await commands.get(name)(`${id} ${JSON.stringify(args)}`, ctx);
-    return frames.find(frame => frame.key === `omp-pulse:${id}`).data;
-  } };
+  return {
+    frames, event: name => events.get(name)({}, ctx), async call(name, args = {}) {
+      const id = `req-${++sequence}`;
+      await commands.get(name)(`${id} ${JSON.stringify(args)}`, ctx);
+      return frames.find(frame => frame.key === `omp-pulse:${id}`).data;
+    }
+  };
 }
 
 test('child discovers actual loaded prompt templates with editable arguments and native first-match order', async () => {
-  const f = fixture({ promptTemplates: [
-    { name: 'review-project', description: 'Review the current project (project)', content: 'secret template body' },
-    { name: 'review-project', description: 'shadowed duplicate' },
-    { name: 'standup', description: 'Daily summary (user)' },
-  ] });
+  const f = fixture({
+    promptTemplates: [
+      { name: 'review-project', description: 'Review the current project (project)', content: 'secret template body' },
+      { name: 'review-project', description: 'shadowed duplicate' },
+      { name: 'standup', description: 'Daily summary (user)' },
+    ]
+  });
   const reply = await f.call('pulse-command-templates');
   assert.equal(reply.ok, true);
   assert.deepEqual(reply.templates, [
@@ -41,11 +46,13 @@ test('child discovers actual loaded prompt templates with editable arguments and
 for (const excludeFromContext of [false, true]) {
   test(`explicit shell dispatch requests native user-shell semantics (excludeFromContext=${excludeFromContext})`, async () => {
     const calls = [];
-    const f = fixture({ async executeBash(command, onChunk, options) {
-      calls.push({ command, options });
-      onChunk?.('piped output');
-      return { output: 'piped output', exitCode: 0, cancelled: false };
-    } });
+    const f = fixture({
+      async executeBash(command, onChunk, options) {
+        calls.push({ command, options });
+        onChunk?.('piped output');
+        return { output: 'piped output', exitCode: 0, cancelled: false };
+      }
+    });
     const reply = await f.call('pulse-bash', { command: 'set -l answer 42; echo $answer', excludeFromContext, stream: 'stream-a' });
     assert.deepEqual(calls, [{ command: 'set -l answer 42; echo $answer', options: { excludeFromContext, useUserShell: true } }]);
     assert.equal(reply.ok, true);
@@ -58,7 +65,8 @@ test('child queue producer supplies stable exact IDs and removes/promotes only s
   let steering = [], followUp = [make(), make()];
   const first = followUp[0], second = followUp[1];
   let listener, mutations = 0;
-  const f = fixture({ subscribe(callback) { listener = callback; return () => { listener = undefined; }; },
+  const f = fixture({
+    subscribe(callback) { listener = callback; return () => { listener = undefined; }; },
     promoteQueuedMessage(text) {
       const queued = this.agent.peekFollowUpQueue();
       const index = queued.findIndex(message => message.content[0]?.text === text);
@@ -88,6 +96,27 @@ test('child queue producer supplies stable exact IDs and removes/promotes only s
   assert.equal((await f.call('pulse-queue-promote', { itemId: published.followUpIds[0] })).promoted, true);
   assert.equal(followUp.length, 0); assert.equal(steering[0] === first, true); assert.equal(mutations, 2);
   await f.event('session_shutdown'); assert.equal(listener, undefined);
+});
+
+test('removing a queued prompt also drops its model mention and chillax notices, not adjacent input', async () => {
+  const earlier = { role: 'user', content: 'First prompt' };
+  const later = { role: 'user', content: 'chillax and ask ^local/model' };
+  const earlierNotice = { role: 'custom', attribution: 'agent', display: false, customType: 'session-agent-notice' };
+  const laterNotice = { ...earlierNotice };
+  const chillax = { role: 'custom', attribution: 'user', display: false, customType: 'chillax-notice' };
+  let followUp = [earlierNotice, earlier, laterNotice, chillax, later];
+  const f = fixture({
+    agent: {
+      peekSteeringQueue: () => [],
+      peekFollowUpQueue: () => followUp,
+      peekLiveSteeredMessages: () => [],
+      replaceQueue(_queue, messages) { followUp = messages; },
+    }
+  });
+  const snapshot = await f.call('pulse-queue-state');
+  const receipt = await f.call('pulse-queue-remove', { queue: 'followUp', itemId: snapshot.followUpIds[1] });
+  assert.equal(receipt.text, later.content);
+  assert.deepEqual(followUp, [earlierNotice, earlier]);
 });
 
 test('oversized queue image receipts retain recovered text and acknowledge committed removal', () => {

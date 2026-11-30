@@ -7,7 +7,7 @@ export function resolveAnswerSession(selected: OmpSessionSummary | null, session
 }
 
 // Only persisted ask calls have a question-position identity in the catalogue.
-// Generic native/collab dialogs must use their exact-ID UI in the conversation;
+// Generic native dialogs must use their exact-ID UI in the conversation;
 // terminal-only prompts have no safe remote lifecycle identity.
 export function answerQuestionKey(session: OmpSessionSummary | null): string | null {
   const ask = session?.pendingAsk;

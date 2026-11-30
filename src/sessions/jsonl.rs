@@ -9,6 +9,7 @@
 
 pub mod usage;
 
+pub(crate) mod ask_form;
 mod listing;
 mod page;
 mod refile;
@@ -21,6 +22,7 @@ use page::*;
 use tail::*;
 
 pub use listing::{line_count, list_sessions};
+pub(crate) use page::{RecentLines, pending_tool_approval};
 pub use page::{read_backward, read_forward};
 pub use refile::{
     RefileReport, RefileSkip, project_session_dir, refile_root_sessions, stranded_root_sessions,
@@ -44,6 +46,7 @@ pub struct SessionHeader {
     pub id: Option<String>,
     pub title: Option<String>,
     pub cwd: Option<String>,
+    chrome: bool,
     /// The `session` entry's timestamp (epoch ms): when the file was created.
     pub created_ms: Option<f64>,
     /// When the current title was written (epoch ms): the `title` entry's
@@ -62,6 +65,12 @@ const FIRST_PROMPT_BYTES: u64 = 256 * 1024;
 const PROMPT_TITLE_MAX: usize = 48;
 
 impl SessionHeader {
+    /// Chrome side-panel sessions belong to the browser, even when no omp
+    /// process currently holds the file. The terminal's default list omits them.
+    pub fn is_chrome(&self) -> bool {
+        self.chrome
+    }
+
     /// The title the user (or omp) actually gave this session. Until
     /// 2026-10-14 the daemon named every phone-created session after its
     /// folder via `set_session_name`, which omp records as a user title and
@@ -139,6 +148,19 @@ pub struct SessionMetadata {
     /// unlike the file mtime that exit bookkeeping bumps.
     pub active_at: Option<f64>,
 }
+
+/// The pending approval a session file records, without its command or reason.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingToolApproval {
+    pub tool_call_id: String,
+    pub tool_name: String,
+    #[serde(skip)]
+    pub(crate) parent_tool_call_id: Option<String>,
+    #[serde(skip)]
+    pub(crate) requested_at_ms: u64,
+}
+
 /// Bytes of header region examined by `parse_header` (matches server.ts:4096).
 const HEADER_BYTES: u64 = 4096;
 /// Max bytes read per backward-window growth step (matches server.ts HISTORY_CHUNK).
@@ -206,6 +228,7 @@ pub fn parse_header(path: &Path) -> SessionHeader {
             if out.id.is_none()
                 && let Some(i) = obj.get("id").and_then(|v| v.as_str())
             {
+                out.chrome = obj.get("origin").and_then(Value::as_str) == Some("chrome");
                 out.id = Some(i.to_string());
             }
             if out.cwd.is_none()

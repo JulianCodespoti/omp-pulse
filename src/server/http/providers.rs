@@ -11,6 +11,7 @@
 //! so neither is ever logged.
 
 use super::*;
+use crate::omp::admin::{kill_tree, omp_command};
 use axum::{extract::State, http::StatusCode, response::Response};
 use serde_json::{Value, json};
 use std::{
@@ -24,7 +25,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
-    process::{Child, Command},
+    process::Child,
     sync::{mpsc, oneshot},
 };
 
@@ -38,6 +39,8 @@ const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 const MAX_INPUT_BYTES: usize = 16 * 1024;
 /// How long output may keep trickling in from a killed process's orphans.
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
+const ANTIGRAVITY_PROVIDER: &str = "google-antigravity";
+const UNPAUSED_PROVIDERS_SETTING: &str = "auth.unpausedProviders";
 
 struct Login {
     generation: u64,
@@ -141,29 +144,32 @@ fn parse_provider_list(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-fn omp_command(bin: &FsPath) -> Command {
-    let mut cmd = Command::new(bin);
-    cmd.kill_on_drop(true);
-    // Own process group so a kill reaches whatever omp itself started.
-    #[cfg(unix)]
-    cmd.process_group(0);
-    // No console window flashing up when the daemon runs as a Windows service.
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.as_std_mut().creation_flags(0x0800_0000);
-    }
-    cmd
+/// omp omits a paused provider from auth-broker list. The setting probe
+/// distinguishes this from a runtime predating the pause; an explicit opt-in
+/// is not a pause even if login is unavailable for some other reason.
+async fn antigravity_paused(bin: &FsPath) -> bool {
+    let mut cmd = omp_command(bin);
+    cmd.args(["config", "get", UNPAUSED_PROVIDERS_SETTING, "--json"])
+        .stdin(Stdio::null());
+    matches!(
+        tokio::time::timeout(SHORT_COMMAND_TIMEOUT, cmd.output()).await,
+        Ok(Ok(output)) if output.status.success() && setting_pauses_antigravity(&output.stdout)
+    )
 }
 
-fn kill_tree(child: &mut Child) {
-    #[cfg(unix)]
-    if let Some(pid) = child.id().and_then(|pid| i32::try_from(pid).ok()) {
-        // SAFETY: kill(2) takes plain integers and touches no memory.
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
-    }
-    // Elsewhere only omp itself is killed; its helpers exit when their stdio closes.
-    let _ = child.start_kill();
+fn setting_pauses_antigravity(output: &[u8]) -> bool {
+    let Ok(setting) = serde_json::from_slice::<Value>(output) else {
+        return false;
+    };
+    setting.get("key").and_then(Value::as_str) == Some(UNPAUSED_PROVIDERS_SETTING)
+        && setting
+            .get("value")
+            .and_then(Value::as_array)
+            .is_some_and(|opted_in| {
+                !opted_in
+                    .iter()
+                    .any(|id| id.as_str() == Some(ANTIGRAVITY_PROVIDER))
+            })
 }
 
 async fn pump(generation: u64, mut reader: impl AsyncRead + Unpin) {
@@ -328,16 +334,24 @@ pub(super) async fn providers_list(State(state): State<Arc<AppState>>) -> Respon
     let root = state.cfg.sessions_root.clone();
     let signed_in = tokio::task::spawn_blocking(move || {
         crate::sessions::model_usage::signed_in_providers(&root)
-    })
-    .await
-    .unwrap_or_default();
-    let providers: Vec<Value> = listed
+    });
+    let paused = output.status.success()
+        && !listed.iter().any(|(id, _)| id == ANTIGRAVITY_PROVIDER)
+        && antigravity_paused(&state.cfg.omp_bin).await;
+    let signed_in = signed_in.await.unwrap_or_default();
+    let mut providers: Vec<Value> = listed
         .into_iter()
         .map(|(id, label)| {
             let signed = signed_in.contains(&id);
             json!({ "id": id, "label": label, "signedIn": signed })
         })
         .collect();
+    if paused {
+        providers.push(json!({
+            "id": ANTIGRAVITY_PROVIDER, "label": "Google Antigravity",
+            "signedIn": false, "paused": true
+        }));
+    }
     ok(json!({ "ok": true, "providers": providers }))
 }
 
@@ -441,6 +455,22 @@ mod tests {
     }
 
     #[test]
+    fn only_a_runtime_with_the_pause_setting_can_report_antigravity_paused() {
+        assert!(setting_pauses_antigravity(
+            br#"{"key":"auth.unpausedProviders","value":[],"type":"array"}"#
+        ));
+        assert!(!setting_pauses_antigravity(
+            br#"{"key":"auth.unpausedProviders","value":["google-antigravity"],"type":"array"}"#
+        ));
+        assert!(!setting_pauses_antigravity(
+            br#"{"key":"other","value":[],"type":"array"}"#
+        ));
+        assert!(!setting_pauses_antigravity(
+            b"Unknown setting: auth.unpausedProviders"
+        ));
+    }
+
+    #[test]
     fn provider_ids_cannot_reach_the_command_line_as_flags() {
         assert!(valid_provider("github-copilot"));
         assert!(valid_provider("openai-codex-device"));
@@ -467,10 +497,15 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("omp-pulse-login-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
+        // Write to a sibling temp file, close it, then rename: another test
+        // forking while the write descriptor is open inherits that fd and
+        // makes execve fail with ETXTBSY (os error 26).
+        let tmp = dir.join("fake-omp.tmp");
         let bin = dir.join("fake-omp");
         let script = "#!/bin/sh\nprintf '\\033[1mOpen this URL:\\033[0m\\nhttps://example.test/auth\\n'\nif [ \"$2\" = hang ]; then sleep 30; fi\nIFS= read -r line\necho \"got:$line\" >&2\n[ \"$line\" = good ]\n";
-        std::fs::write(&bin, script).unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&tmp, script).unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::rename(&tmp, &bin).unwrap();
 
         async fn finished() -> Value {
             for _ in 0..200 {

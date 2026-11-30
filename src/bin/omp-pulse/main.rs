@@ -8,22 +8,6 @@
 mod native_publish;
 mod plugin;
 
-// The `term` subcommand host (bin-only; NOT part of the lib). It replaces a
-// plain `omp` launch with the TUI under a daemon-owned pty.
-// The pty-driven TUI launcher needs raw parent stdin, TIOCGWINSZ and SIGWINCH,
-// none of which exist on Windows, so the module compiles only where it can run.
-// Windows gets the stub that reports the platform honestly; compiling the whole
-// pty implementation there produced 22 dead-code warnings for code that can
-// never execute.
-#[cfg(unix)]
-mod term;
-#[cfg(not(unix))]
-mod term {
-    pub async fn run() -> Result<(), String> {
-        Err("omp-pulse term is not supported on this platform (Linux and macOS only)".to_string())
-    }
-}
-
 use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
@@ -36,7 +20,6 @@ use tracing_subscriber::EnvFilter;
 
 use omp_pulse::cli::{self, Cli, Command, ServeArgs, ServiceCommand};
 use omp_pulse::omp::child::ChildManager;
-use omp_pulse::omp::collab::{CollabManager, RelayManager};
 use omp_pulse::paths;
 use omp_pulse::server::assets;
 use omp_pulse::server::delta::DeltaEncoder;
@@ -118,14 +101,6 @@ async fn run(cli: Cli) {
         Command::Service(service) => cmd_service(service),
         Command::PushTest(args) => cmd_push_test(args).await,
         Command::Version => cmd_version().await,
-        Command::Term { .. } => {
-            // `omp_pulse term` is a separate entry point: the desktop TUI
-            // under a daemon-owned pty (auto /collab + link scrape/register).
-            // It installs its own stderr tracing and never touches daemon
-            // wiring; the passthrough args are derived from the raw process
-            // argv inside term::run, so nothing is forwarded from here.
-            term::run().await
-        }
     };
     if let Err(e) = result {
         eprintln!("omp-pulse error: {e}");
@@ -396,7 +371,7 @@ fn cmd_setup(args: cli::SetupArgs) -> Result<(), String> {
         );
     }
 
-    let extension_path = omp_pulse::omp::desktop_control::install_extension(&cfg)?;
+    let extension_path = omp_pulse::omp::desktop::install_extension(&cfg)?;
     info!(
         path = %extension_path.display(),
         "installed omp desktop-control extension"
@@ -434,7 +409,7 @@ fn cmd_desktop_control(args: cli::DesktopControlArgs) -> Result<(), String> {
     match args.command {
         cli::DesktopControlCommand::Install => {
             let cfg = Config::from_env()?;
-            let path = omp_pulse::omp::desktop_control::install_extension(&cfg)?;
+            let path = omp_pulse::omp::desktop::install_extension(&cfg)?;
             println!(
                 "installed omp desktop-control extension at {}",
                 path.display()
@@ -587,6 +562,16 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
             }
         });
     }
+    // A desktop omp keeps whatever extension it loaded, so refreshing the file
+    // here is what lets the next omp start pick up this build's desktop link.
+    match omp_pulse::omp::desktop::refresh_extension(&cfg) {
+        Ok(Some(path)) => info!(
+            path = %path.display(),
+            "refreshed the omp desktop-control extension; omp loads it when it next starts"
+        ),
+        Ok(None) => {}
+        Err(e) => warn!(error = %e, "could not refresh the omp desktop-control extension"),
+    }
 
     let hub = WsHub::new(cfg.clone());
     // Sessions list live push: index owns the broadcast (it knows when the
@@ -622,8 +607,8 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     // kept the tail and its 250 ms stat loop running in a pocket, so the phone
     // never slept. A hidden client whose tail is skipped is owed one resync,
     // sent when it reports visible (`tail_skipped`/`set_visible`). Turn-end
-    // notifications do not depend on this: they come from the child/bridge/
-    // collab event stream in the router, never from tailing.
+    // notifications do not depend on this: they come from the child and desktop
+    // link event stream in the router, never from tailing.
     let audience = {
         let hub = Arc::clone(&hub);
         std::sync::Arc::new(move |session: &str| hub.has_audience(session))
@@ -661,21 +646,6 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
             return Err(e);
         }
     };
-    let collab = CollabManager::new(
-        cfg.clone(),
-        Arc::clone(&hub),
-        Arc::clone(&delta),
-        Arc::clone(&push),
-    );
-    // Self-hosted collab relay (replaces the my.omp.sh dependency): the room
-    // key is derived client-side from the link secret; the relay maps the
-    // bare /r/{roomId} connection to a session and forwards guest-path frames.
-    let relay = RelayManager::new(
-        cfg.clone(),
-        Arc::clone(&hub),
-        Arc::clone(&delta),
-        Arc::clone(&push),
-    );
 
     // Dictation. Construction never fails and never loads a model: the sidecar
     // starts on the first recording and the reaper gives its ~1 GiB back when
@@ -697,7 +667,6 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     )));
     let session_states =
         Arc::new(omp_pulse::authority::session_state::SessionStateRegistry::default());
-    omp_pulse::omp::collab::init_authority(Arc::clone(&session_states));
     // Turns the previous daemon's children were running when it died: each is
     // shown as interrupted until a new turn starts or the user dismisses it,
     // and announced once. Before the router starts, so no new turn can race it.
@@ -718,8 +687,6 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         hub: Arc::clone(&hub),
         watcher: Arc::clone(&watcher),
         push: Arc::clone(&push),
-        collab,
-        relay,
         asr: Arc::clone(&asr),
         // Resolved here, at startup, because detection shells out to
         // `tailscale serve status --json` and `/api/status` is polled. A daemon
@@ -728,17 +695,8 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         https_origin: cli::detect_front_door(&cfg.host, cfg.port),
     });
     omp_pulse::sessions::index::start_session_discovery(&state);
-    // herdr agent-state oracle: laptop TUI panes report working/blocked/idle
-    // hook-by-hook from omp itself (exact once the herdr-omp extension loads
-    // in each TUI). A 1 s `agent list` poll (40 ms) feeds the listing's
-    // running/needs-reply legs and pokes refresh on change; absent herdr
-    // means the task idles and heuristics carry on.
-    let herdr = std::sync::Arc::new(omp_pulse::terminal::herdr_state::HerdrState::default());
-    omp_pulse::terminal::herdr_state::set_global(Arc::clone(&herdr));
-    omp_pulse::terminal::herdr_state::spawn_poller(Arc::clone(&herdr), Arc::clone(&state));
     let app = omp_pulse::server::http::router(Arc::clone(&state));
     omp_pulse::server::http::spawn_export_sweeper(&cfg.state_dir);
-    omp_pulse::terminal::herdr_state::spawn_blocked_watcher(Arc::clone(&push));
 
     tokio::spawn(supervise_router(
         Arc::clone(&children),
@@ -751,17 +709,16 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     // Live activity: what every agent is doing now, pushed to the listing
     // socket and the native notification stream.
     omp_pulse::authority::activity::init(Arc::clone(&hub), Arc::clone(&session_states));
-    // Desktop omp processes stream their own agent events through the
-    // extension; routed through the child pipeline above.
-    omp_pulse::omp::bridge::spawn(Arc::clone(&state));
+    // Desktop omp processes dial this loopback listener and stream their own
+    // agent events over it; routed through the child pipeline above. Without
+    // it desktop conversations are still readable from their files.
+    if let Err(error) = omp_pulse::omp::desktop::serve(Arc::clone(&state)).await {
+        warn!(%error, "desktop link unavailable");
+    }
 
-    // Bind exactly the resolved host. With the loopback default the desktop
-    // TUI's collab relay (ws://127.0.0.1:{port}, hardcoded by `term`) always
-    // reaches the listener and nothing else can. A non-loopback bind (LAN or
-    // tailnet IP, or 0.0.0.0) is how a phone connects; the warning below
-    // names that exposure. Note that binding a SPECIFIC address does not
-    // accept 127.0.0.1 connections — use 0.0.0.0 or :: if the TUI relay and
-    // a non-loopback phone bind must coexist.
+    // Bind the resolved host. Desktop omp processes dial the separate loopback
+    // link listener started above (`desktop::serve`), which always binds
+    // 127.0.0.1 regardless of `--bind`.
     let listener = match tokio::net::TcpListener::bind((cfg.host.as_str(), cfg.port)).await {
         Ok(l) => l,
         Err(e) => {
@@ -800,56 +757,14 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
             bind = %addr,
             "binding outside loopback: anyone who can reach this address and knows the \
              pairing token can drive your omp sessions. Point a firewall at the port, or \
-             prefer the 127.0.0.1 default (docs/user/networking.md). Note the desktop TUI's \
-             collab relay connects on 127.0.0.1, which this bind does not accept unless it \
-             covers loopback (0.0.0.0 or ::)."
+             prefer the 127.0.0.1 default (docs/user/networking.md)."
         );
     }
-    // ALWAYS keep loopback reachable when the primary bind does not cover it.
-    //
-    // WHY: the desktop TUI's collab relay dials ws://127.0.0.1:<port>. Binding a
-    // single LAN or tailnet address therefore silently breaks live sharing - the
-    // phone works, /collab appears to do nothing, and nothing says why. A user who
-    // narrows the bind for safety should not lose a feature for it, so the daemon
-    // adds a second listener on 127.0.0.1 and shares one router between them.
-    // Best-effort: if that port is already taken on loopback we log and carry on
-    // rather than refusing to start.
-    let loopback_listener = if loopback || addr.ip().is_unspecified() {
-        None
-    } else {
-        match tokio::net::TcpListener::bind(("127.0.0.1", cfg.port)).await {
-            Ok(l) => {
-                info!(
-                    port = cfg.port,
-                    "also listening on 127.0.0.1 for the collab relay"
-                );
-                Some(l)
-            }
-            Err(e) => {
-                warn!(
-                    port = cfg.port,
-                    error = %e,
-                    "could not also bind 127.0.0.1: the desktop TUI's collab relay will not \
-                     be able to reach this daemon, so live sharing from a terminal will fail"
-                );
-                None
-            }
-        }
-    };
-    state.relay.register_listener(addr);
-    if let Some(listener) = &loopback_listener
-        && let Ok(address) = listener.local_addr()
-    {
-        state.relay.register_listener(address);
-    }
-    info!(
-        "listening on http://{addr} (collab relay: ws://127.0.0.1:{})",
-        cfg.port
-    );
+    info!("listening on http://{addr}");
     // Two daemons sharing one state dir is a misconfiguration, not a feature:
-    // they would fight over the token file, the push store and the link
-    // registry, and whichever wrote last would own the descriptor that `doctor`
-    // and `pair` trust. Say so plainly rather than letting the symptoms appear
+    // they would fight over the token file, the push store and the desktop
+    // link endpoint, and whichever wrote last would own the descriptor that
+    // `doctor` and `pair` trust. Say so plainly rather than letting the symptoms
     // later as "my phone paired with the wrong instance".
     if let Some(other) = paths::read_runtime(&cfg.paths)
         && other.pid != std::process::id()
@@ -859,7 +774,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
             other_bind = %format!("{}:{}", other.bind, other.port),
             state_dir = %cfg.paths.state_dir.display(),
             "another omp-pulse is already running against this state directory; \
-             they will contend for the token, push store and link registry. Use a \
+             they will contend for the token, push store and desktop link endpoint. Use a \
              separate OMP_PULSE_STATE_DIR per instance."
         );
     }
@@ -876,24 +791,11 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         },
     );
 
-    let serve = axum::serve(listener, app.clone());
-    let serve_loopback = async {
-        match loopback_listener {
-            Some(l) => axum::serve(l, app).await,
-            // Never resolves, so the select below is driven by the primary
-            // listener and the shutdown signal exactly as before.
-            None => std::future::pending().await,
-        }
-    };
+    let serve = axum::serve(listener, app);
     tokio::select! {
         res = serve => {
             if let Err(e) = res {
                 error!(error = %e, "server error");
-            }
-        }
-        res = serve_loopback => {
-            if let Err(e) = res {
-                error!(error = %e, "loopback server error");
             }
         }
         _ = shutdown_signal() => {
@@ -902,6 +804,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
             asr.shutdown().await;
         }
     }
+    omp_pulse::omp::desktop::clear_endpoint(&cfg.state_dir);
     paths::clear_runtime(&cfg.paths);
     info!("omp-pulse stopped");
     Ok(())
@@ -913,10 +816,9 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
 /// fire-and-forget UI pushes, not questions. The body is the question itself
 /// (`ui_dialog::question_text`), never the method name: every such request
 /// carries `method`, so trying it first made every push read "confirm". The
-/// debounce and 120-char cap live in `push::maybe_push_needs_input`, which
-/// the collab forward path shares, so both kinds of dialog notify through ONE
-/// per-session window. The dialog's id travels as the payload's optional
-/// `reqId` so a notification tap can land on the exact question.
+// The debounce and 120-char cap live in `push::maybe_push_needs_input`.
+// The dialog's id travels as the payload's optional `reqId` so a
+// notification tap can land on the exact question.
 fn maybe_push_needs_input(push: &Arc<Push>, session: &str, event: &serde_json::Value) {
     use omp_pulse::omp::ui_dialog;
     if !ui_dialog::is_blocking(event.get("method").and_then(|m| m.as_str())) {
@@ -1024,16 +926,42 @@ fn handle_child_event(
                 omp_pulse::sessions::index::trigger_refresh(state);
                 return;
             }
+            let roster_changed = omp_pulse::authority::session_state::reported_active_agents(
+                source.identity.kind,
+                &event,
+            )
+            .is_some();
             if !state
                 .session_states
                 .observe_event(&session, &source, &event)
             {
+                if roster_changed {
+                    // A newer HTTP snapshot can fence this event, but then
+                    // the cached listing and open chat still need its count.
+                    publish_roster_projection(state, &session);
+                }
                 return;
             }
             if event.get("bridgeLost").and_then(serde_json::Value::as_bool) == Some(true) {
-                state
-                    .session_states
-                    .retire_source(&session, &source.identity);
+                if event
+                    .get("reconnectGrace")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true)
+                {
+                    state
+                        .session_states
+                        .suspend_source(&session, &source.identity);
+                } else {
+                    state
+                        .session_states
+                        .retire_source(&session, &source.identity);
+                }
+                if let Some(fields) = event.as_object_mut() {
+                    fields.remove("reconnectGrace");
+                }
+            }
+            if roster_changed && let Some(fields) = event.as_object_mut() {
+                fields.remove("activeAgents");
             }
             clip_tool_update(&mut event);
             let authority = state.session_states.current(&session);
@@ -1076,20 +1004,21 @@ fn handle_child_event(
                     journal.settled(&session);
                 }
             }
-            // Sessions list live: the `running`/`live` chips are derived from
-            // ChildManager state, so a lifecycle frame must invalidate the
-            // listing even if the file hasn't grown yet. The settle frames
-            // start and end a row's background-work state.
-            if let Some(t) = event.get("type").and_then(|t| t.as_str())
-                && matches!(
-                    t,
-                    "agent_start"
-                        | "agent_end"
-                        | "message_start"
-                        | "message_end"
-                        | "prompt_result"
-                        | "session_settled"
-                )
+            // Neither owner activity nor a roster count change requires new
+            // transcript bytes. Also invalidate the HTTP cache with no phone
+            // watching, so the next listing has the current count.
+            if roster_changed
+                || event.get("type").and_then(|t| t.as_str()).is_some_and(|t| {
+                    matches!(
+                        t,
+                        "agent_start"
+                            | "agent_end"
+                            | "message_start"
+                            | "message_end"
+                            | "prompt_result"
+                            | "session_settled"
+                    )
+                })
             {
                 omp_pulse::sessions::index::trigger_refresh(state);
             }
@@ -1250,17 +1179,26 @@ fn handle_child_event(
             source,
         } => {
             let Some(source) = source else { return };
-            if !state.session_states.observe_event(
+            let accepted = state.session_states.observe_event(
                 &session,
                 &source,
                 &serde_json::json!({"type":"notice"}),
-            ) {
-                return;
-            }
-            if message.starts_with("agent process ") {
-                state
+            );
+            // The process is gone whether or not its notice may be shown. A
+            // record left "ambiguous" (a desktop omp linked while our child
+            // still held the session) refuses every event from both owners,
+            // this death notice included, and the dead child then stayed its
+            // active source for good: the desktop never got the session back.
+            // `retire_source` only touches the record's current source.
+            if message.starts_with("agent process ")
+                && state
                     .session_states
-                    .retire_source(&session, &source.identity);
+                    .retire_source(&session, &source.identity)
+            {
+                publish_roster_projection(state, &session);
+            }
+            if !accepted {
+                return;
             }
             // A child-death notice (child.rs `finish_child` formats it as
             // "agent process <why>") is the one daemon-side death signal that
@@ -1319,6 +1257,15 @@ fn handle_child_event(
             }
         }
     }
+}
+
+fn publish_roster_projection(state: &Arc<AppState>, session: &str) {
+    if state.hub.client_count(session) > 0 {
+        let frame =
+            omp_pulse::authority::activity::sessions_frame(session, &serde_json::Value::Null);
+        state.hub.broadcast(session, &frame);
+    }
+    omp_pulse::sessions::index::trigger_refresh(state);
 }
 
 /// Serialize a `WatchEvent` to its WS frame string ONCE and broadcast it.

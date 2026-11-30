@@ -12,10 +12,11 @@ import { openSettingsPage } from "../nav/panels";
 import { shortModel } from "../session-format";
 import { ProviderLogo } from "../ui/ProviderLogo";
 import { readPairingToken } from "../../platform/browser-storage";
-import { DaemonApi, isOwnershipError } from "../../runtime/rpc-client";
+import { DaemonApi, isOwnershipError, reportedThinkingLevels, type ModelPickerRow, type NativeModelPicker } from "../../runtime/rpc-client";
 import { parsePassiveSessionModel, rememberContextWindows, type SessionModel, type SessionModelSource } from "../../runtime/omp-store";
+import { listModels } from "../../runtime/omp-admin";
 import { settleSessionChange } from "../../runtime/session-model-change";
-import type { ModelInfo } from "../../runtime/api-types";
+import type { ModelInfo, SessionState } from "../../runtime/api-types";
 import { compareByRelease } from "./model-order";
 import { levelAfterModelSwitch, provenModelSwitch, provenThinkingLevel, thinkingButtonLabel, thinkingChoices } from "./thinking-levels";
 import { ScreenActivityContext } from "../nav/screen-activity";
@@ -72,40 +73,44 @@ export type ModelCatalogue = {
 const EMPTY_CATALOGUE: Omit<ModelCatalogue, "retry"> = { models: [], recent: [], loading: false, stalled: false, error: null };
 
 /**
- * The model catalogue as seen from `sessionPath`. The daemon answers it from a
- * short-lived child in that session's cwd (project model config lives there),
- * so any listed session works, including one the computer has open. Without a
- * session there is nothing to ask: the catalogue stays empty.
+ * Read the catalogue from a session's cwd, or from a settings scope when
+ * `settings` is supplied. Settings must not depend on having any saved chats
+ * or borrow another project's model configuration.
  */
-export function useModelCatalogue(sessionPath: string | null, enabled: boolean): ModelCatalogue {
+export function useModelCatalogue(sessionPath: string | null, enabled: boolean, settings?: { cwd?: string }): ModelCatalogue {
   const active = useContext(ScreenActivityContext);
+  const scoped = settings !== undefined;
+  const cwd = settings?.cwd;
   const [catalogue, setCatalogue] = useState<Omit<ModelCatalogue, "retry">>(EMPTY_CATALOGUE);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   useEffect(() => {
     if (!enabled || !active) return;
-    if (!sessionPath) { setCatalogue(EMPTY_CATALOGUE); return; }
-    setCatalogue({ ...EMPTY_CATALOGUE, loading: true });
-    let cancelled = false;
+    const request = new AbortController();
     const api = new DaemonApi(readPairingToken());
+    const modelsRequest = scoped
+      ? listModels(api, { cwd, signal: request.signal }).then((data) => data.models)
+      : sessionPath ? api.getAvailableModels(sessionPath) : null;
+    if (!modelsRequest) { setCatalogue(EMPTY_CATALOGUE); return; }
+    setCatalogue({ ...EMPTY_CATALOGUE, loading: true });
     void Promise.all([
-      api.getAvailableModels(sessionPath).then(
+      modelsRequest.then(
         (models) => {
           // The catalogue knows every model's window: remember them all so the
           // header can show how full ANY conversation is.
           rememberContextWindows(models);
-          return { models, error: null as unknown };
+          return { models, error: null };
         },
-        (error: unknown) => ({ models: [] as ModelInfo[], error }),
+        (error: unknown) => ({ models: [], error }),
       ),
       api.getRecentModels().catch(() => [] as string[]),
     ]).then(([result, recent]) => {
-      if (!cancelled) setCatalogue({ models: result.models, error: result.error, recent: recent.length ? recent : recentKeys(), loading: false, stalled: false });
+      if (!request.signal.aborted) setCatalogue({ models: result.models, error: result.error, recent: recent.length ? recent : recentKeys(), loading: false, stalled: false });
     });
-    return () => { cancelled = true; };
+    return () => { request.abort(); };
     // Returning from connection/provider setup is a new read, not a new draft.
     // Ordinary renders and opening the already-enabled draft picker stay deduped.
-  }, [active, enabled, sessionPath, attempt]);
+  }, [active, enabled, sessionPath, scoped, cwd, attempt]);
   useEffect(() => {
     if (!active || !catalogue.loading) return;
     const timer = window.setTimeout(() => setCatalogue((previous) => (previous.loading ? { ...previous, stalled: true } : previous)), LOAD_PATIENCE_MS);
@@ -187,11 +192,14 @@ function ModelSheet({
   onOpenChange,
   models,
   recent,
+  native,
+  search,
   loading,
   stalled,
   onRetry,
   selected,
   thinkingLevel,
+  reportedLevels,
   effectiveThinkingLevel,
   disabled,
   notice,
@@ -205,6 +213,8 @@ function ModelSheet({
   onOpenChange: (open: boolean) => void;
   models: readonly ModelInfo[];
   recent: readonly string[];
+  native?: NativeModelPicker;
+  search?: { query: string; setQuery: (query: string) => void };
   loading: boolean;
   /** Loading has outlasted LOAD_PATIENCE_MS. */
   stalled: boolean;
@@ -212,19 +222,23 @@ function ModelSheet({
   onRetry: () => void;
   selected: ModelInfo | undefined;
   thinkingLevel: string | undefined;
+  reportedLevels?: readonly string[];
   effectiveThinkingLevel?: string;
   disabled: boolean;
   notice?: ReactNode;
   /** Shown instead of the list when there is no catalogue at all. */
   empty: ReactNode;
-  onSelectModel: (model: ModelInfo) => void;
+  onSelectModel: (model: ModelInfo, row?: ModelPickerRow) => void;
   onSelectLevel: (level: string) => void;
   /** The open session's context fill; absent for an unsaved choice. */
   usage?: { percent: number; windowTokens?: number };
   trailingFooter?: ReactNode;
 }) {
-  const [query, setQuery] = useState("");
-  useEffect(() => { if (open) setQuery(""); }, [open]);
+  const [draftQuery, setDraftQuery] = useState("");
+  useEffect(() => { if (open) setDraftQuery(""); }, [open]);
+  const query = search?.query ?? draftQuery;
+  const setQuery = search?.setQuery ?? setDraftQuery;
+  const quickRoles = native !== undefined && query.trimStart().startsWith("@");
   // Hold the open height while a search narrows the list: a sheet that shrinks
   // under each keystroke moves the field the reader is typing in.
   const listRef = useRef<HTMLDivElement>(null);
@@ -234,7 +248,17 @@ function ModelSheet({
     if (!searching) setHeldHeight(null);
     else if (heldHeight === null && listRef.current) setHeldHeight(listRef.current.offsetHeight);
   }, [searching, heldHeight]);
-  const groups = useMemo(() => groupModels(models, recent, selected, query), [models, recent, selected, query]);
+  const nativeRows = useMemo(() => native && !quickRoles ? new Map(native.rows.map((row) => [row.model, row])) : undefined, [native, quickRoles]);
+  const groups = useMemo(() => {
+    if (!native) return groupModels(models, recent, selected, query);
+    if (quickRoles) return [];
+    // Keep omp's recent order in Recent. Group the rest by provider so a
+    // busy catalogue does not bury a whole provider beneath other releases.
+    const current = native.rows.find((row) => row.current)?.model;
+    const recentKeys = searching ? [] : native.rows.slice(0, native.recent).map((row) => modelKey(row.model));
+    // omp already matched the query, including its provider/ search syntax.
+    return groupModels(models, recentKeys, current, "");
+  }, [native, models, recent, selected, query, quickRoles, searching]);
   // Detect ambiguity against the whole catalogue so narrowing the search does
   // not make the exact version disappear from the one remaining result.
   const ambiguous = useMemo(() => {
@@ -248,10 +272,51 @@ function ModelSheet({
     return new Set([...ids].filter(([, versions]) => versions.size > 1).map(([key]) => key));
   }, [models]);
   // Reasoning controls belong to the model: offer exactly its ladder.
-  const levels = useMemo(() => thinkingChoices(selected), [selected]);
+  const levels = reportedLevels ?? thinkingChoices(selected);
+
+  const renderModel = (model: ModelInfo, byProvider: boolean, row?: ModelPickerRow) => {
+    const key = modelKey(model);
+    const name = shortModel(model.name || model.id);
+    const checked = row ? row.current : model === selected;
+    const context = formatContextWindow(model.contextWindow);
+    // Mixed groups name the provider. Native roles and context warnings are
+    // reported by omp, never guessed from a model's name.
+    const facts = [
+      byProvider ? null : <span key="provider" data-testid="model-provider">{providerLabel(model.provider)}</span>,
+      context ? `${context} context` : null,
+      ambiguous.has(modelLabelKey(model)) ? <span key="id" data-testid="model-exact-id">{model.id}</span> : null,
+      row?.roles?.length ? row.roles.map((role) => `${role.label}${role.auto ? " (auto)" : ""}`).join(", ") : null,
+      row?.thinkingLevel ? `Thinking ${thinkingButtonLabel(row.thinkingLevel)}` : null,
+      row?.overContext ? "Context exceeds this model’s window" : null,
+    ].filter((fact) => fact !== null);
+    return (
+      <Row
+        key={row?.role ?? key}
+        testId="model-item"
+        data-model={key}
+        data-role={row?.role}
+        data-current={checked ? "true" : undefined}
+        aria-pressed={checked}
+        aria-label={row?.role ? `@${row.role} · ${name} · ${key}` : `${name} · ${key}`}
+        disabled={disabled}
+        className={checked ? "bg-primary-tint/50" : undefined}
+        onClick={() => onSelectModel(model, row)}
+        // Show the maker rather than the host (one provider can mix makers).
+        leadingSize="sm-tile"
+        leading={
+          <RowTile className={checked ? "border-primary-text/25 bg-primary-tint" : undefined}>
+            <ProviderLogo model={model.id} provider={model.provider} className="size-4.5" />
+          </RowTile>
+        }
+        title={<span data-testid="model-name" className={checked ? "font-medium" : undefined}>{row?.role ? `@${row.role} · ${name}` : name}</span>}
+        subtitle={facts.length ? facts.map((fact, index) => <Fragment key={index}>{index > 0 ? " · " : ""}{fact}</Fragment>) : undefined}
+        trailing={checked ? <CheckIcon data-testid="model-current-check" aria-hidden className="size-5 text-primary-text" /> : null}
+      />
+    );
+  };
 
   let body: ReactNode;
-  if (loading && stalled && models.length === 0) {
+  if (loading && stalled) {
     // A stuck catalogue gets words and a way out.
     body = (
       <Notice tone="info" action={{ label: "Retry", icon: RotateCwIcon, onClick: onRetry }} testId="model-load-failed">
@@ -260,55 +325,29 @@ function ModelSheet({
     );
   } else if (loading) {
     body = <RowGroup inset="sheet">{[0, 1, 2, 3].map((index) => <RowSkeleton key={index} leading="tile" subtitle />)}</RowGroup>;
-  } else if (models.length === 0) {
+  } else if (models.length === 0 && (!native || !searching)) {
     body = empty;
-  } else if (groups.length === 0) {
+  } else if ((quickRoles ? native.rows.length : groups.length) === 0) {
     body = (
       <Notice tone="info" icon={SearchIcon} action={{ label: "Clear search", onClick: () => setQuery("") }}>
-        No matching models.
+        {quickRoles ? "No matching roles." : "No matching models."}
       </Notice>
     );
   } else {
-    body = groups.map((group) => (
-      <RowGroup key={group.key} inset="sheet" title={group.title} className={STICKY_TITLE} testId={`model-group-${group.key}`}>
-        {group.models.map((model) => {
-          const key = modelKey(model);
-          const name = shortModel(model.name || model.id);
-          const checked = model === selected;
-          const context = formatContextWindow(model.contextWindow);
-          // Under a provider title the provider is already said; Current and
-          // Recent mix providers, so their rows name it.
-          const facts = [
-            group.byProvider ? null : <span key="provider" data-testid="model-provider">{providerLabel(model.provider)}</span>,
-            context ? `${context} context` : null,
-            ambiguous.has(modelLabelKey(model)) ? <span key="id" data-testid="model-exact-id">{model.id}</span> : null,
-          ].filter((fact) => fact !== null);
-          return (
-            <Row
-              key={key}
-              testId="model-item"
-              data-model={key}
-              data-current={checked ? "true" : undefined}
-              aria-pressed={checked}
-              aria-label={`${name} · ${key}`}
-              disabled={disabled}
-              className={checked ? "bg-primary-tint/50" : undefined}
-              onClick={() => onSelectModel(model)}
-              // The maker, not the host: one provider group (Kilo, Zenmux, Copilot) mixes many makers.
-              leadingSize="sm-tile"
-              leading={
-                <RowTile className={checked ? "border-primary-text/25 bg-primary-tint" : undefined}>
-                  <ProviderLogo model={model.id} provider={model.provider} className="size-4.5" />
-                </RowTile>
-              }
-              title={<span data-testid="model-name" className={checked ? "font-medium" : undefined}>{name}</span>}
-              subtitle={facts.length ? facts.map((fact, index) => <Fragment key={index}>{index > 0 ? " · " : ""}{fact}</Fragment>) : undefined}
-              trailing={checked ? <CheckIcon data-testid="model-current-check" aria-hidden className="size-5 text-primary-text" /> : null}
-            />
-          );
-        })}
-      </RowGroup>
-    ));
+    body = <>
+      {quickRoles ? (
+        <RowGroup inset="sheet" title="Roles" className={STICKY_TITLE}>
+          {native.rows.map((row) => renderModel(row.model, false, row))}
+        </RowGroup>
+      ) : groups.map((group) => (
+        <RowGroup key={group.key} inset="sheet" title={group.title} className={STICKY_TITLE} testId={`model-group-${group.key}`}>
+          {group.models.map((model) => renderModel(model, group.byProvider, nativeRows?.get(model)))}
+        </RowGroup>
+      ))}
+      {native && native.total > native.rows.length ? (
+        <p className="text-meta text-muted-foreground">Showing {native.rows.length} of {native.total}. Refine your search to see more.</p>
+      ) : null}
+    </>;
   }
 
   const selectedContext = formatContextWindow(selected?.contextWindow);
@@ -384,9 +423,16 @@ function ModelSheet({
       onOpenChange={onOpenChange}
       testId="model-picker"
       title="Model"
-      subHeader={models.length > 0 ? (
-        <div className="px-4 pb-3">
-          <SheetSearch value={query} onChange={setQuery} placeholder="Search models" testId="model-search" />
+      subHeader={models.length > 0 || native && searching ? (
+        <div className="flex items-center gap-2 px-4 pb-3">
+          <div className="min-w-0 flex-1">
+            <SheetSearch value={query} onChange={setQuery} placeholder={quickRoles ? "Search roles" : "Search models"} testId="model-search" />
+          </div>
+          {native ? (
+            <button type="button" aria-pressed={quickRoles} data-testid="model-quick-roles" className="pressable min-h-11 shrink-0 rounded-full px-3 text-ui font-medium text-primary-text hover:bg-surface-2 active:bg-surface-3" onClick={() => setQuery(quickRoles ? "" : "@")}>
+              Roles
+            </button>
+          ) : null}
         </div>
       ) : undefined}
       footer={footer}
@@ -487,15 +533,118 @@ function DraftModelPicker({
       empty={catalogue.error ? <ModelLoadFailure error={catalogue.error} onRetry={catalogue.retry} /> : (
         <NoModels onOpenChange={onOpenChange} />
       )}
-      onSelectModel={(model) => onChange({ model, thinkingLevel: levelAfterModelSwitch(model, value?.thinkingLevel) })}
+      onSelectModel={(model) => {
+        onChange({ model, thinkingLevel: levelAfterModelSwitch(model, value?.thinkingLevel) });
+        onOpenChange(false);
+      }}
       onSelectLevel={(level) => { if (selected) onChange({ model: selected, thinkingLevel: level }); }}
     />
   );
 }
 
+type PickerVisit = { sessionPath: string | null; token: string; enabled: boolean };
+type PickerRead = {
+  visit: PickerVisit;
+  query: string;
+  revision: number;
+  data?: NativeModelPicker | null;
+  error?: unknown;
+  stalled?: boolean;
+};
+
+function useNativePicker(sessionPath: string | null, open: boolean, token: string) {
+  const active = useContext(ScreenActivityContext);
+  const enabled = open && active;
+  const visit = useMemo(() => ({ sessionPath, token, enabled }), [sessionPath, token, enabled]);
+  const [search, setSearch] = useState<{ visit: PickerVisit; value: string }>();
+  const [revision, refresh] = useState(0);
+  const [read, setRead] = useState<PickerRead>();
+  const catalogue = useRef<{ visit: PickerVisit; byKey: ReadonlyMap<string, ModelInfo> } | null>(null);
+  const current = read?.visit === visit ? read : undefined;
+  const query = search?.visit === visit ? search.value : "";
+  const requested = query.trim();
+  const unsupported = current?.data === null;
+  const settled = current?.query === requested && current.revision === revision;
+  const stalled = settled && current.stalled === true;
+  const retry = () => refresh((n) => n + 1);
+
+  useEffect(() => {
+    if (!visit.enabled || !visit.sessionPath || unsupported) return;
+    const path = visit.sessionPath;
+    const controller = new AbortController();
+    const key = { visit, query: requested, revision };
+    const currentRequest = () => !controller.signal.aborted && readPairingToken() === visit.token;
+    const publish = (outcome: Partial<PickerRead>) => {
+      if (!currentRequest()) return;
+      setRead((previous) => ({ data: previous?.visit === visit ? previous.data : undefined, ...key, ...outcome }));
+    };
+    const patience = window.setTimeout(() => publish({ stalled: true }), LOAD_PATIENCE_MS);
+    const readRows = async () => {
+      const api = new DaemonApi(visit.token);
+      const data = await api.getModelPicker(path, requested, controller.signal);
+      if (!data?.rows.length || !currentRequest()) return data;
+      // Native rows know roles and thinking, but not release revisions. Join
+      // the catalogue by full identity once per visit, not for each search.
+      let metadata = catalogue.current;
+      if (metadata?.visit !== visit) {
+        const models = await api.getAvailableModels(path, controller.signal);
+        if (!currentRequest()) return data;
+        metadata = { visit, byKey: new Map(models.map((model) => [modelKey(model), model])) };
+        catalogue.current = metadata;
+      }
+      const { byKey } = metadata;
+      return {
+        ...data, rows: data.rows.map((row) => {
+          const model = byKey.get(modelKey(row.model));
+          return model ? { ...row, model } : row;
+        })
+      };
+    };
+    const load = () => {
+      void readRows().then(
+        (data) => publish({ data }),
+        (error: unknown) => publish({ error }),
+      ).finally(() => window.clearTimeout(patience));
+    };
+    // Use omp's query matching without making a round trip for every keystroke.
+    const debounce = requested && requested !== "@" ? window.setTimeout(load, 180) : null;
+    if (debounce === null) load();
+    return () => {
+      if (debounce !== null) window.clearTimeout(debounce);
+      window.clearTimeout(patience);
+      controller.abort();
+    };
+  }, [visit, requested, revision, unsupported]);
+
+  return {
+    query,
+    setQuery: (value: string) => setSearch({ visit, value }),
+    data: current?.data ?? undefined,
+    ready: current?.data !== undefined || current?.error != null,
+    error: settled ? current.error ?? null : null,
+    unsupported,
+    loading: enabled && sessionPath !== null && !unsupported && (!settled || stalled),
+    stalled,
+    retry,
+  };
+}
+
+type ModelLevels = Pick<SessionModel, "model" | "provider"> & { levels: readonly string[] };
+
+function modelLevels(state: SessionState | undefined, model: Partial<SessionModel>): ModelLevels | undefined {
+  const levels = reportedThinkingLevels(state);
+  return levels ? { model: model.model, provider: model.provider, levels } : undefined;
+}
+
 function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint, sessionModelHint, onStateChanged, onChanged }: { open: boolean; onOpenChange: (open: boolean) => void } & SessionProps) {
-  const catalogue = useModelCatalogue(sessionPath, open);
+  const token = readPairingToken();
+  const native = useNativePicker(sessionPath, open, token);
+  const catalogue = useModelCatalogue(sessionPath, open && native.unsupported);
+  const load = native.unsupported ? catalogue : native;
+  const nativeModels = useMemo(() => native.data?.rows.map((row) => row.model), [native.data]);
+  const models = nativeModels ?? (native.unsupported ? catalogue.models : EMPTY_CATALOGUE.models);
   const [current, setCurrent] = useState<SessionModel>({});
+  const [ownerLevels, setOwnerLevels] = useState<ModelLevels>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [ownedByState, setOwnedByState] = useState(false);
@@ -513,30 +662,34 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
   useLayoutEffect(() => {
     cancelMutation();
     return cancelMutation;
-  }, [open, sessionPath, cancelMutation]);
+  }, [open, sessionPath, token, cancelMutation]);
 
   useEffect(() => {
-    if (!open || !sessionPath) return;
+    if (!open || !sessionPath || !native.ready) return;
     const hint = propsRef.current;
     setCurrent({ model: hint.currentModelHint ?? undefined, ...hint.sessionModelHint });
     setError(null);
     setOwnedByState(false);
+    setOwnerLevels(undefined);
     let cancelled = false;
     // A change made from this sheet is newer than a read still in flight.
     const epoch = mutationEpoch.current;
-    const api = new DaemonApi(readPairingToken());
+    const api = new DaemonApi(token);
     void api.getState(sessionPath, { peek: true }).then((state) => {
-      if (cancelled || mutationEpoch.current !== epoch) return;
+      if (cancelled || mutationEpoch.current !== epoch || token !== readPairingToken()) return;
       const parsed = parsePassiveSessionModel(state, propsRef.current.sessionModelHint ?? undefined);
+      setOwnerLevels(modelLevels(state, parsed));
       setCurrent((previous) => ({ ...previous, ...parsed }));
       // A file snapshot stays file-owned in the store, so it never freezes a
       // value as live that a later file read (or the owner) should still refresh.
       propsRef.current.onStateChanged?.(parsed, state.source === "file" ? "file" : "live");
     }).catch((e: unknown) => {
-      if (!cancelled && isOwnershipError(e)) setOwnedByState(true);
+      if (!cancelled && mutationEpoch.current === epoch && isOwnershipError(e)) setOwnedByState(true);
     });
     return () => { cancelled = true; };
-  }, [open, sessionPath]);
+    // An explicit native picker request can wake a cold child; wait for that
+    // before reading the owner's selectors, so a file peek cannot hide Auto.
+  }, [open, sessionPath, token, native.ready]);
 
   useEffect(() => {
     if (open && sessionModelHint) setCurrent((previous) => ({ ...previous, ...sessionModelHint }));
@@ -557,12 +710,27 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
   // releases of one model ("…-20240620" / "…-20241022") normalize to the same
   // name, and taking the first loose match marked the wrong release current.
   const currentModel = useMemo(() => {
+    if (native.data) {
+      const row = native.data.rows.find((row) => row.current);
+      if (current.model && current.provider) {
+        return {
+          id: current.model,
+          provider: current.provider,
+          name: row?.model.id === current.model ? row.model.name : undefined,
+          contextWindow: current.contextWindow,
+        };
+      }
+      return row?.model;
+    }
     const models = catalogue.models;
     const exact = models.find((model) => !!current.model && isCurrent(model, current) && model.id.toLowerCase() === current.model.slice(current.model.lastIndexOf("/") + 1).toLowerCase());
     return exact ?? models.find((model) => isCurrent(model, current));
-  }, [catalogue.models, current]);
-  const owned = ownedByState || (catalogue.error !== null && isOwnershipError(catalogue.error));
-  const unavailable = busy || catalogue.loading || owned || !sessionPath;
+  }, [catalogue.models, current, native.data]);
+  const liveLevels = ownerLevels?.model === current.model && ownerLevels?.provider === current.provider
+    ? ownerLevels?.levels : undefined;
+  const currentRow = native.data?.rows.find((row) => row.current && !row.role);
+  const owned = ownedByState || isOwnershipError(load.error);
+  const unavailable = busy || load.loading || owned || !sessionPath || Boolean(native.data && load.error);
 
   // `proven` is what the acknowledgement alone establishes. The level omp ended
   // up with (it can clear or clamp the one asked for) is its own to report, so
@@ -572,16 +740,25 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
     const path = sessionPath;
     mutationPending.current = true;
     const epoch = ++mutationEpoch.current;
-    const isCurrentMutation = () => mutationEpoch.current === epoch && propsRef.current.open && propsRef.current.sessionPath === path;
-    const api = new DaemonApi(readPairingToken());
+    const isCurrentMutation = () => mutationEpoch.current === epoch && propsRef.current.open &&
+      propsRef.current.sessionPath === path && token === readPairingToken();
+    const api = new DaemonApi(token);
     setBusy(true);
     setError(null);
     try {
       await action(api, path);
       // An old chat or a closed/reopened picker cannot own this completion.
       if (!isCurrentMutation()) return;
-      const settled = await settleSessionChange(api, path, proven, propsRef.current.sessionModelHint);
+      let observed: SessionState | undefined;
+      const settled = await settleSessionChange({
+        getState: async (path, options) => {
+          observed = await api.getState(path, options);
+          return observed;
+        },
+      }, path, proven, propsRef.current.sessionModelHint);
       if (!isCurrentMutation()) return;
+      setOwnerLevels(modelLevels(observed, { ...current, ...settled }));
+      if (native.data) native.retry();
       setCurrent((previous) => ({ ...previous, ...settled }));
       propsRef.current.onStateChanged?.(settled);
       if (proven.model) {
@@ -599,14 +776,14 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
     }
   }
 
-  const catalogueError = catalogue.error !== null && !owned ? humanizeDaemonError(catalogue.error) : null;
+  const catalogueError = load.error !== null && !owned ? humanizeDaemonError(load.error) : null;
   const fallback = current.modelFallback;
   const notice = (
     <>
       {owned ? (
         <Notice tone="info" action={errorRecoveryAction("session_owned_by_terminal")}>Controlled on your computer.</Notice>
-      ) : error || catalogueError && catalogue.models.length > 0 ? (
-        <Notice tone="danger" title={catalogueError && !error ? "Couldn’t load models." : `Couldn’t change the ${errorWhat}.`} action={errorRecoveryAction(error ?? catalogue.error) ?? (catalogueError ? { label: "Retry", icon: RotateCwIcon, onClick: catalogue.retry } : undefined)}>{error ? humanizeDaemonError(error) : catalogueError}</Notice>
+      ) : error || catalogueError && models.length > 0 ? (
+        <Notice tone="danger" title={catalogueError && !error ? "Couldn’t load models." : `Couldn’t change the ${errorWhat}.`} action={errorRecoveryAction(error ?? load.error) ?? (catalogueError ? { label: "Retry", icon: RotateCwIcon, onClick: load.retry } : undefined)}>{error ? humanizeDaemonError(error) : catalogueError}</Notice>
       ) : null}
       {fallback ? (
         <Notice tone="info" title="Automatic model fallback" testId="model-fallback">
@@ -623,20 +800,34 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
         if (!value) cancelMutation();
         onOpenChange(value);
       }}
-      models={catalogue.models}
+      models={models}
       recent={catalogue.recent}
-      loading={catalogue.loading}
-      stalled={catalogue.stalled}
-      onRetry={catalogue.retry}
+      native={native.data}
+      search={native}
+      loading={load.loading}
+      stalled={load.stalled}
+      onRetry={load.retry}
       selected={currentModel}
-      thinkingLevel={current.thinkingLevel}
+      thinkingLevel={current.thinkingLevel ?? currentRow?.thinkingLevel}
+      reportedLevels={liveLevels ?? currentRow?.levels}
       effectiveThinkingLevel={current.effectiveThinkingLevel}
       disabled={unavailable}
       notice={notice}
-      empty={owned || error ? null : catalogue.error ? (
-        <ModelLoadFailure error={catalogue.error} onRetry={catalogue.retry} />
+      empty={owned || error ? null : load.error ? (
+        <ModelLoadFailure error={load.error} onRetry={load.retry} />
       ) : <NoModels onOpenChange={onOpenChange} />}
-      onSelectModel={(model) => void mutate((api, path) => api.setModel(path, model.provider, model.id), provenModelSwitch(model, current.thinkingLevel), "model")}
+      onSelectModel={(model, row) => {
+        if (row?.role) {
+          const { role, thinkingLevel } = row;
+          void mutate(
+            (api, path) => api.setModelRole(path, { ...model, role, thinkingLevel }),
+            { ...provenModelSwitch(model, current.thinkingLevel), ...(thinkingLevel ? provenThinkingLevel(thinkingLevel) : {}) },
+            "model role",
+          );
+        } else {
+          void mutate((api, path) => api.setModel(path, model.provider, model.id), provenModelSwitch(model, current.thinkingLevel), "model");
+        }
+      }}
       onSelectLevel={(level) => void mutate((api, path) => api.setThinkingLevel(path, level), provenThinkingLevel(level), "thinking level")}
       usage={current.ctxPercent == null ? undefined : { percent: current.ctxPercent, windowTokens: current.contextWindow }}
       trailingFooter={current.fastMode === undefined ? null : (

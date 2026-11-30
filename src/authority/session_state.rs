@@ -1,25 +1,25 @@
-//! Canonical session owner, turn and activity state with revisioned projections.
+//! Canonical session owner, turn, approval and activity state with revisioned projections.
 //! Source bindings fence retired events before lifecycle effects; snapshot reads
 //! do not consume event sequence numbers or infer completion from disconnects.
+use crate::sessions::jsonl::PendingToolApproval;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SourceKind {
     Child,
-    Bridge,
-    Collab,
+    Desktop,
 }
 
 impl SourceKind {
     fn as_str(self) -> &'static str {
         match self {
             Self::Child => "child",
-            Self::Bridge => "bridge",
-            Self::Collab => "collab",
+            // Phone wire value kept as `"bridge"` so existing client checks do not break.
+            Self::Desktop => "bridge",
         }
     }
 }
@@ -34,24 +34,14 @@ pub struct SourceIdentity {
     pub binding_epoch: u64,
     pub pid: Option<i32>,
     pub process_start: Option<u64>,
-    pub peer_id: Option<String>,
-    pub room_id: Option<String>,
-    pub can_write: Option<bool>,
 }
 
 impl SourceIdentity {
     fn same_owner(&self, other: &Self) -> bool {
-        let same_process = self.pid.is_some()
+        self.pid.is_some()
             && self.pid == other.pid
             && self.process_start.is_some()
-            && self.process_start == other.process_start;
-        let same_collab_peer = self.kind == SourceKind::Collab
-            && other.kind == SourceKind::Collab
-            && self.peer_id.is_some()
-            && self.peer_id == other.peer_id
-            && self.room_id.is_some()
-            && self.room_id == other.room_id;
-        same_process || same_collab_peer
+            && self.process_start == other.process_start
     }
 
     pub(crate) fn wire_owner(&self) -> Owner {
@@ -59,9 +49,6 @@ impl SourceIdentity {
             kind: self.kind.as_str().to_owned(),
             pid: self.pid,
             process_start: self.process_start,
-            peer_id: self.peer_id.clone(),
-            room_id: self.room_id.clone(),
-            can_write: self.can_write,
         }
     }
 }
@@ -83,28 +70,16 @@ pub struct Owner {
     pub pid: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub process_start: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub peer_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub room_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub can_write: Option<bool>,
 }
 impl Owner {
     pub(crate) fn matches_source(&self, source: &SourceIdentity) -> bool {
         if matches!(self.kind.as_str(), "unknown" | "none") {
             return true;
         }
-        let same_process = self.pid.is_some()
+        self.pid.is_some()
             && self.pid == source.pid
             && self.process_start.is_some()
-            && self.process_start == source.process_start;
-        let same_collab_peer = source.kind == SourceKind::Collab
-            && self.peer_id.is_some()
-            && self.peer_id == source.peer_id
-            && self.room_id.is_some()
-            && self.room_id == source.room_id;
-        same_process || same_collab_peer
+            && self.process_start == source.process_start
     }
 }
 
@@ -143,7 +118,7 @@ pub struct Capabilities {
     pub settings: bool,
     pub bash: bool,
     /// The owner can hold a mid-turn prompt as a follow-up instead of
-    /// steering it. The collab host always steers, so it reports false.
+    /// steering it.
     pub queue: bool,
     /// The owner can abort the running turn and prompt in one step. Only
     /// a daemon-hosted child has `abort_and_prompt`.
@@ -180,6 +155,9 @@ pub struct SessionState {
     pub observed_at: u64,
     pub activity: Option<Value>,
     pub pending_input: Option<Value>,
+    /// A tool approval recorded in the transcript, not a dialog to answer over Pulse.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_approval: Option<PendingToolApproval>,
     /// omp reported work that outlives the turn (`prompt_result` with
     /// `sessionSettled: false`: a background job or subagent that can still
     /// wake the session) and has not yet sent `session_settled`. The phone
@@ -187,6 +165,9 @@ pub struct SessionState {
     /// false so idle records stay byte-identical to before.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub background_work: bool,
+    /// Live subagents belong to the owner binding, not the current parent turn.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub active_agents: u32,
     pub capabilities: Capabilities,
 }
 
@@ -220,6 +201,10 @@ impl SessionState {
     }
 }
 
+fn is_zero(count: &u32) -> bool {
+    *count == 0
+}
+
 #[derive(Debug, Clone)]
 pub struct Seed {
     pub owner: Owner,
@@ -227,6 +212,7 @@ pub struct Seed {
     pub confidence: Confidence,
     pub connection: Connection,
     pub activity: Option<Value>,
+    pub active_agents: u32,
     pub capabilities: Capabilities,
     pub source: Option<SourceIdentity>,
     pub sequence: u64,
@@ -241,6 +227,49 @@ struct Record {
     // Snapshot reads may see a sequence before its queued event is routed.
     event_sequence: u64,
     retired_sources: HashSet<SourceKey>,
+    approval: ApprovalFence,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ApprovalFence {
+    last_read: Option<Instant>,
+    ended_at: Option<u64>,
+    resolved: Option<PendingToolApproval>,
+}
+
+impl ApprovalFence {
+    fn allows(&self, pending: &PendingToolApproval) -> bool {
+        self.ended_at
+            .is_none_or(|end| pending.requested_at_ms > end)
+            && self.resolved.as_ref() != Some(pending)
+    }
+
+    fn end(&mut self, state: &mut SessionState) {
+        self.ended_at = Some(state.observed_at);
+        self.resolved = None;
+        state.pending_approval = None;
+    }
+
+    fn observe_result(&mut self, state: &mut SessionState, event: &Value) {
+        let call = match event.get("type").and_then(Value::as_str) {
+            Some("tool_execution_end") => event.get("toolCallId"),
+            Some("message_end")
+                if event.pointer("/message/role").and_then(Value::as_str) == Some("toolResult") =>
+            {
+                event.pointer("/message/toolCallId")
+            }
+            _ => None,
+        }
+        .and_then(Value::as_str);
+        if let Some(call) = call
+            && state.pending_approval.as_ref().is_some_and(|approval| {
+                approval.tool_call_id == call
+                    || approval.parent_tool_call_id.as_deref() == Some(call)
+            })
+        {
+            self.resolved = state.pending_approval.take();
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -303,6 +332,7 @@ impl SessionStateRegistry {
                     sequence,
                     event_sequence: 0,
                     retired_sources: HashSet::new(),
+                    approval: ApprovalFence::default(),
                     state: state.clone(),
                 },
             );
@@ -335,7 +365,10 @@ impl SessionStateRegistry {
         } else if record.source.is_none() {
             self.apply_seed(&mut record.state, seed, false);
         } else if !record.source_active
+            // A positive last roster survives the desktop's reconnect grace.
+            // An older scan must not erase it before the link expires.
             && seed.owner.kind == "none"
+            && record.state.active_agents == 0
             && seed.turn == Turn::Idle
             && seed.connection == Connection::Connected
         {
@@ -371,14 +404,7 @@ impl SessionStateRegistry {
                 }
                 return true;
             }
-            record.state.confidence == Confidence::Inferred
-                && record.state.owner.kind == "foreign"
-                && incoming.kind == SourceKind::Collab
-        } else if record.state.confidence == Confidence::Inferred
-            && record.state.owner.kind == "foreign"
-            && incoming.kind == SourceKind::Collab
-        {
-            true
+            false
         } else {
             record.state.owner.matches_source(incoming)
         }
@@ -398,7 +424,7 @@ impl SessionStateRegistry {
                 queue: true,
                 interrupt: true,
             },
-            SourceKind::Bridge => Capabilities {
+            SourceKind::Desktop => Capabilities {
                 read: true,
                 stream: true,
                 control: true,
@@ -410,21 +436,6 @@ impl SessionStateRegistry {
                 queue: true,
                 interrupt: false,
             },
-            SourceKind::Collab => {
-                let writable = source.can_write == Some(true);
-                Capabilities {
-                    read: true,
-                    stream: true,
-                    control: writable,
-                    send: writable,
-                    stop: writable,
-                    answer: writable,
-                    settings: false,
-                    bash: false,
-                    queue: false,
-                    interrupt: false,
-                }
-            }
         }
     }
 
@@ -440,12 +451,16 @@ impl SessionStateRegistry {
                 confidence: Confidence::Confirmed,
                 connection: Connection::Connected,
                 activity: None,
+                active_agents: 0,
                 capabilities: Self::capabilities_for(&stamp.identity),
                 source: Some(stamp.identity.clone()),
                 sequence: stamp.sequence,
             };
             let mut state = self.initial(seed);
-            reduce_state(&mut state, &stamp.identity, event);
+            let mut approval = ApprovalFence::default();
+            if reduce_state(&mut state, &stamp.identity, event) {
+                approval.end(&mut state);
+            }
             sessions.insert(
                 session.to_owned(),
                 Record {
@@ -454,6 +469,7 @@ impl SessionStateRegistry {
                     sequence: stamp.sequence,
                     event_sequence: stamp.sequence,
                     retired_sources: HashSet::new(),
+                    approval,
                     state,
                 },
             );
@@ -489,6 +505,7 @@ impl SessionStateRegistry {
             record.state.binding_epoch = record.state.binding_epoch.saturating_add(1);
             record.state.owner = stamp.identity.wire_owner();
             record.state.capabilities = Self::capabilities_for(&stamp.identity);
+            record.state.active_agents = 0;
             record.state.confidence = Confidence::Confirmed;
         } else {
             self.mark_ambiguous(&mut record.state);
@@ -497,7 +514,11 @@ impl SessionStateRegistry {
 
         record.state.connection = Connection::Connected;
         record.state.observed_at = now_ms();
-        reduce_state(&mut record.state, &stamp.identity, event);
+        if reduce_state(&mut record.state, &stamp.identity, event) {
+            record.approval.end(&mut record.state);
+        } else if record.state.pending_approval.is_some() {
+            record.approval.observe_result(&mut record.state, event);
+        }
         if semantic_eq(&previous, &record.state) {
             record.state = previous;
         } else {
@@ -506,22 +527,45 @@ impl SessionStateRegistry {
         true
     }
 
-    /// Mark a transport generation retired without treating stream loss as a
-    /// completed turn. Delayed events from it are rejected after replacement.
-    pub fn retire_source(&self, session: &str, identity: &SourceIdentity) {
+    /// Fence the old desktop transport during its reconnect grace. Its last
+    /// roster remains until a replacement binds or expiry retires the owner.
+    pub fn suspend_source(&self, session: &str, identity: &SourceIdentity) {
+        self.deactivate_source(session, identity, SourceLoss::Reconnecting);
+    }
+
+    /// Fence a source that went away for good without completing its turn.
+    /// Returns whether retiring the owner cleared running subagents.
+    pub fn retire_source(&self, session: &str, identity: &SourceIdentity) -> bool {
+        self.deactivate_source(session, identity, SourceLoss::Retired)
+    }
+
+    fn deactivate_source(
+        &self,
+        session: &str,
+        identity: &SourceIdentity,
+        loss: SourceLoss,
+    ) -> bool {
         let mut sessions = self.lock();
         let Some(record) = sessions.get_mut(session) else {
-            return;
+            return false;
         };
-        if record.source.as_ref() != Some(identity) || !record.source_active {
-            return;
+        if record.source.as_ref() != Some(identity) {
+            return false;
+        }
+        let cleared_agents = loss == SourceLoss::Retired && record.state.active_agents != 0;
+        if !record.source_active && !cleared_agents {
+            return false;
         }
         record.retired_sources.insert(SourceKey::from(identity));
         record.source_active = false;
         let previous = record.state.clone();
         record.state.connection = Connection::Reconnecting;
-        // The job lived in the process that just went away.
+        // Background work uses the turn's settlement protocol, whereas
+        // agents can keep running through a brief transport outage.
         record.state.background_work = false;
+        if cleared_agents {
+            record.state.active_agents = 0;
+        }
         if let Some(activity) = &mut record.state.activity
             && let Some(object) = activity.as_object_mut()
         {
@@ -531,6 +575,7 @@ impl SessionStateRegistry {
         if !semantic_eq(&previous, &record.state) {
             record.state.revision = previous.revision.saturating_add(1);
         }
+        cleared_agents
     }
 
     /// A source the daemon stopped on purpose while idle (reap, eviction,
@@ -585,9 +630,6 @@ impl SessionStateRegistry {
             kind: "none".to_owned(),
             pid: None,
             process_start: None,
-            peer_id: None,
-            room_id: None,
-            can_write: None,
         };
         state.turn = Turn::Idle;
         state.confidence = Confidence::Confirmed;
@@ -595,9 +637,37 @@ impl SessionStateRegistry {
         state.activity = None;
         state.pending_input = None;
         state.background_work = false;
+        state.active_agents = 0;
         state.capabilities = Capabilities::default();
         state.observed_at = now_ms();
+        record.approval.end(state);
         state.revision = state.revision.saturating_add(1);
+    }
+
+    /// Apply the bounded file observation after seeding the session. A read
+    /// that raced a live result/end cannot re-open the approval it just closed.
+    pub(crate) fn project_pending_approval(
+        &self,
+        session: &str,
+        pending: Option<PendingToolApproval>,
+        started_read: Instant,
+    ) -> Option<SessionState> {
+        let mut sessions = self.lock();
+        let record = sessions.get_mut(session)?;
+        if record
+            .approval
+            .last_read
+            .is_none_or(|last| started_read >= last)
+        {
+            record.approval.last_read = Some(started_read);
+            let pending = pending.filter(|pending| record.approval.allows(pending));
+            if record.state.pending_approval != pending {
+                record.state.pending_approval = pending;
+                record.state.observed_at = now_ms();
+                record.state.revision = record.state.revision.saturating_add(1);
+            }
+        }
+        Some(record.state.clone())
     }
 
     pub fn current(&self, session: &str) -> Option<SessionState> {
@@ -632,7 +702,9 @@ impl SessionStateRegistry {
             observed_at: now_ms(),
             activity: seed.activity,
             pending_input: None,
+            pending_approval: None,
             background_work: false,
+            active_agents: seed.active_agents,
             capabilities: seed.capabilities,
         }
     }
@@ -644,13 +716,14 @@ impl SessionStateRegistry {
             || state.connection != seed.connection
             || state.activity != seed.activity
             || state.capabilities != seed.capabilities;
-        if changed || rebind {
+        if changed || state.active_agents != seed.active_agents || rebind {
             state.owner = seed.owner;
             state.turn = seed.turn;
             state.confidence = seed.confidence;
             state.connection = seed.connection;
             state.activity = seed.activity;
-            if rebind || seed.turn == Turn::Idle {
+            state.active_agents = seed.active_agents;
+            if rebind || (changed && seed.turn == Turn::Idle) {
                 state.pending_input = None;
             }
             // A new binding is a different process; its jobs are its own.
@@ -671,9 +744,6 @@ impl SessionStateRegistry {
             kind: "ambiguous".to_owned(),
             pid: None,
             process_start: None,
-            peer_id: None,
-            room_id: None,
-            can_write: None,
         };
         state.turn = Turn::Unknown;
         state.confidence = Confidence::Inferred;
@@ -681,10 +751,17 @@ impl SessionStateRegistry {
         state.activity = None;
         state.pending_input = None;
         state.background_work = false;
+        state.active_agents = 0;
         state.capabilities = Capabilities::default();
         state.observed_at = now_ms();
         state.revision = state.revision.saturating_add(1);
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SourceLoss {
+    Reconnecting,
+    Retired,
 }
 
 fn semantic_eq(a: &SessionState, b: &SessionState) -> bool {
@@ -695,17 +772,38 @@ fn semantic_eq(a: &SessionState, b: &SessionState) -> bool {
         && a.connection == b.connection
         && a.activity == b.activity
         && a.pending_input == b.pending_input
+        && a.pending_approval == b.pending_approval
         && a.background_work == b.background_work
+        && a.active_agents == b.active_agents
         && a.capabilities == b.capabilities
 }
 
-fn reduce_state(state: &mut SessionState, source: &SourceIdentity, event: &Value) {
+/// Read the count stamped by the adapter after accepting a roster change.
+/// No parent turn event, stale or current, is evidence about its subagents.
+pub fn reported_active_agents(source: SourceKind, event: &Value) -> Option<u32> {
+    let count = event.get("activeAgents")?.as_u64()?;
+    match (source, event.get("type")?.as_str()?) {
+        (SourceKind::Child, "subagent_lifecycle" | "subagent_progress" | "subagent_activity")
+        | (SourceKind::Desktop, "live_agents") => u32::try_from(count).ok(),
+        _ => None,
+    }
+}
+
+/// Apply owner events and report whether the run boundary closes approvals.
+fn reduce_state(state: &mut SessionState, source: &SourceIdentity, event: &Value) -> bool {
     let event_type = event.get("type").and_then(Value::as_str).unwrap_or("");
+    if let Some(count) = reported_active_agents(source.kind, event) {
+        state.active_agents = count;
+    }
     let at = now_ms();
+    let mut ended = false;
     match event_type {
         "agent_start" => {
             state.turn = Turn::Running;
             state.confidence = Confidence::Confirmed;
+            if source.kind == SourceKind::Desktop {
+                state.background_work = false;
+            }
             state.activity = Some(
                 json!({"source": source.kind.as_str(), "kind": "thinking", "observedAt": at, "since":at, "turnStartedAt":at, "tools":0, "stale": false}),
             );
@@ -718,6 +816,10 @@ fn reduce_state(state: &mut SessionState, source: &SourceIdentity, event: &Value
             state.confidence = Confidence::Confirmed;
             state.activity = None;
             state.pending_input = None;
+            if source.kind == SourceKind::Desktop {
+                state.background_work = false;
+            }
+            ended = true;
         }
         "agent_end" if event.get("bridgeLost").and_then(Value::as_bool) == Some(true) => {
             state.connection = Connection::Reconnecting;
@@ -727,12 +829,24 @@ fn reduce_state(state: &mut SessionState, source: &SourceIdentity, event: &Value
                 object.insert("stale".to_owned(), Value::Bool(true));
             }
         }
+        // The desktop extension presents omp's agent_pause as a nonterminal
+        // agent_end. The model is not streaming; a background job may wake it.
+        "agent_end" if source.kind == SourceKind::Desktop => {
+            let awaiting = event.get("awaitingAsyncWork").and_then(Value::as_bool) == Some(true);
+            if awaiting || event.get("bridgeResumed").and_then(Value::as_bool) == Some(true) {
+                state.turn = Turn::Idle;
+                state.confidence = Confidence::Confirmed;
+                state.activity = None;
+                state.background_work = awaiting;
+            }
+        }
         "session_settled" => {
             state.turn = Turn::Idle;
             state.confidence = Confidence::Confirmed;
             state.activity = None;
             state.pending_input = None;
             state.background_work = false;
+            ended = true;
         }
         // omp's turn outcome: the prompt resolved, so the run it started is
         // over, as in the TUI, whose editor frees up while a background job
@@ -755,6 +869,7 @@ fn reduce_state(state: &mut SessionState, source: &SourceIdentity, event: &Value
                 state.turn = Turn::Idle;
                 state.confidence = Confidence::Confirmed;
                 state.activity = None;
+                ended = true;
             }
         }
         "tool_execution_start" => {
@@ -787,21 +902,6 @@ fn reduce_state(state: &mut SessionState, source: &SourceIdentity, event: &Value
                 }
             }
         }
-        "collab_ui_request" => {
-            if let Some(request) = event.get("request") {
-                state.pending_input = Some(request.clone());
-            }
-        }
-        "collab_ui_request_end" => {
-            if state
-                .pending_input
-                .as_ref()
-                .and_then(|pending| pending.get("reqId"))
-                == event.get("reqId")
-            {
-                state.pending_input = None;
-            }
-        }
         "extension_ui_request" => match event.get("method").and_then(Value::as_str) {
             method if crate::omp::ui_dialog::is_blocking(method) => {
                 state.pending_input = Some(event.clone())
@@ -820,6 +920,7 @@ fn reduce_state(state: &mut SessionState, source: &SourceIdentity, event: &Value
         _ => {}
     }
     state.observed_at = at;
+    ended
 }
 
 fn update_activity(
@@ -914,20 +1015,109 @@ mod tests {
 
     fn source(id: u64, pid: i32) -> SourceIdentity {
         SourceIdentity {
-            kind: SourceKind::Bridge,
+            kind: SourceKind::Desktop,
             source_id: id,
             binding_epoch: 1,
             pid: Some(pid),
             process_start: Some(100 + pid as u64),
-            peer_id: None,
-            room_id: None,
-            can_write: Some(true),
+        }
+    }
+
+    #[test]
+    fn approval_snapshots_do_not_reopen_an_ended_or_matching_completed_tool_call() {
+        let registry = SessionStateRegistry::default();
+        let stamp = |sequence| SourceStamp {
+            identity: source(1, 41),
+            sequence,
+        };
+        let pending = PendingToolApproval {
+            tool_call_id: "call".into(),
+            tool_name: "bash".into(),
+            parent_tool_call_id: Some("parent".into()),
+            requested_at_ms: 1,
+        };
+        assert!(registry.observe_event("s", &stamp(1), &json!({"type":"agent_start"})));
+        let seen = registry
+            .project_pending_approval("s", Some(pending.clone()), Instant::now())
+            .unwrap();
+        assert_eq!(
+            json!(seen)["pendingApproval"],
+            json!({"toolCallId":"call", "toolName":"bash"})
+        );
+        assert!(registry.observe_event(
+            "s",
+            &stamp(2),
+            &json!({"type":"tool_execution_end","toolCallId":"other"}),
+        ));
+        assert_eq!(
+            registry.current("s").unwrap().pending_approval,
+            Some(pending.clone())
+        );
+        assert!(registry.observe_event(
+            "s",
+            &stamp(3),
+            &json!({"type":"message_end","message":{"role":"toolResult","toolCallId":"parent"}}),
+        ));
+        assert!(
+            registry
+                .project_pending_approval("s", Some(pending), Instant::now())
+                .unwrap()
+                .pending_approval
+                .is_none()
+        );
+
+        let later = PendingToolApproval {
+            tool_call_id: "later".into(),
+            tool_name: "edit".into(),
+            parent_tool_call_id: None,
+            requested_at_ms: 2,
+        };
+        assert!(
+            registry
+                .project_pending_approval("s", Some(later.clone()), Instant::now())
+                .unwrap()
+                .pending_approval
+                .is_some()
+        );
+        assert!(registry.observe_event("s", &stamp(4), &json!({"type":"agent_end"})));
+        assert!(
+            registry
+                .project_pending_approval("s", Some(later), Instant::now())
+                .unwrap()
+                .pending_approval
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn desktop_pause_projects_background_work_until_wake_end_or_idle_reconnect() {
+        let registry = SessionStateRegistry::default();
+        let stamp = |sequence| SourceStamp {
+            identity: source(1, 41),
+            sequence,
+        };
+        let pause =
+            json!({"type":"agent_end","isTerminal":false,"yielded":true,"awaitingAsyncWork":true});
+        assert!(registry.observe_event("s", &stamp(1), &json!({"type":"agent_start"})));
+        for ending in [
+            json!({"type":"agent_start"}),
+            json!({"type":"agent_end"}),
+            json!({"type":"agent_end","isTerminal":false,"bridgeResumed":true}),
+        ] {
+            let sequence = registry.source_snapshot("s").unwrap().sequence;
+            assert!(registry.observe_event("s", &stamp(sequence + 1), &pause));
+            let waiting = registry.current("s").unwrap();
+            assert_eq!(waiting.turn, Turn::Idle);
+            assert!(waiting.background_work);
+            assert!(waiting.activity.is_none());
+            assert!(registry.observe_event("s", &stamp(sequence + 2), &ending));
+            assert!(!registry.current("s").unwrap().background_work);
         }
     }
 
     /// The phone hides Queue / Stop and send from these flags, so each owner
-    /// must report exactly what its prompt path can express: the bridge has
-    /// `deliverAs` but no abort-and-prompt, the collab host always steers.
+    /// must report exactly what its prompt path can express: the desktop link
+    /// has `deliverAs` but no abort-and-prompt, the child has both.
     #[test]
     fn send_mode_capabilities_follow_what_each_owner_can_express() {
         let with_kind = |kind| SourceIdentity {
@@ -936,10 +1126,8 @@ mod tests {
         };
         let child = SessionStateRegistry::capabilities_for(&with_kind(SourceKind::Child));
         assert!(child.queue && child.interrupt);
-        let bridge = SessionStateRegistry::capabilities_for(&with_kind(SourceKind::Bridge));
-        assert!(bridge.queue && !bridge.interrupt);
-        let collab = SessionStateRegistry::capabilities_for(&with_kind(SourceKind::Collab));
-        assert!(collab.send && !collab.queue && !collab.interrupt);
+        let desktop = SessionStateRegistry::capabilities_for(&with_kind(SourceKind::Desktop));
+        assert!(desktop.queue && !desktop.interrupt);
         let unowned = Capabilities::default();
         assert!(!unowned.queue && !unowned.interrupt);
         let wire = serde_json::to_value(&child).unwrap();
@@ -961,14 +1149,12 @@ mod tests {
                 kind: "none".to_owned(),
                 pid: None,
                 process_start: None,
-                peer_id: None,
-                room_id: None,
-                can_write: None,
             },
             turn: Turn::Idle,
             confidence: Confidence::Inferred,
             connection: Connection::Connected,
             activity: None,
+            active_agents: 0,
             capabilities: Capabilities::default(),
             source: None,
             sequence: 0,
@@ -1085,6 +1271,7 @@ mod tests {
                 confidence: Confidence::Confirmed,
                 connection: Connection::Connected,
                 activity: current.activity.clone(),
+                active_agents: 0,
                 capabilities: current.capabilities,
                 source: Some(identity),
                 sequence: stamp.sequence,
@@ -1118,6 +1305,7 @@ mod tests {
                 confidence: Confidence::Confirmed,
                 connection: Connection::Connected,
                 activity: None,
+                active_agents: 0,
                 capabilities: SessionStateRegistry::capabilities_for(&identity),
                 source: Some(identity.clone()),
                 sequence: 4,
@@ -1138,7 +1326,12 @@ mod tests {
     #[test]
     fn background_work_tracks_prompt_result_until_session_settled() {
         let registry = SessionStateRegistry::default();
-        let identity = source(1, 41);
+        // `prompt_result` comes only from a daemon child; the desktop link
+        // reports background waits as a paused `agent_end` instead.
+        let identity = SourceIdentity {
+            kind: SourceKind::Child,
+            ..source(1, 41)
+        };
         let mut sequence = 0;
         let mut observe = |event: Value| {
             sequence += 1;
@@ -1324,6 +1517,40 @@ mod tests {
             kind: SourceKind::Child,
             ..source(id, pid)
         }
+    }
+
+    /// A desktop omp linked while our child still held the session: two live
+    /// owners, so the record goes ambiguous and refuses both. Once the child
+    /// is gone (the router retires it from its death notice even though that
+    /// notice is refused too), the link's next event makes it the owner.
+    #[test]
+    fn a_retired_child_hands_an_ambiguous_session_to_the_desktop_link() {
+        let registry = SessionStateRegistry::default();
+        let path = "/tmp/session.jsonl";
+        let child = child_source(1, 41);
+        let link = source(2, 42);
+        let event = |identity: &SourceIdentity, sequence| {
+            registry.observe_event(
+                path,
+                &SourceStamp {
+                    identity: identity.clone(),
+                    sequence,
+                },
+                &json!({"type":"agent_start"}),
+            )
+        };
+        assert!(event(&child, 1));
+        assert!(!event(&link, 1));
+        assert!(!event(&child, 2), "the death notice is refused");
+        assert_eq!(registry.current(path).unwrap().owner.kind, "ambiguous");
+
+        registry.retire_source(path, &child);
+        assert!(event(&link, 2));
+        let state = registry.current(path).unwrap();
+        assert_eq!(state.owner.kind, "bridge");
+        assert_eq!(state.owner.pid, Some(42));
+        assert!(state.capabilities.answer);
+        assert!(!event(&child, 3), "the dead child stays fenced");
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! Per-file memo caches for the listing's derived fields (snippet, metadata,
-//! activity, model, usage), keyed by one stat per row.
+//! Per-file memo caches for listing and reconnect projections (snippet,
+//! metadata, approval, activity, model, usage), keyed by file stamp.
 
 use super::*;
 use memo::FileMemo;
@@ -104,6 +104,24 @@ fn metadata_for_with_cache(path: &str, memo: &Mutex<MetadataCache>) -> jsonl::Se
         jsonl::session_metadata(FsPath::new(path))
     })
 }
+
+type ApprovalCache = FileMemo<Option<jsonl::PendingToolApproval>>;
+static APPROVAL_CACHE: std::sync::LazyLock<Mutex<ApprovalCache>> =
+    std::sync::LazyLock::new(|| Mutex::new(FileMemo::new()));
+
+pub(crate) fn pending_tool_approval_at_path(path: &str) -> Option<jsonl::PendingToolApproval> {
+    pending_tool_approval_at(path, stamp(path))
+}
+
+pub(super) fn pending_tool_approval_at(
+    path: &str,
+    stamp: Option<Stamp>,
+) -> Option<jsonl::PendingToolApproval> {
+    memoized(path, stamp?, &APPROVAL_CACHE, || {
+        jsonl::pending_tool_approval(FsPath::new(path))
+    })
+}
+
 type ActivityCache = HashMap<String, (bool, u64)>;
 static ACTIVITY_CACHE: std::sync::LazyLock<Mutex<ActivityCache>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));

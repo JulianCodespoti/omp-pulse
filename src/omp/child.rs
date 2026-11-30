@@ -52,11 +52,13 @@ use reap::*;
 use rpc::*;
 use teardown::*;
 
+use super::ui_dialog::{ChildAnswerError, PendingDialog};
 pub use busy::{BusyState, BusyWork, wait_busy_change};
 use ephemeral::Reservation;
 
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -218,6 +220,10 @@ pub enum PhoneControl {
     PromptConfig,
     /// Read only models valid in this session's model-mention scope.
     ModelMentionChoices,
+    /// Read spending and runtime-only settings from the live conversation.
+    SessionControls,
+    /// Replace the active conversation's two USD thresholds.
+    CostCaps,
 }
 
 /// Out-of-band tree cancellation uses native UI responses, which bypass OMP's
@@ -299,27 +305,19 @@ struct Child {
     /// listing's `ctxPercent` row field comes from here so the phone can warn
     /// "at 95%, about to compact" without opening the session.
     context_percent: Mutex<Option<u32>>,
-    /// Open `extension_ui_request` frames awaiting a client response, keyed
-    /// by request id with the FULL payload retained so a reloading phone can
-    /// re-render a still-pending dialog (the payload is all the UI needs —
-    /// the old set of bare ids could never). The phone answers through
-    /// `/api/panes/answer` or a WS `extension_ui_response`, both shaped by
-    /// `ui_dialog` and sent via forward_ui_response; the child cancels
-    /// one via an `extension_ui_request` with `method:"cancel"` +
-    /// `targetId`; `agent_end` clears the whole map. Replay order follows
-    /// the map's iteration order, stable within a daemon run — which is all
-    /// that matters, since a restart kills the child and empties this map.
-    pending_ui: Mutex<HashMap<String, Value>>,
+    /// Still-open dialogs keyed by the native request id. Hold the questions
+    /// for phone replays and, for native forms, the field map for the reply.
+    /// A pipe handoff reserves the dialog but only omp settlement retires it.
+    pending_ui: Mutex<HashMap<String, PendingDialog>>,
+    /// Set by the monitor before rejecting any RPCs on a startup exit.
+    boot_failure: OnceLock<String>,
     /// Private extension marker (`omp-pulse-dialog-scope`): every dialog raised
     /// between its begin and end belongs to that scope, so the end settles them
-    /// all. It used to cover only the first, but a re-answered omp >= 18.18.3
-    /// form raises one dialog per field.
+    /// all. Older omp versions ask one dialog per form field.
     dialog_scope: Mutex<Option<String>>,
     /// The `ask` tool call now executing, from its `tool_execution_start` to
-    /// its `tool_execution_end`. omp >= 18.18.3 asks one HTML form and, with no
-    /// form dialog over RPC, raises one `select`/`input`/`editor` per field;
-    /// dialogs raised meanwhile are stamped with this id so the ask's result
-    /// can retire every answered field, not only a `method:"ask"` dialog.
+    /// its `tool_execution_end`. It identifies the native form or all of an
+    /// older omp's per-field dialogs so the result settles precisely that ask.
     ask_call: Mutex<Option<String>>,
     tree_cancel: Mutex<TreeCancellation>,
     feedback: Mutex<crate::omp::ui_feedback::Feedback>,
@@ -369,9 +367,6 @@ fn child_identity(child: &Child) -> crate::authority::session_state::SourceIdent
         binding_epoch: child.binding_epoch.load(Ordering::SeqCst),
         pid: Some(child.pid),
         process_start: Some(child.process_start),
-        peer_id: None,
-        room_id: None,
-        can_write: Some(true),
     }
 }
 
@@ -493,9 +488,8 @@ fn command_run(
     }
 }
 
-/// Live-child enrichment for one `/api/sessions` row: the three optional
-/// fields (model, messageCount, ctxPercent) sourced from the child's cached
-/// get_state (see [`ChildManager::live_rows`]).
+/// Live-child enrichment for `/api/sessions`: cached model, message count and
+/// context, plus running subagents for the listing's live overlay.
 #[derive(Debug, Clone)]
 pub struct LiveRow {
     /// Provider-qualified model id ("" until the child reports one).
@@ -506,6 +500,8 @@ pub struct LiveRow {
     /// until the child reports it (models without a context window never
     /// do), in which case the row's `ctxPercent` stays omitted.
     pub ctx_percent: Option<u32>,
+    /// Running workers keep the row in the live overlay after its turn ends.
+    pub active_agents: u32,
 }
 
 impl ChildManager {
@@ -719,7 +715,11 @@ impl ChildManager {
     /// when no child is alive for the path.
     pub fn pending_ui_request(&self, session_path: &str) -> bool {
         self.child(session_path)
-            .map(|c| !lock_poisoned(&c.pending_ui).is_empty())
+            .map(|c| {
+                lock_poisoned(&c.pending_ui)
+                    .values()
+                    .any(PendingDialog::waiting)
+            })
             .unwrap_or(false)
     }
 
@@ -736,7 +736,7 @@ impl ChildManager {
             .filter(|(_, c)| {
                 lock_poisoned(&c.pending_ui)
                     .values()
-                    .any(|request| request.get("pulseDelivery").is_none())
+                    .any(PendingDialog::waiting)
             })
             .map(|(path, _)| path.clone())
             .collect()
@@ -754,7 +754,7 @@ impl ChildManager {
         let now = now_ms();
         lock_poisoned(&child.pending_ui)
             .values()
-            .map(|stored| crate::omp::ui_dialog::replay_payload(stored, now))
+            .map(|stored| stored.replay(now))
             .collect()
     }
 
@@ -787,15 +787,16 @@ impl ChildManager {
     pub fn authority_snapshot(
         &self,
         session_path: &str,
-    ) -> Option<(crate::authority::session_state::SourceStamp, bool)> {
+    ) -> Option<(crate::authority::session_state::SourceStamp, bool, u32)> {
         let child = self.child(session_path)?;
         let binding = lock_poisoned(&child.session);
-        if binding.as_str() != session_path {
+        if binding.as_str() != session_path || !child.alive.load(Ordering::SeqCst) {
             return None;
         }
         let stamp = child_projection_stamp(&child);
         let streaming = child.streaming.load(Ordering::SeqCst);
-        Some((stamp, streaming))
+        let active_agents = lock_poisoned(&child.retained_agents).running();
+        Some((stamp, streaming, active_agents))
     }
 
     /// Enrichment map for the session listing: session path -> [`LiveRow`] for
@@ -815,6 +816,7 @@ impl ChildManager {
                         model: lock_poisoned(&c.model).clone(),
                         message_count: *lock_poisoned(&c.message_count),
                         ctx_percent: *lock_poisoned(&c.context_percent),
+                        active_agents: lock_poisoned(&c.retained_agents).running(),
                     },
                 )
             })
@@ -971,14 +973,28 @@ impl ChildManager {
             "get_state" | "get_subagents" | "get_subagent_messages"
         ) {
             let _gate = lock_poisoned(&child.gate);
+            let binding = lock_poisoned(&child.session);
             if !child.alive.load(Ordering::SeqCst)
                 || child.binding_epoch.load(Ordering::SeqCst) != epoch
-                || lock_poisoned(&child.session).as_str() != session_path
+                || binding.as_str() != session_path
             {
                 return Err("agent process session binding changed".to_string());
             }
             if command == "get_subagents" {
-                lock_poisoned(&child.retained_agents).merge(epoch, request_sequence, &mut data);
+                let mut agents = lock_poisoned(&child.retained_agents);
+                let before = agents.running();
+                agents.merge(epoch, request_sequence, &mut data);
+                let after = agents.running();
+                if before != after {
+                    // Send under the binding and gate, like a progress event,
+                    // so a newer roster cannot get an earlier sequence.
+                    let source = child_source_stamp(&child);
+                    let _ = self.tx.send(ChildEvent::Event {
+                        session: session_path.to_owned(),
+                        event: json!({"type": "subagent_activity", "activeAgents": after}),
+                        source: Some(source),
+                    });
+                }
             }
         }
         Ok(data)
@@ -1110,6 +1126,8 @@ impl ChildManager {
             PhoneControl::Label => ("pulse-label", EXTENSION_TIMEOUT),
             PhoneControl::PromptConfig => ("pulse-prompt-config", EXTENSION_TIMEOUT),
             PhoneControl::ModelMentionChoices => ("pulse-model-mention-choices", EXTENSION_TIMEOUT),
+            PhoneControl::SessionControls => ("pulse-session-controls", EXTENSION_TIMEOUT),
+            PhoneControl::CostCaps => ("pulse-cost-caps", EXTENSION_TIMEOUT),
         };
         self.extension_call(&child, session_path, name, payload, timeout)
             .await
@@ -1149,6 +1167,7 @@ impl ChildManager {
                     name,
                     "pulse-prompt-config"
                         | "pulse-model-mention-choices"
+                        | "pulse-session-controls"
                         | "pulse-command-templates"
                         | "pulse-queue-state"
                 )
@@ -1338,7 +1357,7 @@ impl ChildManager {
                 .await
             {
                 Ok(_) => {}
-                Err(e) => warn!("set_subagent_subscription failed (non-fatal): {e}"),
+                Err(_) => warn!("set_subagent_subscription failed (non-fatal)"),
             }
             let ns = self
                 .rpc_on(&child, "new_session", Value::Null, SWITCH_SESSION_TIMEOUT)
@@ -1448,17 +1467,22 @@ impl ChildManager {
     }
 
     /// Report pipe handoff to an HTTP answer caller; never claim callback acceptance.
-    pub async fn answer_ui_response(
+    pub(crate) async fn answer_ui_response(
         &self,
         session_path: &str,
         frame: &Value,
-    ) -> Result<(), String> {
-        let child = self
-            .child(session_path)
-            .ok_or_else(|| "the session is no longer running".to_string())?;
+    ) -> Result<(), ChildAnswerError> {
+        let child = self.child(session_path).ok_or_else(|| {
+            ChildAnswerError::Undelivered("the session is no longer running".to_string())
+        })?;
         start_ui_response_to_child(&self.tx, child, session_path, frame)?
             .await
-            .map_err(|_| "answer delivery is unknown; the session connection ended".to_string())?
+            .map_err(|_| {
+                ChildAnswerError::Undelivered(
+                    "answer delivery is unknown; the session connection ended".to_string(),
+                )
+            })?
+            .map_err(ChildAnswerError::Undelivered)
     }
 
     /// Stop all live children (abort-first so no session is left with an

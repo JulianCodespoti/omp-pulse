@@ -9,10 +9,10 @@ export type TimelineItem =
    * nothing yet.
    */
   | {
-      kind: "run"; key: string; messages: UiMessage[]; continued: boolean;
-      /** Text of the assistant message that continued the run ("" when none): screenshots it names stay in view. */
-      reply: string;
-    }
+    kind: "run"; key: string; messages: UiMessage[]; continued: boolean;
+    /** Text of the assistant message that continued the run ("" when none): screenshots it names stay in view. */
+    reply: string;
+  }
   | { kind: "edits"; key: string; messages: UiMessage[] }
   /**
    * Consecutive provider attempts omp's auto-retry replaced: one muted row,
@@ -20,7 +20,7 @@ export type TimelineItem =
    */
   | { kind: "retry"; key: string; messages: UiMessage[]; recovered: boolean }
   | { kind: "day"; label: string; key: string }
-  | { kind: "marker"; label: string; key: string; tone?: "muted" | "warn"; icon?: TimelineMarkerIcon; detail?: string };
+  | { kind: "marker"; label: string; key: string; at: number; tone?: "muted" | "warn"; icon?: TimelineMarkerIcon; detail?: string };
 
 const EMPTY: TimelineItem[] = [];
 
@@ -182,7 +182,7 @@ export function buildTimeline(
     const old = previous[itemIndex];
     const same = old === item || old?.kind === "message" && item.kind === "message" && old.message === item.message
       || old?.kind === "day" && item.kind === "day" && old.key === item.key && old.label === item.label
-      || old?.kind === "marker" && item.kind === "marker" && old.key === item.key && old.label === item.label && old.tone === item.tone && old.icon === item.icon && old.detail === item.detail
+      || old?.kind === "marker" && item.kind === "marker" && old.key === item.key && old.at === item.at && old.label === item.label && old.tone === item.tone && old.icon === item.icon && old.detail === item.detail
       || old?.kind === "retry" && item.kind === "retry" && old.key === item.key && old.recovered === item.recovered && sameMessages(old.messages, item.messages);
     if (!out && !same) out = previous.slice(0, itemIndex);
     if (out) out.push(same ? old! : item);
@@ -223,7 +223,7 @@ export function buildTimeline(
   const emitMarker = (marker: TimelineMarkerInput): void => {
     if (marker.icon === "model") modelMarked = true;
     if (marker.thinkingLevel) thinkingLevel = marker.thinkingLevel;
-    emit({ kind: "marker", key: marker.key, label: marker.label, tone: marker.tone ?? "muted", icon: marker.icon, detail: marker.detail });
+    emit({ kind: "marker", key: marker.key, at: marker.at, label: marker.label, tone: marker.tone ?? "muted", icon: marker.icon, detail: marker.detail });
   };
 
   for (let i = 0; i < messages.length; i++) {
@@ -267,7 +267,7 @@ export function buildTimeline(
       if (lastModel !== undefined && message.model !== lastModel && !modelMarked) {
         flushRun(i);
         const thinking = thinkingLevel ? names.thinking(thinkingLevel) : "";
-        emit({ kind: "marker", key: `switch:${message.id}`, label: `Switched to ${names.model(message.model)}${thinking ? ` · ${thinking}` : ""}`, tone: "muted", icon: "model" });
+        emit({ kind: "marker", key: `switch:${message.id}`, at, label: `Switched to ${names.model(message.model)}${thinking ? ` · ${thinking}` : ""}`, tone: "muted", icon: "model" });
       }
       lastModel = message.model;
       modelMarked = false;

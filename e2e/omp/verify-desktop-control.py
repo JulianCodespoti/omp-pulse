@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Real OMP TUI + settings extension, isolated daemon/session, no model prompts."""
 import json
+import base64
+import http.client
 import os
 import pathlib
 import pty
@@ -47,13 +49,15 @@ print(installed.stdout.strip(), flush=True)
 extension = TMP / 'agent/extensions/omp-pulse-control.ts'
 assert extension.is_file(), f'Installer did not create {extension}'
 env = dict(os.environ)
+# A plain terminal UI: from inside Tern, omp 18.18.6+ would otherwise speak
+# Tern's native surface protocol to this pty (it goes by TERM_PROGRAM).
 for key in list(env):
-    if key.startswith(('HERDR_', 'KITTY_', 'TMUX')):
+    if key.startswith(('HERDR_', 'KITTY_', 'TMUX', 'TERN_', 'TERM_PROGRAM')):
         env.pop(key)
 # A desktop TUI is never one of the daemon's RPC children. When this suite is
 # itself run from an omp that omp-pulse drives (an agent on the phone), the
-# marker is inherited, and the extension then deliberately publishes no
-# descriptor (extensions/omp-pulse-control.ts onSessionReady).
+# marker is inherited, and the extension then deliberately does not link
+# (extensions/omp-pulse-control.ts onSessionReady).
 env.pop('OMP_PULSE_CHILD', None)
 env['TERM'] = 'xterm-256color'
 env['OMP_PULSE_STATE_DIR'] = str(STATE)
@@ -92,32 +96,40 @@ def rpc(command, params=None):
     assert status == 200 and result.get('ok') is not False, (status, result)
     return result.get('data', result)
 
-def wait_for_descriptor():
-    for _ in range(200):
+def link_handshake(port, token, origin=None):
+    """The HTTP status the daemon's link endpoint gives one WebSocket handshake."""
+    headers = {'Authorization': 'Bearer ' + token, 'Connection': 'Upgrade', 'Upgrade': 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': base64.b64encode(os.urandom(16)).decode()}
+    if origin:
+        headers['Origin'] = origin
+    connection = http.client.HTTPConnection('127.0.0.1', port, timeout=10)
+    try:
+        connection.request('GET', '/link', headers=headers)
+        return connection.getresponse().status
+    finally:
+        connection.close()
+
+def wait_for_link():
+    for _ in range(400):
         if child.poll() is not None:
             raise AssertionError(f'OMP exited {child.returncode}; {log.read_text(errors="replace")[-8000:]}')
-        for path in (STATE / 'desktop-controls').glob('*.json'):
-            descriptor = json.loads(path.read_text())
-            if descriptor.get('sessionPath') == str(session):
-                return path, descriptor
+        status, result = request(BASE + '/api/rpc', {'sessionPath': str(session), 'command': 'get_state', 'params': {}})
+        if status == 200 and result.get('ok') is not False:
+            return
         time.sleep(0.1)
     tui_output = log.read_text(errors='replace')[-8000:]
-    raise AssertionError(f'No descriptor; {tui_output}')
+    raise AssertionError(f'The desktop omp never linked; {tui_output}')
 
 try:
-    descriptor_path, descriptor = wait_for_descriptor()
-    assert descriptor['pid'] == child.pid, descriptor['pid']
+    wait_for_link()
+    endpoint_path = STATE / 'link.json'
+    endpoint = json.loads(endpoint_path.read_text())
     if os.name != 'nt':
-        assert descriptor_path.stat().st_mode & 0o777 == 0o600
-    control_url = f'http://127.0.0.1:{descriptor["port"]}/control'
-    envelope = {'sessionPath': str(session), 'method': 'get_state', 'params': {}}
-    status, result = request(control_url, envelope, token='wrong')
-    assert status == 401, (status, result)
-    status, result = request(control_url, envelope, token=descriptor['token'], extra={'Origin': 'https://untrusted.example'})
-    assert status in (400, 403), (status, result)
-    status, result = request(control_url, dict(envelope, sessionPath=str(session) + '.different'), token=descriptor['token'])
+        assert endpoint_path.stat().st_mode & 0o777 == 0o600
+    assert link_handshake(endpoint['port'], 'wrong') == 401
+    assert link_handshake(endpoint['port'], endpoint['token'], origin='https://untrusted.example') == 403
+    status, result = request(BASE + '/api/rpc', {'sessionPath': str(session) + '.different', 'command': 'get_state', 'params': {}})
     assert status >= 400 or result.get('ok') is False, (status, result)
-    print('ok extension authenticates requests, rejects browser origins and binds the exact active session', flush=True)
+    print('ok the link endpoint authenticates owners, rejects browser origins, and requests bind the exact active session', flush=True)
     initial = rpc('get_state')
     assert initial['model']['id'] == MODEL_ID and initial['model']['provider'] == PROVIDER, initial
     catalogue = rpc('get_available_models')

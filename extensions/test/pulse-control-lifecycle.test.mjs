@@ -1,31 +1,115 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 
 // The launcher normally replaces this expression before loading the extension.
 globalThis.__OMP_PULSE_STATE_DIR_JSON__ = '';
-const { default: install } = await import('../omp-pulse-control.ts');
+const { default: install, validConversationSlash } = await import('../omp-pulse-control.ts');
 delete globalThis.__OMP_PULSE_STATE_DIR_JSON__;
 
-async function fixture(t) {
+test('the desktop bridge only accepts the exact session-only slash commands', () => {
+  for (const command of ['/advisor on', '/advisor off', '/advisor status', '/prewalk', '/prewalk off', '/prewalk openrouter/org/model']) {
+    assert.equal(validConversationSlash(command), true, command);
+  }
+  for (const command of [null, '/jobs', '/reload', '/advisor', '/advisor reload', '/prewalk bogus', '/prewalk /id', '/prewalk p/', '/prewalk p/m trailing', '/advisor on\n/prewalk off']) {
+    assert.equal(validConversationSlash(command), false, command);
+  }
+});
+
+async function fixture(t, configure = () => { }) {
   const root = await mkdtemp(join(tmpdir(), 'pulse-owner-lifecycle-'));
-  const previousBun = globalThis.Bun;
+  const previousSocket = globalThis.WebSocket;
+  const previousSetTimeout = globalThis.setTimeout;
   const previousStateDir = process.env.OMP_PULSE_STATE_DIR;
   const previousChild = process.env.OMP_PULSE_CHILD;
   process.env.OMP_PULSE_STATE_DIR = root;
   delete process.env.OMP_PULSE_CHILD;
-  let fetchHandler;
-  let stopped = false;
-  globalThis.Bun = {
-    serve(options) {
-      fetchHandler = options.fetch;
-      stopped = false;
-      return { port: 12345, stop() { stopped = true; } };
-    },
+  // The daemon's side of the link: where it says it listens, and a socket
+  // that records what the owner sends and lets a test play the daemon.
+  await writeFile(join(root, 'link.json'), JSON.stringify({ version: 1, port: 12345, token: 'fixture-token', pid: 1 }));
+  const sockets = [];
+  class FakeSocket {
+    constructor(url, options) {
+      this.url = url;
+      this.headers = options?.headers ?? {};
+      this.bufferedAmount = 0;
+      this.hello = undefined;
+      /** Bindings this socket has carried; a later hello starts the next. */
+      this.binding = 0;
+      this.frames = [];
+      this.waiters = [];
+      this.replies = new Map();
+      this.ended = false;
+      this.closedByOwner = false;
+      this.claimed = false;
+      this.onopen = this.onmessage = this.onclose = this.onerror = null;
+      sockets.push(this);
+      queueMicrotask(() => { if (!this.ended) this.onopen?.(); });
+    }
+    send(text) {
+      const frame = JSON.parse(text);
+      if (frame.type === 'hello') {
+        if (this.hello) {
+          // The owner moved to another conversation on the same socket: what
+          // the daemon was following for the previous one has ended.
+          this.binding++;
+          this.claimed = false;
+          this.frames.length = 0;
+          for (const waiter of this.waiters.splice(0)) waiter(undefined);
+        }
+        this.hello = frame;
+      }
+      else if (frame.type === 'rpc_result') {
+        this.replies.get(frame.id)?.(frame);
+        this.replies.delete(frame.id);
+      } else if (this.waiters.length) this.waiters.shift()(frame);
+      else this.frames.push(frame);
+    }
+    close() {
+      this.closedByOwner = true;
+      this.end();
+    }
+    end() {
+      this.ended = true;
+      for (const waiter of this.waiters.splice(0)) waiter(undefined);
+    }
+    /** The daemon went away (or dropped this reader). */
+    drop() {
+      if (this.ended) return;
+      this.end();
+      this.onclose?.();
+    }
+    /**
+     * The next agent event the owner sent for `binding`; undefined once the
+     * link is gone or speaks for another conversation.
+     */
+    next(binding) {
+      if (binding !== this.binding) return Promise.resolve(undefined);
+      if (this.frames.length) return Promise.resolve(this.frames.shift());
+      if (this.ended) return Promise.resolve(undefined);
+      return new Promise((resolve) => this.waiters.push(resolve));
+    }
+  }
+  globalThis.WebSocket = FakeSocket;
+  // Redial waits are real time in the extension; a test has no reason to sit
+  // through them. The order of dials is unchanged.
+  const dialDelays = [];
+  globalThis.setTimeout = (callback, ms, ...args) => {
+    if (ms >= 250) dialDelays.push(ms);
+    return previousSetTimeout(callback, ms >= 250 ? 0 : ms, ...args);
   };
+  const linked = async () => {
+    for (let turn = 0; turn < 2000; turn++) {
+      const socket = sockets.at(-1);
+      if (socket && !socket.ended && socket.hello) return socket;
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    throw new Error('the owner never linked');
+  };
+  let requestId = 0;
   const handlers = new Map();
   const sent = [];
   const entries = [];
@@ -43,6 +127,9 @@ async function fixture(t) {
   const queues = { steering: [], followUp: [] };
   const ownerCalls = [];
   const queueSubscribers = new Set();
+  let pendingReview;
+  const reviewChoices = [];
+  const commandSubscribers = new Set();
   let abortOwner;
   const emitQueue = () => {
     const event = { type: 'queue_update', steering: queues.steering.map(({ text }) => text), followUp: queues.followUp.map(({ text }) => text) };
@@ -57,6 +144,21 @@ async function fixture(t) {
     return rawMessages.get(entry);
   };
   let editorText = '';
+  // The terminal's own dialogs: each call waits until a test answers it, or
+  // until its abort signal dismisses it (omp resolves a dismissed dialog as
+  // cancelled).
+  const terminalDialogs = [];
+  const terminalDialog = (method, optionsIndex) => (...args) => {
+    const { promise, resolve } = Promise.withResolvers();
+    const signal = args[optionsIndex]?.signal;
+    const shown = { method, args: args.slice(0, optionsIndex), signal, dismissed: false, answer: resolve };
+    signal?.addEventListener('abort', () => {
+      shown.dismissed = true;
+      resolve(undefined);
+    }, { once: true });
+    terminalDialogs.push(shown);
+    return promise;
+  };
   const ui = {
     notify(...args) { terminalCalls.push(['notify', ...args]); },
     setStatus(...args) {
@@ -67,6 +169,13 @@ async function fixture(t) {
     setEditorText(text) { editorText = text; terminalCalls.push(['setEditorText', text]); },
     pasteToEditor(text) { editorText += text; terminalCalls.push(['pasteToEditor', text]); },
     getEditorText() { return editorText; },
+    select: terminalDialog('select', 2),
+    confirm: terminalDialog('confirm', 2),
+    input: terminalDialog('input', 2),
+    editor: terminalDialog('editor', 2),
+    askDialog: terminalDialog('askDialog', 1),
+    formDialog: terminalDialog('formDialog', 1),
+    approve: terminalDialog('approve', 1),
   };
   const originalUI = { ...ui };
   const owner = {
@@ -75,11 +184,13 @@ async function fixture(t) {
       configuredThinking = level;
       effectiveThinking = level === 'auto' ? 'medium' : level;
     },
+    getAvailableEffortSelectors: () => context.model.reasoning
+      ? ['off', 'auto', ...(context.model.thinking?.efforts ?? [])] : [],
     settings: { rawValue: ({ segments }) => settings.get(segments.join('.')) },
     getEnabledToolNames: () => tools,
     scopedModels: [],
     modelRegistry: { getAvailable: () => [{ provider: 'fixture', id: 'fixture', name: 'Fixture' }] },
-    findMentionableModel: (selector) => selector === 'fixture/fixture',
+    resolveModelMention: (selector) => selector === 'fixture/fixture' ? { selector, name: 'Fixture' } : undefined,
     clearQueue(options) {
       ownerCalls.push(['clearQueue', options]);
       const withdrawn = { steering: queues.steering.splice(0), followUp: queues.followUp.splice(0) };
@@ -117,15 +228,34 @@ async function fixture(t) {
   };
   const context = {
     agent: { kind: 'main', id: 'main' },
+    mode: 'tui',
     hasUI: true,
     ui,
-    sessionManager: { getSessionFile: () => path, getLeafEntry: () => entries.at(-1), getBranch: () => entries },
+    sessionManager: {
+      getSessionId: () => 'fixture-session',
+      getSessionFile: () => path,
+      getLeafEntry: () => entries.at(-1),
+      getBranch: () => entries,
+    },
     isIdle: () => idle,
     hasPendingMessages: () => false,
     model: { provider: 'fixture', id: 'fixture', reasoning: true, thinking: { efforts: ['low', 'medium', 'high'] } },
     abort() { aborts++; },
     shutdown() { shutdowns++; },
     compact() { compactions++; },
+  };
+  const readPendingReview = () => pendingReview && structuredClone(pendingReview);
+  context.getPendingPlanReview = readPendingReview;
+  context.resolvePlanReview = (reviewId, choice, input) => {
+    if (pendingReview?.reviewId !== reviewId || !pendingReview.options.some(option => option.id === choice && !option.disabled)
+      || (choice === 'refine' && !input?.feedback?.trim())) return false;
+    reviewChoices.push({ reviewId, choice, input });
+    if (choice !== 'save') {
+      const { sessionId } = pendingReview;
+      pendingReview = undefined;
+      void emit('plan_review_resolved', { reviewId, sessionId, choice, by: 'extension' });
+    }
+    return true;
   };
   const api = {
     on(name, handler) { handlers.set(name, handler); },
@@ -135,11 +265,13 @@ async function fixture(t) {
     pi: { AgentRegistry: { global: () => ({ get: (id) => id === 'main' ? { session: owner } : undefined }) } },
     sendUserMessage() { throw new Error('bypasses normal prompt processing'); },
   };
+  configure({ api, context, owner, commandSubscribers });
   install(api);
   const emit = (type, event = {}) => handlers.get(type)?.({ type, ...event }, context);
   t.after(async () => {
     await emit('session_shutdown');
-    globalThis.Bun = previousBun;
+    globalThis.WebSocket = previousSocket;
+    globalThis.setTimeout = previousSetTimeout;
     if (previousStateDir === undefined) delete process.env.OMP_PULSE_STATE_DIR;
     else process.env.OMP_PULSE_STATE_DIR = previousStateDir;
     if (previousChild === undefined) delete process.env.OMP_PULSE_CHILD;
@@ -147,23 +279,31 @@ async function fixture(t) {
     await rm(root, { recursive: true, force: true });
   });
   await emit('session_start');
+  /** Ask the owner to run a control method, as the daemon does for a phone. */
   async function request(method, params = {}, sessionPath = path) {
-    const descriptor = JSON.parse(await readFile(join(root, 'desktop-controls', `${process.pid}.json`), 'utf8'));
-    return fetchHandler(new Request(`http://127.0.0.1:12345/${method === 'events' ? 'events' : 'control'}`, {
-      method: method === 'events' ? 'GET' : 'POST',
-      headers: { authorization: `Bearer ${descriptor.token}` },
-      ...(method === 'events' ? {} : { body: JSON.stringify({ sessionPath, method, params }) }),
-    }));
+    const socket = await linked();
+    const id = ++requestId;
+    const reply = new Promise((resolve) => socket.replies.set(id, resolve));
+    socket.onmessage({ data: JSON.stringify({ type: 'rpc', id, sessionPath, method, params }) });
+    const frame = await reply;
+    return { status: frame.status, json: async () => frame.body };
   }
-  async function connect() {
-    const response = await request('events');
-    assert.equal(response.status, 200);
-    const reader = response.body.getReader();
-    const next = async () => {
-      const { value, done } = await reader.read();
-      return done ? undefined : JSON.parse(new TextDecoder().decode(value));
-    };
-    return { reader, next, hello: await next() };
+  /**
+   * A daemon starts reading this owner: the hello it was sent, then every
+   * event from here on. A link some earlier reader already had is dropped
+   * first, so the owner redials and says hello again.
+   */
+  async function connect(keepFrames = false) {
+    let socket = await linked().catch(() => undefined);
+    if (socket?.claimed) {
+      socket.drop();
+      socket = await linked();
+    }
+    if (!socket) throw new Error('the owner is not linked');
+    socket.claimed = true;
+    if (!keepFrames) socket.frames.length = 0;
+    const binding = socket.binding;
+    return { socket, hello: socket.hello, next: () => socket.next(binding), reader: { cancel: async () => socket.drop() } };
   }
   return {
     emit, request, connect, sent, entries,
@@ -173,10 +313,16 @@ async function fixture(t) {
       return Promise.all(names.filter((name) => name.endsWith('.json')).map(async (name) => JSON.parse(await readFile(join(directory, name), 'utf8'))));
     },
     host: api.pi,
+    api, context, commandSubscribers, reviewChoices,
+    setPendingReview(value) { pendingReview = value; },
+    async openReview(review) {
+      pendingReview = review;
+      await emit('plan_review_requested', review);
+    },
     owner, settings, queues, ownerCalls, queueSubscribers, emitQueue,
     setAbortOwner(value) { abortOwner = value; },
     get path() { return path; },
-    ui, originalUI, terminalCalls,
+    ui, originalUI, terminalCalls, terminalDialogs,
     setUI(value) { context.ui = value; },
     setModel(value) { context.model = value; },
     setTools(value) { tools = value; },
@@ -186,7 +332,10 @@ async function fixture(t) {
     get aborts() { return aborts; },
     get shutdowns() { return shutdowns; },
     get compactions() { return compactions; },
-    get stopped() { return stopped; },
+    /** The owner itself closed its link and has not dialled again. */
+    get stopped() { return sockets.at(-1)?.closedByOwner === true; },
+    sockets, dialDelays,
+    async removeEndpoint() { await rm(join(root, 'link.json'), { force: true }); },
   };
 }
 
@@ -204,12 +353,21 @@ test('desktop Auto acknowledges the configured selector separately from its effe
   assert.equal(fixed.data.configuredThinkingLevel, 'medium', 'pinning the same effort exits Auto');
 });
 
-test('unverified models cannot select Auto through desktop controls', async (t) => {
+test('an unverified reasoning model can select Auto when the desktop owner offers it', async (t) => {
   const f = await fixture(t);
-  f.setModel({ provider: 'fixture', id: 'fixture', reasoning: true, thinking: { efforts: ['medium'], unverified: true } });
+  f.setModel({ provider: 'fixture', id: 'fixture', reasoning: true, thinking: { unverified: true } });
   const response = await f.request('set_thinking_level', { level: 'auto' });
-  assert.equal(response.status, 400);
-  assert.equal((await (await f.request('get_state')).json()).data.configuredThinkingLevel, 'medium');
+  assert.equal(response.status, 200);
+  const { data } = await response.json();
+  assert.deepEqual(data.thinkingLevels, ['off', 'auto']);
+  assert.equal(data.configuredThinkingLevel, 'auto');
+
+  f.owner.getAvailableEffortSelectors = () => ['off', 'low'];
+  const refused = await f.request('set_thinking_level', { level: 'auto' });
+  assert.equal(refused.status, 400, 'the model flag cannot override the runtime selector list');
+  assert.equal((await refused.json()).code, 'unsupported_level');
+  delete f.owner.getAvailableEffortSelectors;
+  assert.equal((await (await f.request('get_state')).json()).data.thinkingLevels, undefined);
 });
 
 test('desktop fallback explanations are journalled by the owner and forwarded intact', async (t) => {
@@ -239,6 +397,94 @@ test('desktop thinking frames reach the phone without a model request', async (t
   for (const listener of f.queueSubscribers) listener(event);
   assert.deepEqual(await stream.next(), event);
   await stream.reader.cancel();
+});
+
+test('a native desktop notice reaches the phone with the RPC notice fields', async (t) => {
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const notice = { type: 'notice', level: 'info', message: 'Auto-parallel: 2 subtasks: Review | Test', source: 'task' };
+  for (const listener of f.queueSubscribers) listener(notice);
+  assert.deepEqual(await stream.next(), notice);
+  assert.equal((await (await f.request('get_state')).json()).data.isStreaming, false);
+});
+
+test('desktop state prefers the live owner todo phases, including a cleared list', async (t) => {
+  const f = await fixture(t);
+  const state = async () => (await (await f.request('get_state')).json()).data;
+  assert.equal((await state()).todoPhases, undefined, 'an old owner is not evidence of no todos');
+  const tasks = [{ content: 'Check the preview', status: 'in_progress' }];
+  let phases = [{ name: 'Review', tasks }];
+  f.owner.getTodoPhases = () => phases;
+  assert.deepEqual((await state()).todoPhases, phases);
+  phases = [];
+  assert.deepEqual((await state()).todoPhases, [], 'an empty owner list can replace older transcript todos');
+});
+
+test('desktop hello seeds the new owner todo board after reconnect or conversation switch', async (t) => {
+  const original = [{ name: 'Review', tasks: [{ content: 'Check the preview', status: 'in_progress' }] }];
+  let phases = original;
+  const f = await fixture(t, ({ owner }) => {
+    owner.getTodoPhases = () => phases;
+  });
+  const initial = await f.connect(true);
+  assert.deepEqual(await initial.next(), { type: 'todo_update', todoPhases: original });
+  phases = [];
+  const reconnect = await f.connect(true);
+  assert.deepEqual(await reconnect.next(), { type: 'todo_update', todoPhases: [] });
+  phases = [{ name: 'Release', tasks: [{ content: 'Check the notes', status: 'pending' }] }];
+  await f.switchSession();
+  const next = await f.connect(true);
+  assert.equal(next.hello.sessionPath, f.path);
+  assert.deepEqual(await next.next(), { type: 'todo_update', todoPhases: phases });
+});
+
+test('desktop todo edits can neither overwrite a later laptop edit nor race generation or compaction', async (t) => {
+  const original = [{ name: 'Review', tasks: [{ content: 'Check preview', status: 'in_progress', notes: ['note'] }] }];
+  const update = [{ name: 'Review', tasks: [{ content: 'Check preview', status: 'completed', notes: ['note'] }] }];
+  let phases = original;
+  const commits = [];
+  const f = await fixture(t, ({ owner }) => {
+    owner.getTodoPhases = () => phases;
+    owner.commitTodoPhases = (next) => {
+      phases = next;
+      commits.push(next);
+    };
+  });
+  const stream = await f.connect();
+  assert.ok(stream.hello.capabilities.includes('set_todos'));
+  assert.equal((await (await f.request('get_state')).json()).data.todoEditingSupported, true);
+  f.setIdle(false);
+  const busy = await f.request('set_todos', { phases: update, expectedPhases: original });
+  assert.equal(busy.status, 409);
+  assert.equal((await busy.json()).code, 'session_busy');
+  f.setIdle(true);
+  f.owner.isCompacting = true;
+  assert.equal((await (await f.request('get_state')).json()).data.isCompacting, true);
+  const compacting = await f.request('set_todos', { phases: update, expectedPhases: original });
+  assert.equal(compacting.status, 409);
+  assert.equal((await compacting.json()).code, 'session_busy');
+  f.owner.isCompacting = false;
+  const stale = await f.request('set_todos', { phases: update, expectedPhases: [] });
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, 'todos_changed');
+  assert.equal(commits.length, 0);
+  const edit = await f.request('set_todos', { phases: update, expectedPhases: original });
+  assert.equal(edit.status, 200);
+  assert.deepEqual((await edit.json()).data, { todoPhases: update });
+  assert.deepEqual(await stream.next(), { type: 'todo_update', todoPhases: update });
+  assert.deepEqual(commits, [update]);
+});
+
+test('desktop todo tool results publish the current owner board instead of historical result details', async (t) => {
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const todoPhases = [{ name: 'Review', tasks: [{ content: 'Check preview', status: 'abandoned' }] }];
+  f.owner.getTodoPhases = () => todoPhases;
+  for (const listener of f.queueSubscribers) {
+    listener({ type: 'tool_execution_end', toolName: 'todo', isError: true });
+    listener({ type: 'tool_execution_end', toolName: 'todo', isError: false, result: { details: { phases: [] } } });
+  }
+  assert.deepEqual(await stream.next(), { type: 'todo_update', todoPhases });
 });
 
 test('owner continuation end stays running through maintenance and reconnect until the final end', async (t) => {
@@ -281,6 +527,39 @@ test('owner continuation end stays running through maintenance and reconnect unt
   await idle.reader.cancel();
 });
 
+test('an omp loop waiting on background work stops streaming, survives hello, and clears on wake or end', async (t) => {
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const state = async () => (await (await f.request('get_state')).json()).data;
+  await f.emit('agent_start');
+  assert.equal((await stream.next()).type, 'agent_start');
+  // The extension runner maps the raw AgentSession agent_pause to this per-loop event.
+  const waiting = { messages: [], willContinue: true, awaitingAsyncWork: true };
+  await f.emit('agent_end', waiting);
+  assert.deepEqual(await stream.next(), {
+    type: 'agent_end', ...waiting, isTerminal: false, yielded: true,
+  });
+  assert.equal((await state()).isStreaming, false);
+  assert.equal((await state()).hasPendingAsyncWork, true);
+  assert.equal((await (await f.request('close_if_idle')).json()).code, 'turn_running');
+
+  const reconnected = await f.connect();
+  assert.equal(reconnected.hello.isStreaming, false);
+  assert.equal(reconnected.hello.awaitingAsyncWork, true);
+  await f.emit('agent_start');
+  assert.equal((await reconnected.next()).type, 'agent_start');
+  assert.equal((await state()).isStreaming, true);
+  assert.equal((await state()).hasPendingAsyncWork, false);
+
+  await f.emit('agent_end', waiting);
+  await reconnected.next();
+  await f.emit('agent_end', { messages: [] });
+  assert.equal((await reconnected.next()).isTerminal, true);
+  assert.equal((await state()).isStreaming, false);
+  assert.equal((await state()).hasPendingAsyncWork, false);
+  assert.notEqual((await f.connect()).hello.awaitingAsyncWork, true);
+});
+
 test('aborts and terminal errors clear only on the owner end, not on the control request', async (t) => {
   const f = await fixture(t);
   const stream = await f.connect();
@@ -299,6 +578,59 @@ test('aborts and terminal errors clear only on the owner end, not on the control
   }
   assert.equal(f.aborts, 3);
   await stream.reader.cancel();
+});
+
+test('desktop Continue is only offered for a resumable conversation and acknowledges native admission', async (t) => {
+  const f = await fixture(t);
+  const state = async () => (await (await f.request('get_state')).json()).data;
+  assert.equal((await state()).runControls.resume, false);
+  const continuation = Promise.withResolvers();
+  f.owner.resume = ({ onAdmitted }) => {
+    onAdmitted();
+    return continuation.promise;
+  };
+  f.owner.messages = [{ role: 'assistant', content: 'Initial greeting' }];
+  assert.equal((await state()).runControls.resume, false);
+  f.owner.messages = [{ role: 'compactionSummary', summary: 'Older conversation' }];
+  assert.equal((await state()).runControls.resume, true);
+  const response = await f.request('resume');
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).ok, true);
+  continuation.resolve();
+});
+
+test('desktop Interrupt and send defers the decision to the owner queue and never withdraws it', async (t) => {
+  const f = await fixture(t);
+  assert.equal((await (await f.request('get_state')).json()).data.runControls.deliverQueue, false);
+  f.owner.isStreaming = true;
+  f.owner.hasInterruptibleInput = false;
+  assert.equal((await (await f.request('get_state')).json()).data.runControls.deliverQueue, true);
+  const deliver = async () => (await (await f.request('abort_and_deliver_queue')).json()).data.aborted;
+  assert.equal(await deliver(), false, 'empty Enter must not stop the current run');
+  assert.deepEqual(f.ownerCalls, []);
+  f.owner.hasInterruptibleInput = true;
+  f.queues.steering.push({ text: 'Next question' });
+  assert.equal(await deliver(), true);
+  assert.deepEqual(f.ownerCalls, [['abort', { reason: 'Interrupted by user', deliverQueuedMessages: true }]]);
+  assert.equal(f.queues.steering[0].text, 'Next question', 'the owner takes the original queue into its continuation');
+});
+
+test('a desktop role model selection applies through the owner and reports its newly loaded efforts', async (t) => {
+  const f = await fixture(t);
+  const model = { provider: 'fixture', id: 'discovery', reasoning: true, thinking: { unverified: true } };
+  f.context.modelRegistry = { find: (provider, id) => provider === model.provider && id === model.id ? model : undefined };
+  f.owner.setModel = async (selected, role) => {
+    f.ownerCalls.push(['setModel', selected.id, role]);
+    f.setModel(selected);
+    return { switched: true };
+  };
+  const response = await f.request('set_model', { provider: model.provider, modelId: model.id, role: 'slow', thinkingLevel: 'auto' });
+  assert.equal(response.status, 200);
+  const { data } = await response.json();
+  assert.deepEqual(f.ownerCalls, [['setModel', model.id, 'slow']]);
+  assert.equal(data.model.id, model.id);
+  assert.equal(data.configuredThinkingLevel, 'auto');
+  assert.deepEqual(data.thinkingLevels, ['off', 'auto']);
 });
 
 test('desktop Stop withdraws both queues with original photos before awaiting owner abort', async (t) => {
@@ -479,23 +811,350 @@ test('owner navigation and shutdown close streams without inventing terminal com
   await restarted.reader.cancel();
 });
 
-test('a slow event subscriber remains bounded while a continuing turn stays running', { timeout: 10_000 }, async (t) => {
+test('a daemon that stops reading is dropped, not buffered, while a continuing turn stays running', async (t) => {
   const f = await fixture(t);
   const stream = await f.connect();
   await f.emit('agent_start');
   await stream.next();
   await f.emit('agent_end', { messages: [], willContinue: true });
   await stream.next();
-  // The stream has a 4096-frame high-water mark and sendLine permits a
-  // 4096-frame negative desiredSize before dropping the reader. Overflow
-  // therefore occurs after 8193 queued frames, not after the high-water mark.
-  for (let index = 0; index < 8400; index++) await f.emit('auto_retry_start', { attempt: index });
-  let count = 0;
-  while (count <= 8193 && await stream.next() !== undefined) count++;
-  assert.equal(count, 8193, 'the slow reader closes at the existing bounded queue ceiling');
+  // One queue-recovery reply may sit in the socket buffer; a byte more means
+  // the daemon is not draining it.
+  stream.socket.bufferedAmount = 64 * 1024 * 1024 + 1;
+  await f.emit('auto_retry_start', { attempt: 1 });
+  assert.equal(await stream.next(), undefined, 'the event is dropped with the link, not queued behind it');
+  assert.equal(stream.socket.closedByOwner, true);
   const resumed = await f.connect();
+  assert.notEqual(resumed.socket, stream.socket);
   assert.equal(resumed.hello.isStreaming, true);
   await resumed.reader.cancel();
+});
+
+test('the owner dials the published endpoint and its hello names itself and its conversation', async (t) => {
+  const f = await fixture(t);
+  const { socket, hello } = await f.connect();
+  assert.equal(socket.url, 'ws://127.0.0.1:12345/link');
+  assert.equal(socket.headers.authorization, 'Bearer fixture-token');
+  assert.equal(hello.protocol, 3);
+  assert.equal(hello.pid, process.pid);
+  assert.equal(hello.sessionPath, f.path);
+  assert.equal(hello.agentId, 'main');
+  for (const capability of ['prompt', 'abort', 'abort_and_restore_queue', 'remove_queued_message', 'rename', 'close_if_idle']) {
+    assert.ok(hello.capabilities.includes(capability), capability);
+  }
+  // A request for another conversation is refused by the owner itself.
+  const other = await f.request('get_state', {}, `${f.path}.other`);
+  assert.equal(other.status, 409);
+  assert.equal((await other.json()).code, 'session_mismatch');
+  // Moving to another conversation rebinds the same socket with a new hello.
+  await f.switchSession();
+  const rebound = await f.connect();
+  assert.equal(rebound.socket, socket);
+  assert.equal(rebound.hello.sessionPath, f.path);
+  assert.notEqual(rebound.hello.sessionPath, hello.sessionPath);
+});
+
+test('without a daemon the owner backs off, and stops dialling when omp shuts down', async (t) => {
+  const f = await fixture(t);
+  await f.emit('session_shutdown');
+  await f.removeEndpoint();
+  const before = f.sockets.length;
+  f.dialDelays.length = 0;
+  await f.emit('session_start');
+  while (f.dialDelays.length < 4) await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(f.dialDelays.slice(0, 4), [250, 500, 1000, 2000]);
+  assert.equal(f.sockets.length, before, 'nothing is dialled without a published endpoint');
+  await f.emit('session_shutdown');
+  const settled = f.dialDelays.length;
+  for (let turn = 0; turn < 50; turn++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.dialDelays.length, settled);
+});
+
+test('a refused hello is explained once and slows the dials to the last cadence', async (t) => {
+  const f = await fixture(t);
+  const first = await f.connect();
+  const refusal = JSON.stringify({ type: 'refused', reason: 'desktop link protocol 2 is not the daemon\'s 3' });
+  first.socket.onmessage({ data: refusal });
+  f.dialDelays.length = 0;
+  first.socket.drop();
+  const second = await f.connect();
+  second.socket.onmessage({ data: refusal });
+  second.socket.drop();
+  await f.connect();
+  assert.deepEqual(f.dialDelays, [15000, 15000]);
+  const notices = f.terminalCalls.filter(([method, message]) => method === 'notify' && String(message).startsWith('omp-pulse: desktop link protocol'));
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0][2], 'warning');
+});
+
+test('an idle omp with a dialog open is not closed from the phone', async (t) => {
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const picked = f.ui.select('Model', ['Fast', 'Deep']);
+  await stream.next();
+  const refused = await (await f.request('close_if_idle')).json();
+  assert.equal(refused.code, 'turn_running');
+  f.terminalDialogs[0].answer('Fast');
+  assert.equal(await picked, 'Fast');
+  assert.equal((await (await f.request('close_if_idle')).json()).ok, true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(f.shutdowns, 1);
+});
+
+const answer = (f, response) => f.request('answer_dialog', { response: { type: 'extension_ui_response', ...response } });
+
+test('a terminal dialog reaches the phone, and the phone\'s answer dismisses it in the terminal', async (t) => {
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const picked = f.ui.select('Pick one', ['Alpha', { label: 'Beta', description: 'the second' }], {
+    timeout: 30_000, selectionMarker: 'checkbox', checkedIndices: [0], markableCount: 1, initialIndex: 0,
+  });
+  const asked = await stream.next();
+  assert.deepEqual(asked, {
+    type: 'extension_ui_request', id: asked.id, method: 'select', title: 'Pick one',
+    options: ['Alpha', 'Beta'], optionDetails: [{}, { description: 'the second' }], timeout: 30_000,
+    selectionMarker: 'checkbox', checkedIndices: [0], markableCount: 1, initialIndex: 0,
+  });
+  assert.equal(f.terminalDialogs.length, 1, 'the terminal shows its own dialog');
+  assert.deepEqual(f.terminalDialogs[0].args, ['Pick one', ['Alpha', { label: 'Beta', description: 'the second' }]]);
+
+  const wrong = await answer(f, { id: asked.id, value: 'Gamma' });
+  assert.equal(wrong.status, 400);
+  assert.equal((await wrong.json()).code, 'invalid_answer');
+  assert.equal(f.terminalDialogs[0].dismissed, false, 'an answer that does not fit leaves the question open');
+
+  assert.equal((await answer(f, { id: asked.id, value: 'Beta' })).status, 200);
+  assert.equal(await picked, 'Beta');
+  assert.equal(f.terminalDialogs[0].dismissed, true);
+  assert.deepEqual(await stream.next(), { type: 'extension_ui_request', id: `${asked.id}:end`, method: 'cancel', targetId: asked.id });
+  const late = await answer(f, { id: asked.id, value: 'Alpha' });
+  assert.equal(late.status, 409);
+  assert.equal((await late.json()).code, 'dialog_gone');
+});
+
+test('a terminal answer withdraws the phone\'s copy without dismissing anything', async (t) => {
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const confirmed = f.ui.confirm('Overwrite?', 'The file exists.');
+  const asked = await stream.next();
+  assert.equal(asked.method, 'confirm');
+  assert.equal(asked.message, 'The file exists.');
+  f.terminalDialogs[0].answer(true);
+  assert.equal(await confirmed, true);
+  assert.equal(f.terminalDialogs[0].dismissed, false);
+  assert.equal((await stream.next()).targetId, asked.id);
+  assert.equal((await answer(f, { id: asked.id, confirmed: false })).status, 409);
+});
+
+function exampleReview(overrides = {}) {
+  return {
+    reviewId: 'review-one', sessionId: 'fixture-session', title: 'Migrate the queue',
+    planFilePath: 'local://queue-plan.md', planContent: '## First step\nKeep queue identity.',
+    options: [
+      { id: 'execute', label: 'Approve and execute', disabled: false },
+      { id: 'keep', label: 'Keep ~48k tokens', disabled: true },
+      { id: 'refine', label: 'Refine plan', disabled: false },
+      { id: 'save', label: 'Save', disabled: false },
+    ],
+    tiers: [{ role: 'default', provider: 'fixture', model: 'model' }],
+    ...overrides,
+  };
+}
+
+test('desktop plan review offers a preview and the enabled native choices, then applies the stable ID once', async (t) => {
+  const f = await fixture(t);
+  const stream = await f.connect();
+  await f.openReview(exampleReview());
+  const offered = await stream.next();
+  assert.equal(offered.method, 'select');
+  assert.equal(offered.title, 'Plan ready: Migrate the queue\n\n## First step\nKeep queue identity.');
+  assert.deepEqual(offered.options, ['Approve and execute', 'Refine plan', 'Save']);
+  assert.ok(offered.optionDetails.every(({ description }) => description.length > 0));
+  assert.equal(f.terminalDialogs.length, 0, 'the existing terminal overlay is not opened a second time');
+  assert.equal((await answer(f, { id: offered.id, value: 'Keep ~48k tokens' })).status, 400);
+  assert.equal((await answer(f, { id: offered.id, value: 'Approve and execute' })).status, 200);
+  assert.equal((await stream.next()).targetId, offered.id);
+  assert.deepEqual(f.reviewChoices, [{ reviewId: 'review-one', choice: 'execute', input: undefined }]);
+  assert.equal((await answer(f, { id: offered.id, value: 'Approve and execute' })).status, 409);
+});
+
+test('desktop plan refine needs non-blank feedback and terminal resolution wins even before its event', async (t) => {
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const review = exampleReview();
+  await f.openReview(review);
+  const offered = await stream.next();
+  assert.equal((await answer(f, { id: offered.id, value: 'Refine plan' })).status, 200);
+  assert.equal((await stream.next()).targetId, offered.id);
+  const feedback = await stream.next();
+  assert.equal(feedback.method, 'input');
+  assert.match(feedback.title, /feedback/i);
+  assert.equal((await answer(f, { id: feedback.id, value: '   ' })).status, 400);
+  assert.deepEqual(f.reviewChoices, [], 'choosing Refine is not yet a decision');
+
+  f.setPendingReview(undefined); // Terminal picked; its extension notification is queued.
+  assert.equal((await answer(f, { id: feedback.id, value: 'Keep the queue' })).status, 409);
+  assert.equal((await stream.next()).targetId, feedback.id);
+  await f.emit('plan_review_resolved', { reviewId: review.reviewId, sessionId: review.sessionId, choice: 'execute', by: 'local' });
+  assert.deepEqual(f.reviewChoices, [], 'a late phone answer must never change the terminal choice');
+
+  await f.openReview(exampleReview({ reviewId: 'review-two' }));
+  const next = await stream.next();
+  assert.equal((await answer(f, { id: next.id, value: 'Refine plan' })).status, 200);
+  await stream.next(); // select withdrawn
+  const followUp = await stream.next();
+  assert.equal((await answer(f, { id: followUp.id, value: ' Keep the queue ' })).status, 200);
+  assert.equal((await stream.next()).targetId, followUp.id);
+  assert.deepEqual(f.reviewChoices, [
+    { reviewId: 'review-two', choice: 'refine', input: { feedback: ' Keep the queue ' } },
+  ]);
+});
+
+test('desktop plan review reconnect takes the current native choices, then terminal close withdraws the new ID', async (t) => {
+  const f = await fixture(t);
+  const first = await f.connect();
+  // A desktop extension can be linked after native review opened without seeing a request event.
+  const review = exampleReview({ planContent: 'Plan beginning\n' + 'long '.repeat(10_000) + 'Entirely beyond the preview' });
+  f.setPendingReview(review);
+  const second = await f.connect();
+  assert.deepEqual(first.hello.dialogRequests, []);
+  const [offered] = second.hello.dialogRequests;
+  assert.ok(offered.title.startsWith('Plan ready: Migrate the queue\n\nPlan beginning'));
+  assert.ok(!offered.title.includes('Entirely beyond the preview'));
+  assert.ok(!offered.options.includes('Keep ~48k tokens'));
+  review.options[1].disabled = false; // The terminal moved to a bigger-context tier.
+  const third = await f.connect();
+  const [updated] = third.hello.dialogRequests;
+  assert.notEqual(updated.id, offered.id);
+  assert.ok(updated.options.includes('Keep ~48k tokens'));
+  assert.equal((await answer(f, { id: offered.id, value: 'Approve and execute' })).status, 409);
+  f.setPendingReview(undefined);
+  await f.emit('plan_review_resolved', { reviewId: review.reviewId, sessionId: review.sessionId, choice: 'execute', by: 'local' });
+  assert.equal((await third.next()).targetId, updated.id);
+  assert.equal((await answer(f, { id: updated.id, value: 'Approve and execute' })).status, 409);
+  assert.deepEqual((await f.connect()).hello.dialogRequests, []);
+});
+
+test('desktop native Save keeps the plan in review and dismissal does not choose for the terminal', async (t) => {
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const review = exampleReview();
+  await f.openReview(review);
+  const first = await stream.next();
+  await answer(f, { id: first.id, value: 'Save' });
+  assert.equal((await stream.next()).targetId, first.id);
+  const again = await stream.next();
+  assert.notEqual(again.id, first.id);
+  assert.equal(again.title, first.title);
+  assert.equal((await answer(f, { id: again.id, cancelled: true })).status, 200);
+  assert.equal((await stream.next()).targetId, again.id);
+  assert.deepEqual(f.reviewChoices, [{ reviewId: review.reviewId, choice: 'save', input: undefined }]);
+  assert.equal((await (await f.request('close_if_idle')).json()).code, 'turn_running');
+  assert.equal((await f.connect()).hello.dialogRequests[0].title, first.title);
+});
+
+test('phone answers become exactly what each terminal method returns', async (t) => {
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const settle = async (pending, response) => {
+    const asked = await stream.next();
+    assert.equal((await answer(f, { id: asked.id, ...response })).status, 200);
+    await stream.next();
+    return { asked, value: await pending };
+  };
+
+  const questions = [
+    { id: 'db', question: 'Which database?', options: [{ label: 'SQLite' }, { label: 'Postgres', description: 'server' }], recommended: 0 },
+    { id: 'extras', question: 'Extras?', options: [{ label: 'Cache' }, { label: 'Queue' }], multi: true },
+  ];
+  const ask = await settle(f.ui.askDialog(questions), {
+    answers: [{ id: 'db', selectedOptions: ['Postgres'] }, { id: 'extras', selectedOptions: ['Cache'], customInput: ' Search ' }],
+  });
+  assert.equal(ask.asked.method, 'ask');
+  assert.deepEqual(ask.asked.questions, questions);
+  assert.deepEqual(ask.value, {
+    kind: 'submit',
+    results: [
+      { id: 'db', question: 'Which database?', options: ['SQLite', 'Postgres'], multi: false, selectedOptions: ['Postgres'], customInput: undefined },
+      { id: 'extras', question: 'Extras?', options: ['Cache', 'Queue'], multi: true, selectedOptions: ['Cache'], customInput: 'Search' },
+    ],
+  });
+
+  const prompt = {
+    full: 'Allow tool: bash\nCommand: rm -r build', compact: 'Allow bash', session: 'Approve bash for this session',
+    grants: [{ label: 'Approve for build/', alwaysLabel: 'Always approve for build/', scope: 'folder' }],
+  };
+  const once = await settle(f.ui.approve(prompt), { value: 'Approve Once' });
+  assert.deepEqual(once.asked.options, ['Approve for build/', 'Always approve for build/', 'Approve Once', 'Approve bash for this session', 'Deny']);
+  assert.equal(once.asked.title, prompt.full);
+  assert.equal(once.value, 'once');
+  assert.equal((await settle(f.ui.approve(prompt), { value: 'Approve bash for this session' })).value, 'session');
+  assert.deepEqual((await settle(f.ui.approve(prompt), { value: 'Always approve for build/' })).value, { grant: 'folder', always: true });
+  assert.equal((await settle(f.ui.approve({ full: 'Allow tool: bash' }), { value: 'Approve' })).value, 'once');
+  assert.equal((await settle(f.ui.approve(prompt), { cancelled: true })).value, 'deny', 'dismissing an approval denies it');
+
+  assert.equal((await settle(f.ui.confirm('Sure?'), { cancelled: true })).value, false);
+  assert.equal((await settle(f.ui.input('Name', 'e.g. main'), { value: 'release' })).value, 'release');
+  const secret = await settle(f.ui.input('Secret', undefined, { secret: true }), { value: 'private value' });
+  assert.equal(secret.asked.secret, true, 'the phone masks a secret just as the terminal does');
+  assert.equal(secret.value, 'private value');
+  assert.equal((await settle(f.ui.editor('Notes', 'draft'), { value: 'line one\nline two' })).value, 'line one\nline two');
+  assert.equal((await settle(f.ui.editor('Notes'), { cancelled: true })).value, undefined);
+
+  const html = '<form><label><input type="radio" name="db" value="pg" checked> Postgres</label></form>';
+  const form = await settle(f.ui.formDialog(html), { data: { db: 'pg' } });
+  assert.deepEqual(form.asked, { type: 'extension_ui_request', id: form.asked.id, method: 'form', html });
+  assert.deepEqual(form.value, { data: { db: 'pg' } });
+});
+
+test('a single-choice ask refuses two answers, and an ask refuses answers for other questions', async (t) => {
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const pending = f.ui.askDialog([{ id: 'db', question: 'Which database?', options: [{ label: 'SQLite' }, { label: 'Postgres' }] }]);
+  const asked = await stream.next();
+  for (const answers of [
+    [{ id: 'db', selectedOptions: ['SQLite', 'Postgres'] }],
+    [{ id: 'db', selectedOptions: ['SQLite'], customInput: 'both' }],
+    [{ id: 'db', selectedOptions: ['MySQL'] }],
+    [{ id: 'other', selectedOptions: ['SQLite'] }],
+    [],
+  ]) {
+    assert.equal((await answer(f, { id: asked.id, answers })).status, 400, JSON.stringify(answers));
+  }
+  assert.equal(f.terminalDialogs[0].dismissed, false);
+  assert.equal((await answer(f, { id: asked.id, cancelled: true })).status, 200);
+  assert.equal(await pending, undefined);
+});
+
+test('a dialog raised before a daemon is linked is offered in the next hello', async (t) => {
+  const f = await fixture(t);
+  const first = await f.connect();
+  first.socket.drop();
+  const pending = f.ui.select('Still waiting', ['Yes', 'No']);
+  const resumed = await f.connect();
+  assert.equal(resumed.hello.dialogRequests.length, 1);
+  const [asked] = resumed.hello.dialogRequests;
+  assert.equal(asked.title, 'Still waiting');
+  assert.equal((await answer(f, { id: asked.id, value: 'No' })).status, 200);
+  assert.equal(await pending, 'No');
+  await f.switchSession();
+  assert.deepEqual((await f.connect()).hello.dialogRequests, [], 'a settled dialog is not offered again');
+});
+
+test('a dialog that cannot be put to a phone runs in the terminal exactly as omp called it', async (t) => {
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const custom = [{ render: 'custom row without a label' }];
+  const options = { timeout: 5 };
+  const pending = f.ui.select('Unusual', custom, options);
+  assert.equal(f.terminalDialogs[0].args[1], custom);
+  assert.equal(f.terminalDialogs[0].signal, undefined, 'no dismissal signal is injected');
+  f.terminalDialogs[0].answer('terminal only');
+  assert.equal(await pending, 'terminal only');
+  f.ui.notify('after', 'info');
+  assert.equal((await stream.next()).message, 'after', 'nothing about the dialog was sent');
+  await f.emit('session_shutdown');
+  assert.equal(f.ui.select, f.originalUI.select, 'shutdown puts omp\'s own methods back');
 });
 
 test('all prompt delivery modes preserve images and reach admission without waiting for a model turn', async (t) => {
@@ -506,7 +1165,7 @@ test('all prompt delivery modes preserve images and reach admission without wait
     f.setSubmission((text, options) => {
       accepted.push({ text, images: options.images, mode: options.streamingBehavior });
       options.onPromptAdmitted();
-      return new Promise(() => {});
+      return new Promise(() => { });
     });
     const response = await f.request('prompt', {
       text: 'ultrathink ^fixture/fixture /template',
@@ -564,11 +1223,14 @@ test('a rejection after admission is a visible notice without invented lifecycle
 test('effective metadata follows live switches, required tools and model scope', async (t) => {
   const f = await fixture(t);
   const config = async () => (await (await f.request('get_prompt_config')).json()).data;
-  assert.deepEqual((await config()).magicKeywords.map(({ word }) => word), ['ultrathink', 'orchestrate', 'workflowz', 'jevify']);
+  assert.deepEqual((await config()).magicKeywords.map(({ word }) => word), ['ultrathink', 'chillax', 'orchestrate', 'workflowz', 'jevify']);
   f.settings.set('magicKeywords.workflow', false);
-  assert.deepEqual((await config()).magicKeywords.map(({ word }) => word), ['ultrathink', 'orchestrate', 'jevify']);
+  assert.deepEqual((await config()).magicKeywords.map(({ word }) => word), ['ultrathink', 'chillax', 'orchestrate', 'jevify']);
   f.setTools([]);
-  assert.deepEqual((await config()).magicKeywords, [{ id: 'ultrathink', word: 'ultrathink', hue: [0, 330] }]);
+  assert.deepEqual((await config()).magicKeywords, [
+    { id: 'ultrathink', word: 'ultrathink', hue: [0, 330] },
+    { id: 'chillax', word: 'chillax', hue: [180, 235] },
+  ]);
   f.settings.set('magicKeywords.enabled', false);
   assert.deepEqual(await config(), { magicKeywords: [] });
   delete f.owner.settings;
@@ -581,6 +1243,51 @@ test('effective metadata follows live switches, required tools and model scope',
   f.owner.scopedModels = [{ model: { provider: 'elsewhere', id: 'scoped' } }];
   assert.deepEqual((await (await f.request('get_model_mention_choices')).json()).data.choices, []);
   assert.equal(f.sent.length, 0, 'metadata never invokes the model');
+});
+
+test('a plugin catalogue change reaches the phone, replaces removed entries and is available after reconnect', async (t) => {
+  let commands = [{ name: 'standup', description: 'Collect updates', source: 'extension' }];
+  const f = await fixture(t, ({ api, owner, commandSubscribers }) => {
+    api.getCommands = () => commands;
+    owner.subscribeCommandMetadataChanged = (listener) => {
+      commandSubscribers.add(listener);
+      return () => commandSubscribers.delete(listener);
+    };
+    owner.slashCommands = [{ name: 'release-notes', description: 'Summarise a release', argumentHint: 'version' }];
+  });
+  const stream = await f.connect(true);
+  const refresh = () => { for (const listener of f.commandSubscribers) listener(); };
+  const read = async () => (await (await f.request('get_available_commands')).json()).data.commands;
+  assert.ok(stream.hello.capabilities.includes('commands'));
+  const initial = await read();
+  const dynamic = (list) => list.filter(({ source }) => source !== 'builtin');
+  const builtins = initial.filter(({ source }) => source === 'builtin');
+  assert.deepEqual(dynamic(initial).map(({ name }) => name), ['standup', 'release-notes']);
+  assert.equal(dynamic(initial)[1].input.hint, 'version');
+  assert.deepEqual(await stream.next(), { type: 'available_commands_update', commands: initial });
+  commands = [{ name: 'review-checklist', description: 'Start review', source: 'extension' }];
+  refresh();
+  refresh(); // Reload also refreshes skills; unchanged catalogues must not push twice.
+  const updated = await stream.next();
+  assert.equal(updated.type, 'available_commands_update');
+  assert.deepEqual(updated.commands, await read());
+  assert.deepEqual(dynamic(updated.commands).map(({ name }) => name), ['review-checklist', 'release-notes']);
+  f.ui.notify('after metadata refresh', 'info');
+  assert.equal((await stream.next()).message, 'after metadata refresh');
+
+  const [stale] = f.commandSubscribers;
+  await f.switchSession();
+  const rebound = await f.connect(true);
+  assert.equal(f.commandSubscribers.size, 1);
+  assert.deepEqual(await rebound.next(), updated, 'the current catalogue is announced on reconnect');
+  commands = [];
+  f.owner.slashCommands = [];
+  stale();
+  refresh();
+  assert.deepEqual(await rebound.next(), { type: 'available_commands_update', commands: builtins });
+  assert.deepEqual(await read(), builtins);
+  await f.emit('session_shutdown');
+  assert.equal(f.commandSubscribers.size, 0);
 });
 
 test('skill commands use owner-built attributed custom prompts with photos in every delivery mode', async (t) => {
@@ -603,7 +1310,7 @@ test('skill commands use owner-built attributed custom prompts with photos in ev
   f.owner.promptCustomMessage = (message, options) => {
     calls.push({ message, options });
     options.onPromptAdmitted();
-    return new Promise(() => {});
+    return new Promise(() => { });
   };
   for (const [running, deliverAs, delivery] of [[false, undefined, 'prompt'], [true, 'steer', 'steer'], [true, 'followUp', 'followUp']]) {
     if (running) await f.emit('agent_start');
@@ -746,6 +1453,17 @@ test('desktop UI object replacement restores old methods and does not invent uns
   assert.equal(await stream.next(), undefined);
 });
 
+test('desktop UI wrapper follows the shared runner object instead of a handler facade', async (t) => {
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const facade = { notify() { throw new Error('the terminal used the runner UI'); } };
+  f.setUI(facade);
+  f.owner.extensionRunner = { getUIContext: () => f.ui };
+  await f.emit('session_start');
+  f.ui.notify('Shared UI notification', 'warning');
+  assert.equal((await stream.next()).message, 'Shared UI notification');
+});
+
 test('desktop state reads delivery modes from the active session without defaults', async t => {
   const f = await fixture(t);
   Object.assign(f.owner, { steeringMode: 'one-at-a-time', followUpMode: 'all', interruptMode: 'wait' });
@@ -834,4 +1552,64 @@ test('desktop speed tier preserves ultrafast and does not invent an unavailable 
   assert.equal(await tier(), 'fast');
   f.owner.isFastModeEnabled = () => false;
   assert.equal(await tier(), 'off');
+});
+
+test('assistant message_update streams one snapshot then compact deltas, gates on watch, and resyncs on request', async (t) => {
+  const f = await fixture(t);
+  const stream = await f.connect();
+
+  const update = (text, delta) => {
+    const message = {
+      role: 'assistant',
+      content: [{ type: 'text', text }],
+    };
+    return {
+      type: 'message_update',
+      message,
+      assistantMessageEvent: { type: 'text_delta', delta, partial: message },
+    };
+  };
+
+  await f.emit('message_update', update('River', 'River'));
+  const first = await stream.next();
+  assert.equal(first.type, 'message_update');
+  assert.equal(typeof first.linkSeq, 'number');
+  assert.equal(first.message.content[0].text, 'River');
+
+  await f.emit('message_update', update('River bends', ' bends'));
+  const second = await stream.next();
+  assert.equal(second.type, 'message_delta');
+  assert.equal(second.linkSeq, first.linkSeq + 1);
+  assert.equal(second.partial, true);
+  assert.equal(second.event.message, undefined, 'full message omitted from delta');
+  assert.equal(second.event.assistantMessageEvent.partial, undefined, 'duplicate partial omitted');
+  assert.deepEqual(second.patch, {
+    o: { content: { a: { 0: { o: { text: { '+': ' bends' } } } } } },
+  });
+
+  // Daemon asks for resync -> next update is a full snapshot again.
+  stream.socket.onmessage({ data: JSON.stringify({ type: 'resync' }) });
+  await f.emit('message_update', update('River bends wide', ' wide'));
+  const resynced = await stream.next();
+  assert.equal(resynced.type, 'message_update');
+  assert.equal(resynced.message.content[0].text, 'River bends wide');
+
+  // Daemon reports zero viewers -> tokens become deduplicated phase marks, turn end still flows.
+  stream.socket.onmessage({ data: JSON.stringify({ type: 'watch', watching: false }) });
+  await f.emit('message_update', update('River bends wide 1', ' 1'));
+  await f.emit('message_update', update('River bends wide 1 2', ' 2'));
+  const mark = await stream.next();
+  assert.deepEqual(mark, { type: 'message_mark', assistantMessageEvent: { type: 'text_delta' } });
+
+  // Viewer attaches mid-message -> next update starts with a fresh full snapshot.
+  stream.socket.onmessage({ data: JSON.stringify({ type: 'watch', watching: true }) });
+  await f.emit('message_update', update('River bends wide 1 2 3', ' 3'));
+  const resumed = await stream.next();
+  assert.equal(resumed.type, 'message_update');
+  assert.equal(resumed.message.content[0].text, 'River bends wide 1 2 3');
+
+  await f.emit('agent_end', { messages: [], willContinue: false });
+  const ended = await stream.next();
+  assert.equal(ended.type, 'agent_end');
+  assert.equal(ended.isTerminal, true);
 });

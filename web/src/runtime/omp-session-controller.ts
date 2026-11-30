@@ -25,6 +25,8 @@ import {
   recordedEdits,
   parseToolImages,
   parseToolSearch,
+  parseToolPresentation,
+  parseTodoBoard,
   parseTodoPhases,
   parseShellOutcome,
   newestCompactionBoundary,
@@ -69,6 +71,7 @@ import {
   clearOfflineHistory,
   loadSessionList,
   loadTail,
+  peekHotTail,
   saveSessionList,
   saveTail,
   setOfflineCacheNamespace,
@@ -94,17 +97,15 @@ import {
   sameQueuedIntent,
   maintainPendingSends,
 } from "./offline-queue";
-import { NO_QUEUED_MESSAGES, parsePassiveSessionModel, parseQueuedMessages, parseSessionModel, selectActivity, selectSessionCapability, selectSessionTurn, selectAbortRestoresQueue, selectCanPromoteQueuedMessage } from "./omp-store";
-import type { CollabRequest, OmpStoreApi, SessionStateEvidence } from "./omp-store";
+import { NO_QUEUED_MESSAGES, parsePassiveSessionModel, parseQueuedMessages, parseSessionModel, sameSessionBinding, selectActivity, selectSessionAuthority, selectSessionCapability, selectSessionTurn, selectCanPromoteQueuedMessage } from "./omp-store";
+import type { OmpStoreApi, SessionStateEvidence } from "./omp-store";
 import type { OutboxDiagnostics, QueuedPrompt } from "./offline-queue";
 import type { PromptDelivery } from "../domain/send-mode";
 import { loadMessageImages } from "./message-images";
 import { reduceStateEvent } from "./omp-state-events";
 import { createBtwStore, reduceBtwFrame, type BtwStore } from "./btw";
-import { clearExtensionDialogs, closeExtensionDialog, markExtensionDialogDelivery, reduceExtensionDialogSnapshot, reduceExtensionUiRequest, selectMetadata, type ExtensionDialogResponse } from "./extension-dialogs";
+import { clearExtensionDialogs, closeExtensionDialog, markExtensionDialogDelivery, reduceExtensionDialogSnapshot, reduceExtensionUiRequest, type ExtensionDialogResponse } from "./extension-dialogs";
 import { clearExtensionDrafts, consumeExtensionDraft, prepareExtensionDraft, readExtensionDraft, recoverExtensionNotices, reduceExtensionFeedback } from "./extension-feedback";
-import { acknowledgeCollabAnswer, collabAnswerCanRetry, interruptCollabAnswer, type CollabAnswerState } from "./collab-answer";
-import { readCollabQuestionFrame, collabQuestionIdentity, collabQuestionKey, collabQuestionSettled, type CollabQuestionCursor, type CollabQuestionIdentity } from "./collab-question-lifecycle";
 import { modelFallbackMarker, parseModelFallback, type ModelFallback } from "../domain/model-fallback";
 import { clearReviewNotes } from "./review-notes";
 import { goalFromState, reduceGoal, type GoalSnapshot } from "./goal-state";
@@ -201,7 +202,7 @@ function collectMarkers(entries: readonly OmpEntry[]): SessionMarker[] {
     if (entry.type === "thinking_level_change") {
       thinking = typeof entry.configured === "string" ? entry.configured
         : typeof entry.thinkingLevel === "string" ? entry.thinkingLevel
-        : typeof entry.thinking_level === "string" ? entry.thinking_level : "";
+          : typeof entry.thinking_level === "string" ? entry.thinking_level : "";
     }
     const nextThinking = next?.type === "thinking_level_change"
       ? typeof next.configured === "string" ? next.configured : typeof next.thinkingLevel === "string" ? next.thinkingLevel : thinking
@@ -251,8 +252,8 @@ function collectMarkers(entries: readonly OmpEntry[]): SessionMarker[] {
       const failed = launched
         ? typeof job.exitCode === "number" && job.exitCode !== 0 || typeof job.exitReason === "string" && !!job.exitReason
         : typeof job.exitCode === "number" && job.exitCode !== 0
-          || !!status && /^(?:failed|error|cancelled|aborted|timed[- ]?out)/i.test(status)
-          || exit !== undefined && Number(exit) !== 0;
+        || !!status && /^(?:failed|error|cancelled|aborted|timed[- ]?out)/i.test(status)
+        || exit !== undefined && Number(exit) !== 0;
       out.push({
         key: `marker:${launched ? "launch" : "job"}:${id}:${typeof rawJobId === "string" ? rawJobId : j}`,
         label: `Background job ${failed ? "failed" : "finished"}${name ? ` · ${name}` : ""}`,
@@ -336,7 +337,12 @@ interface OpeningHistoryPage {
   generation: number;
   path: string;
   cachedTail: Promise<CachedTail | null>;
-  painted: { source: "none" | "cache" | "network"; key: string };
+  painted: {
+    source: "none" | "cache" | "network";
+    key: string;
+    historyCursor?: number | null;
+    branchFrontier?: readonly string[] | "unlinked" | null;
+  };
   pageApplied: boolean;
   bundleSeen: boolean;
   fallbackStarted: boolean;
@@ -377,7 +383,7 @@ const EARLIER_THIN_PAGE = 4;
  * the fetch settles and latches WHAT is on screen, so a throttled, starved or
  * already-fired timer can never write over fresh data.
  */
-const OPTIMISTIC_TAIL_DELAY_MS = 150;
+const OPTIMISTIC_TAIL_DELAY_MS = 180;
 /**
  * In-memory transcript cap. The phone holds a WINDOW into the session file,
  * not the file: past this many messages the far end is evicted (reloadable
@@ -505,8 +511,8 @@ export interface UpdateSafetyStatus {
 const CLIENT_PROTOCOL_VERSION: number = import.meta.env.VITE_PROTOCOL_VERSION;
 const LOADED_RELEASE_ID =
   typeof import.meta !== "undefined" &&
-  typeof import.meta.env?.VITE_RELEASE_ID === "string" &&
-  import.meta.env.VITE_RELEASE_ID.trim()
+    typeof import.meta.env?.VITE_RELEASE_ID === "string" &&
+    import.meta.env.VITE_RELEASE_ID.trim()
     ? import.meta.env.VITE_RELEASE_ID.trim()
     : "dev";
 
@@ -519,7 +525,6 @@ function opaqueSessionId(path: string | null): string | null {
   }
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
-const MAX_RETAINED_COLLAB_ANSWERS = 64;
 
 export class OmpSessionController {
   private readonly store: OmpStoreApi;
@@ -546,6 +551,8 @@ export class OmpSessionController {
     null;
   private generation = 0;
   private queueSeedTicket: object | null = null;
+  private todoSeedTicket: object | null = null;
+  private todoJournalEntry: string | undefined;
   /** Live feedback can advance without changing the session authority revision. */
   private feedbackIngressSequence = 0;
   private feedbackResetSequence = 0;
@@ -663,11 +670,6 @@ export class OmpSessionController {
   private unsubscribeLink: (() => void) | null = null;
   private offlineTicker: (() => void) | null = null;
   private reconcilingReceipts = false;
-  // Drafts and submissions share one bounded cache per auth scope. Never evict
-  // an outstanding value to make room for another question.
-  private collabAnswers = new Map<string, CollabAnswerState>();
-  private collabQuestionCursor: CollabQuestionCursor | null = null;
-  private currentCollabQuestion: CollabQuestionIdentity | null = null;
   private maintainingPendingSends = false;
   private visibilityBound = false;
   private consecutiveFailures = 0;
@@ -1497,7 +1499,7 @@ export class OmpSessionController {
       if (pending.length === 0 || !isCurrent()) return;
       // Normalize immediately before each reducer step, preserving the order of
       // receipt/authority clock reads even when this passive run is large.
-      const entries = function* () { for (const session of pending) yield prepare(session); };
+      const entries = function*() { for (const session of pending) yield prepare(session); };
       this.store.getState().reconcileSessionStates(entries(), ingressSequence);
       pending = [];
     };
@@ -1633,13 +1635,25 @@ export class OmpSessionController {
 
   private reconcileSessionState(path: string, source: JsonObject, ingressSequence = this.nextStateIngressSequence(), isCurrent = () => true): boolean {
     const evidence = this.sessionStateEvidence(source);
-    const provenanceBefore = this.store.getState().sessionModelProvenance;
+    const before = this.store.getState();
+    const provenanceBefore = before.sessionModelProvenance;
     const accepted = this.store.getState().reconcileSessionState(path, evidence, ingressSequence);
     if (accepted && isCurrent() && path === this.activeSession
       && this.store.getState().sessionModelProvenance !== provenanceBefore) {
       // A proven owner retirement made the old live controls file-refreshable.
       // Reuse metadata catch-up if a listing carried the release without a fold.
       this.configurationPending = true;
+    }
+    if (accepted && isCurrent() && path === this.activeSession && this.socket && this.socket.readyState === WebSocket.OPEN) {
+      const state = this.store.getState();
+      const writer = selectSessionAuthority(state, path);
+      if (!state.authRejected && state.sessionPath === path
+        && (writer?.owner.kind === "child" || writer?.owner.kind === "bridge")
+        && !sameSessionBinding(selectSessionAuthority(before, path), writer)) {
+        // The socket-open peek may predate this writer. Read its board and
+        // desktop edit capability once the binding is confirmed.
+        void this.seedQueuedMessages(this.generation, path);
+      }
     }
     if (accepted && isCurrent() && path === this.activeSession && selectSessionTurn(this.store.getState(), path) === "idle") this.commitStreamingMessage(undefined, isCurrent);
     return accepted;
@@ -1743,7 +1757,7 @@ export class OmpSessionController {
       socket.onerror = () => {
         try {
           socket.close();
-        } catch {}
+        } catch { }
       };
     } catch {
       this.scheduleSessionsReconnect(2000);
@@ -1768,7 +1782,7 @@ export class OmpSessionController {
     if (this.sessionsSocket) {
       try {
         this.sessionsSocket.close();
-      } catch {}
+      } catch { }
       this.sessionsSocket = null;
     }
   }
@@ -1787,8 +1801,6 @@ export class OmpSessionController {
     this.closeSocket();
     this.cancelStreamFlush();
     this.activeSession = path;
-    this.collabQuestionCursor = null;
-    this.currentCollabQuestion = null;
     void this.maintainLocalPendingSends();
     // A fresh window opens at the live edge; the scroller reports again on mount.
     this.atBottom = true;
@@ -1860,11 +1872,11 @@ export class OmpSessionController {
     // other writer, and TypeScript's flow analysis cannot see a closure's
     // assignment — it narrows a plain `let` to its initial value and then
     // rejects the comparison below as impossible.
-    const painted: { source: "none" | "cache" | "network"; key: string } = {
+    const painted: OpeningHistoryPage["painted"] = {
       source: "none",
       key: "",
     };
-    let resolveFirstPage = () => {};
+    let resolveFirstPage = () => { };
     const firstPageReady = new Promise<void>((resolve) => {
       resolveFirstPage = resolve;
     });
@@ -1882,25 +1894,64 @@ export class OmpSessionController {
       resolve: resolveFirstPage,
     };
     this.openingHistory = opening;
-    opening.warmTimer = window.setTimeout(() => {
-      void (async () => {
-        const cached = await cachedTail;
-        // Re-checked AFTER the await: the read is the slow part, and the
-        // authoritative page may have landed while it was in flight.
-        if (
-          opening.painted.source !== "none" ||
-          opening.pageApplied ||
-          !this.isCurrent(generation, path)
-        )
-          return;
-        if (!cached || cached.messages.length === 0) return;
-        if (cached.contextBoundary !== undefined) this.store.getState().setContextBoundary(cached.contextBoundary);
-        this.store.getState().setHistory(cached.messages);
-        this.store.getState().setOpening(false);
-        opening.painted.source = "cache";
-        opening.painted.key = tailKey(cached.messages);
-      })();
-    }, OPTIMISTIC_TAIL_DELAY_MS);
+    const applyCachedTail = (cached: NonNullable<Awaited<typeof cachedTail>>) => {
+      if (
+        opening.painted.source !== "none" ||
+        opening.pageApplied ||
+        !this.isCurrent(generation, path) ||
+        cached.messages.length === 0
+      )
+        return;
+      if (cached.contextBoundary !== undefined) this.store.getState().setContextBoundary(cached.contextBoundary);
+      this.store.getState().setHistory(cached.messages);
+      this.store.getState().setOpening(false);
+      opening.painted.source = "cache";
+      opening.painted.key = tailKey(cached.messages);
+      opening.painted.historyCursor = cached.historyCursor;
+      opening.painted.branchFrontier = cached.branchFrontier;
+    };
+    const summary = this.store.getState().sessions.find((row) => row.path === path);
+    const listingActiveAt = typeof summary?.activeAt === "number" && Number.isFinite(summary.activeAt)
+      ? summary.activeAt
+      : null;
+    const isTailCurrent = (savedAt: number): boolean =>
+      listingActiveAt !== null && savedAt >= listingActiveAt;
+    // Synchronous hot-memory hit: switching back into a conversation visited
+    // earlier in this app lifetime (including active desktop sessions!) paints
+    // the cached window at 0 ms before `openSession` yields to React; `/ws`
+    // seamlessly appends any new delta/turn that arrived since `savedAt`.
+    const hot = peekHotTail(path, this.cacheNamespace);
+    if (hot && hot.messages.length > 0) {
+      applyCachedTail(hot);
+    }
+    const openStartedAt = Date.now();
+    void cachedTail.then((cached) => {
+      if (!cached || cached.messages.length === 0 || opening.pageApplied || !this.isCurrent(generation, path)) return;
+      if (opening.painted.source === "cache") {
+        const diskKey = tailKey(cached.messages);
+        if (diskKey !== opening.painted.key) {
+          if (cached.contextBoundary !== undefined) this.store.getState().setContextBoundary(cached.contextBoundary);
+          this.store.getState().setHistory(cached.messages);
+          opening.painted.key = diskKey;
+          opening.painted.historyCursor = cached.historyCursor;
+          opening.painted.branchFrontier = cached.branchFrontier;
+        }
+        return;
+      }
+      if (isTailCurrent(cached.savedAt)) {
+        applyCachedTail(cached);
+        return;
+      }
+      const remaining = Math.max(0, OPTIMISTIC_TAIL_DELAY_MS - (Date.now() - openStartedAt));
+      if (remaining === 0) {
+        applyCachedTail(cached);
+        return;
+      }
+      opening.warmTimer = window.setTimeout(() => {
+        opening.warmTimer = null;
+        applyCachedTail(cached);
+      }, remaining);
+    });
     opening.fallbackTimer = window.setTimeout(() => {
       opening.fallbackTimer = null;
       this.startInitialHistoryFallback(opening);
@@ -1952,21 +2003,20 @@ export class OmpSessionController {
       return false;
     const alreadyPainted =
       opening.painted.source === "cache" ? opening.painted.key : undefined;
+    const paintedCursor =
+      opening.painted.source === "cache" ? opening.painted.historyCursor : undefined;
+    const paintedFrontier =
+      opening.painted.source === "cache" ? opening.painted.branchFrontier : undefined;
     opening.pageApplied = true;
     opening.painted.source = "network";
-    this.applyTailPage(page, alreadyPainted);
+    this.applyTailPage(page, alreadyPainted, paintedCursor, paintedFrontier);
     this.store.getState().setOpening(false);
     this.store.getState().setStaleHistory(null);
     this.store.getState().setError(null);
     if (this.socket?.readyState === WebSocket.OPEN)
       this.store.getState().setConnection("open");
     this.recordSuccess();
-    void saveTail(
-      opening.path,
-      this.store.getState().messages,
-      this.cacheNamespace,
-      this.store.getState().contextBoundary,
-    );
+    this.persistCurrentTail(opening.path);
     void this.reconcileReceipts(opening.path);
     void this.flushQueue();
     this.finishOpeningHistoryPage(opening);
@@ -2105,8 +2155,6 @@ export class OmpSessionController {
     reportChatSocket("none");
     this.cancelStreamFlush();
     this.activeSession = null;
-    this.collabQuestionCursor = null;
-    this.currentCollabQuestion = null;
     this.atBottom = true;
     this.responseChain = null;
     this.streamText = "";
@@ -2224,8 +2272,8 @@ export class OmpSessionController {
    * Re-run a failed turn by sending its user message again, text and images,
    * through the same durable path as every other send. omp's `/retry` builtin
    * would avoid repeating the user bubble, but it only runs through
-   * `/api/command`, which refuses a conversation open on the desktop (bridge
-   * or collab). One mechanism that works for every owner beats two that
+   * `/api/command`, which refuses a conversation open on the desktop. One
+   * mechanism that works for every owner beats two that
    * behave differently depending on where the session happens to live.
    *
    * An image that cannot be recovered aborts the retry: sending the text
@@ -2255,10 +2303,18 @@ export class OmpSessionController {
     return !!reveal && this.isCurrent(reveal.generation, reveal.sessionPath)
       && reveal.epoch === this.earlierEpoch && reveal.shouldApply();
   }
-  private enforceWindow(): void {
+  private enforceWindow(keepOldest = false): void {
     // Live rows cannot join a window that stops short of the live edge.
     if (this.store.getState().evictedBottom > 0) this.store.getState().dropStrayBottom();
-    this.store.getState().trimWindow(this.windowMessages, (this.atBottom || this.lowerHalf) && !this.activeRevealWindow());
+    // `keepOldest`: `loadEarlier` and `reloadEvictedTop` are actively paging
+    // BACKWARD into older history. Even when a tool-heavy transcript has not
+    // overflowed `clientHeight` yet (so `scrollTop === 0` still reports
+    // `atBottom === true`), backward paging MUST evict from the bottom rather
+    // than immediately dropping the oldest page it just fetched!
+    this.store.getState().trimWindow(
+      this.windowMessages,
+      !keepOldest && (this.atBottom || this.lowerHalf) && !this.activeRevealWindow(),
+    );
   }
 
   /**
@@ -2468,6 +2524,9 @@ export class OmpSessionController {
     this.branchView.leaf = null;
     this.planEntryAt = 0;
     this.planFromReply = false;
+    this.todoSeedTicket = null;
+    this.todoJournalEntry = undefined;
+    if (this.store.getState().ownerTodos !== undefined) this.store.setState({ ownerTodos: undefined });
   }
 
   /** Record what `filterAbandoned` decided for later pages and appends. */
@@ -2476,27 +2535,32 @@ export class OmpSessionController {
     if (result.leaf !== null) this.branchView.leaf = result.leaf;
   }
 
-  /** Peek seeds both model and pending queues on socket open without booting an idle child. */
+  /** Peek seeds owner state on socket open without booting an idle child. */
   private async seedQueuedMessages(generation: number, path: string): Promise<void> {
     try {
-      const queueBefore = this.store.getState().queuedMessages;
+      const startingState = this.store.getState();
+      const queueBefore = startingState.queuedMessages;
+      const todoBinding = selectSessionAuthority(startingState, path);
       const ticket = this.isCurrent(generation, path) && this.store.getState().sessionPath === path
         ? {} : null;
-      if (ticket !== null) this.queueSeedTicket = ticket;
-      const before = this.store.getState().sessionModel;
+      if (ticket !== null) {
+        this.queueSeedTicket = ticket;
+        this.todoSeedTicket = ticket;
+      }
+      const before = startingState.sessionModel;
       const data = await this.request<JsonObject>("/api/rpc", {
         method: "POST",
         body: JSON.stringify({ sessionPath: path, command: "get_state", params: {}, peek: true }),
       });
       if (generation !== this.generation || path !== this.activeSession) return;
-      const queued = parseQueuedMessages(data.data ?? data);
+      const snapshot = data.data ?? data;
+      const queued = parseQueuedMessages(snapshot);
       if (queued && ticket !== null && this.queueSeedTicket === ticket
         && this.store.getState().queuedMessages === queueBefore
         && this.isCurrent(generation, path) && this.store.getState().sessionPath === path) {
         this.store.getState().setQueuedMessages(queued);
       }
       if (this.store.getState().sessionModel === before) {
-        const snapshot = data.data ?? data;
         if (isJsonObject(snapshot)) {
           if (typeof snapshot.sessionModelPending === "boolean") this.configurationPending = snapshot.sessionModelPending;
           else if (typeof snapshot.configuredThinkingLevel === "string") this.configurationPending = false;
@@ -2510,12 +2574,24 @@ export class OmpSessionController {
       }
       // Only a live child's state speaks for goals; the file-only peek has no
       // `goal` key and leaves what `goal_updated` reported alone.
-      const goal = goalFromState(data.data ?? data);
+      const goal = goalFromState(snapshot);
       if (goal !== undefined && this.isCurrent(generation, path) && this.store.getState().sessionPath === path) {
         this.store.getState().setGoal(goal);
       }
+      // A push can supersede the board without superseding that writer's capabilities.
+      const current = this.store.getState();
+      if (ticket !== null && this.todoSeedTicket === ticket && current.sessionPath === path && !current.authRejected
+        && sameSessionBinding(todoBinding, selectSessionAuthority(current, path))
+        && isJsonObject(snapshot) && snapshot.source !== "file") {
+        const ownerTodos = current.ownerTodos === startingState.ownerTodos ? parseTodoBoard(snapshot.todoPhases) : undefined;
+        const todoEditingSupported = snapshot.todoEditingSupported;
+        if (ownerTodos !== undefined || typeof todoEditingSupported === "boolean") this.store.setState({
+          ownerTodos: ownerTodos ?? current.ownerTodos,
+          todoEditingSupported: typeof todoEditingSupported === "boolean" ? todoEditingSupported : current.todoEditingSupported,
+        });
+      }
     } catch {
-      // A passive snapshot: the next queue_update corrects it.
+      // A passive snapshot: the next owner event or peek corrects it.
     }
   }
 
@@ -2656,7 +2732,7 @@ export class OmpSessionController {
         throw new Error("This session owner does not allow stopping the agent.");
       const result = await this.request<JsonObject>("/api/abort", {
         method: "POST",
-        body: JSON.stringify({ sessionPath, restoreQueue: selectAbortRestoresQueue(this.store.getState(), sessionPath) }),
+        body: JSON.stringify({ sessionPath, restoreQueue: true }),
       });
       const withdrawn = parseWithdrawnQueue(result?.withdrawn);
       if (withdrawn) {
@@ -2730,66 +2806,6 @@ export class OmpSessionController {
     }
   }
 
-  private rememberCollabAnswer(answer: CollabAnswerState): void {
-    const key = collabQuestionKey(answer.question);
-    this.collabAnswers.set(key, answer);
-    if (this.currentCollabQuestion && collabQuestionKey(this.currentCollabQuestion) === key
-      && this.store.getState().sessionPath === answer.sessionPath)
-      this.store.getState().setCollabAnswer(answer);
-  }
-
-  canRetainCollabAnswer(): boolean {
-    const question = this.currentCollabQuestion;
-    return question !== null && (this.collabAnswers.has(collabQuestionKey(question)) || this.collabAnswers.size < MAX_RETAINED_COLLAB_ANSWERS);
-  }
-
-  setCollabAnswerDraft(reqId: number, value: string, pulseQuestionToken: string): void {
-    const state = this.store.getState();
-    const question = this.currentCollabQuestion;
-    if (!question || question.sessionPath !== state.sessionPath || question.reqId !== reqId
-      || question.token !== pulseQuestionToken || state.collabRequest?.pulseQuestionToken !== pulseQuestionToken
-      || this.disposed || state.authRejected) return;
-    const key = collabQuestionKey(question);
-    const previous = this.collabAnswers.get(key);
-    if (previous && previous.phase !== "draft" && !collabAnswerCanRetry(previous, question.sessionPath, reqId)) return;
-    // An empty editor draft is an intentional edit, not permission to restore its prefill.
-    if (value === "" && state.collabRequest?.kind !== "editor") {
-      this.collabAnswers.delete(key);
-      state.setCollabAnswer(null);
-      return;
-    }
-    if (!previous && this.collabAnswers.size >= MAX_RETAINED_COLLAB_ANSWERS) return;
-    this.rememberCollabAnswer({ sessionPath: question.sessionPath, reqId, value, question, phase: "draft" });
-  }
-
-  sendCollabUiResponse(reqId: number, value: string | null, pulseQuestionToken: string): void {
-    const state = this.store.getState();
-    const sessionPath = state.sessionPath;
-    if (!sessionPath || state.collabRequest?.reqId !== reqId || this.disposed || state.authRejected) return;
-    const question = this.currentCollabQuestion;
-    if (!question || question.sessionPath !== sessionPath || question.reqId !== reqId
-      || question.token !== pulseQuestionToken || state.collabRequest?.pulseQuestionToken !== pulseQuestionToken) return;
-    const previous = this.collabAnswers.get(collabQuestionKey(question));
-    if (previous && previous.phase !== "draft" && !collabAnswerCanRetry(previous, sessionPath, reqId)) return;
-    if (!previous && this.collabAnswers.size >= MAX_RETAINED_COLLAB_ANSWERS) {
-      state.setCollabAnswer({ sessionPath, reqId, value, question, phase: "rejected", reason: "Earlier answers are still waiting. Check those questions before sending another." });
-      return;
-    }
-    const socket = this.socket;
-    const open = socket !== null && socket.readyState === WebSocket.OPEN;
-    const answer: CollabAnswerState = { sessionPath, reqId, value, question, phase: open ? "sending" : "held" };
-    this.rememberCollabAnswer(answer);
-    if (!open) {
-      state.setHeldCollabResponse({ reqId, value, pulseQuestionToken: question.token });
-      return;
-    }
-    try {
-      socket.send(JSON.stringify({ type: "collab-ui-response", reqId, value, pulseQuestionToken: question.token }));
-    } catch {
-      this.rememberCollabAnswer({ ...answer, phase: "uncertain" });
-    }
-  }
-
   sendAgentCommand(command: string, agentId = "", text?: string): void {
     this.sendSocketFrame({ type: "agent-cmd", cmd: command, agentId, text });
   }
@@ -2844,8 +2860,9 @@ export class OmpSessionController {
       // Count what the reader would SEE: user turns and replies with prose. Tool
       // and thinking turns fold into one collapsed run, so counting them made a
       // page of 50 tool calls look substantial.
-      const visible = fresh.filter((m) => m.role === "user" || m.parts.some((p) => p.kind === "text") || (m.parts.length === 0 && m.text !== "")).length;
+      const visible = fresh.filter((m) => m.role === "user" || m.parts.some((p) => p.kind === "text" || p.kind === "async-notify") || (m.parts.length === 0 && m.text !== "")).length;
       this.earlierLimit = visible < EARLIER_THIN_PAGE ? Math.min(this.earlierLimit * 2, HISTORY_MAX_PAGE) : HISTORY_PAGE;
+      const countBeforePrepend = this.store.getState().messages.length;
       this.store.getState().prependMessages(transcript.messages);
       if (fresh.length > 0) {
         this.store.getState().unshiftPage({
@@ -2861,8 +2878,24 @@ export class OmpSessionController {
       }
       if (transcript.settledAgents.length > 0) this.store.getState().settleAgents(transcript.settledAgents);
       this.handleToolExecutionStarts(entries);
-      this.store.getState().setHistoryCursor(normalizeOffset(page.nextBefore));
-      this.enforceWindow();
+      const nextCursor = normalizeOffset(page.nextBefore);
+      this.store.getState().setHistoryCursor(nextCursor);
+      this.enforceWindow(true);
+      // When the initial 20-entry tail folded into a thin screenful (<12 rows,
+      // e.g. tool-heavy sessions where 20 entries = 1–3 collapsed rows), save
+      // the expanded bottom window (up to MAX_TAIL = 50 messages) and its
+      // matching `historyCursor` so reopening paints a full screenful at once
+      // instead of re-chaining 4 backward history pages from 1 collapsed row.
+      const afterEarlier = this.store.getState();
+      if (
+        countBeforePrepend < 12 &&
+        this.atBottom &&
+        afterEarlier.evictedBottom === 0 &&
+        afterEarlier.messages.length > 0 &&
+        afterEarlier.messages.length <= 50
+      ) {
+        this.persistCurrentTail(sessionPath);
+      }
     } catch (error) {
       ok = false;
       if (this.isCurrent(gen, sessionPath) && epoch === this.earlierEpoch)
@@ -3004,11 +3037,11 @@ export class OmpSessionController {
         const progressed = next !== null && next < before;
         this.store.getState().advanceEvictedTop(fresh.length, progressed ? next : before);
         remaining -= fresh.length;
-        this.enforceWindow();
+        this.enforceWindow(true);
         if (!progressed) break;
         before = next;
       }
-      this.enforceWindow();
+      this.enforceWindow(true);
       return reloaded;
     } catch (error) {
       if (!this.isCurrent(gen, sessionPath) || epoch !== this.earlierEpoch) return false;
@@ -3160,7 +3193,7 @@ export class OmpSessionController {
       this.applyTailPage(page);
       this.store.getState().setError(null);
       this.recordSuccess();
-      void saveTail(sessionPath, this.store.getState().messages, this.cacheNamespace, this.store.getState().contextBoundary);
+      this.persistCurrentTail(sessionPath);
       void this.seedQueuedMessages(gen, sessionPath);
       return true;
     } catch (error) {
@@ -3303,12 +3336,7 @@ export class OmpSessionController {
       this.resyncRetryUsed = false;
       this.recordSuccess();
       if ((page.entries ?? []).length > 0 || offset === 0) {
-        void saveTail(
-          sessionPath,
-          this.store.getState().messages,
-          this.cacheNamespace,
-          this.store.getState().contextBoundary,
-        );
+        this.persistCurrentTail(sessionPath);
       }
       return true;
     } catch (error) {
@@ -3391,7 +3419,6 @@ export class OmpSessionController {
     this.stopWatchdog();
     this.unbindVisibility();
     this.closeSession();
-    this.collabAnswers.clear();
   }
 
   private async fetchHistory(
@@ -3434,7 +3461,30 @@ export class OmpSessionController {
    * that would reset the reader's scroll anchor is dropped. Omitting it keeps
    * the unconditional seed every other caller wants.
    */
-  private applyTailPage(page: OmpHistoryPage, keepListIfKey?: string): void {
+  private serializeBranchFrontier(): readonly string[] | "unlinked" | null {
+    const frontier = this.branchView.frontier;
+    if (frontier === null || frontier === "unlinked") return frontier;
+    return Array.from(frontier);
+  }
+
+  private persistCurrentTail(sessionPath: string): void {
+    const state = this.store.getState();
+    void saveTail(
+      sessionPath,
+      state.messages,
+      this.cacheNamespace,
+      state.contextBoundary,
+      state.historyCursor,
+      this.serializeBranchFrontier(),
+    );
+  }
+
+  private applyTailPage(
+    page: OmpHistoryPage,
+    keepListIfKey?: string,
+    keepCursorIfPreserved?: number | null,
+    keepFrontierIfPreserved?: readonly string[] | "unlinked" | null,
+  ): void {
     this.adoptHistoryConfiguration(page);
     const branch = filterAbandoned(page.entries ?? [], null);
     this.noteBranch(branch);
@@ -3449,25 +3499,56 @@ export class OmpSessionController {
     this.addMarkers(markers);
     const transcript = entriesToTranscript(entries);
     this.store.getState().preflightResponseItems(transcript.messages);
-    if (
-      keepListIfKey === undefined ||
-      keepListIfKey !== tailKey(transcript.messages)
-    ) {
+    const pageKey = tailKey(transcript.messages);
+    const currentMessages = this.store.getState().messages;
+    // Keep the warm-painted list either on an exact match (`keepListIfKey === pageKey`)
+    // OR when the warm cache holds an expanded window (up to 50 messages saved
+    // after `LoadEarlier`) whose newest `transcript.messages.length` rows match
+    // the authoritative 20-entry tail suffix — avoiding shrinking 50 rows back
+    // to 20 and forcing `LoadEarlier` to cascade all over again!
+    const suffixMatchesExpanded =
+      keepListIfKey !== undefined &&
+      keepCursorIfPreserved !== undefined &&
+      transcript.messages.length > 0 &&
+      currentMessages.length >= transcript.messages.length &&
+      tailKey(currentMessages.slice(-transcript.messages.length)) === pageKey;
+    const keepPaintedWindow =
+      keepListIfKey !== undefined && (keepListIfKey === pageKey || suffixMatchesExpanded);
+    if (!keepPaintedWindow) {
       this.store.getState().setHistory(transcript.messages);
+    }
+    const effectiveCursor =
+      suffixMatchesExpanded && keepCursorIfPreserved !== undefined
+        ? keepCursorIfPreserved
+        : normalizeOffset(page.nextBefore);
+    // CRITICAL: When keeping an expanded cached window whose `effectiveCursor`
+    // sits OLDER than `page.nextBefore`, `this.branchView.frontier` MUST match
+    // `effectiveCursor` (or reset to `null` if an older cache entry did not
+    // record `branchFrontier`), NEVER `branch.frontier` from the 20-entry tail!
+    // Otherwise `filterAbandoned(olderPage, tailFrontier)` looks for entry N-20
+    // inside a page starting at N-200 and drops 100% of earlier history!
+    if (suffixMatchesExpanded && effectiveCursor !== normalizeOffset(page.nextBefore)) {
+      if (Array.isArray(keepFrontierIfPreserved)) {
+        this.branchView.frontier = new Set(keepFrontierIfPreserved);
+      } else if (keepFrontierIfPreserved === "unlinked" || keepFrontierIfPreserved === null) {
+        this.branchView.frontier = keepFrontierIfPreserved;
+      } else {
+        this.branchView.frontier = null;
+      }
     }
     // A tail seed replaces the window wholesale: one ledger page covering it.
     const seeded = this.store.getState().messages;
     this.store.getState().resetPages(
       seeded.length > 0
         ? [
-            {
-              before: null,
-              nextBefore: normalizeOffset(page.nextBefore),
-              firstId: seeded[0].id,
-              lastId: seeded[seeded.length - 1].id,
-              count: seeded.length,
-            },
-          ]
+          {
+            before: null,
+            nextBefore: effectiveCursor,
+            firstId: seeded[0].id,
+            lastId: seeded[seeded.length - 1].id,
+            count: seeded.length,
+          },
+        ]
         : [],
     );
     if (transcript.orphanResults.length > 0) {
@@ -3475,7 +3556,7 @@ export class OmpSessionController {
     }
     if (transcript.settledAgents.length > 0) this.store.getState().settleAgents(transcript.settledAgents);
     this.handleToolExecutionStarts(entries);
-    this.store.getState().setHistoryCursor(normalizeOffset(page.nextBefore));
+    this.store.getState().setHistoryCursor(effectiveCursor);
     this.store.getState().setEndOffset(normalizeOffset(page.endOffset) ?? 0);
   }
 
@@ -3724,11 +3805,6 @@ export class OmpSessionController {
         !opening.pageApplied
       )
         this.startInitialHistoryFallback(opening);
-      // Keep question/value through reconnect. Loss after dispatch is
-      // uncertain, never permission to replay an answer automatically.
-      const answer = this.store.getState().collabAnswer;
-      const interrupted = interruptCollabAnswer(answer);
-      if (interrupted && interrupted !== answer) this.rememberCollabAnswer(interrupted);
       // Child dialogs: the daemon replays every one still open on attach.
       this.store.getState().setExtensionDialogs(clearExtensionDialogs);
       // Keep retrying under an offline hint: the `online` event never fires
@@ -3827,12 +3903,7 @@ export class OmpSessionController {
             this.noteSeedPage(normalizeOffset(frame.history.nextBefore));
             this.store.getState().setOpening(false);
             this.recordSuccess();
-            void saveTail(
-              path,
-              this.store.getState().messages,
-              this.cacheNamespace,
-              this.store.getState().contextBoundary,
-            );
+            this.persistCurrentTail(path);
           } else {
             if (!this.applyOpeningHistoryPage(opening, frame.history)) {
               this.finishOpeningHistoryPage(opening);
@@ -3850,17 +3921,10 @@ export class OmpSessionController {
           this.adoptBundleCursors(frame);
           this.noteSeedPage(normalizeOffset(frame.history.nextBefore));
           this.recordSuccess();
-          void saveTail(
-            path,
-            this.store.getState().messages,
-            this.cacheNamespace,
-            this.store.getState().contextBoundary,
-          );
+          this.persistCurrentTail(path);
           this.store.getState().setStaleHistory(null);
         }
         this.applyTurnState(path, { ...frame, ...frame.history, sessionState: frame.sessionState ?? frame.history.sessionState });
-        if (frame.state?.collabAttached === true)
-          this.store.getState().setCollabAttached(true);
         this.store.getState().clearPartialLine();
         return;
       }
@@ -3874,12 +3938,7 @@ export class OmpSessionController {
       case "entries":
         this.mergeHistory(frame.entries);
         this.store.getState().clearPartialLine();
-        void saveTail(
-          path,
-          this.store.getState().messages,
-          this.cacheNamespace,
-          this.store.getState().contextBoundary,
-        );
+        this.persistCurrentTail(path);
         return;
       case "resync":
         this.resyncRetryUsed = false;
@@ -3975,25 +4034,6 @@ export class OmpSessionController {
     // Keyed by offset: replace latest; empty text still counts as provisional.
     this.store.getState().setPartialLine({ text, offset });
   }
-  private flushHeldCollabResponse(): void {
-    const state = this.store.getState();
-    const held = state.heldCollabResponse;
-    const path = state.sessionPath;
-    if (!held || !path || state.collabRequest?.reqId !== held.reqId) return;
-    const question = this.currentCollabQuestion;
-    if (!question || question.sessionPath !== path || question.reqId !== held.reqId || question.token !== held.pulseQuestionToken) return;
-    const answer = this.collabAnswers.get(collabQuestionKey(question));
-    const socket = this.socket;
-    if (!answer || answer.phase !== "held" || !socket || socket.readyState !== WebSocket.OPEN) return;
-    this.rememberCollabAnswer({ ...answer, phase: "sending" });
-    state.clearHeldCollabResponse();
-    try {
-      socket.send(JSON.stringify({ type: "collab-ui-response", reqId: answer.reqId, value: answer.value, pulseQuestionToken: question.token }));
-    } catch {
-      this.rememberCollabAnswer({ ...answer, phase: "uncertain" });
-    }
-  }
-
   private toolOutput(raw: unknown): string {
     if (typeof raw === "string") return raw;
     if (Array.isArray(raw)) return raw.map((block) => this.toolOutput(block)).filter(Boolean).join("\n");
@@ -4034,6 +4074,9 @@ export class OmpSessionController {
     const details = isJsonObject(rawOutput) ? rawOutput.details : undefined;
     const content = isJsonObject(rawOutput) ? rawOutput.content : undefined;
     const search = type === "tool_execution_end" ? parseToolSearch(name, details) ?? existing?.search : existing?.search;
+    const todo = parseTodoPhases(name, details);
+    const presentation = parseToolPresentation(name, details, type === "tool_execution_end" ? "result" : "update")
+      ?? existing?.presentation;
     // A replayed start entry records when omp started the tool, on the
     // laptop's clock: move it onto this device's. A live start without one
     // started now.
@@ -4057,7 +4100,8 @@ export class OmpSessionController {
       output,
       search,
       images: parseToolImages(name, content, details) ?? existing?.images,
-      todo: parseTodoPhases(name, details) ?? existing?.todo,
+      todo: todo ?? existing?.todo,
+      ...(presentation ? { presentation } : {}),
       shell: type === "tool_execution_end"
         ? parseShellOutcome(name, details, fullOutput ?? "", event.isError === true)
         : existing?.shell,
@@ -4079,6 +4123,11 @@ export class OmpSessionController {
     const updated = { ...base, parts };
     if (committed) store.mergeMessages([updated]);
     else store.setStreamingMessage(updated);
+    // A `view` result can report an older snapshot without changing the writer.
+    if (type === "tool_execution_end" && part.state === "ok" && todo !== undefined
+      && isJsonObject(details) && details.op !== "view") {
+      this.store.setState({ ownerTodos: todo });
+    }
   }
 
   /** When the daemon says the open session is running `tool`, the moment it started. */
@@ -4161,7 +4210,7 @@ export class OmpSessionController {
     const closesDialogs = event.type === "session_binding_retired" || event.type === "session_settled"
       || event.type === "agent_end" && event.isTerminal !== false && event.bridgeLost !== true
       || event.type === "prompt_result" && event.agentInvoked !== false
-        && !(typeof event.id === "string" && (event.id.startsWith("pulse-command:") || event.id.startsWith("pulse-ext:")));
+      && !(typeof event.id === "string" && (event.id.startsWith("pulse-command:") || event.id.startsWith("pulse-ext:")));
     if (closesDialogs) {
       ++this.dialogLifecycleSequence;
       this.store.getState().setExtensionDialogs(state =>
@@ -4268,6 +4317,11 @@ export class OmpSessionController {
         state.setGoal(reduceGoal(state.goal, event));
         return;
       }
+      case "todo_update": {
+        const ownerTodos = parseTodoBoard(event.todoPhases);
+        if (ownerTodos !== undefined) this.store.setState({ ownerTodos });
+        return;
+      }
       // A native agent changed state: settle its row and refresh the running
       // count now rather than at the next roster read. The daemon forwards the
       // child's frame as is, with the fields under `payload`.
@@ -4290,31 +4344,14 @@ export class OmpSessionController {
         this.runningAgentCount.invalidate();
         return;
       }
-      case "collab_link_state":
+      // The desktop host pushes its agent roster over the desktop link.
+      case "live_agents": {
         this.runningAgentCount.invalidate();
-        this.store.getState().setCollabAttached(event.state === "attached");
-        return;
-      // The desktop host pushes live state and agent snapshots over the collab
-      // link, and the daemon already relays both (src/omp/collab.rs:2267-2284).
-      // These payloads used to be dropped on the floor, which is why a
-      // collab-attached session still showed no live agents and no context.
-      case "collab_state": {
-        this.store.getState().setCollabAttached(true);
-        const state = (event as JsonObject).state;
-        if (isJsonObject(state)) this.store.getState().setCollabState(state);
-        return;
-      }
-      case "collab_agents": {
-        this.runningAgentCount.invalidate();
-        this.store.getState().setCollabAttached(true);
         const agents = (event as JsonObject).agents;
         if (Array.isArray(agents))
-          this.store.getState().setCollabAgents(agents);
+          this.store.getState().setLiveAgents(agents);
         return;
       }
-      case "collab_bus":
-        this.store.getState().setCollabAttached(true);
-        return;
       // Feedback is presentation only; blocking dialogs keep their separate state.
       case "extension_error":
       case "command_output":
@@ -4343,59 +4380,6 @@ export class OmpSessionController {
         this.store.getState().setExtensionFeedback((state) => reduceExtensionFeedback(state, event, this.queueNamespace, path));
         this.store.getState().setExtensionDialogs((state) => reduceExtensionUiRequest(state, event, Date.now()));
         return;
-      case "collab_ui_snapshot":
-      case "collab_ui_request":
-      case "collab_ui_request_end": {
-        const frame = readCollabQuestionFrame(this.collabQuestionCursor, event, path);
-        if (!frame) return;
-        this.collabQuestionCursor = frame.cursor;
-        for (const [key, answer] of this.collabAnswers) {
-          if (collabQuestionSettled(answer.question, frame)) this.collabAnswers.delete(key);
-        }
-        const state = this.store.getState();
-        const current = this.currentCollabQuestion;
-        if (current && collabQuestionSettled(current, frame)) {
-          this.currentCollabQuestion = null;
-          state.clearCollabRequest();
-          state.setCollabAnswer(null);
-          state.clearHeldCollabResponse();
-        }
-        // A pending snapshot proves question identity, not transport attachment.
-        if (frame.kind !== "snapshot") state.setCollabAttached(true);
-        for (const raw of frame.requests) {
-          const req = this.parseCollabRequest(raw);
-          const question = req && collabQuestionIdentity(frame, req.reqId);
-          if (!req || !question) continue;
-          const key = collabQuestionKey(question);
-          if (!this.currentCollabQuestion || collabQuestionKey(this.currentCollabQuestion) !== key)
-            this.store.getState().clearHeldCollabResponse();
-          this.currentCollabQuestion = question;
-          this.store.getState().setCollabRequest(req);
-          const answer = this.collabAnswers.get(key) ?? null;
-          this.store.getState().setCollabAnswer(answer);
-          // Only replay of this exact question may release a never-sent answer.
-          if (answer?.phase === "held") {
-            this.store.getState().setHeldCollabResponse({ reqId: answer.reqId, value: answer.value, pulseQuestionToken: question.token });
-            this.flushHeldCollabResponse();
-          }
-        }
-        return;
-      }
-      case "ui_response_ack": {
-        const raw = event as JsonObject;
-        if (typeof raw.reqId !== "number" || typeof raw.pulseQuestionToken !== "string") return;
-        const key = collabQuestionKey({ sessionPath: path, reqId: raw.reqId, token: raw.pulseQuestionToken });
-        const answer = this.collabAnswers.get(key) ?? null;
-        const next = acknowledgeCollabAnswer(answer, path, raw);
-        if (next && next !== answer) {
-          this.collabAnswers.set(key, next);
-          if (this.currentCollabQuestion && collabQuestionKey(this.currentCollabQuestion) === key) {
-            this.store.getState().setCollabAnswer(next);
-            this.store.getState().clearHeldCollabResponse();
-          }
-        }
-        return;
-      }
       // State frames (runtime/omp-state-events.ts): header model, thinking
       // level, title, compaction status, omp notices, command catalogue.
       // Native model_changed has no payload; both owner paths refresh their
@@ -4426,110 +4410,6 @@ export class OmpSessionController {
         if (generation !== this.generation || path !== this.activeSession)
           return;
     }
-  }
-
-  private parseCollabRequest(raw: unknown): CollabRequest | null {
-    if (!isJsonObject(raw as object)) return null;
-    const obj = raw as JsonObject;
-    if (typeof obj.pulseQuestionToken !== "string" || !obj.pulseQuestionToken) return null;
-    const pulseQuestionToken = obj.pulseQuestionToken;
-    let reqId: number | null = null;
-    const rawId = obj.reqId;
-    if (typeof rawId === "number" && Number.isFinite(rawId)) reqId = rawId;
-    else if (typeof rawId === "string" && rawId.trim() !== "") {
-      const n = Number(rawId);
-      if (Number.isFinite(n)) reqId = n;
-    }
-    if (reqId === null) return null;
-    const rawKind =
-      typeof obj.kind === "string" ? (obj.kind as string).toLowerCase() : "";
-    const titleRaw =
-      typeof obj.title === "string"
-        ? (obj.title as string)
-        : typeof obj.prompt === "string"
-          ? (obj.prompt as string)
-          : typeof obj.message === "string"
-            ? (obj.message as string)
-            : "";
-    const prompt = titleRaw.trim() ? titleRaw : "Agent is asking";
-    let placeholder: string | undefined;
-    if (
-      typeof obj.placeholder === "string" &&
-      (obj.placeholder as string).trim() !== ""
-    )
-      placeholder = obj.placeholder as string;
-    const initialValue = typeof obj.prefill === "string" ? obj.prefill : undefined;
-    const rawOptions = obj.options;
-    let options: CollabRequest["options"] | undefined;
-    if (Array.isArray(rawOptions) && rawOptions.length > 0) {
-      const normalized: {
-        value: string;
-        label: string;
-        description?: string;
-      }[] = [];
-      for (const opt of rawOptions) {
-        if (typeof opt === "string") {
-          const label = opt;
-          if (label) normalized.push({ value: label, label });
-        } else if (isJsonObject(opt as object)) {
-          const rec = opt as JsonObject;
-          const label =
-            typeof rec.label === "string"
-              ? (rec.label as string)
-              : typeof rec.text === "string"
-                ? (rec.text as string)
-                : typeof rec.value === "string"
-                  ? (rec.value as string)
-                  : "";
-          if (!label) continue;
-          const value =
-            typeof rec.value === "string" ? (rec.value as string) : label;
-          const description =
-            typeof rec.description === "string"
-              ? (rec.description as string)
-              : undefined;
-          normalized.push(
-            description ? { value, label, description } : { value, label },
-          );
-        }
-      }
-      if (normalized.length > 0) options = normalized;
-    }
-    let kind: CollabRequest["kind"];
-    if (rawKind === "editor") {
-      kind = "editor";
-    } else if (rawKind === "input" || rawKind === "text") {
-      kind = "text";
-    } else if (rawKind === "confirm") {
-      kind = "confirm";
-      if (!options)
-        options = [
-          { value: "Yes", label: "Yes" },
-          { value: "No", label: "No" },
-        ];
-    } else {
-      if (options && options.length === 2) {
-        const labels = options.map((o) => o.label.toLowerCase());
-        if (
-          (labels[0] === "yes" && labels[1] === "no") ||
-          (labels[0] === "no" && labels[1] === "yes")
-        ) {
-          kind = "confirm";
-        } else {
-          kind = "choice";
-        }
-      } else {
-        kind = "choice";
-      }
-    }
-    if (kind === "text" || kind === "editor") {
-      return { reqId, kind, prompt, placeholder, initialValue, pulseQuestionToken };
-    }
-    return {
-      reqId, kind, prompt, options, placeholder, pulseQuestionToken,
-      ...(rawKind === "select" && Array.isArray(rawOptions) && options?.length === rawOptions.length
-        ? selectMetadata(obj, options.length) : {}),
-    };
   }
 
   private handleDeltaFrame(
@@ -4669,13 +4549,13 @@ export class OmpSessionController {
     this.streamText = display.text;
     this.streamRawText = hasSource ? display.raw : null;
     this.store.getState().setStreamingMessage(withRawAssistantText({
-        ...current,
-        text: this.streamText,
-        parts: mergeStreamText(current.parts, this.streamText),
-        // Thinking and tool-call args never reach the phone as delta text,
-        // so this count is the only sign they are growing (live tokens/s).
-        generated: generated ?? current.generated,
-      }, this.streamRawText, display.anchors));
+      ...current,
+      text: this.streamText,
+      parts: mergeStreamText(current.parts, this.streamText),
+      // Thinking and tool-call args never reach the phone as delta text,
+      // so this count is the only sign they are growing (live tokens/s).
+      generated: generated ?? current.generated,
+    }, this.streamRawText, display.anchors));
   }
 
   private cancelStreamFlush(): void {
@@ -4721,6 +4601,13 @@ export class OmpSessionController {
     const entries = branch.kept.filter((entry) => typeof entry.id !== "string" || !dropped.has(entry.id));
     this.adoptSessionModelEntries(entries, false, hasBranchConfiguration);
     this.adoptPlanEntries(entries);
+    // A terminal `/todo` edit has no native event in omp 19.1. Read the
+    // writer again rather than letting a replayed board override its state.
+    const todoEdit = entries.findLast((entry) => entry.type === "custom" && entry.customType === "user_todo_edit");
+    if (todoEdit?.id && todoEdit.id !== this.todoJournalEntry && this.activeSession) {
+      this.todoJournalEntry = todoEdit.id;
+      void this.seedQueuedMessages(this.generation, this.activeSession);
+    }
     this.adoptContextBoundary(entries);
     const markers = collectMarkers(entries);
     this.addMarkers(markers);
@@ -4957,9 +4844,6 @@ export class OmpSessionController {
   }
 
   private closeSocket(): void {
-    const answer = this.store.getState().collabAnswer;
-    const interrupted = interruptCollabAnswer(answer);
-    if (interrupted && interrupted !== answer) this.rememberCollabAnswer(interrupted);
     if (!this.socket) {
       this.store.getState().setExtensionDialogs(clearExtensionDialogs);
       return;

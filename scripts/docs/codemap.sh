@@ -22,25 +22,25 @@ missing=0
   echo
   echo "| module | lines | purpose |"
   echo "|---|---|---|"
-} > "$OUT"
+} >"$OUT"
 
-# Every module file, nested submodules included (`collab/relay.rs`), in path
+# Every module file, nested submodules included (`desktop/rpc.rs`), in path
 # order so a submodule sorts directly after its parent. Test-only files are
 # not modules with a job of their own and stay out of the index.
 files="$(find src -name '*.rs' ! -name '*tests.rs' ! -path '*/tests/*' | sed 's#^src/##' | LC_ALL=C sort | sed 's#^#src/#')"
 for f in $files; do
   name="${f#src/}"
-  lines="$(wc -l < "$f" | tr -d ' ')"
+  lines="$(wc -l <"$f" | tr -d ' ')"
   # First contiguous //! block, joined to one sentence-ish line: the header's first
   # line is the summary by convention, so take it and stop.
   # Join the contiguous //! block into one line, then cut at the first sentence
   # end: a header's first LINE is often a wrapped fragment, and a truncated purpose
   # ("`public/` is compiled into the") is worse than none.
-  purpose="$(awk '/^\/\/!/{sub(/^\/\/![ ]?/,"");printf "%s ",$0;next}{if(NR>1)exit}' "$f" \
-    | sed 's/  */ /g; s/^ //' \
-    | awk -F'\\. ' '{printf "%s", $1}' \
-    | sed 's/[[:space:]]*$//; s/\.*$/./' \
-    | cut -c1-200)"
+  purpose="$(awk '/^\/\/!/{sub(/^\/\/![ ]?/,"");printf "%s ",$0;next}{if(NR>1)exit}' "$f" |
+    sed 's/  */ /g; s/^ //' |
+    awk -F'\\. ' '{printf "%s", $1}' |
+    sed 's/[[:space:]]*$//; s/\.*$/./' |
+    cut -c1-200)"
   if [ -z "$purpose" ]; then
     echo "MISSING //! header: $f" >&2
     missing=$((missing + 1))
@@ -48,7 +48,7 @@ for f in $files; do
   fi
   # Escape pipes so a header containing one cannot break the table.
   purpose="${purpose//|/\\|}"
-  printf '| `%s` | %s | %s |\n' "$name" "$lines" "$purpose" >> "$OUT"
+  printf '| `%s` | %s | %s |\n' "$name" "$lines" "$purpose" >>"$OUT"
 done
 
 {
@@ -59,7 +59,7 @@ done
   echo "its public API and the types its parts share, and \`x/<part>.rs\` holds one cohesive"
   echo "section each (\`http/socket.rs\`, \`child/spawn.rs\`). Its unit tests sit beside the"
   echo "code they test, or in \`x/tests.rs\` with topic suites under \`x/tests/\`."
-} >> "$OUT"
+} >>"$OUT"
 
 echo "wrote $OUT"
 if [ "$missing" -ne 0 ]; then

@@ -46,6 +46,7 @@ impl Fixture {
             asr_python: None,
             asr_model_dir: None,
             asr_threads: 1,
+            terminal: crate::types::TerminalPreference::Auto,
         };
         Self { root, cfg, session }
     }

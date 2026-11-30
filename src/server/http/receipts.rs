@@ -300,7 +300,11 @@ pub(super) async fn watch_child_receipt(
                             } else {
                                 message.to_owned()
                             };
-                            Some(turn_failure(message))
+                            Some(if detail.and_then(|e| e.get("code")).and_then(Value::as_str) == Some("cost_cap") {
+                                ("cost_cap".to_owned(), message)
+                            } else {
+                                turn_failure(message)
+                            })
                         }
                         _ => None,
                     };
@@ -375,9 +379,6 @@ mod tests {
             binding_epoch: 1,
             pid: Some(123),
             process_start: Some(1),
-            peer_id: None,
-            room_id: None,
-            can_write: None,
         };
         let (tx, rx) = tokio::sync::broadcast::channel(16);
         for event in events {
@@ -410,6 +411,7 @@ mod tests {
                             confidence: crate::authority::session_state::Confidence::Confirmed,
                             connection: crate::authority::session_state::Connection::Connected,
                             activity: None,
+                            active_agents: 0,
                             capabilities: crate::authority::session_state::Capabilities::default(),
                             source: Some(source),
                             sequence: 0,
@@ -434,9 +436,6 @@ mod tests {
             binding_epoch: 9,
             pid: Some(234),
             process_start: Some(5),
-            peer_id: None,
-            room_id: None,
-            can_write: None,
         };
         registry.project(
             "/isolated/session.jsonl",
@@ -446,6 +445,7 @@ mod tests {
                 confidence: crate::authority::session_state::Confidence::Confirmed,
                 connection: crate::authority::session_state::Connection::Connected,
                 activity: None,
+                active_agents: 0,
                 capabilities: crate::authority::session_state::Capabilities::default(),
                 source: Some(source.clone()),
                 sequence: 1,
@@ -517,6 +517,18 @@ mod tests {
         assert_eq!(receipt.code.as_deref(), Some("agent_refused"));
     }
 
+    #[tokio::test]
+    async fn a_cost_cap_stop_preserves_the_native_code_and_amounts() {
+        let message = "Cost cap reached: this session spent $2.53 of its $2.50 cap (--max-cost / session.maxCost), so the next model request was not sent.";
+        let receipt = receipt_after(&[
+            json!({"type":"prompt_result","commandId":"mine","agentInvoked":true,"status":"error","sessionSettled":true,
+                "error":{"code":"cost_cap","message":message,"retryable":false}}),
+        ])
+        .await;
+        assert_eq!(receipt.code.as_deref(), Some("cost_cap"));
+        assert_eq!(receipt.error.as_deref(), Some(message));
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_mid_turn_follow_up_outlives_the_watch_step_and_settles_at_its_prompt_result() {
         // A follow-up never gets its own `agent_start`; omp emits its
@@ -542,9 +554,6 @@ mod tests {
             binding_epoch: 1,
             pid: Some(123),
             process_start: Some(1),
-            peer_id: None,
-            room_id: None,
-            can_write: None,
         };
         let registry = Arc::new(crate::authority::session_state::SessionStateRegistry::default());
         registry.project(
@@ -555,6 +564,7 @@ mod tests {
                 confidence: crate::authority::session_state::Confidence::Confirmed,
                 connection: crate::authority::session_state::Connection::Connected,
                 activity: None,
+                active_agents: 0,
                 capabilities: crate::authority::session_state::Capabilities::default(),
                 source: Some(source.clone()),
                 sequence: 0,

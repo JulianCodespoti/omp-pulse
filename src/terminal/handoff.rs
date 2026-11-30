@@ -1,12 +1,15 @@
-//! Phone → laptop handoff: open a conversation in a new herdr tab on the laptop.
+//! Phone → laptop handoff: open a conversation in a new herdr or Tern tab on
+//! the laptop, and close an idle one.
 //!
 //! WHY: a conversation driven from the phone runs in the daemon's own
 //! `omp --mode rpc` child, which has no screen, and an old conversation runs
 //! nowhere. Following either at the laptop meant finding the session there and
 //! `omp --resume`-ing it by hand. `POST /api/desktop/open` does it from the
-//! phone: it starts the user's own omp TUI on the session inside herdr, where
-//! the omp-pulse extension bridges it straight back, so the phone keeps
-//! streaming and sending while the laptop shows the same conversation.
+//! phone: it starts the user's own omp TUI on the session inside herdr (or
+//! Tern), where the omp-pulse extension links it straight back, so the phone
+//! keeps streaming and sending while the laptop shows the same conversation.
+//! Closing asks that omp itself, over its desktop link, to exit if idle, so it
+//! works the same in every terminal.
 //!
 //! Layout: one conversation per tab, in workspaces labelled `Pulse mobile`,
 //! `Pulse mobile 2`, … of at most [`TABS_PER_WORKSPACE`] tabs each; when all
@@ -32,6 +35,8 @@ use serde_json::{Value, json};
 use tracing::{info, warn};
 
 use crate::server::http::AppState;
+
+mod tern;
 
 /// Label of the first handoff workspace; the next ones append ` 2`, ` 3`, ….
 pub const WORKSPACE_LABEL: &str = "Pulse mobile";
@@ -144,25 +149,6 @@ impl Opened {
             "pane": self.pane_id,
             "ready": self.ready,
             "bridged": self.bridged,
-        })
-    }
-}
-
-/// A laptop omp TUI whose owner accepted graceful shutdown and exited. The
-/// Herdr shell pane and workspace intentionally remain open.
-#[derive(Debug)]
-pub struct Closed {
-    pub pane_id: String,
-}
-
-impl Closed {
-    pub fn to_json(&self) -> Value {
-        json!({
-            "ok": true,
-            "closed": true,
-            "processExited": true,
-            "historyPreserved": true,
-            "herdrPane": { "id": self.pane_id, "leftOpen": true },
         })
     }
 }
@@ -318,7 +304,7 @@ fn herdr_error(raw: String) -> HerdrError {
 }
 
 async fn herdr(bin: &Path, args: &[&str], timeout: Duration) -> Result<Value, HerdrError> {
-    let out = crate::terminal::adopt::herdr_within(bin, args, timeout)
+    let out = crate::terminal::herdr_startup::herdr_within(bin, args, timeout)
         .await
         .map_err(herdr_error)?;
     serde_json::from_str(&out).map_err(|e| HerdrError {
@@ -511,89 +497,13 @@ async fn pane_runs_omp(bin: &Path, pane: &str) -> bool {
         .is_some_and(|a| a == "omp")
 }
 
-/// Resolve the one Herdr pane reporting this exact session and require an
-/// authoritative idle/done state. The owner performs a second atomic idle
-/// check before shutdown, so a turn starting after this snapshot is refused.
-fn close_pane_for_session(agents: &Value, session: &str) -> Result<String, Refusal> {
-    let entries = agents
-        .pointer("/result/agents")
-        .and_then(Value::as_array)
-        .ok_or_else(|| {
-            refusal(
-                "owner_unverified",
-                "Herdr did not return a verifiable agent list. Nothing was closed.",
-            )
-        })?;
-    let matches: Vec<_> = entries
-        .iter()
-        .filter(|agent| {
-            agent.pointer("/agent_session/kind").and_then(Value::as_str) == Some("path")
-                && agent
-                    .pointer("/agent_session/value")
-                    .and_then(Value::as_str)
-                    == Some(session)
-        })
-        .collect();
-    let [agent] = matches.as_slice() else {
-        return Err(if matches.is_empty() {
-            refusal(
-                "not_on_laptop",
-                "This conversation is not verified in a Herdr pane on the computer. Nothing was closed.",
-            )
-        } else {
-            refusal(
-                "owner_ambiguous",
-                "More than one Herdr pane reports this conversation. Nothing was closed.",
-            )
-        });
-    };
-    if agent.get("agent").and_then(Value::as_str) != Some("omp") {
-        return Err(refusal(
-            "owner_unverified",
-            "Herdr did not verify an omp owner for this conversation. Nothing was closed.",
-        ));
-    }
-    let pane_id = agent
-        .get("pane_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            refusal(
-                "owner_unverified",
-                "Herdr did not identify the owning pane. Nothing was closed.",
-            )
-        })?;
-    let states = crate::terminal::herdr_state::agent_states(agents);
-    let Some(pane_state) = states.get(pane_id) else {
-        return Err(refusal(
-            "agent_state_unknown",
-            "Herdr cannot verify this session's current state. Nothing was closed.",
-        ));
-    };
-    match pane_state.status {
-        crate::terminal::herdr_state::HerdrStatus::Idle
-        | crate::terminal::herdr_state::HerdrStatus::Done => Ok(pane_id.to_owned()),
-        crate::terminal::herdr_state::HerdrStatus::Working
-        | crate::terminal::herdr_state::HerdrStatus::Blocked => Err(refusal(
-            "turn_running",
-            "A reply is running or waiting for input. Let it finish before closing this computer session.",
-        )),
-        crate::terminal::herdr_state::HerdrStatus::Unknown => Err(refusal(
-            "agent_state_unknown",
-            "Herdr cannot confirm this session is idle. Nothing was closed.",
-        )),
-    }
-}
-
 // --- Ownership -------------------------------------------------------------
 
 /// Anything other than our own child that holds or shows the conversation:
-/// the bridge (an extension-carrying TUI, including one that `/resume`d and
-/// so holds no fd), a collab room we joined, a herdr pane reporting it, or a
-/// process the guard sees through the sidecar, argv or open fds.
+/// a linked desktop omp (including one that `/resume`d and so holds no fd),
+/// or a process the guard sees through the sidecar, argv or open fds.
 fn held_elsewhere(state: &Arc<AppState>, session: &str) -> bool {
-    crate::omp::bridge::live_pid(session).is_some()
-        || state.collab.is_attached(session)
-        || crate::terminal::herdr_state::pane_for_session_global(session).is_some()
+    crate::omp::desktop::live_pid(session).is_some()
         || crate::authority::guard::foreign_session_owner(session, &state.children.live_pids())
             .is_some()
 }
@@ -632,27 +542,15 @@ async fn wait_until(within: Duration, done: impl Fn() -> bool) -> bool {
 
 // --- The handoff -------------------------------------------------------------
 
-/// Open the owner's omp TUI in herdr, starting a stopped server safely first.
-/// Refuse busy/foreign-owned conversations before startup and never release
-/// our phone child until herdr answers (module INVARIANT).
-pub async fn open_in_herdr(
+/// Make `session` ready to hand to a laptop terminal: refuse anything held
+/// elsewhere, reach the terminal FIRST (a phone owner is never shut down for a
+/// laptop that cannot take it), then shut our own RPC child down and wait for
+/// it to exit. Returns what `reach` produced.
+async fn take_session<T>(
     state: &Arc<AppState>,
     session: &str,
-    cwd: &Path,
-) -> Result<Opened, Refusal> {
-    let Some(bin) = crate::terminal::adopt::herdr_bin() else {
-        return Err(refusal(
-            "herdr_missing",
-            "herdr is not installed on the computer, so there is nowhere to open this conversation.",
-        ));
-    };
-    let _serial = SERIAL.lock().await;
-    let _claim = Claim::new(session);
-    // An open already in flight (a prewarm the phone fired when the composer
-    // gained focus) must finish first: mid-boot our own child reads as a
-    // foreign owner, and the claim above stops any new one from starting.
-    state.children.settle_open(session).await;
-
+    reach: impl Future<Output = Result<T, Refusal>>,
+) -> Result<T, Refusal> {
     let already = || {
         refusal(
             "already_on_laptop",
@@ -672,8 +570,7 @@ pub async fn open_in_herdr(
         Ok(())
     };
     movable()?;
-    // A phone owner is never shut down for a laptop that cannot take it.
-    let listed = workspaces_or_start(&bin).await?;
+    let reached = reach.await?;
     movable()?;
     if let Some(pid) = state.children.pid_for(session) {
         state.children.close(session).await;
@@ -688,143 +585,262 @@ pub async fn open_in_herdr(
     if held_elsewhere(state, session) {
         return Err(already());
     }
+    Ok(reached)
+}
+
+/// One terminal backend that can host a conversation opened from the phone.
+///
+/// Each implementation owns only what differs per terminal: checking/starting
+/// its server (`prepare`, called BEFORE our phone child is stopped so a dead
+/// terminal never strands a conversation) and placing + starting `omp --resume`
+/// in a new tab (`launch`). Serial locking, in-flight claims, child retirement,
+/// link-hello wait, and index refresh live once in [`open_with`].
+pub(super) trait Launcher {
+    /// Verify the terminal is installed and reachable (or start it if safe).
+    /// Runs inside [`take_session`] before the phone's RPC child is shut down.
+    async fn prepare(&self) -> Result<Value, Refusal>;
+
+    /// Create a tab/pane from the `prepared` layout snapshot and start
+    /// `omp --resume <session>` inside `cwd` labelled `label`.
+    async fn launch(
+        &self,
+        prepared: Value,
+        session: &str,
+        cwd: &Path,
+        label: String,
+    ) -> Result<Launched, Refusal>;
+}
+
+/// What a [`Launcher`] placed before the shared link-hello wait.
+pub(super) struct Launched {
+    pub workspace_id: String,
+    pub workspace_label: String,
+    pub created_workspace: bool,
+    pub tab_id: String,
+    pub tab_label: String,
+    pub tab_number: Option<u64>,
+    pub pane_id: String,
+    pub ready: bool,
+}
+
+async fn open_with(
+    launcher: &impl Launcher,
+    state: &Arc<AppState>,
+    session: &str,
+    cwd: &Path,
+) -> Result<Opened, Refusal> {
+    let _serial = SERIAL.lock().await;
+    let _claim = Claim::new(session);
+    // An open already in flight (a prewarm the phone fired when the composer
+    // gained focus) must finish first: mid-boot our own child reads as a
+    // foreign owner, and the claim above stops any new one from starting.
+    state.children.settle_open(session).await;
+    let prepared = take_session(state, session, launcher.prepare()).await?;
 
     let header = crate::sessions::jsonl::parse_header(Path::new(session));
     let label = tab_label(header.title.as_deref());
-    let slot = plan_slot(&parse_workspaces(&listed));
-    let cwd = cwd.to_string_lossy();
-    let placed = place(&bin, &slot, &cwd, &label).await?;
+    let launched = launcher.launch(prepared, session, cwd, label).await?;
 
-    let name = agent_name(session);
-    let started = herdr(
-        &bin,
-        &[
-            "agent",
-            "start",
-            &name,
-            "--kind",
-            "omp",
-            "--pane",
-            &placed.pane_id,
-            "--timeout",
-            AGENT_READY_MS,
-            "--",
-            "--resume",
-            session,
-        ],
-        AGENT_START_TIMEOUT,
-    )
-    .await;
-    let ready = match started {
-        Ok(_) => true,
-        // `agent_not_ready` (a startup dialog) and timeouts can leave a
-        // perfectly good TUI behind; only an empty pane means it failed.
-        Err(e) if pane_runs_omp(&bin, &placed.pane_id).await => {
-            warn!(%session, pane = %placed.pane_id, code = ?e.code, error = %e.message,
-                "handoff: omp started but is not ready yet");
-            false
-        }
-        Err(e) => {
-            // What the pane printed is the only record of why omp did not
-            // start (a shell error, a crash on launch): keep it in the log.
-            let screen = crate::terminal::adopt::herdr_within(
-                &bin,
-                &[
-                    "pane",
-                    "read",
-                    &placed.pane_id,
-                    "--source",
-                    "recent-unwrapped",
-                    "--lines",
-                    "12",
-                ],
-                CALL_TIMEOUT,
-            )
-            .await
-            .unwrap_or_default();
-            warn!(%session, pane = %placed.pane_id, code = ?e.code, error = %e.message,
-                screen = %screen.trim(), "handoff: omp did not start; removing the tab");
-            unplace(&bin, &placed).await;
-            return Err(refusal(
-                "launch_failed",
-                format!("herdr could not start omp on the computer: {}", e.message),
-            ));
-        }
-    };
     let bridged = wait_until(BRIDGE_WAIT, || {
-        crate::omp::bridge::live_pid(session).is_some()
+        crate::omp::desktop::live_pid(session).is_some()
     })
     .await;
+    let ready = launched.ready || bridged;
     crate::sessions::index::trigger_refresh(state);
-    info!(%session, workspace = %placed.workspace_label, tab = %placed.tab_id,
-        pane = %placed.pane_id, ready, bridged, "handoff: conversation opened on the computer");
+    info!(
+        %session,
+        workspace = %launched.workspace_label,
+        tab = %launched.tab_id,
+        pane = %launched.pane_id,
+        ready,
+        bridged,
+        "handoff: conversation opened on the computer"
+    );
     Ok(Opened {
-        workspace_id: placed.workspace_id,
-        workspace_label: placed.workspace_label,
-        created_workspace: placed.created_workspace,
-        tab_id: placed.tab_id,
-        tab_label: label,
-        tab_number: placed.tab_number,
-        pane_id: placed.pane_id,
+        workspace_id: launched.workspace_id,
+        workspace_label: launched.workspace_label,
+        created_workspace: launched.created_workspace,
+        tab_id: launched.tab_id,
+        tab_label: launched.tab_label,
+        tab_number: launched.tab_number,
+        pane_id: launched.pane_id,
         ready,
         bridged,
     })
 }
 
-/// Close only the uniquely verified laptop omp owner for session. Herdr's
-/// status and session-path report are authoritative preflight; the owner then
-/// atomically rechecks idle before graceful shutdown. No Herdr pane/tab or
-/// workspace is closed.
-pub async fn close_in_herdr(state: &Arc<AppState>, session: &str) -> Result<Closed, Refusal> {
-    let Some(bin) = crate::terminal::adopt::herdr_bin() else {
-        return Err(refusal(
-            "herdr_missing",
-            "herdr is not installed on the computer, so this conversation's owner cannot be verified.",
-        ));
-    };
-    let _serial = SERIAL.lock().await;
-    let _claim = Claim::new(session);
-    state.children.settle_open(session).await;
+/// Open on the laptop terminal chosen by `cfg.terminal`: an explicit `Herdr`
+/// or `Tern` setting goes straight to that launcher; `Auto` picks a running
+/// herdr server first, else a running Tern, else starts herdr.
+pub async fn open_on_laptop(
+    state: &Arc<AppState>,
+    session: &str,
+    cwd: &Path,
+) -> Result<Opened, Refusal> {
+    match state.cfg.terminal {
+        crate::types::TerminalPreference::Herdr => open_in_herdr(state, session, cwd).await,
+        crate::types::TerminalPreference::Tern => {
+            open_with(&tern::TernLauncher, state, session, cwd).await
+        }
+        crate::types::TerminalPreference::Auto => {
+            let herdr_up = match crate::terminal::herdr_startup::herdr_bin() {
+                Some(bin) => herdr(&bin, &["workspace", "list"], CALL_TIMEOUT)
+                    .await
+                    .is_ok(),
+                None => false,
+            };
+            if !herdr_up && tern::reachable().await {
+                return open_with(&tern::TernLauncher, state, session, cwd).await;
+            }
+            open_in_herdr(state, session, cwd).await
+        }
+    }
+}
 
+/// Close the idle desktop owner of `session`, whatever terminal hosts it: the
+/// owner is proved by its link (pid and exact session file), and it rechecks
+/// idle atomically before a graceful shutdown. No pane, tab or workspace is
+/// closed here; Tern closes a tab whose program exited, herdr leaves it.
+pub async fn close_on_laptop(state: &Arc<AppState>, session: &str) -> Result<(), Refusal> {
+    let (_serial, _claim) = begin_close(state, session).await?;
+    close_owner(state, session).await
+}
+
+/// What a close holds for its whole duration: the handoff lock and the
+/// session claim, so no phone child spawns while the owner is exiting.
+async fn begin_close(
+    state: &Arc<AppState>,
+    session: &str,
+) -> Result<(tokio::sync::MutexGuard<'static, ()>, Claim), Refusal> {
+    let serial = SERIAL.lock().await;
+    let claim = Claim::new(session);
+    state.children.settle_open(session).await;
     if state.children.pid_for(session).is_some() {
         return Err(refusal(
             "owner_ambiguous",
             "The phone still has an omp process for this conversation. Nothing was closed.",
         ));
     }
-    if state.collab.is_attached(session) {
-        return Err(refusal(
-            "owner_ambiguous",
-            "This conversation is attached through collaboration, so its owner on the computer cannot be closed safely.",
-        ));
+    Ok((serial, claim))
+}
+
+struct HerdrLauncher {
+    bin: std::path::PathBuf,
+}
+
+impl Launcher for HerdrLauncher {
+    async fn prepare(&self) -> Result<Value, Refusal> {
+        workspaces_or_start(&self.bin).await
     }
 
-    let listed = herdr(&bin, &["agent", "list"], CALL_TIMEOUT)
-        .await
-        .map_err(|e| {
-            if e.code.as_deref() == Some("server_not_running") {
-                refusal(
-                    "herdr_not_running",
-                    "herdr is not running on the computer. Start it there, then try again.",
-                )
-            } else {
-                refusal(
-                    "herdr_unreachable",
-                    format!("herdr on the computer did not answer: {}", e.message),
-                )
-            }
-        })?;
-    let pane_id = close_pane_for_session(&listed, session)?;
+    async fn launch(
+        &self,
+        listed: Value,
+        session: &str,
+        cwd: &Path,
+        label: String,
+    ) -> Result<Launched, Refusal> {
+        let slot = plan_slot(&parse_workspaces(&listed));
+        let cwd = cwd.to_string_lossy();
+        let placed = place(&self.bin, &slot, &cwd, &label).await?;
 
-    let mut owners: Vec<_> = crate::omp::desktop_control::read_descriptors(&state.cfg.state_dir)
+        let name = agent_name(session);
+        let started = herdr(
+            &self.bin,
+            &[
+                "agent",
+                "start",
+                &name,
+                "--kind",
+                "omp",
+                "--pane",
+                &placed.pane_id,
+                "--timeout",
+                AGENT_READY_MS,
+                "--",
+                "--resume",
+                session,
+            ],
+            AGENT_START_TIMEOUT,
+        )
+        .await;
+        let ready = match started {
+            Ok(_) => true,
+            // `agent_not_ready` (a startup dialog) and timeouts can leave a
+            // perfectly good TUI behind; only an empty pane means it failed.
+            Err(e) if pane_runs_omp(&self.bin, &placed.pane_id).await => {
+                warn!(%session, pane = %placed.pane_id, code = ?e.code, error = %e.message,
+                    "handoff: omp started but is not ready yet");
+                false
+            }
+            Err(e) => {
+                // What the pane printed is the only record of why omp did not
+                // start (a shell error, a crash on launch): keep it in the log.
+                let screen = crate::terminal::herdr_startup::herdr_within(
+                    &self.bin,
+                    &[
+                        "pane",
+                        "read",
+                        &placed.pane_id,
+                        "--source",
+                        "recent-unwrapped",
+                        "--lines",
+                        "12",
+                    ],
+                    CALL_TIMEOUT,
+                )
+                .await
+                .unwrap_or_default();
+                warn!(%session, pane = %placed.pane_id, code = ?e.code, error = %e.message,
+                    screen = %screen.trim(), "handoff: omp did not start; removing the tab");
+                unplace(&self.bin, &placed).await;
+                return Err(refusal(
+                    "launch_failed",
+                    format!("herdr could not start omp on the computer: {}", e.message),
+                ));
+            }
+        };
+        Ok(Launched {
+            workspace_id: placed.workspace_id,
+            workspace_label: placed.workspace_label,
+            created_workspace: placed.created_workspace,
+            tab_id: placed.tab_id,
+            tab_label: label,
+            tab_number: placed.tab_number,
+            pane_id: placed.pane_id,
+            ready,
+        })
+    }
+}
+
+/// Open the owner's omp TUI in herdr, starting a stopped server safely first.
+/// Refuse busy/foreign-owned conversations before startup and never release
+/// our phone child until herdr answers (module INVARIANT).
+pub async fn open_in_herdr(
+    state: &Arc<AppState>,
+    session: &str,
+    cwd: &Path,
+) -> Result<Opened, Refusal> {
+    let Some(bin) = crate::terminal::herdr_startup::herdr_bin() else {
+        return Err(refusal(
+            "herdr_missing",
+            "herdr is not installed on the computer, so there is nowhere to open this conversation.",
+        ));
+    };
+    open_with(&HerdrLauncher { bin }, state, session, cwd).await
+}
+
+/// Prove the one live desktop owner, ask it to close only if idle, and wait
+/// for it to exit.
+async fn close_owner(state: &Arc<AppState>, session: &str) -> Result<(), Refusal> {
+    let mut owners: Vec<_> = crate::omp::desktop::owners(session)
         .into_iter()
-        .map(|(_, descriptor)| descriptor)
-        .filter(|descriptor| descriptor.session_path == session && !process_exited(descriptor.pid))
+        .filter(|owner| !process_exited(owner.pid))
         .collect();
     if owners.is_empty() {
         return Err(refusal(
-            "owner_unverified",
-            "This conversation has no live omp-pulse desktop owner. Nothing was closed.",
+            "not_on_laptop",
+            "This conversation is not open in omp on the computer (with the omp-pulse extension). Nothing was closed.",
         ));
     }
     if owners.len() != 1 {
@@ -852,27 +868,7 @@ pub async fn close_in_herdr(state: &Arc<AppState>, session: &str) -> Result<Clos
             ),
         ));
     }
-
-    // Linux exposes Herdr's pane id in the owner process environment, giving
-    // a direct pid-to-pane proof in addition to the exact session-path join.
-    #[cfg(target_os = "linux")]
-    if !crate::terminal::herdr_state::pane_pids()
-        .get(&pane_id)
-        .is_some_and(|pids| pids.contains(&owner.pid))
-    {
-        return Err(refusal(
-            "owner_unverified",
-            "The omp owner could not be matched to its Herdr pane. Nothing was closed.",
-        ));
-    }
-
-    let response = crate::omp::desktop_control::rpc_for_owner(
-        &state.cfg,
-        session,
-        owner.pid,
-        "close_if_idle",
-        json!({}),
-    )
+    let response = crate::omp::desktop::call(session, owner.pid, "close_if_idle", json!({}))
     .await
     .map_err(|e| {
         refusal(
@@ -912,9 +908,9 @@ pub async fn close_in_herdr(state: &Arc<AppState>, session: &str) -> Result<Clos
     }
 
     crate::sessions::index::trigger_refresh(state);
-    info!(%session, pane = %pane_id, owner_pid = owner.pid,
-        "handoff: idle computer session closed; Herdr pane left open");
-    Ok(Closed { pane_id })
+    info!(%session, owner_pid = owner.pid,
+        "handoff: idle computer session closed; its terminal tab was left to its terminal");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1058,57 +1054,6 @@ mod tests {
         assert!(
             n.bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        );
-    }
-
-    #[test]
-    fn close_requires_unique_exact_idle_owner() {
-        let entry = |status: &str| {
-            json!({
-                "agent": "omp", "pane_id": "p1", "agent_status": status,
-                "agent_session": { "kind": "path", "value": "/s/a.jsonl" }
-            })
-        };
-        for status in ["idle", "done"] {
-            assert_eq!(
-                close_pane_for_session(&json!({"result":{"agents":[entry(status)]}}), "/s/a.jsonl")
-                    .unwrap(),
-                "p1"
-            );
-        }
-        for (status, code) in [
-            ("working", "turn_running"),
-            ("blocked", "turn_running"),
-            ("unknown", "agent_state_unknown"),
-            ("future", "agent_state_unknown"),
-        ] {
-            assert_eq!(
-                close_pane_for_session(&json!({"result":{"agents":[entry(status)]}}), "/s/a.jsonl")
-                    .unwrap_err()
-                    .code,
-                code
-            );
-        }
-        assert_eq!(
-            close_pane_for_session(&json!({"result":{"agents":[entry("idle")]}}), "/s/b.jsonl")
-                .unwrap_err()
-                .code,
-            "not_on_laptop"
-        );
-        assert_eq!(
-            close_pane_for_session(
-                &json!({"result":{"agents":[entry("idle"), entry("idle")]}}),
-                "/s/a.jsonl"
-            )
-            .unwrap_err()
-            .code,
-            "owner_ambiguous"
-        );
-        assert_eq!(
-            close_pane_for_session(&json!({}), "/s/a.jsonl")
-                .unwrap_err()
-                .code,
-            "owner_unverified"
         );
     }
 }

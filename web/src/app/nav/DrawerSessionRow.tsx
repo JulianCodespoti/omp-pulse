@@ -8,8 +8,11 @@ import { cn } from "@/lib/utils";
 import type { OmpSessionSummary } from "../../domain/protocol";
 import { clockTime } from "../clock-time";
 import { ROW_ACTIONS_HINT, useLongPress, useRowActionsTrigger } from "../hooks/use-long-press";
-import { activeTime, identityHint, markSeen, relativeTime, sessionInterruption, sessionTitle } from "../session-format";
+import { preloadChat } from "../chat-chunk";
+import { warmTail } from "../../runtime/offline-cache";
+import { activeTime, agentsOnlyActivityText, identityHint, markSeen, relativeTime, sessionInterruption, sessionTitle } from "../session-format";
 import { STATUS_LABEL, sessionStatus } from "../session-status";
+import { Chip } from "../ui/Chip";
 import { PluginNodeView } from "../plugins/NodeView";
 import { toPluginSession } from "../plugins/session-info";
 import { usePluginKey } from "../plugins/use-plugin-host";
@@ -72,7 +75,9 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   const hintId = useId();
   const state = sessionStatus(session, awaiting);
   const title = sessionTitle(session);
-  const interrupted = state !== "needs-you" && sessionInterruption(session) !== null;
+  const awaitingApproval = state === "needs-you" && Boolean(session.sessionState?.pendingApproval);
+  const agentsWorking = state === "working" ? agentsOnlyActivityText(session) : null;
+  const interrupted = state !== "needs-you" && state !== "working" && sessionInterruption(session) !== null;
   const at = activeTime(session);
   const showsMeta = state !== "working" && state !== "needs-you";
   const pluginContext = useMemo(() => ({ session: toPluginSession(session) }), [session]);
@@ -85,12 +90,14 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
       data-session-path={session.path}
       data-state={state}
       aria-current={selected ? "true" : undefined}
-      aria-label={[title, state === "idle" ? null : STATUS_LABEL[state], interrupted ? "Interrupted" : null].filter(Boolean).join(", ")}
+      aria-label={[title, state === "idle" ? null : agentsWorking ?? STATUS_LABEL[state], awaitingApproval ? "Tool approval waiting" : null, interrupted ? "Interrupted" : null].filter(Boolean).join(", ")}
       aria-haspopup="menu"
       aria-describedby={hintId}
       onContextMenu={rowMenu.onContextMenu}
       onKeyDown={rowMenu.onKeyDown}
       onPointerDown={(event) => {
+        preloadChat();
+        warmTail(session.path);
         const row = hasPluginChips ? (event.currentTarget.parentElement ?? event.currentTarget) : event.currentTarget;
         longPress.onPointerDown(event, () => onActions(session, row));
       }}
@@ -132,7 +139,9 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
           ) : null}
           {pinned ? <PinIcon aria-hidden data-testid="pin-glyph" className="size-3.5 shrink-0 text-muted-foreground" /> : null}
           {state === "working" ? (
-            <span data-testid="running-ring" data-slot="session-status" data-state="working" className="size-4 shrink-0 rounded-full border-2 border-running/25 border-t-running motion-safe:animate-[spin_0.9s_linear_infinite] motion-reduce:border-running" />
+            <span aria-hidden title={agentsWorking ?? undefined} data-testid="running-ring" data-slot="session-status" data-state="working" className="size-4 shrink-0 rounded-full border-2 border-running/25 border-t-running motion-safe:animate-[spin_0.9s_linear_infinite] motion-reduce:border-running" />
+          ) : awaitingApproval ? (
+            <Chip tone="warning" testId="session-approval-chip">Approval</Chip>
           ) : state === "needs-you" ? (
             <span aria-hidden data-slot="session-status" data-state="needs-you" className={cn(DOT, "bg-dot-warning")} />
           ) : state === "unread" ? (

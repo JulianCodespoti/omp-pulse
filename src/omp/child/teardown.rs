@@ -145,7 +145,8 @@ pub(super) fn finish_child(
             source,
         },
     });
-    info!("child {why}: {session}");
+    // `why` can include stderr; only the session's client gets that text.
+    info!(?exit, %session, "child finished");
 }
 
 /// SIGTERM the child's whole process group (graceful; omp flushes session

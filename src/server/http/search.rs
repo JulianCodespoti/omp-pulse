@@ -1,26 +1,46 @@
-//! `/api/search`: bounded full-text search over the newest session files.
+//! `/api/search`: bounded, byte-addressable full-text search over session files.
+//!
+//! The newest sessions are always searched directly. For older sessions omp's
+//! `transcripts.db` archive can nominate more files from its ordinary `files`
+//! and `messages` tables (the content behind FTS5). We skip overflow rows and
+//! read checkpointed pages only, not the WAL; unindexed/uncertain history
+//! remains outside the bounded search. Archived text never supplies a hit or
+//! an offset: both come from the original JSONL.
 
 use super::*;
 use crate::sessions::jsonl;
+use crate::sessions::sqlite_read::{Database, Field};
+use crate::types::SessionInfo;
 use axum::{
     extract::{Query, State},
     http::StatusCode,
     response::Response,
 };
+use regex::{Regex, RegexBuilder};
 use serde_json::{Value, json};
-use std::io::Read as _;
-use std::{collections::HashMap, io::Seek, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    fs,
+    sync::Arc,
+};
 
 /// Search caps (contract 9): the work is bounded so one phone query never
 /// walks the whole store (~3365 session files, 3.2 GB on this machine).
-/// Files scanned: the newest `SEARCH_MAX_FILES` sessions only. Bytes per
-/// file: only the newest `SEARCH_TAIL_BYTES` of each file (the whole file
-/// when smaller) — old content in a >1 MiB session is deliberately outside
-/// the window; newest-first iteration makes that the least-relevant content.
+/// Files scanned: the newest sessions plus at most `SEARCH_ARCHIVE_FILES`
+/// older archive candidates. Bytes per file: only the newest
+/// `SEARCH_TAIL_BYTES` (the whole file when smaller).
 /// `limit` defaults to 50 and caps at 200.
+///
+/// omp's index stores no entry id or JSONL offset. A candidate cannot
+/// broaden path/project access or skip the exact substring match.
 const SEARCH_DEFAULT_LIMIT: usize = 50;
 const SEARCH_MAX_LIMIT: usize = 200;
 const SEARCH_MAX_FILES: usize = 200;
+const SEARCH_ARCHIVE_FILES: usize = 50;
+const ARCHIVE_READ_BYTES: u64 = 16 * 1024 * 1024;
+const ARCHIVE_FILE_ROWS: usize = 8_192;
+const ARCHIVE_MESSAGE_ROWS: usize = 32_768;
 /// 512 KiB per file ≈ the last ~10k words of a session. Measured on this
 /// machine (874 listed sessions, 3.2 GB store): worst-case zero-hit search
 /// over 200 files costs ~1 s (see the `bench_search_real_store` numbers in
@@ -44,10 +64,16 @@ pub(super) async fn search(
 ) -> Response {
     let Some(needle) = q
         .get("q")
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
+        .map(|query| query.trim())
+        .filter(|query| !query.is_empty())
     else {
         return err_status(StatusCode::BAD_REQUEST, "q required");
+    };
+    let Ok(needle) = RegexBuilder::new(&regex::escape(needle))
+        .case_insensitive(true)
+        .build()
+    else {
+        return err_status(StatusCode::BAD_REQUEST, "search query too long");
     };
     let limit = q
         .get("limit")
@@ -61,37 +87,137 @@ pub(super) async fn search(
     // the whole scan, once per keystroke-debounced query. Same blocking-pool
     // rule as history reads (`off_runtime`).
     let sessions_root = state.cfg.sessions_root.clone();
+    let archive_db = crate::paths::omp_transcript_db(&state.cfg.home);
     let project = q.get("project").filter(|value| !value.is_empty()).cloned();
     let Some((hits, scanned, truncated)) = off_runtime(move || {
-        let mut hits: Vec<Value> = Vec::new();
-        let mut sessions = jsonl::list_sessions(&sessions_root);
-        if let Some(cwd) = project {
-            sessions.retain(|session| session.cwd == cwd);
-        }
-        let total = sessions.len();
-        let mut scanned = 0usize;
-        let mut window_cut = false;
-        // The file bound belongs on the iterator, not on a hand-rolled counter: this is
-        // a scan over every session on disk (~3365 here), so it must stop early on both
-        // axes — enough hits, or enough files looked at.
-        for session in sessions.into_iter().take(SEARCH_MAX_FILES) {
-            if hits.len() >= limit {
-                break;
-            }
-            let remaining = limit - hits.len();
-            let (_, cut) =
-                search_file(&session.path, &session.title, &needle, &mut hits, remaining);
-            window_cut |= cut;
-            scanned += 1;
-        }
-        let truncated = search_truncated(hits.len() >= limit, total, scanned, window_cut);
-        (hits, scanned, truncated)
+        search_sessions(
+            &sessions_root,
+            archive_db.as_deref(),
+            project.as_deref(),
+            &needle,
+            limit,
+        )
     })
     .await
     else {
         return err_status(StatusCode::INTERNAL_SERVER_ERROR, "search failed");
     };
     ok(json!({ "ok": true, "hits": hits, "scannedFiles": scanned, "truncated": truncated }))
+}
+
+fn search_sessions(
+    root: &FsPath,
+    archive_db: Option<&FsPath>,
+    project: Option<&str>,
+    needle: &Regex,
+    limit: usize,
+) -> (Vec<Value>, usize, bool) {
+    let mut hits = Vec::new();
+    let mut sessions = jsonl::list_sessions(root);
+    if let Some(cwd) = project {
+        sessions.retain(|session| session.cwd == cwd);
+    }
+    let total = sessions.len();
+    let mut scanned = 0;
+    let mut window_cut = false;
+    let (recent, older) = sessions.split_at(total.min(SEARCH_MAX_FILES));
+    for session in recent {
+        let budget = limit - hits.len();
+        if budget == 0 {
+            break;
+        }
+        window_cut |= search_file(&session.path, &session.title, needle, &mut hits, budget);
+        scanned += 1;
+    }
+    if hits.len() < limit
+        && !older.is_empty()
+        && let Some(candidates) = archive_db.and_then(|db| archive_candidates(db, older, needle))
+    {
+        for index in candidates {
+            let budget = limit - hits.len();
+            if budget == 0 {
+                break;
+            }
+            let session = &older[index];
+            window_cut |= search_file(&session.path, &session.title, needle, &mut hits, budget);
+            scanned += 1;
+        }
+    }
+    let truncated = search_truncated(hits.len() >= limit, total, scanned, window_cut);
+    (hits, scanned, truncated)
+}
+
+/// Match the archived text as a hint, but only open paths in the validated
+/// terminal-session listing. A stale row, deleted file or bad page cannot
+/// create a hit, even if the database says it matches.
+fn archive_candidates(
+    db_path: &FsPath,
+    sessions: &[SessionInfo],
+    needle: &Regex,
+) -> Option<Vec<usize>> {
+    let before = fs::metadata(db_path).ok()?;
+    if !before.is_file() {
+        return None;
+    }
+    let mut file = fs::File::open(db_path).ok()?;
+    let mut db = Database::open(&mut file, ARCHIVE_READ_BYTES)?;
+    let older_paths: HashMap<&str, usize> = sessions
+        .iter()
+        .enumerate()
+        .map(|(index, session)| (session.path.as_str(), index))
+        .collect();
+    let mut targets = HashMap::new();
+    db.visit_table("files", true, ARCHIVE_FILE_ROWS, |rowid, fields| {
+        if let [_, Field::Text(path), Field::Text(id), ..] = fields
+            && let Some(&index) = older_paths.get(*path)
+            && sessions[index].id == *id
+        {
+            targets.insert(rowid, index);
+        }
+        true
+    });
+    if targets.is_empty() {
+        return None;
+    }
+    // omp joins content blocks with newlines; Pulse joins them with spaces.
+    // Relax the hint at those seams, without re-copying each indexed row.
+    let source = needle.as_str();
+    let relaxed = source
+        .contains(' ')
+        .then(|| {
+            RegexBuilder::new(&source.replace(' ', "[ \\n]"))
+                .case_insensitive(true)
+                .build()
+                .ok()
+        })
+        .flatten();
+    let hint = relaxed.as_ref().unwrap_or(needle);
+    let mut candidates = HashSet::new();
+    db.visit_table("messages", true, ARCHIVE_MESSAGE_ROWS, |_, fields| {
+        if let [
+            _,
+            Field::Integer(file_id),
+            Field::Text("user" | "assistant"),
+            _,
+            Field::Text(text),
+            ..,
+        ] = fields
+            && let Ok(file_id) = u64::try_from(*file_id)
+            && let Some(&index) = targets.get(&file_id)
+            && !candidates.contains(&index)
+            && hint.is_match(text)
+        {
+            candidates.insert(index);
+        }
+        candidates.len() < SEARCH_ARCHIVE_FILES
+    });
+    let after = file.metadata().ok()?;
+    if before.len() != after.len() || before.modified().ok()? != after.modified().ok()? {
+        return None;
+    }
+    let mut candidates: Vec<_> = candidates.into_iter().collect();
+    candidates.sort_unstable();
+    Some(candidates)
 }
 
 /// Whether the search caps, not the absence of matches, ended the scan: some
@@ -103,128 +229,105 @@ fn search_truncated(full: bool, total: usize, scanned: usize, window_cut: bool) 
     !full && (scanned < total || window_cut)
 }
 
-/// Scan one session file's newest `SEARCH_TAIL_BYTES` (the whole file when
-/// smaller) newest line first — the same windowed-tail reader pattern as
-/// `jsonl::last_snippet`, not a new file reader. Pushes up to `budget` hits;
-/// returns how many bytes were actually read from the file (bounded by the
-/// cap, never more) and whether older content lay outside that window.
+/// Scan the captured tail newest first. The byte offset comes from the line
+/// iterator, not from a second forward pass over all lines in the window.
 fn search_file(
     path: &str,
     title: &str,
-    needle: &str,
+    needle: &Regex,
     hits: &mut Vec<Value>,
     budget: usize,
-) -> (u64, bool) {
-    if budget == 0 {
-        return (0, false);
-    }
-    let Ok(mut f) = std::fs::File::open(path) else {
-        return (0, false);
+) -> bool {
+    let Ok(tail) = jsonl::RecentLines::read(FsPath::new(path), SEARCH_TAIL_BYTES) else {
+        return false;
     };
-    let Ok(size) = f.metadata().map(|m| m.len()) else {
-        return (0, false);
-    };
-    let start = size.saturating_sub(SEARCH_TAIL_BYTES);
-    if f.seek(std::io::SeekFrom::Start(start)).is_err() {
-        return (0, false);
-    }
-    let mut buf: Vec<u8> = Vec::new();
-    if f.read_to_end(&mut buf).is_err() {
-        return (0, false);
-    }
-    let mut found = 0usize;
-    // Byte offsets are ABSOLUTE file offsets, so `offset` is an anchor the
-    // client can hand back to the paging endpoints. The first segment is a
-    // torn line when the window starts mid-file; skip it, exactly like
-    // `jsonl::last_snippet`'s `lo` handling.
-    let segments: Vec<&[u8]> = buf.split(|&b| b == b'\n').collect();
-    // The first segment is a torn line when the window starts mid-file and is
-    // excluded from matching (mirrors `jsonl::last_snippet`'s `lo` handling);
-    // its bytes still count toward `start` offsets.
-    let lo = if start > 0 { 1 } else { 0 };
-    let mut starts: Vec<u64> = Vec::with_capacity(segments.len());
-    let mut offset: u64 = start;
-    for (i, seg) in segments.iter().enumerate() {
-        starts.push(offset);
-        // Every segment but a possible final newline-less one is followed by
-        // its newline byte; account for it so offsets stay exact.
-        offset += seg.len() as u64 + u64::from(i + 1 < segments.len());
-    }
-    // Newest line first within the file (the bottom of the file is the newest
-    // content), so combined with the outer newest-session-first iteration the
-    // hits arrive in global newest-first order.
-    for i in (lo..segments.len()).rev() {
-        let line = segments[i];
-        if line.is_empty() {
-            continue;
+    let stop = hits.len().saturating_add(budget);
+    for (offset, line) in tail.newest_first() {
+        if hits.len() >= stop {
+            break;
         }
-        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+        let Ok(entry) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
-        let Some(obj) = v.as_object() else { continue };
-        if obj.get("type").and_then(|t| t.as_str()) != Some("message") {
+        if entry.get("type").and_then(Value::as_str) != Some("message") {
             continue;
         }
-        let Some(msg) = obj.get("message").and_then(|m| m.as_object()) else {
+        let Some(message) = entry.get("message") else {
             continue;
         };
-        let Some(role) = msg.get("role").and_then(|r| r.as_str()) else {
+        let Some(role @ ("user" | "assistant")) = message.get("role").and_then(Value::as_str)
+        else {
             continue;
         };
-        // Tool entries and tool-call/thinking-only messages are noise: search
-        // only what a human actually read or wrote.
-        if role != "user" && role != "assistant" {
-            continue;
-        }
-        let Some(text) = message_text(msg.get("content")) else {
+        let Some(text) = message_text(message.get("content")) else {
             continue;
         };
-        if !text.to_lowercase().contains(needle) {
+        let Some(matched) = needle.find(&text) else {
             continue;
-        }
+        };
         let mut hit = json!({
             "path": path,
             "title": title,
-            "line": truncate_search_line(&text),
+            "line": search_snippet(&text, matched),
             "role": role,
-            "offset": starts[i],
+            "offset": offset,
         });
         // The entry's own id lets the phone open the chat AT this message.
-        if let Some(id) = obj.get("id").and_then(Value::as_str) {
+        if let Some(id) = entry.get("id").and_then(Value::as_str) {
             hit["entryId"] = json!(id);
         }
         hits.push(hit);
-        found += 1;
-        if found >= budget {
-            break;
-        }
     }
-    (buf.len() as u64, start > 0)
+    tail.truncated()
 }
 
 /// Concatenate textual content from a message `content` value: the `text`
 /// field of each `type:"text"` block, or the whole string when content is a
 /// plain string. None when there is no textual content (image-only,
 /// tool-only, thinking-only messages), mirroring `jsonl`'s snippet extractor.
-fn message_text(content: Option<&Value>) -> Option<String> {
-    let mut out = String::new();
-    match content {
-        Some(Value::Array(blocks)) => {
-            for b in blocks {
-                let Some(o) = b.as_object() else { continue };
-                if o.get("type").and_then(|t| t.as_str()) != Some("text") {
-                    continue;
-                }
-                if let Some(t) = o.get("text").and_then(|t| t.as_str()) {
-                    out.push_str(t);
-                    out.push(' ');
-                }
+fn message_text(content: Option<&Value>) -> Option<Cow<'_, str>> {
+    match content? {
+        Value::String(text) => (!text.is_empty()).then_some(Cow::Borrowed(text)),
+        Value::Array(blocks) => {
+            let mut text = blocks
+                .iter()
+                .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+                .filter_map(|block| block.get("text").and_then(Value::as_str))
+                .filter(|text| !text.is_empty());
+            let first = text.next()?;
+            let Some(second) = text.next() else {
+                return Some(Cow::Borrowed(first));
+            };
+            let mut joined = String::with_capacity(first.len() + second.len() + 1);
+            joined.push_str(first);
+            joined.push(' ');
+            joined.push_str(second);
+            for part in text {
+                joined.push(' ');
+                joined.push_str(part);
             }
+            Some(Cow::Owned(joined))
         }
-        Some(Value::String(s)) => out.push_str(s),
-        _ => return None,
+        _ => None,
     }
-    if out.is_empty() { None } else { Some(out) }
+}
+
+/// Match previews used to show only the start of a long answer, so the phone
+/// would find a result but not the phrase it matched. Keep the query in view
+/// and reserve room for the leading ellipsis and surrounding words.
+fn search_snippet(text: &str, matched: regex::Match<'_>) -> String {
+    let match_chars = matched.as_str().chars().take(SEARCH_LINE_MAX).count();
+    let context = SEARCH_LINE_MAX.saturating_sub(match_chars + 4).min(80);
+    let start = text[..matched.start()]
+        .char_indices()
+        .rev()
+        .nth(context)
+        .map_or(0, |(at, ch)| at + ch.len_utf8());
+    let mut snippet = truncate_search_line(&text[start..]);
+    if start != 0 {
+        snippet.insert(0, '…');
+    }
+    snippet
 }
 
 /// Render a matching message as one searchable line: whitespace collapsed,
@@ -267,6 +370,180 @@ fn truncate_search_line(text: &str) -> String {
 mod tests {
     use super::*;
 
+    fn needle(query: &str) -> Regex {
+        RegexBuilder::new(&regex::escape(query))
+            .case_insensitive(true)
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn search_only_opens_terminal_sessions_in_the_exact_project() {
+        let dir = crate::paths::testenv::scratch("search-project-origin");
+        let files = dir.join("project");
+        std::fs::create_dir_all(&files).unwrap();
+        for (id, cwd, origin) in [
+            ("normal", "/work/pulse", None),
+            ("chrome", "/work/pulse", Some("chrome")),
+            ("outside", "/other/pulse", None),
+        ] {
+            let header = json!({"type":"session","id":id,"title":id,"cwd":cwd,"origin":origin});
+            let message = json!({"type":"message","id":"hit","message":{"role":"user","content":"find this needle"}});
+            std::fs::write(
+                files.join(format!("{id}.jsonl")),
+                format!("{header}\n{message}\n"),
+            )
+            .unwrap();
+        }
+        let query = needle("needle");
+        let (hits, scanned, truncated) =
+            search_sessions(&dir, None, Some("/work/pulse"), &query, 50);
+        assert_eq!(scanned, 1);
+        assert!(!truncated);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["title"], "normal");
+        assert_eq!(hits[0]["entryId"], "hit");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn checkpointed_archive_nominates_older_files_but_only_jsonl_can_return_a_hit() {
+        use crate::sessions::sqlite_read::fixture::{
+            Value as Column, cell, empty_db, leaf, record,
+        };
+        use std::fs::{FileTimes, OpenOptions};
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let dir = crate::paths::testenv::scratch("search-checkpointed-archive");
+        let root = dir.join("sessions");
+        let project = root.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let txt = |text: &str| Column::Text(text.into());
+        let int = Column::Integer;
+        let write = |id: &str, mtime: u64, content: Value| {
+            let path = project.join(format!("{id}.jsonl"));
+            let header = format!("{}\n", json!({"type":"session","id":id,"cwd":"/work"}));
+            let message =
+                json!({"type":"message","id":"anchor","message":{"role":"user","content":content}});
+            fs::write(&path, format!("{header}{message}\n")).unwrap();
+            OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_times(FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(mtime)))
+                .unwrap();
+            (path, header.len())
+        };
+        for n in 0..SEARCH_MAX_FILES {
+            write(&format!("recent-{n}"), 4_000, json!("newer and unrelated"));
+        }
+        let (old, offset) = write(
+            "old",
+            3_000,
+            json!([
+                {"type":"text","text":"Chapter"},
+                {"type":"text","text":"marker"}
+            ]),
+        );
+        let (stale, _) = write("stale", 2_000, json!("rewritten"));
+        write("not-indexed", 1_000, json!("Chapter marker"));
+        let db_path = dir.join("transcripts.db");
+        let mut db = empty_db(3);
+        let table = |root_page, name| {
+            cell(
+                root_page as u64,
+                record(vec![
+                    txt("table"),
+                    txt(name),
+                    txt(name),
+                    int(root_page),
+                    txt("x"),
+                ]),
+            )
+        };
+        leaf(&mut db, 1, vec![table(2, "files"), table(3, "messages")]);
+        let indexed = |rowid, path: &FsPath, id| {
+            cell(
+                rowid,
+                record(vec![
+                    int(0),
+                    txt(&path.to_string_lossy()),
+                    txt(id),
+                    txt("/work"),
+                    int(1),
+                    int(1),
+                ]),
+            )
+        };
+        leaf(
+            &mut db,
+            2,
+            vec![indexed(1, &old, "old"), indexed(2, &stale, "stale")],
+        );
+        let message = |rowid, file_id, text| {
+            cell(
+                rowid,
+                record(vec![int(0), int(file_id), txt("user"), int(0), txt(text)]),
+            )
+        };
+        leaf(
+            &mut db,
+            3,
+            vec![
+                message(1, 1, "Chapter\nmarker"),
+                message(2, 2, "CHAPTER MARKER"),
+            ],
+        );
+        fs::write(&db_path, db).unwrap();
+
+        let query = needle("chapter marker");
+        let (hits, scanned, truncated) =
+            search_sessions(&root, Some(&db_path), Some("/work"), &query, 50);
+        assert_eq!(scanned, SEARCH_MAX_FILES + 2);
+        assert!(truncated, "the unindexed file was not searched");
+        assert_eq!(hits.len(), 1, "an old index row alone is not a result");
+        assert_eq!(hits[0]["path"], old.to_string_lossy().as_ref());
+        assert_eq!(hits[0]["entryId"], "anchor");
+        assert_eq!(hits[0]["offset"].as_u64(), Some(offset as u64));
+
+        fs::write(&db_path, b"truncated checkpoint").unwrap();
+        let (hits, scanned, truncated) =
+            search_sessions(&root, Some(&db_path), Some("/work"), &query, 50);
+        assert!(hits.is_empty());
+        assert_eq!(scanned, SEARCH_MAX_FILES);
+        assert!(truncated);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn search_preview_shows_a_late_unicode_match_and_ignores_an_uncommitted_line() {
+        let dir = crate::paths::testenv::scratch("search-preview");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("search-session.jsonl");
+        let header = "{\"type\":\"session\",\"id\":\"session\",\"cwd\":\"/work\"}\n";
+        let text = format!("{}Needlé {}", "before ".repeat(200), "after ".repeat(200));
+        let message =
+            json!({"type":"message","id":"anchor","message":{"role":"assistant","content":text}});
+        let incomplete = json!({"type":"message","id":"uncommitted","message":{"role":"user","content":"needlé"}});
+        std::fs::write(&path, format!("{header}{message}\n{incomplete}")).unwrap();
+        let mut hits = Vec::new();
+        assert!(!search_file(
+            &path.to_string_lossy(),
+            "fixture",
+            &needle("NEEDLÉ"),
+            &mut hits,
+            10
+        ));
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["entryId"], "anchor");
+        assert_eq!(hits[0]["offset"].as_u64(), Some(header.len() as u64));
+        let snippet = hits[0]["line"].as_str().unwrap();
+        assert!(snippet.starts_with('…'));
+        assert!(snippet.contains("Needlé"));
+        assert!(snippet.chars().count() <= SEARCH_LINE_MAX);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn search_skips_tool_noise_and_matches_case_insensitively() {
         // A scratch session file mixing noise (tool entries, tool-role
@@ -287,8 +564,13 @@ mod tests {
         let joined = lines.join("\n") + "\n";
         std::fs::write(&path, &joined).unwrap();
         let mut hits = Vec::new();
-        let (bytes, cut) = search_file(&path.to_string_lossy(), "demo", "foo", &mut hits, 10);
-        assert_eq!(bytes as usize, joined.len(), "whole file read");
+        let cut = search_file(
+            &path.to_string_lossy(),
+            "demo",
+            &needle("foo"),
+            &mut hits,
+            10,
+        );
         assert!(!cut, "a file inside the window is searched whole");
         assert_eq!(
             hits.len(),
@@ -336,12 +618,24 @@ mod tests {
         ];
         std::fs::write(&path, lines.join("\n") + "\n").unwrap();
         let mut hits = Vec::new();
-        search_file(&path.to_string_lossy(), "b", "needle", &mut hits, 2);
+        search_file(
+            &path.to_string_lossy(),
+            "b",
+            &needle("needle"),
+            &mut hits,
+            2,
+        );
         assert_eq!(hits.len(), 2, "budget caps hits");
         assert!(hits[0]["line"].as_str().unwrap().contains("three"));
         assert!(hits[1]["line"].as_str().unwrap().contains("two"));
         let mut none = Vec::new();
-        search_file(&path.to_string_lossy(), "b", "absent", &mut none, 10);
+        search_file(
+            &path.to_string_lossy(),
+            "b",
+            &needle("absent"),
+            &mut none,
+            10,
+        );
         assert!(none.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -359,8 +653,15 @@ mod tests {
         let recent = r#"{"type":"message","message":{"role":"user","content":"recent needle"}}"#;
         std::fs::write(&path, format!("{old}\n{filler}\n{recent}\n")).unwrap();
         let mut hits = Vec::new();
-        let (bytes, cut) = search_file(&path.to_string_lossy(), "w", "needle", &mut hits, 10);
-        assert_eq!(bytes, SEARCH_TAIL_BYTES);
+        let cut = search_file(
+            &path.to_string_lossy(),
+            "w",
+            &needle("needle"),
+            &mut hits,
+            10,
+        );
+        let tail = jsonl::RecentLines::read(&path, SEARCH_TAIL_BYTES).unwrap();
+        assert_eq!(tail.bytes_read(), SEARCH_TAIL_BYTES);
         assert!(cut, "the oldest text lay outside the window");
         assert_eq!(
             hits.len(),
@@ -408,7 +709,7 @@ mod tests {
             r#"{"content":[{"type":"text","text":"hello"},{"type":"toolCall","id":"x"},{"type":"text","text":"world"}]}"#,
         )
         .unwrap();
-        assert_eq!(message_text(v.get("content")).unwrap(), "hello world ");
+        assert_eq!(message_text(v.get("content")).unwrap(), "hello world");
         let s: Value = serde_json::from_str(r#"{"content":"plain"}"#).unwrap();
         assert_eq!(message_text(s.get("content")).unwrap(), "plain");
         let none: Value =

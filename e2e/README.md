@@ -78,10 +78,7 @@ Two further scripts are not suites:
 - port (`OMP_PULSE_TEST_PORT`, default 7699; 7682 is refused);
 - token, state directory and sessions root, all under a temporary directory
   deleted afterwards, so `/api/sessions` sees only sessions this run creates and
-  the collab link registry, push store and VAPID keys are throwaway;
-- `XDG_RUNTIME_DIR`, because omp hosts publish collab announcements under
-  `$XDG_RUNTIME_DIR/omp/collab`, and a suite writing one into the real
-  directory would land beside the developer's live hosts;
+  the desktop link endpoint, push store and VAPID keys are throwaway;
 - named herdr session (`HERDR_SESSION`) and herdr config. Never isolate herdr
   with `HERDR_SOCKET_PATH` alone;
 - plugins folder (`OMP_PULSE_PLUGINS_DIR`), and `OMP_PULSE_SKIP_SKILL_REFRESH`,
@@ -90,11 +87,11 @@ Two further scripts are not suites:
   `pulse-plugin` skill with this checkout's copy.
 
 It also unsets the terminal-integration variables (`HERDR_PANE_ID`, `TERN_PANE`,
-`TERN_WINDOW_KEY` and friends), because a fixture inheriting the developer's pane
-once made the daemon type `/collab` into a live conversation. Tern is isolated
-with a private `TERN_CONFIG_DIR` and `TERN_DAEMON_SOCKET` under the temporary
-directory; unsetting the socket alone would fall back to the developer's real
-daemon. `XDG_DATA_HOME` stays real, or omp's native addon fails to load.
+`TERN_WINDOW_KEY` and friends) so spawned processes cannot inherit the developer's
+live terminal session. Tern is isolated with a private `TERN_CONFIG_DIR` and
+`TERN_DAEMON_SOCKET` under the temporary directory; unsetting the socket alone
+would fall back to the developer's real daemon. `XDG_DATA_HOME` stays real, or
+omp's native addon fails to load.
 
 It exports `OMP_PULSE_TEST_BASE`, `OMP_PULSE_TEST_WS`, `OMP_PULSE_TEST_TOKEN`,
 `OMP_PULSE_TEST_STATE_DIR`, `OMP_PULSE_TEST_SESSIONS`, `OMP_PULSE_TEST_TMP`,
@@ -143,12 +140,12 @@ says what it proves and why; exit code is the number of failures.
 |---|---|---|---|
 | `pulse-smoke.py` | daemon | REST + WebSocket smoke: API, lazy spawn, watcher, RPC, file writes; skips and names live-child checks without omp | no |
 | `verify-answer-loop.mjs` | daemon | every rejection branch of `POST /api/panes/answer` | no |
-| `verify-collab-authority.mjs` | daemon | collab host protocol over real encrypted sockets and daemon routes | no |
 | `verify-issue-regressions.py` | daemon | provider-free HTTP smoke: project-scoped search, no HOME fallback and 404 downloads, resume targets, Git conflicts, withdrawn-queue journal replay and acknowledgement | no |
 | `verify-session-discovery.mjs` | daemon | real filesystem events reach the listing WebSocket with no polling | no |
 | `verify-bridge.mjs` | omp | the desktop bridge makes a desktop conversation live on the phone with the desktop omp as the only writer | yes |
 | `verify-desktop-control.py` | omp | real omp TUI plus the control extension: model and settings changes persist | no |
-| `verify-tern-adoption.py` | omp | Tern adoption of existing hosts with real Tern and omp, no helper: manual share then stop is refused, an unshared owner is refused without typing, focus or GUI launch (an unsent draft stays unchanged), an active exact owner is adopted | no |
+| `verify-desktop-dialogs.py` | omp | real omp TUI dialogs over the desktop link: a select, input, tool approval, structured ask and (omp 18.18.6+) HTML form ask raised in the terminal are answered or dismissed from the phone, a terminal answer closes the phone's copy, and an exiting omp withdraws them; set `OMP_BIN` to a Tern-managed build for the form ask | no |
+| `verify-tern-handoff.mjs` | omp | "Open on laptop" with Tern: a conversation moves into a tab of a private Tern session (re-runs itself under a second harness whose `OMP_BIN` is `tern-omp-wrapper.sh`), is bridged back, and an idle one closes; the user's own Tern session is untouched | no |
 | `verify-laptop-handoff.mjs` | omp | "Open on laptop" moves a conversation into a herdr tab, starting herdr when safe; busy refusals | yes |
 | `verify-notify-e2e.mjs` | omp | a finished turn reaches a subscribed phone | yes |
 | `verify-stop.mjs` | omp | Stop interrupts a turn promptly | yes |
@@ -157,10 +154,9 @@ says what it proves and why; exit code is the number of failures.
 | `verify-batch-pills.mjs` | browser | identical prompts in flight get one status card per row | no |
 | `verify-branch.mjs` | browser | rewinding from the Tasks tab's timeline creates and opens the new session | no |
 | `verify-chrome.mjs` | browser | app chrome does not bury or crowd the transcript | no |
-| `verify-collab-announce.mjs` | browser | zero-link collab announcements: validation, persistence, background attach | no |
 | `verify-command-shapes.mjs` | browser | each slash command keeps its laptop shape: pickers open their tab, builtins print into a sheet, drills reveal their subcommands | yes |
 | `verify-commands.mjs` | browser | slash commands keep their laptop shapes on the phone | no |
-| `verify-compact.mjs` | browser | `/compact` answers in the compaction row without a confirmation, as in the terminal | yes |
+| `verify-compact.mjs` | browser | `/compact` opens the style sheet; confirming Auto compacts the conversation or shows omp's reason why it cannot | yes |
 | `verify-composer-busy-enter.mjs` | browser | Enter keeps a busy draft; Stop still works (no daemon traffic) | no |
 | `verify-composer-input.mjs` | browser | held keys do not outrun the composer | no |
 | `verify-composer-parity.mjs` | browser | composer parity with the omp TUI editor against a real child: two tiers, Send disabled when empty, `!cmd` in the Terminal tab | no |
@@ -210,14 +206,10 @@ release endpoint. Its predictive-Back swipes need a navigation bar
 (`hw.mainKeys=no` in the AVD config); WebView screenshots stay in the proof
 directory the runner prints.
 
-Run the Tern suite with `e2e/run.sh e2e/omp/verify-tern-adoption.py`. It is Linux
-only and needs `tern`, `xvfb-run`, `Xvfb`, `omp` and GL or software rendering (it
-launches a real private Tern GUI under Xvfb); each missing prerequisite prints a
-named `SKIP` and exits 0. Set `OMP_PULSE_TEST_REQUIRE_TERN=1` (for example in a
-gate that must prove Tern) to make the skip a failure. Cases: manual old share then
-stop (refused, no stale link), unshared refusal, active adoption, draft unchanged
-and no extra GUI launched. It installs no plugin and makes no model calls.
-
+Run the Tern handoff suite with `e2e/run.sh e2e/omp/verify-tern-handoff.mjs`. It
+is Linux only and needs `tern`, `xvfb-run` and `omp` (it launches a private Tern
+session under Xvfb); missing prerequisites skip cleanly unless
+`OMP_PULSE_TEST_REQUIRE_TERN=1` is set.
 ## Known failures
 
 Checks that fail because the product is wrong, not the suite. Each entry goes

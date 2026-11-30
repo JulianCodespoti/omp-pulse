@@ -83,7 +83,7 @@ async function fixture(t) {
   history: entries => change(() => controller.handleFrame({type: 'entries', entries}, controller.generation, controller.activeSession)),
   // `activity` drives the turn selector; null is a known idle turn.
   turn: (running, turnStartedAt = Date.now() - MINUTE) => change(() => store.setState({activity: running ? {state: 'tool', since: Date.now(), turnStartedAt, tools: 1} : null})),
-  roster: agents => change(() => store.setState({collabAgents: agents})),
+  roster: agents => change(() => store.setState({liveAgents: agents})),
   text: () => badge()?.textContent ?? null,
   tone: () => badge()?.getAttribute('data-tone') ?? null,
   label: () => tab('agents').getAttribute('aria-label'),

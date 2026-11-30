@@ -13,8 +13,6 @@ import type { Toast, ToastTone } from "./toast-stack";
 import { humanizeDaemonError, humanizeReceiptError } from "./ui/OwnedBySession";
 import { errorRecoveryAction, type RecoveryAction } from "./ui/error-recovery";
 import { NoticePill } from "./ui/NoticePill";
-import { BottomSheet } from "./ui/Sheet";
-import { CopyButton } from "./parts/CopyButton";
 
 type Tone = ToastTone;
 type BannerEntry = { message: string; tone: Tone; action?: RecoveryAction } | null;
@@ -75,7 +73,7 @@ export function showToast(
   message: string,
   tone: Tone = "info",
   action?: RecoveryAction,
-  options?: { durationMs?: number; kind?: "undo"; group?: string; title?: string },
+  options?: { durationMs?: number; kind?: "undo"; group?: string; title?: string; dismissible?: boolean },
 ): void {
   const recovery = action ?? (tone === "error" ? errorRecoveryAction(message) : undefined);
   setToasts(admit(toasts, {
@@ -86,6 +84,7 @@ export function showToast(
     kind: options?.kind,
     action: recovery,
     durationMs: options?.durationMs ?? (recovery ? null : toastDurationMs(message, tone)),
+    dismissible: options?.dismissible,
   }, performance.now(), ++toastSeq));
 }
 
@@ -325,7 +324,7 @@ function ToastRow({ toast, leaving, onExited }: { toast: Toast; leaving: boolean
   return (
     <div
       className={cn(
-        "grid w-full transition-[grid-template-rows] duration-[160ms] ease-[var(--ease-smooth)] motion-reduce:transition-none",
+        "grid w-full grid-cols-[minmax(0,1fr)] transition-[grid-template-rows] duration-[160ms] ease-[var(--ease-smooth)] motion-reduce:transition-none",
         leaving ? "grid-rows-[0fr]" : "grid-rows-[1fr]",
       )}
     >
@@ -333,10 +332,11 @@ function ToastRow({ toast, leaving, onExited }: { toast: Toast; leaving: boolean
           truncating title's min-content is the whole title, so a long one pushed the pill and
           its action past the screen edge instead of truncating. */}
       <div className={cn("min-h-0 min-w-0", leaving && "overflow-hidden")}>
-        <div className="pb-2">
+        <div className="min-w-0 pb-2">
           <div
             ref={pillRef}
             data-slot="toast"
+            data-swipe-ignore=""
             data-tone={toast.tone}
             className={cn("pointer-events-auto mx-auto w-fit max-w-full touch-none select-none", leaving && "pointer-events-none")}
             onMouseEnter={() => setPause("hover", true)}
@@ -360,7 +360,7 @@ function ToastRow({ toast, leaving, onExited }: { toast: Toast; leaving: boolean
               tone={toast.tone}
               title={toast.title}
               action={toast.action ? { label: toast.action.label, icon: toast.action.icon, onClick: runAction } : undefined}
-              onDismiss={toast.durationMs === null ? () => removeToast(toast.id) : undefined}
+              onDismiss={toast.durationMs === null || toast.dismissible ? () => removeToast(toast.id) : undefined}
               onBodyClick={onBodyClick}
               progress={toast.kind === "undo" && toast.durationMs !== null ? { startedAt: toast.startedAt, durationMs: toast.durationMs } : undefined}
             >
@@ -369,6 +369,124 @@ function ToastRow({ toast, leaving, onExited }: { toast: Toast; leaving: boolean
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function BannerRow({
+  banner,
+  bannerAt,
+  exiting,
+  entered,
+}: {
+  banner: NonNullable<BannerEntry>;
+  bannerAt: "top" | "bottom";
+  exiting: boolean;
+  entered: boolean;
+}): JSX.Element {
+  const gestureRef = useRef<Gesture | null>(null);
+  const suppressClickRef = useRef(false);
+  const swipeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (swipeTimerRef.current !== null) window.clearTimeout(swipeTimerRef.current);
+  }, []);
+
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (exiting || gestureRef.current || (event.pointerType === "mouse" && event.button !== 0)) return;
+    gestureRef.current = { pointerId: event.pointerId, x0: event.clientX, y0: event.clientY, dragging: false, samples: [] };
+  };
+
+  const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const gesture = gestureRef.current;
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    const dx = event.clientX - gesture.x0;
+    const dy = event.clientY - gesture.y0;
+    const el = event.currentTarget;
+    if (!gesture.dragging) {
+      if (Math.hypot(dx, dy) < DRAG_SLOP) return;
+      gesture.dragging = true;
+      el.setPointerCapture(event.pointerId);
+      el.style.transition = "none";
+    }
+    gesture.samples.push({ t: event.timeStamp, x: event.clientX, y: event.clientY });
+    while (gesture.samples.length > 2 && event.timeStamp - gesture.samples[0].t > 100) gesture.samples.shift();
+    const yOffset = bannerAt === "bottom" ? (dy < 0 ? dy / 3 : dy) : dragOffsetY(dy);
+    el.style.translate = `${dx}px ${yOffset}px`;
+  };
+
+  const finishGesture = (event: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const gesture = gestureRef.current;
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    gestureRef.current = null;
+    if (!gesture.dragging) return;
+    suppressClickRef.current = true;
+    window.setTimeout(() => { suppressClickRef.current = false; }, 50);
+    const el = event.currentTarget;
+    const dx = event.clientX - gesture.x0;
+    const dy = event.clientY - gesture.y0;
+    const { vx, vy } = releaseVelocity(gesture.samples);
+    // A bottom-anchored banner swipes away downward or sideways; a top banner swipes up or sideways.
+    const outcome = cancelled ? "back" : swipeOutcome(dx, bannerAt === "bottom" ? -dy : dy, vx, bannerAt === "bottom" ? -vy : vy);
+    if (outcome === "back") {
+      el.style.transition = prefersReducedMotion() ? `translate ${EXIT_MS}ms ${SMOOTH}` : `translate ${SPRING_BACK_MS}ms ${SPRING}`;
+      el.style.translate = "";
+      return;
+    }
+    const x = outcome === "up" ? dx : (outcome === "left" ? -1 : 1) * (el.offsetWidth + 48);
+    const y = outcome === "up"
+      ? (bannerAt === "bottom" ? 1 : -1) * (el.offsetHeight + 48)
+      : bannerAt === "bottom" ? (dy < 0 ? dy / 3 : dy) : dragOffsetY(dy);
+    el.style.transition = `translate ${EXIT_MS}ms ${SMOOTH}, opacity ${EXIT_MS}ms ${SMOOTH}`;
+    el.style.translate = `${x}px ${y}px`;
+    el.style.opacity = "0";
+    swipeTimerRef.current = window.setTimeout(clearBanner, EXIT_MS);
+  };
+
+  return (
+    <div
+      data-slot="banner"
+      data-swipe-ignore=""
+      className={cn(
+        "pointer-events-auto mx-auto w-fit max-w-full touch-none select-none",
+        bannerAt === "bottom" && "fixed inset-x-3 bottom-[calc(env(safe-area-inset-bottom)+1rem)]",
+        "transition-[opacity,translate,scale] motion-reduce:translate-y-0 motion-reduce:scale-100",
+        // DeepSeek's toast pop: 150ms in, 150ms out. The 520ms spring
+        // outlived the message it was introducing.
+        exiting
+          ? "opacity-0 duration-150 ease-[var(--ease-smooth)]"
+          : "duration-[150ms] ease-[var(--ease-position)]",
+        entered ? "translate-y-0 scale-100 opacity-100" : cn("scale-90 opacity-0", bannerAt === "top" ? "-translate-y-3" : "translate-y-3"),
+      )}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={(event) => finishGesture(event, false)}
+      onPointerCancel={(event) => finishGesture(event, true)}
+      onClickCapture={(event) => {
+        if (!suppressClickRef.current) return;
+        suppressClickRef.current = false;
+        event.stopPropagation();
+        event.preventDefault();
+      }}
+    >
+      <NoticePill
+        tone={banner.tone}
+        icon={banner.action?.label === "Update" ? RefreshCwIcon : undefined}
+        testId="app-banner"
+        action={banner.action ? {
+          label: banner.action.label,
+          icon: banner.action.icon,
+          onClick: () => {
+            const fn = banner.action?.onClick;
+            clearBanner();
+            fn?.();
+          },
+        } : undefined}
+        actionStyle="filled"
+        onDismiss={clearBanner}
+      >
+        {banner.message}
+      </NoticePill>
     </div>
   );
 }
@@ -382,12 +500,6 @@ function ToastRow({ toast, leaving, onExited }: { toast: Toast; leaving: boolean
 export function Notices({ bannerAt = "top" }: { bannerAt?: "top" | "bottom" } = {}): JSX.Element {
   const current = useSyncExternalStore(subscribe, getSnapshotToasts, getSnapshotToasts);
   const banner = useSyncExternalStore(subscribe, getSnapshotBanner, getSnapshotBanner);
-  const [sharingHelp, setSharingHelp] = useState(false);
-  useEffect(() => {
-    const open = () => setSharingHelp(true);
-    window.addEventListener("recovery:sharing", open);
-    return () => window.removeEventListener("recovery:sharing", open);
-  }, []);
 
   // An undo's countdown never pauses, so a hidden page drops it rather than
   // showing an Undo that lapsed in the background.
@@ -449,19 +561,6 @@ export function Notices({ bannerAt = "top" }: { bannerAt?: "top" | "bottom" } = 
   }, [bannerShown]);
   return (
     <>
-      <BottomSheet open={sharingHelp} onOpenChange={setSharingHelp} title="Share this conversation" testId="sharing-recovery">
-        <div className="space-y-3 pb-2 text-meta">
-          <p>To share control, run this in the open omp conversation on your computer.</p>
-          <div className="flex min-w-0 items-center gap-3">
-            <code className="min-w-0 flex-1 select-text break-words font-mono">/collab</code>
-            <CopyButton text="/collab" label="Copy sharing command" className="size-[48px]" />
-          </div>
-          <details className="text-muted-foreground">
-            <summary className="min-h-12 cursor-pointer py-3 focus-visible:outline-2 focus-visible:outline-ring">Next steps</summary>
-            <p>Connect the resulting sharing link here. Copying the command does not change who controls the conversation.</p>
-          </details>
-        </div>
-      </BottomSheet>
       {/* ONE column for everything that floats at the top, so nothing can sit
           on anything else: the chat's error (portaled into `slot` by
           ChatScreen), the sticky banner, then the timed toasts. Sticky notices
@@ -472,40 +571,18 @@ export function Notices({ bannerAt = "top" }: { bannerAt?: "top" | "bottom" } = 
           would be covered) leaves the column and pins itself above the
           safe area. */}
       <div
+        data-swipe-ignore=""
         className="pointer-events-none fixed inset-x-4 top-[calc(env(safe-area-inset-top)+3.5rem+0.75rem)] z-toast mx-auto flex max-w-[480px] flex-col items-center gap-2"
         aria-live="polite"
       >
       <div ref={setNoticeSlot} className="flex w-full flex-col items-center gap-2 empty:hidden" />
       {renderBanner ? (
-        <NoticePill
-          tone={renderBanner.tone}
-          icon={renderBanner.action?.label === "Update" ? RefreshCwIcon : undefined}
-          testId="app-banner"
-          action={renderBanner.action ? {
-            label: renderBanner.action.label,
-            icon: renderBanner.action.icon,
-            onClick: () => {
-              const fn = renderBanner.action?.onClick;
-              clearBanner();
-              fn?.();
-            },
-          } : undefined}
-          actionStyle="filled"
-          onDismiss={clearBanner}
-          className={cn(
-            "pointer-events-auto",
-            bannerAt === "bottom" && "fixed inset-x-3 bottom-[calc(env(safe-area-inset-bottom)+1rem)] mx-auto",
-            "transition-[opacity,translate,scale] motion-reduce:translate-y-0 motion-reduce:scale-100",
-            // DeepSeek's toast pop: 150ms in, 150ms out. The 520ms spring
-            // outlived the message it was introducing.
-            bannerExiting
-              ? "opacity-0 duration-150 ease-[var(--ease-smooth)]"
-              : "duration-[150ms] ease-[var(--ease-position)]",
-            bannerIn ? "translate-y-0 scale-100 opacity-100" : cn("scale-90 opacity-0", bannerAt === "top" ? "-translate-y-3" : "translate-y-3"),
-          )}
-        >
-          {renderBanner.message}
-        </NoticePill>
+        <BannerRow
+          banner={renderBanner}
+          bannerAt={bannerAt}
+          exiting={bannerExiting}
+          entered={bannerIn}
+        />
       ) : null}
       {rows.length ? (
         <div className="flex w-full flex-col" data-slot="toast-stack">

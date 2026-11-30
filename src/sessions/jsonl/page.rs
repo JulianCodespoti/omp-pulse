@@ -1,9 +1,11 @@
-//! Paged history reads: forward from a byte offset and backward from the end,
-//! bounded per call and safe against a partially written last line.
+//! Paged history and bounded transcript-tail reads. Tail consumers recover
+//! pending tool approvals without replaying an entire session.
 
 use super::*;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::fs;
+use std::io;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -271,6 +273,143 @@ pub fn read_backward(path: &Path, before: Option<u64>, limit: usize) -> Backward
     }
 }
 
+/// A snapshot of at most `limit` tail bytes. The bytes read do not extend into
+/// concurrent appends, and only newline-terminated records are traversed.
+pub(crate) struct RecentLines {
+    start: u64,
+    bytes: Vec<u8>,
+}
+
+impl RecentLines {
+    pub(crate) fn read(path: &Path, limit: u64) -> io::Result<Self> {
+        let mut file = fs::File::open(path)?;
+        let size = file.metadata()?.len();
+        let start = size.saturating_sub(limit);
+        file.seek(SeekFrom::Start(start))?;
+        let mut bytes = Vec::new();
+        file.take(size - start).read_to_end(&mut bytes)?;
+        Ok(Self { start, bytes })
+    }
+
+    pub(crate) fn truncated(&self) -> bool {
+        self.start != 0
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bytes_read(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    /// Complete lines in reverse file order, with their absolute byte offsets.
+    pub(crate) fn newest_first(&self) -> impl Iterator<Item = (u64, &[u8])> {
+        let start = if self.truncated() {
+            self.bytes
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(self.bytes.len(), |at| at + 1)
+        } else {
+            0
+        };
+        let end = self.bytes.iter().rposition(|&b| b == b'\n').unwrap_or(0);
+        let lines = self.bytes.get(start..end).unwrap_or_default();
+        let mut offset = self.start.saturating_add(end as u64).saturating_add(1);
+        lines
+            .rsplit(|&b| b == b'\n')
+            .map(move |line| {
+                offset = offset.saturating_sub(line.len() as u64 + 1);
+                (offset, line)
+            })
+            .filter(|(_, line)| !line.is_empty())
+    }
+}
+
+/// The newest unresolved request recorded near the end of the transcript.
+/// Older approvals belong to finished turns, and a busy session must not
+/// require replaying its whole history just to reconnect.
+pub(crate) fn pending_tool_approval(path: &Path) -> Option<PendingToolApproval> {
+    const APPROVAL_WINDOW_BYTES: u64 = 256 * 1024;
+    let tail = RecentLines::read(path, APPROVAL_WINDOW_BYTES).ok()?;
+    let mut resolved = HashSet::new();
+    let mut results = HashSet::new();
+    for (_, line) in tail.newest_first() {
+        let Ok(entry) = serde_json::from_slice::<Value>(line) else {
+            continue;
+        };
+        match entry.get("type").and_then(Value::as_str) {
+            Some("custom") => match entry.get("customType").and_then(Value::as_str) {
+                Some("session_exit") => break,
+                Some("tool_approval_resolved") => {
+                    if let Some(id) = entry.pointer("/data/toolCallId").and_then(Value::as_str) {
+                        resolved.insert(id.to_owned());
+                    }
+                }
+                Some("tool_approval_requested") => {
+                    if let Some(request) = approval_request(&entry, &resolved, &results) {
+                        return Some(request);
+                    }
+                }
+                _ => {}
+            },
+            Some("message") => match entry.pointer("/message/role").and_then(Value::as_str) {
+                Some("toolResult") => {
+                    if let Some(id) = entry.pointer("/message/toolCallId").and_then(Value::as_str) {
+                        results.insert(id.to_owned());
+                    }
+                }
+                Some("assistant")
+                    if matches!(
+                        entry.pointer("/message/stopReason").and_then(Value::as_str),
+                        Some("stop" | "length" | "error" | "aborted")
+                    ) =>
+                {
+                    break;
+                }
+                _ => {}
+            },
+            Some("session" | "agent_end" | "turn_end" | "reset_boundary") => break,
+            _ => {}
+        }
+    }
+    None
+}
+
+fn approval_request(
+    entry: &Value,
+    resolved: &HashSet<String>,
+    results: &HashSet<String>,
+) -> Option<PendingToolApproval> {
+    let data = entry.get("data")?;
+    let id = data
+        .get("toolCallId")?
+        .as_str()
+        .filter(|id| !id.is_empty())?;
+    let name = data
+        .get("toolName")?
+        .as_str()
+        .filter(|name| !name.is_empty())?;
+    let parent = data.get("parentToolCallId").and_then(Value::as_str);
+    // A fork or resume repairs an abandoned eval with a tool result only for
+    // its outer call, not for each approval the eval opened inside it.
+    if resolved.contains(id)
+        || results.contains(id)
+        || parent.is_some_and(|id| results.contains(id))
+    {
+        return None;
+    }
+    let requested_at_ms = data
+        .get("requestedAt")
+        .and_then(Value::as_str)
+        .and_then(iso_utc_ms)
+        .or_else(|| entry_time_ms(entry))
+        .map_or(0, |at| at as u64);
+    Some(PendingToolApproval {
+        tool_call_id: id.to_owned(),
+        tool_name: name.to_owned(),
+        parent_tool_call_id: parent.map(str::to_owned),
+        requested_at_ms,
+    })
+}
+
 /// Backward-growing read window: the accumulated bytes live right-aligned in
 /// a buffer with free headroom at the front, so prepending the next (older)
 /// chunk is O(chunk). The window is relocated only when it outgrows the
@@ -330,6 +469,31 @@ impl WinBuf {
 mod tests {
     use super::*;
     use crate::sessions::jsonl::tests::scratch;
+
+    #[test]
+    fn persisted_approval_only_clears_on_its_resolution_result_or_session_end() {
+        let request = r#"{"type":"custom","customType":"tool_approval_requested","data":{"toolCallId":"waiting","parentToolCallId":"eval","toolName":"bash","approvalMode":"strict","requestedAt":"2026-11-20T01:23:45.001Z"}}"#;
+        let other_resolution = r#"{"type":"custom","customType":"tool_approval_resolved","data":{"toolCallId":"other","toolName":"bash","approved":true}}"#;
+        let other_result =
+            r#"{"type":"message","message":{"role":"toolResult","toolCallId":"other"}}"#;
+        let current_turn =
+            r#"{"type":"message","message":{"role":"assistant","stopReason":"toolUse"}}"#;
+        for (name, extra, waiting) in [
+            ("unrelated", format!("{other_resolution}\n{other_result}\n{current_turn}\n"), true),
+            ("resolved", r#"{"type":"custom","customType":"tool_approval_resolved","data":{"toolCallId":"waiting","approved":false}}"#.to_owned() + "\n", false),
+            ("matching-result", r#"{"type":"message","message":{"role":"toolResult","toolCallId":"waiting"}}"#.to_owned() + "\n", false),
+            ("outer-result", r#"{"type":"message","message":{"role":"toolResult","toolCallId":"eval"}}"#.to_owned() + "\n", false),
+            ("session-exit", r#"{"type":"custom","customType":"session_exit","data":{"reason":"sigterm"}}"#.to_owned() + "\n", false),
+            ("turn-end", r#"{"type":"message","message":{"role":"assistant","stopReason":"aborted"}}"#.to_owned() + "\n", false),
+            ("torn", r#"{"type":"custom","customType":"tool_approval_resolved","data":{"toolCallId":"waiting"}}"#.to_owned(), true),
+        ] {
+            let path = scratch(name, &format!("{request}\n{extra}"));
+            let approval = pending_tool_approval(&path);
+            assert_eq!(approval.as_ref().map(|a| a.tool_call_id.as_str()), waiting.then_some("waiting"), "{name}");
+            assert_eq!(approval.as_ref().map(|a| a.tool_name.as_str()), waiting.then_some("bash"), "{name}");
+            fs::remove_file(path).unwrap();
+        }
+    }
 
     #[test]
     fn read_backward_pages_across_chunk_boundary() {

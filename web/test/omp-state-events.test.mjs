@@ -9,7 +9,8 @@ import { root } from './support/react-dom.mjs';
 const build = await rolldown({
   input: 'state-events-fixture', platform: 'browser',
   resolve: { alias: { '@': resolve(root, 'web/src') } },
-  plugins: [{ name: 'fixture-entry',
+  plugins: [{
+    name: 'fixture-entry',
     resolveId: (id) => id === 'state-events-fixture' ? '\0state-events-fixture' : null,
     load: (id) => id === '\0state-events-fixture' ? `
       export { createOmpStore } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
@@ -19,7 +20,7 @@ const build = await rolldown({
 });
 const { output } = await build.generate({ format: 'esm', codeSplitting: false });
 await build.close();
-globalThis.localStorage ??= { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+globalThis.localStorage ??= { getItem: () => null, setItem: () => { }, removeItem: () => { } };
 const { createOmpStore, reduceStateEvent } = await import(`data:text/javascript,${encodeURIComponent(output[0].code)}`);
 
 const PATH = '/s.jsonl';
@@ -110,7 +111,15 @@ test("omp's own bookkeeping notices never reach a toast; user-facing ones do", (
   const notice = (event) => reduceStateEvent(store.getState(), PATH, { type: 'notice', ...event }).notice;
   assert.equal(notice({ level: 'info', message: 'xd://: mounted mcp__phone_act, mcp__phone_apps', source: 'xdev' }), undefined);
   assert.equal(notice({ level: 'info', message: 'xd://: unmounted mcp__mre_class' }), undefined);
+  assert.equal(notice({ level: 'info', message: 'Tool commands: added mcp__workiq_search', source: 'toolCommands' }), undefined);
   assert.equal(notice({ level: 'info', message: 'Prewalk: disarmed', source: 'prewalk' }), undefined);
-  assert.equal(notice({ level: 'info', message: 'Ana joined the collab session', source: 'collab' }).message, 'Ana joined the collab session');
+  assert.equal(notice({ level: 'info', message: 'Ana joined the session', source: 'extension' }).message, 'Ana joined the session');
   assert.equal(notice({ level: 'warning', message: 'snapcompact would not reduce context.', source: 'compaction' }).tone, 'warn');
+});
+
+test("omp's auto-parallel suggestion is an informational notice, not tool bookkeeping", () => {
+  const store = open();
+  const message = 'Auto-parallel: 2 subtasks: Build the parser | Review the docs';
+  const follow = reduceStateEvent(store.getState(), PATH, { type: 'notice', level: 'info', source: 'task', message });
+  assert.deepEqual(follow.notice, { tone: 'info', message });
 });

@@ -91,7 +91,7 @@ const fixtureTranscript = [
 const fixtureTranscriptBytes = Buffer.byteLength(fixtureTranscript, "utf8");
 const fixtureAuthority = {
   daemonInstanceId: "synthetic-desktop-daemon", revision: 1000000, bindingEpoch: 3,
-  owner: { kind: "collab", roomId: "synthetic-desktop-room", peerId: "1", canWrite: true },
+  owner: { kind: "bridge", pid: 4242, processStart: 100 },
   confidence: "confirmed", connection: "connected", turn: "idle", observedAt: fixtureNow,
   activity: null, capabilities: { read: true, stream: true, control: true, send: true, answer: true },
 };
@@ -187,15 +187,6 @@ try {
       const sockets = [];
       function Patched(...a) {
         const s = new Native(...a); sockets.push(s);
-        const send = s.send.bind(s);
-        s.send = raw => {
-          let frame; try { frame = JSON.parse(raw); } catch {}
-          if (frame?.type === "collab-ui-response" && frame.pulseQuestionToken?.startsWith("fixture-browser:")) {
-            const frames = JSON.parse(sessionStorage.getItem("test:answers") || "[]");
-            frames.push(frame); sessionStorage.setItem("test:answers", JSON.stringify(frames)); return;
-          }
-          send(raw);
-        };
         return s;
       }
       Patched.prototype = Native.prototype;
@@ -234,11 +225,11 @@ try {
   // The exact shape omp's host broadcasts: AgentRegistry entries, whose status
   // is one of running | idle | parked | aborted (agent-registry.ts:31).
   const delivered = await page.evaluate(({agents, sessionState}) => {
-    const payload = JSON.stringify({ type: "event", sessionState, event: { type: "collab_agents", agents } });
+    const payload = JSON.stringify({ type: "event", sessionState, event: { type: "live_agents", agents } });
     window.dispatchEvent(new CustomEvent("test:pushframe", { detail: payload }));
     return Number(sessionStorage.getItem("test:delivered") || 0);
   }, {agents: fixtureAgents, sessionState: fixtureAuthority});
-  check("the collab_agents frame reached the client", delivered > 0, `sockets written: ${delivered}`);
+  check("the live_agents frame reached the client", delivered > 0, `sockets written: ${delivered}`);
   await new Promise((r) => setTimeout(r, 1500));
 
   // Agents are a page of the chat's tab row. While any agent works or waits
@@ -297,9 +288,14 @@ try {
   check("row opens the agent's own request, progress and final reply", /AGENT_REQUEST/.test(conversation.text) && /AGENT_PROGRESS/.test(conversation.text) && /AGENT_FINAL_REPLY/.test(conversation.text) && conversation.messages === 3, conversation.text.slice(0, 240));
   check("the destination is conversation content rather than metadata or parent task", !/start the fan-out|Session file|Created|Agent ID|View task in conversation/.test(conversation.text));
   check("agent conversation contains no composer or parent controls", conversation.interactiveInputs === 0 && !conversation.forbiddenControls);
-  // A call is a quiet row; a tap opens its whole detail in a sheet, the
-  // arguments behind its Details disclosure.
-  await page.click('[data-testid="agent-transcript"] [data-testid="tool-row"]');
+  // Settled work folds under a `turn-work` disclosure once `AGENT_FINAL_REPLY`
+  // has arrived; open it, then tap the call chip/row to inspect its detail sheet.
+  const callSel = '[data-testid="agent-transcript"] [data-testid="rail-chip"], [data-testid="agent-transcript"] [data-testid="tool-row"]';
+  if (!await page.$(callSel)) {
+    await page.$eval('[data-testid="agent-transcript"] [data-testid="turn-work-title"]', (button) => button.click());
+    await page.waitForSelector(callSel, { timeout: 5000 });
+  }
+  await page.$eval(callSel, (button) => button.click());
   await page.waitForFunction(() => document.querySelector('[data-testid="tool-sheet"]')?.textContent?.includes("AGENT_TOOL_OUTPUT"), { timeout: 10000 });
   // The sheet may still be sliding in; a pointer click finds no stable point.
   await page.$eval('[data-testid="tool-sheet"] [data-testid="tool-args"] button', (button) => button.click());
@@ -335,33 +331,6 @@ try {
   await new Promise((resolve) => setTimeout(resolve, 3200));
   check("leaving the conversation stops its tail reads", transcriptReads.length === readsAtBack);
   check("the passive roster is not polled", rosterReads.length === rosterReadsAtBack, `reads: ${rosterReadsAtBack} -> ${rosterReads.length}`);
-  const pushQuestion = (event) => page.evaluate(event => {
-    window.dispatchEvent(new CustomEvent("test:pushframe", {detail:JSON.stringify({type:"event",event})}));
-  }, event);
-  const stamp = revision => ({sessionPath:file,generation:"fixture-browser",revision});
-  const question = (id, checked) => ({
-    reqId:id, pulseQuestionToken:`fixture-browser:${id}`, kind:"select", title:"Which checks should run? (1/2)",
-    options:["Unit checks","Browser checks",...(checked.length ? ["Done selecting"] : []),"Other"],
-    selectionMarker:"checkbox", checkedIndices:checked, markableCount:2,
-  });
-  await page.evaluate(() => document.querySelector('[data-testid="workspace-close"]')?.click());
-  await pushQuestion({type:"collab_ui_snapshot",complete:true,lifecycle:stamp(1),requests:[question(70,[])]});
-  await page.waitForSelector('[data-testid="collab-dialog"] [role="checkbox"]', { visible: true });
-  await page.locator('[data-testid="collab-dialog"] [role="checkbox"]').click();
-  check("multi-select waits for desktop confirmation rather than optimistic selection",
-    await page.$eval('[data-testid="collab-dialog"] [role="checkbox"]', node => node.getAttribute("aria-checked") === "false" && node.disabled));
-  await pushQuestion({type:"collab_ui_request_end",reqId:70,pulseQuestionToken:"fixture-browser:70",lifecycle:stamp(2)});
-  await pushQuestion({type:"collab_ui_request",request:question(71,[0]),lifecycle:stamp(3)});
-  await page.waitForSelector('[data-testid="collab-dialog"] [role="checkbox"][aria-checked="true"]');
-  check("desktop-selected answers and native Continue actions are visually and semantically distinct",
-    await page.$$eval('[data-testid="collab-selection-actions"] button', nodes => nodes.length === 2 && nodes.every(node => node.getAttribute("role") !== "checkbox")));
-  await page.locator('[data-testid="collab-selection-actions"] button')
-    .filter(button => button.textContent?.trim() === "Done selecting").click();
-  const answers = await page.evaluate(() => JSON.parse(sessionStorage.getItem("test:answers") || "[]"));
-  check("toggle and Continue preserve native values with fresh question identities",
-    answers.length === 2 && answers[0].reqId === 70 && answers[0].value === "Unit checks"
-    && answers[1].reqId === 71 && answers[1].value === "Done selecting");
-  await pushQuestion({type:"collab_ui_request_end",reqId:71,pulseQuestionToken:"fixture-browser:71",lifecycle:stamp(4)});
   check("desktop navigation never uses generic agent RPC", forbiddenAgentRpc.length === 0, forbiddenAgentRpc.join(" | "));
   check("fixture routes stayed isolated and correctly authenticated", fixtureErrors.length === 0, fixtureErrors.join(" | "));
   check("no page errors", pageErrors.length === 0, pageErrors.join(" | "));

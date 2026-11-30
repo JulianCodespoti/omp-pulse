@@ -10,10 +10,10 @@ import {createElement as h,act} from ${JSON.stringify(require.resolve('react'))}
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {ProviderSignIn,parseSignInPrompt} from ${JSON.stringify(resolve(root, 'web/src/app/ProviderSignIn.tsx'))};
 const PROMPT='Open this link to sign in:\\nhttps://example.test/auth?code=true&id=1.\\nThen enter code ABCD-1234.';
-const net={log:[],lists:0,signedIn:['anthropic'],started:null,login:{running:false,exitCode:null,output:''},signedAfterLogin:false};
+const net={log:[],lists:0,signedIn:['anthropic'],extraProviders:[],started:null,login:{running:false,exitCode:null,output:''},signedAfterLogin:false};
 const providers=[{id:'zzz-proxy',label:'Zzz Proxy'},{id:'openrouter',label:'OpenRouter'},{id:'openai-codex',label:'ChatGPT Plus/Pro'},{id:'anthropic',label:'Anthropic'},{id:'aaa-custom',label:'Aaa Custom'}];
 const transport={
-  list:async()=>{net.lists++;return {error:null,providers:providers.map(p=>({...p,signedIn:net.signedIn.includes(p.id)}))}},
+  list:async()=>{net.lists++;return {error:null,providers:[...providers,...net.extraProviders].map(p=>({...p,signedIn:net.signedIn.includes(p.id)}))}},
   start:async id=>{net.log.push('start:'+id);net.started=id;net.login={running:true,exitCode:null,output:PROMPT}},
   state:async()=>({...net.login}),
   send:async text=>{net.log.push('send:'+text);net.signedIn.push(net.started);net.login={running:false,exitCode:0,output:PROMPT+'\\nSigned in.'}},
@@ -28,7 +28,7 @@ window.fixture={act,net,calls,parseSignInPrompt,
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-async function fixture(t, props = {}, setup = () => {}) {
+async function fixture(t, props = {}, setup = () => { }) {
   const dom = createDomFixture(code), w = dom.window, f = w.fixture;
   w.Element.prototype.getAnimations = () => [];
   setup(f.net);
@@ -165,6 +165,36 @@ test('providers serving models count as signed in when the credential store list
   const x = await fixture(t, { catalogueProviders: ['openrouter'] }, (net) => { net.signedIn.length = 0; });
   assert.equal(x.f.net.signedIn.length, 0);
   await x.until(() => [...x.doc.querySelectorAll('[data-testid="provider-signed-in-row"]')].some((r) => r.textContent === 'OpenRouter'));
+});
+
+test('paused sign-in is not offered despite stored credentials or a stale model catalogue', async (t) => {
+  const x = await fixture(t, { catalogueProviders: ['google-antigravity', 'google-gemini-cli'] }, (net) => {
+    net.signedIn = ['google-antigravity'];
+    net.extraProviders = [{ id: 'google-antigravity', label: 'Google Antigravity', paused: true }];
+  });
+  await x.until(() => x.q('[data-testid="provider-paused-row"]'));
+  const paused = x.q('[data-testid="provider-paused-row"]');
+  assert.match(paused.textContent, /Google Antigravity/);
+  assert.match(paused.textContent, /Paused/);
+  assert.match(paused.textContent, /auth\.unpausedProviders/);
+  assert.equal(paused.querySelector('button, [aria-label="Signed in"]'), null);
+  assert.equal(x.q('[data-testid="provider-signed-in-row"]'), null, 'neither stale catalogue entry is usable');
+  assert.deepEqual([...x.f.calls.status], [false]);
+
+  await x.click(x.button('Add a provider'));
+  assert.ok(x.rowIds().includes('provider-openrouter'));
+  assert.ok(!x.rowIds().includes('provider-google-antigravity'));
+  assert.ok(!x.rowIds().includes('provider-google-gemini-cli'));
+});
+
+test('a runtime with Antigravity re-enabled offers the normal sign-in and credential tick', async (t) => {
+  const x = await fixture(t, {}, (net) => {
+    net.signedIn = ['google-antigravity'];
+    net.extraProviders = [{ id: 'google-antigravity', label: 'Google Antigravity' }];
+  });
+  await x.until(() => x.q('[data-testid="provider-signed-in-row"]'));
+  assert.equal(x.q('[data-testid="provider-signed-in-row"]').textContent, 'Google Antigravity');
+  assert.equal(x.q('[data-testid="provider-paused-row"]'), null);
 });
 
 test('the link and device code are read out of omp’s output', async (t) => {

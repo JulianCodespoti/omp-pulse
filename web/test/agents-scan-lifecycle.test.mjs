@@ -120,10 +120,10 @@ test('an empty replacement scan does not reuse the previous names', async t => {
   assert.ok(f.text().includes('No agents yet'));
 });
 
-test('current live collab agents still take precedence over the transcript scan', async t => {
+test('current live desktop agents still take precedence over the transcript scan', async t => {
   const f = await fixture(t);
   await f.respond(0, scan('Recorded agent'));
-  await f.act(async () => f.store.setState({ collabAgents: [{
+  await f.act(async () => f.store.setState({ liveAgents: [{
     id: 'live-agent', kind: 'subagent', displayName: 'Live agent', status: 'running',
   }] }));
   assert.ok(f.text().includes('Live agent'));

@@ -26,6 +26,7 @@ export interface SignInProvider {
   id: string;
   label: string;
   signedIn: boolean;
+  paused?: boolean;
 }
 
 export type SignInState = ProviderLoginState;
@@ -67,7 +68,10 @@ export function bridgeSignInTransport(bridge: OmpLocalBridge): SignInTransport {
         window.setTimeout(() => {
           const listed = parseProviders(bridge.providers());
           resolve({
-            providers: listed.providers.map((p) => ({ id: p.id, label: p.label, signedIn: p.signedIn === true })),
+            providers: listed.providers.map((p) => ({
+              id: p.id, label: p.label, signedIn: p.signedIn === true,
+              paused: "paused" in p && p.paused === true,
+            })),
             error: listed.error ?? (listed.providers.length === 0 ? "omp didn’t list any providers." : null),
           });
         }, 150),
@@ -107,7 +111,7 @@ const FEATURED: readonly { id: string; label: string; detail: string }[] = [
   { id: "anthropic", label: "Claude", detail: "Pro or Max plan" },
   { id: "openai-codex", label: "ChatGPT", detail: "Plus or Pro plan" },
   { id: "github-copilot", label: "GitHub Copilot", detail: "Any Copilot plan" },
-  { id: "google-gemini-cli", label: "Gemini", detail: "Google account" },
+  { id: "google-gemini-cli", label: "Gemini CLI", detail: "Google account" },
   { id: "openrouter", label: "OpenRouter", detail: "API key" },
 ];
 
@@ -295,6 +299,15 @@ export function ProviderSignIn({
   }, [succeeded, onSignedIn]);
 
   const known = listed?.providers ?? [];
+  const paused = known.filter((p) => p.paused);
+  const available = known.filter((p) => !p.paused);
+  const pausedIds = new Set(paused.map((p) => p.id));
+  const usable = (id: string): boolean =>
+    !pausedIds.has(id) && (
+      // An old model catalogue can still name the removed Gemini CLI OAuth
+      // provider or a now-paused Antigravity account. Ask the runtime first.
+      (id !== "google-gemini-cli" && id !== "google-antigravity") || available.some((p) => p.id === id)
+    );
   const labelOf = (id: string): string =>
     id === ""
       ? "your provider"
@@ -303,7 +316,7 @@ export function ProviderSignIn({
     ...known.filter((p) => p.signedIn).map((p) => p.id),
     ...catalogueProviders,
     ...(succeeded?.id ? [succeeded.id] : []),
-  ]);
+  ].filter(usable));
   const signed = [...signedIds].map((id) => ({ id, label: labelOf(id) })).sort((a, b) => a.label.localeCompare(b.label));
   const anySigned = signed.length > 0;
   useEffect(() => {
@@ -430,7 +443,7 @@ export function ProviderSignIn({
         leading={<RowTile size="md" tone="page"><PlusIcon aria-hidden className="size-4.5" /></RowTile>}
         title="Add a provider"
         chevron
-        disabled={starting !== null || !listed || listed.providers.length === 0}
+        disabled={starting !== null || available.length === 0}
         onClick={() => setAdding(true)}
         testId="provider-add"
       />
@@ -439,7 +452,7 @@ export function ProviderSignIn({
 
   return (
     <div className="flex min-w-0 flex-col gap-6" data-testid="provider-sign-in">
-      {succeeded ? (
+      {succeeded && usable(succeeded.id) ? (
         <Notice
           tone="success"
           action={onChooseModel ? { label: "Choose a model", onClick: onChooseModel } : undefined}
@@ -453,7 +466,7 @@ export function ProviderSignIn({
         <div className="flex min-w-0 flex-col gap-2">
           <Notice
             tone="danger"
-            action={failed.id ? { label: "Try again", onClick: () => void begin(failed.id) } : undefined}
+            action={available.some((p) => p.id === failed.id) ? { label: "Try again", onClick: () => void begin(failed.id) } : undefined}
             onDismiss={() => setSharedLogin(null)}
             testId="provider-failed"
           >
@@ -509,9 +522,23 @@ export function ProviderSignIn({
                   </>
                 )
               }
-              action={canManage ? { label: "Add a provider", onClick: () => setAdding(true) } : undefined}
+              action={canManage && available.length > 0 ? { label: "Add a provider", onClick: () => setAdding(true) } : undefined}
               testId="provider-empty"
             />
+          ) : null}
+          {paused.length > 0 ? (
+            <RowGroup inset title="Paused providers">
+              {paused.map((p) => (
+                <Row
+                  key={p.id}
+                  testId="provider-paused-row"
+                  leading={<ProviderLogo provider={p.id} className="size-5" />}
+                  title={p.label}
+                  subtitle={<>In omp settings, add <code>{p.id}</code> to <code>auth.unpausedProviders</code>.</>}
+                  trailing={<span className="text-warning">Paused</span>}
+                />
+              ))}
+            </RowGroup>
           ) : null}
           {canManage ? (
             anySigned ? addRow : null
@@ -526,7 +553,7 @@ export function ProviderSignIn({
         <AddProviderSheet
           open={adding}
           onOpenChange={setAdding}
-          providers={known}
+          providers={available}
           signedIds={signedIds}
           onPick={(id) => {
             setAdding(false);

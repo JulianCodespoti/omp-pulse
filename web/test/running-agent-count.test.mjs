@@ -79,10 +79,10 @@ test('visibility clears count, aborts and pauses reads, visible starts fresh',as
  await f.visible('visible');await f.respond(1);assert.equal(f.count(),2);
 });
 test('events coalesce while a request is pending, never apply untagged payloads',async t=>{
- const f=await fixture(t);for(let i=0;i<20;i++)f.event('collab_agents',{agents:[]});assert.equal(f.requests.length,1);
+ const f=await fixture(t);for(let i=0;i<20;i++)f.event('live_agents',{agents:[]});assert.equal(f.requests.length,1);
  await f.respond(0,snapshot(9));assert.equal(f.count() === null, true);assert.equal(f.requests.length,2);await f.respond(1,snapshot(1));assert.equal(f.count(),1);
 });
-for(const [type,fields] of [['collab_link_state',{state:'attached'}],['collab_link_state',{state:'lost'}],['resync',{}],['collab_agents',{agents:null}]])test('real controller ingress invalidates '+type+' '+JSON.stringify(fields),async t=>{
+for(const [type,fields] of [['resync',{}],['live_agents',{agents:null}]])test('real controller ingress invalidates '+type+' '+JSON.stringify(fields),async t=>{
  const f=await fixture(t);await f.respond(0);f.event(type,fields);assert.equal(f.count() === null, true);assert.equal(f.requests.length,2);
 });
 test('ten-second interval expires independently of a stalled read and rejects old completion',async t=>{

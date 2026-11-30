@@ -28,20 +28,21 @@ export interface SessionTracking {
 export function useSessionTracking(controller: OmpSessionController, sessionPath: string | null): SessionTracking {
   const store = controller.getStore();
   const messages = useStoreValue(store, (s) => s.messages);
-  const collabAgents = useStoreValue(store, (s) => s.collabAgents);
+  const ownerTodos = useStoreValue(store, (s) => s.ownerTodos);
+  const liveAgents = useStoreValue(store, (s) => s.liveAgents);
   const settledAgents = useStoreValue(store, (s) => s.settledAgents);
   const working = useStoreValue(store, (s) => selectSessionTurn(s, s.sessionPath ?? "") === "running");
   // The turn's start only matters while it runs.
   const turnStartedAt = useStoreValue(store, (s) => selectSessionTurn(s, s.sessionPath ?? "") === "running"
     ? selectActivity(s, s.sessionPath ?? "")?.turnStartedAt : undefined);
-  const todo = useMemo(() => todoProgress(latestTodos(messages)), [messages]);
+  const todo = useMemo(() => todoProgress(ownerTodos ?? latestTodos(messages)), [ownerTodos, messages]);
   // A background agent past the ghost guard's grace stops counting with no
   // store change to say so; `recheckAt` schedules that one recomputation by
   // moving `clock` (the time it fired) forward.
   const [clock, setClock] = useState(0);
   const agents = useMemo(
-    () => agentCounts(collabAgents, messages, { live: working, turnStartedAt, now: Math.max(Date.now(), clock), settled: settledAgents }),
-    [collabAgents, messages, working, turnStartedAt, settledAgents, clock],
+    () => agentCounts(liveAgents, messages, { live: working, turnStartedAt, now: Math.max(Date.now(), clock), settled: settledAgents }),
+    [liveAgents, messages, working, turnStartedAt, settledAgents, clock],
   );
   useEffect(() => {
     if (agents.recheckAt === undefined) return;

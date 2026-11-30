@@ -26,7 +26,7 @@ use discovery::*;
 use page::*;
 use scan::*;
 
-pub(crate) use caches::mtime_ms;
+pub(crate) use caches::{mtime_ms, pending_tool_approval_at_path};
 pub use discovery::{refresh_on_attach, start_session_discovery, trigger_refresh};
 pub(crate) use page::project_cached_authority;
 
@@ -475,12 +475,11 @@ async fn entry_for(
                 }
             }
             let children = Arc::clone(&state.children);
-            let collab = Arc::clone(&state.collab);
             let cfg = Arc::clone(&state.cfg);
             let key_for_task = key.clone();
             let projection_state = Arc::clone(state);
             let (rows, entry) = tokio::task::spawn_blocking(move || {
-                let rows = Arc::new(scan(&children, &collab, &cfg));
+                let rows = Arc::new(scan(&children, &cfg));
                 let payload = serialize_listing(&projection_state, &rows, &key_for_task);
                 (rows, make_entry(payload, key_for_task.project.as_deref()))
             })
@@ -607,25 +606,23 @@ fn spawn_refresh(state: &Arc<AppState>) {
     // Blocking-pool clones move into the scan worker; the originals are
     // retained for the later blocking serialization job.
     let bchildren = Arc::clone(&state.children);
-    let bcollab = Arc::clone(&state.collab);
     let bcfg = Arc::clone(&cfg);
     tokio::spawn(async move {
         let t0 = Instant::now();
-        let rows =
-            match tokio::task::spawn_blocking(move || scan(&bchildren, &bcollab, &bcfg)).await {
-                Ok(rows) => Arc::new(rows),
-                Err(e) => {
-                    tracing::error!(error = ?e, "listing scan panicked; skipping refresh cycle");
-                    let mut g = INDEX.lock().unwrap_or_else(|p| p.into_inner());
-                    if let Some(inner) = g.as_mut() {
-                        inner.refreshing = false;
-                        inner.timer_armed = false;
-                    }
-                    drop(g);
-                    REFRESHED.notify_waiters();
-                    return;
+        let rows = match tokio::task::spawn_blocking(move || scan(&bchildren, &bcfg)).await {
+            Ok(rows) => Arc::new(rows),
+            Err(e) => {
+                tracing::error!(error = ?e, "listing scan panicked; skipping refresh cycle");
+                let mut g = INDEX.lock().unwrap_or_else(|p| p.into_inner());
+                if let Some(inner) = g.as_mut() {
+                    inner.refreshing = false;
+                    inner.timer_armed = false;
                 }
-            };
+                drop(g);
+                REFRESHED.notify_waiters();
+                return;
+            }
+        };
         // Snapshot cache keys briefly; query-sized serialization must not run
         // on a runtime worker or while INDEX is locked.
         let keys: Vec<String> = {

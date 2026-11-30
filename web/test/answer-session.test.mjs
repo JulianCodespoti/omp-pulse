@@ -24,7 +24,7 @@ test('question identity changes only with its session, index, ask or removal', (
     assert.notEqual(initial, answerQuestionKey(session));
   }
 });
-test('generic native, collab and terminal catalogue rows never share an answerable null identity', () => {
+test('generic native and terminal catalogue rows never share an answerable null identity', () => {
   for (const session of [null, { path: '/a' }, { path: '/a', pendingAsk: null }, { path: '/a', pendingAsk: { index: 0 } }]) {
     assert.equal(answerQuestionKey(session), null);
   }

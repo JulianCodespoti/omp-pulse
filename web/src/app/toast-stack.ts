@@ -22,6 +22,8 @@ export type Toast = {
   readonly action?: RecoveryAction;
   /** Countdown in ms; `null` stays until dismissed (an actionable toast without an explicit window). */
   readonly durationMs: number | null;
+  /** Explicit dismiss X even when `durationMs` is bounded (e.g. a 10 s reply-ready toast). */
+  readonly dismissible?: boolean;
   /** Bumped when a later toast coalesces into this one: restarts the countdown and plays the bump. */
   readonly revision: number;
   /** `performance.now()` at admission or the last coalesce; the undo progress line drains from here. */

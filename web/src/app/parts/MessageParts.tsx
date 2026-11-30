@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, InfoIcon } from "lucide-react";
 
 import { useAppearance } from "@/platform/appearance";
 
@@ -26,6 +26,7 @@ import type { MagicKeyword } from "@/domain/magic-keywords";
 import { MagicKeywordProvider } from "./MagicKeywordText";
 import { SessionResources } from "./SessionResources";
 
+import { BackgroundActivity } from "./BackgroundActivity";
 import { ImagePart } from "./ImagePart";
 import { AgentBubble } from "./Bubble";
 import { AGENT_THREAD, PROSE } from "./prose";
@@ -144,15 +145,15 @@ function ClampedTextPart({
         onFocusCapture={() => { if (collapsed) setExpanded(true); }}
       >
         <MagicKeywordProvider text={display} keywords={keywords ?? null}>
-        <MessageResponse
-          isAnimating={!!isStreaming}
-          readableTables={collapseReply}
-          onOpenPath={onOpenPath}
-          progressive={(expanded || finalReply) && text.length > 16000}
-          eager={eagerMarkdown}
-        >
-          {display}
-        </MessageResponse>
+          <MessageResponse
+            isAnimating={!!isStreaming}
+            readableTables={collapseReply}
+            onOpenPath={onOpenPath}
+            progressive={(expanded || finalReply) && text.length > 16000}
+            eager={eagerMarkdown}
+          >
+            {display}
+          </MessageResponse>
         </MagicKeywordProvider>
       </div>
       {canCollapse && userClamp ? (
@@ -179,6 +180,66 @@ function ClampedTextPart({
           {expanded ? "Show less" : "Read more"}
         </button>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Persisted hook and extension `custom_message` entries (`customType !== undefined`,
+ * e.g. `rsm.concurrent-session`) are advisory notes, not assistant prose.
+ * Multi-line agent instructions fold behind a single calm summary row so a hook
+ * never dumps a 15-line wall into the conversation; single-line notes stay inline.
+ */
+function CustomMessageNote({
+  text,
+  onOpenPath,
+  keywords,
+}: {
+  text: string;
+  onOpenPath?: (path: string) => void;
+  keywords?: readonly MagicKeyword[] | null;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const trimmed = text.trim();
+  const nl = trimmed.indexOf("\n");
+  const multiline = nl >= 0 || trimmed.length > 160;
+  const summary = nl >= 0 ? trimmed.slice(0, nl).trim() : trimmed;
+  return (
+    <div
+      data-testid="custom-message-note"
+      className="not-prose my-1 flex min-w-0 max-w-full flex-col rounded-xl bg-surface-1 px-3 py-2 text-meta text-muted-foreground"
+    >
+      {multiline ? (
+        <>
+          <button
+            type="button"
+            aria-expanded={expanded}
+            data-testid="custom-message-toggle"
+            onClick={() => setExpanded((open) => !open)}
+            className="relative flex min-h-6 min-w-0 items-center gap-2 text-left outline-none after:absolute after:inset-x-0 after:-inset-y-2 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <InfoIcon aria-hidden className="size-4 shrink-0 text-tertiary" />
+            <span className="min-w-0 flex-1 truncate">{summary}</span>
+            <ChevronDownIcon aria-hidden className={cn("size-3.5 shrink-0 transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none", expanded && "rotate-180")} />
+          </button>
+          {expanded ? (
+            <div className="mt-2 min-w-0 border-t border-hairline pt-2 text-meta text-muted-foreground">
+              <MagicKeywordProvider text={text} keywords={keywords ?? null}>
+                <MessageResponse onOpenPath={onOpenPath}>{text}</MessageResponse>
+              </MagicKeywordProvider>
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <div className="flex min-w-0 items-start gap-2">
+          <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-tertiary" />
+          <div className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">
+            <MagicKeywordProvider text={text} keywords={keywords ?? null}>
+              <MessageResponse onOpenPath={onOpenPath}>{text}</MessageResponse>
+            </MagicKeywordProvider>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -398,29 +459,40 @@ function MessagePartsContent({
   const attachmentSummary = message.role === "user" && message.id.startsWith("local:")
     && typeof count === "number" && Number.isSafeInteger(count) && count > 0
     && !message.parts.some(part => part.kind === "image") ? (
-      <div className="not-prose mt-2 text-meta" data-testid="message-attachment-count">
-        {count} {count === 1 ? "image" : "images"} attached
-      </div>
-    ) : null;
+    <div className="not-prose mt-2 text-meta" data-testid="message-attachment-count">
+      {count} {count === 1 ? "image" : "images"} attached
+    </div>
+  ) : null;
+
+  // Pre-upgrade cached tails may still hold the model-only notify message body.
+  // A cache can carry the report, but never promote that body into assistant text.
+  if (message.customType === "async-notify") {
+    const notice = message.parts.find((part) => part.kind === "async-notify");
+    return notice ? <div className={workWrap}><BackgroundActivity reports={notice.reports} /></div> : null;
+  }
 
   if (message.parts.length === 0) {
     if (!message.text && !turnError && !otherError && !queuedPill && !attachmentSummary) return null;
     return (
       <div className={cn(PROSE, message.role === "user" && "[word-break:break-word]")}>
         {message.text ? (
-          <BubbleWrap bubbles={bubbles} message={message}>
-          <ClampedTextPart
-            text={message.text}
-            keywords={keywords}
-            isStreaming={isStreaming}
-            collapseReply={message.role === "assistant"}
-            keepOpen={!!isStreaming || !!toolsLive}
-            eagerMarkdown={message.role === "assistant" && message.eagerMarkdown}
-            finalReply={!!finalReply && message.role === "assistant"}
-            userClamp={message.role === "user"}
-            onOpenPath={onOpenPath}
-          />
-          </BubbleWrap>
+          message.customType !== undefined ? (
+            <CustomMessageNote text={message.text} onOpenPath={onOpenPath} keywords={keywords} />
+          ) : (
+            <BubbleWrap bubbles={bubbles} message={message}>
+              <ClampedTextPart
+                text={message.text}
+                keywords={keywords}
+                isStreaming={isStreaming}
+                collapseReply={message.role === "assistant"}
+                keepOpen={!!isStreaming || !!toolsLive}
+                eagerMarkdown={message.role === "assistant" && message.eagerMarkdown}
+                finalReply={!!finalReply && message.role === "assistant"}
+                userClamp={message.role === "user"}
+                onOpenPath={onOpenPath}
+              />
+            </BubbleWrap>
+          )
         ) : null}
         {attachmentSummary}
         {queuedPill}
@@ -458,19 +530,21 @@ function MessagePartsContent({
           // only while this text is the streaming tail. Once a tool or other
           // part follows, the text is finished and must show in full.
           const animating = !!isStreaming && idx === message.parts.length - 1;
-          return (
+          return message.customType !== undefined ? (
+            <CustomMessageNote key={"text-" + idx} text={part.text} onOpenPath={onOpenPath} keywords={keywords} />
+          ) : (
             <BubbleWrap key={"text-" + idx} bubbles={bubbles} message={message}>
-            <ClampedTextPart
-              text={part.text}
-              keywords={keywords}
-              isStreaming={animating}
-              collapseReply={message.role === "assistant"}
-              keepOpen={!!isStreaming || !!toolsLive}
-              eagerMarkdown={message.role === "assistant" && message.eagerMarkdown}
-              finalReply={!!finalReply && message.role === "assistant"}
-              userClamp={message.role === "user"}
-              onOpenPath={onOpenPath}
-            />
+              <ClampedTextPart
+                text={part.text}
+                keywords={keywords}
+                isStreaming={animating}
+                collapseReply={message.role === "assistant"}
+                keepOpen={!!isStreaming || !!toolsLive}
+                eagerMarkdown={message.role === "assistant" && message.eagerMarkdown}
+                finalReply={!!finalReply && message.role === "assistant"}
+                userClamp={message.role === "user"}
+                onOpenPath={onOpenPath}
+              />
             </BubbleWrap>
           );
         }

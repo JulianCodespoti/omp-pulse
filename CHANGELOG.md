@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed (mobile polish)
+
+- Chats open and switch at the newest message with zero scroll travel or multi-page assembly bounce: `TranscriptViewportContent` pins synchronously inside `useLayoutEffect` before paint, visited conversations cache their expanded screenful + cursor in memory (`peekHotTail`) and retain it across `/ws` tail revalidation instead of shrinking back to 20 entries, and `OpenReveal` holds the full-height 4-turn skeleton until tool-heavy pages have filled the viewport and settled across two consecutive frames.
+- Reading earlier messages no longer pulls the view back down or spams `Loading earlier messages…` in tool-heavy conversations: summary-mode folded work groups carry `data-entry-id` anchors, `TranscriptViewportContent` re-anchors free readers synchronously inside `useLayoutEffect` before paint, and `LoadEarlier` stops unattended chaining while following once the viewport has overflowed.
+- Reply-ready notices show the conversation title or a count of finished replies, with Open leading to the newest and a Dismiss button beside it; Android conversation alerts no longer carry foreground-service flags that pin them in OEM shades.
+- Extension and hook notices, status items and widgets can be dismissed individually (and stay dismissed across snapshot catch-up until their text changes), informational hook notices fade after 6 seconds, and `belowEditor` widgets float with the composer instead of sitting underneath it.
+- Floating notifications and banners constrain their CSS Grid tracks with `minmax(0, 1fr)` and `min-w-0` so long conversation titles and actions truncate cleanly inside narrow phone screens instead of overflowing off the right bezel.
+- Multi-line hook and extension notices above the composer render as a single compact 1-line pill that expands on tap, advisory warning hook notices auto-expire after 10 seconds, persisted `custom_message` hook entries fold into a calm inline disclosure instead of full-bleed assistant prose, and identical simultaneous hook notices are deduplicated.
+- Session titles strip leading Nerd Font Private Use Area glyphs that render as missing-glyph tofu boxes on mobile, model chips strip internal fix tags and keep thinking effort visible when names truncate, markdown tables sit inside bordered cards with horizontal scroll-edge shadows, live reasoning previews stay clamped to 3 lines without stranding an orphan loading dot, and draft model selection closes the picker immediately on tap.
+- The answer sheet opened by "Other…" has a Clear button beside the typed answer, so a draft that is kept when the sheet is closed can be emptied and the options chosen instead.
+- Agent questions with several parts page one at a time with a progress bar you can tap or swipe, end on a review of every answer, and show "Other…" as a choice row that reveals the text field instead of an always-open input.
+
+### Fixed
+
+- Session settings is a short index again: model, context, this conversation's switches (now including Advisor), then Messages, Spending caps, Prewalk and Cache warming as rows that show their current value and open their own page, each with that setting's defaults for all conversations underneath.
+- A desktop omp running an older Pulse extension no longer puts an error with a Retry that cannot succeed in the middle of Session settings. The controls it cannot serve are hidden and one note at the end says to restart omp. The daemon also refreshes the extension it installed each time it starts, so after a deploy the next omp start loads the new one; before, it stayed on the old extension until someone ran `omp-pulse desktop-control install`.
+- Daemon-hosted chats on omp 19.1 could not answer the agent's questions: omp now sends an `ask` as one HTML form, which the phone ignored, so the agent waited. The phone shows it as one question sheet you can answer or cancel.
+- Plan mode from the phone failed on omp 19.1, which replaced `xd://` tool devices with tool commands and plan submission with a `propose` command. Leaving plan mode restores the previous tool layout.
+- When omp fails to start (for example an invalid `secrets.yml` rule), the phone shows omp's own reason instead of a generic stopped-agent message.
+- Questions saved in older conversations can be answered again on omp 18.22 and later, which only re-opens HTML forms.
+- Clearing context no longer lets a pending approval or a historical answer revive a discarded turn.
+- Tasks no longer shows "Blocked" for work omp 18.20 restored as pending.
+- Chrome side-panel conversations (omp 19.1) stay out of Pulse's lists and search, and Pulse never opens or writes them.
+- Google Antigravity shows as paused (with how to re-enable it) instead of signed in, and the removed Gemini CLI sign-in is no longer offered.
+- Select dialogs bring omp's suggested choice into view without selecting it.
+
 ## [0.2.1] - 2026-11-24
 
 ### Changed
@@ -18,7 +44,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed Material 3 toggle switch track dimensions so thumbs stay aligned inside the track on all switches across Session settings, Appearance, Plugins, and Phone access.
 
 ## [0.2.0] - 2026-11-23
-
 ### Added
 - Plugins can add a page to a conversation's workspace drawer through the new `workspace` slot. It is one shared Plugins tab after Terminal; with several plugins, a row of their names picks one. The host-usage example uses it.
 
@@ -145,6 +170,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Tested on Linux with Tern 0.9.12 and omp 18.18.1. "Open on laptop" stays
   herdr-only; see [configuration](docs/user/configuration.md#tern).
 
+- **Agents and roles** (Settings): see omp's agents (scout, reviewer, security-reviewer, task, sonic and your own) with their models, set an agent's model and thinking level or turn it off, and assign models to roles (default, smol, slow, plan, task, advisor, commit and the rest). Roles can also be set for one project; omp saves agent settings for all projects.
+- **Compaction styles.** The Compact sheet offers Auto, Remote, Snapcompact, Handoff and Soft, plus Shake (elide, images or thinking), with focus text where the style accepts it; the pill stays until omp has actually finished. The same sheet sets auto-compaction for this conversation and the defaults for all of them (threshold, method order, recent context kept, auto-continue).
+- **Spending caps.** Set Warn at and Stop at (USD) for a conversation and see what it has spent; defaults for all conversations live in omp settings. When omp stops a turn at the cap, the phone says so and takes you to the cap instead of offering a retry.
+- **omp settings, Plugins and Skills** (Settings): edit common omp settings (thinking, enabled models, retries, editing, cache warming, service tiers, spending defaults) with their source and Reset; enable or disable plugins, their optional features and skills. Changes need an admin device; omp writes its own files.
+- **Jobs and MCP** (Session settings): watch omp's background jobs and services, read their logs, stop, kill or restart them; see MCP servers and enable, disable, test, reconnect or reload them.
+- Advisor, Prewalk and cache warming can be switched for a conversation from Session settings, also on a desktop session.
+- A conversation stays marked running while its subagents work after the main turn has ended, in the list, the drawer and the chat, without disabling Send or offering a Stop that would not stop them. Every agents list shows running agents first.
+- **omp 19.1 support.** Phone mode now installs omp v19.1.0 (it was v18.10.4); installed phones replace omp on their next start. Pulse keeps working with omp 18.22 and later on a computer.
+- Review, approve or refine a plan from your phone while omp runs in your terminal. The phone shows the terminal's own plan review; whichever answers first wins.
+- The model picker pins the current model and keeps omp's own Recent order and quick roles (default, smol, slow, plan and more) when the computer offers them. It groups the other models by provider, newest release first. A role can be chosen for the current conversation. New chats keep their chosen thinking level when you switch to a model that supports it, and models omp has not verified yet offer Auto.
+- Continue an idle conversation, Stop and send queued messages, or Stop and fork a response Pulse is running, from the composer.
+- Start a draft with `?` to ask a side question (`/btw`), and copy a side answer without adding it to the conversation.
+- Bash cards show the tools they ran (omp 19.1 runs rarely used tools as commands inside bash). GitHub Actions watches show expandable jobs with step states and timings. Delegated tasks show their names and numbered stages. Background job and service reports appear as activity rows. Answers submitted when an ask timed out are marked.
+- Tasks follows the live owner's plan, including a desktop session's, and lets you mark several tasks done, drop them or remove them together.
+- A conversation waiting for a tool approval shows an Approval badge in the list, also after reconnecting.
+- Search finds matches in older conversations: omp's transcript index suggests older files, and every hit still comes from the conversation itself, so tapping one jumps to the original message.
+- Desktop notices (such as auto-parallel suggestions) appear on the phone, a desktop run waiting on background work no longer looks like an active reply, and the command palette follows plugin changes without a restart.
+- Usage shows Kiro credits, their expiry and charges.
+- **Unified desktop link (protocol 3):** each interactive desktop omp now dials
+  one persistent loopback WebSocket (`link.json`) to the daemon instead of
+  running a per-process HTTP bridge or relying on `/collab` rooms and terminal
+  keystroke adoption. Events (compressed as source deltas and gated on active
+  phone viewers), prompts, queue recovery, model/reasoning settings, subagent
+  rosters/transcripts/follow-ups, and terminal dialogs (`select`, `confirm`,
+  `input`, `editor`, `approve`, structured `ask`, and omp 18.18.6+ HTML form
+  `ask`) all ride that single link in any terminal, including Tern.
+- **Laptop handoff launchers (`herdr` and `tern`):** "Open on laptop" launches
+  tabs through a shared `Launcher` interface (`terminal` / `OMP_PULSE_TERMINAL`:
+  `auto`, `herdr`, `tern`), waiting for the launched omp's link `hello` rather
+  than scraping panes; `close_if_idle` closes idle sessions over the link.
+- **Removed:** the embedded collab relay and guest client, `omp collab`
+  discovery, terminal keystroke adoption and link scraping (`herdr`, `kitty`,
+  `tmux`, `tern`), `omp-pulse term`, `/api/collab/*` and `/r/*` routes, and the
+  `collab_*` web dialog layer. Desktop omp sessions without the bundled
+  extension remain safely read-only from their session files.
 - A live turn no longer hides the steps it has already taken. Both bodies
   windowed the newest work while it streamed — Grouped showed the last two
   steps, Summary the last three — so a run that reached eight lines suddenly
@@ -388,7 +448,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the computer allows is told to update the app, not the computer.
 - On wide screens the transcript and composer share one centred 48 rem column,
   with side padding that respects display cutouts.
-
 ### Changed
 
 - Long messages you send fold to eight lines with a fade and a chevron, and

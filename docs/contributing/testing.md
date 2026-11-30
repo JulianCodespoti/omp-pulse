@@ -138,11 +138,9 @@ model calls. Grouped in tiers by what they need: `e2e/daemon/` (default gate),
 `e2e/omp/`, `e2e/browser/` and `e2e/android/` (`--full`). Run with
 `e2e/run.sh <tier|suite>`. [e2e/README.md](../../e2e/README.md) lists every
 suite, the isolation the harness provides, the overrides and how to add one. The
-model-free Tern adoption suite, `e2e/omp/verify-tern-adoption.py`, needs Linux,
-`tern`, `xvfb-run`, `Xvfb` and GL or software rendering (it runs a real private
-Tern GUI); it skips with a named reason when one is missing, and
-`OMP_PULSE_TEST_REQUIRE_TERN=1` makes that skip a failure. Its cases are a manual
-old share then stop, unshared refusal, active adoption, draft unchanged and no GUI.
+Tern handoff suite, `e2e/omp/verify-tern-handoff.mjs`, covers opening a
+conversation in a Tern tab and closing an idle desktop owner over the desktop
+link.
 
 Three rules, all learned the hard way:
 

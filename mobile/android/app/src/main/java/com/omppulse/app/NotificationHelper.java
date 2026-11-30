@@ -312,12 +312,10 @@ public final class NotificationHelper {
             }
         }
 
-        // Foreground service behavior flag (Android 14+): make notification
-        // explicitly tied to the foreground service so it doesn't get deferred.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try { b.setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE); } catch (Throwable ignore) {}
-        }
-
+        // Never set FOREGROUND_SERVICE_IMMEDIATE on ordinary conversation
+        // alerts: only buildForegroundNotification() backs NotifyService's
+        // startForeground(), and tagging regular alerts as foreground-service
+        // notifications can cause Android OEM shades to pin them as non-swipeable.
         Notification n = b.build();
         if (sessionPath != null && !sessionPath.isEmpty()) {
             n.extras.putString(EXTRA_SESSION_PATH, sessionPath);

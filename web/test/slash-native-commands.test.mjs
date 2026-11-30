@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { TUI_ONLY_COMMANDS, classifyCommand } from "../src/app/commands/command-registry.ts";
-import { compactFocus, pluginPromptRefusal, routeComposerText } from "../src/domain/composer-route.ts";
+import { compactionChoice, compactionCommand, pluginPromptRefusal, routeComposerText } from "../src/domain/composer-route.ts";
 import { rankSlashMatches } from "../src/domain/slash-match.ts";
 
 // The rows omp 18.8.6's RPC catalogue lacks: no RPC-mode handler, TUI only.
@@ -68,18 +68,38 @@ test("typed phone-native commands route to the phone, with or without arguments"
   assert.deepEqual(routeComposerText("/resume abc123", withNative), { kind: "native", name: "resume" });
   assert.deepEqual(routeComposerText("/new", withNative), { kind: "native", name: "new" });
   // Advertised builtins and skills keep their routes.
-  assert.deepEqual(routeComposerText("/compact", withNative), { kind: "command", name: "compact" });
+  assert.deepEqual(routeComposerText("/compact", withNative), { kind: "compact-picker" });
   assert.deepEqual(routeComposerText("/review", withNative), { kind: "prompt" });
 });
 
-test("typed /compact focus goes to the RPC; a mode stays on omp's text handler", () => {
-  const modes = ["llm", "snapcompact", "remote"];
-  assert.equal(compactFocus("/compact", modes), "");
-  assert.equal(compactFocus("/compact keep the API decisions", modes), "keep the API decisions");
-  assert.equal(compactFocus("/compact snapcompact", modes), null);
-  assert.equal(compactFocus("/compact Remote keep tests", modes), null);
-  // A focus that merely starts like a mode is still focus.
-  assert.equal(compactFocus("/compact llms and tools", modes), "llms and tools");
+test("bare compact opens the picker; typed focus and styles run without a catalogue", () => {
+  assert.deepEqual(routeComposerText("/compact", undefined), { kind: "compact-picker" });
+  assert.deepEqual(routeComposerText("/compact keep the API decisions", undefined),
+    { kind: "compact", choice: { style: "auto", focus: "keep the API decisions" } });
+  assert.deepEqual(routeComposerText("/compact Remote keep tests", undefined),
+    { kind: "compact", choice: { style: "remote", focus: "keep tests" } });
+  assert.deepEqual(routeComposerText("/compact snapcompact", undefined),
+    { kind: "compact", choice: { style: "snapcompact" } });
+  assert.deepEqual(routeComposerText("/compact handoff keep tests", undefined),
+    { kind: "compact", choice: { style: "handoff", focus: "keep tests" } });
+  const invalid = routeComposerText("/compact snapcompact keep tests", undefined);
+  assert.equal(invalid.kind, "invalid-compaction");
+  assert.match(invalid.message, /doesn’t accept focus/);
+  assert.deepEqual(routeComposerText("/shake images", undefined),
+    { kind: "compact", choice: { style: "shake", shake: "images" } });
+  assert.deepEqual(routeComposerText("/handoff keep tests", undefined),
+    { kind: "command", name: "handoff" });
+  assert.equal(routeComposerText("/compact soft", catalogue, true).kind, "prompt");
+});
+
+test("only summary styles send focus; Shake uses its own command", () => {
+  for (const style of ["remote", "handoff", "soft"]) {
+    assert.equal(compactionCommand(compactionChoice(style, " keep the tests ", "thinking")),
+      `/compact ${style} keep the tests`);
+  }
+  assert.equal(compactionCommand(compactionChoice("snapcompact", "inherited focus", "images")), "/compact snapcompact");
+  assert.equal(compactionCommand(compactionChoice("shake", "inherited focus", "thinking")), "/shake thinking");
+  assert.deepEqual(compactionChoice("auto", " keep the tests ", "elide"), { style: "auto", focus: "keep the tests" });
 });
 
 test("a plugin prompt sends messages only, by one rule on both send routes", () => {

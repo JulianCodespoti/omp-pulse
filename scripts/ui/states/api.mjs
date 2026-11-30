@@ -173,13 +173,6 @@ export function recipeApi(page, env, net) {
       const path = await page.evaluate(() => decodeURIComponent(location.hash.slice(3)));
       const row = env.listing.find((row) => row.path === path);
       const prepared = frames.map((frame) => {
-        if (frame.type === "event" && frame.event.type === "collab_ui_request") {
-          return { type: "event", event: {
-            type: "collab_ui_snapshot", complete: true,
-            lifecycle: { sessionPath: path, generation: "capture", revision: 100 },
-            requests: [{ ...frame.event.request, pulseQuestionToken: "capture:question-7" }],
-          } };
-        }
         if (frame.type === "event" && frame.event.type === "agent_start") {
           return { ...frame, sessionState: env.runningState(row, CLOCK, {}) };
         }
@@ -188,15 +181,15 @@ export function recipeApi(page, env, net) {
       await page.evaluate((detail) => window.dispatchEvent(new CustomEvent("capture:frames", { detail })), JSON.stringify({ kind, frames: prepared }));
     },
     /** Call the real notice module in either Vite or the embedded build; never pin a generated export alias. */
-    async toast({ message, tone = "info", title, open }) {
-      await page.evaluate(async ({ message, tone, title, open }) => {
+    async toast({ message, tone = "info", title, open, dismissible }) {
+      await page.evaluate(async ({ message, tone, title, open, dismissible }) => {
         const embedded = performance.getEntriesByType("resource").find((r) => /\/Notices-[^/]+\.js$/.test(r.name))?.name;
         const module = await import(embedded ?? "/src/app/Notices.tsx");
         const showToast = module.showToast ?? Object.values(module).find((value) =>
           typeof value === "function" && /performance\.now\(\)/.test(String(value)) && /durationMs/.test(String(value)));
         if (!showToast) throw new Error("notice module does not export showToast");
-        showToast(message, tone, open ? { label: "Open", onClick: () => { location.hash = open; } } : undefined, { title, durationMs: 60_000 });
-      }, { message, tone, title, open });
+        showToast(message, tone, open ? { label: "Open", onClick: () => { location.hash = open; } } : undefined, { title, durationMs: 60_000, dismissible });
+      }, { message, tone, title, open, dismissible });
       await api.el("[data-slot='toast'] [data-slot='notice-pill']");
     },
     /** Ask the real shared link probe after the recipe's held traffic has settled. */

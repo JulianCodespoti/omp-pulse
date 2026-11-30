@@ -312,8 +312,8 @@ naming the symbols of the time.
   (75.8×)**; 97.5–98.7% of those bytes are avoidable. `delta_sum == final_len`
   exactly, so the stream is a monotone prefix: deltas are always derivable.
 - **Mechanism**: each `message_update` carried the **full accumulating message**,
-  forwarded verbatim from the child by the router in `main.rs` and from a collab
-  host by `collab.rs`. Per-update envelope overhead is ~1.8 KB on top
+  forwarded verbatim from the child by the router in `main.rs`. Per-update envelope
+  overhead is ~1.8 KB on top
   (`thinkingSignature`, `usage`, `contextSnapshot`, `provider`, `model`).
 - **Fix**: daemon-side delta frames: diff against the last forwarded text and
   send `{type:"message_delta", id, append}`, with the UI appending; fall back to a
@@ -342,13 +342,10 @@ naming the symbols of the time.
 
 ### F7 — Per-frame deep clones and per-client string copies. **Medium**
 - **Status: shipped.** Fan-out is `Arc` clones collected under the hub lock with the
-  queue work outside it (`WsHub::broadcast_frame` in `src/server/ws.rs`), and the
-  collab path builds its wrapper by borrowing (`src/omp/collab.rs`); both cite F7.
+  queue work outside it (`WsHub::broadcast_frame` in `src/server/ws.rs`), citing F7.
 - **Mechanism** (read, not measured): the child path deep-cloned the parsed
-  `Value` into the broadcast and the router re-serialized it; the collab path
-  cloned the event again and built a wrapper tree; `WsHub::broadcast` then did
-  `msg.to_string()` **per client while holding the hub mutex**; the relay cloned
-  the full sealed frame per peer.
+  `Value` into the broadcast and the router re-serialized it; `WsHub::broadcast`
+  then did `msg.to_string()` **per client while holding the hub mutex**.
 - **Fix**: broadcast the child's raw line instead of a cloned tree; wrap by
   borrowing (`format!` over a `&Value`); make channel payloads `Arc<str>` /
   `Bytes` so fan-out is a refcount bump; clone outside the lock.
@@ -384,7 +381,7 @@ naming the symbols of the time.
 ### F10 — Watcher `entries` frames duplicate the live event stream. **Low-medium**
 - **Status: declined.** Suppressing them lost the user's own prompt row, which only
   the file carries (see "Corrections found only by running it" and the file-tail
-  INVARIANT in [architecture.md](architecture.md#the-live-paths-and-why-there-are-four)).
+  INVARIANT in [architecture.md](architecture.md#the-live-paths-and-why-there-are-three)).
   Entries are always forwarded and the client dedupes by key.
 - **Measured**: 3.35 KB per turn of `entries` frames carrying content already
   delivered as `message_update`; the legacy single-file client (since replaced by
@@ -432,7 +429,7 @@ naming the symbols of the time.
   serialized exactly once by the router, the per-client cost is a memcpy, not a
   re-serialization.
 - **No lock is held across `.await`** on any hot path (`ws.rs`, `watcher.rs`,
-  `child.rs`, `collab.rs` audited).
+  `child.rs`, `desktop.rs` audited).
 - **The session listing does not re-parse headers per row per request**: headers are
   parsed once per cache refresh and snippets are mtime-memoized.
 - **`/proc` is not swept per row** in the listing: one pass per refresh.

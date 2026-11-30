@@ -49,7 +49,7 @@ Everything you would check at your desk, from wherever you are. Pulse shows the 
 
 And:
 
-- **Pick up right from your terminal.** Automatically joins running sessions in `herdr`, `kitty`, and `tmux` on macOS and Linux (and can hand phone chats back into a Herdr tab), without overwriting your terminal's work.
+- **Pick up right from your terminal.** Links automatically to live desktop omp sessions in any terminal (including [Tern](docs/user/configuration.md#tern)) through the bundled extension, and can hand phone chats into a Herdr or Tern tab without overwriting your terminal's work.
 - **Easy on your phone's battery.** Parks its file watcher and drops its wake lock whenever no turn is running, instead of keeping an active terminal session open in the background.
 - **Talk instead of typing.** Dictate a message; your speech is turned into text on your own computer, not in the cloud.
 - **Switch models on the fly.** Change the model or how hard it thinks, mid-conversation.
@@ -124,13 +124,15 @@ The [phone mode guide](docs/user/phone-mode.md) covers the rest, including letti
 
 Pulse is one small program that runs next to omp on your computer, plus the app on your phone. The program keeps your phone and your terminal in step, makes sure only one of them writes to a session at a time, and does almost nothing while nobody is watching. The Android app contains the same web app, so every client matches the program. For the full picture, read [Architecture](docs/internals/architecture.md) and [Performance](docs/internals/performance.md).
 
+In desktop mode, the daemon starts omp processes for phone-created conversations, links to live desktop omp sessions through its bundled extension (`omp-pulse setup`), and reads session files to show older conversations. The extension links from any terminal, including [Tern](docs/user/configuration.md#tern), and "Open on laptop" launches conversations in herdr or Tern without typing into an open pane. A session has one writer: if a desktop omp holds the file without the extension, or the daemon cannot establish who owns it, it refuses control rather than risk corrupting history.
+
 ---
 
 ## Privacy, Security & Limitations
 
 - **Your credentials stay with you.** Devices are stored on your computer by a hash of their key, each with a role (`admin`, `control` or `read`; your own phone is an admin by default). Pairing QR links carry a short-lived code, never your owner secrets.
 - **Phone mode is not sandboxed.** In Android phone mode, **`proot` is not a security sandbox**: commands the agent runs have the same Android user ID and permissions as the Pulse app. Read [SECURITY.md](SECURITY.md) before you turn on Android phone tools.
-- **Platform limits.** There is no native iOS app and no on-device runtime for iPhone; iPhone uses the web app connected to a computer. The Android app is for arm64 phones only (`arm64-v8a`, with both 4 KB and Android 15+ 16 KB page sizes). Automatic joining of terminal sessions (`herdr`, `kitty`, `tmux`) works on Mac and Linux only; on Windows, sessions pair through native collab or `/collab` ([Windows guide](docs/user/windows.md)).
+- **Platform limits.** There is no native iOS app and no on-device runtime for iPhone; iPhone uses the web app connected to a computer. The Android app is for arm64 phones only (`arm64-v8a`, with both 4 KB and Android 15+ 16 KB page sizes). The desktop link works on all platforms where omp runs; the strongest session ownership detection (inspecting open file descriptors) and "Open on laptop" (`herdr`, `tern`) are Unix-only ([Windows guide](docs/user/windows.md)).
 
 ---
 
@@ -164,7 +166,7 @@ node website/build.mjs
 | [Android Phone Mode](docs/user/phone-mode.md) | On-device Alpine runtime, storage & battery setup, Obtainium updates, Android agent tools |
 | [Sandboxed Plugins](docs/user/plugins.md) | Custom drawer chips, transcript cards, quick actions, and host-command data sources |
 | [Windows Setup](docs/user/windows.md) | Installing, running as a Task Scheduler task, and platform differences on Windows |
-| [Architecture](docs/internals/architecture.md) · [Performance](docs/internals/performance.md) | Subsystem map, the four live paths, ownership arbitration, and measured benchmarks |
+| [Architecture](docs/internals/architecture.md) · [Performance](docs/internals/performance.md) | Subsystem map, the three live paths, ownership arbitration, and measured benchmarks |
 | [Documentation Index](docs/README.md) | Full user, contributor, Android build, UI review, and internals index |
 
 ---

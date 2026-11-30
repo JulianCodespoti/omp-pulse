@@ -1,7 +1,7 @@
 //! WS client registry / fan-out hub.
 //!
-//! Clients attach per session and receive frames pushed by the router task,
-//! the watcher, child RPC events and collab relays. Two measured pathologies
+//! Clients attach per session and receive frames pushed by the router task
+//! and watcher. Two measured pathologies
 //! shape this design (evidence in docs/internals/performance.md):
 //!
 //! * **Unbounded per-client memory** (F2): a stalled phone used to pin RSS at
@@ -63,8 +63,6 @@ pub enum Collapse {
     None,
     /// supersedable per assistant message id.
     Update(Arc<str>),
-    /// supersedable per session (full state snapshots).
-    State,
     /// Full agent roster: supersedable only by another roster. Never silently
     /// evict its latest snapshot; a delivery gap must be signaled with resync.
     Agents,
@@ -608,7 +606,7 @@ struct Inner {
     /// phone stops keeping the tail and its 250 ms stat loop awake. Hidden
     /// clients still receive every frame that IS produced (a visible laptop
     /// on the same session keeps the tail running). Never consulted for
-    /// notifications: those come from the child/bridge/collab event stream.
+    /// notifications: those come from the child/desktop link event stream.
     hidden: HashSet<ClientId>,
     /// Hidden clients that missed a tail the watcher skipped because nobody
     /// visible could receive it. Each is owed ONE resync order, delivered
@@ -690,11 +688,16 @@ impl WsHub {
             inner
                 .clients
                 .insert(id, (session_path.clone(), queue, caps));
-            inner.by_session.entry(session_path).or_default().insert(id);
+            inner
+                .by_session
+                .entry(session_path.clone())
+                .or_default()
+                .insert(id);
         }
         // A new client is visible until it says otherwise: wake a parked
         // watcher (outside the hub lock, like every other wake).
         fire(&self.audience_wake);
+        self.viewers_changed(&session_path);
         (id, rx)
     }
 
@@ -706,6 +709,7 @@ impl WsHub {
         // client's blocked recv, and waking must never happen under the hub
         // mutex (it would serialize teardown behind every broadcast).
         let mut to_close: Vec<Arc<ClientQueue>> = Vec::new();
+        let mut left = None;
         {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             inner.hidden.remove(&id);
@@ -723,11 +727,27 @@ impl WsHub {
                     }
                 }
                 to_close.push(queue);
+                left = Some(session);
             }
         }
         for queue in to_close {
             queue.close();
         }
+        if let Some(session) = left {
+            self.viewers_changed(&session);
+        }
+    }
+
+    /// Tell the desktop omp linked to `session`, if any, whether a client is
+    /// attached to it: an owner nobody watches stops sending per-token
+    /// frames. Outside the hub lock, like every other wake; the link reads
+    /// the count itself, under its own lock, so racing attaches and detaches
+    /// converge on the final count (`desktop::audience_changed`).
+    ///
+    /// Every attached client counts, hidden or not: a hidden page still
+    /// receives every frame that IS produced.
+    fn viewers_changed(&self, session: &str) {
+        crate::omp::desktop::audience_changed(session, || self.client_count(session));
     }
 
     /// Fan a frame out to every client of `session_path`. Fan-out is Arc
@@ -767,7 +787,7 @@ impl WsHub {
     }
 
     /// Shim for call sites that only have a pre-serialized frame string
-    /// (collab relays, watcher events, the router task). Delivered as a
+    /// (watcher events, the router task). Delivered as a
     /// non-collapsible full frame — and it CONSUMES a sequence number, so a
     /// client whose last delivery was a lifecycle frame can never match a
     /// delta base it didn't actually see (producers only base deltas on the
@@ -1103,16 +1123,6 @@ mod tests {
     }
 
     #[test]
-    fn state_frames_collapse_only_with_state() {
-        let (q, _) = queue(8);
-        q.push(frame(1, "s1", None, Collapse::State));
-        q.push(update("m1", 2, "u", None));
-        let out = q.push(frame(3, "s2", None, Collapse::State));
-        assert_eq!(out.superseded, 1);
-        assert_eq!(pending(&q), vec![(3, true), (2, false)]);
-    }
-
-    #[test]
     fn partials_collapse_per_anchor_and_never_take_a_chain_slot() {
         let (q, _) = queue(8);
         q.push(frame(1, "par", None, Collapse::Partial(10)));
@@ -1132,28 +1142,22 @@ mod tests {
     }
 
     #[test]
-    fn agent_snapshots_conflate_independently_from_state_and_other_frames() {
+    fn agent_snapshots_conflate_independently_from_other_frames() {
         let (q, _) = queue(8);
-        q.push(frame(1, "state-one", None, Collapse::State));
         q.push(frame(2, "agents-one", None, Collapse::Agents));
         q.push(frame(3, "lifecycle", None, Collapse::None));
         q.push(update("m1", 4, "message", None));
-        let state = q.push(frame(5, "state-two", None, Collapse::State));
         let agents = q.push(frame(6, "agents-empty", None, Collapse::Agents));
-        assert_eq!(state.superseded, 1);
         assert_eq!(agents.superseded, 1);
-        assert!(!state.resynced && !agents.resynced);
-        assert_eq!(
-            pending(&q),
-            vec![(5, true), (6, true), (3, false), (4, false)]
-        );
+        assert!(!agents.resynced);
+        assert_eq!(pending(&q), vec![(6, true), (3, false), (4, false)]);
         let guard = q.q.lock().unwrap();
         let texts: Vec<_> = guard
             .entries
             .iter()
             .map(|entry| &*entry.frame.text)
             .collect();
-        assert_eq!(texts, ["state-two", "agents-empty", "lifecycle", "message"]);
+        assert_eq!(texts, ["agents-empty", "lifecycle", "message"]);
         assert_eq!(guard.bytes, guard.sum_entry_bytes());
     }
 
@@ -1723,6 +1727,7 @@ mod tests {
             ws_deflate_min: 4096,
             // Test-only Default: temp-dir based, never touches the real state.
             paths: Arc::new(crate::paths::Paths::default()),
+            terminal: crate::types::TerminalPreference::Auto,
         }
     }
 

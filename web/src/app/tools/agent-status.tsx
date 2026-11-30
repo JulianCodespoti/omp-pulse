@@ -25,6 +25,17 @@ import type { UiMessage } from "@/domain/messages";
  */
 export type AgentState = "working" | "needsYou" | "done" | "failed" | "stopped" | "idle" | "parked" | "recorded" | "unknown";
 
+/** Stable partition: active workers lead; every other row keeps its roster order. */
+export function runningAgentsFirst<T>(agents: readonly T[], stateOf: (agent: T) => AgentState): { agent: T; state: AgentState }[] {
+  const running: { agent: T; state: AgentState }[] = [];
+  const other: { agent: T; state: AgentState }[] = [];
+  for (const agent of agents) {
+    const state = stateOf(agent);
+    (state === "working" ? running : other).push({ agent, state });
+  }
+  return running.concat(other);
+}
+
 export const AGENT_STATE_LABEL: Record<AgentState, string> = {
   working: "Running",
   needsYou: "Needs you",
@@ -228,11 +239,11 @@ export const AGENT_ROW_CLASS = `${LIST_ROW} min-h-15`;
  * counting, so a caller can recompute then. Pure; memoise on its inputs.
  */
 export function agentCounts(
-  collabAgents: readonly unknown[] | undefined,
+  liveAgents: readonly unknown[] | undefined,
   messages: readonly UiMessage[],
   context: AgentContext,
 ): { working: number; needsYou: number; recheckAt?: number } {
-  const roster = desktopAgentsFromSnapshot(collabAgents ?? []);
+  const roster = desktopAgentsFromSnapshot(liveAgents ?? []);
   const rostered = new Set<string>();
   let working = 0;
   let needsYou = 0;

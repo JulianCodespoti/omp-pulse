@@ -10,12 +10,12 @@
 // Usage:
 //   node scripts/android/runtime-pins.mjs --check                 verify every pin against upstream
 //   node scripts/android/runtime-pins.mjs --update-omp latest     pin the newest omp release
-//   node scripts/android/runtime-pins.mjs --update-omp v18.10.4   pin a specific omp tag
+//   node scripts/android/runtime-pins.mjs --update-omp v19.1.0    pin a specific omp tag
 //   --file <path>  operate on another runtime.json (default: the APK asset)
 //
 // Upstream truth: GitHub publishes a `digest` ("sha256:…") and `size` per
 // release asset; Alpine publishes `<tarball>.sha256` next to every release
-// tarball. --check never downloads the 230 MB omp binary or the rootfs: it
+// tarball. --check never downloads the 250 MB omp binary or the rootfs: it
 // compares the pins with those published digests and with the Content-Length
 // the URL (and every mirror) actually serves.
 // GITHUB_TOKEN, when set, is sent to api.github.com to lift the anonymous rate limit.

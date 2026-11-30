@@ -27,7 +27,7 @@ function storageFixture() {
   }
   const db = {
     objectStoreNames: { contains: name => data.has(name) },
-    close() {},
+    close() { },
     transaction(name, mode) {
       const operations = [];
       let working, finished = false, scheduled = false;
@@ -99,11 +99,13 @@ function storageFixture() {
     },
   };
   return {
-    indexedDB: { open() {
-      const req = { result: db, onsuccess: null, onerror: null };
-      queueMicrotask(() => req.onsuccess?.());
-      return req;
-    } },
+    indexedDB: {
+      open() {
+        const req = { result: db, onsuccess: null, onerror: null };
+        queueMicrotask(() => req.onsuccess?.());
+        return req;
+      }
+    },
     writes,
     data,
     fail() { failNext = true; },
@@ -142,7 +144,7 @@ async function fixture({ unavailable = false } = {}) {
   const domainModules = new Map();
   await module.link(async (name, parent) => {
     if (name.endsWith('/offline-queue')) {
-      return new vm.SyntheticModule(['offlineQueueNamespaceForCredential'], function () {
+      return new vm.SyntheticModule(['offlineQueueNamespaceForCredential'], function() {
         this.setExport('offlineQueueNamespaceForCredential', value => `synthetic-${value}`);
       }, { context });
     }
@@ -162,7 +164,7 @@ async function fixture({ unavailable = false } = {}) {
     count: () => api.inspectWriters().length,
     async advance(ms) {
       now += ms;
-      for (;;) {
+      for (; ;) {
         const due = [...timers].filter(([, t]) => t.at <= now).sort((a, b) => a[1].at - b[1].at)[0];
         if (!due) break;
         timers.delete(due[0]); due[1].fn(); await drain();
@@ -185,9 +187,14 @@ test('old cached internal deliveries stay hidden on offline opens without losing
     text: 'Explain <system-notice>quoted text</system-notice>.',
     parts: [{ kind: 'text', text: 'Explain <system-notice>quoted text</system-notice>.' }],
   }];
+  visible.push({
+    id: 'job-report', role: 'assistant', customType: 'async-notify', text: '', parts: [{
+      kind: 'async-notify', reports: [{ id: 'bg_1', type: 'job', state: 'running', lines: ['Ready'], omitted: 0, reportingStopped: false }],
+    }]
+  });
   await f.api.saveTail(path, visible, scope);
   const record = [...f.storage.data.get('history').values()].find(value => Array.isArray(value.messages));
-  for (const customType of ['irc:incoming', 'async-result', 'launch-completion']) {
+  for (const customType of ['irc:incoming', 'async-result', 'launch-completion', 'async-notify']) {
     record.messages.unshift({
       id: customType, role: 'assistant', customType,
       text: '<system-notice>PRIVATE DELIVERY</system-notice>',
@@ -195,7 +202,7 @@ test('old cached internal deliveries stay hidden on offline opens without losing
     });
   }
   const cached = await f.api.loadTail(path, scope);
-  assert.deepEqual(Array.from(cached.messages, message => message.id), ['Visible reply', 'extension']);
+  assert.deepEqual(Array.from(cached.messages, message => message.id), ['Visible reply', 'extension', 'job-report']);
 });
 
 test('cached generated results keep every image slot and shell outcome without retaining inline data', async () => {
@@ -421,12 +428,14 @@ test('a save arriving at trailing-write settlement still belongs to the current 
 
 test('offline tool images retain unavailable slots and search coverage metadata', async () => {
   const f = await fixture();
-  const part = {kind:'tool',callId:'generation',name:'generate_image',args:{},state:'ok',
-    images:[{src:'data:image/png;base64,YQ==',mimeType:'image/png'},{src:'blob:sha256:abcdef0123456789',mimeType:'image/webp'},{src:null,mimeType:'image/png'}],
-    search:{truncated:true,perFileLimitReached:20}};
-  await f.api.saveTail(path,[{id:'tool',role:'assistant',text:'',parts:[part]}],scope);
-  const restored=(await f.api.loadTail(path,scope)).messages[0].parts[0];
-  assert.deepEqual(Array.from(restored.images,image=>image.src),[null,'blob:sha256:abcdef0123456789',null]);
-  assert.equal(restored.search.truncated,true);
-  assert.equal(restored.search.perFileLimitReached,20);
+  const part = {
+    kind: 'tool', callId: 'generation', name: 'generate_image', args: {}, state: 'ok',
+    images: [{ src: 'data:image/png;base64,YQ==', mimeType: 'image/png' }, { src: 'blob:sha256:abcdef0123456789', mimeType: 'image/webp' }, { src: null, mimeType: 'image/png' }],
+    search: { truncated: true, perFileLimitReached: 20 }
+  };
+  await f.api.saveTail(path, [{ id: 'tool', role: 'assistant', text: '', parts: [part] }], scope);
+  const restored = (await f.api.loadTail(path, scope)).messages[0].parts[0];
+  assert.deepEqual(Array.from(restored.images, image => image.src), [null, 'blob:sha256:abcdef0123456789', null]);
+  assert.equal(restored.search.truncated, true);
+  assert.equal(restored.search.perFileLimitReached, 20);
 });

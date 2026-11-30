@@ -66,9 +66,8 @@ const MAX_MESSAGES_PER_SESSION: usize = 16;
 /// would still grow forever under many concurrent streams.
 const MAX_TOTAL_MESSAGES: usize = 4096;
 
-/// Prefix-delta encoder. ONE instance is shared by both event producers (the
-/// router task for child events and the collab guest/relay forwarders), so a
-/// session's seq space and message state stay coherent across sources.
+/// Prefix-delta encoder used by the router task so a session's seq space and
+/// message state stay coherent across sources.
 pub struct DeltaEncoder {
     inner: Mutex<Inner>,
 }
@@ -210,9 +209,8 @@ impl DeltaEncoder {
     /// `None` is ALSO how the caller learns the chain opened, so an
     /// unsuppressed full frame is attributed to `delta_first_frame` instead of
     /// `delta_skip_rewrite`. That fact is read out of THIS pass, never from a
-    /// second lock: the router task and the collab forwarders share one
-    /// encoder, so a `message_end` or a cap eviction landing between two locks
-    /// could make the counter describe a state the diff never saw.
+    /// second lock, so a `message_end` or a cap eviction cannot make the
+    /// counter describe a state the diff never saw.
     fn core_delta(
         &self,
         session: &str,
@@ -490,8 +488,7 @@ fn update_collapse(event: &Value) -> Collapse {
 /// conflation would lose frames forever.
 fn collapse_for(etype: &str) -> Collapse {
     match etype {
-        "collab_state" => Collapse::State,
-        "collab_agents" => Collapse::Agents,
+        "live_agents" => Collapse::Agents,
         _ => Collapse::None,
     }
 }
@@ -751,9 +748,8 @@ mod tests {
 
     #[test]
     fn collapse_keys_follow_event_type() {
-        // Full-state snapshots are supersedable per session.
-        assert_eq!(collapse_for("collab_state"), Collapse::State);
-        assert_eq!(collapse_for("collab_agents"), Collapse::Agents);
+        // Full-roster snapshots are supersedable per session.
+        assert_eq!(collapse_for("live_agents"), Collapse::Agents);
         // One-shot frames must NEVER collapse (conflation would lose them).
         for t in [
             "message_start",

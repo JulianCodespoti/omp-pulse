@@ -9,7 +9,6 @@
 use crate::{
     authority::command_ledger::CommandLedger,
     omp::child::ChildManager,
-    omp::collab::{CollabManager, RelayManager},
     server::assets,
     server::push::Push,
     server::ws::WsHub,
@@ -46,6 +45,7 @@ mod history;
 mod local_direct;
 mod media;
 mod notify;
+mod omp_admin;
 mod ownership;
 mod plugins;
 mod prompt;
@@ -123,19 +123,13 @@ pub struct AppState {
     pub children: Arc<ChildManager>,
     pub session_states: Arc<crate::authority::session_state::SessionStateRegistry>,
     /// Durable command-ID ledger. Every prompt is inserted here before
-    /// touching either the collab transport or an RPC child.
+    /// touching either the desktop link or an RPC child.
     pub commands: Arc<CommandLedger>,
     /// Device authorization registry (initialized by the security owner).
     pub devices: Arc<crate::server::device_auth::DeviceRegistry>,
     pub hub: Arc<WsHub>,
     pub watcher: Arc<Watcher>,
     pub push: Arc<Push>,
-    pub collab: Arc<CollabManager>,
-    /// Self-hosted collab relay: replaces the my.omp.sh dependency. The room
-    /// key is derived client-side from the link secret (the client connects
-    /// to the bare `/r/{roomId}`); the relay taps the host's stream and
-    /// forwards guest-path frames.
-    pub relay: Arc<RelayManager>,
     /// Speech-to-text for the composer's dictation button. Always present; it
     /// reports its own availability so a machine without the model answers with
     /// a reason instead of a 404.
@@ -312,22 +306,15 @@ fn owned_by_terminal(err: &str) -> bool {
 
 /// Where a write for a session must be routed.
 enum WritePath {
-    /// The desktop omp that owns the session is connected over the extension
-    /// bridge: hand the write to that process, which runs it through omp's
-    /// own API (exactly one writer, no relay). Carries the owner pid.
-    Bridge(i32),
-    /// The desktop omp TUI is collab-sharing the session: route the write
-    /// through the host (the laptop runs the turn; exactly one writer).
-    Host,
-    /// No host path is available: write through our own RPC child.
+    /// The desktop omp that owns the session is connected over the desktop
+    /// link: hand the write to that process, which runs it through omp's own
+    /// API (exactly one writer). Carries the owner pid.
+    Desktop(i32),
+    /// No desktop owner holds the session: write through our own RPC child.
     Child,
-    /// A foreign omp process owns the session file and adoption failed: the
-    /// write is refused. Carries the refusal TEXT rather than a finished
-    /// response, because `/api/prompt` records it in the command receipt — the
-    /// receipt is the only place the phone learns WHY a send could not be
-    /// delivered, and discarding the text here made every refused send read as
-    /// the bare "session is owned by a desktop terminal" while the desktop's
-    /// collab box was open on screen (reported 2026-09-14).
+    /// A foreign omp process owns the session file without an active desktop
+    /// link (or two live owners conflict): the write is refused. Carries the
+    /// refusal text for the command receipt so the phone shows why.
     Refused(String),
 }
 
@@ -342,11 +329,16 @@ fn refusal_body(reason: &str) -> Response {
     }))
 }
 
-/// The bare collab-state badge poke: tells clients to re-read their collab
-/// attachment state. Without it the badge keeps showing a stale value until
-/// the host happens to broadcast state on change or while streaming.
-fn collab_state_frame() -> String {
-    json!({ "type": "event", "event": { "type": "collab_state" } }).to_string()
+/// A desktop omp that loaded a Pulse extension older than this daemon cannot
+/// serve the request until it restarts (startup refreshes the installed file,
+/// `refresh_extension`). Its own code: under `session_owned_by_terminal` the
+/// phone showed an error with a Retry that could never succeed.
+fn extension_outdated_body() -> Response {
+    ok(json!({
+        "ok": false,
+        "error": "omp on your computer is running an older Pulse extension. Restart omp there to use these controls.",
+        "code": "desktop_extension_outdated",
+    }))
 }
 
 fn not_found() -> Response {
@@ -371,19 +363,20 @@ fn resolve_session_path(cfg: &Config, raw: &str) -> Option<PathBuf> {
         .sessions_root
         .canonicalize()
         .unwrap_or_else(|_| cfg.sessions_root.clone());
-    let abs = PathBuf::from(raw);
-    if let Ok(real) = abs.canonicalize() {
-        return (real == root || real.starts_with(&root)).then_some(real);
-    }
-    let mut probe = abs;
+    let mut probe = PathBuf::from(raw);
     let mut tail: Vec<std::ffi::OsString> = Vec::new();
     loop {
-        if let Ok(real) = probe.canonicalize() {
-            let mut joined = real;
-            for comp in tail.iter().rev() {
-                joined.push(comp);
+        if let Ok(mut joined) = probe.canonicalize() {
+            joined.extend(tail.iter().rev());
+            if joined != root && !joined.starts_with(&root) {
+                return None;
             }
-            return (joined == root || joined.starts_with(&root)).then_some(joined);
+            // Explicit omp --resume accepts Chrome files. Reject them after
+            // containment, and never open a non-regular file to read a header.
+            if tail.is_empty() && (!joined.is_file() || jsonl::parse_header(&joined).is_chrome()) {
+                return None;
+            }
+            return Some(joined);
         }
         let name = probe.file_name()?;
         tail.push(name.to_os_string());
@@ -470,6 +463,17 @@ pub(crate) fn session_authority(
     state: &AppState,
     session: &str,
 ) -> crate::authority::session_state::SessionState {
+    session_authority_with_approval(state, session, || {
+        crate::sessions::index::pending_tool_approval_at_path(session)
+    })
+}
+
+/// The listing can reuse its existing file stamp for the approval observation.
+pub(crate) fn session_authority_with_approval(
+    state: &AppState,
+    session: &str,
+    read_approval: impl FnOnce() -> Option<jsonl::PendingToolApproval>,
+) -> crate::authority::session_state::SessionState {
     use crate::authority::session_state::{
         Capabilities, Confidence, Connection, Owner, Seed, Turn,
     };
@@ -479,13 +483,12 @@ pub(crate) fn session_authority(
     let mut accepted = None;
     for snapshot in [
         state.children.authority_snapshot(session),
-        crate::omp::bridge::authority_snapshot(session),
-        state.collab.authority_snapshot(session),
+        crate::omp::desktop::authority_snapshot(session),
     ]
     .into_iter()
     .flatten()
     {
-        let (stamp, running) = snapshot;
+        let (stamp, running, active_agents) = snapshot;
         let owner = stamp.identity.wire_owner();
         let activity = state
             .session_states
@@ -500,6 +503,7 @@ pub(crate) fn session_authority(
                 confidence: Confidence::Confirmed,
                 connection: Connection::Connected,
                 activity: if running { activity } else { None },
+                active_agents,
                 capabilities:
                     crate::authority::session_state::SessionStateRegistry::capabilities_for(
                         &stamp.identity,
@@ -509,7 +513,7 @@ pub(crate) fn session_authority(
             },
         ));
     }
-    accepted
+    let authority = accepted
         .or_else(|| state.session_states.current(session))
         .unwrap_or_else(|| {
             state.session_states.project(
@@ -519,20 +523,27 @@ pub(crate) fn session_authority(
                         kind: "none".to_owned(),
                         pid: None,
                         process_start: None,
-                        peer_id: None,
-                        room_id: None,
-                        can_write: None,
                     },
                     turn: Turn::Unknown,
                     confidence: Confidence::Inferred,
                     connection: Connection::Unavailable,
                     activity: None,
+                    active_agents: 0,
                     capabilities: Capabilities::default(),
                     source: None,
                     sequence: 0,
                 },
             )
-        })
+        });
+    // Approval records are persisted before the terminal prompt opens, but
+    // do not come over RPC. Read the file observation for a chat snapshot
+    // or list row, not on every live event.
+    let started_read = Instant::now();
+    let pending = read_approval();
+    state
+        .session_states
+        .project_pending_approval(session, pending, started_read)
+        .unwrap_or(authority)
 }
 
 /// Add a turn's fields to a history page (`running` only when known).
@@ -690,6 +701,27 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/interrupted/dismiss", post(dismiss_interrupted))
         .route("/new", post(new_session))
         .route("/rpc", post(rpc))
+        .route(
+            "/omp/config",
+            get(omp_admin::config).post(omp_admin::write_config),
+        )
+        .route(
+            "/omp/agents",
+            get(omp_admin::agents).post(omp_admin::write_agent),
+        )
+        .route("/omp/roles", post(omp_admin::write_role))
+        .route("/omp/models", get(omp_admin::models))
+        .route(
+            "/omp/plugins",
+            get(omp_admin::plugins).post(omp_admin::write_plugin),
+        )
+        .route(
+            "/omp/skills",
+            get(omp_admin::skills).post(omp_admin::write_skill),
+        )
+        .route("/omp/jobs", get(omp_admin::jobs).post(omp_admin::write_job))
+        .route("/omp/jobs/logs", get(omp_admin::job_logs))
+        .route("/omp/mcp", get(omp_admin::mcp).post(omp_admin::write_mcp))
         .route("/providers", get(providers::providers_list))
         .route(
             "/providers/login",
@@ -709,10 +741,6 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/push/subscribe", post(push_subscribe))
         .route("/push/unsubscribe", post(push_unsubscribe))
         .route("/blob/{hash}", get(blob))
-        .route("/collab/attach", post(collab_attach))
-        .route("/collab/detach", post(collab_detach))
-        .route("/collab/register", post(collab_register))
-        .route("/collab/announce", post(collab_announce))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
         // Compress every /api/* response (measured: session listing 0.128x,
         // history page 0.0151x — docs/internals/performance.md F3). The layer sits on the api
@@ -734,19 +762,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/debug/notify", post(debug_notify))
         .route("/raw", get(raw_public))
         // Static routes compress too (index.html 0.242x); each route carries
-        // its own layer so `/ws` and `/r/*` stay uncompressed. Existing
-        // cache-control behaviour is untouched: / and /sw.js no-cache, other
-        // static `public, max-age=86400` — compression adds `Vary:
-        // accept-encoding`, never a cache directive.
+        // its own layer so `/ws` stays uncompressed. Existing cache-control
+        // behaviour is untouched: / and /sw.js no-cache, other static
+        // `public, max-age=86400` — compression adds `Vary: accept-encoding`,
+        // never a cache directive.
         .route("/", get(static_index).layer(CompressionLayer::new()))
-        // Collab relay endpoints — UNAUTHENTICATED (the room key is derived
-        // client-side from the link secret). The real omp client connects to
-        // the bare /r/{room} form (the link secret is stripped before
-        // connecting — see T36 in the omp binary); /r/{room}/{secret} is kept
-        // for link-shape compatibility. Registered BEFORE the static catch-all
-        // so the /r/ match is explicit, not incidental.
-        .route("/r/{token}", get(relay_ws_handler))
-        .route("/r/{room}/{secret}", get(relay_ws_handler_with_secret))
         // Live sockets, before the static catch-all like the relay routes:
         // `/ws` is the per-conversation channel (frames, watching, prewarm),
         // `/ws/sessions` the listing nudge channel. Both were once dropped
@@ -754,6 +774,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         // polling without them, merely laggy rather than broken.
         .route("/ws", get(ws_handler))
         .route("/ws/sessions", get(sessions_ws_handler))
+        .route("/r/{*room}", get(retired_collab_relay))
         .route("/{*path}", get(static_file).layer(CompressionLayer::new()))
         // Outermost, so every route's CompressionLayer sees the request after
         // a local-direct client's Accept-Encoding is gone.

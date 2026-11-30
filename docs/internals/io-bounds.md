@@ -69,6 +69,20 @@ uses `/api/browse`; when its remembered folder fails it clears it and starts at 
 so gating `/api/browse` would need matching client work first. Save outcomes on the
 client are in [web-client.md](web-client.md#unconfirmed-file-save-outcomes).
 
+## Transcript search
+
+`GET /api/search` (`src/server/http/search.rs`) scans the tails of the 200 most
+recent sessions in the project, at most 512 KiB each, and returns hits with true
+byte anchors. omp 19.1 also keeps a full-text index of every transcript
+(`transcripts.db`, located through omp's data layout in `src/paths.rs`). Pulse reads
+its ordinary `files` and `messages` tables with the read-only decoder in
+`src/sessions/sqlite_read.rs` (no SQLite dependency), bounded in rows and bytes, to
+nominate at most 50 older files whose stored text contains the query. Those files
+are then scanned exactly like the recent ones, so every hit and jump offset still
+comes from the JSONL. The decoder ignores the WAL and overflow pages: rows not yet
+checkpointed are recent, and the tail scan already covers recent files. A missing,
+locked or unreadable index silently falls back to the recent scan.
+
 ## Session-index memos
 
 The listing index (`src/sessions/index.rs`) keeps metadata, snippet and model memos

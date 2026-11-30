@@ -10,9 +10,15 @@ is in [architecture.md](architecture.md).
 connection, activity and supported controls for each session. HTTP history
 (including empty pages), socket bundles, listing rows and activity frames project
 that record. Daemon-instance IDs and monotonic revisions fence delayed client
-deliveries; transport generations fence retired child, bridge and collaboration
+deliveries; transport generations fence retired child and desktop-link
 producers before lifecycle, receipt or notification effects. Snapshot reads do not
 consume the event watermark, so reading a terminal snapshot cannot swallow its event.
+
+The optional `activeAgents` count comes from the bound child's lifecycle and
+roster or the desktop link's live roster. An idle parent with running
+subagents still appears as running; Send and Stop continue to follow the
+parent's turn. The count is revisioned and disappears when the roster empties
+or the owner goes away for good, not during a brief desktop reconnect.
 
 Transport loss preserves last-known activity as reconnecting, not completed.
 Nonterminal agent boundaries likewise do not settle a turn or command receipt.
@@ -27,10 +33,32 @@ An accepted terminal event publishes idle even if an earlier bridge observation
 already evicted the activity cache. Otherwise the list can retain the pre-terminal
 projection while the open conversation has already finished.
 
+### Background waits, approvals and owner todos
+
+A daemon child reports work that outlives a turn through `prompt_result` with
+`sessionSettled: false`, cleared by `session_settled` (a run it wakes keeps the mark).
+A desktop omp reports the same wait as omp 18.21's `agent_pause`, which the extension
+forwards as a nonterminal `agent_end` with `awaitingAsyncWork: true`. The link keeps
+that state (`RunState::AwaitingWork` in `src/omp/desktop.rs`) and replays it on
+reconnect without announcing a new run; the record marks background work, not
+streaming, until the owner wakes (`agent_start`) or ends.
+
+omp 19.1 records tool approval requests and outcomes in the session file
+(`custom` `tool_approval_requested`/`tool_approval_resolved`). They are not RPC
+events, so the record learns of one from a memo-backed file read when a snapshot is
+seeded (`pending_tool_approval_at_path`) and projects it as `pendingApproval`. A
+matching tool result, a resolution or the end of the run clears it, and a read that
+raced the clearing cannot reopen it. The list shows an Approval badge; Pulse does not
+answer approvals from the file.
+
+Todos follow the live owner when there is one: a child's `get_state.todoPhases`, or
+the phases the desktop extension forwards. Saved `todo` tool results are the fallback
+only when no writer is live; legacy `blocked` entries render as pending.
+
 ## Stopping, and unexpected exits
 
 The reconnecting state is for unexpected exits only (crash, failed boot, a kill that
-cut a turn, a terminal adopting the session), which also send the
+cut a turn), which also send the
 `agent process …` error frame. A child the daemon stops on purpose while idle
 (idle or unwatched reap, idle eviction, RSS recycle, shutdown) emits
 `ChildEvent::Stopped` instead: the record goes unowned, idle and connected at once,
@@ -43,8 +71,8 @@ The phone's Stop sends `restoreQueue: true`: `/api/abort` asks the accepted chil
 or desktop bridge owner to `abort_and_restore_queue` and answers
 `withdrawn: {messages: [{text, images}], imagesDropped, truncated}`. Protocol 4
 preserves message boundaries so the client can restore photos and remap each
-message's numbered references when merging into the draft. A collab-only or
-foreign owner without the desktop control bridge refuses recovery rather than
+message's numbered references when merging into the draft. A foreign owner
+without a queue-recovery-capable desktop link refuses recovery rather than
 losing queued content. The Android notification's Stop ignores the reply and
 keeps plain `abort`, which can let queued steers run afterwards.
 
@@ -80,12 +108,12 @@ exists. Only a streaming owner applies it. A daemon-hosted child always gets
 `prompt{streamingBehavior:"steer"|"followUp"}` (our streaming flag lags omp's, and an
 idle omp ignores the field), or `abort_and_prompt` for an interrupt while we know a
 turn runs (same `pulse-prompt:<commandId>` id, so receipts correlate unchanged). A
-send held for a free agent keeps its mode until it dispatches. The desktop bridge
+send held for a free agent keeps its mode until it dispatches. The desktop link
 gets `deliverAs` (`steer`, or `followUp` for queue and interrupt: it has no
-abort-and-prompt, so the message is kept rather than the turn killed). The collab
-host's `prompt` frame carries no mode and always steers. Session capabilities report
-`queue` and `interrupt` per owner (child both, bridge queue only, collab neither) and
-the phone hides what is unavailable. Both outboxes persist the mode with the durable
+abort-and-prompt, so the message is kept rather than the turn killed). Session
+capabilities report `queue` and `interrupt` per owner (child both, desktop link
+queue only) and the phone hides what is unavailable. Both outboxes persist the mode
+with the durable
 intent so a replay keeps it.
 
 ## The child pool

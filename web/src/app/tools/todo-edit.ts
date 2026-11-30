@@ -1,14 +1,17 @@
 import type { UiTodoPhase, UiTodoTask } from "../../domain/messages";
 
-/**
- * Editing the board goes through omp's own `/todo` verbs (POST /api/command),
- * not the `set_todos` RPC: `/todo` records a `user_todo_edit` entry in the
- * session, so the edit survives a resume and later `/todo` commands read it
- * back, while `set_todos` only replaces omp's in-memory list (rpc-mode.ts)
- * and is lost with the process. OMP picks the first case-insensitive exact
- * text match; duplicate text is not a row identity and must be refused.
- */
-export type TodoAction = "start" | "done" | "drop" | "rm";
+export type TodoBatchAction = "done" | "drop" | "rm";
+export type TodoAction = "start" | TodoBatchAction;
+
+export interface TodoSelection {
+  phase: number;
+  task: number;
+  content: string;
+}
+
+export type TodoEdit =
+  | { action: "append"; content: string }
+  | { action: TodoAction; selection: readonly TodoSelection[] };
 
 export const TODO_ACTION_LABEL: Record<TodoAction, string> = {
   start: "Start",
@@ -34,19 +37,7 @@ export function todoActions(status: string): TodoAction[] {
 export function todoActionLabel(action: TodoAction, status: string): string {
   return action === "start" && (status === "completed" || status === "abandoned") ? "Reopen" : TODO_ACTION_LABEL[action];
 }
-
-/**
- * The `/todo` line for an action. `start` and `append` tokenize their
- * argument (quotes group, `\` escapes); `done`/`drop`/`rm` match the raw
- * remainder, where quotes would become part of the text.
- */
-export function todoCommand(action: TodoAction | "append", content: string): string {
-  // Matching is exact first, so a task's own spacing must survive.
-  const text = action === "append" ? content.replace(/\s+/g, " ").trim() : content.trim();
-  // Quoted the way omp's tokenizer reads it back: `"` groups, `\` escapes.
-  if (action === "start" || action === "append") return `/todo ${action} "${text.replace(/[\\"]/g, (c) => `\\${c}`)}"`;
-  return `/todo ${action} ${text}`;
-}
+type TodoEditResult = { ok: true; phases: UiTodoPhase[] } | { ok: false; error: string };
 
 /** omp's `normalizeInProgressTask`: one task in progress, else the first pending one starts. */
 function normalize(phases: UiTodoPhase[]): void {
@@ -58,74 +49,69 @@ function normalize(phases: UiTodoPhase[]): void {
   if (next) next.status = "in_progress";
 }
 
-export interface TodoTarget {
-  phase: number;
-  task: number;
-}
-
-/** Never let OMP's text/fuzzy selector silently choose a different row or a phase. */
-export function todoTargetError(phases: readonly UiTodoPhase[], target: TodoTarget, content: string): string | null {
-  const selected = phases[target.phase]?.tasks[target.task];
-  if (!selected || selected.content !== content) return "This task changed. Reopen Tasks before changing it.";
-  const query = content.trim().toLowerCase();
-  if (!query || selected.content.toLowerCase() !== query) {
-    return "This task cannot be selected exactly. Give it a distinct name in OMP before changing it.";
+/**
+ * A text selector is not a task identity. Before replacing the owner's
+ * board, check that every selected row still points to a uniquely named task.
+ * Only then apply the entire selection and normalise the active slot once.
+ */
+export function applyTodoEdit(phases: readonly UiTodoPhase[], edit: TodoEdit): TodoEditResult {
+  if (edit.action === "append") return { ok: true, phases: appendTodo(phases, edit.content) };
+  if (!edit.selection.length || (edit.action === "start" && edit.selection.length !== 1)) {
+    return { ok: false, error: "Select the tasks you want to change." };
   }
-  let matches = 0;
+  const counts = new Map<string, number>();
   for (const phase of phases) {
     for (const task of phase.tasks) {
-      if (task.content.toLowerCase() === query && ++matches > 1) {
-        return "Several tasks have this name. Give them distinct names in OMP before changing one.";
-      }
+      const name = task.content.toLowerCase();
+      counts.set(name, (counts.get(name) ?? 0) + 1);
     }
   }
-  return null;
-}
-
-/**
- * The board right after `action`, the way omp's `/todo` computes it, shown
- * while the command runs; the session's real state replaces it once omp
- * answers. An out-of-range target leaves the board unchanged.
- */
-export function applyTodoAction(phases: readonly UiTodoPhase[], action: TodoAction, target: TodoTarget): UiTodoPhase[] {
-  const next = structuredClone(phases) as UiTodoPhase[];
-  const task: UiTodoTask | undefined = next[target.phase]?.tasks[target.task];
-  if (!task) return next;
-  switch (action) {
-    case "start":
-      for (const other of next.flatMap((phase) => phase.tasks)) {
-        if (other.status === "in_progress") other.status = "pending";
-      }
-      task.status = "in_progress";
-      // A blocked task that is acted on is no longer blocked.
-      delete task.blocker;
-      break;
-    case "done":
-      task.status = "completed";
-      delete task.blocker;
-      break;
-    case "drop":
-      task.status = "abandoned";
-      delete task.blocker;
-      break;
-    case "rm":
-      next[target.phase]!.tasks.splice(target.task, 1);
-      break;
+  const selected = new Set<UiTodoTask>();
+  for (const target of edit.selection) {
+    const task = phases[target.phase]?.tasks[target.task];
+    if (!task || task.content !== target.content || !todoActions(task.status).includes(edit.action)) {
+      return { ok: false, error: "This task changed. Reopen Tasks before changing it." };
+    }
+    const name = task.content.toLowerCase();
+    if (!name || name !== name.trim()) {
+      return { ok: false, error: "This task cannot be selected exactly. Give it a distinct name in OMP before changing it." };
+    }
+    if ((counts.get(name) ?? 0) !== 1) {
+      return { ok: false, error: "Several tasks have this name. Give them distinct names in OMP before changing one." };
+    }
+    selected.add(task);
   }
+
+  const next = phases.map((phase) => {
+    const tasks: UiTodoTask[] = [];
+    for (const task of phase.tasks) {
+      const picked = selected.has(task);
+      if (picked && edit.action === "rm") continue;
+      let status = task.status;
+      if (edit.action === "start" && status === "in_progress") status = "pending";
+      if (picked) {
+        if (edit.action === "start") status = "in_progress";
+        else if (edit.action === "done") status = "completed";
+        else if (edit.action === "drop") status = "abandoned";
+      }
+      tasks.push({ ...task, status });
+    }
+    return { ...phase, tasks };
+  });
   normalize(next);
-  return next;
+  return { ok: true, phases: next };
 }
 
-/** `/todo append <task>`: the last phase, or a new "Todos" one; first letter capitalized; no auto-start. */
-export function appendTodo(phases: readonly UiTodoPhase[], content: string): UiTodoPhase[] {
+/** Match `/todo append`: add to the last phase or a new "Todos" one without starting it. */
+function appendTodo(phases: readonly UiTodoPhase[], content: string): UiTodoPhase[] {
   const text = content.replace(/\s+/g, " ").trim();
-  const next = structuredClone(phases) as UiTodoPhase[];
+  const next = phases.map((phase) => ({ ...phase, tasks: [...phase.tasks] }));
   if (!text) return next;
   let phase = next.at(-1);
   if (!phase) {
     phase = { name: "Todos", tasks: [] };
     next.push(phase);
   }
-  phase.tasks.push({ content: text[0]!.toUpperCase() + text.slice(1), status: "pending" });
+  phase.tasks.push({ content: text.charAt(0).toUpperCase() + text.slice(1), status: "pending" });
   return next;
 }

@@ -34,6 +34,18 @@ impl RetainedBytes for jsonl::SessionMetadata {
     }
 }
 
+impl RetainedBytes for Option<jsonl::PendingToolApproval> {
+    fn retained_bytes(&self) -> usize {
+        self.as_ref().map_or(0, |approval| {
+            approval
+                .tool_call_id
+                .capacity()
+                .saturating_add(approval.tool_name.capacity())
+                .saturating_add(approval.parent_tool_call_id.retained_bytes())
+        })
+    }
+}
+
 impl RetainedBytes for jsonl::usage::UsageTally {
     fn retained_bytes(&self) -> usize {
         let configuration = &self.configuration;

@@ -18,25 +18,23 @@ from two facts:
    refuses rather than guesses.
 2. **A file append is not an event stream.** Tailing a file gives coarse, committed
    content; token-level streaming only exists inside the process that is generating
-   it. Hence several live paths: three token-level producers and one file tail,
+   it. Hence three live paths: two token-level producers and one file tail,
    described below.
 
 ## Shape
 
 One process. `src/bin/omp-pulse/main.rs` builds every module, then runs exactly one
 router task that serializes events onto the client hub. Requests arrive over
-HTTP/WebSocket (`src/server/http.rs`), content arrives from four sources, and
+HTTP/WebSocket (`src/server/http.rs`), content arrives from three sources, and
 everything converges on the hub in `src/server/ws.rs`. Paths in the diagram are
 relative to `src/`.
 
 ```
 phone ──HTTP/WS──> server/http.rs ──> server/ws.rs (hub) ──> phone
-                        │                ▲  ▲  ▲  ▲
-                        │                │  │  │  └── omp/collab.rs  (desktop relay, token level)
-                        │                │  │  └───── omp/bridge.rs  (desktop extension, token level)
+                        │                ▲  ▲  ▲
+                        │                │  │  └───── omp/desktop.rs (desktop link, token level)
                         │                │  └──────── omp/child.rs   (phone-driven, token level)
                         └───────────────>│  sessions/watcher.rs      (file tail, coarse)
-                                         │
               server/delta.rs (wire encoding)   authority/activity.rs (what runs now)
 ```
 
@@ -61,11 +59,10 @@ are handlers). Every file starts with a `//!` header stating its job;
   the Changes tab.
 - **`src/omp/`: driving omp processes.** `child.rs` (and `child/`) is the pool of
   `omp --mode rpc-ui` children the daemon spawns, including the helper extension
-  they load; `collab.rs` (and `collab/`) is the collab guest and the self-hosted
-  relay; `bridge.rs` reads the desktop extension's event stream;
-  `desktop_control.rs` drives desktop model settings; `native_collab.rs` asks omp
-  for collab links; `ui_dialog.rs` builds dialog replies; `autotitle.rs` names new
-  sessions; `ansi.rs` strips terminal escapes.
+  they load; `desktop.rs` (and `desktop/`) is the desktop link every desktop omp's
+  extension dials: its events, subagent rosters and open dialogs in, phone requests,
+  subagent reads/follow-ups and dialog answers out; `ui_dialog.rs` builds dialog
+  replies; `autotitle.rs` names new sessions; `ansi.rs` strips terminal escapes.
 - **`src/sessions/`: omp's session files on disk.** `jsonl.rs` is the only parser
   (with `jsonl/usage.rs` for cost and context tallies); `watcher.rs` tails files as
   they grow; `index.rs` (and `index/`) is the listing index and its memos;
@@ -75,44 +72,44 @@ are handlers). Every file starts with a `//!` header stating its job;
   record; `activity.rs` tracks what runs now; `command_ledger.rs` and
   `receipt_proof.rs` keep durable delivery receipts; `interrupted.rs` records turns
   cut off by an exit or restart.
-- **`src/terminal/`: the laptop's terminals.** `adopt.rs` adopts a TUI already
-  running in kitty, tmux or herdr and adopts an already-sharing Tern omp through
-  its native Collab (`adopt/tern.rs`, which refuses rather than typing) and
-  `linkscrape.rs` reads its collab link;
-  `handoff.rs` moves a conversation into a herdr tab; `herdr_startup.rs` starts
-  herdr safely; `herdr_state.rs` polls herdr's per-pane agent state.
+- **`src/terminal/`: launching conversations on the laptop.** `handoff.rs` opens a
+  conversation in a herdr or Tern (`handoff/tern.rs`) tab under a common `Launcher`
+  trait and closes an idle one through its desktop link; `herdr_startup.rs` starts
+  herdr safely.
+- **`src/plugins/`: sandboxed user plugins.** `manifest.rs` parses and hashes
+  `pulse-plugin.toml`; `registry.rs` discovers plugins and stores approval decisions;
+  `sources.rs` and `actions.rs` run declared host commands with concurrency limits;
+  `skill.rs` installs the `/pulse-plugin` skill.
 - **Top level:** `cli.rs` (the command line), `types.rs` (configuration and the
   shared vocabulary), `paths.rs`, `metrics.rs`, `service.rs` (login service
   install) and `doctor.rs` (self-test).
 - **`src/bin/omp-pulse/`: the binary.** `main.rs` dispatches the CLI, wires
-  `serve` and runs the router task; `term.rs` is the pty host behind
-  `omp-pulse term`.
+  `serve` and runs the router task; `native_publish.rs` is the synchronous Android
+  archive publisher.
 
 Outside `src/`: `web/` is the React client the binary embeds, `mobile/` the Android
 app, `extensions/` the two omp extensions the daemon ships, and `phone-harness/` the
 phone agent's tooling seed.
 
-## The live paths, and why there are four
+## The live paths, and why there are three
 
-- **Desktop bridge** (`src/omp/bridge.rs`, preferred): the desktop omp runs the
-  bundled `extensions/omp-pulse-control.ts`, which streams the same events
-  `omp --mode rpc-ui` prints. The daemon republishes them into the child-event
-  channel, so a laptop turn reaches the phone through the child pipeline unchanged,
-  and phone prompts go back through the extension, which keeps the desktop the only
-  writer.
+- **Desktop link** (`src/omp/desktop.rs`): the desktop omp runs the bundled
+  `extensions/omp-pulse-control.ts`, which dials the daemon over one loopback
+  WebSocket, streams agent events (assistant `message_update`s compressed to source
+  deltas, gated on whether any phone watches the conversation) and open dialogs,
+  and takes phone prompts, settings, subagent reads/follow-ups and dialog answers
+  back over the same socket, keeping the desktop omp the only writer.
 - **Phone-driven** (`src/omp/child.rs`): the phone prompts a session the desktop is
   not holding. The daemon spawns `omp --mode rpc-ui` as a child, and that child's
   event stream is authoritative: token-level, ordered, complete. The pool is capped
   and never stops a busy child to make room.
-- **Desktop relay** (`src/omp/collab.rs`): a TUI already owns the session but runs no
-  bridge-capable extension. The daemon joins that session's collab room as a guest
-  and forwards the host's frames. Without a bridge this is the only way to see
-  desktop typing at token level.
-- **File tail** (`src/sessions/watcher.rs`): no live producer. The session file is
-  the only truth, read incrementally and paged over HTTP.
+- **File tail** (`src/sessions/watcher.rs`): no live producer (or a foreign desktop
+  omp running without the extension). The session file is the only truth, read
+  incrementally and paged over HTTP.
 
-The bridge and relay are described in [desktop-integration.md](desktop-integration.md);
-the child pool, its admission and reaping in [session-state.md](session-state.md#the-child-pool).
+The desktop link and laptop handoff are described in
+[desktop-integration.md](desktop-integration.md); the child pool, its admission and
+reaping in [session-state.md](session-state.md#the-child-pool).
 
 **INVARIANT: the file tail is suppressed only while a child is streaming.** Not
 merely while a child is alive. The user's own prompt row reaches the phone through
@@ -125,21 +122,17 @@ a pill that never appeared.
   spawns an omp process that writes a session: it owns the only `--mode rpc-ui`
   spawn (`ChildManager`'s `spawn`, in `child/spawn.rs`). The other omp
   invocations write no session file: version probes (the drift check in `main.rs`,
-  `doctor.rs`), the one-shot `omp -p --no-session` title request in `autotitle.rs`,
-  the `omp collab list|link --json` queries in `native_collab.rs`, and `term.rs`,
-  which launches the user's own TUI under a daemon-owned pty. The laptop handoff
-  spawns no omp itself: it asks herdr to start the user's TUI, after our child has
-  exited.
+  `doctor.rs`) and the one-shot `omp -p --no-session` title request in
+  `autotitle.rs`. The laptop handoff spawns no omp itself: it asks herdr or Tern to
+  start the user's TUI, after our child has exited.
 - Nothing at all writes a session JSONL file. Fresh sessions from `/api/new`
   materialize when the child first writes, which is why that endpoint is lazy and a
   phone list can 404 a path it just created.
 - Nothing except the `http` module (`src/server/http.rs` and its parts) speaks
   HTTP, and nothing except `src/server/ws.rs` holds a client socket. A module that
   wants to reach a phone publishes an event.
-- Nothing except the `collab` module (`src/omp/collab.rs` and its parts) knows the
-  collab wire protocol or its AES-256-GCM envelope; nothing except
-  `src/server/delta.rs` knows the delta format; nothing except the `jsonl` module
-  (`src/sessions/jsonl.rs` and its parts) parses a session file.
+- Nothing except `src/server/delta.rs` knows the client delta format; nothing except
+  the `jsonl` module (`src/sessions/jsonl.rs` and its parts) parses a session file.
 - `src/types.rs` is the shared vocabulary. It imports `std`, `serde` and
   `crate::paths` (for `Paths`), and names one more crate type by path:
   `authority::session_state::SourceStamp`, the producer stamp a `ChildEvent`
@@ -150,48 +143,42 @@ a pill that never appeared.
 - There is no runtime read of `public/` outside `src/server/assets.rs`: the web app
   is compiled in. `--public-dir` overrides it for development only, and `assets.rs`
   is the single place that consults the override.
-- Process-wide mutable state is NOT absent: there are 94 statics across 25 modules
+- Process-wide mutable state is NOT absent: there are 81 statics across 22 modules
   (counted over every file of a module, tests included), and pretending otherwise
   would mislead. They fall into six categories, and a new one should fit an existing
   category or justify itself:
   1. **Caches keyed by content, path or file identity.** `index.rs` (the listing
      index, the lock that coalesces cold scans, and the snippet, metadata, model,
-     activity and per-file usage memos behind the cost and context meters),
+     activity, pending-approval and per-file usage memos behind the cost and context meters),
      `jsonl.rs` (the session tree keyed by path+len+mtime, so scrolling a 44 MB
      file back does not re-parse it: measured 105 ms cold against 17 µs cached, and
      a header memo), `assets.rs` (the embedded tree and the development override),
      `child.rs` (command catalogues keyed by cwd, mirrored on disk, plus the
      per-key gate that makes concurrent misses share one fetch),
-     `child/extension.rs` (the content-hashed extension file name),
-     `collab/transcript.rs` (a connection prefix), `adopt.rs` (the newest-herdr
-     choice keyed by install path+mtime), `http.rs` (the prebuilt heartbeat
-     frame) and `plugins/sources.rs` (the latest reading of each declared plugin
-     source, keyed by plugin id, plugin hash and source id, so one command run
-     serves every device for its interval).
+     `child/extension.rs` (the content-hashed extension file name), `http.rs`
+     (the prebuilt heartbeat frame), `omp/admin` (omp's bundled agent definitions,
+     unpacked once per omp binary), and `plugins/sources.rs` (the latest reading of
+     each declared plugin source, keyed by plugin id, plugin hash and source id, so
+     one command run serves every device for its interval).
   2. **Short-lived dedup, debounce and per-turn holding maps.** `http.rs` (recent
-     `/api/new` calls, owner verdicts, adoption attempts, the per-chat gates that
-     keep a held send ahead of later ones), `autotitle.rs` (sessions with a title
-     request in flight), `push.rs` (the per-(kind, session) notification debounce,
-     the last assistant reply held between `message_end` and the `agent_end` that
-     turns it into the notification body, aborted and failed turns),
-     `adopt.rs` (submit cooldown) and `handoff.rs` (the sessions mid-move).
-  3. **Process-lifetime registries.** `collab.rs` (link registries, the weak
-     collab and relay manager handles, through which a tapped room gets the same
-     write path a guest attach does, the pending-dialog store a phone with no socket
-     is replayed from, the answers held while the desktop's link is reconnecting and
-     the wake that parks their expiry sweep while none are held,
-     the per-session desktop-link state the phone's badge reads, and the session
-     authority handle and active source stamps), `bridge.rs` (the pid→session link
-     registry and its reconcile wake: the truth the bridged desktops report about
-     themselves), `activity.rs` (the live activity map with its hub, authority
-     handle and notification wake: one small entry per working session, removed at
-     turn end), `index.rs` (the listing socket hub, refresh notification and
-     discovery flag), `interrupted.rs` (the in-flight turn journal),
-     `ui_dialog.rs` (a phone child's typed `ask` answers held until its last
-     question) and `herdr_state.rs` (herdr's pane→status snapshot polled at 1 s, a
-     registry of herdr's view rather than ours, its change wake, and the answers
-     the phone has typed into each pane's current multi-question `ask`, the only
-     record of which question the laptop is on until omp writes the result).
+     `/api/new` calls, owner verdicts, the per-chat gates that keep a held send
+     ahead of later ones), `autotitle.rs` (sessions with a title request in flight),
+     `push.rs` (the per-(kind, session) notification debounce, the last assistant
+     reply held between `message_end` and the `agent_end` that turns it into the
+     notification body, aborted and failed turns), `handoff.rs` (the sessions
+     mid-move) and `http/control.rs` (sessions whose slash-command compaction is still
+     waiting for omp's completion signal).
+  3. **Process-lifetime registries.** `desktop.rs` (the pid→session link registry
+     with each link's notices, open dialogs, subagent roster and watch state, plus
+     the wake that lets a request wait out an owner's reconnect: the truth the
+     linked desktops report about themselves), `activity.rs` (the live activity map
+     with its hub, authority handle and notification wake: one small entry per
+     working session, removed at turn end), `index.rs` (the listing socket hub,
+     refresh notification and discovery flag), `interrupted.rs` (the in-flight turn
+     journal) and `ui_dialog.rs` (a phone's typed `ask` answers held until its last
+     question, and how many questions of each session's current `ask` the phone has
+     answered: the only record of which question the owner is on until omp writes
+     the result).
   4. **Locks and gates that make a multi-step operation atomic.** `http` (the
      lock in `http/socket.rs` that makes a socket's attach and the last socket's
      detach-and-unwatch one step, and the one in `http/dialog.rs` that keeps a
@@ -200,20 +187,22 @@ a pill that never appeared.
      [io-bounds.md](io-bounds.md)), `handoff.rs` (the lock that serializes moves so
      two taps cannot both take a workspace's last tab), `http/providers.rs` (the
      one `omp login` allowed at a time, machine-wide, since omp's credential store
-     is per user), `plugins/registry.rs` (the lock that makes a plugin decision's
-     read-modify-write of `plugins.json` one step), `plugins/sources.rs` (the
-     daemon-wide limit on plugin source and action commands running at once),
-     `plugins/actions.rs` (the plugins with a host action running, so one
-     plugin runs one action at a time), and the test-only environment locks in
-     `paths.rs` and `collab.rs`.
-  5. **Diagnostics and compiled regexes.** `metrics.rs`, `linkscrape.rs`, and the
-     boot timestamp in `index.rs`.
+     is per user), `omp/admin` (a bound of three concurrent omp CLI processes, one
+     unpack and one plugin write at a time, and a write gate per editable setting so
+     two phones cannot interleave a read-merge-write of a record),
+     `plugins/registry.rs` (the lock that makes a plugin decision's read-modify-write
+     of `plugins.json` one step), `plugins/sources.rs` (the daemon-wide limit on
+     plugin source and action commands running at once), `plugins/actions.rs` (the
+     plugins with a host action running, so one plugin runs one action at a time),
+     and the test-only environment lock in `paths.rs`.
+  5. **Diagnostics and compiled regexes.** `metrics.rs`, `jsonl/ask_form.rs`, and
+     the boot timestamp in `index.rs`.
   6. **Unique identities.** The provider sign-in generation in `http/providers.rs`
-     (so a poll never reads a newer sign-in as its own); counters for temporary-file names (`herdr_startup.rs`,
-     `child/spawn.rs`, `child/extension.rs`, `http/export.rs`,
-     `http/files/file_write.rs`), producer generations and binding epochs
-     (`bridge.rs`, `collab.rs`), request IDs (`collab/transcript.rs`) and test
-     fixtures (including the scratch-folder counter in `plugins/testkit.rs`).
+     (so a poll never reads a newer sign-in as its own); counters for temporary-file
+     names (`herdr_startup.rs`, `child/spawn.rs`, `child/extension.rs`,
+     `http/export.rs`, `http/files/file_write.rs`), producer generations and binding
+     epochs (`desktop.rs`), RPC request IDs (`desktop/rpc.rs`) and test fixtures
+     (including the scratch-folder counter in `plugins/testkit.rs`).
 
 ## Back-pressure, which is where the subtlety lives
 
@@ -252,12 +241,11 @@ layer can prove ownership the daemon refuses to spawn a writer.
 
 ## Platform gating
 
-`src/bin/omp-pulse/term.rs` compiles only on Unix: raw parent stdin, `TIOCGWINSZ` and
-`SIGWINCH` have no Windows equivalent, so `main.rs` supplies a stub module there.
-Native collab discovery runs on all platforms. The terminal-control fallback in
-`src/terminal/adopt.rs` is unreachable on Windows but stays compiled so the
-cross-check catches platform drift, including the past macOS `ProcFdinfo`/`Clone`
-FFI break.
+`src/authority/guard.rs` compiles its open-file inspection per OS (`/proc` on Linux,
+`libproc` on macOS, absent on Windows); `src/service.rs` generates the login-service
+definition for systemd, launchd or Task Scheduler; `src/bin/omp-pulse/native_publish.rs`
+compiles its `renameat2` publisher on Linux and returns an explicit unsupported
+error elsewhere. The cross-check catches platform drift across all of them.
 
 ## What is deliberately not done
 
@@ -277,8 +265,8 @@ FFI break.
   (stop, interrupted, mid-turn delivery) and the daemon's pool of omp children.
 - [delivery.md](delivery.md): command ledger, receipts and receipt binding, device
   enrolment, browser and Android outboxes, drafts and migration.
-- [desktop-integration.md](desktop-integration.md): desktop bridge, collab relay,
-  desktop control, laptop handoff and herdr.
+- [desktop-integration.md](desktop-integration.md): desktop link, desktop control,
+  subagent transcripts and follow-ups, and laptop handoff (herdr and Tern).
 - [dialogs-and-controls.md](dialogs-and-controls.md): `ask` dialogs on both
   transports, finding blocked conversations, and the phone controls (plan mode,
   Go here, labels, `!!`).

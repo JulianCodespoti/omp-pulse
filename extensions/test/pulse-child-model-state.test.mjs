@@ -12,7 +12,7 @@ function fixture(sessionMethods = {}) {
   install({
     pi: { AgentRegistry: { global: () => ({ get: () => ({ session }) }) } },
     on(name, handler) { handlers.set(name, handler); },
-    registerCommand() {},
+    registerCommand() { },
     appendEntry(customType, data) { entries.push({ type: 'custom', id: `entry-${entries.length}`, timestamp: '2026-10-25T10:00:01Z', customType, data: structuredClone(data) }); },
   });
   const ctx = {
@@ -82,4 +82,15 @@ test('child owner journals the native fallback reason without inventing restorat
   f.setBranch(f.entries);
   await f.event('session_tree');
   assert.deepEqual(f.receipts.at(-1).data.modelFallback, durable, 'returning to the fallback branch restores its exact receipt');
+});
+
+test('clearing context forgets the previous model fallback without changing the selected reasoning', async () => {
+  const f = fixture();
+  const event = { type: 'retry_fallback_applied', from: 'local/first', to: 'local/second', role: 'default', reason: 'provider busy' };
+  await f.event('retry_fallback_applied', event);
+  f.entries.push({ type: 'reset_boundary' });
+  await f.event('session_clear', { type: 'session_clear' });
+  assert.deepEqual(f.receipts.at(-1).data, { configuredThinkingLevel: 'auto', modelFallback: null });
+  await f.event('retry_fallback_applied', event);
+  assert.equal(f.receipts.at(-1).data.modelFallback.entryId, 'entry-2');
 });

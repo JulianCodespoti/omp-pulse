@@ -157,7 +157,7 @@ Other guides: [deploying](docs/contributing/deploying.md) to your own daemon,
 - Every `src/**/*.rs` starts with a `//!` header. `docs/internals/modules.md` is
   generated from those headers: run `scripts/docs/codemap.sh` after changing one.
 - British/neutral English in user-facing strings, no emoji.
-- Never log tokens, collab links, push endpoints or session content.
+- Never log tokens, push endpoints or session content.
 
 ## Pull requests
 

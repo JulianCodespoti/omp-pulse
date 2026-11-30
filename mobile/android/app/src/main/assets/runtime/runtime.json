@@ -1,6 +1,14 @@
 {
   "schema": 1,
-  "packages": ["libstdc++", "bash", "git", "curl", "ca-certificates", "python3", "openssh-client"],
+  "packages": [
+    "libstdc++",
+    "bash",
+    "git",
+    "curl",
+    "ca-certificates",
+    "python3",
+    "openssh-client"
+  ],
   "abis": {
     "arm64-v8a": {
       "alpineRepo": "https://dl-cdn.alpinelinux.org/alpine/v3.24",
@@ -15,11 +23,11 @@
         "bytes": 4028030
       },
       "omp": {
-        "version": "v18.10.4",
-        "url": "https://github.com/can1357/oh-my-pi/releases/download/v18.10.4/omp-linux-musl-arm64",
+        "version": "v19.1.0",
+        "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.1.0/omp-linux-musl-arm64",
         "mirrors": [],
-        "sha256": "1ac115ea466876fcaa647b65cb152725ba64c3c6b198a304633b20bb1e44ef72",
-        "bytes": 230166448
+        "sha256": "c687150d5aabadf0622372b2bf8e6ff81692131ff70fc9c754ccdcb29fff5ace",
+        "bytes": 250027112
       }
     }
   }

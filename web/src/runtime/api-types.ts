@@ -133,7 +133,6 @@ export interface SessionState {
   autoRetryEnabled?: boolean;
   fastModeEnabled?: boolean;
   fastModeActive?: boolean;
-  collabAttached?: boolean;
   // omp's ContextUsage is {tokens, contextWindow, percent}
   // (extensibility/extensions/types.ts:370). `usedTokens`/`maxTokens` were
   // invented here and are permanently undefined.

@@ -114,7 +114,7 @@ pub fn init(
 pub fn snapshot() -> Vec<(String, Value)> {
     lock()
         .iter()
-        .filter(|(path, _)| !crate::omp::bridge::is_idle(path))
+        .filter(|(path, _)| !crate::omp::desktop::is_idle(path))
         .map(|(path, e)| (path.clone(), e.now.to_json()))
         .collect()
 }
@@ -124,7 +124,7 @@ pub fn snapshot() -> Vec<(String, Value)> {
 /// daemon's own turn clock and tool count instead of inventing them from the
 /// moment the phone connected (the reported "random" turn timer).
 pub fn current(session: &str) -> Value {
-    if crate::omp::bridge::is_idle(session) {
+    if crate::omp::desktop::is_idle(session) {
         return Value::Null;
     }
     lock().get(session).map_or(Value::Null, |e| e.now.to_json())
@@ -171,7 +171,7 @@ pub fn observe(session: &str, event: &Value) {
     }
     // A delayed token cannot resurrect a finished bridge turn; disconnect
     // evidence, however, must preserve its last-known state.
-    if crate::omp::bridge::is_idle(session) && !bridge_lost {
+    if crate::omp::desktop::is_idle(session) && !bridge_lost {
         end(session);
         return;
     }
@@ -333,7 +333,7 @@ fn flush_dirty() -> bool {
         map.retain(|path, entry| {
             // Also heal already-retained activity without waiting for another
             // token or reconnect. Unknown owners and long live tools stay put.
-            if crate::omp::bridge::is_idle(path) {
+            if crate::omp::desktop::is_idle(path) {
                 due.push((path.clone(), Value::Null));
                 return false;
             }

@@ -17,9 +17,6 @@ fn command_output_is_gathered_from_exact_binding() {
             binding_epoch: 1,
             pid: Some(pid),
             process_start: None,
-            peer_id: None,
-            room_id: None,
-            can_write: None,
         },
         sequence: 1,
     };
@@ -104,7 +101,7 @@ async fn user_bash_has_no_deadline_and_the_wait_does_not_overflow() {
 /// run against real fields without an omp process. Needs a tokio runtime.
 #[cfg(unix)]
 pub(super) fn stand_in_child() -> Arc<Child> {
-    let mut proc = tokio::process::Command::new("cat")
+    let proc = tokio::process::Command::new("cat")
         // Configuration tests temporarily clear the process-wide PATH.
         .env("PATH", env!("PATH"))
         .stdin(Stdio::piped())
@@ -112,6 +109,11 @@ pub(super) fn stand_in_child() -> Arc<Child> {
         .kill_on_drop(true)
         .spawn()
         .expect("spawn cat as a stand-in child");
+    stand_in_child_process(proc)
+}
+
+#[cfg(unix)]
+pub(super) fn stand_in_child_process(mut proc: TokioChild) -> Arc<Child> {
     let stdin = proc.stdin.take().expect("piped stdin");
     let pid = proc.id().map(|p| p as i32).unwrap_or(0);
     Arc::new(Child {
@@ -144,6 +146,7 @@ pub(super) fn stand_in_child() -> Arc<Child> {
         context_percent: Mutex::new(None),
         gate: Mutex::new(ChildGate::default()),
         pending_ui: Mutex::new(HashMap::new()),
+        boot_failure: OnceLock::new(),
         dialog_scope: Mutex::new(None),
         ask_call: Mutex::new(None),
         tree_cancel: Mutex::new(TreeCancellation::default()),
@@ -186,4 +189,56 @@ fn background_work_counts_until_settled_or_stale() {
     assert!(!background_pending(1_000, 1_000 + BACKGROUND_WORK_MAX_MS));
     // Clock skew never reads as stale.
     assert!(background_pending(9_000, 1_000));
+}
+
+pub(super) fn fixture_manager() -> ChildManager {
+    // Admission and routing fixtures never start maintenance or real omp.
+    let root = std::env::temp_dir().join(format!("pulse-child-test-{}", std::process::id()));
+    let config = crate::types::Config {
+        host: "127.0.0.1".into(),
+        port: 0,
+        sessions_root: root.join("sessions"),
+        omp_bin: root.join("no-transport-executable"),
+        public_dir: None,
+        token_hash: None,
+        max_children: 2,
+        push_store_path: root.join("push.json"),
+        vapid_path: root.join("vapid.json"),
+        state_dir: root.join("state"),
+        home: root.clone(),
+        watch_interval_ms: 250,
+        ws_queue_cap: 4,
+        ws_queue_bytes: 1 << 20,
+        child_idle_secs: 900,
+        child_unwatched_secs: 300,
+        child_rss_mb: 0,
+        child_lean_js: false,
+        prewarm_on_attach: false,
+        owner_cache_ms: 3000,
+        ws_deflate_min: 4096,
+        paths: Arc::new(crate::paths::Paths::default()),
+        asr_python: None,
+        asr_model_dir: None,
+        asr_threads: 1,
+        terminal: crate::types::TerminalPreference::Auto,
+    };
+    ChildManager {
+        config: Arc::new(config),
+        tx: tokio::sync::broadcast::channel(8).0,
+        children: Arc::new(Mutex::new(HashMap::new())),
+        opening: Arc::new(Mutex::new(HashMap::new())),
+        occupied: Arc::new(AtomicUsize::new(0)),
+        physical: Arc::new(registered::Registry::new()),
+        admission: Mutex::new(()),
+        retarget_lock: AsyncMutex::new(()),
+        next_id: AtomicU64::new(0),
+        next_source_id: AtomicU64::new(1),
+        shutting_down: AtomicBool::new(false),
+        viewers: std::sync::OnceLock::new(),
+        work_children: Arc::new(Mutex::new(Vec::new())),
+        extra_work: Arc::new(AtomicUsize::new(0)),
+        busy_wake: Arc::new(Notify::new()),
+        busy_rx: tokio::sync::watch::channel(BusyState::default()).1,
+        child_added: Notify::new(),
+    }
 }

@@ -453,3 +453,17 @@ test("a window with an unknown forward cursor still reseeds from the tail", asyn
   assert.equal(f.reads[0].after, undefined);
   assert.equal(f.reads[0].before, undefined, "the tail page");
 });
+
+test("applyTailPage preserves an already-painted expanded warm window when the authoritative tail matches its suffix", () => {
+  const f = fixture({ cap: 50, atBottom: true, initial: ["u1", "u2", "u3", "u4", "u5", "u6"], cursor: 20 });
+  // Simulate warm-painting a 6-row cached window with older cursor 20, then receiving a 2-row authoritative tail ["u5", "u6"] with cursor 80.
+  const currentMsgs = f.store.getState().messages;
+  const suffixKey = `${currentMsgs[currentMsgs.length - 1].id}:2:0`;
+  f.controller.applyTailPage(page(["u5", "u6"], 80), suffixKey, 20);
+  assert.deepEqual(
+    ids(f.store),
+    ["u1", "u2", "u3", "u4", "u5", "u6"],
+    "must keep the 6-row warm window instead of shrinking back to 2 rows and forcing LoadEarlier to cascade again",
+  );
+  assert.equal(f.store.getState().historyCursor, 20, "retains the older cursor covering the expanded warm window");
+});

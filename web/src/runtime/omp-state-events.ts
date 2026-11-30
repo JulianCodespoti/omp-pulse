@@ -24,13 +24,12 @@ export interface StateEventFollowUp {
 const NOTICE_TONES: Record<string, StateNotice["tone"]> = { info: "info", warning: "warn", error: "error" };
 
 /**
- * omp announces some of its own bookkeeping as notices: tool-device mounts
- * ("xd://: mounted mcp__phone_act, …", source `xdev`) and the prewalk model
- * router's arm/switch chatter (source `prewalk`). They name internals the
- * user never asked about, so the phone drops them. Older omp builds send no
- * `source`, hence the message-shape fallback for the mount line.
+ * Tool mounting (legacy `xdev`, now `toolCommands`) and the prewalk model
+ * router's arm/switch chatter are bookkeeping, not notices the user needs.
+ * Don't suppress by tool name: `source: "task"` is how auto-parallel sends
+ * the requested suggestion. Old mounts can lack a source.
  */
-const INTERNAL_NOTICE_SOURCES: Record<string, true> = { xdev: true, prewalk: true };
+const INTERNAL_NOTICE_SOURCES: Record<string, true> = { xdev: true, toolCommands: true, prewalk: true };
 const MOUNT_NOTICE = /^[a-z][a-z0-9+.-]*:\/\/: (?:un)?mounted /i;
 
 export function isInternalNotice(event: Record<string, unknown>, message: string): boolean {

@@ -1,47 +1,57 @@
-import { useEffect, useState, type JSX } from "react";
+import { useEffect, useRef, useState, type JSX } from "react";
 
 import { useTranscriptViewport } from "@/components/ai-elements/transcript-viewport";
-import { markdownReady } from "@/components/markdown";
+import { isMarkdownLoaded, markdownReady } from "@/components/markdown";
 
 /** The longest a chat stays hidden behind its opening: a slow open shows what it has. */
 export const REVEAL_MAX_MS = 800;
-/** Opens faster than this show nothing in between: a skeleton that flashes away reads as flicker. */
-const SKELETON_AFTER_MS = 150;
-/** "Pinned" for the reveal: the newest message is on screen to within this. */
+/**
+ * Warm/hot opens settle in 2 rAFs (~32 ms) and never show a skeleton. Any open
+ * still assembling past ~120 ms (cold Tailscale open or tool-heavy multi-page
+ * fill) immediately shows the full-height 4-turn skeleton until geometry settles.
+ */
+const SKELETON_AFTER_MS = 120;
 const PINNED_PX = 16;
 
 /**
- * Hides a chat's transcript until its newest screenful is ready, then shows it
- * at once, so an opened chat is never seen being assembled (plain text swapped
- * for rich markdown, rows arriving, the view travelling to the end). The scroll
- * target is not discovered here: the viewport opens at the end inside its first
- * measurement (transcript-viewport.tsx). This only decides when to show it.
+ * Hides a chat's transcript until its newest screenful is ready and its layout
+ * geometry has stopped shifting, then shows it at once (or crossfades over
+ * 120 ms when the skeleton was shown), so an opened chat is never seen being
+ * assembled (plain text swapped for rich markdown, composer/chip resizes, rows
+ * arriving, or the view travelling to the end).
  *
- * Revealed when the rows have arrived, the markdown layer is loaded and the view
- * is at the end, or after REVEAL_MAX_MS whatever is missing (an unreachable
- * computer must show "Opening session…" and the pill, not a skeleton forever).
- * Once revealed for a conversation it stays revealed.
+ * Revealed when the rows have arrived, the markdown layer is loaded, the view
+ * is at the end AND `scrollHeight`/`clientHeight` match across two consecutive
+ * frames, or after REVEAL_MAX_MS whatever is missing.
  */
 export function OpenReveal({
   rowsReady,
+  hasEarlier = false,
   revealed,
   onReveal,
 }: {
   /** The history read has answered: rows exist, or the chat is known to be empty. */
   rowsReady: boolean;
+  /** Older pages exist on disk (`historyCursor !== null || evictedTop !== null`). */
+  hasEarlier?: boolean;
   revealed: boolean;
-  onReveal: () => void;
+  onReveal: (options?: { fade: boolean }) => void;
 }): JSX.Element | null {
   const viewport = useTranscriptViewport();
-  const [markdown, setMarkdown] = useState(false);
+  const [markdown, setMarkdown] = useState(isMarkdownLoaded);
   const [skeleton, setSkeleton] = useState(false);
+  const skeletonShownRef = useRef(false);
 
   useEffect(() => {
     if (revealed) return;
+    skeletonShownRef.current = false;
     let live = true;
-    void markdownReady().then(() => { if (live) setMarkdown(true); });
-    const cap = window.setTimeout(onReveal, REVEAL_MAX_MS);
-    const skeletonTimer = window.setTimeout(() => setSkeleton(true), SKELETON_AFTER_MS);
+    if (!markdown) void markdownReady().then(() => { if (live) setMarkdown(true); });
+    const cap = window.setTimeout(() => onReveal({ fade: skeletonShownRef.current }), REVEAL_MAX_MS);
+    const skeletonTimer = window.setTimeout(() => {
+      skeletonShownRef.current = true;
+      setSkeleton(true);
+    }, SKELETON_AFTER_MS);
     return () => {
       live = false;
       window.clearTimeout(cap);
@@ -51,29 +61,61 @@ export function OpenReveal({
 
   useEffect(() => {
     if (revealed || !rowsReady || !markdown) return;
-    // Two frames: the rows' layout and the viewport's pin land inside them.
-    let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(function check() {
-        if (viewport.distanceFromBottom() <= PINNED_PX || !viewport.isFollowing()) onReveal();
-        else frame = requestAnimationFrame(check);
-      });
+    let lastGeometry = "";
+    let stableFrames = 0;
+    let frame = requestAnimationFrame(function check() {
+      const el = viewport.scrollRef.current;
+      const pinned = viewport.distanceFromBottom() <= PINNED_PX || !viewport.isFollowing();
+      // Tool-heavy sessions fold 20 entries into 1–3 collapsed rows shorter
+      // than the viewport while `LoadEarlier` immediately chains older pages.
+      // Wait until the viewport has overflowed (or no older pages remain) so
+      // the reader never sees the screen jump 3–4 times as pages fill it in.
+      const screenFilled = !hasEarlier || !el || el.scrollHeight > el.clientHeight + 4;
+      const geometry = el ? `${Math.round(el.scrollHeight)}:${Math.round(el.clientHeight)}` : "none";
+      if (pinned && screenFilled && geometry === lastGeometry) {
+        stableFrames += 1;
+      } else {
+        stableFrames = pinned && screenFilled ? 1 : 0;
+        lastGeometry = geometry;
+      }
+      if (stableFrames >= 2) {
+        onReveal({ fade: skeletonShownRef.current });
+      } else {
+        frame = requestAnimationFrame(check);
+      }
     });
     return () => cancelAnimationFrame(frame);
-  }, [revealed, rowsReady, markdown, viewport, onReveal]);
+  }, [revealed, rowsReady, hasEarlier, markdown, viewport, onReveal]);
 
   if (revealed || !skeleton) return null;
   return (
     <div
       aria-hidden
       data-testid="chat-opening-skeleton"
-      className="pointer-events-none absolute inset-x-0 bottom-[calc(var(--composer-height,7rem)+1rem)] mx-auto flex w-full max-w-[48rem] flex-col gap-4 px-4"
+      className="pointer-events-none absolute inset-x-0 top-0 bottom-[calc(var(--composer-height,7rem)+1rem)] mx-auto flex w-full max-w-[48rem] flex-col justify-between overflow-hidden pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+4.5rem)]"
     >
-      <span className="ml-auto h-9 w-3/5 rounded-2xl bg-surface-2" />
-      <span className="h-3.5 w-4/5 rounded-sm bg-surface-2" />
-      <span className="h-3.5 w-2/3 rounded-sm bg-surface-2" />
-      <span className="h-3.5 w-3/4 rounded-sm bg-surface-2" />
-      <span className="ml-auto h-9 w-2/5 rounded-2xl bg-surface-2" />
-      <span className="h-3.5 w-3/5 rounded-sm bg-surface-2" />
+      <div className="flex flex-col gap-3">
+        <span className="ml-auto h-9 w-3/5 rounded-xl bg-surface-2" />
+        <span className="h-3.5 w-11/12 rounded-sm bg-surface-2" />
+        <span className="h-3.5 w-3/4 rounded-sm bg-surface-2" />
+        <span className="h-3.5 w-4/5 rounded-sm bg-surface-2" />
+      </div>
+      <div className="flex flex-col gap-3">
+        <span className="ml-auto h-9 w-2/5 rounded-xl bg-surface-2" />
+        <span className="h-3.5 w-5/6 rounded-sm bg-surface-2" />
+        <span className="h-3.5 w-2/3 rounded-sm bg-surface-2" />
+        <span className="h-3.5 w-3/4 rounded-sm bg-surface-2" />
+      </div>
+      <div className="flex flex-col gap-3">
+        <span className="ml-auto h-9 w-7/12 rounded-xl bg-surface-2" />
+        <span className="h-3.5 w-4/5 rounded-sm bg-surface-2" />
+        <span className="h-3.5 w-3/5 rounded-sm bg-surface-2" />
+      </div>
+      <div className="flex flex-col gap-3">
+        <span className="ml-auto h-9 w-1/2 rounded-xl bg-surface-2" />
+        <span className="h-3.5 w-5/6 rounded-sm bg-surface-2" />
+        <span className="h-3.5 w-3/5 rounded-sm bg-surface-2" />
+      </div>
     </div>
   );
 }

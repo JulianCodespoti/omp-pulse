@@ -61,6 +61,7 @@ fn test_config() -> SharedConfig {
         prewarm_on_attach: false,
         owner_cache_ms: 3000,
         ws_deflate_min: 4096,
+        terminal: crate::types::TerminalPreference::Auto,
     })
 }
 

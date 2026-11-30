@@ -42,7 +42,7 @@ const streamingFrames = (content) => [
   ev({ type: "agent_start" }),
   ev({ type: "message_start", message: { role: "assistant", responseId: "cap-r1", content } }),
 ];
-const ASK = (extra) => ev({ type: "collab_ui_request", request: { reqId: 7, prompt: "Which retry budget should the webhook client use?", ...extra } });
+const ASK = (extra) => ev({ type: "extension_ui_request", id: "capture-dialog-7", title: "Which retry budget should the webhook client use?", ...extra });
 // omp >= 18.18.3 asks with one HTML form; over RPC it arrives field by field
 // as plain select/input dialogs while the `ask` tool call is still running.
 const ASK_FORM_FRAMES = (dialog) => [
@@ -138,6 +138,10 @@ const USAGE_STUB = { method: "POST", path: "/api/command", body: { ok: true, out
 /** get_state with every field the Session settings sheet can show (the default stub omits auto-retry and slow mode). */
 const FULL_STATE = { ok: true, data: { model: { provider: "anthropic", id: "claude-opus-4-1", name: "Claude Opus 4.1" }, thinkingLevel: "medium", isStreaming: false, steeringMode: "one-at-a-time", followUpMode: "one-at-a-time", interruptMode: "immediate", autoCompactionEnabled: true, autoRetryEnabled: true, fastModeEnabled: false, slowModeSupported: true, slowModeEnabled: false, contextUsage: { percent: 34, tokens: 68_000, contextWindow: 200_000 }, messageCount: 84, queuedMessageCount: 0 } };
 const stateStub = (extra) => ({ method: "POST", path: "/api/rpc", rpc: "get_state", ...extra });
+const CONTROLS = { ok: true, data: { cost: { spent: 0.42, warnCost: 2, maxCost: 5 }, advisor: { enabled: false, status: "Advisor is disabled." }, prewalk: null, cacheWarming: "idle" } };
+const controlsStub = (extra) => ({ method: "POST", path: "/api/rpc", rpc: "get_session_controls", ...extra });
+const usdSetting = (key, label, value) => ({ key, value, source: value === null ? "default" : "global", schema: { type: "number", label, description: "", projectScope: false } });
+const OMP_CONFIG_STUB = { method: "GET", path: "/api/omp/config", body: { ok: true, settings: [usdSetting("session.warnCost", "Warn at", null), usdSetting("session.maxCost", "Stop at", 10)] } };
 const modelsStub = (extra) => ({ method: "POST", path: "/api/rpc", rpc: "get_available_models", ...extra });
 async function focusComposer(ui) {
   await ui.chat();
@@ -840,7 +844,7 @@ export const RECIPES = [
       await ui.el("[data-testid='composer-stop-btn']"); await ui.el("[data-testid='turn-footer'][data-state='running']");
     } },
   { id: "chat-laptop-ask", group: "Live turn", title: "Laptop question (desktop ask)",
-    note: "the desktop omp is blocked on `ask`: no daemon/collab dialog exists, so the answer sheet must open by itself",
+    note: "the desktop omp is blocked on `ask`: when only listing metadata is loaded, the answer sheet opens from pendingAsk",
     setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [
       { method: "GET", path: "/api/awaiting", body: { ok: true, sessions: [env.path(MAIN)] } },
       env.listingStub((r) => r.title?.includes(MAIN) ? { status: "waiting", live: true, bridge: true, pendingAsk: { id: "toolu_capture", index: 0, total: 2, question: "Where should the new herdr binary go?", options: ["~/.local/bin/herdr", "Wait for the next release"], recommended: 0 } } : null),
@@ -852,19 +856,7 @@ export const RECIPES = [
       { method: "GET", path: "/api/awaiting", body: { ok: true, sessions: [env.path(MAIN)] } },
       env.listingStub((r) => r.title?.includes(MAIN) ? { status: "waiting", live: true, bridge: true, pendingAsk: { id: "toolu_capture_form", index: 0, total: 1, form: true, question: "Which failures should retry?", options: [] } } : null),
     ] }),
-    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='track-strip'] [data-testid='collab-banner']"); await ui.el("[data-testid='answer-sheet'] [data-testid='answer-form']"); await ui.text("Which failures should retry?"); } },
-  { id: "chat-collab-question-answered", group: "Live turn", title: "Desktop question answered through collab",
-    note: "the listing still says waiting (herdr and the poll lag), but a collab room delivers the questions: no laptop answer sheet may pop up on the form's first question",
-    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [
-      { method: "GET", path: "/api/awaiting", body: { ok: true, sessions: [env.path(MAIN)] } },
-      env.listingStub((r) => r.title?.includes(MAIN) ? { status: "waiting", live: true, bridge: true, shared: true, pendingAsk: { id: "toolu_collab", index: 0, total: 1, question: "Which failures should retry?", options: ["Server errors", "Timeouts"] } } : null),
-    ] }),
-    run: async (ui) => {
-      await ui.chat(); await ui.socket("chat");
-      await ui.frames("chat", [ev({ type: "collab_link_state", state: "attached" })]);
-      await ui.sleep(2500);
-      if (await ui.page.$("[data-testid='answer-sheet']")) throw new Error("the laptop answer sheet opened in a collab-delivered session");
-    } },
+    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='track-strip'] [data-testid='question-banner']"); await ui.el("[data-testid='answer-sheet'] [data-testid='answer-form']"); await ui.text("Which failures should retry?"); } },
   { id: "live-tool-running", group: "Live turn", title: "Tool running with live output",
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),
     run: async (ui) => {
@@ -885,19 +877,19 @@ export const RECIPES = [
     } },
   // The question is the shared BottomSheet: it opens on arrival, and closing
   // it leaves a "Question" chip in the track strip to reopen it.
-  { id: "live-collab-choice", group: "Live turn", title: "Desktop question: choice",
+  { id: "live-desktop-choice", group: "Live turn", title: "Desktop question: choice",
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),
-    run: async (ui) => { await ui.chat(); await ui.socket("chat"); await ui.frames("chat", [ASK({ kind: "choice", options: ["3 attempts", "5 attempts (Recommended)", "No retries"].map((label) => ({ label, value: label })) })]); await ui.el("[data-testid='collab-dialog'] [data-testid='collab-option'] [data-testid='collab-recommended']"); } },
-  { id: "live-collab-text", group: "Live turn", title: "Desktop question: free text",
+    run: async (ui) => { await ui.chat(); await ui.socket("chat"); await ui.frames("chat", [ASK({ method: "select", options: ["3 attempts", "5 attempts (Recommended)", "No retries"] })]); await ui.el("[data-testid='extension-dialog'] [data-testid='extension-dialog-option']"); } },
+  { id: "live-desktop-text", group: "Live turn", title: "Desktop question: free text",
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),
-    run: async (ui) => { await ui.chat(); await ui.socket("chat"); await ui.frames("chat", [ASK({ kind: "text", placeholder: "e.g. 3" })]); await ui.el("[data-testid='collab-dialog'] #collab-text-input"); } },
-  { id: "live-collab-banner", group: "Live turn", title: "Desktop question: closed, waiting in the strip",
+    run: async (ui) => { await ui.chat(); await ui.socket("chat"); await ui.frames("chat", [ASK({ method: "input", placeholder: "e.g. 3" })]); await ui.el("[data-testid='extension-dialog'] [data-testid='extension-dialog-input']"); } },
+  { id: "live-question-banner", group: "Live turn", title: "Desktop question: closed, waiting in the strip",
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),
     run: async (ui) => {
       await ui.chat(); await ui.socket("chat");
-      await ui.frames("chat", [ASK({ kind: "choice", options: ["3 attempts", "5 attempts (Recommended)", "No retries"].map((label) => ({ label, value: label })) })]);
-      await ui.click("[data-testid='collab-dialog'] [data-testid='sheet-close']");
-      await ui.el("[data-testid='track-strip'] [data-testid='collab-banner']");
+      await ui.frames("chat", [ASK({ method: "select", options: ["3 attempts", "5 attempts (Recommended)", "No retries"] })]);
+      await ui.click("[data-testid='extension-dialog'] [data-testid='sheet-close']");
+      await ui.el("[data-testid='track-strip'] [data-testid='question-banner']");
       await ui.text("Question");
     } },
   { id: "live-ask-checkbox", group: "Live turn", title: "Agent question: checkbox field", note: "a ticked choice, Done selecting as its own button (Nerd Font glyph stripped), and Stop turn because cancelling any field ends the turn",
@@ -940,9 +932,9 @@ export const RECIPES = [
           { index: 1, id: "BudgetCheck", agent: "scout", status: "pending" },
         ] } } },
       ] }]);
-      await ui.frames("chat", [ASK({ kind: "choice", options: ["3 attempts", "5 attempts (Recommended)", "No retries"].map((label) => ({ label, value: label })) })]);
-      await ui.click("[data-testid='collab-dialog'] [data-testid='sheet-close']");
-      await ui.el("[data-testid='track-strip'] [data-testid='collab-banner']");
+      await ui.frames("chat", [ASK({ method: "select", options: ["3 attempts", "5 attempts (Recommended)", "No retries"] })]);
+      await ui.click("[data-testid='extension-dialog'] [data-testid='sheet-close']");
+      await ui.el("[data-testid='track-strip'] [data-testid='question-banner']");
       await ui.click("[data-testid='open-workspace']");
       await ui.el("[data-testid='tab-badge-tasks']");
       await ui.el("[data-testid='tab-badge-agents'][data-tone='running']");
@@ -1162,15 +1154,21 @@ export const RECIPES = [
   { id: "session-settings-context", group: "Session settings", title: "Session settings: Context + Compact",
     setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [stateStub({ body: FULL_STATE })] }),
     run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.el("[data-testid='settings-context']"); await ui.revealText("Compact now"); } },
-  { id: "session-settings-messages", group: "Session settings", title: "Session settings: Messages",
+  { id: "session-settings-messages", group: "Session settings", title: "Session settings: Messages page",
     setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [stateStub({ body: FULL_STATE })] }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.el("[data-testid='settings-context']"); await ui.revealText("Messages sent while it works"); } },
-  { id: "session-settings-behaviour", group: "Session settings", title: "Session settings: Behaviour switches",
-    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [stateStub({ body: FULL_STATE })] }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.el("[data-testid='settings-context']"); await ui.revealText("Auto-retry"); } },
+    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.click("[data-testid='settings-messages']"); await ui.el("[data-testid='setting-steering']"); } },
+  { id: "session-settings-behaviour", group: "Session settings", title: "Session settings: this conversation's switches and More",
+    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [stateStub({ body: FULL_STATE }), controlsStub({ body: CONTROLS })] }),
+    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.el("[data-testid='settings-cache']"); await ui.revealText("Cache warming"); } },
   { id: "session-settings-choice", group: "Session settings", title: "Session settings: a Messages choice changed inline (no nested sheet)",
     setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [stateStub({ body: FULL_STATE })] }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.click("[data-testid='setting-steering'] [data-value='all']"); await ui.el("[data-testid='setting-steering']"); } },
+    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.click("[data-testid='settings-messages']"); await ui.click("[data-testid='setting-steering'] [data-value='all']"); await ui.el("[data-testid='setting-steering']"); } },
+  { id: "session-settings-spending", group: "Session settings", title: "Session settings: Spending caps page",
+    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [stateStub({ body: FULL_STATE }), controlsStub({ body: CONTROLS }), OMP_CONFIG_STUB] }),
+    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.click("[data-testid='settings-spending']"); await ui.el("[data-testid='session-warn-cost']"); await ui.text("Stop at (USD)"); } },
+  { id: "session-settings-outdated", group: "Session settings", title: "Session settings: desktop extension too old for conversation controls",
+    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [stateStub({ body: FULL_STATE }), controlsStub({ body: { ok: false, code: "desktop_extension_outdated", error: "omp on your computer is running an older Pulse extension. Restart omp there to use these controls." } })] }),
+    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.el("[data-testid='controls-outdated']"); await ui.revealText("Restart omp on your computer"); } },
   { id: "session-settings-compact-confirm", group: "Session settings", title: "Session settings: confirm compaction (inline)",
     setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [stateStub({ body: FULL_STATE })] }),
     run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.clickText("Compact now"); await ui.text("Compact this chat?"); } },
@@ -1227,7 +1225,6 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.clickText("Sharing help"); await ui.el("[data-testid='sharing-recovery']"); } },
   { id: "workspace-tasks-row-actions", group: "Sheets", title: "Tasks › row actions sheet", setup: (env) => ({ hash: env.chatHash(MAIN) }),
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "tasks"); await ui.el("[data-testid='tasks-tab'] [data-timeline-row-id]"); await ui.click("[data-testid='timeline-row-menu']"); await ui.el("[data-testid='timeline-row-actions']"); } },
-
   // ── Notice stack ──────────────────────────────────────────────────────────
   { id: "toast-undo", group: "Notices", title: "Undo with its real deadline", run: deleteWithUndo },
   { id: "toast-two", group: "Notices", title: "Undo protected beside a passive toast",
@@ -1240,16 +1237,28 @@ export const RECIPES = [
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),
     run: async (ui) => {
       await ui.chat();
-      await ui.toast({ message: "The session could not be renamed because it is open in a desktop terminal. Your draft is kept on this phone. Close the desktop conversation or share it with /collab, then try renaming it again.", tone: "error" });
+      await ui.toast({ message: "The session could not be renamed because it is open in a desktop terminal without the omp-pulse extension. Your draft is kept on this phone.", tone: "error" });
       await ui.click("[data-slot='toast'] [data-slot='notice-pill']");
       await ui.el("[data-slot='toast'] .break-words:not(.line-clamp-2)");
     } },
-  { id: "toast-reply-ready", group: "Notices", title: "Reply ready: conversation title and Open",
+  { id: "toast-reply-ready", group: "Notices", title: "Reply ready: conversation title, Open and Dismiss",
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),
     run: async (ui) => {
       await ui.chat();
-      await ui.toast({ message: "Reply ready", tone: "success", title: MAIN, open: ui.env.chatHash(MAIN) });
+      await ui.toast({ message: "Reply ready", tone: "success", title: MAIN, open: ui.env.chatHash(MAIN), dismissible: true });
       await ui.text(MAIN); await ui.el("[data-slot='toast'] button");
+    } },
+  { id: "chat-extension-feedback", group: "Notices", title: "Extension hook notice, status pill and widget (dismissible)",
+    setup: (env) => ({ hash: env.chatHash("tsconfig") }),
+    run: async (ui) => {
+      await ui.chat(); await ui.socket("chat");
+      await ui.frames("chat", [
+        ev({ type: "extension_ui_request", id: "cap-hook-warn", method: "notify", message: "Hook pre-commit: 1 formatting fix applied", notifyType: "warning" }),
+        ev({ type: "extension_ui_request", id: "cap-hook-status", method: "setStatus", statusKey: "hook-lint", statusText: "Lint hook: clean" }),
+        ev({ type: "extension_ui_request", id: "cap-hook-widget", method: "setWidget", widgetKey: "Hook summary", widgetLines: ["1 file formatted"], widgetPlacement: "belowEditor" }),
+      ]);
+      await ui.el("[data-testid='extension-feedback-aboveEditor']");
+      await ui.el("[data-testid='extension-feedback-belowEditor']");
     } },
   { id: "sessions-link-banner", group: "Sessions", title: "Connection banner above cached rows",
     setup: cachedLinkFailure,

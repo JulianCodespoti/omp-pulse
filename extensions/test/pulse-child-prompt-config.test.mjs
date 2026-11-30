@@ -17,7 +17,7 @@ function fixture() {
   };
   install({
     pi: { AgentRegistry: { global: () => ({ get: (id) => id === 'child' ? { session } : undefined }) } },
-    on() {},
+    on() { },
     registerCommand(name, command) { commands.set(name, command); },
   });
   return {
@@ -65,6 +65,15 @@ test('model mention choices use scoped models before the registry and validate e
   assert.deepEqual((await f.request('pulse-model-mention-choices')).choices, [{ selector: 'q/scoped', name: 'scoped', provider: 'q' }]);
   delete f.session.findMentionableModel;
   assert.equal((await f.request('pulse-model-mention-choices')).ok, false);
+  assert.equal(f.modelCalls, 0);
+});
+
+test('model mention choices use the current native resolver and hide unavailable models', async () => {
+  const f = fixture();
+  f.session.findMentionableModel = () => { throw new Error('legacy resolver should not be needed'); };
+  f.session.scopedModels = [{ model: { provider: 'q', id: 'scoped' } }, { model: { provider: 'q', id: 'invalid' } }];
+  f.session.resolveModelMention = (selector) => selector === 'q/scoped' ? { selector, name: 'Scoped model' } : undefined;
+  assert.deepEqual((await f.request('pulse-model-mention-choices')).choices, [{ selector: 'q/scoped', name: 'scoped', provider: 'q' }]);
   assert.equal(f.modelCalls, 0);
 });
 

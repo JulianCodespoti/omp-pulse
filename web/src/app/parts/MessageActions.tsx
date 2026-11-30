@@ -491,10 +491,8 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
       if (!attempt.current()) return;
       if (isOwnershipError(e)) {
         // The raw daemon message is the guard boilerplate WITH pid and
-        // command line; the humanizer strips those and prefers the reason
-        // automatic sharing failed (reported as "it just says this
-        // conversation is held on my desktop" while the laptop showed its
-        // collab box).
+        // command line; the humanizer strips those (reported as "it just
+        // says this conversation is held on my desktop").
         showBanner(humanizeDaemonError(e), "warn");
       } else {
         showToast(humanizeDaemonError(e), "error");

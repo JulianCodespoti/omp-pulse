@@ -16,13 +16,12 @@
 //! (e.g. HOME unset). All checks are independent; a failure never aborts the
 //! rest. Checks that do not apply to this platform (or to a machine that has
 //! not used omp yet) PASS with a "not applicable" detail rather than FAIL: a
-//! FAIL line means something is actually broken. No collab link or room
-//! secret is ever printed; only room ids and session basenames.
+//! FAIL line means something is actually broken. No token or session content
+//! is ever printed; only paths and session basenames.
 
-use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Stdio;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -31,19 +30,7 @@ use crate::paths::Paths;
 use crate::server::assets;
 use crate::server::device_auth::DeviceRegistry;
 use crate::service::{self, ServiceState};
-use crate::terminal::adopt;
 use crate::types::{CliOverrides, Config};
-
-/// State file for the `omp-version-drift` check:
-///
-/// ```json
-/// { "version": "omp/17.2.15", "lastPassedProbe": 1752350000 }
-/// ```
-///
-/// Written (0600) only after a PASSING live-probe, so a version change since
-/// the last passing probe is detectable as drift. Lives under the daemon's
-/// state dir (same place as the token, keys and link registry).
-const DRIFT_STATE_FILE: &str = "doctor-version.json";
 
 /// One check result; printed by [`Check::report`] in the CLI and serialized
 /// by [`Check::as_json`] into the `/api/diagnostics` `checks` array. The
@@ -738,22 +725,20 @@ fn check_service() -> Check {
 }
 
 // ───────────────────────────────────────────────────────────────────────────
-// Check: `terminal-control` — what auto-collab can drive here. Informational:
-// the manual /collab path always works.
+// Check: `desktop-extension` — whether the managed desktop-link extension is
+// installed and matches this daemon build.
 // ───────────────────────────────────────────────────────────────────────────
 
-fn check_terminal_control() -> Check {
-    let backends = adopt::available_backends();
-    let detail = if backends.is_empty() {
-        "no adoption backend available here; auto-collab cannot drive a foreign terminal on this platform. The manual /collab path always works (run /collab in the TUI and paste the printed link once)"
-            .to_string()
-    } else {
-        format!(
-            "auto-collab can drive: {}; the manual /collab path always works as a fallback",
-            backends.join(", ")
-        )
-    };
-    pass("terminal-control", detail)
+fn check_desktop_extension(cfg: &Config) -> Check {
+    match crate::omp::desktop::extension_status(cfg) {
+        Ok(detail) => pass("desktop-extension", detail),
+        Err(detail) => fail(
+            "desktop-extension",
+            detail,
+            "run `omp-pulse desktop-control install`, then restart running desktop omp sessions"
+                .to_string(),
+        ),
+    }
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -855,515 +840,26 @@ fn check_secure_context(bind: &str, port: u16) -> Check {
 }
 
 // ───────────────────────────────────────────────────────────────────────────
-// Check: `link-registry-health` — session-keyed vs room-keyed entries and
-// how many room-keyed entries reference rooms with no live host.
-// ───────────────────────────────────────────────────────────────────────────
-
-/// cwds of live `omp-pulse term` pty hosts, from a `/proc` cmdline scan
-/// (their session directory names follow `cwd` with `/` → `-`). Best-effort;
-/// unreadable entries are skipped. Empty on platforms without /proc.
-fn proc_term_host_cwds() -> Vec<String> {
-    let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return out;
-    };
-    for entry in entries.flatten() {
-        let Some(pid) = entry.file_name().to_str().map(str::to_string) else {
-            continue;
-        };
-        if pid.parse::<u32>().is_err() {
-            continue;
-        }
-        let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(&cmdline);
-        if !text.contains("omp-pulse") && !text.contains("omp_pulse") {
-            continue;
-        }
-        if !text.contains("term") {
-            continue;
-        }
-        if let Ok(cwd) = std::fs::read_link(format!("/proc/{pid}/cwd")) {
-            out.push(cwd.to_string_lossy().into_owned());
-        }
-    }
-    out
-}
-
-/// `~/.local/bin/herdr` — a terminal workspace manager for AI coding agents;
-/// its `agent list` reports live omp TUIs by cwd. This is the same probe
-/// `adopt` uses, kept here because the registry-health heuristic needs the
-/// cwds, which `adopt::available_backends` (names only) does not expose.
-const HERDR_REL: &str = ".local/bin/herdr";
-
-/// Run `herdr agent list` and return the cwds of live `omp` agents. `None`
-/// when herdr is missing, not executable, refuses, times out, or the output
-/// is unparseable.
-async fn herdr_omp_agent_cwds(home: &Path) -> Option<Vec<String>> {
-    let herdr = home.join(HERDR_REL);
-    if !herdr.is_file() || !is_executable(&herdr) {
-        return None;
-    }
-    let out = tokio::time::timeout(
-        Duration::from_secs(10),
-        tokio::process::Command::new(&herdr)
-            .args(["agent", "list"])
-            .kill_on_drop(true)
-            .output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-    let agents = value.get("result")?.get("agents")?.as_array()?;
-    let mut cwds = Vec::new();
-    for agent in agents {
-        if agent.get("agent").and_then(|v| v.as_str()) != Some("omp") {
-            continue;
-        }
-        if let Some(cwd) = agent.get("cwd").and_then(|v| v.as_str())
-            && !cwd.is_empty()
-        {
-            cwds.push(cwd.to_string());
-        }
-    }
-    Some(cwds)
-}
-
-/// Session-directory names that correspond to a live host's cwd: the cwd
-/// RELATIVE TO HOME with `/` → `-` (the observed convention —
-/// `/home/me/Coding/App` → `-Coding-App`, `/home/me/.omp` → `-.omp`),
-/// plus the plain basename as a defensive fallback.
-///
-/// The absolute-cwd form (`cwd.replace('/', "-")`) was WRONG for real cwds:
-/// `/home/me/Coding/App` became `-home-me-Coding-App`, which never matches
-/// the actual session dir `-Coding-App` — so every room-keyed entry backed by
-/// a herdr-hosted session was reported "almost-certainly-dead (no live host)"
-/// while the host was sitting there sharing.
-fn session_dirs_for_cwd(cwd: &str, home: &Path) -> Vec<String> {
-    let mut names = Vec::with_capacity(3);
-    let relative = Path::new(cwd)
-        .strip_prefix(home)
-        .unwrap_or_else(|_| Path::new(cwd));
-    names.push(relative.to_string_lossy().replace('/', "-"));
-    if let Some(base) = Path::new(cwd).file_name() {
-        let base = base.to_string_lossy().into_owned();
-        if !names.contains(&base) {
-            names.push(base);
-        }
-    }
-    names
-}
-
-/// Split the registry into session-keyed (path keys) vs room-keyed (bare
-/// room-id keys) entries and report how many room-keyed entries reference
-/// rooms that are almost certainly dead (no live host). A room-keyed entry
-/// is judged live only when its room is embedded in a session-keyed entry
-/// whose session file exists under a live host's cwd (a herdr omp agent or
-/// an `omp-pulse term` pty host). This is a heuristic — an in-flight room
-/// whose tap has not resolved yet is the one false positive — the daemon's
-/// own prune (on the next adoption) is authoritative. Links and secrets are
-/// never printed; only room ids and session basenames.
-async fn check_link_registry_health(paths: &Paths) -> Check {
-    let path = &paths.collab_file;
-    let map = match read_registry(path) {
-        Some(m) => m,
-        // A missing registry is the normal state of a machine that never
-        // used collab (every phone-mode install): nothing is registered, so
-        // nothing can be stale. Failing here showed phone users a red check
-        // telling them to start a collab room they have no use for.
-        None if !path.is_file() => {
-            return pass(
-                "link-registry-health",
-                "no collab links registered yet; nothing to check".to_string(),
-            );
-        }
-        None => {
-            return fail(
-                "link-registry-health",
-                "registry unparseable".to_string(),
-                "run `omp-pulse term` once and start a collab room, or check the daemon logs"
-                    .to_string(),
-            );
-        }
-    };
-    // Session paths always contain `/`; room ids are bare base64url; announced
-    // session ids carry the `id:` prefix — the three key spaces never collide.
-    let session_keys: Vec<String> = map.keys().filter(|k| k.contains('/')).cloned().collect();
-    let announced_keys: Vec<String> = map
-        .keys()
-        .filter(|k| k.starts_with("id:"))
-        .cloned()
-        .collect();
-    let room_keys: Vec<String> = map
-        .keys()
-        .filter(|k| !k.contains('/') && !k.starts_with("id:"))
-        .cloned()
-        .collect();
-
-    // Room → session path, from the room embedded in each session link.
-    let mut room_session: HashMap<String, String> = HashMap::new();
-    for k in &session_keys {
-        if let Some(room) = map.get(k).and_then(room_in_link) {
-            room_session.insert(room, k.clone());
-        }
-    }
-
-    // Live session-directory names: `omp-pulse term` hosts + herdr omp agents.
-    let mut live_dirs: HashSet<String> = HashSet::new();
-    for cwd in proc_term_host_cwds() {
-        live_dirs.extend(session_dirs_for_cwd(&cwd, &paths.home));
-    }
-    if let Some(agent_cwds) = herdr_omp_agent_cwds(&paths.home).await {
-        for cwd in agent_cwds {
-            live_dirs.extend(session_dirs_for_cwd(&cwd, &paths.home));
-        }
-    }
-
-    let mut dead: Vec<&str> = Vec::new();
-    let mut live = 0usize;
-    for rk in &room_keys {
-        let Some(session_path) = room_session.get(rk.as_str()) else {
-            // No session was ever resolved for this room — the host that
-            // registered it is long gone.
-            dead.push(rk.as_str());
-            continue;
-        };
-        let session_file = Path::new(session_path);
-        let dir_name = session_file
-            .parent()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if session_file.is_file() && live_dirs.contains(&dir_name) {
-            live += 1;
-        } else {
-            dead.push(rk.as_str());
-        }
-    }
-
-    // Announced mappings name no path, so liveness is link validity: an
-    // unparseable announced link can never attach and counts as stale.
-    let mut stale_announced = 0usize;
-    for ak in &announced_keys {
-        if map.get(ak).and_then(room_in_link).is_none() {
-            stale_announced += 1;
-        }
-    }
-
-    let mut detail = format!(
-        "{} session-keyed, {} room-keyed, {} announced",
-        session_keys.len(),
-        room_keys.len(),
-        announced_keys.len()
-    );
-    if stale_announced > 0 {
-        detail.push_str(&format!(
-            "; {stale_announced} announced {} unparseable (can never attach)",
-            if stale_announced == 1 {
-                "link is"
-            } else {
-                "links are"
-            }
-        ));
-    }
-    if room_keys.is_empty() {
-        detail.push_str("; no room-keyed entries");
-        return pass("link-registry-health", detail);
-    }
-    if dead.is_empty() && stale_announced == 0 {
-        detail.push_str(&format!(
-            "; all {live} room-keyed entries reference live rooms"
-        ));
-        return pass("link-registry-health", detail);
-    }
-    if !dead.is_empty() {
-        let shown: Vec<&str> = dead.iter().take(6).copied().collect();
-        detail.push_str(&format!(
-            "; {} room-keyed {} reference almost-certainly-dead rooms (no live host): {}",
-            dead.len(),
-            if dead.len() == 1 { "entry" } else { "entries" },
-            shown.join(", ")
-        ));
-        if dead.len() > shown.len() {
-            detail.push_str(&format!(" …+{} more", dead.len() - shown.len()));
-        }
-    }
-    // Stale room-keyed entries are HARMLESS: they cost bytes, adoption prunes
-    // them, and a stale auto-attach gets a 4004 which prunes the link too. A
-    // FAIL line has to mean something is broken, or the report stops being worth
-    // reading — so report the count and stay green.
-    detail.push_str("; harmless — pruned on the next adoption or on a 4004");
-    pass("link-registry-health", detail)
-}
-
-// ───────────────────────────────────────────────────────────────────────────
-// Check: `live-probe` — spawn `<exe> term` in a scratch dir, wait for a NEW
-// room tied to a session under the probe cwd to appear in the registry; ALWAYS
-// kills the child and removes the temp dir before returning. Gated on
-// adoption being available: on a platform where auto-collab cannot drive a
-// foreign terminal, the probe's failure mode would be a confusing artefact of
-// the platform, so it skips cleanly instead.
-// ───────────────────────────────────────────────────────────────────────────
-
-async fn check_live_probe(paths: &Paths) -> Check {
-    if adopt::available_backends().is_empty() {
-        return pass(
-            "live-probe",
-            "skipped; no adoption backend on this platform, so the auto-/collab chain is not exercised here (the manual /collab path always works)"
-                .to_string(),
-        );
-    }
-    let exe = match std::env::current_exe() {
-        Ok(e) => e,
-        Err(e) => {
-            return fail(
-                "live-probe",
-                format!("cannot resolve own binary: {e}"),
-                "install omp-pulse as a binary (cargo build --release)".to_string(),
-            );
-        }
-    };
-    let tag = format!("omp-pulse-doctor-{}", std::process::id());
-    let tmp = std::env::temp_dir().join(&tag);
-    let _ = std::fs::remove_dir_all(&tmp);
-    if let Err(e) = std::fs::create_dir_all(&tmp) {
-        return fail(
-            "live-probe",
-            format!("cannot create scratch dir {}: {e}", tmp.display()),
-            "check temp dir permissions".to_string(),
-        );
-    }
-    let registry_path = &paths.collab_file;
-    let before: HashSet<String> = read_registry(registry_path)
-        .as_ref()
-        .map(rooms_from_map)
-        .unwrap_or_default();
-
-    let mut child = match tokio::process::Command::new(&exe)
-        .arg("term")
-        .current_dir(&tmp)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            let _ = std::fs::remove_dir_all(&tmp);
-            return fail(
-                "live-probe",
-                format!("term failed to start: {e}"),
-                LIVE_PROBE_FIX.to_string(),
-            );
-        }
-    };
-
-    // Capture term's stderr tail for diagnosis (the pty host logs there).
-    let stderr_tail = child.stderr.take().map(|mut s| {
-        tokio::spawn(async move {
-            use tokio::io::AsyncReadExt;
-            let mut buf = Vec::new();
-            let _ = tokio::time::timeout(Duration::from_secs(45), s.read_to_end(&mut buf)).await;
-            let text = String::from_utf8_lossy(&buf);
-            let tail: String = text
-                .chars()
-                .rev()
-                .take(800)
-                .collect::<String>()
-                .chars()
-                .rev()
-                .collect();
-            tail
-        })
-    });
-
-    // Poll the registry for a new room tied to a session under the probe cwd
-    // (the TUI stores sessions under sessions/<cwd-basename>/…). 40s covers
-    // the /collab settle + 3 injection retries.
-    let deadline = Instant::now() + Duration::from_secs(40);
-    let mut new_room: Option<String> = None;
-    let mut exited: Option<String> = None;
-    while Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(750)).await;
-        if let Some(map) = read_registry(registry_path) {
-            new_room = map.iter().find_map(|(k, v)| {
-                if !k.contains('/') || !k.contains(tag.as_str()) {
-                    return None;
-                }
-                let room = room_in_link(v)?;
-                (!before.contains(&room)).then_some(room)
-            });
-            if new_room.is_none() {
-                // Fall back to any brand-new room (session naming may drift).
-                let now: HashSet<String> = rooms_from_map(&map);
-                new_room = now.iter().find(|r| !before.contains(*r)).cloned();
-            }
-            if new_room.is_some() {
-                break;
-            }
-        }
-        if let Some(status) = child.try_wait().ok().flatten() {
-            exited = Some(format!("term exited early (status {status})"));
-            break;
-        }
-    }
-
-    let tail = match stderr_tail {
-        Some(h) => tokio::time::timeout(Duration::from_millis(500), h)
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            .unwrap_or_default(),
-        None => String::new(),
-    };
-    let _ = child.kill().await;
-    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
-    let _ = std::fs::remove_dir_all(&tmp);
-
-    match new_room {
-        Some(room) => pass(
-            "live-probe",
-            format!(
-                "new room {} registered via auto-/collab + scrape + register (cwd {})",
-                room,
-                tmp.display()
-            ),
-        ),
-        None => {
-            let mut detail =
-                exited.unwrap_or_else(|| "no new room registered within 40s".to_string());
-            if !tail.is_empty() {
-                detail.push_str(&format!("; term stderr tail: {}", tail.trim()));
-            }
-            fail("live-probe", detail, LIVE_PROBE_FIX.to_string())
-        }
-    }
-}
-
-/// Shared FIX text for the live-probe failure: the two known silent-breakage
-/// causes are omp's `/collab` grammar and the link render.
-const LIVE_PROBE_FIX: &str = "omp's /collab grammar changed or the link render changed — inspect the injection candidates (the bare `/collab` + CR writes) and scrape_link (COLLAB_LINK_PATTERN) in src/bin/omp-pulse/term.rs against the current omp output (collabLinkHint); re-run after adjusting";
-
-// ───────────────────────────────────────────────────────────────────────────
-// Check: `omp-version-drift` — compare current version to the one recorded
-// at the last passing live-probe; write a fresh record (0600) on a pass.
-// ───────────────────────────────────────────────────────────────────────────
-
-fn check_version_drift(paths: &Paths, version: Option<&str>, probe_passed: bool) -> Check {
-    let path = paths.state_dir.join(DRIFT_STATE_FILE);
-    let recorded: Option<(String, u64)> = std::fs::read_to_string(&path).ok().and_then(|text| {
-        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-        let ver = v.get("version")?.as_str()?;
-        let ts = v.get("lastPassedProbe")?.as_u64()?;
-        Some((ver.to_string(), ts))
-    });
-
-    let write_state = |v: &str| {
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let body = serde_json::json!({ "version": v, "lastPassedProbe": ts }).to_string();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if std::fs::write(&path, body).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-            }
-        }
-    };
-
-    let Some(current) = version else {
-        return pass(
-            "omp-version-drift",
-            "omp version unknown; nothing to compare".to_string(),
-        );
-    };
-    if !probe_passed {
-        return match &recorded {
-            Some((v, ts)) => pass(
-                "omp-version-drift",
-                format!(
-                    "last passing probe recorded {v} at ts {ts}; live-probe did not pass this run — record not updated"
-                ),
-            ),
-            None => pass(
-                "omp-version-drift",
-                "no prior passing probe recorded; live-probe did not pass this run".to_string(),
-            ),
-        };
-    }
-    match &recorded {
-        Some((old, ts)) if old != current => {
-            write_state(current);
-            fail(
-                "omp-version-drift",
-                format!("omp updated {old} -> {current} since the last passing probe (ts {ts})"),
-                format!(
-                    "a version bump is the known silent-breakage trigger — the live-probe above passed, so the /collab + link-render chain still works; state file now records {current}"
-                ),
-            )
-        }
-        Some((old, ts)) => {
-            write_state(current);
-            pass(
-                "omp-version-drift",
-                format!("no drift since the last passing probe ({old} at ts {ts})"),
-            )
-        }
-        None => {
-            write_state(current);
-            pass(
-                "omp-version-drift",
-                format!(
-                    "no prior passing probe recorded; wrote {current} to {}",
-                    path.display()
-                ),
-            )
-        }
-    }
-}
-
-// ───────────────────────────────────────────────────────────────────────────
 // Check: `daemon-metrics` — informational counters from /api/status.
 // ───────────────────────────────────────────────────────────────────────────
 
 /// The counters `GET /api/status` reports, in display order.
-const METRIC_COUNTERS: [&str; 11] = [
-    "prompt_via_host",
+const METRIC_COUNTERS: [&str; 5] = [
+    "prompt_via_bridge",
     "prompt_via_child",
     "prompt_refused_owned",
-    "adopt_attempt",
-    "adopt_success",
-    "adopt_stale_view",
-    "adopt_no_pane",
     "child_spawn",
     "child_evict",
-    "attach_success",
-    "attach_failure",
 ];
 
 /// The timings `GET /api/status` reports, as (name, label).
-const METRIC_TIMINGS: [(&str, &str); 3] = [
-    ("adopt_ms", "adopt"),
-    ("child_boot_ms", "child boot"),
-    ("attach_ms", "attach"),
-];
+const METRIC_TIMINGS: [(&str, &str); 1] = [("child_boot_ms", "child boot")];
 
 /// Fetch `GET /api/status` (same raw HTTP/1.1 + bearer-token approach as
-/// `daemon`) and print the interesting counters: prompts via host vs child,
-/// refusals, adoptions, attaches, child spawn/evict, and the
-/// adopt/attach/child-boot timings. PASS whenever the endpoint answers; this
-/// check is informational, so zero counters are `no traffic yet`, not a fault.
+/// `daemon`) and print the interesting counters: prompts via desktop link vs
+/// child, refusals, child spawn/evict, and child-boot timings. PASS whenever
+/// the endpoint answers; this check is informational, so zero counters are
+/// `no traffic yet`, not a fault.
 async fn check_daemon_metrics(paths: &Paths, bind: &str, port: u16) -> Check {
     let (status, body) = match daemon_get(paths, bind, port, "/api/status").await {
         Ok(x) => x,
@@ -1416,32 +912,19 @@ async fn check_daemon_metrics(paths: &Paths, bind: &str, port: u16) -> Check {
         ))
     };
 
-    let host = counter("prompt_via_host");
+    let desktop = counter("prompt_via_bridge");
     let child = counter("prompt_via_child");
     let refused = counter("prompt_refused_owned");
-    let adopt_attempt = counter("adopt_attempt");
-    let adopt_success = counter("adopt_success");
-    let adopt_stale_view = counter("adopt_stale_view");
-    let adopt_no_pane = counter("adopt_no_pane");
     let child_spawn = counter("child_spawn");
     let child_evict = counter("child_evict");
-    let attach_success = counter("attach_success");
-    let attach_failure = counter("attach_failure");
 
     let mut parts: Vec<String> = Vec::new();
     parts.push(format!(
-        "prompts: {host} via host, {child} via child, {refused} refused"
-    ));
-    parts.push(format!(
-        "adoptions: {adopt_attempt} attempted, {adopt_success} succeeded ({adopt_stale_view} stale-view, {adopt_no_pane} no-pane)"
+        "prompts: {desktop} via desktop link, {child} via child, {refused} refused"
     ));
     parts.push(format!(
         "children: {child_spawn} spawned, {child_evict} evicted"
     ));
-    parts.push(format!(
-        "attaches: {attach_success} ok, {attach_failure} failed"
-    ));
-
     let mut timing_parts: Vec<String> = Vec::new();
     for (name, label) in METRIC_TIMINGS {
         if let Some((count, total, max)) = timing(name)
@@ -1485,7 +968,7 @@ pub async fn run_checks(cfg: &Config) -> Vec<Check> {
 
     let mut checks: Vec<Check> = Vec::new();
 
-    let (check_omp, version) = check_omp_binary().await;
+    let (check_omp, _version) = check_omp_binary().await;
     checks.push(check_omp);
     checks.push(check_sessions_root(&cfg.paths));
     checks.push(check_stranded_sessions(&cfg.paths));
@@ -1493,18 +976,10 @@ pub async fn run_checks(cfg: &Config) -> Vec<Check> {
     checks.push(check_bind_exposure_live(&cfg.paths, bind, port).await);
     checks.push(check_daemon(&cfg.paths, bind, port).await);
     checks.push(check_service());
-    checks.push(check_terminal_control());
+    checks.push(check_desktop_extension(cfg));
     checks.push(check_ownership_guard());
     checks.push(check_secure_context(bind, port));
-    checks.push(check_link_registry_health(&cfg.paths).await);
     checks.push(check_daemon_metrics(&cfg.paths, bind, port).await);
-    checks.push(check_live_probe(&cfg.paths).await);
-    let probe_passed = checks.last().map(|c| c.passed).unwrap_or(false);
-    checks.push(check_version_drift(
-        &cfg.paths,
-        version.as_deref(),
-        probe_passed,
-    ));
     checks
 }
 
@@ -1522,46 +997,6 @@ pub async fn run() -> Result<(), String> {
         checks.len() - passed
     );
     Ok(())
-}
-
-// ───────────────────────────────────────────────────────────────────────────
-// Registry helpers, shared by the live-probe and registry-health checks.
-// (`rm -rf` on a superseded check took these with it; they are small, pure and
-// belong here regardless of which check happens to use them.)
-
-/// The stored-link registry as a flat map, or `None` when missing/unparseable.
-/// Keys are either session paths (they contain `/`) or room ids; values are
-/// collab links, which this module NEVER prints.
-fn read_registry(path: &Path) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    match serde_json::from_str::<serde_json::Value>(&raw) {
-        Ok(serde_json::Value::Object(map)) => Some(map),
-        _ => None,
-    }
-}
-
-/// The room id embedded in a collab link (`ws(s)://host/r/<room>.<secret>`).
-fn room_in_link(link: &serde_json::Value) -> Option<String> {
-    let s = link.as_str()?;
-    let after = s.rsplit_once("/r/")?.1;
-    let room = after.split('.').next()?;
-    (!room.is_empty()).then(|| room.to_string())
-}
-
-/// Every room id the registry knows: room-keyed entries plus the rooms embedded
-/// in session-keyed and announced (`id:`) links.
-fn rooms_from_map(map: &serde_json::Map<String, serde_json::Value>) -> HashSet<String> {
-    let mut out = HashSet::new();
-    for (k, v) in map {
-        if k.contains('/') || k.starts_with("id:") {
-            if let Some(room) = room_in_link(v) {
-                out.insert(room);
-            }
-        } else {
-            out.insert(k.clone());
-        }
-    }
-    out
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, JSX, ReactNode } from "react";
 import {
   PaletteIcon,
@@ -14,16 +14,19 @@ import {
   ImageIcon,
   InfoIcon,
   KeyRoundIcon,
+  LibraryIcon,
   LogOutIcon,
   MessageSquareIcon,
   MonitorIcon,
   PowerIcon,
   ShieldCheckIcon,
+  SlidersHorizontalIcon,
   StethoscopeIcon,
   SquarePenIcon,
   SmartphoneIcon,
   PuzzleIcon,
   Trash2Icon,
+  UsersRoundIcon,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
@@ -49,12 +52,18 @@ import {
   useLocalMode,
 } from "./LocalModeSettings";
 import type { LocalRuntime } from "./LocalModeSettings";
-import { openNewSession, openSettingsPage, type SettingsPage as Page, type SettingsRequest } from "./nav/panels";
+import { openNewSession, openSettingsPage, type SettingsPage, type SettingsRequest } from "./nav/panels";
 import { ScreenActivityContext } from "./nav/screen-activity";
 import { PairScreen } from "./PairScreen";
+import { CompactionDefaults } from "./chat/OmpSessionDefaults";
+import { AgentsPage } from "./settings/AgentsPage";
 import { NotificationsPage, useNotificationsStatus } from "./settings/NotificationsPage";
 import { PluginsSettings } from "./plugins/PluginsSettings";
+import { OmpSettingsPage } from "./settings/OmpSettingsPage";
+import { OmpSettingsState, useOmpSettingsData } from "./settings/omp-settings-data";
+import { PluginsPage } from "./settings/PluginsPage";
 import { ProvidersPage } from "./settings/ProvidersPage";
+import { SkillsPage } from "./settings/SkillsPage";
 import { pushMutationInFlight, trackPushMutation } from "./settings/use-push-notifications";
 import { showToast } from "./Notices";
 import { computerName as nameComputer, sessionTitle } from "./session-format";
@@ -64,9 +73,12 @@ import { daemonErrorCause, humanizeDaemonError } from "./ui/OwnedBySession";
 import { ErrorNotice } from "./ui/ErrorNotice";
 import { Row, RowGroup, RowSkeleton } from "./ui/Row";
 import { ScreenHeader } from "./ui/ScreenHeader";
-import { ConfirmSheet } from "./ui/Sheet";
+import { BottomSheet, ConfirmSheet } from "./ui/Sheet";
 import { EmptyState } from "./ui/EmptyState";
 import { StatusDot } from "./ui/Status";
+
+type OmpDetail = "omp-settings" | "agents-and-roles" | "omp-plugins" | "skills";
+type Page = SettingsPage | OmpDetail;
 
 const TITLE: Record<Page, string> = {
   root: "Settings",
@@ -76,6 +88,10 @@ const TITLE: Record<Page, string> = {
   computer: "Computer",
   pair: "Pair another device",
   providers: "Model providers",
+  "omp-settings": "omp settings",
+  "agents-and-roles": "Agents and roles",
+  "omp-plugins": "omp plugins",
+  skills: "Skills",
   "repair-pairing": "Repair pairing",
   "saved-work": "Saved work",
   "connect-computer": "Connect your computer",
@@ -230,6 +246,13 @@ export function SettingsScreen({
 
   const notifications = useNotificationsStatus();
 
+  const credential = readPairingToken();
+  const ompApi = useMemo(() => new DaemonApi(credential), [credential]);
+  const readOmpAccess = useCallback(() => ompApi.deviceRole(), [ompApi]);
+  const ompAccess = useOmpSettingsData(readOmpAccess);
+  const ompRole = ompAccess.load.state === "ready" ? ompAccess.load.data : null;
+  const canBrowseOmp = ompRole === "admin" || ompRole === "control";
+
   /**
    * Unpair: the computer stops honouring this phone's credential, not just
    * this phone forgetting it. Signing out locally used to leave the device
@@ -298,6 +321,11 @@ export function SettingsScreen({
             savedWorkKept={savedWorkKept}
             isStale={isStale}
             versionKnown={daemonVersion !== null}
+            ompSettings={!unpaired && connection === "connected" ? (
+              <OmpSettingsState {...ompAccess} loadingLabel="Checking omp settings access">
+                {(role) => role === "admin" || role === "control" ? <OmpSettingsRows push={push} /> : null}
+              </OmpSettingsState>
+            ) : null}
             onForget={forgetLocalPairing}
           />
         );
@@ -309,6 +337,11 @@ export function SettingsScreen({
         return local ? <PhoneAccessSettings local={local} /> : null;
       case "providers":
         return <ProvidersPage controller={controller} />;
+      case "omp-settings":
+      case "agents-and-roles":
+      case "omp-plugins":
+      case "skills":
+        return canBrowseOmp ? <OmpSettingsDetail page={page} controller={controller} api={ompApi} canManage={ompRole === "admin"} push={push} /> : null;
       case "notifications":
         return <NotificationsPage />;
       case "appearance":
@@ -628,6 +661,7 @@ function RootPage({
   savedWorkKept,
   isStale,
   versionKnown,
+  ompSettings,
   onForget,
 }: {
   controller: OmpSessionController;
@@ -642,6 +676,7 @@ function RootPage({
   savedWorkKept: boolean;
   isStale: boolean;
   versionKnown: boolean;
+  ompSettings: ReactNode;
   onForget: () => Promise<void>;
 }): JSX.Element {
   const [confirm, setConfirm] = useState<"history" | "pairing" | "stop-phone" | null>(null);
@@ -830,6 +865,7 @@ function RootPage({
         />
       </RowGroup>
 
+      {ompSettings}
       <RowGroup title="About" inset>
         <Row
           leading={<InfoIcon />}
@@ -887,6 +923,48 @@ function RootPage({
       </ConfirmSheet>
     </div>
   );
+}
+
+function OmpSettingsRows({ push }: { push: (page: Page) => void }): JSX.Element {
+  return (
+    <RowGroup title="omp" inset>
+      <Row leading={<SlidersHorizontalIcon />} title={TITLE["omp-settings"]} chevron onClick={() => push("omp-settings")} testId="settings-omp" />
+      <Row leading={<UsersRoundIcon />} title={TITLE["agents-and-roles"]} chevron onClick={() => push("agents-and-roles")} testId="settings-agents-and-roles" />
+      <Row leading={<PuzzleIcon />} title={TITLE["omp-plugins"]} chevron onClick={() => push("omp-plugins")} testId="settings-omp-plugins" />
+      <Row leading={<LibraryIcon />} title={TITLE.skills} chevron onClick={() => push("skills")} testId="settings-skills" />
+    </RowGroup>
+  );
+}
+
+function OmpSettingsDetail({ page, controller, api, canManage, push }: {
+  page: OmpDetail;
+  controller: OmpSessionController;
+  api: DaemonApi;
+  canManage: boolean;
+  push: (page: Page) => void;
+}): JSX.Element {
+  const [compactionOpen, setCompactionOpen] = useState(false);
+  const cwd = useStoreValue(controller.getStore(), (state) => (
+    state.sessions.find((session) => session.path === state.sessionPath)?.cwd || undefined
+  ));
+  const props = { api, canManage, cwd };
+  switch (page) {
+    case "omp-settings":
+      return (
+        <>
+          <OmpSettingsPage {...props} onCompaction={() => setCompactionOpen(true)} onAgents={() => push("agents-and-roles")} />
+          <BottomSheet open={compactionOpen} onOpenChange={setCompactionOpen} title="Compaction" testId="compaction-defaults-sheet">
+            {compactionOpen ? <CompactionDefaults /> : null}
+          </BottomSheet>
+        </>
+      );
+    case "agents-and-roles":
+      return <AgentsPage cwd={cwd} />;
+    case "omp-plugins":
+      return <PluginsPage {...props} />;
+    case "skills":
+      return <SkillsPage {...props} />;
+  }
 }
 
 /**

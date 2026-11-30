@@ -5,9 +5,7 @@ import { resolve } from 'node:path';
 import { bundleDomFixture, createDomFixture, root } from './support/react-dom.mjs';
 
 // The compaction pill above the composer: when it offers, how a dismissal
-// holds, and that a compaction is visible from the tap to the figure it
-// freed. omp sends no events for a requested compaction, so the running state
-// exists only for the life of the request. Synthetic store and fetch; no daemon.
+// holds, and the difference between a command acknowledgement and completion.
 const require = createRequire(resolve(root, 'web/package.json'));
 const code = await bundleDomFixture(`
 import { createElement as h, act } from ${JSON.stringify(require.resolve('react'))};
@@ -21,6 +19,7 @@ function Probe({ store }) {
   const compaction = useCompaction(store, path);
   const offer = useCompactOffer(store, path, busy || compaction.phase !== null);
   window.runCompact = compaction.run;
+  window.observeCompaction = compaction.observeJournal;
   window.compactPhase = compaction.phase;
   return compaction.phase || offer ? h(CompactPill, { phase: compaction.phase, offer, onCompact: () => void compaction.run().catch(() => {}) }) : null;
 }
@@ -47,14 +46,14 @@ async function pill(t, state = {}) {
   };
   w.clearTimeout = id => { if (!timers.delete(id)) realClear(id); };
   w.setInterval = () => 1;
-  w.clearInterval = () => {};
+  w.clearInterval = () => { };
   const calls = [];
   const replies = [];
   w.fetch = (url, init) => {
     const body = JSON.parse(init.body);
-    calls.push(body.command);
+    calls.push(body.command ?? body.text);
     const next = replies.shift();
-    if (!next) throw new Error(`unexpected ${body.command}`);
+    if (!next) throw new Error('unexpected ' + (body.command ?? body.text));
     return next.then((json) => ({ ok: true, status: 200, json: async () => json }));
   };
   const reply = () => { let settle; replies.push(new Promise((r) => { settle = r; })); return settle; };
@@ -67,7 +66,11 @@ async function pill(t, state = {}) {
   return {
     store, calls, reply,
     phase: () => w.compactPhase,
-    run: (instructions) => f.act(async () => { void w.runCompact(instructions); }),
+    run: (instructions) => f.act(async () => { void w.runCompact({ style: 'auto', focus: instructions ?? '' }); }),
+    runStyle: (choice, known = []) => f.act(async () => {
+      void w.runCompact(choice, { keys: new w.Set(known), clockShift: 0 });
+    }),
+    journal: (entries) => f.act(async () => w.observeCompaction(entries)),
     remount: () => f.act(async () => { mounted.unmount(); mounted = f.mount(store); }),
     state: () => q('[data-testid="compact-pill"]')?.getAttribute('data-state') ?? null,
     text: () => q('[data-testid="compact-pill"]')?.textContent ?? '',
@@ -238,6 +241,37 @@ test('a real failure is distinct from uncertainty and does not poll or automatic
   await p.expire();
   await p.flush();
   assert.deepEqual(p.calls, ['compact']);
+});
+
+test('a slash acknowledgement or idle context drop cannot finish explicit compaction', async t => {
+  const p = await pill(t);
+  const ack = p.reply();
+  await p.runStyle({ style: 'soft', focus: 'Keep decisions' }, ['marker:compaction:old']);
+  assert.equal(p.state(), 'compacting');
+  ack({ ok: true, output: '' });
+  await p.flush();
+  assert.equal(p.phase().kind, 'uncertain');
+  p.reply()({ ok: true, data: { isCompacting: false, contextUsage: { percent: 5 } } });
+  await p.expire();
+  await p.flush();
+  await p.journal([{ key: 'marker:compaction:old', at: Date.now() }, { key: 'earlier', at: Date.now() - 60_000 }]);
+  assert.equal(p.phase().kind, 'uncertain');
+  await p.journal([{ key: 'marker:compaction:new', at: Date.now() }]);
+  assert.equal(p.phase().kind, 'done');
+  assert.deepEqual(p.calls, ['/compact soft Keep decisions', 'get_state']);
+});
+
+test('a confirmed Shake finishes without inventing a summary', async t => {
+  const p = await pill(t);
+  const ack = p.reply(), state = p.reply();
+  await p.runStyle({ style: 'shake', shake: 'thinking' });
+  assert.equal(p.state(), 'compacting');
+  ack({ ok: true, output: 'Dropped 2 thinking blocks.', compaction: { status: 'done' } });
+  state({ ok: true, data: {} });
+  await p.flush();
+  assert.equal(p.phase().kind, 'done');
+  assert.match(p.text(), /Context trimmed/);
+  assert.deepEqual(p.calls, ['/shake thinking', 'get_state']);
 });
 
 // REGRESSION: the thinking chip "toggled back". A finished compaction keeps its

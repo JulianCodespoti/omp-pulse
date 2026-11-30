@@ -3,14 +3,13 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 
 import type { OmpActivity, OmpProjectSummary, OmpSessionAuthority, OmpSessionSummary, OmpTurnState } from "../domain/protocol";
 import { onPhoneClock, parseOmpActivity, parseSessionAuthority, sessionTurn } from "../domain/protocol";
-import { applyToolResults, mergeToolParts, type UiAgentStatus, type UiContextBoundary, type UiMessage, type UiToolResult } from "../domain/messages";
+import { applyToolResults, mergeToolParts, type UiAgentStatus, type UiContextBoundary, type UiMessage, type UiTodoPhase, type UiToolResult } from "../domain/messages";
 import { contextPercent, sessionCost } from "../domain/usage-meter";
 import type { CompactingStatus, RetryStatus } from "../domain/run-status";
 import { parseModelFallback, type ModelFallback } from "../domain/model-fallback";
 import { DEFAULT_SEND_MODE, parseSendMode, type SendMode } from "../domain/send-mode";
 import { EMPTY_EXTENSION_DIALOGS, type ExtensionDialogState } from "./extension-dialogs";
 import { EMPTY_EXTENSION_FEEDBACK, type ExtensionFeedback } from "./extension-feedback";
-import type { CollabAnswerState } from "./collab-answer";
 import type { GoalSnapshot } from "./goal-state";
 import type { PlanModeState } from "./plan-state";
 
@@ -44,20 +43,6 @@ export type ConnectionState =
   | "reconnecting"
   | "offline"
   | "error";
-export interface CollabRequest {
-  reqId: number;
-  pulseQuestionToken: string;
-  kind: "text" | "editor" | "choice" | "confirm";
-  prompt: string;
-  options?: { value: string; label: string; description?: string }[];
-  placeholder?: string;
-  initialValue?: string;
-  selectionMarker?: "radio" | "checkbox";
-  checkedIndices?: number[];
-  markableCount?: number;
-  helpText?: string;
-}
-
 export interface SessionModel {
   model?: string;
   provider?: string;
@@ -79,8 +64,10 @@ export type SessionModelSource = "file" | "live";
 /** Per-control ownership, retired by canonical owner release/replacement or a session/branch reset. */
 export type SessionModelProvenance = Partial<Record<typeof CONFIGURATION_FIELDS[number], SessionModelSource>>;
 
-function sameModelBinding(a: OmpSessionAuthority, b: OmpSessionAuthority): boolean {
-  return a.daemonInstanceId === b.daemonInstanceId && a.bindingEpoch === b.bindingEpoch
+/** Compare the writer binding, not changes to the turn's reported activity. */
+export function sameSessionBinding(a: OmpSessionAuthority | null, b: OmpSessionAuthority | null): boolean {
+  return a === b || a !== null && b !== null
+    && a.daemonInstanceId === b.daemonInstanceId && a.bindingEpoch === b.bindingEpoch
     && a.owner.kind === b.owner.kind && a.owner.pid === b.owner.pid
     && a.owner.processStart === b.owner.processStart && a.owner.peerId === b.owner.peerId
     && a.owner.roomId === b.owner.roomId;
@@ -249,7 +236,6 @@ export interface OmpSessionState {
   streamingMessage: UiMessage | null;
   agentWorking: boolean;
   connection: ConnectionState;
-  collabAttached: boolean;
   /**
    * Queue texts reported by omp (`queue_update` / `get_state`), including any
    * already live-steered prefix. This metadata is not action authority; the
@@ -258,15 +244,12 @@ export interface OmpSessionState {
   queuedMessages: QueuedMessages;
   isOpening: boolean;
   error: string | null;
+  /** Bumped on every `beginSession` so reopening the same session over All Chats resets per-open UI state. */
+  openGeneration: number;
   /** The daemon rejected our pairing token (401/403); the app must re-pair. */
   authRejected: boolean;
-  /**
-   * Live state pushed by the desktop host over the collab link, relayed by the
-   * daemon as `collab_state` / `collab_agents`. Present only while a session is
-   * collab-attached; everything else derives from the transcript instead.
-   */
-  collabState: Record<string, unknown> | null;
-  collabAgents: unknown[];
+  /** Live roster of the desktop-linked session's agents, pushed as `live_agents`. */
+  liveAgents: unknown[];
   /** Latest complete host-reported running subagent count; null is unknown. */
   runningAgentCount: number | null;
   /**
@@ -297,6 +280,10 @@ export interface OmpSessionState {
   autoRetry: RetryStatus | null;
   /** omp goal mode for this session (`get_state.goal`, `goal_updated`); null when none. */
   goal: GoalSnapshot | null;
+  /** Full board read from the current writer. An empty board overrides history. */
+  ownerTodos: UiTodoPhase[] | undefined;
+  /** A bridge advertises whether it can commit through the desktop owner. */
+  todoEditingSupported: boolean | undefined;
   /**
    * Plan mode for this session: the newest `mode_change` the phone has read
    * on the current branch, or the latest `plan_mode` reply (plan-state.ts).
@@ -308,12 +295,8 @@ export interface OmpSessionState {
   /** Slash-command catalogue omp pushed (`available_commands_update`); null until it does. */
   availableCommands: readonly unknown[] | null;
   staleHistory: { savedAt: number } | null;
-  collabRequest: CollabRequest | null;
   /** Unterminated tail the daemon is still writing (`partial` frame). Cleared when superseded. */
   partialLine: { text: string; offset: number } | null;
-  /** Answer the user sent while the socket was down; flushed on reconnect. */
-  heldCollabResponse: { reqId: number; value: string | null; pulseQuestionToken: string } | null;
-  collabAnswer: CollabAnswerState | null;
   /** Dialogs this session's own omp child is waiting on (extension-dialogs.ts). */
   extensionDialogs: ExtensionDialogState;
   extensionFeedback: ExtensionFeedback;
@@ -381,7 +364,6 @@ export interface OmpSessionActions {
   commitStreamingMessage(): void;
   setAgentWorking(working: boolean, ingressSequence?: number): void;
   setConnection(connection: ConnectionState): void;
-  setCollabAttached(attached: boolean): void;
   /** File commits refresh only file-owned controls; live commits acquire ownership. */
   setSessionModel(patch: Partial<SessionModel>, source?: SessionModelSource): void;
   setContextBoundary(boundary: UiContextBoundary | null): void;
@@ -405,8 +387,7 @@ export interface OmpSessionActions {
   dropOptimisticEcho(commandId: string): void;
   setError(error: string | null): void;
   setAuthRejected(rejected: boolean): void;
-  setCollabState(state: Record<string, unknown>): void;
-  setCollabAgents(agents: unknown[]): void;
+  setLiveAgents(agents: unknown[]): void;
   settleAgents(agents: readonly UiAgentStatus[]): void;
   setHistoryCursor(cursor: number | null): void;
   setEndOffset(offset: number): void;
@@ -420,13 +401,8 @@ export interface OmpSessionActions {
   /** A title omp reported for `path` (`session_info_update`) or /rename confirmed, shown before the listing catches up. */
   setSessionTitle(path: string, title: string): void;
   setStaleHistory(stale: { savedAt: number } | null): void;
-  setCollabRequest(request: CollabRequest): void;
-  clearCollabRequest(): void;
   setPartialLine(partial: { text: string; offset: number } | null): void;
   clearPartialLine(): void;
-  setHeldCollabResponse(held: { reqId: number; value: string | null; pulseQuestionToken: string } | null): void;
-  clearHeldCollabResponse(): void;
-  setCollabAnswer(answer: CollabAnswerState | null): void;
   setExtensionDialogs(update: (current: ExtensionDialogState) => ExtensionDialogState): void;
   setExtensionFeedback(update: (current: ExtensionFeedback) => ExtensionFeedback): void;
   /** Record an older page at the TOP (oldest position): prepended scrollback
@@ -474,6 +450,12 @@ function ownSessionRecord<T>(records: Record<string, T>, path: string): T | unde
 export function selectSessionAuthority(state: OmpStore, path: string): OmpSessionAuthority | null {
   return ownSessionRecord(state.sessionAuthorities, path) ?? null;
 }
+
+/** The accepted owner's running subagents, separate from the parent turn. */
+export function selectActiveAgentCount(state: OmpStore, path: string): number {
+  return selectSessionAuthority(state, path)?.activeAgents ?? 0;
+}
+
 /** Per-method write capability; null preserves existing-route behavior when unreported. */
 export function selectSessionCapability(
   state: OmpStore,
@@ -494,18 +476,11 @@ export function selectSessionCapability(
   return null;
 }
 
-/** Promotion exists only on the child RPC route, not the desktop/collab bridge. */
+/** Promotion exists only on the child RPC route, not the desktop bridge. */
 export function selectCanPromoteQueuedMessage(state: OmpStore, path: string): boolean {
   const authority = selectSessionAuthority(state, path);
   return authority?.confidence === "confirmed" && authority.owner.kind === "child"
     && selectSessionCapability(state, path, "queue") !== false;
-}
-
-/** Only a confirmed collab owner supports plain abort but not queue withdrawal.
- * Unknown ownership keeps the safe withdrawal request; never guess plain abort. */
-export function selectAbortRestoresQueue(state: OmpStore, path: string): boolean {
-  const authority = selectSessionAuthority(state, path);
-  return authority?.confidence !== "confirmed" || authority.owner.kind !== "collab";
 }
 
 /** Background work is separate from the main turn and never disables sending.
@@ -627,20 +602,6 @@ function projectSessionSummary(
   return { ...base, running, streaming: running, now: legacy.activity };
 }
 
-
-function syncAppBadge(count: number): void {
-  try {
-    const nav = navigator as unknown as {
-      setAppBadge?: (n: number) => Promise<void>;
-      clearAppBadge?: () => Promise<void>;
-    };
-    if (count > 0) nav.setAppBadge?.(count);
-    else nav.clearAppBadge?.() ?? nav.setAppBadge?.(0);
-  } catch {
-    // Guard: not universally supported or may throw.
-  }
-}
-
 /** Ids minted locally by `createUserMessage` before the daemon writes them. */
 function isOptimistic(message: UiMessage): boolean {
   return message.id.startsWith("local:");
@@ -700,17 +661,17 @@ export function parseQueuedMessages(source: unknown): QueuedMessages | null {
   };
   const steeringIds = identities(lists.steeringIds, steering.length);
   const followUpIds = identities(lists.followUpIds, followUp.length);
-  return { steering, followUp, liveSteered,
+  return {
+    steering, followUp, liveSteered,
     ...(steeringIds ? { steeringIds } : {}),
     ...(followUpIds ? { followUpIds } : {}),
   };
 }
 
-type SessionScopedState = Omit<OmpSessionState, "sessions" | "sessionProjects" | "sessionsNextCursor" | "sessionsScope" | "sessionsLoadingMore" | "sessionsUpdatedAt" | "sendMode" | "sessionAuthorities" | "legacySessionTurns" | "connection" | "authRejected">;
+type SessionScopedState = Omit<OmpSessionState, "sessions" | "sessionProjects" | "sessionsNextCursor" | "sessionsScope" | "sessionsLoadingMore" | "sessionsUpdatedAt" | "sendMode" | "sessionAuthorities" | "legacySessionTurns" | "connection" | "authRejected" | "openGeneration">;
 
 const EMPTY_SESSION: SessionScopedState = {
-  collabState: null,
-  collabAgents: [],
+  liveAgents: [],
   runningAgentCount: null,
   settledAgents: {},
   sessionPath: null,
@@ -728,7 +689,6 @@ const EMPTY_SESSION: SessionScopedState = {
   compacting: null,
   streamingMessage: null,
   agentWorking: false,
-  collabAttached: false,
   queuedMessages: NO_QUEUED_MESSAGES,
   isOpening: false,
   error: null,
@@ -740,13 +700,12 @@ const EMPTY_SESSION: SessionScopedState = {
   queuedCount: 0,
   autoRetry: null,
   goal: null,
+  ownerTodos: undefined,
+  todoEditingSupported: undefined,
   planMode: null,
   availableCommands: null,
   staleHistory: null,
-  collabRequest: null,
   partialLine: null,
-  heldCollabResponse: null,
-  collabAnswer: null,
   extensionDialogs: EMPTY_EXTENSION_DIALOGS,
   extensionFeedback: EMPTY_EXTENSION_FEEDBACK,
   activity: undefined,
@@ -757,7 +716,8 @@ export function createOmpStore(): OmpStoreApi {
     const merged = mergeToolParts(canonical, provisional);
     const covered = new Set(merged.parts.filter((part) => part.kind !== "text").map((part) => JSON.stringify(part)));
     const fresh = provisional.parts.filter((part) => part.kind !== "text" && part.kind !== "tool" && !covered.has(JSON.stringify(part)));
-    return { ...merged, parts: fresh.length ? [...merged.parts, ...fresh] : merged.parts,
+    return {
+      ...merged, parts: fresh.length ? [...merged.parts, ...fresh] : merged.parts,
       errorMessage: merged.errorMessage ?? provisional.errorMessage,
       ...(merged.eagerMarkdown || provisional.eagerMarkdown ? { eagerMarkdown: true } : {}),
     };
@@ -778,6 +738,8 @@ export function createOmpStore(): OmpStoreApi {
     let sessionModel = state.sessionModel;
     let sessionModelProvenance = state.sessionModelProvenance;
     let sessionModelAuthority = state.sessionModelAuthority;
+    let ownerTodos = state.ownerTodos;
+    let todoEditingSupported = state.todoEditingSupported;
     let positions: Map<string, number> | undefined;
     const accepted: boolean[] = [];
     const setLegacyTurn = (path: string, turn: OmpTurnState, detail: OmpActivity | null) => {
@@ -823,7 +785,7 @@ export function createOmpStore(): OmpStoreApi {
             && (sessionModelAuthority.daemonInstanceId !== authority.daemonInstanceId
               || authority.bindingEpoch > sessionModelAuthority.bindingEpoch);
           const released = authority.owner.kind === "none" && (confirmed || scannedRelease);
-          const replaced = confirmed && sessionModelAuthority !== null && !sameModelBinding(sessionModelAuthority, authority);
+          const replaced = confirmed && sessionModelAuthority !== null && !sameSessionBinding(sessionModelAuthority, authority);
           if (released || replaced) {
             const provenanceBefore = sessionModelProvenance;
             for (const field of CONFIGURATION_FIELDS) {
@@ -844,7 +806,11 @@ export function createOmpStore(): OmpStoreApi {
         if (changedDaemon && daemonInstanceId) retiredDaemonIds.add(daemonInstanceId);
         daemonInstanceId = authority.daemonInstanceId;
         daemonIngressSequence = Math.max(daemonIngressSequence, ingressSequence);
-        if (changedDaemon || (path === state.sessionPath && (!previous || previous.bindingEpoch !== authority.bindingEpoch || JSON.stringify(previous.owner) !== JSON.stringify(authority.owner)))) responseRecovery.reset();
+        if (changedDaemon || (path === state.sessionPath && !sameSessionBinding(previous ?? null, authority))) {
+          responseRecovery.reset();
+          ownerTodos = undefined;
+          todoEditingSupported = undefined;
+        }
         if (changedDaemon) {
           sessionAuthorities = {};
           legacySessionTurns = {};
@@ -887,7 +853,7 @@ export function createOmpStore(): OmpStoreApi {
     }
     return {
       accepted,
-      state: accepted.some(Boolean) ? { sessionAuthorities, legacySessionTurns, sessions, activity, agentWorking, sessionModel, sessionModelProvenance, sessionModelAuthority } : state,
+      state: accepted.some(Boolean) ? { sessionAuthorities, legacySessionTurns, sessions, activity, agentWorking, sessionModel, sessionModelProvenance, sessionModelAuthority, ownerTodos, todoEditingSupported } : state,
     };
   };
   return createStore<OmpStore>()((set) => ({
@@ -901,6 +867,7 @@ export function createOmpStore(): OmpStoreApi {
     sessionsLoadingMore: false,
     ...EMPTY_SESSION,
     connection: "closed",
+    openGeneration: 0,
     authRejected: false,
     sendMode: storedSendMode(),
     setSendMode: (sendMode) => {
@@ -976,7 +943,7 @@ export function createOmpStore(): OmpStoreApi {
     }),
     beginSession: (sessionPath) => {
       responseRecovery.reset();
-      set({ ...EMPTY_SESSION, sessionPath, connection: "connecting", isOpening: true });
+      set((state) => ({ ...EMPTY_SESSION, sessionPath, openGeneration: state.openGeneration + 1, connection: "connecting", isOpening: true }));
     },
     beginResponseLifecycle: () => responseRecovery.start(),
     preflightResponseItems: (messages) => set((state) => {
@@ -1193,7 +1160,6 @@ export function createOmpStore(): OmpStoreApi {
       return { agentWorking, activity, legacySessionTurns, sessions };
     }),
     setConnection: (connection) => set({ connection }),
-    setCollabAttached: (collabAttached) => set({ collabAttached }),
     setSessionModel: (patch, source = "live") => set((state) => {
       const defined = Object.fromEntries(Object.entries(patch).filter(([, value]) => value !== undefined)) as Partial<SessionModel>;
       if (typeof defined.ctxPercent === "number" && state.contextBoundary
@@ -1216,7 +1182,7 @@ export function createOmpStore(): OmpStoreApi {
       let modelAuthority = state.sessionModelAuthority;
       if (source === "live" && state.sessionPath && CONFIGURATION_FIELDS.some((field) => defined[field] !== undefined)) {
         const current = ownSessionRecord(state.sessionAuthorities, state.sessionPath);
-        if (current && (!modelAuthority || !sameModelBinding(modelAuthority, current))) modelAuthority = current;
+        if (current && !sameSessionBinding(modelAuthority, current)) modelAuthority = current;
       }
       // INVARIANT: window and live percent belong to ONE model. A switch that
       // does not carry its own would keep the previous model's window and show
@@ -1258,8 +1224,8 @@ export function createOmpStore(): OmpStoreApi {
     setPlanMode: (planMode) =>
       set((state) =>
         state.planMode === planMode ||
-        (state.planMode !== null && planMode !== null &&
-          state.planMode.enabled === planMode.enabled && state.planMode.planFilePath === planMode.planFilePath)
+          (state.planMode !== null && planMode !== null &&
+            state.planMode.enabled === planMode.enabled && state.planMode.planFilePath === planMode.planFilePath)
           ? state
           : { planMode }),
     dropOptimisticEchoes: (texts) =>
@@ -1290,8 +1256,7 @@ export function createOmpStore(): OmpStoreApi {
     setAuthRejected: (authRejected) => set(authRejected
       ? { authRejected, extensionFeedback: EMPTY_EXTENSION_FEEDBACK }
       : { authRejected }),
-    setCollabState: (collabState) => set({ collabState }),
-    setCollabAgents: (collabAgents) => set({ collabAgents }),
+    setLiveAgents: (liveAgents) => set({ liveAgents }),
     settleAgents: (agents) => set((state) => {
       const fresh = agents.filter((agent) => state.settledAgents[agent.id] !== agent.status);
       if (fresh.length === 0) return state;
@@ -1308,24 +1273,8 @@ export function createOmpStore(): OmpStoreApi {
     setAutoRetry: (autoRetry) => set((state) => (state.autoRetry === autoRetry ? state : { autoRetry })),
     setAvailableCommands: (availableCommands) => set({ availableCommands }),
     setStaleHistory: (staleHistory) => set({ staleHistory }),
-    setCollabRequest: (collabRequest) =>
-      set(() => {
-        syncAppBadge(collabRequest ? 1 : 0);
-        return { collabRequest };
-      }),
-    clearCollabRequest: () =>
-      set((state) => {
-        // Keep badge cleared even if a held answer is about to be flushed.
-        syncAppBadge(0);
-        if (state.collabRequest === null && state.heldCollabResponse === null) return state;
-        // If we have a held response for the same req, keep clearing both via controller; store just clears request here.
-        return { collabRequest: null };
-      }),
     setPartialLine: (partialLine) => set({ partialLine }),
     clearPartialLine: () => set({ partialLine: null }),
-    setHeldCollabResponse: (heldCollabResponse) => set({ heldCollabResponse }),
-    clearHeldCollabResponse: () => set({ heldCollabResponse: null }),
-    setCollabAnswer: (collabAnswer) => set({ collabAnswer }),
     setExtensionDialogs: (update) =>
       set((state) => {
         const extensionDialogs = update(state.extensionDialogs);
@@ -1443,10 +1392,10 @@ export function createOmpStore(): OmpStoreApi {
               drop++;
             }
             if (drop > 0) {
+              const held = historyPages;
               messages = messages.slice(0, messages.length - drop);
               // A backward page can displace several newer pages, not just
               // the last one. Remove their records and clip the held boundary.
-              const held = historyPages;
               let affected: (typeof held)[number] | undefined;
               historyPages = held.flatMap((page) => {
                 const first = messages.findIndex((message) => message.id === page.firstId);

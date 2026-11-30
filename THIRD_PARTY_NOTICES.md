@@ -120,7 +120,7 @@ Phone mode downloads these on the user's device from their publishers, pinned by
 [`mobile/android/app/src/main/assets/runtime/runtime.json`](mobile/android/app/src/main/assets/runtime/runtime.json).
 omp-pulse does not redistribute them.
 
-- **omp** (Oh My Pi) `v18.10.4`, `omp-linux-musl-arm64` from
+- **omp** (Oh My Pi) `v19.1.0`, `omp-linux-musl-arm64` from
   <https://github.com/can1357/oh-my-pi/releases>. MIT licence, Copyright (c) 2025 Mario Zechner,
   (c) 2025-2026 Can Bölük, (c) 2026 Stencil Labs, Inc.
 - **Alpine Linux** 3.24.2 aarch64 minirootfs from <https://dl-cdn.alpinelinux.org>, then the

@@ -1,24 +1,24 @@
 #!/usr/bin/env node
-// Proof that the desktop bridge makes a desktop conversation fully live on the
+// Proof that the desktop link makes a desktop conversation fully live on the
 // phone, with the desktop omp as the only writer.
 //
 // A real `omp` stands in for the laptop: it loads the repo's extension, owns its
 // session, and is prompted over its own stdin exactly as if someone typed at
 // the terminal. The phone side is this script talking to the test daemon. It
-// asserts the whole loop the bridge exists for:
+// asserts the whole loop the link exists for:
 //
 //   laptop turn  -> phone sees it token by token, tools included, and once;
 //   listing      -> the row says "bridged", and `activity` names the running tool;
 //   phone prompt -> the LAPTOP process runs it (receipt forwarded, its own stdout
 //                   shows the turn), and the reply streams back to the phone;
 //   phone Stop   -> the laptop's running turn ends within seconds;
-//   laptop dies  -> the row stops claiming a bridge and the stale descriptor goes.
+//   laptop dies  -> the row stops claiming a link and ownership is released.
 //
 // Runs under e2e/with-test-daemon.sh. Costs real model calls: run it alone.
 // Exit code = number of failures.
 import { spawn } from "child_process";
 import { randomUUID } from "crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "fs";
+import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { createInterface } from "readline";
 import { testModel } from "../lib/env.mjs";
 
@@ -113,18 +113,13 @@ const text = (m) =>
 
 let exitCode = 1;
 try {
-  const descriptor = await until(() => {
-    const dir = `${STATE}/desktop-controls`;
-    if (!existsSync(dir)) return null;
-    const file = readdirSync(dir).find((f) => f === `${desktop.pid}.json`);
-    return file ? JSON.parse(readFileSync(`${dir}/${file}`, "utf8")) : null;
-  }, 30_000);
-  check("the desktop omp publishes a live-capable descriptor", descriptor?.capabilities?.includes("events"));
-  if (!descriptor) throw new Error("no descriptor");
-  const sessionPath = descriptor.sessionPath;
+  // The laptop says which conversation it has open; the daemon learns the
+  // same from the link's hello, and the listing check below proves it did.
   desktop.stdin.write(JSON.stringify({ type: "get_state", id: "verify-test-model" }) + "\n");
-  const modelState = await until(() => desktopEvents.find(e => e.id === "verify-test-model"), 10000);
+  const modelState = await until(() => desktopEvents.find(e => e.id === "verify-test-model"), 30_000);
   if (modelState?.data?.model?.provider !== want.provider || modelState?.data?.model?.id !== want.id) throw new Error(`Refusing model-backed test without ${want.provider}/${want.id}`);
+  const sessionPath = modelState.data.sessionFile;
+  if (typeof sessionPath !== "string" || !sessionPath) throw new Error("the laptop reports no session file");
 
   // First laptop turn materialises the session file.
   typeAtDesktop("Reply with exactly: desk-one");
@@ -308,8 +303,6 @@ try {
       && authority.connection === "connected" ? row : null;
   }, 20_000);
   check("an exited laptop releases canonical ownership instead of reconnecting forever", Boolean(released));
-  const pruned = await until(() => !existsSync(`${STATE}/desktop-controls/${desktop.pid}.json`), 15_000);
-  check("its leftover descriptor is pruned", Boolean(pruned));
   // Keep the listing audience connected through delayed bridge cleanup. An
   // OS-thread cleanup once panicked here and froze every future list refresh.
   await sleep(4000);

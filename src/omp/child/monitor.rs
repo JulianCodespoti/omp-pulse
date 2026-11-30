@@ -1,7 +1,8 @@
-//! The monitor task: reading a child's stdout and stderr, dispatching events and
-//! RPC responses, and mapping omp state onto the child.
+//! Read child stdout and bounded stderr diagnostics, relay RPC events and
+//! keep phone dialogs in sync with their omp requests.
 
 use super::*;
+use crate::omp::ui_dialog::{self, DialogDelivery};
 use crate::types::ChildEvent;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -29,6 +30,7 @@ pub(super) fn close_settled_dialog(
     if lock_poisoned(&child.pending_ui).remove(id).is_none() {
         return false;
     }
+    ui_dialog::forget_partial(id);
     // Stamped and sent under the gate, like the monitor's own events, so the
     // authority never sees this sequence number overtake (and discard) a
     // frame stamped just before it.
@@ -55,8 +57,8 @@ pub(super) fn forward_ui_response_to_child(
     session_path: &str,
     frame: &Value,
 ) {
-    if let Err(error) = start_ui_response_to_child(tx, child, session_path, frame) {
-        warn!("forward_ui_response refused: {error}");
+    if start_ui_response_to_child(tx, child, session_path, frame).is_err() {
+        debug!("forward_ui_response refused");
     }
 }
 
@@ -67,60 +69,78 @@ pub(super) fn start_ui_response_to_child(
     child: Arc<Child>,
     session_path: &str,
     frame: &Value,
-) -> Result<tokio::task::JoinHandle<Result<(), String>>, String> {
+) -> Result<tokio::task::JoinHandle<Result<(), String>>, ChildAnswerError> {
     let epoch = child.binding_epoch.load(Ordering::SeqCst);
     let id = frame
         .get("id")
         .and_then(Value::as_str)
-        .ok_or_else(|| "response has no question id".to_string())?
-        .to_string();
-    let mut line = serde_json::to_string(frame).map_err(|error| error.to_string())?;
-    line.push('\n');
-    let mut lease = {
+        .ok_or_else(|| ChildAnswerError::Invalid("response has no question id".to_string()))?;
+    let (line, mut lease) = {
         let mut gate = lock_poisoned(&child.gate);
         if !child.alive.load(Ordering::SeqCst)
             || !gate.ordinary_ready()
             || child.binding_epoch.load(Ordering::SeqCst) != epoch
             || lock_poisoned(&child.session).as_str() != session_path
         {
-            return Err("the session cannot accept this answer now".to_string());
+            return Err(ChildAnswerError::Undelivered(
+                "the session cannot accept this answer now".to_string(),
+            ));
         }
-        let internal_tree_cancel =
-            Some(id.as_str()) == lock_poisoned(&child.tree_cancel).request_id.as_deref();
         let mut pending = lock_poisoned(&child.pending_ui);
-        if let Some(request) = pending.get_mut(&id) {
-            if request.get("pulseDelivery").is_some() {
-                return Err("an answer is already waiting for this question".to_string());
+        let request = pending.get_mut(id);
+        let response = match request.as_deref() {
+            Some(request) if request.waiting() => request
+                .owner_response(frame)
+                .map_err(ChildAnswerError::Invalid)?,
+            Some(_) => {
+                return Err(ChildAnswerError::Undelivered(
+                    "an answer is already waiting for this question".to_string(),
+                ));
             }
-            request["pulseDelivery"] = json!("sending");
-        } else if !internal_tree_cancel {
-            return Err("that question is no longer waiting".to_string());
+            None if Some(id) == lock_poisoned(&child.tree_cancel).request_id.as_deref() => {
+                std::borrow::Cow::Borrowed(frame)
+            }
+            None => {
+                return Err(ChildAnswerError::Undelivered(
+                    "that question is no longer waiting".to_string(),
+                ));
+            }
+        };
+        let mut line = serde_json::to_string(response.as_ref())
+            .map_err(|error| ChildAnswerError::Invalid(error.to_string()))?;
+        line.push('\n');
+        if let Some(request) = request {
+            request.delivery = Some(DialogDelivery::Sending);
         }
         gate.raw_writes += 1;
         touch_locked(&child);
         child.busy_may_have_changed();
-        RawWriteLease {
-            child: Arc::clone(&child),
-            complete: false,
-        }
+        (
+            line,
+            RawWriteLease {
+                child: Arc::clone(&child),
+                complete: false,
+            },
+        )
     };
+    let id = id.to_owned();
     let tx = tx.clone();
     Ok(tokio::spawn(async move {
         let result = child.stdin.lock().await.write_all(line.as_bytes()).await;
         let phase = if result.is_ok() {
-            "handoff"
+            DialogDelivery::Handoff
         } else {
-            "uncertain"
+            DialogDelivery::Uncertain
         };
         {
             let _gate = lock_poisoned(&child.gate);
             if let Some(request) = lock_poisoned(&child.pending_ui).get_mut(&id) {
-                request["pulseDelivery"] = json!(phase);
+                request.delivery = Some(phase);
             }
             let (session, source) = child_bound_stamp(&child);
             let _ = tx.send(ChildEvent::Event {
                 session,
-                event: json!({"type":"extension_ui_response_ack","id":id,"phase":phase}),
+                event: json!({"type":"extension_ui_response_ack","id":id,"phase":phase.wire()}),
                 source: Some(source),
             });
         }
@@ -176,6 +196,43 @@ fn consume_tree_cancel(
     false
 }
 
+/// Keep the beginning of each stderr line, even if a dependency emits an
+/// oversized, unterminated line. The diagnostic and its path lead the line.
+const STDERR_LINE_BYTES: usize = 8 * 1024;
+
+fn capture_stderr_line(
+    tx: &broadcast::Sender<ChildEvent>,
+    child: &Child,
+    tail: &mut VecDeque<String>,
+    raw: &[u8],
+) {
+    let text = String::from_utf8_lossy(raw);
+    let clean = crate::omp::ansi::strip(&text);
+    let text = clean.trim();
+    // A fatal Bun stack can push the reason off the end of the tail.
+    if text.is_empty() || text.starts_with("at ") {
+        return;
+    }
+    let message: String = text
+        .chars()
+        .filter(|ch| !ch.is_control() || *ch == '\t')
+        .take(STDERR_TAIL_CHARS)
+        .collect();
+    if message.is_empty() {
+        return;
+    }
+    if tail.len() == STDERR_TAIL_LINES {
+        tail.pop_front();
+    }
+    tail.push_back(message.clone());
+    let (session, source) = child_bound_stamp(child);
+    let _ = tx.send(ChildEvent::Notice {
+        session,
+        message,
+        source: Some(source),
+    });
+}
+
 pub(super) async fn monitor_loop(
     tx: broadcast::Sender<ChildEvent>,
     children: Arc<Mutex<HashMap<String, Arc<Child>>>>,
@@ -186,8 +243,7 @@ pub(super) async fn monitor_loop(
 ) {
     let mut out = BufReader::new(stdout);
     let mut err = BufReader::new(stderr);
-    // Caller-owned buffers: a cancelled read_until keeps partial bytes here,
-    // so no line data is ever lost or duplicated across select iterations.
+    // Caller-owned buffers keep partial lines across select iterations.
     let mut out_buf: Vec<u8> = Vec::new();
     let mut err_buf: Vec<u8> = Vec::new();
     let mut out_open = true;
@@ -213,24 +269,18 @@ pub(super) async fn monitor_loop(
                     Err(e) => { warn!("child stdout read error: {e}"); out_open = false; }
                 }
             }
-            r = err.read_until(b'\n', &mut err_buf), if err_open => {
+            r = err.fill_buf(), if err_open => {
                 match r {
-                    Ok(0) => err_open = false,
-                    Ok(_) => {
-                        let raw = std::mem::take(&mut err_buf);
-                        let text = String::from_utf8_lossy(&raw);
-                        let text = text.trim();
-                        if !text.is_empty() {
-                            if err_tail.len() == STDERR_TAIL_LINES {
-                                err_tail.pop_front();
-                            }
-                            err_tail.push_back(text.chars().take(STDERR_TAIL_CHARS).collect());
-                            let (session, source) = child_bound_stamp(&child);
-                            let _ = tx.send(ChildEvent::Notice {
-                                session,
-                                message: text.to_string(),
-                                source: Some(source),
-                            });
+                    Ok([]) => err_open = false,
+                    Ok(bytes) => {
+                        let newline = bytes.iter().position(|byte| *byte == b'\n');
+                        let consumed = newline.map_or(bytes.len(), |at| at + 1);
+                        let keep = consumed.min(STDERR_LINE_BYTES.saturating_sub(err_buf.len()));
+                        err_buf.extend_from_slice(&bytes[..keep]);
+                        err.consume(consumed);
+                        if newline.is_some() {
+                            capture_stderr_line(&tx, &child, &mut err_tail, &err_buf);
+                            err_buf.clear();
                         }
                     }
                     Err(e) => { warn!("child stderr read error: {e}"); err_open = false; }
@@ -238,12 +288,22 @@ pub(super) async fn monitor_loop(
             }
         }
     }
+    capture_stderr_line(&tx, &child, &mut err_tail, &err_buf);
     // Drain both streams before logical finish, preserving final responses.
     // EOF is not physical-exit evidence; registered capacity remains charged.
     let why = if err_tail.is_empty() {
         "exited".to_string()
     } else {
-        format!("exited: {}", Vec::from(err_tail).join(" "))
+        let tail = Vec::from(err_tail).join(" ");
+        if child.unrouted_work.load(Ordering::SeqCst) {
+            let why = format!("exited during startup: {tail}");
+            // The process can die before the first RPC even registers. Its
+            // caller still needs the same diagnosis given to pending waiters.
+            let _ = child.boot_failure.set(format!("agent process {why}"));
+            why
+        } else {
+            format!("exited: {tail}")
+        }
     };
     finish_child(&tx, &children, &child, &why, Exit::Unexpected);
     if child.physical.is_some() {
@@ -306,6 +366,12 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
         warn!("malformed frame from child (missing type)");
         return;
     };
+    if t == "available_commands_update"
+        && child.physical.is_some()
+        && v.get("commands").is_some_and(Value::is_array)
+    {
+        super::catalogue::invalidate_commands(&child.cwd);
+    }
     // Replies from the phone-control extension are the daemon's own
     // bookkeeping: settle the waiting request and never forward them.
     // Live `/pulse-bash` output is re-sent as its own event, never as a
@@ -346,15 +412,12 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
                         }
                         drop(waiting);
                         // The scoped callback has returned, so every dialog it
-                        // raised is settled: an omp >= 18.18.3 form re-answer
-                        // raises one per field. Only answered ones are closed
-                        // here; omp cancels its own unanswered ones.
+                        // raised is settled, whether a whole form or the old
+                        // per-field prompts. Omp cancels the unanswered ones.
                         let ids: Vec<String> = lock_poisoned(&child.pending_ui)
                             .iter()
                             .filter(|(_, request)| {
-                                request.get("pulseDialogScope").and_then(Value::as_str)
-                                    == Some(scope)
-                                    && request.get("pulseDelivery").is_some()
+                                request.scope.as_deref() == Some(scope) && !request.waiting()
                             })
                             .map(|(id, _)| id.clone())
                             .collect();
@@ -454,6 +517,18 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
                 .and_then(Value::as_str)
                 .is_some_and(|id| id.starts_with(extension::RPC_ID_PREFIX)) => {}
         _ => {
+            let mut dialog = None;
+            if t == "extension_ui_request"
+                && ui_dialog::is_blocking(v.get("method").and_then(Value::as_str))
+            {
+                // Parse outside the child gate, before any event or snapshot
+                // can expose the raw form to a phone.
+                dialog = PendingDialog::open(v, now_ms());
+                if dialog.is_none() {
+                    return;
+                }
+            }
+            let mut phone_request = None;
             let mut gate = lock_poisoned(&child.gate);
             let binding = lock_poisoned(&child.session);
             if t == "thinking_level_changed" {
@@ -546,33 +621,16 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
             if t == "extension_ui_request" {
                 lock_poisoned(&child.feedback).apply(v, now_ms());
                 let mut pending_ui = lock_poisoned(&child.pending_ui);
-                match v.get("method").and_then(|m| m.as_str()) {
-                    Some("cancel") => {
-                        if let Some(target) = v.get("targetId").and_then(|x| x.as_str()) {
-                            pending_ui.remove(target);
-                            crate::omp::ui_dialog::forget_partial(target);
-                        }
-                    }
-                    // Only dialogs that block on a phone response count as
-                    // "waiting"; setWidget/notify/setStatus/setTitle/
-                    // set_editor_text/open_url are fire-and-forget pushes
-                    // (verified in rpc-mode.ts). The FULL request frame is
-                    // retained, stamped with its arrival time, so a reloading
-                    // client can re-render the dialog with the time it has
-                    // left; a re-issued id replaces the older payload.
-                    method if crate::omp::ui_dialog::is_blocking(method) => {
-                        if let Some(id) = v.get("id").and_then(|x| x.as_str()) {
-                            let mut stored = crate::omp::ui_dialog::stored_request(v, now_ms());
-                            if let Some(scope) = lock_poisoned(&child.dialog_scope).clone() {
-                                stored["pulseDialogScope"] = json!(scope);
-                            }
-                            if let Some(call) = lock_poisoned(&child.ask_call).as_deref() {
-                                stored["pulseAskCall"] = json!(call);
-                            }
-                            pending_ui.insert(id.to_string(), stored);
-                        }
-                    }
-                    _ => {}
+                if let Some(mut dialog) = dialog {
+                    dialog.scope = lock_poisoned(&child.dialog_scope).clone();
+                    dialog.ask_call = lock_poisoned(&child.ask_call).clone();
+                    phone_request = Some(dialog.payload().clone());
+                    pending_ui.insert(dialog.id().to_owned(), dialog);
+                } else if v["method"] == "cancel"
+                    && let Some(target) = v.get("targetId").and_then(Value::as_str)
+                {
+                    pending_ui.remove(target);
+                    ui_dialog::forget_partial(target);
                 }
             } else if t == "tool_execution_start"
                 && v.get("toolName").and_then(Value::as_str) == Some("ask")
@@ -584,23 +642,21 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
             } else if t == "tool_execution_end"
                 && v.get("toolName").and_then(Value::as_str) == Some("ask")
             {
-                // RPC has no callback receipt. A real ask tool result does
-                // prove that its exclusive question is no longer waiting:
-                // the legacy `method:"ask"` dialog, and since omp 18.18.3
-                // every field dialog its form raised. Settling only the
-                // former left each answered field pending until `agent_end`,
-                // so the phone kept the session in "Needs you" and kept
-                // showing an answered field as waiting while the agent
-                // carried on with its reply.
-                let call = lock_poisoned(&child.ask_call).take();
+                // A real tool result is the first proof that omp resolved a
+                // form or a field it raised; the pipe handoff is not a receipt.
+                let call = v.get("toolCallId").and_then(Value::as_str);
+                {
+                    let mut active = lock_poisoned(&child.ask_call);
+                    if active.as_deref() == call {
+                        active.take();
+                    }
+                }
                 let settled: Vec<String> = lock_poisoned(&child.pending_ui)
                     .iter()
                     .filter(|(_, request)| {
-                        request.get("pulseDelivery").is_some()
-                            && (request.get("method").and_then(Value::as_str) == Some("ask")
-                                || call.is_some()
-                                    && request.get("pulseAskCall").and_then(Value::as_str)
-                                        == call.as_deref())
+                        !request.waiting()
+                            && (request.is_legacy_ask()
+                                || call.is_some() && request.ask_call.as_deref() == call)
                     })
                     .map(|(id, _)| id.clone())
                     .collect();
@@ -612,7 +668,7 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
                 lock_poisoned(&child.ask_call).take();
                 lock_poisoned(&child.dialog_scope).take();
             }
-            let mut event = v.clone();
+            let mut event = phone_request.unwrap_or_else(|| v.clone());
             let command_id = if t == "prompt_result" {
                 let id = v
                     .get("id")
@@ -652,11 +708,13 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
                 }
             }
             if matches!(t, "subagent_lifecycle" | "subagent_progress") {
-                lock_poisoned(&child.retained_agents).observe(
-                    source.identity.binding_epoch,
-                    source.sequence,
-                    &event,
-                );
+                let mut agents = lock_poisoned(&child.retained_agents);
+                let before = agents.running();
+                agents.observe(source.identity.binding_epoch, source.sequence, v);
+                let after = agents.running();
+                if before != after {
+                    event["activeAgents"] = json!(after);
+                }
             }
             // Sent before the gate drops: another stamping sender
             // (`forward_ui_response`) holds the gate too, so the authority
@@ -924,6 +982,85 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn active_agents_follow_child_events_after_its_turn_ends() {
+        use crate::authority::session_state::{SessionStateRegistry, Turn};
+
+        let registry = SessionStateRegistry::default();
+        let child = stand_in_child();
+        let (tx, mut rx) = broadcast::channel(16);
+        let path = lock_poisoned(&child.session).clone();
+        let observe = |rx: &mut broadcast::Receiver<_>, event| {
+            dispatch_value(&tx, &child, &event);
+            let ChildEvent::Event {
+                session,
+                event,
+                source: Some(source),
+            } = rx.try_recv().unwrap()
+            else {
+                panic!("expected the native event");
+            };
+            assert_eq!(session, path);
+            assert!(registry.observe_event(&session, &source, &event));
+            registry.current(&path).unwrap()
+        };
+        observe(&mut rx, json!({"type":"agent_start"}));
+        observe(
+            &mut rx,
+            json!({"type":"subagent_lifecycle","payload":{"id":"a","status":"started"}}),
+        );
+        let idle = observe(
+            &mut rx,
+            json!({"type":"prompt_result","sessionSettled":false}),
+        );
+        assert_eq!(idle.turn, Turn::Idle);
+        assert_eq!(serde_json::to_value(&idle).unwrap()["activeAgents"], 1);
+        assert!(!child.streaming.load(Ordering::SeqCst));
+
+        let progress = observe(
+            &mut rx,
+            json!({"type":"subagent_progress","payload":{"progress":{"id":"a","status":"running","tokens":8}}}),
+        );
+        assert_eq!(progress.revision, idle.revision);
+        let finished = observe(
+            &mut rx,
+            json!({"type":"subagent_lifecycle","payload":{"id":"a","status":"completed"}}),
+        );
+        assert_eq!(finished.turn, Turn::Idle);
+        assert_eq!(finished.active_agents, 0);
+        assert!(
+            serde_json::to_value(&finished)
+                .unwrap()
+                .get("activeAgents")
+                .is_none()
+        );
+        assert!(finished.revision > idle.revision);
+
+        let restarted = observe(
+            &mut rx,
+            json!({"type":"subagent_progress","payload":{"progress":{"id":"b","status":"running"}}}),
+        );
+        assert_eq!(restarted.active_agents, 1);
+        finish_child(
+            &tx,
+            &Arc::new(Mutex::new(HashMap::new())),
+            &child,
+            "test child exited",
+            Exit::Unexpected,
+        );
+        // Teardown withdraws owner notices before announcing the exit.
+        assert!(matches!(rx.try_recv().unwrap(), ChildEvent::Event { .. }));
+        let ChildEvent::Notice {
+            source: Some(source),
+            ..
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("expected the child loss notice");
+        };
+        assert!(registry.retire_source(&path, &source.identity));
+        assert_eq!(registry.current(&path).unwrap().active_agents, 0);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn early_command_ack_keeps_busy_until_native_maintenance_finishes_without_a_turn() {
         let child = stand_in_child();
@@ -1189,8 +1326,8 @@ mod tests {
         assert!(write.await.unwrap().is_ok());
         assert_eq!(lock_poisoned(&child.gate).raw_writes, 0);
         assert_eq!(
-            lock_poisoned(&child.pending_ui)["answer-write"]["pulseDelivery"],
-            json!("handoff")
+            lock_poisoned(&child.pending_ui)["answer-write"].delivery,
+            Some(DialogDelivery::Handoff)
         );
         assert_eq!(
             lock_poisoned(&child.pending_ui).len(),
@@ -1250,8 +1387,117 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn native_forms_replay_as_questions_and_retire_after_omp_settles() {
+        let mut process = tokio::process::Command::new("cat")
+            .env("PATH", env!("PATH"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut wire = BufReader::new(process.stdout.take().unwrap()).lines();
+        let child = super::super::tests::stand_in_child_process(process);
+        let manager = super::super::tests::fixture_manager();
+        let session = lock_poisoned(&child.session).clone();
+        lock_poisoned(&manager.children).insert(session.clone(), Arc::clone(&child));
+        let tx = manager.event_sender();
+        let mut events = tx.subscribe();
+        let ask = |call, phase| json!({"type":phase, "toolName":"ask", "toolCallId":call});
+        let request = |id| {
+            json!({
+                "type":"extension_ui_request", "id":id, "method":"form", "timeout":30_000,
+                "html": r#"<form><input type="hidden" name="ticket" value="42">
+                    <label>Replicas <input name="replicas" type="number" min="2" required></label>
+                    </form>"#,
+            })
+        };
+        dispatch_value(&tx, &child, &ask("call-1", "tool_execution_start"));
+        dispatch_value(&tx, &child, &request("f1"));
+        assert_eq!(
+            manager.sessions_awaiting_ui(),
+            std::slice::from_ref(&session)
+        );
+        let shown = events.try_recv().unwrap();
+        assert!(matches!(shown, ChildEvent::Event { event, .. } if event["toolName"] == "ask"));
+        let ChildEvent::Event { event, .. } = events.try_recv().unwrap() else {
+            panic!("the phone must receive the form as an event");
+        };
+        assert_eq!(event["method"], "ask");
+        assert!(event.get("html").is_none());
+        assert_eq!(
+            crate::omp::ui_dialog::question_text(&event).as_deref(),
+            Some("Replicas")
+        );
+        let replayed = manager.pending_ui_requests(&session);
+        assert_eq!(replayed.len(), 1);
+        assert_eq!(replayed[0]["questions"], event["questions"]);
+        assert!(replayed[0].get("html").is_none());
+        let answer = |text| {
+            crate::omp::ui_dialog::reply_frame(
+                &replayed[0],
+                &json!({"answers":[{"id":"q0","selectedOptions":[],"customInput":text}]}),
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            manager.answer_ui_response(&session, &answer("1")).await,
+            Err(ChildAnswerError::Invalid(_))
+        ));
+        assert_eq!(
+            manager.sessions_awaiting_ui(),
+            std::slice::from_ref(&session)
+        );
+        manager
+            .answer_ui_response(&session, &answer("3"))
+            .await
+            .unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(2), wire.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap(),
+            json!({"type":"extension_ui_response", "id":"f1", "data":{"ticket":"42","replicas":3.0}})
+        );
+        assert!(manager.sessions_awaiting_ui().is_empty());
+        assert_eq!(
+            manager.pending_ui_requests(&session)[0]["pulseDelivery"],
+            "handoff"
+        );
+        dispatch_value(&tx, &child, &ask("unrelated", "tool_execution_end"));
+        assert_eq!(manager.pending_ui_requests(&session).len(), 1);
+        dispatch_value(&tx, &child, &ask("call-1", "tool_execution_end"));
+        assert!(manager.pending_ui_requests(&session).is_empty());
+        assert!(std::iter::from_fn(|| events.try_recv().ok()).any(|frame| {
+            matches!(frame, ChildEvent::Event { event, .. }
+                if event["method"] == "cancel" && event["targetId"] == "f1" && event["settled"] == true)
+        }));
+
+        let scope = |phase| {
+            json!({"type":"extension_ui_request", "method":"setStatus", "statusKey":"omp-pulse-dialog-scope",
+                   "statusText":json!({"phase":phase,"scope":"rerun"}).to_string()})
+        };
+        dispatch_value(&tx, &child, &scope("begin"));
+        dispatch_value(&tx, &child, &request("f2"));
+        let dismissal = json!({"type":"extension_ui_response", "id":"f2", "cancelled":true});
+        manager
+            .answer_ui_response(&session, &dismissal)
+            .await
+            .unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(2), wire.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), dismissal);
+        dispatch_value(&tx, &child, &scope("end"));
+        assert!(manager.pending_ui_requests(&session).is_empty());
+    }
+
+    #[tokio::test]
     async fn ask_result_settles_every_answered_form_field() {
-        // omp >= 18.18.3 walks an `ask` form field by field over RPC. Each
+        // Older omp walks an `ask` form field by field over RPC. Each
         // answered field must leave with the ask's result, not at `agent_end`:
         // until then the phone listed the session as waiting for an answer.
         let child = stand_in_child();
@@ -1491,7 +1737,7 @@ mod tests {
             ["later", "open"],
             "answered fields settle; unanswered wait for omp"
         );
-        assert!(pending["later"].get("pulseDialogScope").is_none());
+        assert!(pending["later"].scope.is_none());
     }
 
     /// Answering a dialog tells every client it closed, once, in omp's own
@@ -1822,6 +2068,95 @@ mod tests {
         assert_eq!(
             last.as_deref(),
             Some("agent process exited: No default model selected. Set an API key")
+        );
+    }
+
+    #[tokio::test]
+    async fn startup_failure_survives_exit_before_rpc_admission() {
+        let mut process = tokio::process::Command::new("sh")
+            .env("PATH", env!("PATH"))
+            .args([
+                "-c",
+                r#"printf 'discard this\nstartup notice\nx%012000d END\nloading settings\n\033[31m/home/u/.omp/secrets.yml[2]: invalid regex pattern\033[0m\n' 0 >&2
+                   for frame in 1 2 3 4 5; do printf '    at startup (%s)\n' "$frame" >&2; done
+                   exit 1"#,
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = process.stdout.take().unwrap();
+        let stderr = process.stderr.take().unwrap();
+        let child = super::super::tests::stand_in_child_process(process);
+        child.unrouted_work.store(true, Ordering::SeqCst);
+        let manager = super::super::tests::fixture_manager();
+        monitor_loop(
+            manager.event_sender(),
+            Arc::clone(&manager.children),
+            Arc::clone(&child),
+            stdout,
+            stderr,
+            None,
+        )
+        .await;
+        let failure = manager
+            .rpc_on(&child, "negotiate_protocol", Value::Null, NEGOTIATE_TIMEOUT)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            failure,
+            format!(
+                "agent process exited during startup: startup notice x{} loading settings /home/u/.omp/secrets.yml[2]: invalid regex pattern",
+                "0".repeat(STDERR_TAIL_CHARS - 1)
+            )
+        );
+    }
+
+    // Linux's socketpair reliably models EPIPE without a second fork briefly
+    // retaining the pipe reader (which makes an intended failed write succeed).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn failed_boot_pipe_prefers_the_monitors_stderr() {
+        let mut process = tokio::process::Command::new("sh")
+            .env("PATH", env!("PATH"))
+            .args([
+                "-c",
+                "printf 'Configuration could not be loaded' >&2; exit 1",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = process.stdout.take().unwrap();
+        let stderr = process.stderr.take().unwrap();
+        let child = super::super::tests::stand_in_child_process(process);
+        child.unrouted_work.store(true, Ordering::SeqCst);
+        let (reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        reader.shutdown(std::net::Shutdown::Both).unwrap();
+        let stdin = std::process::ChildStdin::from(std::os::fd::OwnedFd::from(writer));
+        *child.stdin.lock().await = tokio::process::ChildStdin::from_std(stdin).unwrap();
+
+        let manager = super::super::tests::fixture_manager();
+        let rpc = manager.rpc_on(&child, "negotiate_protocol", Value::Null, NEGOTIATE_TIMEOUT);
+        tokio::pin!(rpc);
+        // Admit the RPC before the monitor can finish the child.
+        assert!(futures_util::poll!(&mut rpc).is_pending());
+        let (result, ()) = tokio::join!(
+            rpc,
+            monitor_loop(
+                manager.event_sender(),
+                Arc::clone(&manager.children),
+                Arc::clone(&child),
+                stdout,
+                stderr,
+                None,
+            )
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            "agent process exited during startup: Configuration could not be loaded"
         );
     }
 

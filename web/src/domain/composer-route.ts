@@ -1,5 +1,5 @@
 /**
- * Where a composer submission goes. The omp TUI treats three leading shapes
+ * Where a composer submission goes. The omp TUI treats leading shapes
  * specially and RPC `prompt` treats none of them, so the phone
  * has to decide before the text leaves the device:
  *
@@ -9,9 +9,9 @@
  * - `/builtin args`: omp's text handler prints `command_output`, which only the
  *   printing `/api/command` path collects. Through `/api/prompt` the output
  *   had nowhere to go.
- * - `/btw …` and `/goal …`: TUI-only as text, but each has a real RPC and a
- *   phone sheet. Other phone-added rows for TUI-only commands (`native`,
- *   e.g. `/tree`, `/new`) run their phone action instead of reaching omp.
+ * - `/btw …` (or `?…`) and `/goal …`: TUI-only as text, but each has a real
+ *   RPC and a phone sheet. Other phone-added rows for TUI-only commands
+ *   (`native`, e.g. `/tree`, `/new`) run their phone action instead of reaching omp.
  *
  * Skills, prompt templates and extension commands stay on the prompt path:
  * omp expands them into a message for the agent. The catalogue passed in is
@@ -26,10 +26,60 @@ export type CatalogueCommand = {
   native?: boolean;
 };
 
+export type FocusedCompactStyle = "auto" | "remote" | "handoff" | "soft";
+export type CompactStyle = FocusedCompactStyle | "snapcompact" | "shake";
+export type ShakeKind = "elide" | "images" | "thinking";
+export type CompactDraft = { style: CompactStyle; focus?: string; shake?: ShakeKind; warning?: string };
+export type CompactionChoice =
+  | { style: FocusedCompactStyle; focus: string }
+  | { style: "snapcompact" }
+  | { style: "shake"; shake: ShakeKind };
+
+/** Focus cannot leak into Snapcompact or Shake, even after changing styles. */
+export function compactionChoice(style: CompactStyle, focus: string, shake: ShakeKind): CompactionChoice {
+  if (style === "snapcompact") return { style };
+  if (style === "shake") return { style, shake };
+  return { style, focus: focus.trim() };
+}
+
+/** Auto uses typed RPC; only explicitly chosen styles use the slash transport. */
+export function compactionCommand(choice: CompactionChoice): string | null {
+  if (choice.style === "auto") return null;
+  if (choice.style === "shake") return `/shake ${choice.shake}`;
+  if (choice.style === "snapcompact") return "/compact snapcompact";
+  return `/compact ${choice.style}${choice.focus ? ` ${choice.focus}` : ""}`;
+}
+
+export function parseCompactionDraft(name: string, args: string): CompactDraft | null {
+  const keyword = (args.split(/\s/, 1)[0] ?? "").toLowerCase();
+  if (name === "shake") {
+    const shake = args.toLowerCase();
+    if (shake === "images" || shake === "thinking" || shake === "elide" || shake === "") {
+      return { style: "shake", shake: shake || "elide" };
+    }
+    return { style: "shake", warning: "Choose what to remove: elide, images or thinking." };
+  }
+  if (name !== "compact") return null;
+  const focus = args.slice(keyword.length).trimStart();
+  if (keyword === "snapcompact") {
+    return focus
+      ? { style: "snapcompact", warning: "Snapcompact doesn’t accept focus instructions." }
+      : { style: "snapcompact" };
+  }
+  if (keyword === "remote" || keyword === "handoff" || keyword === "soft") {
+    return focus ? { style: keyword, focus } : { style: keyword };
+  }
+  return args ? { style: "auto", focus: args } : { style: "auto" };
+}
+
+/** Bare compact opens the picker. A typed style or focus is a confirmed request. */
 export type ComposerRoute =
   | { kind: "prompt" }
   | { kind: "command"; name: string }
   | { kind: "native"; name: string }
+  | { kind: "compact-picker" }
+  | { kind: "compact"; choice: CompactionChoice }
+  | { kind: "invalid-compaction"; message: string }
   | { kind: "side-question"; question: string }
   | { kind: "goal"; objective: string }
   | { kind: "shell"; command: string; excludeFromContext: boolean };
@@ -61,12 +111,12 @@ export function findCatalogueCommand<T extends CatalogueCommand>(
 }
 
 /**
- * A draft whose leading shape executes something (`/cmd`, `!cmd`). Appending
- * an agent reference to one would change the command, and `!` would run the
- * reference line in the shell, so the composer refuses to combine the two.
+ * A draft whose leading shape takes it out of the normal conversation.
+ * Appending an agent reference to one would change the operation, and `!`
+ * would run the reference line in the shell, so the composer refuses the mix.
  */
 export function leadsWithCommand(text: string): boolean {
-  return /^[/!]/.test(text.trimStart());
+  return /^[/!?]/.test(text.trimStart());
 }
 
 /**
@@ -84,6 +134,7 @@ export function routeComposerText(
 ): ComposerRoute {
   if (hasImages || hasAgentReference) return { kind: "prompt" };
   const trimmed = text.trim();
+  if (trimmed.startsWith("?")) return { kind: "side-question", question: trimmed.slice(1).trim() };
   if (trimmed.startsWith("!")) {
     const excludeFromContext = trimmed.startsWith("!!");
     const command = trimmed.slice(excludeFromContext ? 2 : 1).trim();
@@ -95,6 +146,13 @@ export function routeComposerText(
   const args = trimmed.replace(/^\/[^\s:]+:?\s*/, "");
   if (name === "btw") return { kind: "side-question", question: args };
   if (name === "goal") return { kind: "goal", objective: args };
+  // The standalone handoff command prints asynchronously, rather than using
+  // the completion-aware `/compact handoff` path.
+  if (name === "handoff") return { kind: "command", name };
+  if (name === "compact" && !args) return { kind: "compact-picker" };
+  const compact = parseCompactionDraft(name, args);
+  if (compact?.warning) return { kind: "invalid-compaction", message: compact.warning };
+  if (compact) return { kind: "compact", choice: compactionChoice(compact.style, compact.focus ?? "", compact.shake ?? "elide") };
   const command = findCatalogueCommand(commands, name);
   if (command?.native) return { kind: "native", name: bare(command.name) };
   if (command?.source === "builtin") return { kind: "command", name: bare(command.name) };
@@ -106,7 +164,7 @@ export function composerAction(
   commands: readonly CatalogueCommand[] | undefined,
   hasImages = false,
   hasAgentReference = false,
-): { label: "Run" | "Send"; description: string | null } {
+): { label: "Run" | "Send" | "Ask"; description: string | null } {
   const route = routeComposerText(text, commands, hasImages, hasAgentReference);
   if (route.kind === "shell") {
     return {
@@ -114,6 +172,12 @@ export function composerAction(
       description: `${route.excludeFromContext ? "Output stays out of model context." : "Output enters model context."} OMP configured user shell · piped output (no terminal PTY).`,
     };
   }
+  if (route.kind === "side-question") {
+    return { label: "Ask", description: "The answer stays out of this conversation." };
+  }
+  if (route.kind === "compact-picker") return { label: "Run", description: "Choose how to compact this conversation." };
+  if (route.kind === "compact") return { label: "Run", description: null };
+  if (route.kind === "invalid-compaction") return { label: "Run", description: route.message };
   const shellText = routeComposerText(text, commands).kind === "shell";
   return {
     label: "Send",
@@ -154,6 +218,9 @@ export function pluginPromptRefusal(text: string, target: PluginPromptTarget): s
     case "prompt":
       return null;
     case "command":
+    case "compact-picker":
+    case "compact":
+    case "invalid-compaction":
       return "Plugins cannot run built-in commands; use session.rpc";
     case "native":
     case "side-question":
@@ -165,20 +232,3 @@ export function pluginPromptRefusal(text: string, target: PluginPromptTarget): s
 }
 
 const PLUGIN_SCREEN_REFUSAL = "Plugins cannot run commands that open app screens";
-
-
-/**
- * The focus text a typed `/compact …` hands omp's `compact` RPC, or null when
- * the line names a mode (`/compact snapcompact`), which only omp's text
- * handler can parse: the RPC carries `customInstructions` and nothing else.
- * Mirrors omp's parseCompactArgs: a first word that is not a mode makes the
- * whole argument the focus. Through the text path the result never showed,
- * because under RPC omp compacts in the background and prints after replying.
- * `modes` are the command's advertised subcommand names.
- */
-export function compactFocus(text: string, modes: readonly string[]): string | null {
-  const args = text.trim().replace(/^\/[^\s:]+:?\s*/, "");
-  const first = args.split(/\s/, 1)[0]?.toLowerCase() ?? "";
-  if (first && modes.some((mode) => mode.toLowerCase() === first)) return null;
-  return args;
-}

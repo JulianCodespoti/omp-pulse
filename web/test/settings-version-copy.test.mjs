@@ -11,7 +11,7 @@ const stubs = {
   '../platform/browser-storage': `export const readPairingToken=()=>'',clearPairingToken=()=>{throw Error('Forbidden pairing')};`,
   '../platform/service-worker': `export const applyClientUpdate=()=>{throw Error('Forbidden update')};`,
   '../platform/native-notifications': `export const hasNativeNotificationControls=()=>false,clearNativeNotificationToken=()=>{throw Error('Forbidden native')},openNativeNotificationControls=clearNativeNotificationToken;`,
-  '../runtime/rpc-client': `export class DaemonApi {async fetchJson(){return {releaseId:window.services.version}}}`,
+  '../runtime/rpc-client': `export class DaemonApi {async deviceRole(){return 'read'} async fetchJson(){return {releaseId:window.services.version}}}`,
   './DeviceAccess': `export const DeviceAccess=()=>null,PairAnotherDevice=()=>null;`,
   './HealthPanel': `export const HealthPanel=()=>null,HealthDetails=()=>null;`,
   './LocalModeSettings': `export const useLocalMode=()=>null,RunOnSettings=()=>null,PhoneAccessSettings=()=>null;`,
@@ -34,9 +34,11 @@ async function fixture(t, { modern, legacy = true } = {}) {
   const writes = [], fallbacks = [], errors = [];
   w.Element.prototype.getAnimations = () => [];
   w.addEventListener('error', event => { errors.push(event.error); event.preventDefault(); });
-  Object.defineProperty(w.navigator, 'clipboard', { configurable: true, value: modern ? {
-    writeText(text) { writes.push(text); return modern(text); },
-  } : undefined });
+  Object.defineProperty(w.navigator, 'clipboard', {
+    configurable: true, value: modern ? {
+      writeText(text) { writes.push(text); return modern(text); },
+    } : undefined
+  });
   w.document.execCommand = command => {
     assert.equal(command, 'copy');
     fallbacks.push(w.document.querySelector('textarea').value);
@@ -55,7 +57,8 @@ async function fixture(t, { modern, legacy = true } = {}) {
   const page = () => w.document.querySelector('[data-settings-page="about"]');
   const buttons = () => [...page().querySelectorAll('button[aria-label="Copy version"]')];
   const button = (index = 1) => buttons()[index];
-  return { w, act, writes, fallbacks, errors, unmount, button, page,
+  return {
+    w, act, writes, fallbacks, errors, unmount, button, page,
     click: (index = 1) => act(async () => button(index).click()),
     toasts: () => Array.from(w.services.toasts, args => Array.from(args)),
   };
@@ -83,7 +86,7 @@ test('missing clipboard API copies full computer version through acknowledged fa
 });
 
 test('modern success copies each row exactly without fallback', async t => {
-  const f = await fixture(t, { modern: async () => {} });
+  const f = await fixture(t, { modern: async () => { } });
   await f.click(0); await f.click();
   assert.deepEqual(f.writes, ['unit', version]);
   assert.deepEqual(f.fallbacks, []);

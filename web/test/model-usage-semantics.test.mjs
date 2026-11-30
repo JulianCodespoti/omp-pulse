@@ -7,7 +7,8 @@ import { root } from './support/react-dom.mjs';
 const build = await rolldown({
   input: 'usage-semantics', platform: 'browser',
   resolve: { alias: { '@': resolve(root, 'web/src') } },
-  plugins: [{ name: 'fixture',
+  plugins: [{
+    name: 'fixture',
     resolveId: id => id === 'usage-semantics' ? '\0usage-semantics' : null,
     load: id => id === '\0usage-semantics' ? `
       export { thinkingChoices, levelAfterModelSwitch, modelChipLabel } from ${JSON.stringify(resolve(root, 'web/src/app/sessions/thinking-levels.ts'))};
@@ -23,18 +24,28 @@ const build = await rolldown({
 });
 const { output } = await build.generate({ format: 'esm', codeSplitting: false });
 await build.close();
-globalThis.localStorage ??= { getItem: () => null, setItem() {}, removeItem() {} };
+globalThis.localStorage ??= { getItem: () => null, setItem() { }, removeItem() { } };
 const f = await import(`data:text/javascript,${encodeURIComponent(output[0].code)}`);
 const model = { id: 'fixture', provider: 'fixture', reasoning: true, thinking: { efforts: ['low', 'medium', 'high'], defaultLevel: 'high' } };
 
-test('Auto is offered only for verified reasoning models and remains a selector across switches', () => {
+test('Auto is offered before discovery for reasoning models and remains a selector across switches', () => {
   assert.deepEqual(f.thinkingChoices(model), ['off', 'auto', 'low', 'medium', 'high']);
-  assert.deepEqual(f.thinkingChoices({ ...model, thinking: { ...model.thinking, unverified: true } }), ['off', 'low', 'medium', 'high']);
+  assert.deepEqual(f.thinkingChoices({ ...model, thinking: { ...model.thinking, unverified: true } }), ['off', 'auto', 'low', 'medium', 'high']);
+  assert.deepEqual(f.thinkingChoices({ ...model, thinking: { efforts: [], unverified: true } }), ['off', 'auto']);
   assert.deepEqual(f.thinkingChoices({ ...model, reasoning: false }), []);
   assert.equal(f.levelAfterModelSwitch(model, 'auto'), 'auto', 'a model default cannot pin Auto');
   assert.equal(f.levelAfterModelSwitch({ ...model, reasoning: false }, 'auto'), 'auto', 'native OMP preserves the selection even without a reasoning control');
-  assert.equal(f.levelAfterModelSwitch(model, 'low'), 'high', 'fixed choices retain native model-default semantics');
   assert.ok(f.modelChipLabel('fixture', 'auto').endsWith(' · Auto'));
+});
+
+test('a new chat retains supported effort and clamps only when the target cannot run it', () => {
+  assert.equal(f.levelAfterModelSwitch(model, 'low'), 'low');
+  assert.equal(f.levelAfterModelSwitch(model, 'off'), 'off');
+  assert.equal(f.levelAfterModelSwitch(model, 'max'), 'high');
+  assert.equal(f.levelAfterModelSwitch(model, 'minimal'), 'low');
+  assert.equal(f.levelAfterModelSwitch(model, undefined), 'high');
+  assert.equal(f.levelAfterModelSwitch(model, ''), 'high');
+  assert.equal(f.levelAfterModelSwitch({ ...model, reasoning: false }, 'low'), '');
 });
 
 test('a reconnect restores configured Auto while live state updates only the effective effort', () => {

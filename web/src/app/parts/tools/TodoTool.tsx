@@ -1,8 +1,8 @@
 "use client";
 
-import { CheckIcon, CirclePauseIcon } from "lucide-react";
+import { CheckIcon } from "lucide-react";
 
-import type { UiTodoPhase, UiTodoTask } from "@/domain/messages";
+import { todoNotes, todoStatus, type UiTodoPhase, type UiTodoTask } from "@/domain/messages";
 import { cn } from "@/lib/utils";
 
 import { todoDone } from "./describe";
@@ -15,9 +15,6 @@ function TaskGlyph({ task }: { task: UiTodoTask }) {
         <CheckIcon aria-hidden className="size-3" strokeWidth={3} />
       </span>
     );
-  }
-  if (task.status === "blocked") {
-    return <CirclePauseIcon aria-hidden className="size-4 shrink-0 text-warning" />;
   }
   if (task.status === "in_progress") {
     return (
@@ -34,7 +31,6 @@ function statusWord(task: UiTodoTask): string {
   if (todoDone(task)) return "Done";
   if (task.status === "in_progress") return "In progress";
   if (task.status === "abandoned") return "Dropped";
-  if (task.status === "blocked") return "Blocked";
   return "To do";
 }
 
@@ -45,8 +41,9 @@ function statusWord(task: UiTodoTask): string {
  */
 export function TodoTaskRow({ task, notes = false, connector = false }: { task: UiTodoTask; notes?: boolean; connector?: boolean }) {
   const finished = todoDone(task) || task.status === "abandoned";
+  const detail = notes ? todoNotes(task) : undefined;
   return (
-    <span role="listitem" className="relative flex min-w-0 items-start gap-2.5 py-1.5" data-testid="todo-task" data-status={task.status}>
+    <span role="listitem" className="relative flex min-w-0 items-start gap-2.5 py-1.5" data-testid="todo-task" data-status={todoStatus(task.status)}>
       {connector ? (
         // From 2px under this mark (6px pad + 2px + 16px mark) to 2px above the next one, centred on the 16px column.
         <span aria-hidden className="absolute bottom-[calc(-0.5rem+2px)] left-[calc(0.5rem-0.5px)] top-[calc(1.5rem+2px)] w-px bg-surface-3" />
@@ -55,8 +52,7 @@ export function TodoTaskRow({ task, notes = false, connector = false }: { task: 
       <span className="min-w-0 flex-1">
         <span className="sr-only">{statusWord(task)}: </span>
         <span className={cn("text-ui [overflow-wrap:anywhere]", finished ? "text-tertiary" : "text-foreground")}>{task.content}</span>
-        {task.status === "blocked" ? <span className="block text-meta text-warning [overflow-wrap:anywhere]">Blocked{task.blocker ? `: ${task.blocker}` : ""}</span> : null}
-        {notes && task.notes ? <span className="block text-meta text-muted-foreground [overflow-wrap:anywhere]">{task.notes}</span> : null}
+        {detail ? <span className="block whitespace-pre-wrap text-meta text-muted-foreground [overflow-wrap:anywhere]">{detail}</span> : null}
       </span>
     </span>
   );

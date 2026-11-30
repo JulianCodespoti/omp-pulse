@@ -1,4 +1,4 @@
-import { CpuIcon, KeyRoundIcon, LinkIcon, Share2Icon, ShieldCheckIcon, SmartphoneIcon, StethoscopeIcon, WifiIcon, type LucideIcon } from "lucide-react";
+import { CpuIcon, KeyRoundIcon, LinkIcon, ShieldCheckIcon, SmartphoneIcon, StethoscopeIcon, WifiIcon, type LucideIcon } from "lucide-react";
 import { isPhoneMode } from "@/platform/local-mode";
 import { openSettingsPage } from "../nav/panels";
 import { daemonErrorCause } from "./OwnedBySession";
@@ -24,8 +24,6 @@ export function errorRecoveryAction(error: unknown, onChooseModel?: () => void):
       return isPhoneMode()
         ? { label: "Runtime setup", icon: SmartphoneIcon, onClick: () => openSettingsPage("run-on") }
         : { label: "Diagnostics", icon: StethoscopeIcon, onClick: () => openSettingsPage("diagnostics") };
-    case "ownership":
-      return { label: "Sharing help", icon: Share2Icon, onClick: () => window.dispatchEvent(new CustomEvent("recovery:sharing")) };
     // Unknown errors need a contextual recovery chosen by the caller.
     default:
       return undefined;

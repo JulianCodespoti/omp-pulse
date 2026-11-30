@@ -15,7 +15,7 @@ function scope(state: OmpSessionState): string | null {
   const authority = path ? state.sessionAuthorities[path] : undefined;
   if (!path || state.connection !== "open" || state.authRejected || !authority ||
     authority.confidence !== "confirmed" || authority.connection !== "connected" ||
-    !["bridge", "collab"].includes(authority.owner.kind)) return null;
+    authority.owner.kind !== "bridge") return null;
   return JSON.stringify([path, authority.daemonInstanceId, authority.bindingEpoch, authority.owner]);
 }
 

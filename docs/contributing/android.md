@@ -219,7 +219,7 @@ on every phone, a stale one silently ships an old omp. Edit it only with
 ```sh
 node scripts/android/runtime-pins.mjs --check                 # verify every pin against upstream
 node scripts/android/runtime-pins.mjs --update-omp latest     # pin the newest omp release
-node scripts/android/runtime-pins.mjs --update-omp v18.10.4   # or a specific tag
+node scripts/android/runtime-pins.mjs --update-omp v19.1.0    # or a specific tag
 ```
 
 `--check` verifies every pin against upstream (GitHub's published asset digests,

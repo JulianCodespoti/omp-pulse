@@ -20,7 +20,7 @@ indexed in [docs/README.md](../README.md).
 | `omp-pulse service install [--bind HOST] [--port PORT]` / `status` / `uninstall` | run as a background service: systemd user unit on Linux, launchd on macOS, Task Scheduler on Windows |
 | `omp-pulse push-test [--session PATH]` | send a real notification to every subscribed device |
 | `omp-pulse migrate-owner-token` | rotate the desktop owner credential while the daemon is stopped |
-| `omp-pulse desktop-control install` | install or update the omp extension used for desktop model and reasoning controls |
+| `omp-pulse desktop-control install` | install or update the bundled omp extension that links desktop sessions to the daemon |
 | `omp-pulse asr install [--multilingual]` / `asr status` | install or check the local speech-to-text model behind the dictation button (about 650 MB) |
 | `omp-pulse version` | print the version, paths and the detected omp binary |
 
@@ -52,9 +52,10 @@ A phone that is not an admin says so, and how to fix it, on its Model providers
 and Computer screens. The owner credential in `<state_dir>/token` stays on the
 desktop and is never put in a pairing link.
 
-### Desktop model and reasoning controls
+### The desktop extension
 
-`setup` installs the bundled omp extension. After upgrading an existing setup, run:
+`setup` installs the bundled omp extension (`omp-pulse-control.ts`). After upgrading
+an existing setup, run:
 
 ```sh
 omp-pulse desktop-control install
@@ -65,10 +66,10 @@ they finish. The installer respects omp's agent-directory and profile
 configuration and refuses to overwrite an unrelated extension. Set
 `OMP_PULSE_STATE_DIR` to match the daemon if it uses a non-default state directory.
 
-The phone's model picker applies the model and reasoning level through the real
-desktop settings API; it never sends `/model` as chat text. The companion
-listens on loopback only, authenticates each request with a private per-process
-credential and binds it to the active session.
+Each interactive desktop omp dials the daemon's loopback link listener (`link.json`
+in the state directory) with a private Bearer token. Live streaming, prompts,
+steering/queueing, model and reasoning changes, subagents and terminal dialogs all
+ride that one link, keeping the desktop omp the sole session-file writer.
 
 ## Files
 
@@ -88,12 +89,11 @@ The state directory holds:
 | `token` | the owner credential (a live secret: protect the directory) |
 | `devices.json` | the device registry (digests only, see [SECURITY.md](../../SECURITY.md)) |
 | `vapid.json`, `push.json` | Web Push keys and subscriptions |
-| `collab.json` | the collab link registry |
+| `link.json` | published while the daemon runs (`0600`): loopback port and Bearer token the desktop extension dials |
 | `daemon.json` | written while the daemon runs, so `doctor` and `pair` can find it whatever flags it was started with |
 | `commands.json`, `command-receipts/` | the command ledger and archived delivery receipts |
 | `turns-in-flight.json` | turns running when the daemon stopped, so the phone can say they were interrupted |
-| `child-extension/`, `desktop-controls/` | the child extension the daemon's omp children load, and the desktop bridge's per-process descriptors |
-| `asr/` | the speech-to-text runtime and model, when installed |
+| `child-extension/`, `queue-recovery/` | the child extension the daemon's omp children load, and the withdrawn-queue recovery journal |
 | `logs/` | service logs |
 | `catalogues/`, `exports/`, `omp-child-settings.yml`, `doctor-version.json` | caches and scratch files the daemon regenerates |
 
@@ -108,7 +108,7 @@ are ignored: `host`, `port`, `sessions_root`, `omp_bin`, `public_dir`,
 `max_children`, `watch_interval_ms`, `ws_queue_cap`, `ws_queue_bytes`,
 `child_idle_secs`, `child_unwatched_secs`, `child_rss_mb`, `child_lean_js`,
 `prewarm_on_attach`, `owner_cache_ms`, `ws_deflate_min`, `asr_python`,
-`asr_model_dir`, `asr_threads`.
+`asr_model_dir`, `asr_threads`, `terminal`.
 
 ```toml
 host = "127.0.0.1"
@@ -156,6 +156,7 @@ names an external binary) and `XDG_DATA_HOME` is standard.
 | `OMP_PULSE_ASR_MODEL_DIR` | the newest model directory under `<state_dir>/asr/` | sherpa-onnx model directory (must contain `encoder.int8.onnx` and `tokens.txt`) |
 | `OMP_PULSE_ASR_THREADS` (`OMP_REMOTE_ASR_THREADS`) | `6` | decoder threads; more stop helping well before the core count |
 | `OMP_PULSE_FFMPEG` | `ffmpeg` on PATH | ffmpeg used to convert recordings to 16 kHz mono WAV for dictation |
+| `OMP_PULSE_TERMINAL` | `auto` | laptop launcher preference for "Open on laptop": `auto` (running herdr, else running Tern, else start herdr), `herdr`, or `tern` |
 
 Dictation is available only when both an interpreter and a model directory
 resolve; `omp-pulse asr install` puts both under the state directory and
@@ -175,63 +176,29 @@ own.
 
 ## Live sharing with the desktop terminal
 
-### Binding and the collab relay
-
-When you bind a LAN or Tailscale address, the daemon also listens on
-`127.0.0.1` on the same port. That second listener is for the desktop omp TUI:
-its collab relay dials `ws://127.0.0.1:<port>` when you run `/collab`. If the
-loopback port is already taken, the daemon logs a warning and carries on; only
-terminal sharing is affected.
-
-Which relay the TUI dials is omp's `collab.relayUrl` setting (or
-`/collab <relayUrl>` per run). Point it at this daemon's loopback listener with
-`omp config set collab.relayUrl ws://127.0.0.1:<port>`, or at a `wss://` relay.
-A plaintext `ws://` relay on any other host is refused, because the room key
-rides in the link's path and would cross the network in the clear.
-
-### Native collab autostart
-
-With omp 18.1.20 or newer, `collab.autoStart: control` makes interactive
-sessions host themselves through `collab.relayUrl`. Configure the relay first.
-This is an opt-in sharing permission that installing omp-pulse does not enable.
-When attaching or sending to the desktop, omp-pulse finds the exact session with
-`omp collab list --json` and requests a link from `omp collab link`, so no
-terminal keystrokes or QR transfer are needed. A view-only host is never
-upgraded to control. Without a native host, terminal adoption (herdr, kitty or
-tmux) and a manual `/collab` remain available. Tern has its own safe path, below.
+With the bundled extension installed (`omp-pulse setup` or
+`omp-pulse desktop-control install`), every interactive desktop omp connects to the
+daemon automatically over loopback, whatever terminal hosts it. No relay URL,
+`/collab` command or terminal plugin is needed. A desktop omp running without the
+extension stays read-only from its session file on disk so two processes never
+write one session.
 
 ### Tern
 
-Pulse never types into a Tern pane. Tern runs omp as a native surface, and omp's
-native Collab hosting is what Pulse adopts. There is no Tern helper, plugin or
-spool to install; reuse the normal Pulse extension setup (`omp-pulse setup` or
-`omp-pulse desktop-control install`).
+There is no Tern helper or plugin to install. With the Pulse extension installed,
+an omp running inside a Tern pane links to the daemon like any other terminal:
+live turns, prompts, model settings, subagents and questions (`ask`, tool
+approvals, pickers) all work from the phone without typing into the pane.
 
-- **Pulse control extension loaded.** The existing bridge works in a Tern pane
-  unchanged.
-- **Otherwise, share once.** Enable `collab.autoStart: control` so future omp
-  sessions host themselves, or run `/collab` yourself once in the Tern session.
+### Open on laptop
 
-Pulse then adopts the active Tern host by the exact session file and owner process
-id. It uses omp's native Collab list and link, run with that owner's own home,
-config directory, profile and runtime, and checks the session, control access and
-generation of the link. Persistent screen or transcript hints are never
-authority, so a share you stopped is not revived from an old link.
-
-If a known Tern owner is not sharing, Pulse refuses. It sends no keystrokes, does
-not focus a window or pane and launches no GUI, and an unsent draft in the composer
-is left untouched. A refusal is final: Pulse does not fall back to kitty, tmux or
-herdr typing. Share the session (above) and retry.
-
-**Why no raw input.** Tern's native surface can lag by about 5 seconds, and a native
-ask replaces the composer draft with no atomic empty-check-and-send guard (omp
-18.18.1, `packages/tui/src/prompt/custom-editor.ts`). Typing `/collab` could
-therefore destroy what you were writing.
-
-Tested on Linux with Tern 0.9.12 and omp 18.18.1; no minimum version is claimed.
-The native fallback was not exercised on macOS or Windows. Adoption is not a
-desktop launch: "Open on laptop" still starts conversations only in herdr.
-
+"Open on laptop" launches `omp --resume <file>` in a terminal tab on the computer
+and waits for that omp's extension to say hello on the desktop link (`terminal` in
+`config.toml` or `OMP_PULSE_TERMINAL`: `auto`, `herdr`, or `tern`). In `auto`, a
+running herdr server wins; otherwise a running Tern daemon gets a tab in a session
+named `Pulse mobile` without focusing a window; otherwise herdr is started safely.
+"Close on computer" asks that omp over the desktop link to exit if idle, which
+works in herdr, Tern or any other terminal.
 ## Notifications
 
 Push needs a secure context, so it works over Tailscale Serve, a tunnel or
@@ -259,19 +226,19 @@ transports share one payload: [docs/internals/notifications.md](../internals/not
 |---|---|---|---|
 | Daemon, REST + WebSocket API, web app | full | full | full |
 | File watching | inotify | FSEvents | ReadDirectoryChangesW |
-| Terminal auto-adoption (herdr / kitty / tmux) | yes | yes | no |
+| Open on laptop (herdr / Tern) | herdr, Tern | herdr | — |
 | Session ownership detection | owner records, process arguments, open files (`/proc`) | owner records, process arguments, open files (`proc_pidinfo`) | owner records, process arguments |
-| Collab relay, Web Push, delta streaming | full | full | full |
+| Desktop link, Web Push, delta streaming | full | full | full |
 | Service manager | systemd (user) | launchd | Task Scheduler |
 
 Before spawning a writer for a session, the daemon checks three layers: a small
 owner record its own children write next to each session, a sweep for an omp
 process whose arguments name the session, and, on Linux and macOS, which
 process holds the session file open. Windows has no cheap equivalent of the
-third layer, so a session opened from inside a running omp (the picker,
-`/resume`) is not detected there; see [windows.md](windows.md#what-is-degraded-on-windows).
-On Windows, and on macOS without a supported terminal, enable native collab
-autostart or run `/collab` once per session.
+third layer, so an unlinked session opened from inside a running omp (the picker,
+`/resume`) is not detected there; install the desktop extension so running omps
+register themselves directly over the link. See
+[windows.md](windows.md#what-is-degraded-on-windows).
 
 ## Troubleshooting
 
@@ -308,10 +275,10 @@ Android app and network settings buttons are available when the installed shell
 supports them. Browsers and older shells show contextual help instead. Opening
 settings does not grant permission or change a setting on the user's behalf.
 
-- **Run `omp-pulse doctor` first.** It checks that the daemon answers, the collab
-  relay URL points at this daemon, the link registry is intact, terminal
-  adoption has a control surface, the auto-collab probe works end to end, and
-  whether omp's version changed since the last passing probe.
+- **Run `omp-pulse doctor` first.** It checks that the daemon answers, the
+  desktop extension is installed and current, session ownership detection is
+  healthy, which laptop launchers (`herdr`, `tern`) are available, and whether
+  omp's version changed since the last check.
 - **The phone cannot reach the daemon.** Check that `omp-pulse serve` (or the
   service) is running, and that your front door ([networking.md](networking.md))
   points at the right port.
@@ -321,8 +288,11 @@ settings does not grant permission or change a setting on the user's behalf.
   (`$XDG_DATA_HOME/omp/sessions` on every platform, because omp follows the XDG
   rule even on macOS and Windows). Point `OMP_PULSE_SESSIONS_ROOT` elsewhere if
   needed.
-- **Live sync stopped after an omp upgrade.** omp version changes can break the
-  collab link format; `doctor`'s `omp-version-drift` check reports it.
+- **A desktop session is read-only or stopped syncing after an upgrade.** The
+  daemon refreshes the extension it installed when it starts, so restart the idle
+  desktop omp sessions to load it. If that does not help, run
+  `omp-pulse desktop-control install` and restart them again; `doctor` reports
+  stale or missing extension installs and `omp-version-drift`.
 - **Open on laptop with herdr stopped.** omp-pulse starts herdr and waits for it
   before moving the conversation. If startup fails, the phone conversation keeps
   running; run `herdr config check` on the computer for configuration errors.

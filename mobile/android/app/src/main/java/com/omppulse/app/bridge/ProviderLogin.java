@@ -40,6 +40,8 @@ final class ProviderLogin {
     private static final Pattern URL = Pattern.compile("https://\\S+");
     private static final Pattern ANSI = Pattern.compile("\u001b\\[[0-?]*[ -/]*[@-~]");
     private static final Pattern PROVIDER_ID = Pattern.compile("[A-Za-z0-9._-]+");
+    private static final String ANTIGRAVITY_PROVIDER = "google-antigravity";
+    private static final Pattern PINNED_VERSION = Pattern.compile("v?(\\d{1,4})\\.(\\d{1,4})\\.(\\d{1,4})(?:[-+].+)?");
     /** Login transcripts are a few lines; the cap only bounds a runaway process. */
     private static final int MAX_OUTPUT_CHARS = 64 * 1024;
     /**
@@ -59,7 +61,7 @@ final class ProviderLogin {
     private ProviderLogin() {}
 
     /**
-     * Providers `omp auth-broker list` offers, as [{id,label,signedIn}]. The
+     * Providers `omp auth-broker list` offers, as [{id,label,signedIn,paused?}].
      * CLI prints one provider per two-space-indented line: "  <id> <label…>".
      * When none are listed the result is {"error": "<why>"} with omp's own
      * output tail: a bare empty list left a fresh phone at "omp did not list
@@ -89,16 +91,28 @@ final class ProviderLogin {
             watchdog.start();
             String text = readAll(process);
             int exit = process.waitFor();
+            boolean listsAntigravity = false;
             for (String line : text.split("\n")) {
                 if (!line.startsWith("  ")) continue;
                 String trimmed = line.trim();
                 int space = trimmed.indexOf(' ');
                 if (space <= 0) continue;
                 String id = trimmed.substring(0, space);
+                listsAntigravity |= ANTIGRAVITY_PROVIDER.equals(id);
                 result.put(new JSONObject()
                         .put("id", id)
                         .put("label", trimmed.substring(space).trim())
                         .put("signedIn", signedIn.contains(id)));
+            }
+            // auth-broker list applies the effective settings and drops a paused
+            // provider. isInstalled() has already checked the pinned omp build.
+            if (exit == 0 && result.length() > 0 && !listsAntigravity
+                    && hasAntigravityPause(runtime.spec().ompVersion())) {
+                result.put(new JSONObject()
+                        .put("id", ANTIGRAVITY_PROVIDER)
+                        .put("label", "Google Antigravity")
+                        .put("signedIn", false)
+                        .put("paused", true));
             }
             if (result.length() > 0) return result.toString();
             if (timedOut[0]) return error("omp did not answer within " + (LIST_TIMEOUT_MS / 1000) + " s.");
@@ -113,6 +127,15 @@ final class ProviderLogin {
         } finally {
             if (watchdog != null) watchdog.interrupt();
         }
+    }
+
+    private static boolean hasAntigravityPause(String version) {
+        Matcher match = PINNED_VERSION.matcher(version);
+        if (!match.matches()) return false;
+        int major = Integer.parseInt(match.group(1));
+        int minor = Integer.parseInt(match.group(2));
+        int patch = Integer.parseInt(match.group(3));
+        return major > 18 || (major == 18 && (minor > 20 || (minor == 20 && patch >= 1)));
     }
 
     /**

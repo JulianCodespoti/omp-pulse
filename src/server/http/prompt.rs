@@ -103,25 +103,19 @@ pub(super) async fn open(
     // OMP_REMOTE_PREWARM_ON_ATTACH=1 to restore the old eager behavior.
     // Fire-and-forget either way: `open` returns immediately.
     //
-    // Skipped when a live path already exists (collab-attached sessions route
-    // prompts through the desktop host and need no child of ours), when a
-    // stored collab link exists (the host path is the likely route — the
-    // cheap attach replaces the pre-warm), when the relay already streams the
-    // session, and when the session file belongs to a desktop TUI (do_open
-    // refuses those to protect the file — see guard.rs); the error is
-    // swallowed at debug level because both are normal states, not faults.
+    // Skipped when a live desktop link or child already holds the session, and
+    // when the session file belongs to a desktop TUI (do_open refuses those to
+    // protect the file — see guard.rs).
     if context.can_control()
         && state.cfg.prewarm_on_attach
-        && !state.collab.is_attached(&session)
-        && !state.relay.is_attached(&session)
+        && crate::omp::desktop::live_pid(&session).is_none()
         && !state.children.has_child(&session)
-        && state.collab.stored_link(&session).is_none()
     {
         let children = Arc::clone(&state.children);
         let warm = session.clone();
         tokio::spawn(async move {
-            if let Err(e) = children.open(&warm).await {
-                tracing::debug!(session = %warm, error = %e, "pre-warm skipped");
+            if children.open(&warm).await.is_err() {
+                tracing::debug!(session = %warm, "pre-warm skipped");
             }
         });
     }
@@ -139,11 +133,6 @@ pub(super) async fn open(
                 crate::authority::session_state::Turn::Idle => Some(false),
                 crate::authority::session_state::Turn::Unknown => None,
             },
-            // Liveness, not registry membership. Measured: a session whose frames
-            // arrived over the relay tap reported attached here while
-            // `link_state_summary()` said "none" and every write was refused - the
-            // phone showed a live badge over a link that could not carry an answer.
-            "collabAttached": state.collab.is_live(&session),
         }
     }))
 }
@@ -155,10 +144,10 @@ pub(super) async fn open(
 ///
 /// Respects the same guard rails as the write-adjacent endpoints: a session a
 /// terminal owns must NOT get a second writer (checked via the cached
-/// ownership verdict — see `session_owner`), a collab/relay-hosted session
-/// needs no child of ours, and an already-warm child makes this a no-op. So
-/// does a pool whose every slot holds a busy agent: a warm-up is never worth
-/// a refusal, let alone someone's running turn.
+/// ownership verdict — see `session_owner`), a desktop-linked session needs no
+/// child of ours, and an already-warm child makes this a no-op. So does a pool
+/// whose every slot holds a busy agent: a warm-up is never worth a refusal,
+/// let alone someone's running turn.
 pub(super) async fn prewarm(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
@@ -173,18 +162,16 @@ pub(super) async fn prewarm(
     let Ok(session) = session_str(&path) else {
         return err("invalid session path");
     };
-    if !state.collab.is_attached(&session)
-        && !state.relay.is_attached(&session)
+    if crate::omp::desktop::live_pid(&session).is_none()
         && !state.children.has_child(&session)
         && state.children.can_admit(&session)
-        && state.collab.stored_link(&session).is_none()
         && session_owner(&state, &session).is_none()
     {
         let children = Arc::clone(&state.children);
         let warm = session.clone();
         tokio::spawn(async move {
-            if let Err(e) = children.open(&warm).await {
-                tracing::debug!(session = %warm, error = %e, "prewarm skipped");
+            if children.open(&warm).await.is_err() {
+                tracing::debug!(session = %warm, "prewarm skipped");
             }
         });
     }
@@ -318,14 +305,8 @@ async fn prompt_route(
     delivery: crate::omp::child::PromptDelivery,
 ) -> Response {
     let (raw, command_id, text) = (raw.as_str(), command_id.as_str(), text.as_str());
-    let use_host = match write_path(&state, &session).await {
+    match write_path(&state, &session).await {
         WritePath::Refused(reason) => {
-            // The receipt is the phone's only explanation for a refused send,
-            // so it carries the daemon's reason (the adoption failure after the
-            // guard's boilerplate) instead of a fixed sentence: the client
-            // strips the pid/command-line boilerplate and says what actually
-            // went wrong, which is the difference between "held on the desktop,
-            // nowhere to go" and "/collab there, or here is why that failed".
             let receipt = state.commands.update(
                 command_id,
                 ReceiptState::Failed,
@@ -337,16 +318,13 @@ async fn prompt_route(
                 Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
             };
         }
-        WritePath::Bridge(pid) => {
+        WritePath::Desktop(pid) => {
             let params = json!({
                 "text": text,
                 "images": images,
                 "deliverAs": delivery.bridge_deliver_as(),
             });
-            let outcome = crate::omp::desktop_control::rpc_for_owner(
-                &state.cfg, &session, pid, "prompt", params,
-            )
-            .await;
+            let outcome = crate::omp::desktop::call(&session, pid, "prompt", params).await;
             // The owner answers only after omp accepted the message into its
             // prompt flow, so a success is a real hand-off, not a socket
             // write. A transport error is ambiguous (the body may have been
@@ -385,67 +363,13 @@ async fn prompt_route(
                 Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
             };
         }
-        WritePath::Host => true,
-        WritePath::Child => false,
-    };
+        WritePath::Child => {}
+    }
 
     let children = Arc::clone(&state.children);
-    let collab = Arc::clone(&state.collab);
-    let hub = Arc::clone(&state.hub);
     let ledger = Arc::clone(&state.commands);
     let text = text.to_string();
     let events = children.subscribe();
-    // Dispatch only through the selected route; a disconnect must not spawn a second writer.
-    // The collab host has no mode in its `prompt` frame: omp's host always
-    // steers a guest prompt into a running turn, so `delivery` cannot apply
-    // here and session capabilities report queue/interrupt as unavailable.
-    if use_host {
-        match collab.send_prompt(&session, &text, images) {
-            Ok(forwarded) => {
-                // Persist the observed socket-write result even if the phone
-                // disconnects before receiving HTTP. The desktop protocol has
-                // no per-command execution ack: never manufacture completion.
-                let command_id = command_id.to_string();
-                let delivery = tokio::spawn(async move {
-                    let (state, code, error) = match tokio::time::timeout(
-                        Duration::from_secs(10),
-                        forwarded,
-                    )
-                    .await
-                    {
-                        Ok(Ok(true)) => (ReceiptState::Forwarded, None, None),
-                        _ => (
-                            ReceiptState::Uncertain,
-                            Some("host_transport_unacknowledged"),
-                            Some(
-                                "desktop socket write could not be confirmed; nothing will be resent",
-                            ),
-                        ),
-                    };
-                    ledger.update(&command_id, state, code, error)
-                });
-                return match delivery.await {
-                    Ok(Ok(receipt)) => bound_receipt_response(raw, &session, receipt),
-                    Ok(Err(e)) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
-                    Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
-                };
-            }
-            Err(e) => {
-                hub.broadcast(&session, &collab_state_frame());
-                tracing::warn!(%session, error = %e, "collab prompt failed");
-                let result = ledger.update(
-                    command_id,
-                    ReceiptState::Failed,
-                    Some("host_transport_rejected"),
-                    Some(&e),
-                );
-                return match result {
-                    Ok(receipt) => bound_receipt_response(raw, &session, receipt),
-                    Err(update_err) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &update_err),
-                };
-            }
-        }
-    }
     // The child boot and prompt RPC acknowledgement run in a task the HTTP
     // request does not own. A slow link or a cold child (session switch, model
     // negotiation) used to hold this response past the Android client's 20 s
@@ -692,7 +616,7 @@ async fn title_untitled_session(state: Arc<AppState>, session: String, text: Str
     }
     let sole_writer = state.children.has_child(&session)
         && session_authority(&state, &session).owner.kind == "child"
-        && crate::omp::bridge::live_pid(&session).is_none()
+        && crate::omp::desktop::live_pid(&session).is_none()
         && session_owner(&state, &session).is_none()
         // Deleted while the title was being generated: naming it would
         // write the file back.

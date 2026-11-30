@@ -120,7 +120,7 @@ pub(super) async fn commands(
 /// with the old revision. Live updates after capture remain socket-ordered.
 fn history_feedback(state: &Arc<AppState>, session: &str, turn: &TurnState) -> Option<Value> {
     let feedback = match turn.authority.owner.kind.as_str() {
-        "bridge" => crate::omp::bridge::feedback_snapshot(session)?,
+        "bridge" => crate::omp::desktop::feedback_snapshot(session)?,
         "child" => state.children.feedback_snapshot(session),
         _ => json!({"type": "extension_ui_snapshot", "requests": []}),
     };
@@ -132,13 +132,14 @@ fn history_feedback(state: &Arc<AppState>, session: &str, turn: &TurnState) -> O
 }
 
 /// Blocking questions are an exact set, not feedback and not history entries.
-/// Use the existing child replay payloads (including remaining timeout and
-/// pipe-handoff evidence), fenced to the same owner as this page.
+/// Use the owner's replay payloads (including remaining timeout and, for a
+/// child, pipe-handoff evidence), fenced to the same owner as this page.
 fn history_dialogs(state: &Arc<AppState>, session: &str, turn: &TurnState) -> Option<Value> {
-    if turn.authority.owner.kind != "child" {
-        return None;
-    }
-    let requests = state.children.pending_ui_requests(session);
+    let requests = match turn.authority.owner.kind.as_str() {
+        "bridge" => crate::omp::desktop::pending_dialogs(session),
+        "child" => state.children.pending_ui_requests(session),
+        _ => return None,
+    };
     let current = session_authority(state, session);
     (current.daemon_instance_id == turn.authority.daemon_instance_id
         && current.binding_epoch == turn.authority.binding_epoch
@@ -365,8 +366,8 @@ pub(super) async fn agents(
     ok(json!({ "ok": true, "agents": agents }))
 }
 
-/// Targeted read of an agent's persisted JSONL through its verified desktop
-/// parent connection. Reading must never enter write_path or spawn an RPC child.
+/// Targeted read of an agent's persisted JSONL, named by its linked desktop
+/// owner. Reading must never enter write_path or spawn an RPC child.
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct AgentTranscriptQuery {
@@ -383,7 +384,7 @@ fn transcript_cursor(raw: Option<&str>) -> Option<u64> {
         Some(raw) if !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()) => raw
             .parse::<u64>()
             .ok()
-            .filter(|n| *n <= crate::omp::collab::MAX_SAFE_CURSOR),
+            .filter(|n| *n <= crate::omp::desktop::MAX_SAFE_CURSOR),
         _ => None,
     }
 }
@@ -397,15 +398,13 @@ fn transcript_response(status: StatusCode, body: Value) -> Response {
     response
 }
 
-fn transcript_error(error: crate::omp::collab::TranscriptError) -> Response {
-    use crate::omp::collab::TranscriptError as E;
+fn transcript_error(error: crate::omp::desktop::TranscriptError) -> Response {
+    use crate::omp::desktop::TranscriptError as E;
     let status = match error {
         E::InvalidRequest => StatusCode::BAD_REQUEST,
         E::HostUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         E::Unavailable => StatusCode::NOT_FOUND,
-        E::Timeout => StatusCode::GATEWAY_TIMEOUT,
-        E::InvalidResponse | E::Host => StatusCode::BAD_GATEWAY,
-        E::Busy => StatusCode::TOO_MANY_REQUESTS,
+        E::Host => StatusCode::BAD_GATEWAY,
         E::AgentChanged => StatusCode::CONFLICT,
     };
     transcript_response(
@@ -418,7 +417,7 @@ pub(super) async fn agent_transcript(
     State(state): State<Arc<AppState>>,
     query: Result<Query<AgentTranscriptQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
-    use crate::omp::collab::TranscriptError as E;
+    use crate::omp::desktop::TranscriptError as E;
     let Ok(Query(query)) = query else {
         return transcript_error(E::InvalidRequest);
     };
@@ -428,7 +427,7 @@ pub(super) async fn agent_transcript(
     let expected_created_at = match query.expected_created_at.as_deref() {
         None => None,
         Some(raw) => match raw.parse::<f64>().ok().filter(|at| {
-            at.is_finite() && *at >= 0.0 && *at <= crate::omp::collab::MAX_SAFE_CURSOR as f64
+            at.is_finite() && *at >= 0.0 && *at <= crate::omp::desktop::MAX_SAFE_CURSOR as f64
         }) {
             Some(at) => Some(at),
             None => return transcript_error(E::InvalidRequest),
@@ -446,16 +445,14 @@ pub(super) async fn agent_transcript(
     let Some(session) = path.to_str() else {
         return transcript_error(E::InvalidRequest);
     };
-    match state
-        .collab
-        .fetch_agent_transcript(
-            session,
-            &query.agent_id,
-            cursor,
-            expected_created_at,
-            query.expected_connection_id.as_deref(),
-        )
-        .await
+    match crate::omp::desktop::agent_transcript(
+        session,
+        &query.agent_id,
+        cursor,
+        expected_created_at,
+        query.expected_connection_id.as_deref(),
+    )
+    .await
     {
         Ok(chunk) => transcript_response(StatusCode::OK, json!(chunk)),
         Err(error) => transcript_error(error),
@@ -479,7 +476,7 @@ pub(super) async fn agent_file(
     State(state): State<Arc<AppState>>,
     query: Result<Query<AgentFileQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
-    use crate::omp::collab::TranscriptError as E;
+    use crate::omp::desktop::TranscriptError as E;
     let Ok(Query(query)) = query else {
         return transcript_error(E::InvalidRequest);
     };
@@ -498,7 +495,7 @@ pub(super) async fn agent_file(
         return transcript_error(E::InvalidRequest);
     };
     let agent_id = query.agent_id;
-    match off_runtime(move || read_agent_chunk(&file, cursor)).await {
+    match off_runtime(move || crate::omp::desktop::read_chunk(&file, cursor)).await {
         Some(Ok((text, next, reset))) => transcript_response(
             StatusCode::OK,
             json!({"ok":true, "agentId":agent_id, "fromByte":cursor, "nextByte":next, "text":text, "reset":reset}),
@@ -512,40 +509,10 @@ pub(super) async fn agent_file(
 
 /// The agent id names a file in the session's own directory: never a path.
 fn agent_file_path(agent_id: &str) -> Option<String> {
-    (crate::omp::collab::valid_request(agent_id, 0)
+    (crate::omp::desktop::valid_request(agent_id, 0)
         && !agent_id.starts_with('.')
         && !agent_id.contains(['/', '\\']))
     .then(|| format!("{agent_id}.jsonl"))
-}
-
-/// Whole records from `from`, at most 4 MiB. A file shorter than the cursor
-/// was rewritten: report a reset at 0 with no text, as the desktop read does.
-fn read_agent_chunk(file: &std::path::Path, from: u64) -> std::io::Result<(String, u64, bool)> {
-    use std::io::{Read, Seek, SeekFrom};
-    const MAX_CHUNK: u64 = 4 * 1024 * 1024;
-    let mut handle = std::fs::File::open(file)?;
-    let len = handle.metadata()?.len();
-    if len < from {
-        return Ok((String::new(), 0, true));
-    }
-    handle.seek(SeekFrom::Start(from))?;
-    let mut bytes = Vec::new();
-    handle
-        .take(MAX_CHUNK.min(len - from))
-        .read_to_end(&mut bytes)?;
-    // An unfinished record (omp mid-append) waits for the next read.
-    bytes.truncate(
-        bytes
-            .iter()
-            .rposition(|b| *b == b'\n')
-            .map_or(0, |at| at + 1),
-    );
-    if bytes.is_empty() && len - from >= MAX_CHUNK {
-        return Err(std::io::Error::other("agent transcript record too large"));
-    }
-    let next = from + bytes.len() as u64;
-    let text = String::from_utf8(bytes).map_err(std::io::Error::other)?;
-    Ok((text, next, false))
 }
 
 #[cfg(test)]
@@ -562,30 +529,6 @@ mod agent_file_tests {
             assert_eq!(agent_file_path(bad), None, "{bad:?}");
         }
     }
-
-    #[test]
-    fn chunks_stop_at_whole_records_and_reset_when_the_file_shrinks() {
-        let dir = std::env::temp_dir().join(format!("pulse-agent-file-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("A.jsonl");
-        std::fs::write(&file, "{\"a\":1}\n{\"b\":").unwrap();
-        let (text, next, reset) = read_agent_chunk(&file, 0).unwrap();
-        assert_eq!((text.as_str(), next, reset), ("{\"a\":1}\n", 8, false));
-        let (text, again, _) = read_agent_chunk(&file, next).unwrap();
-        assert_eq!((text.as_str(), again), ("", 8));
-        std::fs::write(&file, "{}\n").unwrap();
-        assert_eq!(
-            read_agent_chunk(&file, 8).unwrap(),
-            (String::new(), 0, true)
-        );
-        assert_eq!(
-            read_agent_chunk(&dir.join("none.jsonl"), 0)
-                .unwrap_err()
-                .kind(),
-            std::io::ErrorKind::NotFound
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
 }
 
 #[derive(serde::Deserialize)]
@@ -600,7 +543,7 @@ pub(super) async fn agent_roster(
     State(state): State<Arc<AppState>>,
     query: Result<Query<AgentRosterQuery>, axum::extract::rejection::QueryRejection>,
 ) -> Response {
-    use crate::omp::collab::TranscriptError as E;
+    use crate::omp::desktop::TranscriptError as E;
     let Ok(Query(query)) = query else {
         return transcript_error(E::InvalidRequest);
     };
@@ -616,7 +559,7 @@ pub(super) async fn agent_roster(
     let Some(session) = path.to_str() else {
         return transcript_error(E::InvalidRequest);
     };
-    match state.collab.agent_roster(session) {
+    match crate::omp::desktop::agent_roster(session) {
         Ok(snapshot) => transcript_response(StatusCode::OK, snapshot),
         Err(error) => transcript_error(error),
     }

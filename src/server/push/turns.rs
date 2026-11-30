@@ -290,9 +290,6 @@ mod tests {
             binding_epoch: 1,
             pid: None,
             process_start: None,
-            peer_id: None,
-            room_id: None,
-            can_write: None,
         };
         let next_owner = crate::authority::session_state::SourceIdentity {
             source_id: 900_002,

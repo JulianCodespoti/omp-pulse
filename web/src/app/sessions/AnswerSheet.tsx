@@ -1,5 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from "react";
-import { ArrowUpIcon } from "lucide-react";
+import { ArrowUpIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -221,6 +221,7 @@ export function AnswerSheet({ session, open, onOpenChange, onSent, onOpenSession
         {askId && !form ? <form className="pt-1" onSubmit={(e) => { e.preventDefault(); void handleSend(text); }}>
           <div className="flex items-center gap-2">
             <Input className="h-12 flex-1 rounded-lg border border-transparent bg-surface-2 px-4 text-body focus-visible:border-control focus-visible:ring-0 md:text-body dark:bg-surface-2" data-testid="answer-text-input" aria-label="Your answer" value={text} disabled={busy} onChange={(e) => { const value = e.currentTarget.value; if (retain()) setDrafts((all) => ({ ...all, [questionKey]: value })); }} placeholder={options.length > 0 ? "Or type an answer…" : "Type your answer…"} />
+            {text && !busy ? <Button type="button" variant="ghost" size="icon" aria-label="Clear your answer" data-testid="answer-text-clear" onClick={() => { if (retain()) setDrafts((all) => ({ ...all, [questionKey]: "" })); }}><XIcon className="size-5" /></Button> : null}
             <Button aria-label={attempt?.phase === "sending" ? "Sending answer" : attempt?.phase === "rejected" ? "Retry answer" : "Send answer"} data-testid="answer-send-button" variant="primary" size="icon" type="submit" disabled={busy || !text.trim()}><ArrowUpIcon className="size-5" /></Button>
           </div>
         </form> : null}

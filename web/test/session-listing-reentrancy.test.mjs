@@ -26,7 +26,7 @@ window.fixture = () => {
 },resolveId(id,importer){
  if(id==='./offline-cache' && importer?.endsWith('/omp-session-controller.ts'))return '\0review-cache';
 },load(id){if(id==='\0review-cache')return `
- export const clearAllCachedHistory=async()=>{},clearOfflineHistory=async()=>{},loadSessionList=async()=>null,loadTail=async()=>null,saveTail=async()=>{},setOfflineCacheNamespace=()=>{};
+ export const clearAllCachedHistory=async()=>{},clearOfflineHistory=async()=>{},loadSessionList=async()=>null,loadTail=async()=>null,peekHotTail=()=>null,saveTail=async()=>{},setOfflineCacheNamespace=()=>{};
  export const saveSessionList=async(...args)=>{window.cacheWrites.push(args)};
 `;}}]);
 const serial=x=>JSON.parse(JSON.stringify(x));

@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use tracing::warn;
 
 const SOURCE: &str = include_str!("../../../extensions/omp-pulse-child.ts");
-const QUEUE_SOURCE: &str = crate::omp::desktop_control::QUEUE_HELPER_SOURCE;
+const QUEUE_SOURCE: &str = crate::omp::desktop::QUEUE_HELPER_SOURCE;
 
 /// `setStatus` keys the extension answers on; never shown to the phone.
 const REPLY_KEY_PREFIX: &str = "omp-pulse:";

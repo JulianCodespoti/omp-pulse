@@ -144,19 +144,6 @@ test("canonical live history and overlapping pagination deduplicate without coll
   assert.equal(w.document.querySelectorAll("[data-message-id]").length, 2);
 });
 
-test("collab-prompt stays a user prompt even without display, while visible HTML remains inert", async t => {
-  const { history, api, w } = await fixture(t);
-  await history([
-    custom("prompt", { customType: "collab-prompt", display: undefined, content: "Deliberate collaboration prompt." }),
-    custom("html", { content: "<script>window.injected = true</script>\nA visible extension message." }),
-  ]);
-  assert.equal(api.store.getState().messages[0].role, "user");
-  assert.match(w.document.body.textContent, /Deliberate collaboration prompt/);
-  assert.match(w.document.body.textContent, /A visible extension message/);
-  assert.equal(w.injected, undefined);
-  assert.equal(w.document.querySelector("script"), null);
-});
-
 test("image-only extension content stays a readable message rather than a folded work step", async t => {
   const { api, w, history } = await fixture(t);
   await history([custom("photo", { content: [{ type: "image", data: "aGVsbG8=", mimeType: "image/png" }] })]);
@@ -179,4 +166,33 @@ test("partial file tails cannot disclose hidden or not-yet-decided extension ins
   assert.equal(api.provisionalTextFromPartial('{"type":"custom_message","content":[{"type":"text","text":"PRIVATE BEFORE DISPLAY FLAG'), null);
   assert.equal(api.provisionalTextFromPartial('{"type":"message","message":{"role":"custom","content":[{"type":"text","text":"PRIVATE BEFORE DISPLAY FLAG'), null);
   assert.equal(api.provisionalTextFromPartial(JSON.stringify(custom("visible", { content: "Readable visible tail." }))), "Readable visible tail.");
+});
+
+test("background job and service reports render their structured activity, never harness prose", async t => {
+  const { api, history, w } = await fixture(t);
+  const report = {
+    customType: "async-notify",
+    content: "<system-notice>PRIVATE DELIVERY: matching output for the next turn</system-notice>",
+    attribution: "agent",
+    details: {
+      reports: [
+        { id: "bg_8", type: "job", pattern: "Progress:", lines: ["Progress: indexed 20 files"], omitted: 2, running: true, stopped: false },
+        { id: "preview", type: "service", pattern: "Ready", lines: ["Ready on port 3000"], omitted: 0, running: false, stopped: true },
+      ]
+    },
+  };
+  await api.act(async () => api.anchoredLive(live("reports", report)));
+  const rows = () => Array.from(w.document.querySelectorAll('[data-testid="background-activity-row"]'), row => row.textContent);
+  const shown = rows();
+  assert.equal(shown.length, 2);
+  assert.match(shown[0], /Job bg_8.*Running.*Progress: indexed 20 files.*2 more lines/s);
+  assert.match(shown[1], /Service preview.*Ended.*Ready on port 3000.*Reporting stopped/s);
+  assert.doesNotMatch(w.document.body.textContent, /PRIVATE DELIVERY|system-notice/);
+  const entry = custom("reports", report);
+  assert.equal(api.provisionalTextFromPartial(JSON.stringify(entry)), null);
+  await history([entry], "mergeMessages");
+  assert.deepEqual(rows(), shown, "canonical history replaces the same activity rather than repeating it");
+  await history([custom("malformed", { ...report, details: { reports: [] } })]);
+  assert.equal(w.document.querySelector('[data-testid="background-activity-row"]'), null);
+  assert.doesNotMatch(w.document.body.textContent, /PRIVATE DELIVERY|system-notice/);
 });

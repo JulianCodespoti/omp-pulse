@@ -47,7 +47,7 @@ import { openSwitcher } from "../nav/panels";
 import { NeedsYouDot } from "./NeedsYouDot";
 import { BottomSheet, SheetSearch } from "../ui/Sheet";
 import { ModelPicker, modelKey, rememberRecentModel, useModelCatalogue, type ModelChoice } from "./ModelPicker";
-import { levelAfterModelSwitch, modelChipLabel, thinkingChoices } from "./thinking-levels";
+import { levelAfterModelSwitch, modelChipLabel } from "./thinking-levels";
 import { ProviderLogo } from "../ui/ProviderLogo";
 
 /** The folder the browser last showed (and the one last chosen from it). */
@@ -489,15 +489,13 @@ export function NewSessionScreen({
     const find = (key: string) => catalogue.models.find((model) => modelKey(model) === key);
     const model = (stored ? find(stored.key) : undefined) ?? catalogue.recent.map(find).find((match) => match !== undefined);
     if (!model) return;
-    const level = stored && stored.key === modelKey(model) && thinkingChoices(model).includes(stored.thinkingLevel)
-      ? stored.thinkingLevel
-      : levelAfterModelSwitch(model, undefined);
+    const level = levelAfterModelSwitch(model, stored?.key === modelKey(model) ? stored.thinkingLevel : undefined);
     setChoice({ model, thinkingLevel: level });
     choiceTouched.current = true;
   }, [catalogue]);
 
   const voiceSend = useRef(false);
-  const startRef = useRef<(empty: boolean, transcript?: string) => Promise<void>>(async () => {});
+  const startRef = useRef<(empty: boolean, transcript?: string) => Promise<void>>(async () => { });
   const dictation = useDictation({
     onTranscribed: (words) => {
       // A finished recording can outlive this screen, but must never create
@@ -736,13 +734,15 @@ export function NewSessionScreen({
                 ? { label: "Choose image", onClick: () => fileRef.current?.click() }
                 : /fewer photos|remove one to add another/i.test(attachError) && images.length
                   ? { label: "Review images", onClick: () => inputRef.current?.closest("fieldset")?.querySelector<HTMLButtonElement>('[data-testid="attachment-remove"]')?.focus() }
-                  : errorRecoveryAction(attachError) ?? { label: "Try again", onClick: () => {
-                if (transferredSessionPath) { void start(false); return; }
-                void (attachmentState.restored ? attachments.flush() : attachments.sync()).then(
-                  () => { if (attachments.getSnapshot().restored) attachments.setError(null); },
-                  (error: unknown) => attachments.setError(humanizeDaemonError(error)),
-                );
-              } }}>{attachError}</Notice>
+                  : errorRecoveryAction(attachError) ?? {
+                    label: "Try again", onClick: () => {
+                      if (transferredSessionPath) { void start(false); return; }
+                      void (attachmentState.restored ? attachments.flush() : attachments.sync()).then(
+                        () => { if (attachments.getSnapshot().restored) attachments.setError(null); },
+                        (error: unknown) => attachments.setError(humanizeDaemonError(error)),
+                      );
+                    }
+                  }}>{attachError}</Notice>
             ) : null}
             {dictationNotice ? (
               <DictationNotice

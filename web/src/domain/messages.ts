@@ -17,38 +17,40 @@ export type UiPart =
   | { kind: "text"; text: string }
   | { kind: "thinking"; text: string; redacted?: boolean }
   | { kind: "image"; src: string | null; mimeType: string }
+  | { kind: "async-notify"; reports: UiBackgroundReport[] }
   | {
-      kind: "tool";
-      callId: string;
-      name: string;
-      args: unknown;
-      intent?: string;
-      state: "running" | "ok" | "error";
-      startedAt?: number;
-      /**
-       * When the tool finished (epoch ms): the live `tool_execution_end`
-       * moment, or the timestamp of its `toolResult` entry. With `startedAt`
-       * this is the command's real duration, never a clock still counting.
-       */
-      endedAt?: number;
-      output?: string;
-      edits?: UiToolEdit[];
-      /** The todo list after this call (todo tool results only). */
-      todo?: UiTodoPhase[];
-      /** Images returned by the tool, e.g. reading a screenshot. */
-      images?: UiToolImage[];
-      /** Reported shell completion, independent of the generic tool error flag. */
-      shell?: UiShellOutcome;
-      /** Native search coverage and provider outcome, independent of output wording. */
-      search?: UiSearchResult;
-      /** `true` when the daemon pruned the output from the transcript. */
-      pruned?: boolean;
-      /**
-       * Subagent statuses this call's result reported: a `task` spawn's
-       * `details.progress` or a `wait` result's task-job snapshot.
-       */
-      agents?: UiAgentStatus[];
-    };
+    kind: "tool";
+    callId: string;
+    name: string;
+    args: unknown;
+    intent?: string;
+    state: "running" | "ok" | "error";
+    startedAt?: number;
+    /**
+     * When the tool finished (epoch ms): the live `tool_execution_end`
+     * moment, or the timestamp of its `toolResult` entry. With `startedAt`
+     * this is the command's real duration, never a clock still counting.
+     */
+    endedAt?: number;
+    output?: string;
+    edits?: UiToolEdit[];
+    /** The todo list after this call (todo tool results only). */
+    todo?: UiTodoPhase[];
+    /** Images returned by the tool, e.g. reading a screenshot. */
+    images?: UiToolImage[];
+    /** Reported shell completion, independent of the generic tool error flag. */
+    shell?: UiShellOutcome;
+    /** Native search coverage and provider outcome, independent of output wording. */
+    search?: UiSearchResult;
+    presentation?: UiToolPresentation;
+    /** `true` when the daemon pruned the output from the transcript. */
+    pruned?: boolean;
+    /**
+     * Subagent statuses this call's result reported: a `task` spawn's
+     * `details.progress` or a `wait` result's task-job snapshot.
+     */
+    agents?: UiAgentStatus[];
+  };
 
 export interface UiMessage {
   id: string;
@@ -124,6 +126,7 @@ export interface UiToolResult {
   images?: UiToolImage[];
   shell?: UiShellOutcome;
   search?: UiSearchResult;
+  presentation?: UiToolPresentation;
   /** Epoch ms the result entry was written: the moment the tool finished. */
   at?: number;
   edits?: UiToolEdit[];
@@ -238,21 +241,24 @@ function parseRecordedEdit(path: string, record: JsonObject): UiToolEdit {
   const limit = 20_000;
   const boundary = text.lastIndexOf("\n", limit);
   const end = text.length > limit ? (boundary >= 0 ? boundary : limit) : text.length;
-  return { path, added, removed, diff: text.slice(0, end), truncated: text.length > limit,
+  return {
+    path, added, removed, diff: text.slice(0, end), truncated: text.length > limit,
     firstChangedLine: typeof record.firstChangedLine === "number" ? record.firstChangedLine : undefined,
     op: typeof record.op === "string" ? record.op : undefined,
     sourcePath: typeof record.sourcePath === "string" ? record.sourcePath : undefined,
     error: typeof record.displayErrorText === "string" && record.displayErrorText ? record.displayErrorText
       : typeof record.errorText === "string" && record.errorText ? record.errorText
-        : record.isError === true ? "This file could not be edited." : undefined };
+        : record.isError === true ? "This file could not be edited." : undefined
+  };
 }
+
+export type UiTodoStatus = "pending" | "in_progress" | "completed" | "abandoned";
 
 export interface UiTodoTask {
   content: string;
-  /** omp: pending | in_progress | blocked | completed | abandoned. */
-  status: string;
-  notes?: string;
-  blocker?: string;
+  status: UiTodoStatus;
+  details?: string;
+  notes?: string | string[];
 }
 
 export interface UiTodoPhase {
@@ -260,30 +266,43 @@ export interface UiTodoPhase {
   tasks: UiTodoTask[];
 }
 
-/**
- * The todo tool's result carries the WHOLE list after the change
- * (`details.phases`, session.md "todo" snapshots), so the newest result is the
- * current board; nothing needs replaying.
- */
-export function parseTodoPhases(name: string, details: unknown): UiTodoPhase[] | undefined {
-  if (name.toLowerCase().split(/[.:/]/).at(-1) !== "todo" || !isJsonObject(details) || !Array.isArray(details.phases)) return undefined;
+/** Older cached and persisted boards may still carry `blocked` or `done`. */
+export function todoStatus(status: unknown): UiTodoStatus {
+  if (status === "completed" || status === "done") return "completed";
+  return status === "in_progress" || status === "abandoned" ? status : "pending";
+}
+
+export function todoNotes(task: UiTodoTask): string | undefined {
+  return typeof task.notes === "string" ? task.notes : task.notes?.join("\n");
+}
+
+/** An empty authoritative board is different from a runtime that did not report one. */
+export function parseTodoBoard(value: unknown): UiTodoPhase[] | undefined {
+  if (!Array.isArray(value)) return undefined;
   const phases: UiTodoPhase[] = [];
-  for (const raw of details.phases) {
-    if (!isJsonObject(raw) || !Array.isArray(raw.tasks)) continue;
+  for (const raw of value) {
+    // This same board is used for a full replacement. Dropping a malformed
+    // row would turn editing a different task into an accidental deletion.
+    if (!isJsonObject(raw) || !Array.isArray(raw.tasks)) return undefined;
     const tasks: UiTodoTask[] = [];
     for (const task of raw.tasks) {
-      if (!isJsonObject(task) || typeof task.content !== "string") continue;
+      if (!isJsonObject(task) || typeof task.content !== "string") return undefined;
       tasks.push({
         content: task.content,
-        status: typeof task.status === "string" ? task.status : "pending",
-        notes: typeof task.notes === "string" && task.notes ? task.notes
-          : Array.isArray(task.notes) ? task.notes.filter((note): note is string => typeof note === "string").join("\n") || undefined : undefined,
-        blocker: typeof task.blocker === "string" && task.blocker ? task.blocker : undefined,
+        status: todoStatus(task.status),
+        ...(typeof task.details === "string" ? { details: task.details } : {}),
+        ...(typeof task.notes === "string" ? { notes: [task.notes] }
+          : Array.isArray(task.notes) ? { notes: task.notes.filter((note): note is string => typeof note === "string") } : {}),
       });
     }
     phases.push({ name: typeof raw.name === "string" ? raw.name : "", tasks });
   }
   return phases;
+}
+
+/** A todo tool result records a whole board, not an operation to replay. */
+export function parseTodoPhases(name: string, details: unknown): UiTodoPhase[] | undefined {
+  return name.toLowerCase().split(/[.:/]/).at(-1) === "todo" && isJsonObject(details) ? parseTodoBoard(details.phases) : undefined;
 }
 
 /**
@@ -349,6 +368,33 @@ export interface Transcript {
   orphanResults: UiToolResult[];
   /** Agents that custom `async-result` notices in this batch report as finished. */
   settledAgents: UiAgentStatus[];
+}
+
+export interface UiBackgroundReport {
+  id: string;
+  type: "job" | "service";
+  state: "running" | "finished" | "unknown";
+  lines: string[];
+  omitted: number;
+  reportingStopped: boolean;
+}
+
+function backgroundReports(details: unknown): UiBackgroundReport[] {
+  if (!isJsonObject(details) || !Array.isArray(details.reports)) return [];
+  const reports: UiBackgroundReport[] = [];
+  for (const report of details.reports) {
+    if (!isJsonObject(report) || (report.type !== "job" && report.type !== "service")
+      || typeof report.id !== "string" || !report.id.trim() || !Array.isArray(report.lines)) continue;
+    reports.push({
+      id: report.id,
+      type: report.type,
+      state: report.running === true ? "running" : report.running === false ? "finished" : "unknown",
+      lines: report.lines.filter((line): line is string => typeof line === "string"),
+      omitted: typeof report.omitted === "number" && Number.isSafeInteger(report.omitted) && report.omitted > 0 ? report.omitted : 0,
+      reportingStopped: report.stopped === true,
+    });
+  }
+  return reports;
 }
 
 /**
@@ -644,6 +690,125 @@ export type UiShellOutcome =
   | { kind: "cancelled" }
   | { kind: "unknown" };
 
+interface UiWorkflowProgress {
+  name: string;
+  status?: string;
+  conclusion?: string;
+  durationSeconds?: number;
+}
+
+export interface UiWorkflowStep extends UiWorkflowProgress {
+  number: number;
+}
+
+export interface UiWorkflowJob extends UiWorkflowProgress {
+  id: number;
+  steps: UiWorkflowStep[];
+}
+
+interface UiWorkflowRun extends UiWorkflowProgress {
+  id: number;
+  jobs: UiWorkflowJob[];
+}
+
+export interface UiWorkflowWatch {
+  repo?: string;
+  note?: string;
+  runs: UiWorkflowRun[];
+}
+
+export interface UiToolCommand {
+  name: string;
+  mode: "help" | "execute";
+  /** Progress updates use a provisional exit code, not a completion receipt. */
+  exitCode?: number;
+  args?: JsonObject;
+  workflow?: UiWorkflowWatch;
+}
+
+export type UiToolPresentation =
+  | { kind: "tool-commands"; commands: UiToolCommand[] }
+  | { kind: "workflow"; watch: UiWorkflowWatch }
+  | { kind: "ask-timeout"; outcome: "submitted" | "unanswered" };
+
+function workflowProgress(name: string, record: JsonObject): UiWorkflowProgress {
+  const { status, conclusion, durationSeconds } = record;
+  return {
+    name,
+    ...(typeof status === "string" && status ? { status } : {}),
+    ...(typeof conclusion === "string" && conclusion ? { conclusion } : {}),
+    ...(typeof durationSeconds === "number" && Number.isFinite(durationSeconds) && durationSeconds >= 0 ? { durationSeconds } : {}),
+  };
+}
+
+function workflowJobs(value: unknown): UiWorkflowJob[] {
+  if (!Array.isArray(value)) return [];
+  const jobs: UiWorkflowJob[] = [];
+  for (const job of value) {
+    if (!isJsonObject(job) || typeof job.id !== "number" || !Number.isSafeInteger(job.id) || typeof job.name !== "string") continue;
+    const steps: UiWorkflowStep[] = [];
+    if (Array.isArray(job.steps)) {
+      for (const step of job.steps) {
+        if (!isJsonObject(step) || typeof step.number !== "number" || !Number.isSafeInteger(step.number) || typeof step.name !== "string") continue;
+        steps.push({ ...workflowProgress(step.name, step), number: step.number });
+      }
+    }
+    jobs.push({ ...workflowProgress(job.name, job), id: job.id, steps });
+  }
+  return jobs;
+}
+
+/** `github run_watch` wraps a single run or a commit's runs in `details.watch`. */
+function workflowWatch(details: unknown): UiWorkflowWatch | undefined {
+  if (!isJsonObject(details)) return undefined;
+  const watch = isJsonObject(details.watch) ? details.watch : details;
+  const records = Array.isArray(watch.runs) ? watch.runs : isJsonObject(watch.run) ? [watch.run] : [];
+  const runs: UiWorkflowRun[] = [];
+  for (const run of records) {
+    if (!isJsonObject(run) || typeof run.id !== "number" || !Number.isSafeInteger(run.id) || !Array.isArray(run.jobs)) continue;
+    const name = typeof run.workflowName === "string" && run.workflowName ? run.workflowName
+      : typeof run.displayTitle === "string" && run.displayTitle ? run.displayTitle : `Run #${run.id}`;
+    runs.push({ ...workflowProgress(name, run), id: run.id, jobs: workflowJobs(run.jobs) });
+  }
+  // Older watch results had job summaries but no steps; keep their output as text.
+  if (!runs.some((run) => run.jobs.some((job) => job.steps.length > 0))) return undefined;
+  return {
+    runs,
+    ...(typeof watch.repo === "string" ? { repo: watch.repo } : {}),
+    ...(typeof watch.note === "string" ? { note: watch.note } : {}),
+  };
+}
+
+/** Structured receipts shared by tool execution frames and saved tool results. */
+export function parseToolPresentation(name: string, details: unknown, phase: "update" | "result"): UiToolPresentation | undefined {
+  if (!isJsonObject(details)) return undefined;
+  const tool = name.toLowerCase().split(/[.:/]/).at(-1);
+  if (tool === "ask" && phase === "result" && details.timedOut === true) {
+    const answered = Array.isArray(details.answers) && details.answers.some((answer) => isJsonObject(answer)
+      && (typeof answer.answer === "string" || Array.isArray(answer.selectedOptions) || typeof answer.customInput === "string"));
+    return { kind: "ask-timeout", outcome: answered ? "submitted" : "unanswered" };
+  }
+  if (tool === "github") {
+    const watch = workflowWatch(details);
+    return watch ? { kind: "workflow", watch } : undefined;
+  }
+  if (tool !== "bash" || !Array.isArray(details.toolCommands)) return undefined;
+  const commands: UiToolCommand[] = [];
+  for (const dispatch of details.toolCommands) {
+    if (!isJsonObject(dispatch) || typeof dispatch.tool !== "string" || !dispatch.tool.trim()
+      || (dispatch.mode !== "help" && dispatch.mode !== "execute")) continue;
+    const workflow = dispatch.tool === "github" ? workflowWatch(dispatch.inner) : undefined;
+    commands.push({
+      name: dispatch.tool,
+      mode: dispatch.mode,
+      ...(phase === "result" && typeof dispatch.exitCode === "number" && Number.isSafeInteger(dispatch.exitCode) ? { exitCode: dispatch.exitCode } : {}),
+      ...(isJsonObject(dispatch.args) ? { args: dispatch.args } : {}),
+      ...(workflow ? { workflow } : {}),
+    });
+  }
+  return commands.length ? { kind: "tool-commands", commands } : undefined;
+}
+
 /** Native generation results put images in details, not content. Keep failed slots. */
 export function parseToolImages(name: string, content: unknown, details: unknown): UiToolImage[] | undefined {
   const generated = name.toLowerCase().split(/[.:/]/).at(-1) === "generate_image";
@@ -709,6 +874,7 @@ export function toolResultFromEntry(message: OmpMessage, at?: number): UiToolRes
     output = stringify(message.content);
   }
   const search = parseToolSearch(name, message.details);
+  const presentation = parseToolPresentation(name, message.details, "result");
   return {
     callId,
     name,
@@ -718,6 +884,7 @@ export function toolResultFromEntry(message: OmpMessage, at?: number): UiToolRes
     images: parseToolImages(name, message.content, message.details),
     shell: parseShellOutcome(name, message.details, output, message.isError === true),
     ...(search ? { search } : {}),
+    ...(presentation ? { presentation } : {}),
     at,
     edits: recordedEdits(typeof message.toolName === "string" ? message.toolName : "", message.details, message.isError === true),
     todo: parseTodoPhases(typeof message.toolName === "string" ? message.toolName : "", message.details),
@@ -797,12 +964,16 @@ function customEntryMessage(entry: OmpEntry, message: OmpMessage | undefined): U
   // OMP sets display:true on internal deliveries to request activity markers.
   // Treating that flag as chat prose leaked coordination and job instructions.
   if (isActivityOnlyCustomMessageType(source.customType)) return null;
-  const collabPrompt = source.customType === "collab-prompt";
-  if (!collabPrompt && source.display !== true) return null;
+  if (source.display !== true) return null;
   const content = source.content;
-  const parts = partsFromContent(Array.isArray(content)
-    ? content.filter((part) => isJsonObject(part) && (part.type === "text" || part.type === "image"))
-    : content);
+  // `async-notify`'s body is an instruction to the model. OMP supplies the
+  // human activity separately, so a missing report must not fall back to prose.
+  const reports = source.customType === "async-notify" ? backgroundReports(source.details) : undefined;
+  const parts: UiPart[] = reports
+    ? reports.length ? [{ kind: "async-notify", reports }] : []
+    : partsFromContent(Array.isArray(content)
+      ? content.filter((part) => isJsonObject(part) && (part.type === "text" || part.type === "image"))
+      : content);
   if (parts.length === 0) return null;
   const timestamp = dateFromValue(source.timestamp);
   return {
@@ -810,7 +981,7 @@ function customEntryMessage(entry: OmpEntry, message: OmpMessage | undefined): U
     // history rather than merging them by text or an approximate timestamp.
     // Equal content is not proof that two deliberate messages are the same.
     id: message?.id ?? entry.id ?? `live:custom:${JSON.stringify([source.customType, timestamp?.getTime()])}`,
-    role: collabPrompt ? "user" : "assistant",
+    role: "assistant",
     customType: typeof source.customType === "string" ? source.customType : undefined,
     ...(source.details !== undefined ? { customDetails: source.details } : {}),
     text: textFromParts(parts),
@@ -854,12 +1025,12 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
     const costRaw = (rawUsage as JsonObject).cost;
     const cost = isJsonObject(costRaw)
       ? {
-          input: typeof costRaw.input === "number" && Number.isFinite(costRaw.input) ? costRaw.input : undefined,
-          output: typeof costRaw.output === "number" && Number.isFinite(costRaw.output) ? costRaw.output : undefined,
-          cacheRead: typeof costRaw.cacheRead === "number" && Number.isFinite(costRaw.cacheRead) ? costRaw.cacheRead : undefined,
-          cacheWrite: typeof costRaw.cacheWrite === "number" && Number.isFinite(costRaw.cacheWrite) ? costRaw.cacheWrite : undefined,
-          total: typeof costRaw.total === "number" && Number.isFinite(costRaw.total) ? costRaw.total : undefined,
-        }
+        input: typeof costRaw.input === "number" && Number.isFinite(costRaw.input) ? costRaw.input : undefined,
+        output: typeof costRaw.output === "number" && Number.isFinite(costRaw.output) ? costRaw.output : undefined,
+        cacheRead: typeof costRaw.cacheRead === "number" && Number.isFinite(costRaw.cacheRead) ? costRaw.cacheRead : undefined,
+        cacheWrite: typeof costRaw.cacheWrite === "number" && Number.isFinite(costRaw.cacheWrite) ? costRaw.cacheWrite : undefined,
+        total: typeof costRaw.total === "number" && Number.isFinite(costRaw.total) ? costRaw.total : undefined,
+      }
       : undefined;
     const hasCost = cost && Object.values(cost).some((v) => typeof v === "number");
     const u: NonNullable<UiMessage["usage"]> = {};
@@ -951,13 +1122,14 @@ export function mergeToolParts(incoming: UiMessage, previous: UiMessage | null):
     const todo = part.todo ?? older.todo;
     const shell = part.shell ?? older.shell;
     const search = part.search ?? older.search;
+    const presentation = part.presentation ?? older.presentation;
     // Either side may have first seen the call late; the earlier sighting
     // is the closer one to the real start.
     const startedAt = part.startedAt !== undefined && older.startedAt !== undefined
       ? Math.min(part.startedAt, older.startedAt)
       : part.startedAt ?? older.startedAt;
-    if (state === part.state && output === part.output && startedAt === part.startedAt && endedAt === part.endedAt && edits === part.edits && agents === part.agents && images === part.images && todo === part.todo && shell === part.shell && search === part.search) return part;
-    return { ...part, state, output, startedAt, endedAt, edits, images, todo, shell, ...(search ? { search } : {}), ...withAgents(agents) };
+    if (state === part.state && output === part.output && startedAt === part.startedAt && endedAt === part.endedAt && edits === part.edits && agents === part.agents && images === part.images && todo === part.todo && shell === part.shell && search === part.search && presentation === part.presentation) return part;
+    return { ...part, state, output, startedAt, endedAt, edits, images, todo, shell, ...(search ? { search } : {}), ...(presentation ? { presentation } : {}), ...withAgents(agents) };
   });
   for (const part of live) if (!seen.has(part.callId)) parts.push(part);
   return parts.length === incoming.parts.length && parts.every((part, index) => part === incoming.parts[index])
@@ -995,6 +1167,7 @@ export function applyToolResults(
         images: result.images,
         shell: result.shell,
         ...(result.search ? { search: result.search } : {}),
+        ...(result.presentation ? { presentation: result.presentation } : {}),
         endedAt: part.endedAt ?? result.at,
         edits: result.edits ?? part.edits,
         todo: result.todo ?? part.todo,

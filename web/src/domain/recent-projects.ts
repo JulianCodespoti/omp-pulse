@@ -2,7 +2,12 @@ import type { OmpSessionSummary } from "./protocol";
 
 /** Last path segment of a working directory, for a row title. */
 export function projectName(cwd: string): string {
-  return cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || cwd;
+  const parts = cwd.replace(/[\\/]+$/, "").split(/[\\/]/);
+  for (let i = parts.length - 1; i >= 0; i--) {
+    const seg = parts[i] ?? "";
+    if (seg.replace(/^['"`\s]+|['"`\s]+$/g, "").length > 0) return seg;
+  }
+  return cwd;
 }
 
 export interface RecentProject {

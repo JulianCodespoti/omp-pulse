@@ -72,7 +72,7 @@ test('delivery failures keep their reason and offer Edit and Discard',async t=>{
   ]){
     const f=await fixture(t,'failed',{code,error});
     assertReason(f,expected);
-    assert.deepEqual(f.labels(),code==='session_owned_by_terminal'?['Edit','Sharing help','Discard']:['Edit','Discard']);
+    assert.deepEqual(f.labels(),['Edit','Discard']);
     assert.equal(f.calls.retry.length,0);
   }
 });

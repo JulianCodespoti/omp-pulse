@@ -18,7 +18,7 @@ pub(crate) async fn start(bin: &Path) -> Result<Child, String> {
     // Syntactically valid TOML can still fail Herdr's schema and make it use
     // defaults, which ENABLE agent restore. Let the installed Herdr validate
     // its own schema before changing configuration or launching anything.
-    crate::terminal::adopt::herdr_within(
+    herdr_within(
         bin,
         &["config", "check"],
         std::time::Duration::from_secs(10),
@@ -66,18 +66,21 @@ pub(crate) async fn start(bin: &Path) -> Result<Child, String> {
 fn launcher(bin: &Path) -> Command {
     #[cfg(target_os = "linux")]
     if Path::new("/run/systemd/system").is_dir() {
-        let mut command = Command::new("systemd-run");
-        command
-            .args(["--user", "--scope", "--quiet", "--collect", "--"])
-            .arg(bin)
-            .arg("server");
-        if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-            command.env(
-                "XDG_RUNTIME_DIR",
-                format!("/run/user/{}", unsafe { libc::geteuid() }),
-            );
+        let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(format!("/run/user/{}", unsafe { libc::geteuid() })));
+        // `systemd-run --user` talks to `$XDG_RUNTIME_DIR/bus` (or `/systemd/private`).
+        // When a sandboxed caller points `XDG_RUNTIME_DIR` at a private dir with no
+        // user manager bus, `systemd-run` exits 1 immediately; spawn directly instead.
+        if runtime_dir.join("bus").exists() || runtime_dir.join("systemd/private").exists() {
+            let mut command = Command::new("systemd-run");
+            command
+                .args(["--user", "--scope", "--quiet", "--collect", "--"])
+                .arg(bin)
+                .arg("server")
+                .env("XDG_RUNTIME_DIR", runtime_dir);
+            return command;
         }
-        return command;
     }
 
     let mut command = Command::new(bin);
@@ -295,6 +298,113 @@ impl Drop for TempCleanup {
             let _ = fs::remove_file(path);
         }
     }
+}
+
+/// Locate the newest installed `herdr` binary across `~/.local/bin`,
+/// `~/.cargo/bin` and `PATH`.
+///
+/// WHY newest: a machine can have an older `/usr/bin/herdr` alongside a newer
+/// `~/.local/bin/herdr`; calling the older client against a server started by
+/// the newer one fails with `protocol_mismatch`. Versions are probed once per
+/// `(path, mtime)`.
+pub(crate) fn herdr_bin() -> Option<PathBuf> {
+    use std::collections::HashSet;
+    use std::sync::{LazyLock, Mutex};
+    type Key = Vec<(PathBuf, Option<std::time::SystemTime>)>;
+    static CHOICE: LazyLock<Mutex<Option<(Key, PathBuf)>>> = LazyLock::new(|| Mutex::new(None));
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(home) = std::env::var("HOME") {
+        let home = PathBuf::from(home);
+        candidates.push(home.join(".local/bin/herdr"));
+        candidates.push(home.join(".cargo/bin/herdr"));
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        candidates.extend(std::env::split_paths(&path).map(|d| d.join("herdr")));
+    }
+    let mut seen = HashSet::new();
+    candidates
+        .retain(|p| p.is_file() && seen.insert(fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
+    match candidates.len() {
+        0 => return None,
+        1 => return candidates.pop(),
+        _ => {}
+    }
+    let key: Key = candidates
+        .iter()
+        .map(|p| (p.clone(), fs::metadata(p).and_then(|m| m.modified()).ok()))
+        .collect();
+    let mut choice = CHOICE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((k, bin)) = choice.as_ref()
+        && *k == key
+    {
+        return Some(bin.clone());
+    }
+    let best = candidates
+        .iter()
+        .max_by_key(|p| herdr_version(p))
+        .cloned()?;
+    *choice = Some((key, best.clone()));
+    Some(best)
+}
+
+fn herdr_version(bin: &Path) -> (u64, u64, u64) {
+    let Ok(out) = std::process::Command::new(bin)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .output()
+    else {
+        return (0, 0, 0);
+    };
+    parse_herdr_version(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_herdr_version(text: &str) -> (u64, u64, u64) {
+    let Some(v) = text
+        .split_whitespace()
+        .find(|w| w.chars().next().is_some_and(|c| c.is_ascii_digit()))
+    else {
+        return (0, 0, 0);
+    };
+    let mut parts = v
+        .split(['.', '-', '+'])
+        .map(|p| p.parse::<u64>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+/// One herdr CLI call bounded by `timeout`: stdout on success, herdr's own
+/// error text on failure (its `{"error":{"code","message"}}` JSON, on stderr,
+/// or stdout when stderr is empty).
+pub(crate) async fn herdr_within(
+    bin: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<String, String> {
+    let child = Command::new(bin)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("herdr not runnable: {e}"))?;
+    let out = tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .map_err(|_| "herdr timed out".to_string())?
+        .map_err(|e| format!("herdr failed: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if stderr.is_empty() {
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        } else {
+            stderr
+        });
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 #[cfg(test)]

@@ -246,7 +246,7 @@ fn looks_like_omp(rendered: &str) -> bool {
             .to_string()
     };
     let exe = stem(argv0);
-    if exe == "omp" || exe == "omp_pulse" {
+    if exe == "omp" || exe == "omp_pulse" || is_managed_omp(Path::new(argv0)) {
         return true;
     }
     if matches!(exe.as_str(), "bun" | "node" | "deno") {
@@ -264,6 +264,18 @@ fn looks_like_omp(rendered: &str) -> bool {
             .unwrap_or(false);
     }
     false
+}
+
+/// Tern installs the omp builds it manages as single binaries named by
+/// version (`~/.local/share/tern/omp/versions/18.18.7`), so their file stem is
+/// `18.18`, not `omp`. Missing them let the daemon start a second writer for
+/// a conversation a Tern-hosted omp had open: a phone opened it in the
+/// seconds before that omp's link said hello. The layout is the proof, never
+/// the name of an argument.
+pub(crate) fn is_managed_omp(exe: &Path) -> bool {
+    let mut dirs = exe.ancestors().skip(1).map(Path::file_name);
+    dirs.next() == Some(Some(std::ffi::OsStr::new("versions")))
+        && dirs.next() == Some(Some(std::ffi::OsStr::new("omp")))
 }
 
 /// True when this process's argv NAMES the session as an argument: a token that
@@ -598,6 +610,10 @@ mod tests {
         assert!(looks_like_omp(
             "/home/u/Coding/omp-pulse/target/release/omp_pulse term"
         ));
+        assert!(looks_like_omp(
+            "/home/u/.local/share/tern/omp/versions/18.18.7 --resume x"
+        ));
+        assert!(!looks_like_omp("/home/u/app/versions/18.18.7 --resume x"));
         assert!(!looks_like_omp("tail -f session.jsonl"));
         assert!(!looks_like_omp("nvim notes.md"));
     }

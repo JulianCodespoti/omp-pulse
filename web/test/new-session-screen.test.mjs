@@ -354,7 +354,7 @@ for(const [error,page] of [['No API key found for provider fixture','providers']
   assert.equal(s.q('[data-testid="new-session-input"]').value,'Keep the original task');
   assert.equal(s.routes().length,0,'configuration return only reads; it never starts or sends');
   await s.tap(s.q('[data-model="fixture/model-b"]'));
-  await s.tap(s.q('[data-testid="model-picker"] button[aria-label="Close"]'));
+  assert.equal(s.q('[data-testid="model-picker"]'),null,'picking a model closes the draft picker immediately');
   await s.tap(s.q('[data-testid="new-session-model"]'));
   assert.equal(s.f.calls.filter(call=>call.path==='catalogue').length,2,'ordinary picker close/reopen reuses the enabled catalogue');
   assert.equal(s.q('[data-model="fixture/model-b"]').getAttribute('aria-pressed'),'true');
@@ -368,6 +368,8 @@ test('a chosen draft model survives catalogue reactivation without a second defa
  await s.type('Keep this draft and model');
  await s.tap(s.q('[data-testid="new-session-model"]'));
  await s.tap(s.q('[data-model="fixture/model-b"]'));
+ assert.equal(s.q('[data-testid="model-picker"]'),null);
+ await s.tap(s.q('[data-testid="new-session-model"]'));
  await s.act(async()=>s.f.openSetup('providers'));
  assert.equal(s.f.calls.filter(call=>call.path==='catalogue').length,1);
  await s.act(async()=>s.f.back());

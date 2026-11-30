@@ -102,7 +102,9 @@ pub fn read_subagents(path: &Path, limit: usize) -> Vec<Subagent> {
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
             let args = part.get("arguments").or_else(|| part.get("input"));
-            // The useful shape is `arguments.tasks[]`, one entry per subagent.
+            // Batch calls carry a spec per subagent; a flat call carries its
+            // handle and agent kind directly. Falling back to intent alone
+            // made the flat agent impossible to recognise by its omp name.
             let tasks = args.and_then(|a| a.get("tasks")).and_then(|t| t.as_array());
             match tasks {
                 Some(list) if !list.is_empty() => {
@@ -132,11 +134,22 @@ pub fn read_subagents(path: &Path, limit: usize) -> Vec<Subagent> {
                     if out.len() >= limit {
                         return out;
                     }
+                    let name = args
+                        .and_then(|a| a.get("name"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .or(intent.as_deref())
+                        .unwrap_or("task")
+                        .to_owned();
                     out.push(Subagent {
-                        call_id: call_id.clone(),
-                        name: intent.clone().unwrap_or_else(|| "task".to_string()),
-                        agent: None,
-                        intent: intent.clone(),
+                        call_id,
+                        name,
+                        agent: args
+                            .and_then(|a| a.get("agent"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        intent,
                         entry_id: entry_id.clone(),
                         at: at.clone(),
                     });
@@ -278,6 +291,30 @@ pub fn read_user_turns(path: &Path, limit: usize) -> UserTurns {
 mod tests {
     use super::*;
     use crate::sessions::jsonl::tests::scratch;
+
+    #[test]
+    fn subagents_keep_the_flat_spawn_handle_and_agent_kind() {
+        let path = scratch(
+            "subagent-flat",
+            "{\"type\":\"message\",\"id\":\"a1\",\"message\":{\"role\":\"assistant\",\"content\":[\
+             {\"type\":\"toolCall\",\"id\":\"call-flat\",\"name\":\"task\",\"intent\":\"Investigating journal recovery\",\
+              \"arguments\":{\"name\":\"NorthStar\",\"agent\":\"explore\",\"steps\":[\"Read the journal\",\"Report failures\"]}},\
+             {\"type\":\"tool_use\",\"tool_use_id\":\"call-legacy\",\"name\":\"task\",\"intent\":\"Reading logs\",\
+              \"input\":{\"task\":\"Look for the regression\"}}]}}\n",
+        );
+        let found = read_subagents(&path, 8);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].call_id, "call-flat");
+        assert_eq!(found[0].name, "NorthStar");
+        assert_eq!(found[0].agent.as_deref(), Some("explore"));
+        assert_eq!(
+            found[0].intent.as_deref(),
+            Some("Investigating journal recovery")
+        );
+        assert_eq!(found[1].name, "Reading logs");
+        assert_eq!(found[1].agent, None);
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn read_user_turns_both_entry_shapes_oldest_first() {

@@ -10,7 +10,10 @@ const planner = { provider: 'local', id: 'planning', name: 'Planning' };
 const fast = { provider: 'local', id: 'fast', name: 'Fast' };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 15));
 
-function fixture({ plan = { model: planner, thinkingLevel: 'high', explicitThinkingLevel: true } } = {}) {
+function fixture({
+  plan = { model: planner, thinkingLevel: 'high', explicitThinkingLevel: true },
+  transport = 'xdev', builtinWrite = true, initialTools,
+} = {}) {
   const commands = new Map();
   const events = new Map();
   const answers = [];
@@ -21,11 +24,21 @@ function fixture({ plan = { model: planner, thinkingLevel: 'high', explicitThink
   const modelHistory = [];
   let state;
   let proposal;
-  let tools = ['read', 'mcp__lookup'];
-  let mounted = ['task'];
+  let tools = initialTools ?? (transport === 'bash' ? ['read', 'bash', 'task', 'mcp__lookup'] : ['read', 'mcp__lookup']);
+  let mounted = transport === 'direct' ? [] : ['task'];
+  const builtIns = new Set(['read', 'bash', 'task', ...(builtinWrite ? ['write'] : [])]);
+  const registered = new Set([...builtIns, 'write', 'propose', 'mcp__lookup', 'existing_extension']);
+  const present = (names) => {
+    if (transport === 'xdev') return names;
+    // In omp 19.1 the registry, not the caller's selection, presents the
+    // special `propose` tool whenever Bash is not hosting it.
+    const enabled = names.filter((name) => name !== 'propose');
+    if (state?.enabled && !enabled.includes('bash')) enabled.push('propose');
+    return enabled;
+  };
   let thinking = 'medium';
   let context = { mode: 'none', models: {} };
-  let compactImpl = async () => {};
+  let compactImpl = async () => { };
   let compactCalls = 0;
   let roleOrder;
   const session = {
@@ -61,18 +74,25 @@ function fixture({ plan = { model: planner, thinkingLevel: 'high', explicitThink
     setPlanProposalHandler: (handler) => { proposal = handler; },
     preparePlanForReview: async (title) => ({ details: { title, planFilePath: 'local://PLAN.md' } }),
     getPlanReferencePath: () => undefined,
-    setPlanReferencePath() {},
+    setPlanReferencePath() { },
     getEnabledToolNames: () => tools,
-    getMountedXdevToolNames: () => mounted,
-    hasBuiltInTool: (name) => name === 'write',
-    async setActiveToolsByName(names) { tools = names; },
-    async setActiveToolPresentation(enabled, mounts) { tools = enabled; mounted = mounts; },
-    async restoreNonMCPToolPresentation(enabled, mounts) { tools = [...enabled, 'mcp__lookup']; mounted = mounts; },
-    async sendPlanModeContext() {},
+    getAllToolNames: () => [...registered],
+    ...(transport === 'xdev'
+      ? { getMountedXdevToolNames: () => mounted }
+      : { getMountedToolCommandNames: () => mounted }),
+    hasBuiltInTool: (name) => builtIns.has(name),
+    async setActiveToolsByName(names) { tools = present(names); },
+    async setActiveToolPresentation(enabled, mounts) { tools = present(enabled); mounted = mounts; },
+    async restoreNonMCPToolPresentation(enabled, mounts, previousRegistry) {
+      const keep = (name) => name.startsWith('mcp__') || (!builtIns.has(name) && !previousRegistry.includes(name));
+      tools = present([...enabled, ...tools.filter(keep)]);
+      mounted = [...mounts, ...mounted.filter(keep)];
+    },
+    async sendPlanModeContext() { },
     async runModeExitTeardown(fn) { await fn(); },
     async abort() { session.isStreaming = false; },
-    markPlanInternalAbortPending() {},
-    clearPlanInternalAbortPending() {},
+    markPlanInternalAbortPending() { },
+    clearPlanInternalAbortPending() { },
     async prompt(text, options) {
       implementations.push({ model: session.model.id, thinking, options });
       messages.push(text);
@@ -90,9 +110,9 @@ function fixture({ plan = { model: planner, thinkingLevel: 'high', explicitThink
   const ctx = {
     agent: { id: 'Main', kind: 'main' }, cwd: '/tmp', ui,
     sessionManager: {
-      appendModeChange(mode) { context = { ...context, mode }; },
+      appendModeChange(mode, modeData) { context = { ...context, mode, modeData }; },
       buildSessionContext: () => context,
-      async flush() {},
+      async flush() { },
     },
     async compact() { compactCalls++; await compactImpl(); },
   };
@@ -105,13 +125,20 @@ function fixture({ plan = { model: planner, thinkingLevel: 'high', explicitThink
   });
   return {
     session, ctx, answers, dialogs, notices, messages, modelHistory, implementations,
-    get state() { return state; }, get tools() { return tools; }, get thinking() { return thinking; },
+    get state() { return state; }, get tools() { return tools; }, get mounted() { return mounted; },
+    get thinking() { return thinking; },
     get compactCalls() { return compactCalls; }, get hasProposal() { return typeof proposal === 'function'; },
     setContext(value) { context = value; }, setRoleOrder(value) { roleOrder = value; },
+    registerTool(name) { registered.add(name); },
     setCompact(fn) { compactImpl = fn; },
     async toggle(enabled) { await commands.get('pulse-plan').handler(`r1 ${JSON.stringify({ enabled })}`, ctx); return reply; },
-    async propose(...choices) { answers.push(...choices); return proposal('Ship it'); },
-    async event(name, event = {}) { await events.get(name)(event, ctx); await settle(); },
+    async propose(...choices) {
+      assert.ok(transport === 'xdev' ? tools.includes('write') : tools.includes('bash') || tools.includes('propose'),
+        'the agent must be able to submit a plan on the active tool surface');
+      answers.push(...choices);
+      return proposal('Ship it');
+    },
+    async event(name, event = {}) { await events.get(name)({ type: name, ...event }, ctx); await settle(); },
   };
 }
 
@@ -127,6 +154,70 @@ test('enter applies configured planning model/reasoning once and exit restores o
   assert.equal(f.thinking, 'medium');
   assert.deepEqual(f.tools, ['read', 'mcp__lookup']);
   assert.equal(f.hasProposal, false);
+});
+
+for (const transport of ['bash', 'direct']) test(`omp 19.1 can propose via ${transport}, keep planning, then discard and restore tools`, async () => {
+  const f = fixture({ transport });
+  const originalTools = f.tools;
+  const originalMounts = f.mounted;
+  assert.equal((await f.toggle(true)).enabled, true);
+  assert.ok(f.tools.includes('write'));
+  assert.equal(f.tools.includes('propose'), transport === 'direct');
+  await f.propose('Keep planning');
+  assert.equal(f.state.enabled, true);
+  await f.propose('Discard');
+  assert.equal(f.state, undefined);
+  assert.deepEqual(f.tools, originalTools);
+  assert.deepEqual(f.mounted, originalMounts);
+});
+
+test('entering plan mode disables a shadowing write tool and restores it on exit', async () => {
+  const f = fixture({ transport: 'direct', builtinWrite: false, initialTools: ['read', 'write'] });
+  assert.equal((await f.toggle(true)).enabled, true);
+  assert.deepEqual(f.tools, ['read', 'propose']);
+  await f.propose('Discard');
+  assert.deepEqual(f.tools, ['read', 'write']);
+});
+
+test('restoring plan tools keeps live MCP and newly registered extension tools, not other planning selections', async () => {
+  const f = fixture({ transport: 'bash' });
+  const originalMounts = f.mounted;
+  await f.toggle(true);
+  f.registerTool('mcp__new');
+  f.registerTool('late_extension');
+  await f.session.setActiveToolPresentation(
+    ['read', 'bash', 'task', 'write', 'existing_extension', 'mcp__new', 'late_extension'],
+    ['mcp__new', 'late_extension'],
+  );
+  await f.toggle(false);
+  assert.deepEqual(f.tools, ['read', 'bash', 'task', 'mcp__new', 'late_extension']);
+  assert.deepEqual(f.mounted, [...originalMounts, 'mcp__new', 'late_extension']);
+});
+
+test('run approval restores tool commands and makes the durable plan readable on the execution turn', async () => {
+  const f = fixture({ transport: 'bash', initialTools: ['bash', 'task'] });
+  await f.toggle(true);
+  await f.propose('Approve and run', 'default: Execution');
+  await f.event('agent_end');
+  assert.equal(f.state, undefined);
+  assert.deepEqual(f.tools, ['bash', 'task', 'read']);
+  assert.deepEqual(f.mounted, ['task']);
+  assert.equal(f.implementations.length, 1);
+  assert.equal(f.ctx.sessionManager.buildSessionContext().modeData.approvedPlanFilePath, 'local://PLAN.md');
+});
+
+test('clearing context drops deferred approval without losing the active plan tool snapshot', async () => {
+  const f = fixture({ transport: 'direct' });
+  await f.toggle(true);
+  f.session.isStreaming = true;
+  await f.propose('Approve and run', 'default: Execution');
+  await f.event('session_clear');
+  await f.event('agent_end');
+  assert.equal(f.implementations.length, 0);
+  assert.equal(f.state.enabled, true);
+  assert.ok(f.tools.includes('propose'));
+  await f.propose('Discard');
+  assert.deepEqual(f.tools, ['read', 'mcp__lookup']);
 });
 
 test('same-model planning changes only explicitly configured reasoning', async () => {
@@ -390,13 +481,15 @@ test('failed exit rolls plan state/tools/model back and permits a later successf
 });
 
 test('compact approval retains planning model for compaction, restores execution, and then dispatches', async () => {
-  const f = fixture();
+  const f = fixture({ transport: 'direct' });
   await f.toggle(true);
   f.setCompact(async () => {
     assert.equal(f.session.model.id, 'planning');
     assert.equal(f.thinking, 'high');
   });
   await f.propose('Approve and compact context', 'smol: Fast (low)');
+  assert.deepEqual(f.tools, ['read', 'mcp__lookup']);
+  assert.equal(f.ctx.sessionManager.buildSessionContext().modeData.approvedPlanFilePath, 'local://PLAN.md');
   await f.event('agent_end', { willContinue: true });
   assert.equal(f.compactCalls, 0);
   await f.event('agent_end', { willContinue: false });
@@ -542,7 +635,7 @@ async function freshFixture(t, options) {
     getSessionFile: () => current,
     getArtifactsDir: () => current + '.artifacts',
     getCwd: () => root,
-    appendCustomEntry() {},
+    appendCustomEntry() { },
   });
   f.ctx.ui.confirm = async (title, message) => {
     assert.equal(title, 'omp-pulse-plan-transition');
@@ -566,9 +659,9 @@ async function freshFixture(t, options) {
     await f.event('session_switch', { reason: 'resume' });
     return true;
   };
-  f.session.markPlanInternalAbortPending = () => {};
-  f.session.clearPlanInternalAbortPending = () => {};
-  f.session.markPlanReferenceSent = () => {};
+  f.session.markPlanInternalAbortPending = () => { };
+  f.session.clearPlanInternalAbortPending = () => { };
+  f.session.markPlanReferenceSent = () => { };
   f.session.prompt = async (text, options) => {
     dispatched.push({ text, options, path: current, model: f.session.model.id, thinking: f.thinking });
   };
@@ -585,7 +678,7 @@ async function freshFixture(t, options) {
 }
 
 test('fresh approval carries durable plan/artifacts into a distinct context exactly once with selected executor', async t => {
-  const f = await freshFixture(t);
+  const f = await freshFixture(t, { transport: 'bash' });
   await f.toggle(true);
   f.session.isStreaming = true;
   await f.propose('Approve with fresh context', 'smol: Fast (low)');
@@ -600,6 +693,9 @@ test('fresh approval carries durable plan/artifacts into a distinct context exac
   assert.equal(f.dispatched[0].path, f.destination);
   assert.equal(f.dispatched[0].model, 'fast');
   assert.equal(f.dispatched[0].thinking, 'low');
+  assert.deepEqual(f.session.getEnabledToolNames(), ['read', 'bash', 'task', 'mcp__lookup']);
+  assert.deepEqual(f.session.getMountedToolCommandNames(), ['task']);
+  assert.equal(f.ctx.sessionManager.buildSessionContext().modeData.approvedPlanFilePath, 'local://PLAN.md');
   assert.ok(f.dispatched[0].text.includes(f.plan));
   assert.ok(!f.dispatched[0].text.includes('rejected alternative'));
   await f.event('agent_end');
@@ -658,7 +754,7 @@ test('native new-session cancellation retains planning and never dispatches work
 });
 
 test('failed fresh executor switch returns to retained planning without dispatch', async t => {
-  const f = await freshFixture(t);
+  const f = await freshFixture(t, { transport: 'direct' });
   await f.toggle(true);
   f.session.applyRoleModel = async () => { throw new Error('executor unavailable'); };
   f.session.isStreaming = true;
@@ -669,6 +765,7 @@ test('failed fresh executor switch returns to retained planning without dispatch
   assert.equal(f.session.getPlanModeState().enabled, true);
   assert.equal(f.session.model.id, 'planning');
   assert.equal(f.dispatched.length, 0);
+  assert.ok(f.session.getEnabledToolNames().includes('propose'));
   assert.equal(await readFile(f.source, 'utf8'), f.original);
   assert.ok(f.notices.some(notice => /executor unavailable/.test(notice)));
 });
@@ -708,29 +805,29 @@ test('keep-context implementation waits for native abort cleanup before selected
 });
 
 for (const choice of ['Approve and run', 'Approve and compact context', 'Discard'])
-for (const change of ['lifecycle', 'session file']) test(`${choice} rejects a changed ${change} before touching the destination plan`, async () => {
-  const f = fixture();
-  let source = '/planning.jsonl';
-  f.ctx.sessionManager.getSessionFile = () => source;
-  await f.toggle(true);
-  const changeSession = async () => {
-    if (change === 'lifecycle') {
-      f.setContext({ mode: 'none', models: {} });
-      await f.event('session_tree');
-      await f.toggle(true);
-    } else {
-      source = '/destination.jsonl';
-    }
-    return choice === 'Discard' ? choice : 'smol: Fast (low)';
-  };
-  const answers = choice === 'Discard' ? [changeSession] : [choice, changeSession];
-  await assert.rejects(f.propose(...answers), /planning session changed/);
-  assert.equal(f.session.getPlanModeState().enabled, true);
-  assert.equal(f.session.model.id, 'planning');
-  assert.equal(f.hasProposal, true);
-  assert.ok(f.tools.includes('write'));
-  await f.event('agent_end');
-  assert.equal(f.compactCalls, 0);
-  assert.equal(f.messages.length, 0);
-  assert.equal(f.implementations.length, 0);
-});
+  for (const change of ['lifecycle', 'session file']) test(`${choice} rejects a changed ${change} before touching the destination plan`, async () => {
+    const f = fixture();
+    let source = '/planning.jsonl';
+    f.ctx.sessionManager.getSessionFile = () => source;
+    await f.toggle(true);
+    const changeSession = async () => {
+      if (change === 'lifecycle') {
+        f.setContext({ mode: 'none', models: {} });
+        await f.event('session_tree');
+        await f.toggle(true);
+      } else {
+        source = '/destination.jsonl';
+      }
+      return choice === 'Discard' ? choice : 'smol: Fast (low)';
+    };
+    const answers = choice === 'Discard' ? [changeSession] : [choice, changeSession];
+    await assert.rejects(f.propose(...answers), /planning session changed/);
+    assert.equal(f.session.getPlanModeState().enabled, true);
+    assert.equal(f.session.model.id, 'planning');
+    assert.equal(f.hasProposal, true);
+    assert.ok(f.tools.includes('write'));
+    await f.event('agent_end');
+    assert.equal(f.compactCalls, 0);
+    assert.equal(f.messages.length, 0);
+    assert.equal(f.implementations.length, 0);
+  });

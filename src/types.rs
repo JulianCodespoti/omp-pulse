@@ -21,6 +21,30 @@ pub struct CliOverrides {
     pub config: Option<PathBuf>,
 }
 
+/// Which laptop terminal `POST /api/desktop/open` targets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalPreference {
+    /// Running herdr first, else running Tern, else start herdr.
+    #[default]
+    Auto,
+    Herdr,
+    Tern,
+}
+
+impl TerminalPreference {
+    fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "herdr" => Ok(Self::Herdr),
+            "tern" => Ok(Self::Tern),
+            other => Err(format!(
+                "invalid terminal preference {other:?}: expected \"auto\", \"herdr\", or \"tern\""
+            )),
+        }
+    }
+}
+
 /// Daemon configuration, loaded once at startup from layered sources:
 /// built-in defaults, then `config.toml`, then `OMP_PULSE_*` environment
 /// variables (legacy `OMP_REMOTE_*` names still honoured as a fallback), then
@@ -42,8 +66,8 @@ pub struct Config {
     pub max_children: usize,
     pub push_store_path: PathBuf,
     pub vapid_path: PathBuf,
-    /// Directory holding daemon-owned state (push store, VAPID keys, collab
-    /// link registry). `OMP_PULSE_STATE_DIR` / legacy `OMP_REMOTE_STATE_DIR`
+    /// Directory holding daemon-owned state (push store, VAPID keys, link
+    /// endpoint). `OMP_PULSE_STATE_DIR` / legacy `OMP_REMOTE_STATE_DIR`
     /// overrides it so an isolated instance cannot touch the real one.
     pub state_dir: PathBuf,
     pub home: PathBuf,
@@ -113,6 +137,8 @@ pub struct Config {
     /// decode 7.4s of speech in 0.45s. More threads stop helping well before
     /// the core count because the encoder is memory-bound.
     pub asr_threads: usize,
+    /// Which laptop terminal `POST /api/desktop/open` targets (`auto`, `herdr`, or `tern`).
+    pub terminal: TerminalPreference,
 }
 
 /// Optional view of `config.toml`. Every key is optional; unknown keys are
@@ -139,6 +165,7 @@ struct FileConfig {
     asr_python: Option<PathBuf>,
     asr_model_dir: Option<PathBuf>,
     asr_threads: Option<usize>,
+    terminal: Option<TerminalPreference>,
 }
 
 /// A single env var holding a path; empty means unset.
@@ -364,11 +391,15 @@ impl Config {
                 .or(file.asr_threads)
                 .filter(|n| *n >= 1)
                 .unwrap_or(6),
+            terminal: match env_nonempty("OMP_PULSE_TERMINAL") {
+                Some(raw) => TerminalPreference::parse(&raw)?,
+                None => file.terminal.unwrap_or_default(),
+            },
             paths: Arc::new(paths),
         })
     }
 
-    /// Thin wrapper for `term` and tests: layered resolution with no CLI
+    /// Thin wrapper for commands and tests: layered resolution with no CLI
     /// overrides (env + config file + defaults).
     pub fn from_env() -> Result<Config, String> {
         Self::from_layers(&CliOverrides::default())
@@ -490,6 +521,9 @@ pub fn default_config_toml() -> &'static str {
 
 # WS frames at or above this size are sent as raw-deflate BINARY frames.
 # ws_deflate_min = 4096
+
+# Which laptop terminal `Open on computer` targets: "auto", "herdr", or "tern".
+# terminal = "auto"
 "#
 }
 
@@ -782,6 +816,36 @@ mod tests {
     }
 
     #[test]
+    fn terminal_preference_layers_env_over_file_and_rejects_unknown_names() {
+        let tmp = testenv::scratch("terminal-pref");
+        let home = tmp.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cfg_file = tmp.join("config.toml");
+        std::fs::write(&cfg_file, "terminal = \"tern\"\n").unwrap();
+        let cli = CliOverrides {
+            config: Some(cfg_file),
+            ..Default::default()
+        };
+
+        let _g = testenv::set_env_owned(&clean_env(&home));
+        assert_eq!(
+            Config::from_layers(&cli).unwrap().terminal,
+            TerminalPreference::Tern
+        );
+        drop(_g);
+
+        let _g = testenv::set_env_owned(&full_env(&home, &[("OMP_PULSE_TERMINAL", Some("herdr"))]));
+        assert_eq!(
+            Config::from_layers(&cli).unwrap().terminal,
+            TerminalPreference::Herdr
+        );
+        drop(_g);
+
+        let _g = testenv::set_env_owned(&full_env(&home, &[("OMP_PULSE_TERMINAL", Some("kitty"))]));
+        assert!(Config::from_layers(&cli).is_err());
+    }
+
+    #[test]
     fn unparseable_config_is_an_error() {
         let tmp = testenv::scratch("broken");
         let home = tmp.join("home");
@@ -820,14 +884,8 @@ pub struct SessionInfo {
     /// session file open; `None` when no foreign owner exists.
     #[serde(rename = "ownerPid")]
     pub owner_pid: Option<i32>,
-    /// True when the session has a live path the phone can stream from:
-    /// our own child is streaming it OR the session is collab-attached.
+    /// True when the session has a live writer (daemon child or desktop omp).
     pub live: bool,
-    /// True when the daemon holds a writable collab attachment for this
-    /// session, so phone writes route through the host. Derived per scan
-    /// from live link state, never persisted; share affordances derive
-    /// their visibility from this instead of remembering past taps.
-    pub shared: bool,
 }
 
 /// Events emitted by a child RPC process or the desktop bridge, fanned out to the router.

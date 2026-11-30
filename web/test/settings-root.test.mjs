@@ -7,9 +7,13 @@ import { bundleDomFixture, createDomFixture, root } from './support/react-dom.mj
 const require = createRequire(resolve(root, 'web/package.json'));
 const stubs = {
   '../platform/service-worker': `export const applyClientUpdate=()=>{throw Error('Forbidden update')};`,
-  '../runtime/rpc-client': `export class DaemonApi {async fetchJson(){
+  '../runtime/rpc-client': `export class DaemonApi {async deviceRole(){return window.services.role} async fetchJson(path){
     if(window.services.rejected) throw Object.assign(new Error('Authentication failed'),{name:'AuthError',status:401});
     if(window.services.offline) throw new TypeError('Failed to fetch');
+    if(path.startsWith('/api/omp/config?cwd=')){
+      (window.services.configRequests??=[]).push(path);
+      return {ok:true,settings:[{key:"retry.enabled",value:true,source:"default",schema:{type:"boolean",label:"Retry failed requests",description:"Retry failed requests",projectScope:false}}]};
+    }
     return {releaseId:'unit'};
   }}`,
   './DeviceAccess': `export const DeviceAccess=()=>null,PairAnotherDevice=()=>null;`,
@@ -21,8 +25,9 @@ const code = await bundleDomFixture(`
 import {createElement as h,act} from ${JSON.stringify(require.resolve('react'))};
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {SettingsScreen} from ${JSON.stringify(resolve(root, 'web/src/app/SettingsScreen.tsx'))};
-window.services={rejected:false,offline:false,local:null};
-const controller={beginPairingRepair:()=>()=>{},getStore:()=>({getState:()=>({sessions:[],sessionPath:null}),subscribe:()=>()=>{}})};
+window.services={rejected:false,offline:false,local:null,role:'control'};
+const state={sessions:[{path:"/fixture/session.jsonl",cwd:"/fixture/project"}],sessionPath:"/fixture/session.jsonl"};
+const controller={beginPairingRepair:()=>()=>{},getStore:()=>({getState:()=>state,subscribe:()=>()=>{}})};
 window.fixture={act,mount(){const r=createRoot(document.getElementById('root'));r.render(h(SettingsScreen,{onClose(){},controller,onConnected(){}}));return {unmount:()=>r.unmount()}}};
 `, [{
   name: 'settings-root-isolation',
@@ -67,7 +72,7 @@ test('a rejected credential offers Repair pairing, which opens the repair varian
   assert.equal(f.rootPage().textContent.includes('Pair this device'), false);
   await f.act(async () => row.click());
   const page = f.w.document.querySelector('[data-settings-page="repair-pairing"]');
-  await f.act(async () => {});
+  await f.act(async () => { });
   const pair = page.querySelector('[data-testid="pair-screen"]');
   assert.equal(pair !== null, true, 'the pairing form is shown');
   // The page's own header is an <h1> ("Repair pairing"); only the first-run hero is unwanted.
@@ -143,4 +148,23 @@ test('a refused stop is reported in the confirmation and can be retried', async 
   local.calls.error = null;
   await f.act(async () => confirmButton(f).click());
   assert.deepEqual(local.calls.modes, ['unset', 'unset']);
+});
+
+test('omp Settings opens for a Control device with the active project context', async t => {
+  const f = await fixture(t);
+  const row = f.rootPage().querySelector('[data-testid="settings-omp"]');
+  assert.equal(row.closest('[data-slot="row-group"]').querySelector('h2').textContent, 'omp');
+  await f.act(async () => row.click());
+  const page = f.w.document.querySelector('[data-settings-page="omp-settings"]:not([aria-hidden])');
+  assert.match(page.textContent, /Retry failed requests/);
+  assert.match(page.textContent, /Only an admin device can change omp settings/);
+  assert.equal(page.querySelector('[role="switch"]'), null);
+  assert.deepEqual(Array.from(f.w.services.configRequests), ['/api/omp/config?cwd=%2Ffixture%2Fproject']);
+});
+
+test('Read access does not show routes that require Control', async t => {
+  const f = await fixture(t, { role: 'read' });
+  for (const name of ['omp', 'agents-and-roles', 'omp-plugins', 'skills']) {
+    assert.equal(f.rootPage().querySelector(`[data-testid="settings-${name}"]`), null);
+  }
 });

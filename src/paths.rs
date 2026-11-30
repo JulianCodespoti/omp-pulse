@@ -14,7 +14,7 @@ pub struct Paths {
     /// `$XDG_CONFIG_HOME` else `~/.config`, macOS `~/Library/Application
     /// Support`, Windows `%APPDATA%`.
     pub config_file: PathBuf,
-    /// Our own state: token, VAPID keys, push store, collab link registry,
+    /// Our own state: token, VAPID keys, push store, desktop link endpoint,
     /// logs. Linux `$XDG_STATE_HOME/omp-pulse` else
     /// `~/.local/state/omp-pulse`; macOS `~/Library/Application
     /// Support/omp-pulse`; Windows `%APPDATA%\omp-pulse`.
@@ -28,8 +28,6 @@ pub struct Paths {
     pub vapid_file: PathBuf,
     /// `<state_dir>/push.json` — device-wide Web Push subscription store.
     pub push_file: PathBuf,
-    /// `<state_dir>/collab.json` — the collab link registry.
-    pub collab_file: PathBuf,
     /// `<state_dir>/logs` — daemon service logs.
     pub log_dir: PathBuf,
     /// Written by a running daemon so `doctor` and `pair` can find it whatever
@@ -72,7 +70,6 @@ impl Paths {
             token_file: state_dir.join("token"),
             vapid_file: state_dir.join("vapid.json"),
             push_file: state_dir.join("push.json"),
-            collab_file: state_dir.join("collab.json"),
             log_dir: state_dir.join("logs"),
             runtime_file: state_dir.join("daemon.json"),
             plugins_dir: env_nonempty("OMP_PULSE_PLUGINS_DIR")
@@ -122,6 +119,12 @@ pub fn omp_sessions_root() -> PathBuf {
 /// config root is `PI_CONFIG_DIR` (relative to home) or `~/.omp`.
 pub fn omp_agent_dir(home: &Path) -> Result<PathBuf, String> {
     omp_layout(home).map(|layout| layout.agent_dir)
+}
+
+/// omp 19.1's `archive.search` index lives in its data directory, which can
+/// differ from both the configured sessions root and the config directory.
+pub(crate) fn omp_transcript_db(home: &Path) -> Option<PathBuf> {
+    Some(omp_layout(home).ok()?.data_dir().join("transcripts.db"))
 }
 
 /// Directories that may hold omp's content-addressed image blobs
@@ -363,16 +366,15 @@ fn platform_state_dir(base: &BaseDirs) -> PathBuf {
 }
 
 /// Copy legacy `~/.omp` state into the new location. Copy, never move: the
-/// old files stay put, so the author's existing scripts, systemd unit and the
-/// `term`/`doctor` paths that still read `~/.omp/omp-remote.token` keep
-/// working. Copy is also idempotent — a second resolve is a no-op.
+/// old files stay put, so the author's existing scripts, systemd unit and
+/// `doctor` paths that still read `~/.omp/omp-remote.token` keep working.
+/// Copy is also idempotent — a second resolve is a no-op.
 fn migrate_legacy_state(paths: &Paths) {
     let legacy_dir = paths.home.join(".omp");
-    let pairs: [(&str, &Path); 4] = [
+    let pairs: [(&str, &Path); 3] = [
         ("omp-remote.token", paths.token_file.as_path()),
         ("omp-remote.push.json", paths.push_file.as_path()),
         ("omp-remote.vapid.json", paths.vapid_file.as_path()),
-        ("omp-pulse.collab.json", paths.collab_file.as_path()),
     ];
     for (name, target) in pairs {
         let src = legacy_dir.join(name);
@@ -412,7 +414,6 @@ impl Default for Paths {
             token_file: base.join("token"),
             vapid_file: base.join("vapid.json"),
             push_file: base.join("push.json"),
-            collab_file: base.join("collab.json"),
             log_dir: base.join("logs"),
             runtime_file: base.join("daemon.json"),
             plugins_dir: base.join("plugins"),
@@ -631,7 +632,6 @@ mod tests {
             "{\"publicKey\":\"x\"}",
         )
         .unwrap();
-        std::fs::write(home.join(".omp/omp-pulse.collab.json"), "[]").unwrap();
         let _g = testenv::set_env(&[
             ("HOME", Some(home.to_str().unwrap())),
             ("USERPROFILE", None),
@@ -645,14 +645,13 @@ mod tests {
         let paths = Paths::resolve().unwrap();
         // The state-dir env override is honoured.
         assert_eq!(paths.state_dir, state);
-        // All four legacy files were copied to the new state dir.
+        // All three legacy files were copied to the new state dir.
         assert_eq!(
             std::fs::read_to_string(&paths.token_file).unwrap(),
             "legacy-token\n"
         );
         assert!(paths.vapid_file.is_file());
         assert!(paths.push_file.is_file());
-        assert!(paths.collab_file.is_file());
 
         // A newer token that appeared at the target must never be clobbered.
         std::fs::write(&paths.token_file, "newer-token\n").unwrap();

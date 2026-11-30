@@ -159,6 +159,20 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
             RequiredRole::Control
         };
     }
+    if let Some(resource) = path.strip_prefix("/api/omp/") {
+        // Even lists can expose command lines, project configuration and logs.
+        // Only persistent account/project settings need Admin; a controller
+        // can already manage jobs and MCP through the session command route.
+        return if !read_method
+            && matches!(
+                resource,
+                "config" | "agents" | "roles" | "plugins" | "skills"
+            ) {
+            RequiredRole::Admin
+        } else {
+            RequiredRole::Control
+        };
+    }
     // Revocation is checked against the principal in the handler so a device
     // can revoke itself while an administrator can revoke another device.
     if path == "/api/devices" || path.starts_with("/api/devices/") {
@@ -183,7 +197,6 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
         || path == "/api/panes/answer"
         || path == "/api/desktop/open"
         || path == "/api/desktop/close"
-        || path.starts_with("/api/collab/")
         || path == "/api/push/subscribe"
         || path == "/api/push/unsubscribe"
     {
@@ -368,7 +381,6 @@ mod tests {
             }
         }
     }
-
     #[test]
     fn plugins_read_with_get_and_switch_or_run_with_control() {
         let get = axum::http::Method::GET;
@@ -405,6 +417,42 @@ mod tests {
             ));
             assert!(!allows(&read_only, required_role(mutation, &post)));
             assert!(allows(&control, required_role(mutation, &post)));
+        }
+    }
+
+    #[test]
+    fn omp_admin_distinguishes_settings_writes_from_control() {
+        use axum::http::Method;
+        for path in [
+            "/api/omp/config",
+            "/api/omp/agents",
+            "/api/omp/roles",
+            "/api/omp/plugins",
+            "/api/omp/skills",
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                assert!(matches!(
+                    required_role(path, &method),
+                    RequiredRole::Control
+                ));
+            }
+            assert!(matches!(
+                required_role(path, &Method::POST),
+                RequiredRole::Admin
+            ));
+        }
+        for path in [
+            "/api/omp/jobs",
+            "/api/omp/jobs/logs",
+            "/api/omp/mcp",
+            "/api/omp/models",
+        ] {
+            for method in [Method::GET, Method::POST] {
+                assert!(matches!(
+                    required_role(path, &method),
+                    RequiredRole::Control
+                ));
+            }
         }
     }
 }

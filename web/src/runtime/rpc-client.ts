@@ -11,6 +11,7 @@ import { acknowledgeNativeSave, usesNativeOutbox } from "./native-outbox";
 import { deliveryFailed } from "./receipt-outcome";
 import { CATALOGUE_READ_TIMEOUT_MS, fetchWithDeadline, readJsonResponse, readRequestSignal } from "./request";
 import { parsePlanModeReply, type PlanModeState } from "./plan-state";
+import { isJsonObject } from "../domain/protocol";
 /**
  * Typed daemon API client — dependency-free, framework-free.
  *
@@ -71,6 +72,149 @@ export interface ModelMentionChoice {
   selector: string;
   name: string;
   provider: string;
+}
+
+/** omp 19.1 `get_model_picker`, with display metadata kept separate from the model identity. */
+export type ModelPickerRow = {
+  model: ModelInfo;
+  role?: string;
+  roles?: readonly { role: string; label: string; auto?: boolean }[];
+  levels?: readonly string[];
+  thinkingLevel?: string;
+  overContext: boolean;
+  current: boolean;
+};
+
+export type NativeModelPicker = {
+  rows: readonly ModelPickerRow[];
+  recent: number;
+  total: number;
+};
+
+export type RunControls = { resume: boolean; deliverQueue: boolean };
+
+export type CacheWarmingMode = "off" | "streaming" | "idle";
+export type CostCaps = { warnCost: number | null; maxCost: number | null };
+export type ConversationControls = {
+  cost?: CostCaps & { spent: number };
+  advisor?: { enabled: boolean; status: string };
+  prewalk?: { target: string } | null;
+  cacheWarming?: CacheWarmingMode;
+};
+export type PrewalkChange = { enabled: false } | { enabled: true; target?: string };
+export type CompactionControls = {
+  desktop: boolean;
+  styles: boolean;
+  shake: boolean;
+  imageInput: boolean | null;
+  enabled: boolean | null;
+  busy: boolean;
+};
+type CompactionCompletion =
+  | { status: "done" | "unconfirmed" }
+  | { status: "refused" | "failed"; detail: string };
+
+function cacheWarmingMode(value: unknown): CacheWarmingMode | undefined {
+  return value === "off" || value === "streaming" || value === "idle" ? value : undefined;
+}
+
+function costThreshold(value: unknown): value is number | null {
+  return value === null || typeof value === "number" && Number.isFinite(value) && value > 0;
+}
+
+function parseConversationControls(value: unknown): ConversationControls {
+  if (!isJsonObject(value)) throw new Error("The agent did not report conversation controls.");
+  const { cost, advisor, prewalk, cacheWarming } = value;
+  const controls: ConversationControls = {};
+  if (cost !== undefined) {
+    if (!isJsonObject(cost)) throw new Error("The agent did not report spending limits.");
+    const { spent, warnCost, maxCost } = cost;
+    if (typeof spent !== "number" || !Number.isFinite(spent) || spent < 0 ||
+      !costThreshold(warnCost) || !costThreshold(maxCost)) {
+      throw new Error("The agent did not report spending limits.");
+    }
+    controls.cost = { spent, warnCost, maxCost };
+  }
+  if (advisor !== undefined) {
+    if (!isJsonObject(advisor) || typeof advisor.enabled !== "boolean" || typeof advisor.status !== "string") {
+      throw new Error("The agent did not report advisor status.");
+    }
+    controls.advisor = { enabled: advisor.enabled, status: advisor.status };
+  }
+  if (prewalk === null) controls.prewalk = null;
+  else if (prewalk !== undefined) {
+    if (!isJsonObject(prewalk) || typeof prewalk.target !== "string") {
+      throw new Error("The agent did not report prewalk status.");
+    }
+    controls.prewalk = { target: prewalk.target };
+  }
+  if (cacheWarming !== undefined) {
+    const mode = cacheWarmingMode(cacheWarming);
+    if (!mode) throw new Error("The agent did not report a cache warming mode.");
+    controls.cacheWarming = mode;
+  }
+  return controls;
+}
+
+function parseCompactionCompletion(value: unknown): CompactionCompletion | undefined {
+  if (!isJsonObject(value)) return undefined;
+  const { status, detail } = value;
+  if (status === "done" || status === "unconfirmed") return { status };
+  if ((status === "refused" || status === "failed") && typeof detail === "string") return { status, detail };
+  return undefined;
+}
+
+export function parseCompactionControls(state: unknown): CompactionControls {
+  if (!isJsonObject(state) || state.source === "file") throw new Error("Compaction isn’t available for this conversation.");
+  const desktop = state.settingsReadOnly === true;
+  const model = state.model;
+  const input = isJsonObject(model) ? model.input : undefined;
+  return {
+    desktop,
+    styles: !desktop || state.compactionStyles === true,
+    shake: !desktop || state.shakeSupported === true,
+    imageInput: Array.isArray(input) ? input.includes("image") : null,
+    enabled: typeof state.autoCompactionEnabled === "boolean" ? state.autoCompactionEnabled : null,
+    busy: state.isCompacting === true || state.isStreaming === true,
+  };
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item: unknown) => typeof item === "string");
+}
+
+/** The owner's selectors include Auto, unlike the Pi-compatible `get_available_thinking_levels`. */
+export function reportedThinkingLevels(state: unknown): readonly string[] | undefined {
+  if (!isJsonObject(state) || state.source === "file") return undefined;
+  return isStringArray(state.thinkingLevels) ? state.thinkingLevels : undefined;
+}
+
+function parseModelPickerRow(row: unknown): ModelPickerRow {
+  if (!isJsonObject(row) || typeof row.provider !== "string" ||
+    typeof row.id !== "string" || typeof row.name !== "string") {
+    throw new Error("The agent returned an invalid model picker row.");
+  }
+  const { role, thinking: levels, thinkingLevel, roles } = row;
+  if ((role !== undefined && typeof role !== "string") ||
+    (levels !== undefined && !isStringArray(levels)) ||
+    (thinkingLevel !== undefined && typeof thinkingLevel !== "string") ||
+    (roles !== undefined && !Array.isArray(roles))) {
+    throw new Error("The agent returned invalid model picker controls.");
+  }
+  return {
+    model: { provider: row.provider, id: row.id, name: row.name },
+    role,
+    roles: roles?.map((role: unknown) => {
+      if (!isJsonObject(role) || typeof role.role !== "string" || typeof role.label !== "string") {
+        throw new Error("The agent returned an invalid model role.");
+      }
+      return { role: role.role, label: role.label, auto: role.auto === true };
+    }),
+    levels,
+    thinkingLevel,
+    overContext: row.overContext === true,
+    current: row.current === true,
+  };
 }
 
 export interface TreeGotoOptions {
@@ -205,7 +349,7 @@ export type DesktopAgentFollowUpTarget = {
 
 export type DesktopAgentFollowUpAvailability = { available: boolean; reason?: string };
 
-export type ProviderInfo = { id: string; label: string; signedIn: boolean };
+export type ProviderInfo = { id: string; label: string; signedIn: boolean; paused?: boolean };
 /** The live `omp login`: `provider` names whose sign-in a reloaded page found. */
 export type ProviderLoginState = { provider?: string; running: boolean; exitCode: number | null; output: string };
 
@@ -254,9 +398,9 @@ export class DaemonApi {
     return headers;
   }
 
-  public async fetchJson<T>(path: string, init: RequestInit = {}): Promise<T> {
+  public async fetchJson<T>(path: string, init: RequestInit = {}, readTimeoutMs?: number): Promise<T> {
     const headers = this.authHeaders(init);
-    const res = await fetchWithDeadline(this.url(path), { ...init, headers });
+    const res = await fetchWithDeadline(this.url(path), { ...init, headers }, readTimeoutMs);
     return this.readDaemonJson<T>(res, path);
   }
 
@@ -531,7 +675,9 @@ export class DaemonApi {
       "/api/rpc",
       {
         method: "POST",
-        ...(command.startsWith("get_") ? { signal: readRequestSignal(signal, command === "get_available_models" ? CATALOGUE_READ_TIMEOUT_MS : undefined) } : {}),
+        ...(command.startsWith("get_") ? {
+          signal: readRequestSignal(signal, command === "get_available_models" || command === "get_model_picker" ? CATALOGUE_READ_TIMEOUT_MS : undefined),
+        } : {}),
         body: JSON.stringify(body),
       },
     );
@@ -559,6 +705,70 @@ export class DaemonApi {
     return (data ?? {}) as SessionState;
   }
 
+  /** Read only the maintenance settings that the live owner reports. */
+  async getCompactionControls(sessionPath: string, signal: AbortSignal): Promise<CompactionControls> {
+    return parseCompactionControls(await this.rpc<unknown>(sessionPath, "get_state", {}, undefined, signal));
+  }
+
+  async getConversationControls(sessionPath: string, signal?: AbortSignal): Promise<ConversationControls> {
+    return parseConversationControls(await this.rpc<unknown>(sessionPath, "get_session_controls", {}, undefined, signal));
+  }
+
+  async setCostCaps(sessionPath: string, caps: CostCaps): Promise<NonNullable<ConversationControls["cost"]>> {
+    const { cost } = parseConversationControls(await this.rpc<unknown>(sessionPath, "set_cost_caps", caps));
+    if (!cost) throw new Error("The agent did not confirm the spending limits.");
+    return cost;
+  }
+
+  async setCacheWarming(sessionPath: string, mode: CacheWarmingMode): Promise<CacheWarmingMode> {
+    const reply = await this.rpc<unknown>(sessionPath, "set_cache_warming", { mode });
+    const effective = isJsonObject(reply) ? cacheWarmingMode(reply.mode) : undefined;
+    if (!effective) throw new Error("The agent did not confirm the cache warming mode.");
+    return effective;
+  }
+
+  async setAdvisor(sessionPath: string, enabled: boolean): Promise<void> {
+    const reply = await this.runCommand(sessionPath, enabled ? "/advisor on" : "/advisor off");
+    if (reply.agentInvoked || !/^Advisor (?:enabled|setting enabled|disabled)\b/.test(reply.output))
+      throw new Error(reply.output || "The agent did not confirm the advisor setting.");
+  }
+
+  async setPrewalk(sessionPath: string, change: PrewalkChange): Promise<void> {
+    const target = change.enabled ? change.target : "off";
+    if (change.enabled && target !== undefined && !/^[^\s/]+\/[^\s]+$/.test(target))
+      throw new Error("Choose a target from the model catalogue.");
+    const reply = await this.runCommand(sessionPath, target ? `/prewalk ${target}` : "/prewalk");
+    if (reply.agentInvoked || !/^Prewalk (?:on|off|already off)\b/.test(reply.output))
+      throw new Error(reply.output || "The agent did not confirm prewalk.");
+  }
+
+  /** Probe only an attached owner; never start a child to find out whether a button can be shown. */
+  async getRunControls(sessionPath: string, owner: "child" | "bridge", signal: AbortSignal): Promise<RunControls | null> {
+    const state = await this.rpc<unknown>(sessionPath, "get_state", {}, { peek: true }, signal);
+    if (!isJsonObject(state) || state.source === "file") return null;
+    if (owner === "bridge") {
+      const controls = state.runControls;
+      if (!isJsonObject(controls)) return null;
+      return { resume: controls.resume === true, deliverQueue: controls.deliverQueue === true };
+    }
+    // Native get_state has no capability object. thinkingLevels arrived in
+    // the same 19.1 wire revision as resume and abort_and_deliver_queue.
+    if (!reportedThinkingLevels(state)) return null;
+    return { resume: typeof state.messageCount === "number" && state.messageCount > 0, deliverQueue: true };
+  }
+
+  async resume(sessionPath: string): Promise<void> {
+    await this.rpc(sessionPath, "resume");
+  }
+
+  async abortAndDeliverQueue(sessionPath: string): Promise<boolean> {
+    const data = await this.rpc<unknown>(sessionPath, "abort_and_deliver_queue");
+    if (!isJsonObject(data) || typeof data.aborted !== "boolean") {
+      throw new Error("The agent did not report whether it stopped.");
+    }
+    return data.aborted;
+  }
+
   async getPromptConfig(sessionPath: string): Promise<PromptConfig> {
     const data = await this.rpc<unknown>(sessionPath, "get_prompt_config", {});
     if (!data || typeof data !== "object" || !("magicKeywords" in data) || !Array.isArray(data.magicKeywords)) {
@@ -567,9 +777,9 @@ export class DaemonApi {
     const magicKeywords: PromptConfig["magicKeywords"] = [];
     for (const keyword of data.magicKeywords) {
       if (!keyword || typeof keyword !== "object" ||
-          typeof keyword.id !== "string" || typeof keyword.word !== "string" ||
-          !Array.isArray(keyword.hue) || keyword.hue.length !== 2 ||
-          !keyword.hue.every((value: unknown) => typeof value === "number" && Number.isFinite(value))) {
+        typeof keyword.id !== "string" || typeof keyword.word !== "string" ||
+        !Array.isArray(keyword.hue) || keyword.hue.length !== 2 ||
+        !keyword.hue.every((value: unknown) => typeof value === "number" && Number.isFinite(value))) {
         throw new Error("Prompt configuration is unavailable");
       }
       magicKeywords.push({ id: keyword.id, word: keyword.word, hue: [keyword.hue[0], keyword.hue[1]] });
@@ -584,7 +794,7 @@ export class DaemonApi {
     }
     return data.choices.map((choice: unknown) => {
       if (!choice || typeof choice !== "object" || !("selector" in choice) || typeof choice.selector !== "string" ||
-          !("name" in choice) || typeof choice.name !== "string" || !("provider" in choice) || typeof choice.provider !== "string") {
+        !("name" in choice) || typeof choice.name !== "string" || !("provider" in choice) || typeof choice.provider !== "string") {
         throw new Error("Model mention choices are unavailable");
       }
       return { selector: choice.selector, name: choice.name, provider: choice.provider };
@@ -593,11 +803,13 @@ export class DaemonApi {
 
   // ── getAvailableModels ───────────────────────────────────────────────
   // Tolerates both { models:[...] } and bare [...]
-  async getAvailableModels(sessionPath: string): Promise<ModelInfo[]> {
+  async getAvailableModels(sessionPath: string, signal?: AbortSignal): Promise<ModelInfo[]> {
     const data = await this.rpc<unknown>(
       sessionPath,
       "get_available_models",
       {},
+      undefined,
+      signal,
     );
     if (Array.isArray(data)) return data as ModelInfo[];
     if (
@@ -610,6 +822,24 @@ export class DaemonApi {
     }
     return [];
   }
+
+  /** Null means the owner has no native picker; failures must not substitute another owner's model data. */
+  async getModelPicker(sessionPath: string, query: string, signal: AbortSignal): Promise<NativeModelPicker | null> {
+    try {
+      // Use the daemon's full limit so a broad browse does not lose providers
+      // just because omp's default returns the first 100 rows.
+      const data = await this.rpc<unknown>(sessionPath, "get_model_picker", { query, limit: 200 }, undefined, signal);
+      if (!isJsonObject(data) || !Array.isArray(data.rows) ||
+        typeof data.recent !== "number" || !Number.isSafeInteger(data.recent) || data.recent < 0 || data.recent > data.rows.length ||
+        typeof data.total !== "number" || !Number.isSafeInteger(data.total) || data.total < data.rows.length) {
+        throw new Error("The agent returned an invalid model picker.");
+      }
+      return { rows: data.rows.map(parseModelPickerRow), recent: data.recent, total: data.total };
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "unsupported_rpc") return null;
+      throw error;
+    }
+  }
   // GET /api/model-usage  src/server/http.rs router
   // Read-only MRU history from omp's agent.db. An empty response means the
   // client should use its local fallback list.
@@ -619,8 +849,8 @@ export class DaemonApi {
     );
     return Array.isArray(data.models)
       ? data.models.filter(
-          (key): key is string => typeof key === "string" && key.length > 0,
-        )
+        (key): key is string => typeof key === "string" && key.length > 0,
+      )
       : [];
   }
 
@@ -730,7 +960,7 @@ export class DaemonApi {
     return data.providers.flatMap((value): ProviderInfo[] => {
       const p = value as Partial<ProviderInfo> | null;
       return p && typeof p.id === "string" && p.id
-        ? [{ id: p.id, label: typeof p.label === "string" && p.label ? p.label : p.id, signedIn: p.signedIn === true }]
+        ? [{ id: p.id, label: typeof p.label === "string" && p.label ? p.label : p.id, signedIn: p.signedIn === true, paused: p.paused === true }]
         : [];
     });
   }
@@ -770,6 +1000,12 @@ export class DaemonApi {
     await this.rpc(sessionPath, "set_model", params);
   }
 
+  /** Apply a quick role to this chat. Native RPC records the role but does not change global assignments. */
+  async setModelRole(sessionPath: string, choice: Pick<ModelInfo, "provider" | "id"> & { role: string; thinkingLevel?: string }): Promise<void> {
+    const { provider, id: modelId, role, thinkingLevel } = choice;
+    await this.rpc(sessionPath, "set_model", { provider, modelId, role, thinkingLevel });
+  }
+
   // ── setSessionName ───────────────────────────────────────────────────
   async setSessionName(sessionPath: string, name: string): Promise<void> {
     await this.rpc(sessionPath, "set_session_name", { name });
@@ -788,9 +1024,9 @@ export class DaemonApi {
     const arr: unknown[] = Array.isArray(data)
       ? data
       : data !== null &&
-          typeof data === "object" &&
-          "messages" in (data as Record<string, unknown>) &&
-          Array.isArray((data as { messages: unknown }).messages)
+        typeof data === "object" &&
+        "messages" in (data as Record<string, unknown>) &&
+        Array.isArray((data as { messages: unknown }).messages)
         ? (data as { messages: unknown[] }).messages
         : [];
     return arr
@@ -839,9 +1075,10 @@ export class DaemonApi {
    * its `sessionPath`; nothing is rewound. A session the daemon's own agent
    * writes is forked by that agent, which then continues in the copy; any
    * other (the desktop's included) is copied from its file, never written.
+   * Only an explicit stop request can interrupt the daemon's own live turn.
    */
-  async fork(sessionPath: string): Promise<{ sessionPath: string; cancelled: boolean }> {
-    const data = await this.rpc<Record<string, unknown>>(sessionPath, "fork", {});
+  async fork(sessionPath: string, mode: "idle" | "stop" = "idle"): Promise<{ sessionPath: string; cancelled: boolean }> {
+    const data = await this.rpc<Record<string, unknown>>(sessionPath, "fork", mode === "stop" ? { stop: true } : {});
     if (data?.cancelled === true) return { sessionPath, cancelled: true };
     const next = typeof data?.sessionPath === "string" ? data.sessionPath : "";
     if (!next) throw new Error("fork: the daemon did not report the new session");
@@ -996,7 +1233,7 @@ export class DaemonApi {
     return this.rpc(sessionPath, "get_desktop_agent_follow_up", target, undefined, signal);
   }
 
-  /** Native collab chat; a socket handoff is not a callback acceptance receipt. */
+  /** A socket handoff is not a callback acceptance receipt. */
   async sendDesktopAgentFollowUp(sessionPath: string, target: DesktopAgentFollowUpTarget, text: string): Promise<{ delivery: "handoff" }> {
     return this.rpc(sessionPath, "desktop_agent_follow_up", { ...target, text });
   }
@@ -1057,12 +1294,12 @@ export class DaemonApi {
     const qs = new URLSearchParams({ session: sessionPath, search: query });
     const data = await this.fetchJson<unknown>(`/api/files?${qs}`, { signal: readRequestSignal(signal) });
     if (!data || typeof data !== "object" || !("entries" in data) || !Array.isArray(data.entries) ||
-        !("truncated" in data) || typeof data.truncated !== "boolean") {
+      !("truncated" in data) || typeof data.truncated !== "boolean") {
       throw new Error("File search is unavailable");
     }
     const entries = data.entries.map((entry: unknown) => {
       if (!entry || typeof entry !== "object" || !("name" in entry) || typeof entry.name !== "string" ||
-          !("path" in entry) || typeof entry.path !== "string" || !("type" in entry) || entry.type !== "file") {
+        !("path" in entry) || typeof entry.path !== "string" || !("type" in entry) || entry.type !== "file") {
         throw new Error("File search is unavailable");
       }
       return { name: entry.name, path: entry.path, type: "file" as const };
@@ -1229,12 +1466,17 @@ export class DaemonApi {
   // POST /api/command  src/server/http.rs `command`. Runs the builtin locally in omp
   // and returns what it printed. Nothing is queued, so no user bubble and no
   // transcript entry (POST /api/prompt would write the text into the chat).
-  async runCommand(sessionPath: string, text: string): Promise<{ output: string; agentInvoked: boolean }> {
-    const data = await this.fetchJson<{ output?: unknown; agentInvoked?: unknown }>("/api/command", {
+  async runCommand(sessionPath: string, text: string): Promise<{ output: string; agentInvoked: boolean; compaction?: CompactionCompletion }> {
+    const data = await this.fetchJson<{ output?: unknown; agentInvoked?: unknown; compaction?: unknown }>("/api/command", {
       method: "POST",
       body: JSON.stringify({ sessionPath, text }),
     });
-    return { output: typeof data.output === "string" ? data.output : "", agentInvoked: data.agentInvoked === true };
+    const compaction = parseCompactionCompletion(data.compaction);
+    return {
+      output: typeof data.output === "string" ? data.output : "",
+      agentInvoked: data.agentInvoked === true,
+      ...(compaction ? { compaction } : {}),
+    };
   }
 
   // ── Export (HTML download) ────────────────────────────────────────────
@@ -1260,27 +1502,7 @@ export class DaemonApi {
     await this.fetchJson("/api/session/delete", { method: "POST", body: JSON.stringify({ sessionPath }) });
   }
 
-  // ── Collab attach / detach ────────────────────────────────────────────
-  // POST /api/collab/attach  src/server/http.rs:2783 .route("/collab/attach", post(collab_attach))
-  //                      handler src/server/http.rs:XXXX ok(json!({ "ok": true })) or ok(json!({ "ok": false, "error": e }))
-  // POST /api/collab/detach  src/server/http.rs:2784 .route("/collab/detach", post(collab_detach))
-  async collabAttach(sessionPath: string, link?: string): Promise<void> {
-    const body: Record<string, unknown> = { sessionPath };
-    if (link !== undefined) body.link = link;
-    await this.fetchJson("/api/collab/attach", {
-      method: "POST",
-      body: JSON.stringify(body),
-    });
-  }
-
-  async collabDetach(sessionPath: string): Promise<void> {
-    await this.fetchJson("/api/collab/detach", {
-      method: "POST",
-      body: JSON.stringify({ sessionPath }),
-    });
-  }
-
-  // ── Open on laptop (herdr handoff) ────────────────────────────────────
+  // ── Open on laptop (terminal handoff) ─────────────────────────────────
   // POST /api/desktop/open  src/server/http.rs .route("/desktop/open", post(desktop_open))
   //                     handler src/terminal/handoff.rs `Opened::to_json`; refusals are
   //                     {ok:false, error:<sentence>, code} and throw here.

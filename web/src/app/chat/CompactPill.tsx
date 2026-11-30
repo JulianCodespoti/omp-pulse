@@ -5,6 +5,7 @@ import type { JSX } from "react";
 import { cn } from "@/lib/utils";
 
 import { readPairingToken } from "../../platform/browser-storage";
+import type { CompactionChoice } from "../../domain/composer-route";
 import { DaemonApi } from "../../runtime/rpc-client";
 import { startVisibleInterval } from "../../runtime/visible-interval";
 import { parsePassiveSessionModel, selectContextPercent, type OmpStore, type OmpStoreApi } from "../../runtime/omp-store";
@@ -63,13 +64,13 @@ export function useCompaction(store: OmpStoreApi, sessionPath: string | null) {
     if (compactionPending(snapshot.phase)) setAutoPhase(null);
   }, [snapshot.phase]);
 
-  const run = useCallback((customInstructions?: string) => {
+  const run = useCallback((choice?: CompactionChoice, journal?: { keys: ReadonlySet<string>; clockShift: number }) => {
     const current = store.getState();
     if (!sessionPath || current.sessionPath !== sessionPath || currentScope.current !== scope) {
       return Promise.resolve<CompactOutcome>({ kind: "failed", path: sessionPath ?? "", error: new Error("The session changed before compaction started.") });
     }
     setAutoPhase(null);
-    return operation.run(selectContextPercent(current) ?? null, customInstructions);
+    return operation.run(selectContextPercent(current) ?? null, choice, undefined, journal);
   }, [operation, sessionPath, scope, store]);
 
   // Automatic compaction has its own authoritative start/end events. Keep
@@ -105,7 +106,7 @@ export function useCompaction(store: OmpStoreApi, sessionPath: string | null) {
     return () => { cancelled = true; };
   }, [auto, scope, sessionPath, token, store, operation]);
 
-  const phase = autoPhase?.path === sessionPath ? autoPhase : snapshot.phase;
+  const phase = autoPhase?.path === sessionPath && !compactionPending(snapshot.phase) ? autoPhase : snapshot.phase;
   useEffect(() => {
     if (!phase || compactionPending(phase)) return;
     if (phase.kind === "done" && sessionPath) {
@@ -117,7 +118,7 @@ export function useCompaction(store: OmpStoreApi, sessionPath: string | null) {
     const id = window.setTimeout(() => setHidden(phase), RESULT_MS);
     return () => window.clearTimeout(id);
   }, [phase, sessionPath, store]);
-  return { phase: phase === hidden ? null : phase, run };
+  return { phase: phase === hidden ? null : phase, run, observeJournal: operation.observeJournal, dismissOutcome: () => setHidden(phase) };
 }
 
 /** Whether the open session should be offered a compaction right now. */
@@ -188,10 +189,12 @@ export function CompactPill({
   phase,
   offer,
   onCompact,
+  onDismissOutcome,
 }: {
   phase: CompactPhase | null;
   offer: { percent: number; dismiss: () => void } | null;
   onCompact: () => void;
+  onDismissOutcome?: () => void;
 }): JSX.Element | null {
   const [now, setNow] = useState(() => Date.now());
   const running = compactionPending(phase);
@@ -218,7 +221,7 @@ export function CompactPill({
       <div role="status" aria-live="polite" className={cn(shell, "px-3.5")} data-testid="compact-pill" data-state="done">
         <CheckIcon aria-hidden className="size-4 shrink-0 text-success" />
         {after !== null ? <Gauge percent={after} /> : null}
-        <span className="font-medium text-foreground">Compacted</span>
+        <span className="font-medium text-foreground">{phase.shake ? "Context trimmed" : "Compacted"}</span>
         {before !== null && after !== null ? (
           <span className="text-muted-foreground">
             {Math.round(before)}% → <span className="text-foreground">{Math.round(after)}%</span>
@@ -226,16 +229,27 @@ export function CompactPill({
         ) : null}
       </div>
     );
-  } else if (phase?.kind === "refused") {
+  } else if (phase?.kind === "refused" || phase?.kind === "failed") {
     body = (
-      <div role="status" aria-live="polite" className={cn(shell, "px-3.5 text-muted-foreground")} data-testid="compact-pill" data-state="refused">
-        {phase.text}
-      </div>
-    );
-  } else if (phase?.kind === "failed") {
-    body = (
-      <div role="status" className={cn(shell, "px-3.5 text-muted-foreground")} data-testid="compact-pill" data-state="failed">
-        Couldn’t compact context
+      <div
+        role="status"
+        aria-live={phase.kind === "refused" ? "polite" : undefined}
+        className={cn(shell, "pl-3.5 text-muted-foreground", onDismissOutcome ? "pr-0.5" : "pr-3.5")}
+        data-testid="compact-pill"
+        data-state={phase.kind}
+      >
+        <span className="min-w-0 truncate">{phase.kind === "refused" ? phase.text : "Couldn’t compact context"}</span>
+        {onDismissOutcome ? (
+          <button
+            type="button"
+            onClick={onDismissOutcome}
+            className="relative flex size-9 shrink-0 items-center justify-center rounded-full text-tertiary outline-none after:absolute after:-inset-1 after:content-[''] press-bounce focus-visible:ring-2 focus-visible:ring-ring"
+            aria-label="Dismiss"
+            data-testid="compact-pill-dismiss"
+          >
+            <XIcon aria-hidden className="size-4" />
+          </button>
+        ) : null}
       </div>
     );
   } else if (offer) {
@@ -246,7 +260,7 @@ export function CompactPill({
           type="button"
           onClick={onCompact}
           className="relative flex h-full min-w-0 items-center gap-2.5 rounded-l-full pl-3.5 pr-1 outline-none [-webkit-tap-highlight-color:transparent] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] active:opacity-85 focus-visible:ring-2 focus-visible:ring-ring"
-          aria-label={`Context ${Math.round(offer.percent)}% full. Compact it`}
+          aria-label={`Context ${Math.round(offer.percent)}% full. Choose compaction`}
           data-testid="compact-pill-run"
         >
           <span className={tone}>Context {Math.round(offer.percent)}% full</span>

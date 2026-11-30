@@ -2,19 +2,15 @@
 # Run a command against an ISOLATED omp-pulse instance.
 #
 # WHY: the suites used to point at the live daemon on 7682 — the one serving the
-# user's phone. That bit hard: a fixture session in ~/.omp got attached to a real
-# conversation's collab room, and four test prompts were delivered into that
-# conversation. Tests must not be able to reach anything real.
+# user's phone — and delivered test prompts into a live conversation. Tests must
+# not be able to reach anything real.
 #
 # This instance gets its own port, token, sessions root and state directory, so:
 #   * `/api/sessions` sees only sessions this run creates (OMP_REMOTE_SESSIONS_ROOT;
 #     XDG_DATA_HOME must stay real or omp's native addon fails to load);
-#   * the collab link registry, push store and VAPID keys are throwaway;
-#   * terminal adoption can never match a pane: no real conversation's text
-#     exists in this instance's sessions, AND the terminal-integration
-#     variables are unset below (see the comment there — the sessions root
-#     alone was not enough).
-#
+#   * the desktop link endpoint, push store and VAPID keys are throwaway;
+#   * terminal-identity variables are unset below so spawned processes cannot
+#     inherit the developer's live terminal session.
 # Usage:  e2e/with-test-daemon.sh python3 e2e/daemon/pulse-smoke.py
 #         e2e/with-test-daemon.sh node e2e/browser/verify-sockets.mjs
 #
@@ -68,27 +64,7 @@ export OMP_PULSE_PLUGINS_DIR="$TMP/plugins"
 export OMP_PULSE_SKIP_SKILL_REFRESH=1
 export PATH="$TMP/handoff-bin:$PATH"
 
-# The runtime directory is where omp hosts publish collab announcements
-# ($XDG_RUNTIME_DIR/omp/collab). A suite that tests announcements writes one
-# there; with the developer's real directory it would land beside their live
-# hosts. Every suite gets a private one instead.
-mkdir -m 700 "$TMP/runtime"
-export XDG_RUNTIME_DIR="$TMP/runtime"
-
 # Terminal identity must not survive into the daemon or anything it spawns.
-#
-# A fixture that fakes a session owner (an `exec -a …/omp` holder with the
-# session file open) inherits THIS process's environment. Under herdr the agent
-# runs inside a pane, so `HERDR_PANE_ID` named the developer's own pane; the
-# daemon resolves an owner's pane from /proc/<pid>/environ, found that pane, and
-# — because an owner-resolved pane deliberately BYPASSES the content
-# fingerprint — typed `/collab` into the live conversation and then forwarded
-# the fixture's prompt into it as a guest on the live relay. Measured
-# 2026-09-14: the run's test prompt arrived in the session the agent was working
-# in, and the pane's conversation was made to share a room it never asked for.
-#
-# The sessions root does not cover this: nothing here is a session path, it is
-# pane identity. Unset it for the daemon and for the command under test.
 unset HERDR_PANE_ID HERDR_SOCKET_PATH HERDR_TAB_ID \
   KITTY_LISTEN_ON KITTY_WINDOW_ID TMUX TMUX_PANE
 

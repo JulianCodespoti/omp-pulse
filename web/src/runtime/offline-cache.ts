@@ -28,6 +28,10 @@ export interface CachedTail {
   stale: boolean;
   /** Native-clock context reset; omitted on older cache records, null when cleared. */
   contextBoundary?: UiContextBoundary | null;
+  /** Backward byte cursor covering the oldest cached message when known. */
+  historyCursor?: number | null;
+  /** Serialized `BranchFrontier` matching `historyCursor` so backward paging continues the parent chain cleanly. */
+  branchFrontier?: readonly string[] | "unlinked" | null;
 }
 interface StoredRecord {
   key: string;
@@ -35,6 +39,8 @@ interface StoredRecord {
   sessionPath: string;
   messages: UiMessage[];
   contextBoundary?: UiContextBoundary | null;
+  historyCursor?: number | null;
+  branchFrontier?: readonly string[] | "unlinked" | null;
   savedAt: number;
   bytes: number;
 }
@@ -445,20 +451,46 @@ function sanitizeContextBoundary(value: unknown): UiContextBoundary | null | und
   return { entryId: value.entryId, at: value.at, ...(tokens !== undefined ? { tokens } : {}) };
 }
 
+function sanitizeHistoryCursor(value: unknown): number | null | undefined {
+  if (value === null) return null;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function sanitizeBranchFrontier(value: unknown): readonly string[] | "unlinked" | null | undefined {
+  if (value === null || value === "unlinked") return value;
+  if (!Array.isArray(value) || value.length > 64) return undefined;
+  const out: string[] = [];
+  for (const item of value) {
+    if (typeof item !== "string" || !item || item.length > 256) return undefined;
+    out.push(item);
+  }
+  return out;
+}
+
 async function writeTail(
   sessionPath: string,
   messages: readonly UiMessage[],
   scope: string,
   contextBoundary?: UiContextBoundary | null,
+  historyCursor?: number | null,
+  branchFrontier?: readonly string[] | "unlinked" | null,
 ): Promise<void> {
   try {
     const now = Date.now();
+    const sanitized = sanitizeMessages(messages);
+    // Only store `historyCursor` + `branchFrontier` when `sanitizeMessages`
+    // kept the whole window (`messages.length <= MAX_TAIL`); if older rows were
+    // sliced off, neither matches `sanitized[0]`.
+    const cursor = messages.length <= MAX_TAIL ? sanitizeHistoryCursor(historyCursor) : undefined;
+    const frontier = cursor !== undefined ? sanitizeBranchFrontier(branchFrontier) : undefined;
     const partial: Omit<StoredRecord, "bytes"> = {
       key: recordKey(sessionPath, scope),
       namespace: scope,
       sessionPath,
-      messages: sanitizeMessages(messages),
+      messages: sanitized,
       ...(contextBoundary !== undefined ? { contextBoundary } : {}),
+      ...(cursor !== undefined ? { historyCursor: cursor } : {}),
+      ...(frontier !== undefined ? { branchFrontier: frontier } : {}),
       savedAt: now,
     };
     await saveRecord({ ...partial, bytes: byteSize(partial) }, now, scope);
@@ -478,6 +510,8 @@ interface PendingTail {
   sessionPath: string;
   messages: readonly UiMessage[];
   contextBoundary?: UiContextBoundary | null;
+  historyCursor?: number | null;
+  branchFrontier?: readonly string[] | "unlinked" | null;
   settled: Array<() => void>;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -489,6 +523,40 @@ interface TailWriter {
 }
 const tailWriters = new Map<string, TailWriter>();
 let flushOnHideInstalled = false;
+/** Short-lived pointer-down prewarm (`key` -> in-flight/recent `loadTail`), consumed once on `openSession`. */
+const warmedTails = new Map<string, { at: number; read: Promise<CachedTail | null> }>();
+const WARM_TAIL_TTL_MS = 1_500;
+/**
+ * In-memory LRU (`MAX_SESSIONS` per runtime) of recently saved or loaded tails
+ * so switching back into a visited conversation paints synchronously inside
+ * `openSession` before React commits a single empty frame.
+ */
+const hotTails = new Map<string, CachedTail>();
+function rememberHotTail(key: string, tail: CachedTail): void {
+  if (tail.messages.length === 0) {
+    hotTails.delete(key);
+    return;
+  }
+  hotTails.delete(key);
+  hotTails.set(key, tail);
+  while (hotTails.size > MAX_SESSIONS) {
+    const oldest = hotTails.keys().next().value;
+    if (oldest === undefined) break;
+    hotTails.delete(oldest);
+  }
+}
+export function peekHotTail(sessionPath: string, namespace?: string): CachedTail | null {
+  const scope = scopeOf(namespace);
+  if (!sessionPath) return null;
+  const key = recordKey(sessionPath, scope);
+  const hot = hotTails.get(key);
+  if (!hot) return null;
+  if (Date.now() - hot.savedAt > TTL_MS) {
+    hotTails.delete(key);
+    return null;
+  }
+  return hot;
+}
 function cancelIdleTailWriter(writer: TailWriter): void {
   if (writer.idleTimer !== null) clearTimeout(writer.idleTimer);
   writer.idleTimer = null;
@@ -511,7 +579,7 @@ function startPendingTail(writer: TailWriter): Promise<void> | null {
   writer.pending = null;
   writer.startedAt = Date.now();
   scheduleIdleTailWriter(recordKey(write.sessionPath, writer.scope), writer);
-  const done = writeTail(write.sessionPath, write.messages, writer.scope, write.contextBoundary);
+  const done = writeTail(write.sessionPath, write.messages, writer.scope, write.contextBoundary, write.historyCursor, write.branchFrontier);
   void done.then(() => {
     for (const settle of write.settled) settle();
   });
@@ -547,28 +615,44 @@ export async function saveTail(
   messages: readonly UiMessage[],
   namespace?: string,
   contextBoundary?: UiContextBoundary | null,
+  historyCursor?: number | null,
+  branchFrontier?: readonly string[] | "unlinked" | null,
 ): Promise<void> {
   const scope = scopeOf(namespace);
   const boundary = sanitizeContextBoundary(contextBoundary);
+  const cursor = messages.length <= MAX_TAIL ? sanitizeHistoryCursor(historyCursor) : undefined;
+  const frontier = cursor !== undefined ? sanitizeBranchFrontier(branchFrontier) : undefined;
   if (!sessionPath) return;
   const key = recordKey(sessionPath, scope);
   const now = Date.now();
+  warmedTails.delete(key);
+  const filtered = sanitizeMessages(messages).filter((message) => !isActivityOnlyCustomMessageType(message.customType));
+  rememberHotTail(key, {
+    messages: reviveDates(filtered),
+    savedAt: now,
+    stale: false,
+    ...(boundary !== undefined ? { contextBoundary: boundary } : {}),
+    ...(cursor !== undefined ? { historyCursor: cursor } : {}),
+    ...(frontier !== undefined ? { branchFrontier: frontier } : {}),
+  });
   const writer = tailWriters.get(key);
   if (!writer) {
     const next: TailWriter = { scope, startedAt: now, pending: null, idleTimer: null };
     tailWriters.set(key, next);
     scheduleIdleTailWriter(key, next);
-    return writeTail(sessionPath, messages, scope, boundary);
+    return writeTail(sessionPath, messages, scope, boundary, cursor, frontier);
   }
   if (!writer.pending && now - writer.startedAt >= TAIL_WRITE_INTERVAL_MS) {
     writer.startedAt = now;
     scheduleIdleTailWriter(key, writer);
-    return writeTail(sessionPath, messages, scope, boundary);
+    return writeTail(sessionPath, messages, scope, boundary, cursor, frontier);
   }
   return new Promise<void>((resolve) => {
     if (writer.pending) {
       writer.pending.messages = messages;
       writer.pending.contextBoundary = boundary;
+      writer.pending.historyCursor = cursor;
+      writer.pending.branchFrontier = frontier;
       writer.pending.settled.push(resolve);
       return;
     }
@@ -577,17 +661,39 @@ export async function saveTail(
       sessionPath,
       messages,
       contextBoundary: boundary,
+      historyCursor: cursor,
+      branchFrontier: frontier,
       settled: [resolve],
       timer: setTimeout(() => void startPendingTail(writer), TAIL_WRITE_INTERVAL_MS),
     };
     flushPendingTailsOnHide();
   });
 }
-export async function loadTail(
-  sessionPath: string,
-  namespace?: string,
-): Promise<CachedTail | null> {
+/**
+ * Start reading a session's cached tail on `pointerdown` (~60–100 ms before
+ * `click` calls `openSession`), so IndexedDB is already settled in memory when
+ * `ChatScreen` mounts. Bounded to 4 entries and consumed on the first `loadTail`.
+ */
+export function warmTail(sessionPath: string, namespace?: string): void {
   const scope = scopeOf(namespace);
+  if (!sessionPath) return;
+  const key = recordKey(sessionPath, scope);
+  const now = Date.now();
+  const existing = warmedTails.get(key);
+  if (existing && now - existing.at < WARM_TAIL_TTL_MS) return;
+  while (warmedTails.size >= 4) {
+    const oldest = warmedTails.keys().next().value;
+    if (oldest === undefined) break;
+    warmedTails.delete(oldest);
+  }
+  const read = readTailFromStore(sessionPath, scope).then((tail) => {
+    if (tail) rememberHotTail(key, tail);
+    return tail;
+  });
+  warmedTails.set(key, { at: now, read });
+}
+
+async function readTailFromStore(sessionPath: string, scope: string): Promise<CachedTail | null> {
   if (!sessionPath) return null;
   const key = recordKey(sessionPath, scope);
   try {
@@ -602,17 +708,38 @@ export async function loadTail(
       return null;
     }
     const contextBoundary = sanitizeContextBoundary(record.contextBoundary);
-    return {
+    const historyCursor = sanitizeHistoryCursor(record.historyCursor);
+    const branchFrontier = historyCursor !== undefined ? sanitizeBranchFrontier(record.branchFrontier) : undefined;
+    const tail: CachedTail = {
       // Older clients cached internal deliveries as assistant replies; never
       // repaint them while waiting for correctly normalised history.
-      messages: reviveDates(record.messages.filter((message) => !isActivityOnlyCustomMessageType(message.customType))),
+      messages: reviveDates(record.messages.filter((message) => !isActivityOnlyCustomMessageType(message.customType)
+        && (message.customType !== "async-notify" || message.parts?.some((part) => part.kind === "async-notify")))),
       savedAt: record.savedAt,
       stale: age > 0,
       ...(contextBoundary !== undefined ? { contextBoundary } : {}),
+      ...(historyCursor !== undefined ? { historyCursor } : {}),
+      ...(branchFrontier !== undefined ? { branchFrontier } : {}),
     };
+    rememberHotTail(key, tail);
+    return tail;
   } catch {
     return null;
   }
+}
+export async function loadTail(
+  sessionPath: string,
+  namespace?: string,
+): Promise<CachedTail | null> {
+  const scope = scopeOf(namespace);
+  if (!sessionPath) return null;
+  const key = recordKey(sessionPath, scope);
+  const warmed = warmedTails.get(key);
+  if (warmed) {
+    warmedTails.delete(key);
+    if (Date.now() - warmed.at < WARM_TAIL_TTL_MS) return warmed.read;
+  }
+  return readTailFromStore(sessionPath, scope);
 }
 // The listing polls every few seconds and a 304 hands back the very same page
 // arrays, so this skips rewriting an unchanged snapshot. Length is part of the
@@ -752,12 +879,17 @@ export async function clearTail(
   if (!sessionPath) return;
   const key = recordKey(sessionPath, scope);
   cancelPendingTail(key);
+  warmedTails.delete(key);
+  hotTails.delete(key);
   await deleteRecord(key);
 }
 export async function clearAllCachedHistory(namespace?: string): Promise<void> {
   const scope = scopeOf(namespace);
   for (const [key, writer] of tailWriters)
     if (writer.scope === scope) cancelPendingTail(key);
+  const prefix = `${scope}:`;
+  for (const key of warmedTails.keys()) if (key.startsWith(prefix)) warmedTails.delete(key);
+  for (const key of hotTails.keys()) if (key.startsWith(prefix)) hotTails.delete(key);
   await Promise.all([deleteNamespaceRecords(scope), clearSessionList(scope)]);
 }
 export async function clearOfflineHistory(namespace?: string): Promise<void> {

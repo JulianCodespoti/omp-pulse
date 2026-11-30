@@ -162,16 +162,12 @@ Some features are reduced or missing on Windows:
 | notifications | full | needs a secure context, as everywhere |
 | history, search, file browsing | full | |
 | autostart | Task Scheduler logon task | a real service needs a service-control binary |
-| terminal auto-adoption (`/collab` typed for you) | **not available** | Pulse's terminal-control fallback (herdr, kitty, tmux) is Unix-only; native bridge and Collab still work |
+| Open on laptop (herdr / Tern) | **not available** | herdr and Tern launchers target Unix; desktop sessions started by you still link normally |
 | protection against two writers on one session | **reduced** | see below |
 
-**Desktop sharing.** Native Collab discovery works without terminal control:
-enable omp’s opt-in `collab.autoStart: control` and point `collab.relayUrl`
-at Pulse. On attach/send, Pulse retrieves the exact host’s generation-bound
-link through the supported omp CLI. View-only hosts remain view-only.
-If no native host exists, Windows still requires one manual `/collab` per
-room; Linux/macOS can instead use herdr, kitty or tmux terminal adoption.
-
+**Desktop link.** With the bundled extension installed (`omp-pulse.exe setup` or
+`omp-pulse.exe desktop-control install`), interactive desktop omp sessions dial the
+daemon over loopback (`127.0.0.1`) with no Unix-socket or terminal dependency.
 **Two-writer protection.** omp rewrites a session file wholesale from memory, so
 two processes writing one session destroys history. omp-pulse refuses to spawn a
 writer for a session another omp already holds. It detects that in three layers:

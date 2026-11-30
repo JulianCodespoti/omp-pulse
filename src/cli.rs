@@ -62,13 +62,6 @@ pub enum Command {
     /// (internal) Atomically publish staged conversation files without replacement
     #[command(hide = true)]
     NativePublish,
-    /// (internal) Run the desktop TUI under a daemon-owned pty
-    #[command(hide = true)]
-    Term {
-        /// Arguments passed through to omp
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
 }
 
 #[derive(Debug, clap::Args)]
@@ -552,8 +545,7 @@ fn proxy_target(url: &str) -> Option<(String, u16)> {
 /// for desktop administration and is never embedded in a phone pairing URL.
 pub fn generate_token() -> String {
     use rand::{RngExt, rng};
-    // rand 0.10: `random()` on the Rng trait; the crate's other call sites
-    // (collab.rs room keys) use the same spelling.
+    // rand 0.10: `random()` on the Rng trait.
     let bytes: [u8; 32] = rng().random();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }

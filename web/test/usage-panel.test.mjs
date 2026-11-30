@@ -28,13 +28,22 @@ const REPORT = [
   'GitHub Copilot',
   '- Premium Requests — Monthly', '  octo@example.com: 314.00 requests used (31.4% left)', '  [███░] 69%', '  resets in 9d',
 ].join('\n');
+const KIRO = [
+  '```', 'Usage (1m ago)', '', 'Kiro',
+  '- Kiro Pro credits — Monthly', '  account 1: 12.50 credits used (98.8% left)  ← in use by this session',
+  '  [░░░░] 1%', '  resets in 14d',
+  '- Bonus credits', '  account 2: 1.25 credits used (87.5% left)', '  [█░░░] 13%', '  expires in 3d',
+  '- Overage credits — Monthly', '  account 3: 2.50 credits used (95.0% left)', '  [░░░░] 5%',
+  '  Overage charges: $0.10 ($0.04 per credit)',
+  '- New report row: no limits reported', '  trial status is pending', '```',
+].join('\n');
 
 async function fixture(t, props) {
   const dom = createDomFixture(code), w = dom.window, { act } = w.fixture;
-  w.HTMLElement.prototype.scrollIntoView = () => {};
+  w.HTMLElement.prototype.scrollIntoView = () => { };
   w.Element.prototype.getAnimations = () => [];
   let mounted;
-  await act(async () => { mounted = w.fixture.mount({ onOpenChange() {}, ...props }); });
+  await act(async () => { mounted = w.fixture.mount({ onOpenChange() { }, ...props }); });
   t.after(async () => { try { await act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
   const q = (id) => w.document.querySelector(`[data-testid="${id}"]`);
   return { w, act, q, all: (id) => [...w.document.querySelectorAll(`[data-testid="${id}"]`)], text: () => w.document.body.textContent };
@@ -90,6 +99,26 @@ test('limits are grouped per provider: the account is named once and each window
   assert.ok(order[0].compareDocumentPosition(order[1]) & 4, 'limits follow the summary');
   assert.ok(order[1].compareDocumentPosition(order[2]) & 4, 'details follow the limits');
   assert.equal(f.q('usage-details').querySelectorAll('dt').length > 4, true, 'counts are a dense grid, not full rows');
+});
+
+test('Kiro shows fractional credits, grant expiry, charges, and unparsed rows with its meters', async (t) => {
+  const dom = createDomFixture(code);
+  t.after(() => dom.close());
+  const providers = dom.window.fixture.parseUsageReport(KIRO);
+  const [plan, bonus, overage] = providers[0].limits;
+  assert.equal(plan.account, 'account 1');
+  assert.equal(plan.inUse, true);
+  assert.equal(plan.credits.used, 12.5);
+  assert.equal(bonus.expires, '3d');
+  assert.equal(bonus.resets, undefined);
+  assert.equal(overage.credits.used, 2.5);
+
+  const f = await open(t, { limits: { providers, raw: KIRO } });
+  assert.equal(f.all('usage-limit').length, 3);
+  assert.match(f.all('usage-limit')[0].textContent, /12\.50 credits used/);
+  assert.match(f.all('usage-limit')[1].textContent, /Expires in 3d/);
+  assert.match(f.all('usage-limit')[2].textContent, /Overage charges: \$0\.10 \(\$0\.04 per credit\)/);
+  assert.match(f.q('usage-limits').textContent, /New report row: no limits reported.*trial status is pending/s);
 });
 
 test('limits loading draws meter-shaped skeletons and keeps the conversation facts', async (t) => {

@@ -1,10 +1,9 @@
 # extensions/
 
-The omp extensions and the omp skill the daemon carries. The omp
+The two omp extensions the daemon carries. The omp
 extensions are TypeScript loaded by omp itself through its extension API; the
 daemon embeds their source at compile time with `include_str!`, so a binary
 always ships the version it speaks to and an edit here needs a Rust rebuild.
-The skill is Markdown, embedded the same way.
 
 ## `omp-pulse-child.ts`: inside the daemon's own children
 
@@ -28,15 +27,16 @@ through `setStatus` UI frames that the daemon intercepts and never forwards.
 
 ## `omp-pulse-control.ts`: inside the desktop omp
 
-The desktop bridge and desktop controls. It runs inside the user's own omp
-process, the only process allowed to write its session file, and serves a
-loopback endpoint: `GET /events` streams the agent's own events to the daemon,
-`POST /control` accepts prompts, steers, aborts, renames and model and
-reasoning changes, executed through omp's API. The phone therefore never
-becomes a second writer. How this fits the other live paths is in
-[docs/internals/desktop-integration.md](../docs/internals/desktop-integration.md).
+The desktop link and desktop controls. It runs inside the user's own omp
+process, the only process allowed to write its session file, and dials the
+daemon over one loopback WebSocket (`link.json` in the daemon's state
+directory names the port and token): the agent's own events and the dialogs its
+terminal shows go out, and prompts, steers, aborts, renames, model and reasoning
+changes and dialog answers come back, executed through omp's API. The phone
+therefore never becomes a second writer. How this fits the other live paths is
+in [docs/internals/desktop-integration.md](../docs/internals/desktop-integration.md).
 
-- Embedded by `src/omp/desktop_control.rs` and installed into omp's agent
+- Embedded by `src/omp/desktop/install.rs` and installed into omp's agent
   directory (`extensions/`) by `omp-pulse setup` and
   `omp-pulse desktop-control install`. The installer respects omp's agent
   directory and profile configuration and refuses to overwrite a file that does
@@ -50,34 +50,11 @@ becomes a second writer. How this fits the other live paths is in
   string literal, which is how the extension finds the daemon; an embedded
   source with any other count of placeholders is refused.
 
-## `pulse-plugin/`: a skill for writing plugins
-
-Teaches the user's own omp to write, check and link an omp-pulse plugin (see
-[docs/user/plugins.md](../docs/user/plugins.md)). Not an extension: no code
-runs in omp. It is `SKILL.md` (the workflow and the rules that commonly fail
-`plugin check`) and `command.md` (the `/pulse-plugin <idea>` slash command).
-
-- Embedded by `src/plugins/skill.rs` and installed into omp's agent directory
-  as `skills/pulse-plugin/` and `commands/pulse-plugin.md` by `omp-pulse setup`
-  and `omp-pulse plugin skill`. A starting daemon refreshes them only when they
-  are already installed. New omp sessions pick them up; running ones need
-  restarting.
-- The installer refuses to replace a file that lacks its managed marker (a YAML
-  comment in the frontmatter of each file), so a skill or command of the same
-  name that you wrote yourself is left alone.
-- It also writes, next to `SKILL.md`, `reference.md` (a verbatim copy of
-  `docs/user/plugins.md`, so the reference cannot drift from the docs) and
-  `examples/<id>/` with the manifest and script of each of the example plugins
-  `host-usage`, `provider-usage` and `systemd-timers`. `SKILL.md` therefore
-  keeps only the workflow and the rules that most often fail `plugin check`,
-  and points at `reference.md` for everything else.
-
 ## Tern
 
-There is no Tern plugin or helper. The existing bridge (`omp-pulse-control.ts`)
-works in a Tern pane when loaded; otherwise enable `collab.autoStart: control` or
-run `/collab` once, and Pulse adopts the active host (see
-[docs/user/configuration.md](../docs/user/configuration.md#tern)).
+There is no Tern plugin or helper. The control extension (`omp-pulse-control.ts`)
+links from a Tern pane like any other terminal; "Open on laptop" can also launch
+a Tern tab directly (see [docs/user/configuration.md](../docs/user/configuration.md#tern)).
 
 ## Tests
 
@@ -89,6 +66,6 @@ node --test "extensions/test/*.test.mjs"
 ```
 
 End-to-end coverage with a real omp is in `e2e/omp/verify-bridge.mjs`,
-`e2e/omp/verify-desktop-control.py` and `e2e/browser/verify-plan-tree.mjs`. Tern
-adoption is covered by `e2e/omp/verify-tern-adoption.py` (see
+`e2e/omp/verify-desktop-control.py`, `e2e/omp/verify-desktop-dialogs.py`,
+`e2e/omp/verify-tern-handoff.mjs` and `e2e/browser/verify-plan-tree.mjs` (see
 [e2e/README.md](../e2e/README.md)).

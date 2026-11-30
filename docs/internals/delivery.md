@@ -131,9 +131,9 @@ reserves a saved intent, restores text and photos durably, then finalises
 withdrawal. Every action rechecks the captured credential and exact intent.
 
 Queue promotion is offered and dispatched only for confirmed child ownership.
-Desktop and collab queues retain their supported edit/remove controls without a
-fallback resend. Confirmed writable collab Stop uses plain abort; child, bridge
-and unresolved ownership retain safe queue withdrawal. Refusal is surfaced, not
+Desktop-linked queues retain their supported edit/remove controls without a
+fallback resend. Child, desktop-link and unresolved ownership retain safe queue
+withdrawal; refusal is surfaced, not
 retried with a lossy abort.
 
 ## Device enrolment and credential scope

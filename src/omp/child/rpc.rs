@@ -10,6 +10,10 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
+// The child can close stdin before its stderr reason reaches the monitor.
+// Bound the wait in case a descendant still holds a copy of its pipes.
+const BOOT_STDERR_DRAIN: Duration = Duration::from_secs(1);
+
 /// Preserve failed-prompt correlation, with failure ownership decided by the
 /// private access mode. A rejected duplicate never owns this reservation.
 fn record_rpc_failure(child: &Child, id: &str, token: u64, access: RpcAccess<'_>) {
@@ -107,7 +111,11 @@ impl ChildManager {
         let (token, line) = {
             let mut gate = lock_poisoned(&child.gate);
             if !child.alive.load(Ordering::SeqCst) {
-                return Err("agent process not running".to_string());
+                return Err(child
+                    .boot_failure
+                    .get()
+                    .cloned()
+                    .unwrap_or_else(|| "agent process not running".to_string()));
             }
             if let RpcAccess::Bound(path, epoch) = access
                 && (child.binding_epoch.load(Ordering::SeqCst) != epoch
@@ -151,6 +159,16 @@ impl ChildManager {
             stdin.write_all(line.as_bytes()).await
         };
         if let Err(e) = write_result {
+            // Leave the waiter registered until the monitor has drained stderr
+            // and rejected it. An early EPIPE otherwise hides the boot error.
+            if matches!(access, RpcAccess::Boot) {
+                if let Ok(Ok(Err(reason))) = tokio::time::timeout(BOOT_STDERR_DRAIN, rx).await {
+                    return Err(reason);
+                }
+                if let Some(reason) = child.boot_failure.get() {
+                    return Err(reason.clone());
+                }
+            }
             record_rpc_failure(child, id, token, access);
             return Err(format!("stdin write failed: {e}"));
         }
@@ -173,61 +191,9 @@ impl ChildManager {
 mod tests {
     use super::*;
 
-    fn switch_fixture_manager() -> ChildManager {
-        // Construct without startup maintenance/materialisation: these tests
-        // need only admission and routing, and must never launch real omp.
-        let root = std::env::temp_dir().join(format!("pulse-raw-switch-{}", std::process::id()));
-        let config = crate::types::Config {
-            host: "127.0.0.1".into(),
-            port: 0,
-            sessions_root: root.join("sessions"),
-            omp_bin: root.join("no-transport-executable"),
-            public_dir: None,
-            token_hash: None,
-            max_children: 2,
-            push_store_path: root.join("push.json"),
-            vapid_path: root.join("vapid.json"),
-            state_dir: root.join("state"),
-            home: root.clone(),
-            watch_interval_ms: 250,
-            ws_queue_cap: 4,
-            ws_queue_bytes: 1 << 20,
-            child_idle_secs: 900,
-            child_unwatched_secs: 300,
-            child_rss_mb: 0,
-            child_lean_js: false,
-            prewarm_on_attach: false,
-            owner_cache_ms: 3000,
-            ws_deflate_min: 4096,
-            paths: Arc::new(crate::paths::Paths::default()),
-            asr_python: None,
-            asr_model_dir: None,
-            asr_threads: 1,
-        };
-        ChildManager {
-            config: Arc::new(config),
-            tx: tokio::sync::broadcast::channel(8).0,
-            children: Arc::new(Mutex::new(HashMap::new())),
-            opening: Arc::new(Mutex::new(HashMap::new())),
-            occupied: Arc::new(AtomicUsize::new(0)),
-            physical: Arc::new(registered::Registry::new()),
-            admission: Mutex::new(()),
-            retarget_lock: AsyncMutex::new(()),
-            next_id: AtomicU64::new(0),
-            next_source_id: AtomicU64::new(1),
-            shutting_down: AtomicBool::new(false),
-            viewers: std::sync::OnceLock::new(),
-            work_children: Arc::new(Mutex::new(Vec::new())),
-            extra_work: Arc::new(AtomicUsize::new(0)),
-            busy_wake: Arc::new(Notify::new()),
-            busy_rx: tokio::sync::watch::channel(BusyState::default()).1,
-            child_added: Notify::new(),
-        }
-    }
-
     #[tokio::test]
     async fn raw_switch_is_refused_before_open_for_every_destination_shape() {
-        let manager = switch_fixture_manager();
+        let manager = super::super::tests::fixture_manager();
         for params in [
             Value::Null,
             json!({}),
@@ -253,7 +219,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn raw_switch_cannot_steal_another_child_or_change_source_binding() {
-        let manager = switch_fixture_manager();
+        let manager = super::super::tests::fixture_manager();
         let source = super::super::tests::stand_in_child();
         let target = super::super::tests::stand_in_child();
         let source_path = lock_poisoned(&source.session).clone();
@@ -303,7 +269,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn stop_cancels_interactive_tree_input_while_control_prompt_is_still_pending() {
-        let manager = switch_fixture_manager();
+        let manager = super::super::tests::fixture_manager();
         let child = super::super::tests::stand_in_child();
         let session = lock_poisoned(&child.session).clone();
         lock_poisoned(&manager.children).insert(session.clone(), Arc::clone(&child));
@@ -319,9 +285,11 @@ mod tests {
             .unwrap();
         lock_poisoned(&child.pending_ui).insert(
             "historical-question".into(),
-            json!({
-                "type":"extension_ui_request", "id":"historical-question", "method":"ask",
-            }),
+            PendingDialog::open(
+                &json!({"type":"extension_ui_request", "id":"historical-question", "method":"ask"}),
+                now_ms(),
+            )
+            .unwrap(),
         );
         let mut events = manager.tx.subscribe();
         let stopping = manager.abort(&session, false);
@@ -359,7 +327,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn stopped_tree_prompt_cancelled_before_handler_returns_without_waiting_for_a_dialog() {
-        let manager = switch_fixture_manager();
+        let manager = super::super::tests::fixture_manager();
         let child = super::super::tests::stand_in_child();
         child.extension_ready.store(true, Ordering::SeqCst);
         let session = lock_poisoned(&child.session).clone();

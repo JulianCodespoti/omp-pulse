@@ -1,10 +1,21 @@
-//! Session control endpoints: bash, slash commands, delete, abort and new session.
+//! Session control endpoints: shell, slash commands, compaction, deletion, abort and creation.
 
 use super::*;
-use crate::{sessions::index, sessions::jsonl};
+use crate::{
+    authority::session_state::SourceIdentity,
+    omp::child::ChildManager,
+    sessions::{index, jsonl},
+    types::ChildEvent,
+};
 use axum::{Json, extract::State, http::StatusCode, response::Response};
 use serde_json::{Value, json};
-use std::{path::Path as FsPath, sync::Arc, time::Instant};
+use std::{
+    collections::HashSet,
+    path::Path as FsPath,
+    sync::{Arc, LazyLock, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::sync::broadcast;
 
 pub(super) async fn bash(
     State(state): State<Arc<AppState>>,
@@ -26,28 +37,10 @@ pub(super) async fn bash(
     };
     match write_path(&state, &session).await {
         WritePath::Refused(reason) => return refusal_body(&reason),
-        // The collab host is the session's writer, but the collab protocol has
-        // no bash channel — a child would be a second writer to a file the
-        // desktop's omp owns (its wholesale rewrites destroy appended output).
-        // Refuse with the stable owned-by-terminal shape so the phone offers
-        // the manual fallback (run it in the desktop terminal) instead of
-        // silently losing the result.
-        WritePath::Host => {
-            return ok(json!({
-                "ok": false,
-                // The code is unchanged (the client's sticky banner keys on it
-                // and offers the /collab connect sheet); the human text must be
-                // actionable for a phone-only user, so it names the one action
-                // that helps from here instead of telling them to open a
-                // terminal they do not have.
-                "error": "session is collab-hosted by the desktop omp, which has no bash channel — run the command in the desktop terminal, or connect via /collab to drive the session from the phone",
-                "code": "session_owned_by_terminal",
-            }));
-        }
-        // The bridged owner runs turns, not ad-hoc shell commands: omp's
-        // extension API has no bash action, and a child here would be the
-        // second writer the bridge exists to avoid.
-        WritePath::Bridge(_) => {
+        // The desktop owner runs turns, not ad-hoc shell commands: omp's
+        // extension API has no bash action, and a child here would be a
+        // second writer.
+        WritePath::Desktop(_) => {
             return ok(json!({
                 "ok": false,
                 "error": "this conversation is open in omp on the desktop, which runs shell commands only for its agent — ask the agent to run it",
@@ -122,10 +115,412 @@ fn slash_command_name(text: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_lowercase())
 }
 
-/// Run a builtin slash command and return what it printed, WITHOUT queueing a
-/// prompt: no user message, no receipt, no transcript entry. The phone shows
-/// the text in a sheet. (Sending `/usage` through `/api/prompt` echoed it into
-/// the chat as if the user had said it.)
+const COMPACTION_WAIT: Duration = Duration::from_secs(300);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExplicitCompaction {
+    Compact(&'static str),
+    Shake,
+}
+
+// Standalone /handoff stays on the admission-and-late-output command path.
+fn explicit_compaction<'a>(
+    name: &str,
+    text: &'a str,
+) -> Result<Option<(ExplicitCompaction, &'a str)>, &'static str> {
+    let args = text
+        .find(|c: char| c == ':' || c.is_whitespace())
+        .and_then(|index| text.get(index..))
+        .unwrap_or_default()
+        .trim_start_matches(':')
+        .trim();
+    let mut parts = args.splitn(2, char::is_whitespace);
+    let first = parts.next().unwrap_or_default();
+    let focus = parts.next().unwrap_or_default().trim();
+    let mode = match name {
+        "shake" => {
+            let kind = if first.is_empty() { "elide" } else { first };
+            return if focus.is_empty()
+                && ["elide", "images", "thinking"]
+                    .iter()
+                    .any(|mode| kind.eq_ignore_ascii_case(mode))
+            {
+                Ok(Some((ExplicitCompaction::Shake, kind)))
+            } else {
+                Err("Choose what to remove: elide, images or thinking.")
+            };
+        }
+        "compact" => ["remote", "snapcompact", "handoff", "soft"]
+            .into_iter()
+            .find(|mode| first.eq_ignore_ascii_case(mode)),
+        _ => None,
+    };
+    if mode == Some("snapcompact") && !focus.is_empty() {
+        return Err("Snapcompact doesn’t accept focus instructions.");
+    }
+    Ok(mode.map(|mode| (ExplicitCompaction::Compact(mode), focus)))
+}
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(tag = "status", content = "detail", rename_all = "snake_case")]
+enum CompactionCompletion {
+    Done,
+    Refused(String),
+    Failed(String),
+    Unconfirmed,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SlashCommandRun {
+    pub(super) output: String,
+    pub(super) agent_invoked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    compaction: Option<CompactionCompletion>,
+}
+
+#[derive(serde::Serialize)]
+struct SlashCommandResponse {
+    ok: bool,
+    #[serde(flatten)]
+    run: SlashCommandRun,
+}
+
+// Native command_output and manual_compaction events do not include a request
+// id. Admit only one explicit maintenance command per child binding at a time.
+static SLASH_COMPACTIONS: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+struct CompactionLease(String);
+
+impl CompactionLease {
+    fn acquire(session: &str) -> Option<Self> {
+        SLASH_COMPACTIONS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .insert(session.to_owned())
+            .then(|| Self(session.to_owned()))
+    }
+}
+
+impl Drop for CompactionLease {
+    fn drop(&mut self) {
+        SLASH_COMPACTIONS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .remove(&self.0);
+    }
+}
+
+fn compaction_signal(
+    operation: ExplicitCompaction,
+    saw_start: &mut bool,
+    event: &Value,
+) -> Option<CompactionCompletion> {
+    use CompactionCompletion::{Done, Failed, Refused};
+    match (operation, event.get("type").and_then(Value::as_str)?) {
+        (ExplicitCompaction::Compact(mode), "manual_compaction_start") => {
+            *saw_start = event.get("mode").and_then(Value::as_str) == Some(mode);
+            None
+        }
+        (ExplicitCompaction::Compact(_), "manual_compaction_end") if *saw_start => {
+            let detail = event.get("errorMessage").and_then(Value::as_str);
+            if event.get("aborted").and_then(Value::as_bool) == Some(true) {
+                Some(Refused("Compaction was cancelled.".to_owned()))
+            } else if event.get("skipped").and_then(Value::as_bool) == Some(true) {
+                Some(Refused(detail.unwrap_or("Nothing to compact.").to_owned()))
+            } else if event.get("result").is_some_and(Value::is_object) {
+                Some(Done)
+            } else {
+                Some(Failed(
+                    detail
+                        .unwrap_or("Couldn’t compact this conversation.")
+                        .to_owned(),
+                ))
+            }
+        }
+        (ExplicitCompaction::Compact(_), "command_output") => {
+            let text = event.get("text").and_then(Value::as_str)?.trim();
+            // The handler can fail before session-maintenance emits a start.
+            // A success line has no request id; only the matching lifecycle can acknowledge it.
+            text.strip_prefix("Compaction failed: ")
+                .map(|detail| Failed(detail.to_owned()))
+        }
+        (ExplicitCompaction::Shake, "command_output") => {
+            let text = event.get("text").and_then(Value::as_str)?.trim();
+            if text == "Nothing to shake."
+                || text.starts_with("No images found")
+                || text.starts_with("No thinking blocks found")
+                || text.contains("kept because removing") && !text.starts_with("Dropped ")
+            {
+                Some(Refused(text.to_owned()))
+            } else if text.starts_with("Shook ") || text.starts_with("Dropped ") {
+                Some(Done)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+async fn await_compaction(
+    events: &mut broadcast::Receiver<ChildEvent>,
+    session: &str,
+    binding: &SourceIdentity,
+    kind: ExplicitCompaction,
+) -> CompactionCompletion {
+    let mut saw_start = false;
+    while let Ok(event) = events.recv().await {
+        match event {
+            ChildEvent::Event {
+                session: path,
+                event,
+                source: Some(source),
+            } if path == session && source.identity == *binding => {
+                if let Some(outcome) = compaction_signal(kind, &mut saw_start, &event) {
+                    return outcome;
+                }
+            }
+            ChildEvent::Stopped {
+                session: path,
+                source: Some(source),
+                ..
+            } if path == session && source.identity == *binding => {
+                break;
+            }
+            _ => {}
+        }
+    }
+    CompactionCompletion::Unconfirmed
+}
+
+async fn child_slash_compaction(
+    children: &ChildManager,
+    session: &str,
+    text: &str,
+    kind: ExplicitCompaction,
+) -> Result<SlashCommandRun, String> {
+    children.open(session).await?;
+    let mut events = children.subscribe();
+    let binding = children
+        .source_snapshot(session)
+        .ok_or("agent process not running")?;
+    let run = children.run_command(session, text).await?;
+    let status = if run.agent_invoked {
+        CompactionCompletion::Failed(
+            "The agent did not recognise the compaction command.".to_owned(),
+        )
+    } else {
+        // `/compact` acknowledges prompt admission, not completion. The
+        // matching terminal event is emitted after committing the summary.
+        tokio::time::timeout(
+            COMPACTION_WAIT,
+            await_compaction(&mut events, session, &binding.identity, kind),
+        )
+        .await
+        .unwrap_or(CompactionCompletion::Unconfirmed)
+    };
+    Ok(SlashCommandRun {
+        output: run.output,
+        agent_invoked: run.agent_invoked,
+        compaction: Some(status),
+    })
+}
+
+async fn desktop_slash_compaction(
+    session: &str,
+    pid: i32,
+    kind: ExplicitCompaction,
+    args: &str,
+) -> Result<SlashCommandRun, Box<Response>> {
+    // An older bridge would silently ignore `mode` and run Auto. Never send it
+    // an explicit style unless its hello attests to the mode-aware API.
+    if !crate::omp::desktop::owners(session)
+        .iter()
+        .any(|owner| owner.pid == pid && owner.has("compaction_styles"))
+    {
+        return Err(Box::new(refusal_body(
+            "This desktop link only supports Auto. Update the desktop extension to choose a compaction style.",
+        )));
+    }
+    let params = match kind {
+        ExplicitCompaction::Compact(mode) => json!({ "mode": mode, "customInstructions": args }),
+        ExplicitCompaction::Shake => json!({ "shake": args.to_ascii_lowercase() }),
+    };
+    let reply = crate::omp::desktop::call(session, pid, "compact", params)
+        .await
+        .map_err(|e| Box::new(err(&e)))?;
+    if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(Box::new(ok(reply)));
+    }
+    let output = reply
+        .pointer("/data/output")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let compaction = match reply.pointer("/data/status").and_then(Value::as_str) {
+        Some("done") => CompactionCompletion::Done,
+        Some("refused") => CompactionCompletion::Refused(output.to_owned()),
+        _ => CompactionCompletion::Unconfirmed,
+    };
+    Ok(SlashCommandRun {
+        output: output.to_owned(),
+        agent_invoked: false,
+        compaction: Some(compaction),
+    })
+}
+
+fn user_slash_name(text: &str) -> Result<String, Box<Response>> {
+    let Some(name) = slash_command_name(text) else {
+        return Err(Box::new(err_status(
+            StatusCode::BAD_REQUEST,
+            "text must be a slash command",
+        )));
+    };
+    // Private extension commands carry their own replies and grants; they may
+    // only enter through typed endpoints, never via the raw command transport.
+    if name.starts_with("pulse-") {
+        return Err(Box::new(err_status(
+            StatusCode::FORBIDDEN,
+            "That command is internal to Pulse.",
+        )));
+    }
+    Ok(name)
+}
+
+fn conversation_slash(name: &str, text: &str) -> Option<String> {
+    let args = text
+        .find(|c: char| c == ':' || c.is_whitespace())
+        .and_then(|index| text.get(index..))
+        .unwrap_or_default()
+        .trim_start_matches(':')
+        .trim();
+    match name {
+        "advisor" if ["on", "off", "status"].contains(&args) => Some(format!("/advisor {args}")),
+        "prewalk" if args.is_empty() => Some("/prewalk".to_owned()),
+        "prewalk"
+            if args == "off"
+                || !args.contains(char::is_whitespace)
+                    && args.split_once('/').is_some_and(|(provider, model)| {
+                        !provider.is_empty() && !model.is_empty()
+                    }) =>
+        {
+            Some(format!("/prewalk {args}"))
+        }
+        _ => None,
+    }
+}
+
+async fn desktop_conversation_slash(
+    session: &str,
+    pid: i32,
+    text: String,
+) -> Result<SlashCommandRun, Box<Response>> {
+    if !crate::omp::desktop::owners(session)
+        .iter()
+        .any(|owner| owner.pid == pid && owner.has("session_controls"))
+    {
+        return Err(Box::new(extension_outdated_body()));
+    }
+    let reply = crate::omp::desktop::call(session, pid, "session_command", json!({ "text": text }))
+        .await
+        .map_err(|error| Box::new(err(&error)))?;
+    if reply.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(Box::new(ok(reply)));
+    }
+    let output = reply
+        .pointer("/data/output")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    Ok(SlashCommandRun {
+        output: output.to_owned(),
+        agent_invoked: false,
+        compaction: None,
+    })
+}
+
+/// Run a user slash command through its sole owner, without queuing a chat prompt.
+/// Structured callers such as MCP use this same path and the same refusal.
+pub(super) async fn run_slash_command(
+    state: &Arc<AppState>,
+    raw: &str,
+    text: &str,
+) -> Result<SlashCommandRun, Box<Response>> {
+    let text = text.trim();
+    if text.len() > 4096 {
+        return Err(Box::new(err_status(
+            StatusCode::BAD_REQUEST,
+            "command too long",
+        )));
+    }
+    let name = user_slash_name(text)?;
+    let path = resolve_session_path(&state.cfg, raw)
+        .ok_or_else(|| Box::new(err("invalid session path")))?;
+    let session = session_str(&path)?;
+    let result = if ACCOUNT_SCOPED_COMMANDS.contains(&name.as_str()) {
+        let cwd = jsonl::parse_header(&path)
+            .cwd
+            .filter(|c| FsPath::new(c).is_dir())
+            .unwrap_or_else(|| state.cfg.home.to_string_lossy().into_owned());
+        state.children.run_command_detached(&cwd, text).await
+    } else {
+        let owner = write_path(state, &session).await;
+        if let Some((kind, args)) = explicit_compaction(&name, text)
+            .map_err(|e| Box::new(err_status(StatusCode::BAD_REQUEST, e)))?
+        {
+            return match owner {
+                WritePath::Desktop(pid) => {
+                    desktop_slash_compaction(&session, pid, kind, args).await
+                }
+                WritePath::Refused(reason) => Err(Box::new(refusal_body(&reason))),
+                WritePath::Child => {
+                    let lease = CompactionLease::acquire(&session).ok_or_else(|| {
+                        Box::new(err_status(
+                            StatusCode::CONFLICT,
+                            "Compaction is already in progress.",
+                        ))
+                    })?;
+                    // A lost phone connection does not release admission while
+                    // the native operation is still running.
+                    let children = Arc::clone(&state.children);
+                    let text = text.to_owned();
+                    tokio::spawn(async move {
+                        let _lease = lease;
+                        child_slash_compaction(&children, &session, &text, kind).await
+                    })
+                    .await
+                    .map_err(|_| Box::new(err("Couldn’t observe compaction.")))?
+                    .map_err(slash_error)
+                }
+            };
+        }
+        if let WritePath::Desktop(pid) = &owner
+            && let Some(text) = conversation_slash(&name, text)
+        {
+            return desktop_conversation_slash(&session, *pid, text).await;
+        }
+        if let Some(response) = ownership_refusal(owner) {
+            return Err(Box::new(response));
+        }
+        state.children.run_command(&session, text).await
+    };
+    result
+        .map(|run| SlashCommandRun {
+            output: run.output,
+            agent_invoked: run.agent_invoked,
+            compaction: None,
+        })
+        .map_err(slash_error)
+}
+
+fn slash_error(error: String) -> Box<Response> {
+    Box::new(if owned_by_terminal(&error) {
+        refusal_body(&error)
+    } else {
+        child_error(&error)
+    })
+}
+
 pub(super) async fn command(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
@@ -134,53 +529,18 @@ pub(super) async fn command(
     let Some(raw) = session_path_from_body(&body) else {
         return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
-        return err("invalid session path");
-    };
-    let text = body
-        .get("text")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    let Some(name) = slash_command_name(text) else {
-        return err_status(StatusCode::BAD_REQUEST, "text must be a slash command");
-    };
-    if text.len() > 4096 {
-        return err_status(StatusCode::BAD_REQUEST, "command too long");
-    }
-    let Ok(session) = session_str(&path) else {
-        return err("invalid session path");
-    };
-    let run = if ACCOUNT_SCOPED_COMMANDS.contains(&name.as_str()) {
-        let cwd = jsonl::parse_header(&path)
-            .cwd
-            .filter(|c| FsPath::new(c).is_dir())
-            .unwrap_or_else(|| state.cfg.home.to_string_lossy().into_owned());
-        state.children.run_command_detached(&cwd, text).await
-    } else {
-        // Everything else may read or change the conversation, so the same
-        // single-writer rule as every other mutation applies.
-        if let Some(response) = ownership_refusal(write_path(&state, &session).await) {
-            return response;
-        }
-        state.children.run_command(&session, text).await
-    };
-    match run {
-        Ok(run) => {
-            ok(json!({ "ok": true, "output": run.output, "agentInvoked": run.agent_invoked }))
-        }
-        Err(e) if owned_by_terminal(&e) => {
-            ok(json!({ "ok": false, "error": e, "code": "session_owned_by_terminal" }))
-        }
-        Err(e) => child_error(&e),
+    let text = body.get("text").and_then(Value::as_str).unwrap_or_default();
+    match run_slash_command(&state, raw, text).await {
+        Ok(run) => Json(SlashCommandResponse { ok: true, run }).into_response(),
+        Err(response) => *response,
     }
 }
 
 /// Delete a conversation from the phone through omp's own `/session delete`,
 /// which closes omp's writer before removing the file and its artifacts.
 /// Only when the daemon's child is (or may become) the ONLY writer: a
-/// session open on the desktop, shared over collab, held by any process the
-/// guard can see, or with work still running is refused untouched.
+/// session open on the desktop, held by any process the guard can see, or
+/// with work still running is refused untouched.
 pub(super) async fn delete_session(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
@@ -284,8 +644,7 @@ pub(super) async fn abort(
         .pid
         .filter(|_| authority.owner.kind == "bridge")
     {
-        return match crate::omp::desktop_control::rpc_for_owner(
-            &state.cfg,
+        return match crate::omp::desktop::call(
             &session,
             pid,
             if restore_queue {
@@ -319,19 +678,6 @@ pub(super) async fn abort(
         return err(
             "the desktop control bridge is unavailable; queued messages cannot be restored safely",
         );
-    }
-    // Mirror the prompt routing: when collab-attached, abort the HOST's turn
-    // (the laptop runs it), else the daemon child.
-    if authority.owner.kind == "collab" {
-        if restore_queue {
-            return err(
-                "the desktop control bridge is unavailable; queued messages cannot be restored safely",
-            );
-        }
-        return match state.collab.send_abort(&session) {
-            Ok(()) => ok(json!({ "ok": true })),
-            Err(e) => err(&e),
-        };
     }
     // No agent of ours took the Stop (none running, or it died answering).
     // A turn the record still shows running belonged to a child that exited
@@ -517,6 +863,102 @@ mod tests {
         assert_eq!(slash_command_name("usage"), None);
         assert_eq!(slash_command_name("/"), None);
         assert_eq!(slash_command_name("/ usage"), None);
+    }
+
+    #[test]
+    fn private_slash_commands_never_reach_omp() {
+        for text in [
+            "/pulse-cost-caps",
+            " /PuLsE-project-model-roles:{} ",
+            "/pulse-label args",
+        ] {
+            assert_eq!(
+                user_slash_name(text).unwrap_err().status(),
+                StatusCode::FORBIDDEN
+            );
+        }
+        assert_eq!(user_slash_name("/mcp list").unwrap(), "mcp");
+    }
+
+    #[test]
+    fn only_closed_conversation_slash_forms_route_to_desktop() {
+        for text in [
+            "/advisor on",
+            "/advisor off",
+            "/advisor status",
+            "/prewalk",
+            "/prewalk off",
+            "/prewalk p/m",
+        ] {
+            assert_eq!(
+                conversation_slash(&slash_command_name(text).unwrap(), text).as_deref(),
+                Some(text)
+            );
+        }
+        for text in [
+            "/advisor",
+            "/advisor dump",
+            "/prewalk restart p/m",
+            "/prewalk q",
+            "/prewalk p/m extra",
+            "/mcp list",
+        ] {
+            assert!(
+                conversation_slash(&slash_command_name(text).unwrap(), text).is_none(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn compaction_waits_for_a_matching_native_completion_not_prompt_ack() {
+        assert_eq!(
+            explicit_compaction("handoff", "/handoff preserve decisions"),
+            Ok(None)
+        );
+        assert_eq!(
+            explicit_compaction("compact", "/compact handoff preserve decisions"),
+            Ok(Some((
+                ExplicitCompaction::Compact("handoff"),
+                "preserve decisions"
+            )))
+        );
+
+        let kind = ExplicitCompaction::Compact("handoff");
+        let mut started = false;
+        let mut observe = |frame: Value| compaction_signal(kind, &mut started, &frame);
+        assert_eq!(observe(json!({"type":"response", "success":true})), None);
+        assert_eq!(
+            observe(json!({"type":"command_output", "text":"Compaction complete."})),
+            None
+        );
+        assert_eq!(
+            observe(json!({"type":"manual_compaction_start", "mode":"soft"})),
+            None
+        );
+        assert_eq!(
+            observe(json!({"type":"manual_compaction_end", "result": {}})),
+            None
+        );
+        assert_eq!(
+            observe(json!({"type":"manual_compaction_start", "mode":"handoff"})),
+            None
+        );
+        assert_eq!(
+            observe(json!({"type":"manual_compaction_end", "result":{}, "aborted":false})),
+            Some(CompactionCompletion::Done)
+        );
+
+        assert_eq!(
+            compaction_signal(
+                ExplicitCompaction::Shake,
+                &mut false,
+                &json!({"type":"command_output","text":"Nothing to shake."})
+            ),
+            Some(CompactionCompletion::Refused(
+                "Nothing to shake.".to_owned()
+            ))
+        );
     }
 
     #[test]

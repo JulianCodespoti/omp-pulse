@@ -221,7 +221,7 @@ export function SessionHeader({
   // ChatGPT's pills, measured: #303030 fill with a 1px ring ~10% lighter, so
   // they never melt into a user bubble or code block scrolling behind them.
   const pill = "flex items-center rounded-full bg-surface-2 ring-1 ring-inset ring-white/10 pointer-events-auto";
-  const pillBtn = "relative size-11 shrink-0 rounded-full text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] motion-reduce:transition-none";
+  const pillBtn = "relative size-10 shrink-0 rounded-full text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] after:absolute after:-inset-0.5 after:content-[''] motion-reduce:transition-none";
 
   return (
     // Absolutely over the transcript (ChatScreen's <main> is the positioned
@@ -235,12 +235,12 @@ export function SessionHeader({
           32px below it, which is what keeps content from colliding with the heading while it still
           fades out of view. */}
       <div aria-hidden className="absolute inset-x-0 top-0 -z-10 h-[calc(env(safe-area-inset-top)+5.5rem)] bg-background" style={{ maskImage: "linear-gradient(to top, #0000 0%, #0000001a 8%, #00000066 16%, #000000d9 28%, #000 36%, #000 100%)" }} />
-      <header className="relative flex h-14 items-center justify-between gap-2 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]">
+      <header className="relative flex h-14 items-center justify-between gap-1.5 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]">
         <Button
           aria-label="Open sessions"
           aria-describedby={needsYouHint}
           data-testid="session-back"
-          className={cn(pill, pillBtn, "size-12")}
+          className={cn(pill, pillBtn, "size-11")}
           onClick={openSwitcher}
           size="icon"
           type="button"

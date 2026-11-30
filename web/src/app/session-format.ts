@@ -7,29 +7,43 @@ import type { LaptopOpened } from "../runtime/rpc-client";
 /** Daemon session status values (src/sessions/index.rs). */
 export type SessionStatus = "waiting" | "streaming" | "idle" | "unknown";
 
+/** Display-only activity. Send and Stop must use the parent turn instead. */
+export function conversationRunning(session: OmpSessionSummary): boolean {
+  return (session.sessionState?.activeAgents ?? 0) > 0 || sessionTurn(session) === "running";
+}
+
+export function runningAgentsText(count = 0): string | null {
+  return count > 0 ? `${count} ${count === 1 ? "agent" : "agents"} running` : null;
+}
+
+/** Explain a running badge only when the parent is not itself working. */
+export function agentsOnlyActivityText(session: OmpSessionSummary): string | null {
+  return session.sessionState?.turn === "running" ? null : runningAgentsText(session.sessionState?.activeAgents);
+}
+
 // INVARIANT: owning an open laptop session is orthogonal to running a turn.
-// Canonical turn evidence wins over stale listing status; never alias live
-// ownership to streaming (that previously marked every open session busy).
+// Canonical activity evidence wins over stale listing status; never alias live
+// ownership to working (that previously marked every open session busy).
 export function sessionStatus(session: OmpSessionSummary): SessionStatus {
   if (session.status === "waiting") return "waiting";
+  if (conversationRunning(session)) return "streaming";
   const turn = sessionTurn(session);
-  if (turn === "running") return "streaming";
-  return turn === "unknown" && !session.sessionState ? "idle" : turn;
+  return turn === "unknown" && session.sessionState ? "unknown" : "idle";
 }
 
 /**
  * The laptop already has this conversation: a desktop omp owns the file
- * (`ownerPid` is foreign-only, src/sessions/index.rs), its extension bridges it, or a
- * collab room shares it. `live` alone is not enough: the daemon also sets it
+ * (`ownerPid` is foreign-only, src/sessions/index.rs) or its extension
+ * bridges it. `live` alone is not enough: the daemon also sets it
  * for its OWN child mid-turn, which is a phone conversation that simply
  * cannot move until the reply ends.
  */
 export function isOnLaptop(session: OmpSessionSummary): boolean {
   const owner = session.sessionState?.owner.kind;
   if (owner === "child" || owner === "none") return false;
-  if (owner === "bridge" || owner === "collab" || owner === "foreign") return true;
-  if (session.ownerPid != null || session.bridge === true || session.shared === true) return true;
-  return session.live === true && sessionStatus(session) !== "streaming";
+  if (owner === "bridge" || owner === "foreign") return true;
+  if (session.ownerPid != null || session.bridge === true) return true;
+  return session.live === true && (session.status === "waiting" || sessionTurn(session) !== "running");
 }
 
 /** Toast after "Open on computer": where to look for it there. */
@@ -89,11 +103,16 @@ export function relativeTime(
  * `fallback`; a trailing slash is ignored just as the filtered split did.
  * Pure ASCII delimiter search, so unicode segments are returned byte-identical.
  */
+function isNoiseSegment(segment: string): boolean {
+  const stripped = segment.replace(/^['"`\s]+|['"`\s]+$/g, "");
+  return stripped.length === 0;
+}
+
 function lastPathSegment(path: string, fallback: string): string {
-  for (let end = path.length; end > 0; ) {
+  for (let end = path.length; end > 0;) {
     const slash = path.lastIndexOf("/", end - 1);
     const segment = path.slice(slash + 1, end);
-    if (segment.length > 0) return segment;
+    if (segment.length > 0 && !isNoiseSegment(segment)) return segment;
     if (slash < 0) break;
     end = slash;
   }
@@ -110,6 +129,17 @@ export function projectLabel(session: OmpSessionSummary): string {
  * (src/sessions/jsonl/listing.rs): a chat that was started but never sent. */
 const UNSENT_TITLE = "Untitled session";
 
+/**
+ * Nerd Font Private Use Area glyphs (`U+E000..U+F8FF`, `U+F0000..U+FFFFD`,
+ * `U+100000..U+10FFFD`) that omp's auto-titler prepends for terminal tabs.
+ * Mobile system fonts lack PUA glyphs and draw hex tofu boxes (`[F062D]`).
+ */
+const LEADING_PUA_GLYPHS_RE = /^(?:[\uE000-\uF8FF\u{F0000}-\u{FFFFD}\u{100000}-\u{10FFFD}]\uFE0F?\s*)+/u;
+
+function cleanDisplayTitle(raw: string): string {
+  return raw.replace(LEADING_PUA_GLYPHS_RE, "").trim();
+}
+
 /** A chat created (a new-chat start, a picked project) that never got a
  * message. ChatGPT never lists those; six of them once filled the drawer as
  * "Untitled session #bb82", "#b472"… */
@@ -118,9 +148,10 @@ export function isUnsentChat(session: OmpSessionSummary): boolean {
 }
 
 export function sessionTitle(session: OmpSessionSummary): string {
-  const title = session.title?.trim();
-  if (title === UNSENT_TITLE) return "New chat";
-  return title || projectLabel(session);
+  const raw = session.title?.trim();
+  if (raw === UNSENT_TITLE) return "New chat";
+  const cleaned = raw ? cleanDisplayTitle(raw) : "";
+  return cleaned || projectLabel(session);
 }
 
 /**
@@ -418,7 +449,13 @@ export function markSeen(path: string, revision: string | undefined, shownEntryI
 export function shortModel(model: string | null | undefined): string {
   const value = String(model ?? "").trim();
   if (!value) return "";
-  const base = value.slice(value.lastIndexOf("/") + 1).replace(/[-_]?20\d{6}$/, "").replace(/[-_](latest|preview|stable)$/i, "");
+  const base = value
+    .replace(/\s*\([^)]*(?:fix|workaround|patch|compat)[^)]*\)\s*$/i, "")
+    .trim()
+    .slice(value.lastIndexOf("/") + 1)
+    .replace(/\s*\([^)]*(?:fix|workaround|patch|compat)[^)]*\)\s*$/i, "")
+    .replace(/[-_]?20\d{6}$/, "")
+    .replace(/[-_](latest|preview|stable)$/i, "");
   const claude = base.match(/^(?:claude[- ]?)?(opus|sonnet|haiku)[- ](\d+)(?:[-.](\d+))?$/i)
     ?? base.match(/^claude[- ](\d+)(?:[-.](\d+))?[- ](opus|sonnet|haiku)$/i);
   if (claude) {
@@ -469,10 +506,9 @@ export function inboxState(
   awaiting: ReadonlySet<string>,
 ): InboxState {
   if (awaiting.has(session.path)) return "asking";
-  if (session.status === "waiting") return "needs";
-  const turn = sessionTurn(session);
-  if (session.sessionState && (turn === "unknown" || session.sessionState.connection !== "connected")) return "unknown";
-  if (turn === "running") return "running";
+  if (session.sessionState?.pendingApproval || session.status === "waiting") return "needs";
+  if (conversationRunning(session)) return "running";
+  if (session.sessionState && (session.sessionState.turn === "unknown" || session.sessionState.connection !== "connected")) return "unknown";
   if (session.live) return "live";
   return "done";
 }

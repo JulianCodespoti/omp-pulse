@@ -10,7 +10,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-import { parseShellOutcome, type UiPart, type UiShellOutcome, type UiTodoPhase, type UiTodoTask } from "@/domain/messages";
+import { parseShellOutcome, todoStatus, type UiPart, type UiShellOutcome, type UiTodoPhase, type UiTodoTask } from "@/domain/messages";
 import { isJsonObject } from "@/domain/protocol";
 
 import { firstLine, toolSummary } from "../tool-summary";
@@ -109,26 +109,35 @@ export function fileRangeFromArgs(args: unknown): string | null {
 }
 
 export interface DelegatedTask {
+  /** The handle the caller chose, independent of the agent type. */
+  name: string;
   /** What the subagent was asked to do, in a line. */
   description: string;
   /** The agent kind (e.g. "explore"), when named. */
   agent: string;
+  stages: { number: number; text: string }[];
 }
 
-/** The subagent specs of a task call: `{ tasks: [{ agent?, description?, assignment?, task? }] }` or a single flat spec. */
+/** omp records either one flat spawn or a batch of `tasks[]`; each carries its own stages. */
 export function delegatedTasks(args: unknown): DelegatedTask[] {
   if (!isJsonObject(args)) return [];
-  const one = (spec: Record<string, unknown>): DelegatedTask => ({
-    description: firstLine((str(spec.description) || str(spec.task) || str(spec.assignment) || str(spec.prompt)).trim()),
-    agent: str(spec.agent) || str(spec.subagent_type) || str(args.agent),
-  });
+  const one = (spec: Record<string, unknown>): DelegatedTask => {
+    const stages = Array.isArray(spec.steps) ? spec.steps.flatMap((step, index) =>
+      typeof step === "string" && step.trim() ? [{ number: index + 1, text: step.trim() }] : []) : [];
+    return {
+      name: str(spec.name).trim(),
+      description: firstLine((str(spec.description) || str(spec.task) || str(spec.assignment) || str(spec.prompt) || stages[0]?.text || "").trim()),
+      agent: str(spec.agent) || str(spec.subagent_type) || str(args.agent),
+      stages,
+    };
+  };
   if (Array.isArray(args.tasks)) return args.tasks.filter(isJsonObject).map(one);
   const flat = one(args);
-  return flat.description || flat.agent ? [flat] : [];
+  return flat.name || flat.description || flat.agent ? [flat] : [];
 }
 
 export function todoDone(task: UiTodoTask): boolean {
-  return task.status === "completed" || task.status === "done";
+  return todoStatus(task.status) === "completed";
 }
 
 /** The phase being worked: the first with an open task, else the last one. */
@@ -156,7 +165,23 @@ export function todoProgress(phases: readonly UiTodoPhase[]): { done: number; to
  */
 export function deviceName(part: ToolUiPart): string | null {
   const raw = deviceRaw(part);
-  return raw ? raw.replace(/^mcp__/, "").replace(/_+/g, " ").trim() || null : null;
+  return raw ? deviceLabel(raw) || null : null;
+}
+
+function deviceLabel(raw: string): string {
+  return raw.replace(/^mcp__/, "").replace(/_+/g, " ").trim();
+}
+
+export function toolCommandLabel(name: string): string {
+  if (name.startsWith("mcp__")) return deviceLabel(name) || name;
+  if (name === "github") return "GitHub Actions";
+  return Object.hasOwn(SOURCE_LABELS, name) ? SOURCE_LABELS[name] : name;
+}
+
+export function askTimeoutLabel(part: ToolUiPart): string | null {
+  const presentation = part.presentation;
+  if (presentation?.kind !== "ask-timeout") return null;
+  return presentation.outcome === "submitted" ? "Auto-submitted" : "Timed out";
 }
 
 function deviceRaw(part: ToolUiPart): string {
@@ -239,10 +264,11 @@ export function toolFace(part: ToolUiPart, unsettled = false): ToolFace {
     case "task": {
       const tasks = delegatedTasks(part.args);
       const agents = [...new Set(tasks.map((task) => task.agent).filter(Boolean))];
+      const names = tasks.map((task) => task.name).filter(Boolean);
       const who = tasks.length > 1 ? `${tasks.length} agents` : agents[0] ? `${agents[0]} agent` : "Agent";
       // Several tasks: name who was sent when they differ, else the first job and how many more;
       // tasks[0] alone would claim the whole call was one agent's work.
-      const target = tasks.length < 2
+      const target = names.length ? names.join(", ") : tasks.length < 2
         ? tasks[0]?.description || intent
         : agents.length > 1
           ? agents.join(", ")
@@ -264,6 +290,11 @@ export function toolFace(part: ToolUiPart, unsettled = false): ToolFace {
       };
     }
     case "generic": {
+      if (part.presentation?.kind === "workflow") {
+        return { icon: WrenchIcon, label: "GitHub Actions", target: intent || part.presentation.watch.repo || "", failure: failed ? "Failed" : null };
+      }
+      const timeout = askTimeoutLabel(part);
+      if (timeout) return { icon: WrenchIcon, label: "Ask", target: timeout, failure: failed ? "Failed" : null };
       const device = deviceName(part);
       const name = shortName(part.name);
       const code = name === "eval" || name === "js" || name === "python";

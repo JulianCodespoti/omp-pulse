@@ -260,26 +260,20 @@ try {
   const ours = herdr("workspace", "list").result.workspaces.filter((w) => w.label.startsWith("Pulse mobile"));
   check("layout is 4 + 1 tabs", ours.length === 2 && ours.find((w) => w.label === "Pulse mobile")?.tab_count === 4 && ours.find((w) => w.label === "Pulse mobile 2")?.tab_count === 1, JSON.stringify(ours));
 
-  // Closing is an owner shutdown, not a destructive pane operation.
+  // Closing is an owner shutdown, not a destructive pane operation. The owner
+  // is reachable only through the daemon's link to it; its refusal of a close
+  // naming another conversation is covered by the extension's own tests.
   const ownerPid = (await row(A.path)).ownerPid;
-  const descriptor = JSON.parse(readFileSync(`${STATE}/desktop-controls/${ownerPid}.json`, "utf8"));
-  const ownerCall = async (method, sessionPath = A.path) => (await fetch(`http://127.0.0.1:${descriptor.port}/control`, {
-    method: "POST", headers: { Authorization: `Bearer ${descriptor.token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ sessionPath, method, params: {} }), signal: AbortSignal.timeout(10000),
-  })).json();
-  const wrongOwner = await ownerCall("close_if_idle", B.path);
-  check("owner refuses a close naming another conversation", wrongOwner.ok === false);
+  const streaming = async () => (await post("/api/rpc", { sessionPath: A.path, command: "get_state", params: {} })).json?.data?.isStreaming;
   await post("/api/prompt", { sessionPath: A.path, commandId: crypto.randomUUID(), text: "Write the integers from 1 through 20000, separated by spaces. Do not use tools." });
-  const working = await waitFor(async () => (await ownerCall("get_state")).data?.isStreaming === true, 30000);
+  const working = await waitFor(async () => (await streaming()) === true, 30000);
   check("real laptop turn is running before the close attempt", working);
   if (!working) throw new Error("No real running turn observed");
-  const busyOwner = await ownerCall("close_if_idle");
-  check("owner atomically refuses close while streaming", busyOwner.ok === false && busyOwner.code === "turn_running", JSON.stringify(busyOwner));
   r = await post("/api/desktop/close", { sessionPath: A.path });
   check("phone close refuses the busy laptop session", r.json?.ok === false && r.json?.code === "turn_running", JSON.stringify(r.json));
-  check("refused close leaves the turn running", (await ownerCall("get_state")).data?.isStreaming === true);
+  check("refused close leaves the turn running", (await streaming()) === true);
   await post("/api/abort", { sessionPath: A.path });
-  if (!await waitFor(async () => (await ownerCall("get_state")).data?.isStreaming === false, 20000)) throw new Error("Test turn did not stop");
+  if (!await waitFor(async () => (await streaming()) === false, 20000)) throw new Error("Test turn did not stop");
   await waitFor(() => ["idle", "done"].includes(herdr("agent", "list").result.agents.find(a => a.pane_id === first.pane)?.agent_status), 10000);
   const messages = () => JSON.stringify(readFileSync(A.path, "utf8").trim().split("\n").map(JSON.parse).filter(entry => entry.type === "message"));
   const historyBefore = messages();

@@ -95,8 +95,17 @@ test('Steer | Queue appears only for a running turn with something to send', asy
   assert.equal(checked(running, 'queue'), 'false');
   const remembered = await render(() => f.composer({ busy: true, text: 'later', sendMode: 'queue' }));
   assert.equal(checked(remembered, 'queue'), 'true');
-  const collab = await render(() => f.composer({ busy: true, text: 'steer only', canQueue: false }));
-  assert.equal(modeRow(collab), null, 'an owner that always steers hides the choice');
+  const steerOnly = await render(() => f.composer({ busy: true, text: 'steer only', canQueue: false }));
+  assert.equal(modeRow(steerOnly), null, 'an owner that always steers hides the choice');
+});
+
+test('Steer | Queue arrives with focus, not on the first keystroke', async t => {
+  const { f, render } = await fixture(t);
+  const node = await render(() => f.composer({ busy: true }));
+  assert.equal(modeRow(node), null);
+  await f.act(async () => node.querySelector('textarea').focus());
+  assert.ok(modeRow(node), 'focusing the field while a turn runs shows the choice');
+  assert.deepEqual([...modeRow(node).querySelectorAll('[data-value]')].map(b => b.textContent), ['Send now', 'After this reply']);
 });
 
 test('Steer | Queue arrives with focus, not on the first keystroke', async t => {

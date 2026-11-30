@@ -205,6 +205,29 @@ export function SessionPager({
     };
   }, [open, sessionPath, mount]);
 
+  // One quiet read per chat, once it has settled. Opening the drawer, a hidden
+  // tab or a chat switch ends the window; the open drawer's own live set takes
+  // over, and the pages keep what they read (see their retained rows).
+  useEffect(() => {
+    if (open || !sessionPath || prefetchedFor.current === sessionPath) {
+      setPrefetching((prev) => (prev.size === 0 ? prev : new Set()));
+      return;
+    }
+    let stop: number | undefined;
+    const start = window.setTimeout(() => {
+      if (document.visibilityState === "hidden") return;
+      prefetchedFor.current = sessionPath;
+      mount(PREFETCH_PAGES);
+      setPrefetching(new Set(PREFETCH_PAGES));
+      stop = window.setTimeout(() => setPrefetching(new Set()), PREFETCH_WINDOW_MS);
+    }, PREFETCH_AFTER_MS);
+    return () => {
+      window.clearTimeout(start);
+      window.clearTimeout(stop);
+      setPrefetching((prev) => (prev.size === 0 ? prev : new Set()));
+    };
+  }, [open, sessionPath, mount]);
+
   // Once the drawer has opened and settled, build every page (idle, without
   // data), so swiping or tapping to a far page never mounts it mid-motion.
   useEffect(() => {

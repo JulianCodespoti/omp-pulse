@@ -1,28 +1,43 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Minimize2Icon, SettingsIcon, SparklesIcon } from "lucide-react";
+import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { ArrowLeftIcon, BotIcon, FlameIcon, FootprintsIcon, ListChecksIcon, MessagesSquareIcon, Minimize2Icon, PlugIcon, SettingsIcon, SparklesIcon, WalletIcon } from "lucide-react";
 
+import { CompactPanel } from "@/app/chat/CompactSheet";
+import {
+  AdvisorRow, CacheWarmingPage, ControlsUnavailable, PrewalkPage, SpendingPage,
+  cacheWarmingSummary, prewalkSummary, spendingSummary, useConversationControls,
+} from "@/app/chat/ConversationControls";
 import { Notice } from "@/app/ui/Notice";
 import { EmptyState } from "@/app/ui/EmptyState";
-import { Row, RowGroup, RowTile } from "@/app/ui/Row";
+import { Row, RowGroup } from "@/app/ui/Row";
 import { Segmented } from "@/app/ui/Segmented";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { readPairingToken } from "@/platform/browser-storage";
-import { DaemonApi, isOwnershipError } from "@/runtime/rpc-client";
+import { DaemonApi, isOwnershipError, parseCompactionControls } from "@/runtime/rpc-client";
 import type { SessionState } from "@/runtime/api-types";
+import type { CompactionChoice } from "@/domain/composer-route";
 import { parsePassiveSessionModel, parseSessionModel, type SessionModel, type SessionModelSource } from "@/runtime/omp-store";
 import { compactionPending, getCompactionOperation, useFreshCompactionState } from "@/runtime/compaction";
 import { BottomSheet, SheetLoading } from "@/app/ui/Sheet";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction, type RecoveryAction } from "@/app/ui/error-recovery";
-import { formatTokens, MeterBlock } from "@/app/ui/ContextMeter";
-import { ProviderLogo } from "@/app/ui/ProviderLogo";
-import { providerLabel } from "@/app/sessions/ModelPicker";
+import { ContextRing } from "@/app/ui/ContextRing";
+import { formatTokens } from "@/app/ui/ContextMeter";
 import { shortModel } from "@/app/session-format";
 import { openSwitcher } from "@/app/nav/panels";
 import { showToast } from "@/app/Notices";
 import { hasNativeNotificationControls, readNativeChatNotifications, writeNativeChatNotifications } from "@/platform/native-notifications";
-import { cn } from "@/lib/utils";
+import { retryableLazy as lazy } from "@/app/ui/retryable-lazy";
+
+// These entire tool pages are lazy; opening session settings need not load them.
+const JobsPanel = lazy(async () => ({ default: (await import("./JobsPanel")).JobsPanel }));
+const McpPanel = lazy(async () => ({ default: (await import("./McpPanel")).McpPanel }));
+const AgentsPage = lazy(async () => ({ default: (await import("../settings/AgentsPage")).AgentsPage }));
+type SettingsPage = "settings" | "compact" | "messages" | "spending" | "prewalk" | "cache" | "jobs" | "mcp" | "agents";
+const PAGE_TITLES: Record<SettingsPage, string> = {
+  settings: "Session settings", compact: "Compact context", messages: "Messages", spending: "Spending caps",
+  prewalk: "Prewalk", cache: "Cache warming", jobs: "Jobs and services", mcp: "MCP servers", agents: "Agents and roles",
+};
 
 type Option = { value: string; label: string };
 // omp's steering and follow-up queues both drain these two ways.
@@ -50,17 +65,17 @@ type ChoiceFieldProps = {
   readOnly: boolean;
 };
 
-/** A setting with a few named values: a compact card-nested Segmented under its label. */
+/** A setting with a few named values: an inline Segmented under its label, as in Appearance. */
 function ChoiceField({ testId, label, help, options, value, onChange, disabled, readOnly }: ChoiceFieldProps) {
   const known = options.some((option) => option.value === value);
   const locked = disabled || readOnly || !known;
   return (
-    <div className="flex min-w-0 flex-col gap-2.5 px-4 py-3.5">
-      <span className="text-ui font-medium text-foreground">{label}</span>
+    <div className="flex min-w-0 flex-col gap-2 px-4 py-3">
+      <span className="text-ui text-foreground">{label}</span>
       <Segmented
         aria-label={label}
         testId={testId}
-        variant="card"
+        className="bg-background"
         options={options.map((option) => ({ ...option, disabled: locked }))}
         value={value ?? ""}
         onChange={onChange}
@@ -80,12 +95,12 @@ function ChatNotificationsRow({ sessionPath }: { sessionPath: string }) {
   useEffect(() => {
     if (!hasNativeNotificationControls()) return;
     let live = true;
-    readNativeChatNotifications(sessionPath).then((prefs) => { if (live) setEnabled(prefs.enabled); }, () => {});
+    readNativeChatNotifications(sessionPath).then((prefs) => { if (live) setEnabled(prefs.enabled); }, () => { });
     return () => { live = false; };
   }, [sessionPath]);
   if (enabled === null) return null;
   return (
-    <SwitchRow id="chat-notifications" label="Notifications" help="For this chat only">
+    <SwitchRow id="chat-notifications" label="Notifications">
       <Switch
         id="chat-notifications"
         data-testid="chat-notifications-switch"
@@ -123,7 +138,9 @@ type Props = {
   sessionPath: string | null;
   /** Project (cwd basename) these settings belong to; the sheet subtitle (sheets-1). */
   project?: string | null;
-  onNeedCollab?: () => void;
+  cwd?: string;
+  initialPage?: "spending";
+  compactionEvidence?: () => { keys: ReadonlySet<string>; clockShift: number };
   onStateChanged?: (state: Partial<SessionModel>, source?: SessionModelSource) => void;
   /** The chat's held model: what the Model row shows, and what a read may not undo (a configured Auto). */
   sessionModelHint?: SessionModel | null;
@@ -139,17 +156,17 @@ type Props = {
   onOpenModelPicker?: () => void;
 };
 
-export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project, onNeedCollab, onStateChanged, sessionModelHint, planMode, onSetPlanMode, onOpenModelPicker }: Props) {
+export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project, cwd, initialPage, compactionEvidence, onStateChanged, sessionModelHint, planMode, onSetPlanMode, onOpenModelPicker }: Props) {
   const [data, setData] = useState<SettingsData | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isOwned, setIsOwned] = useState(false);
   const [ownershipInfo, setOwnershipInfo] = useState<string | null>(null);
   const [mutating, setMutating] = useState<string | null>(null);
-  const [compactConfirm, setCompactConfirm] = useState(false);
+  const [page, setPage] = useState<SettingsPage>(initialPage ?? "settings");
   const token = readPairingToken() ?? "";
   const compactOperation = useMemo(() => getCompactionOperation(token, sessionPath ?? ""), [token, sessionPath]);
-  const subscribeCompact = useCallback((listener: () => void) => open ? compactOperation.subscribe(listener) : () => {}, [open, compactOperation]);
+  const subscribeCompact = useCallback((listener: () => void) => open ? compactOperation.subscribe(listener) : () => { }, [open, compactOperation]);
   const compactSnapshot = useSyncExternalStore(subscribeCompact, compactOperation.getSnapshot);
   const compactBusy = compactionPending(compactSnapshot.phase);
   const generation = useRef(0);
@@ -182,10 +199,10 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
     setError(null);
     setIsOwned(false);
     setOwnershipInfo(null);
-    setCompactConfirm(false);
+    setPage(initialPage ?? "settings");
     setLoading(Boolean(open && sessionPath));
     return () => { mounted.current = false; invalidate(); };
-  }, [open, sessionPath, token, invalidate]);
+  }, [open, sessionPath, token, initialPage, invalidate]);
   const ownsView = useCallback(() => mounted.current && view.current === visit && visit.open &&
     Boolean(visit.sessionPath) && (readPairingToken() ?? "") === visit.token, [visit]);
   const beginMutation = useCallback(() => {
@@ -193,11 +210,13 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
     const attempt = ++generation.current;
     pending.current = true;
     const current = () => generation.current === attempt && ownsView();
-    return { current, finish: () => {
-      if (!current()) return;
-      pending.current = false;
-      setMutating(null);
-    } };
+    return {
+      current, finish: () => {
+        if (!current()) return;
+        pending.current = false;
+        setMutating(null);
+      }
+    };
   }, [ownsView, compactOperation]);
 
   const observed = useFreshCompactionState(compactOperation, compactSnapshot, open);
@@ -215,7 +234,6 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
     setError(null);
     setIsOwned(false);
     setOwnershipInfo(null);
-    setCompactConfirm(false);
     // A session whose agent is still starting (or stuck starting) can hold
     // `get_state` open; the sheet must never spin indefinitely. Past the
     // bound this read is abandoned (a late answer is ignored) and Retry
@@ -283,263 +301,245 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
     [sessionPath, beginMutation, publishState],
   );
 
-  const handleCompact = useCallback(async () => {
-    if (!sessionPath || !ownsView() || pending.current || !compactConfirm) return;
+  const handleCompact = useCallback(async (choice: CompactionChoice) => {
+    if (!sessionPath || !ownsView()) return;
     const attempt = beginMutation();
     if (!attempt) return;
-    // The outcome Notice reports progress from here; the question is answered.
-    setCompactConfirm(false);
     setOwnershipInfo(null);
     setError(null);
     try {
-      const outcome = await compactOperation.run(parseSessionModel(data).ctxPercent ?? null, undefined, data ?? undefined);
-      if (!attempt.current()) return;
-      if (outcome.kind === "failed") {
-        if (isOwnershipError(outcome.error)) setOwnershipInfo(humanizeDaemonError(outcome.error));
-        else setError(humanizeDaemonError(outcome.error));
-      }
+      const outcome = await compactOperation.run(
+        parseSessionModel(data).ctxPercent ?? null, choice, data ?? undefined, compactionEvidence?.(),
+      );
+      if (attempt.current() && outcome.kind === "failed") setError(humanizeDaemonError(outcome.error));
     } finally {
       attempt.finish();
     }
-  }, [compactConfirm, sessionPath, ownsView, beginMutation, compactOperation, data]);
+  }, [sessionPath, ownsView, beginMutation, compactOperation, data, compactionEvidence]);
 
   // Recovery actions navigate away (a settings page, the sharing sheet), so this
   // sheet closes first: a sheet opened over it would stack.
   const leaving = (action: RecoveryAction | undefined): RecoveryAction | undefined =>
     action && { ...action, onClick: () => { onOpenChange(false); action.onClick(); } };
 
+  // Advisor, prewalk, spending caps and cache warming: the index shows their
+  // state, their pages change it, and one note explains when the computer's
+  // extension is too old for any of them.
+  const conversation = useConversationControls(open && sessionPath ? sessionPath : null, compactBusy || mutating !== null);
+
   let body: React.ReactNode;
-  if (loading) body = <SheetLoading label="Loading settings…" />;
-  else if (isOwned && !data)
-    body = (
-      <EmptyState
-        title="Settings are on your computer"
-        description="This session is open on your computer, so its settings can only be changed there."
-        icon={<SettingsIcon />}
-        action={leaving(errorRecoveryAction("session_owned_by_terminal"))}
-      />
-    );
-  else if (!data)
-    body = (
-      <Notice tone="danger" title="Couldn’t load settings." action={sessionPath ? leaving(errorRecoveryAction(error)) ?? { label: "Retry", onClick: () => void load() } : { label: "Choose session", onClick: openSwitcher }}>
-        {error ?? "Open a session first."}
-      </Notice>
-    );
-  else {
-    const busy = mutating !== null || compactBusy;
-    const api = () => new DaemonApi(readPairingToken() ?? "");
-    const readOnly = data.settingsReadOnly === true;
-    const model = parseSessionModel(data);
-    // The row reads what the chat holds (the owner's events and confirmed
-    // changes), not this sheet's own copy of the last answer: that copy carries
-    // only the effective effort, so a configured Auto showed as "Thinking high"
-    // here while the composer chip said Auto.
-    const thinking = sessionModelHint?.thinkingLevel || sessionModelHint?.effectiveThinkingLevel || model.thinkingLevel || model.effectiveThinkingLevel;
-    const context = data.contextUsage;
-    const contextPercent = typeof context?.percent === "number" && Number.isFinite(context.percent) ? context.percent : null;
-    // The values are omp's own (set_steering_mode, set_follow_up_mode, set_interrupt_mode); only the words are ours.
-    const messageChoices: readonly Omit<ChoiceFieldProps, "disabled" | "readOnly">[] = [
-      {
-        testId: "setting-steering",
-        label: "Messages sent while it works",
-        help: "When you send several before it picks them up.",
-        options: DELIVERY_OPTIONS,
-        value: data.steeringMode,
-        onChange: (v) => void mutate("steering", () => api().setSteeringMode(sessionPath!, v as "all" | "one-at-a-time")),
-      },
-      {
-        testId: "setting-follow-up",
-        label: "Messages queued for after it finishes",
-        options: DELIVERY_OPTIONS,
-        value: data.followUpMode,
-        onChange: (v) => void mutate("followUp", () => api().setFollowUpMode(sessionPath!, v as "all" | "one-at-a-time")),
-      },
-      {
-        testId: "setting-interrupt",
-        label: "When you send a message mid-task",
-        help: "Interrupt asks running tools to step aside. Wait lets the current step finish.",
-        options: INTERRUPT_OPTIONS,
-        value: data.interruptMode,
-        onChange: (v) => void mutate("interrupt", () => api().setInterruptMode(sessionPath!, v as "immediate" | "wait")),
-      },
-    ];
-    const activeModel = sessionModelHint?.model || model.model;
-    const activeProvider = sessionModelHint?.provider || model.provider;
-    const contextRounded = contextPercent !== null ? Math.round(Math.min(100, Math.max(0, contextPercent))) : 0;
-    const contextUsed = formatTokens(context?.tokens);
-    const contextWindow = formatTokens(context?.contextWindow);
-    const contextDetail = contextUsed && contextWindow
-      ? `${contextUsed} / ${contextWindow} · ${contextRounded}%`
-      : `${contextRounded}%`;
-    const contextStatus = contextPercent === null
-      ? null
-      : contextPercent >= 90
-        ? { label: "Nearly full", tone: "bg-danger-tint text-danger", dot: "bg-danger" }
-        : contextPercent >= 70
-          ? { label: "Filling up", tone: "bg-warning-tint text-warning", dot: "bg-warning" }
-          : { label: "Healthy", tone: "border border-hairline bg-surface-1 text-foreground", dot: "bg-primary" };
+  const toolPage = page === "jobs" || page === "mcp" || page === "agents";
+  const controlsPage = page === "spending" || page === "prewalk" || page === "cache";
+  if (toolPage) {
+    body = open && sessionPath ? <Suspense fallback={<SheetLoading />}>
+      {page === "jobs" && cwd ? <JobsPanel cwd={cwd} sessionPath={sessionPath} /> : null}
+      {page === "mcp" ? <McpPanel sessionPath={sessionPath} /> : null}
+      {page === "agents" ? <AgentsPage cwd={cwd} /> : null}
+    </Suspense> : null;
+  } else if (controlsPage && open && sessionPath) {
+    // These read the live writer directly, so they need not wait for get_state
+    // (a spending stop opens straight onto the spending page).
+    body = page === "spending" ? <SpendingPage state={conversation} sessionPath={sessionPath} />
+      : page === "prewalk" ? <PrewalkPage state={conversation} sessionPath={sessionPath} />
+        : <CacheWarmingPage state={conversation} sessionPath={sessionPath} />;
+  } else
+    if (loading) body = <SheetLoading label="Loading settings…" />;
+    else if (isOwned && !data)
+      body = (
+        <EmptyState
+          title="Settings are on your computer"
+          description="This session is open on your computer, so its settings can only be changed there."
+          icon={<SettingsIcon />}
+          action={leaving(errorRecoveryAction("session_owned_by_terminal"))}
+        />
+      );
+    else if (!data)
+      body = (
+        <Notice tone="danger" title="Couldn’t load settings." action={sessionPath ? leaving(errorRecoveryAction(error)) ?? { label: "Retry", onClick: () => void load() } : { label: "Choose session", onClick: openSwitcher }}>
+          {error ?? "Open a session first."}
+        </Notice>
+      );
+    else {
+      const busy = mutating !== null || compactBusy;
+      const api = () => new DaemonApi(readPairingToken() ?? "");
+      const readOnly = data.settingsReadOnly === true;
+      const model = parseSessionModel(data);
+      // The row reads what the chat holds (the owner's events and confirmed
+      // changes), not this sheet's own copy of the last answer: that copy carries
+      // only the effective effort, so a configured Auto showed as "Thinking high"
+      // here while the composer chip said Auto.
+      const thinking = sessionModelHint?.thinkingLevel || sessionModelHint?.effectiveThinkingLevel || model.thinkingLevel || model.effectiveThinkingLevel;
+      const context = data.contextUsage;
+      const contextPercent = typeof context?.percent === "number" && Number.isFinite(context.percent) ? context.percent : null;
+      // The values are omp's own (set_steering_mode, set_follow_up_mode, set_interrupt_mode); only the words are ours.
+      const messageChoices: readonly Omit<ChoiceFieldProps, "disabled" | "readOnly">[] = [
+        {
+          testId: "setting-steering",
+          label: "Messages sent while it works",
+          help: "When you send several before it picks them up.",
+          options: DELIVERY_OPTIONS,
+          value: data.steeringMode,
+          onChange: (v) => void mutate("steering", () => api().setSteeringMode(sessionPath!, v as "all" | "one-at-a-time")),
+        },
+        {
+          testId: "setting-follow-up",
+          label: "Messages queued for after it finishes",
+          options: DELIVERY_OPTIONS,
+          value: data.followUpMode,
+          onChange: (v) => void mutate("followUp", () => api().setFollowUpMode(sessionPath!, v as "all" | "one-at-a-time")),
+        },
+        {
+          testId: "setting-interrupt",
+          label: "When you send a message mid-task",
+          help: "Interrupt asks running tools to step aside. Wait lets the current step finish.",
+          options: INTERRUPT_OPTIONS,
+          value: data.interruptMode,
+          onChange: (v) => void mutate("interrupt", () => api().setInterruptMode(sessionPath!, v as "immediate" | "wait")),
+        },
+      ];
+      const messagesSummary = [
+        DELIVERY_OPTIONS.find((option) => option.value === data.steeringMode)?.label,
+        INTERRUPT_OPTIONS.find((option) => option.value === data.interruptMode)?.label,
+      ].filter(Boolean).join(" · ");
+      const { cost, prewalk, cacheWarming } = conversation.controls ?? {};
+      body = (
+        <div className="space-y-4">
+          {ownershipInfo ? (
+            <Notice tone="warning" action={leaving(errorRecoveryAction(ownershipInfo))}>{ownershipInfo}</Notice>
+          ) : null}
+          {error ? <Notice tone="danger" action={leaving(errorRecoveryAction(error))} onDismiss={() => setError(null)}>{error}</Notice> : null}
+          {compactSnapshot.phase ? (
+            <Notice tone={compactSnapshot.phase.kind === "done" ? "success" : compactSnapshot.phase.kind === "failed" ? "danger" : "info"} testId="settings-compact-outcome">
+              {compactSnapshot.phase.kind === "done" ? (
+                compactSnapshot.phase.reply !== null && typeof compactSnapshot.phase.reply === "object" && "tokensBefore" in compactSnapshot.phase.reply
+                  ? `Compacted. ${String(compactSnapshot.phase.reply.tokensBefore)} tokens before.`
+                  : compactSnapshot.phase.shake ? "Context trimmed." : "Compacted."
+              ) : compactSnapshot.phase.kind === "refused" ? compactSnapshot.phase.text
+                : compactSnapshot.phase.kind === "uncertain" ? "Checking whether compaction finished…"
+                  : compactSnapshot.phase.kind === "running" ? "Compacting context…" : humanizeDaemonError(compactSnapshot.phase.error)}
+            </Notice>
+          ) : null}
 
-    body = (
-      <div className="space-y-5">
-        {ownershipInfo ? (
-          <Notice tone="warning" action={onNeedCollab ? { label: "Connect with /collab", onClick: onNeedCollab } : leaving(errorRecoveryAction(ownershipInfo))}>{ownershipInfo}</Notice>
-        ) : null}
-        {error ? <Notice tone="danger" action={leaving(errorRecoveryAction(error))} onDismiss={() => setError(null)}>{error}</Notice> : null}
-        {compactSnapshot.phase ? (
-          <Notice tone={compactSnapshot.phase.kind === "done" ? "success" : compactSnapshot.phase.kind === "failed" ? "danger" : "info"} testId="settings-compact-outcome">
-            {compactSnapshot.phase.kind === "done" ? (
-              compactSnapshot.phase.reply !== null && typeof compactSnapshot.phase.reply === "object" && "tokensBefore" in compactSnapshot.phase.reply
-                ? `Compacted. ${String(compactSnapshot.phase.reply.tokensBefore)} tokens before.`
-                : "Compacted."
-            ) : compactSnapshot.phase.kind === "refused" ? compactSnapshot.phase.text
-              : compactSnapshot.phase.kind === "uncertain" ? "Checking whether compaction finished…"
-                : compactSnapshot.phase.kind === "running" ? "Compacting context…" : humanizeDaemonError(compactSnapshot.phase.error)}
-          </Notice>
-        ) : null}
-
-        <RowGroup inset="sheet" title="Model & thinking">
-          <Row
-            testId="settings-model"
-            leadingSize="tile"
-            leading={
-              <RowTile size="md">
-                {activeModel || activeProvider ? (
-                  <ProviderLogo model={activeModel} provider={activeProvider} className="size-5" />
-                ) : (
-                  <SparklesIcon aria-hidden className="size-4 text-primary-text" />
-                )}
-              </RowTile>
-            }
-            title={<span className="font-medium">{shortModel(activeModel) || "Model not reported"}</span>}
-            subtitle={activeProvider ? providerLabel(activeProvider) : undefined}
-            trailing={
-              thinking ? (
-                <span className="rounded-full border border-hairline bg-surface-3/80 px-2.5 py-0.5 font-mono text-code text-foreground">
-                  Thinking {thinking}
-                </span>
-              ) : undefined
-            }
-            chevron={Boolean(onOpenModelPicker)}
-            onClick={onOpenModelPicker ? () => { onOpenChange(false); onOpenModelPicker(); } : undefined}
-          />
-        </RowGroup>
-
-        <RowGroup inset="sheet" title="Context" footer="Compacting summarises older messages to free up space.">
-          {contextPercent !== null ? (
-            <MeterBlock
-              label={
-                <span className="inline-flex items-center gap-2">
-                  <span>Context</span>
-                  {contextStatus ? (
-                    <span className={cn("inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-code font-medium", contextStatus.tone)}>
-                      <span aria-hidden className={cn("size-1.5 rounded-full", contextStatus.dot)} />
-                      {contextStatus.label}
-                    </span>
-                  ) : null}
-                </span>
-              }
-              detail={contextDetail}
-              percent={contextPercent}
-              ariaLabel={`Context ${contextRounded}% used`}
-              testId="settings-context"
-              className="px-4 py-3.5"
-            />
-          ) : (
-            <p className="px-4 py-3.5 text-meta text-muted-foreground" data-testid="settings-context">Context use isn’t reported yet.</p>
-          )}
-          {/* Confirmed in place: a sheet over this sheet is the stacking the design rules forbid. */}
-          {compactConfirm ? (
-            <div className="flex flex-col gap-3 bg-surface-3/30 px-4 py-3.5" data-testid="settings-compact-confirm">
-              <span className="flex flex-col gap-0.5">
-                <span className="text-ui font-medium text-foreground">Compact this chat?</span>
-                <span className="text-meta text-muted-foreground">Older messages become a summary. This can’t be undone.</span>
-              </span>
-              <span className="flex gap-2">
-                <Button variant="secondary" className="min-h-11 flex-1 rounded-md" onClick={() => setCompactConfirm(false)} disabled={compactBusy}>Cancel</Button>
-                <Button variant="danger" className="min-h-11 flex-1 rounded-md" onClick={() => void handleCompact()} disabled={busy}>Compact</Button>
-              </span>
+          {page === "compact" && sessionPath ? (
+            <div data-testid="settings-compact-panel">
+              <CompactPanel controls={parseCompactionControls(data)} disabled={busy} onRun={(choice) => void handleCompact(choice)}
+                onSetAuto={(checked) => void mutate("autoCompact", () => api().setAutoCompaction(sessionPath, checked))} />
             </div>
-          ) : (
-            <Row
-              leadingSize="sm-tile"
-              leading={<RowTile><Minimize2Icon aria-hidden /></RowTile>}
-              title="Compact now"
-              chevron
-              onClick={() => setCompactConfirm(true)}
-              disabled={busy}
-            />
-          )}
-        </RowGroup>
+          ) : page === "messages" ? (
+            <RowGroup footer={readOnly ? "These are set on your computer." : undefined}>
+              {messageChoices.map((choice) => (
+                <ChoiceField key={choice.testId} {...choice} disabled={busy} readOnly={readOnly} />
+              ))}
+            </RowGroup>
+          ) : <>
 
-        <RowGroup inset="sheet" title="Messages" footer={readOnly ? "These are set on your computer." : undefined}>
-          {messageChoices.map((choice) => (
-            <ChoiceField key={choice.testId} {...choice} disabled={busy} readOnly={readOnly} />
-          ))}
-        </RowGroup>
+            <RowGroup title="Model & thinking">
+              <Row
+                testId="settings-model"
+                leading={<SparklesIcon />}
+                title={shortModel(sessionModelHint?.model || model.model) || "Model not reported"}
+                subtitle={[sessionModelHint?.provider || model.provider, thinking ? `Thinking ${thinking}` : ""].filter(Boolean).join(" · ") || undefined}
+                chevron={Boolean(onOpenModelPicker)}
+                onClick={onOpenModelPicker ? () => { onOpenChange(false); onOpenModelPicker(); } : undefined}
+              />
+            </RowGroup>
 
-        <RowGroup inset="sheet" title="Behaviour">
-          {onSetPlanMode ? (
-            <SwitchRow id="plan-mode" label="Plan mode" help="Plan first; nothing changes until you approve">
-              <Switch
-                id="plan-mode"
-                data-testid="plan-mode-switch"
-                checked={Boolean(planMode)}
-                onCheckedChange={(checked) => void mutate("plan", async () => { await onSetPlanMode(checked); })}
-                disabled={busy}
-              />
-            </SwitchRow>
-          ) : null}
-          <SwitchRow id="fast-mode" label="Fast mode" help="Faster service tier; same model and thinking">
-            <Switch
-              id="fast-mode"
-              checked={Boolean(data.fastModeEnabled)}
-              onCheckedChange={(checked) => void mutate("fast", () => api().setFastMode(sessionPath!, checked), { fastMode: checked })}
-              disabled={busy}
-            />
-          </SwitchRow>
-          {/* Only models with a flex or low-priority tier have `/slow`. */}
-          {data.slowModeSupported === true ? (
-            <SwitchRow id="slow-mode" label="Slow mode" help={data.slowModeScope === "global" ? "Cheaper, slower replies · all chats" : "Cheaper, slower replies"}>
-              <Switch
-                id="slow-mode"
-                checked={data.slowModeEnabled === true}
-                onCheckedChange={(checked) => void mutate("slow", async () => { await api().rpc(sessionPath!, "set_slow_mode", { enabled: checked }); })}
-                disabled={busy}
-              />
-            </SwitchRow>
-          ) : null}
-          <SwitchRow id="auto-compact" label="Auto-compaction" help="Summarises automatically when the window fills">
-            <Switch
-              id="auto-compact"
-              checked={Boolean(data.autoCompactionEnabled)}
-              onCheckedChange={(checked) => void mutate("autoCompact", () => api().setAutoCompaction(sessionPath!, checked))}
-              disabled={busy}
-            />
-          </SwitchRow>
-          {/* A session that does not report auto-retry cannot show its state
+            <RowGroup title="Context">
+              {contextPercent !== null ? (
+                <div className="flex items-center gap-4 px-4 py-3" data-testid="settings-context">
+                  <ContextRing percent={contextPercent} />
+                  <span className="flex min-w-0 flex-col">
+                    <span className="text-ui font-medium text-foreground">
+                      {contextPercent >= 90 ? "Nearly full" : contextPercent >= 70 ? "Filling up" : "Plenty of room"}
+                    </span>
+                    <span className="text-meta tabular-nums text-muted-foreground">
+                      {context?.tokens !== undefined && context.contextWindow
+                        ? `${formatTokens(context.tokens)} of ${formatTokens(context.contextWindow)} tokens`
+                        : "Of the model’s context window"}
+                    </span>
+                  </span>
+                </div>
+              ) : (
+                <p className="px-4 py-3 text-meta text-muted-foreground" data-testid="settings-context">Context use isn’t reported yet.</p>
+              )}
+              <Row leading={<Minimize2Icon />} title="Compact now" onClick={() => setPage("compact")} disabled={busy} chevron />
+            </RowGroup>
+
+            <RowGroup title="This conversation">
+              {onSetPlanMode ? (
+                <SwitchRow id="plan-mode" label="Plan mode">
+                  <Switch
+                    id="plan-mode"
+                    data-testid="plan-mode-switch"
+                    checked={Boolean(planMode)}
+                    onCheckedChange={(checked) => void mutate("plan", async () => { await onSetPlanMode(checked); })}
+                    disabled={busy}
+                  />
+                </SwitchRow>
+              ) : null}
+              <SwitchRow id="fast-mode" label="Fast mode">
+                <Switch
+                  id="fast-mode"
+                  checked={Boolean(data.fastModeEnabled)}
+                  onCheckedChange={(checked) => void mutate("fast", () => api().setFastMode(sessionPath!, checked), { fastMode: checked })}
+                  disabled={busy}
+                />
+              </SwitchRow>
+              {/* Only models with a flex or low-priority tier have `/slow`. */}
+              {data.slowModeSupported === true ? (
+                <SwitchRow id="slow-mode" label="Slow mode" help={data.slowModeScope === "global" ? "Applies to all chats" : undefined}>
+                  <Switch
+                    id="slow-mode"
+                    checked={data.slowModeEnabled === true}
+                    onCheckedChange={(checked) => void mutate("slow", async () => { await api().rpc(sessionPath!, "set_slow_mode", { enabled: checked }); })}
+                    disabled={busy}
+                  />
+                </SwitchRow>
+              ) : null}
+              {/* A session that does not report auto-retry cannot show its state
               truthfully, so the switch is left out rather than shown greyed. */}
-          {typeof data.autoRetryEnabled === "boolean" ? (
-            <SwitchRow id="auto-retry" label="Auto-retry" help="Retries failed requests automatically">
-              <Switch
-                id="auto-retry"
-                checked={data.autoRetryEnabled}
-                onCheckedChange={(checked) => void mutate("autoRetry", () => api().setAutoRetry(sessionPath!, checked))}
-                disabled={busy}
-              />
-            </SwitchRow>
-          ) : null}
-          {sessionPath ? <ChatNotificationsRow sessionPath={sessionPath} /> : null}
-        </RowGroup>
-      </div>
-    );
-  }
+              {typeof data.autoRetryEnabled === "boolean" ? (
+                <SwitchRow id="auto-retry" label="Auto-retry">
+                  <Switch
+                    id="auto-retry"
+                    checked={data.autoRetryEnabled}
+                    onCheckedChange={(checked) => void mutate("autoRetry", () => api().setAutoRetry(sessionPath!, checked))}
+                    disabled={busy}
+                  />
+                </SwitchRow>
+              ) : null}
+              {sessionPath ? <AdvisorRow state={conversation} sessionPath={sessionPath} /> : null}
+              {sessionPath ? <ChatNotificationsRow sessionPath={sessionPath} /> : null}
+            </RowGroup>
+
+            <RowGroup title="More">
+              <Row testId="settings-messages" leading={<MessagesSquareIcon />} title="Messages" subtitle={messagesSummary || undefined} onClick={() => setPage("messages")} chevron />
+              {cost ? <Row testId="settings-spending" leading={<WalletIcon />} title="Spending caps" subtitle={spendingSummary(cost)} onClick={() => setPage("spending")} chevron /> : null}
+              {prewalk !== undefined ? <Row testId="settings-prewalk" leading={<FootprintsIcon />} title="Prewalk" subtitle={prewalkSummary(prewalk)} onClick={() => setPage("prewalk")} chevron /> : null}
+              {cacheWarming ? <Row testId="settings-cache" leading={<FlameIcon />} title="Cache warming" subtitle={cacheWarmingSummary(cacheWarming)} onClick={() => setPage("cache")} chevron /> : null}
+            </RowGroup>
+          </>}
+        </div>
+      );
+    }
+
+  const back = page === "settings" ? undefined :
+    <Button type="button" variant="ghost" size="icon" aria-label="Back to session settings" onClick={() => setPage("settings")}><ArrowLeftIcon /></Button>;
 
   return (
     <BottomSheet open={open} onOpenChange={(next) => {
       if (!next) { view.current.open = false; invalidate(); }
       onOpenChange(next);
-    }} title="Session settings" description={project ?? undefined} testId="session-settings-sheet">
+    }} title={PAGE_TITLES[page]} description={project ?? undefined} leading={back} testId="session-settings-sheet">
       {body}
+      {page === "settings" && sessionPath ? <>
+        <RowGroup title="Tools" className="mt-4">
+          <Row leading={<ListChecksIcon />} title="Jobs and services" onClick={cwd ? () => setPage("jobs") : undefined} disabled={!cwd} chevron={Boolean(cwd)} />
+          <Row leading={<PlugIcon />} title="MCP servers" onClick={() => setPage("mcp")} chevron />
+          <Row leading={<BotIcon />} title="Agents and roles" subtitle={cwd ? undefined : "Project folder not reported"} onClick={cwd ? () => setPage("agents") : undefined} disabled={!cwd} chevron={Boolean(cwd)} />
+        </RowGroup>
+        {data ? <div className="mt-4"><ControlsUnavailable state={conversation} /></div> : null}
+      </> : null}
     </BottomSheet>
   );
 }

@@ -77,8 +77,7 @@ const chatCode=await bundleDomFixture(`
  const store=createOmpStore();
  const path='/synthetic/cut.jsonl';
  const calls={sent:[],dismissed:[]};
- const controller={getReceiptScope:()=>'',getStore:()=>store,loadCommands:async()=>[],setAtBottom(){},loadSessions:async()=>{},
-  canRetainCollabAnswer:()=>false,
+ const controller={noteUserActivity(){},getReceiptScope:()=>'',getStore:()=>store,loadCommands:async()=>[],setAtBottom(){},loadSessions:async()=>{},
   startSessionsPolling(){},stopSessionsPolling(){},prewarm(){},
   sendPrompt:async(text,images,target)=>{calls.sent.push([text,target]);return {state:'forwarded'}},
   dismissInterruption:async(target)=>{calls.dismissed.push(target)}};

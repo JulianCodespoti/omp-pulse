@@ -252,6 +252,7 @@ export function App() {
   useEffect(() => {
     if (!nativeReady) return;
     const preload = () => {
+      preloadChat();
       void SettingsScreen.preload().catch(() => undefined);
       void NewSessionScreen.preload().catch(() => undefined);
       void importWorkspacePages().catch(() => undefined);
@@ -698,10 +699,14 @@ export function App() {
     (path: string, entryId?: string) => {
       repairRestore.current = null;
       pendingSwitch.current = null;
-      void controller.openSession(path);
       const fromChat = screenRef.current === "chat";
       screenRef.current = "chat";
+      // Run `openSession` INSIDE `navigate`'s `flushSync` update, AFTER the
+      // View Transitions API snapshots the outgoing All Chats layer — otherwise
+      // `beginSession` mutates the covered `ChatScreen` underneath before the
+      // old snapshot is taken and renders into the outgoing scroller.
       navigate(fromChat ? "pop" : "push", () => {
+        void controller.openSession(path);
         resetPanels();
         setScreen("chat");
       });
@@ -887,7 +892,7 @@ export function App() {
         return row ? [{ done, row }] : [];
       });
       if (finished.length === 0 || document.visibilityState === "hidden") return;
-      const options = { group: "reply-ready", durationMs: 10_000 };
+      const options = { group: "reply-ready", durationMs: 10_000, dismissible: true };
       if (finished.length === 1) {
         const { done, row } = finished[0]!;
         showToast(

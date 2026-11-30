@@ -84,6 +84,19 @@ try {
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e).slice(0, 140)));
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const actionsMenu = "[data-testid='session-actions-sheet'][role='menu'][data-open]";
+  const modelRowSelector = `${actionsMenu} [data-testid='session-model'][role='menuitem']`;
+  const activePicker = "[data-testid='model-picker'][data-open]";
+  const openModelFromActions = async () => {
+    await page.locator("[data-testid='session-actions'][aria-haspopup='menu']").click();
+    const row = await page.waitForSelector(modelRowSelector, { visible: true, timeout: 5000 });
+    const label = await row.evaluate((item) => item.textContent.trim());
+    // The header now uses an anchored menu. Activate its focused item while
+    // it is open, not a point that can move as the popup positions itself.
+    await row.focus();
+    await page.keyboard.press("Enter");
+    return label;
+  };
 
   await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
   await page.reload({ waitUntil: "networkidle0" });
@@ -104,21 +117,12 @@ try {
   await page.click("[data-testid='composer-model']");
   await page.waitForSelector("[data-testid='composer-model-menu'] [data-testid='composer-model-all']", { timeout: 5000 });
   check("the chip opens a popover offering All models…", true);
-  await page.keyboard.press("Escape"); await wait(900);
-  await page.click("[data-testid='session-actions']");
-  await page.waitForSelector("[data-testid='session-actions-sheet'] [data-testid='session-model']", { timeout: 5000 });
-  // The sheet slides up as it opens: tap once the row has stopped moving.
-  let entryTop = null;
-  for (let i = 0; i < 40; i++) {
-    const top = await page.evaluate(() => document.querySelector("[data-testid='session-model']")?.getBoundingClientRect().top ?? null);
-    if (top !== null && top === entryTop) break;
-    entryTop = top;
-    await wait(100);
-  }
-  await page.click("[data-testid='session-model']");
-  await wait(3000);
-  const openedFromChip = await page.evaluate(() => document.querySelector("[data-testid='model-picker']") !== null);
-  check("the header sheet's Model row opens the picker", openedFromChip);
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("[data-testid='composer-model-menu']", { hidden: true, timeout: 5000 });
+  await openModelFromActions();
+  const openedFromHeader = await page.waitForSelector(activePicker, { visible: true, timeout: 5000 }).then(() => true, () => false);
+  check("the header menu's Model & thinking item opens the picker", openedFromHeader);
+  await page.waitForSelector(`${activePicker} [data-testid='model-item']`, { visible: true, timeout: 20000 });
   // The list must OPEN on the model in use. 164 entries arrive oldest-first, so
   // without pinning it opened on a 2024 Sonnet with the live model below the
   // fold and nothing marked at all.
@@ -305,32 +309,29 @@ try {
     check("the chip popover's thinking row shows the chosen level", popoverThinking === "high", JSON.stringify(popoverThinking));
   }
   await page.keyboard.press("Escape");
-  await wait(600);
-  // The second entry: ⋯ → "Model" in the session actions sheet.
-  await page.click("[data-testid='session-actions']");
-  await page.waitForSelector("[data-testid='session-actions-sheet'] [data-testid='session-model']", { timeout: 5000 });
-  const modelRow = await page.evaluate(() => (document.querySelector("[data-testid='session-model']")?.textContent || "").trim());
-  check("the session actions sheet offers Model", modelRow.startsWith("Model"), modelRow);
-  // The sheet slides up as it opens: a pointer tap aimed at the row mid-slide
-  // lands on the backdrop (closing the sheet) or finds no clickable point.
-  // Tap once the row has stopped moving, as a finger would.
-  let lastTop = null;
-  for (let i = 0; i < 40; i++) {
-    const top = await page.evaluate(() => document.querySelector("[data-testid='session-model']")?.getBoundingClientRect().top ?? null);
-    if (top !== null && top === lastTop) break;
-    lastTop = top;
-    await wait(100);
+  await page.waitForSelector("[data-testid='composer-model-menu']", { hidden: true, timeout: 5000 });
+  await page.waitForSelector("[data-testid='model-picker']", { hidden: true, timeout: 5000 });
+  const modelRow = await openModelFromActions();
+  check("the session actions menu offers Model & thinking", modelRow.startsWith("Model & thinking"), modelRow);
+  const reopened = await page.waitForFunction(
+    (picker, menu) => Boolean(document.querySelector(picker)) && !document.querySelector(menu),
+    { timeout: 5000 },
+    activePicker, actionsMenu,
+  ).then(() => true, () => false);
+  const surfaces = await page.evaluate((picker, menu) => ({
+    picker: Boolean(document.querySelector(picker)),
+    actions: Boolean(document.querySelector(menu)),
+  }), activePicker, actionsMenu);
+  check("⋯ → Model & thinking replaces the actions menu with the picker", reopened, JSON.stringify(surfaces));
+  if (chosen) {
+    const selected = await page.waitForFunction(
+      (picker, id) => document.querySelector(`${picker} [data-testid='model-current-check']`)
+        ?.closest("[data-testid='model-item']")?.getAttribute("data-model") === id,
+      { timeout: 20000 },
+      activePicker, chosen.id,
+    ).then(() => true, () => false);
+    check("reopening preserves the selected model", selected, chosen.id);
   }
-  await page.click("[data-testid='session-model']");
-  await wait(3000);
-  const reopened = await page.evaluate(() => ({
-    picker: document.querySelector("[data-testid='model-picker']") !== null,
-    // The row closes the actions sheet before the picker opens: one sheet up.
-    actions: document.querySelector("[data-testid='session-actions-sheet']") !== null,
-    selected: document.querySelector("[data-testid='model-current-check']")?.closest("[data-testid='model-item']")?.getAttribute("data-model"),
-  }));
-  check("⋯ → Model opens the picker in place of the actions sheet", reopened.picker && !reopened.actions, JSON.stringify(reopened));
-  if (chosen) check("reopening preserves the selected model", reopened.selected === chosen.id, JSON.stringify(reopened));
 
   check("no page errors", errors.length === 0, errors[0] || "");
 

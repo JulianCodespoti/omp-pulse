@@ -630,7 +630,7 @@ export function BottomSheet({
             exactly the "can't scroll in Timeline and Agents" report.
 
             `min-h-0 flex-1 overflow-y-auto` on an in-flow div is the shape
-            RecentDrawer and CollabDialog already use, and both scroll
+            RecentDrawer already uses, and both scroll
             reliably. It keeps hug-content for short sheets, because the div
             still contributes its content height until flex clamps it.
 

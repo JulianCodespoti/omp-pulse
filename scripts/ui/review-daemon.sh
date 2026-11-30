@@ -26,11 +26,17 @@ PORT="${OMP_PULSE_UX_PORT:-7690}"
 TOKEN="${OMP_PULSE_UX_TOKEN:-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d '[:space:]')}"
 
 case "$PORT" in
-  ''|*[!0-9]*) echo "OMP_PULSE_UX_PORT must be numeric" >&2; exit 2 ;;
+'' | *[!0-9]*)
+  echo "OMP_PULSE_UX_PORT must be numeric" >&2
+  exit 2
+  ;;
 esac
-if [ "${#PORT}" -gt 5 ]; then echo "isolated port is too long" >&2; exit 2; fi
+if [ "${#PORT}" -gt 5 ]; then
+  echo "isolated port is too long" >&2
+  exit 2
+fi
 PORT_NUMBER=$((10#$PORT))
-if (( PORT_NUMBER < 1 || PORT_NUMBER > 65535 || PORT_NUMBER == 7682 )); then
+if ((PORT_NUMBER < 1 || PORT_NUMBER > 65535 || PORT_NUMBER == 7682)); then
   echo "choose an isolated port between 1 and 65535, never live port 7682" >&2
   exit 2
 fi
@@ -46,15 +52,17 @@ fi
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/omp-pulse-ux-XXXXXX")"
 mkdir -p "$TMP/data/omp/sessions" "$TMP/state"
-(umask 077; printf '%s' "$TOKEN" > "$TMP/credential")
-# Session paths alone do not isolate terminal adoption or Herdr restore state.
+(
+  umask 077
+  printf '%s' "$TOKEN" >"$TMP/credential"
+)
+# Session paths alone do not isolate Herdr restore state.
 unset HERDR_PANE_ID HERDR_SOCKET_PATH HERDR_TAB_ID \
   KITTY_LISTEN_ON KITTY_WINDOW_ID TMUX TMUX_PANE
 export HERDR_SESSION="omp-pulse-ux-${TMP##*-}"
 export HERDR_CONFIG_PATH="$TMP/herdr.toml"
 export OMP_PULSE_STATE_DIR="$TMP/state"
 export XDG_CONFIG_HOME="$TMP/config"
-
 
 PID=""
 cleanup() {
@@ -112,17 +120,20 @@ SEED
 fi
 
 OMP_REMOTE_PORT="$PORT" \
-OMP_REMOTE_HOST="127.0.0.1" \
-OMP_REMOTE_TOKEN="$TOKEN" \
-OMP_REMOTE_SESSIONS_ROOT="$TMP/data/omp/sessions" \
-OMP_REMOTE_STATE_DIR="$TMP/state" \
-RUST_LOG="${RUST_LOG:-warn}" \
+  OMP_REMOTE_HOST="127.0.0.1" \
+  OMP_REMOTE_TOKEN="$TOKEN" \
+  OMP_REMOTE_SESSIONS_ROOT="$TMP/data/omp/sessions" \
+  OMP_REMOTE_STATE_DIR="$TMP/state" \
+  RUST_LOG="${RUST_LOG:-warn}" \
   "$BIN" >"$TMP/daemon.log" 2>&1 &
 PID=$!
 
 ready=0
 for _ in $(seq 1 100); do
-  kill -0 "$PID" 2>/dev/null || { echo "test daemon exited before readiness" >&2; exit 1; }
+  kill -0 "$PID" 2>/dev/null || {
+    echo "test daemon exited before readiness" >&2
+    exit 1
+  }
   if curl -sf -o /dev/null -m 1 "http://127.0.0.1:$PORT/"; then
     ready=1
     break
@@ -134,7 +145,10 @@ if [ "$ready" -ne 1 ]; then
   exit 1
 fi
 
-kill -0 "$PID" 2>/dev/null || { echo "test daemon exited before readiness" >&2; exit 1; }
+kill -0 "$PID" 2>/dev/null || {
+  echo "test daemon exited before readiness" >&2
+  exit 1
+}
 echo "UX_STAGE_READY"
 echo "  base:  http://127.0.0.1:$PORT"
 echo "  app:   http://127.0.0.1:$PORT/app/"

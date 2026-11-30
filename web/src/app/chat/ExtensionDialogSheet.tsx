@@ -2,19 +2,20 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
-import { CheckIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { startVisibleInterval } from "../../runtime/visible-interval";
 import {
   askDraftComplete,
+  askQuestionAnswered,
+  askQuestionNeedsAnswer,
   askResponse,
+  askUseOther,
   expireExtensionDialogs,
   setAskCustom,
   toggleAskOption,
@@ -22,6 +23,9 @@ import {
   type ExtensionDialog,
   type ExtensionDialogResponse,
 } from "../../runtime/extension-dialogs";
+import { AskPager } from "./AskPager";
+import { ChoiceMark, OptionPreview, fieldClass, rowClass } from "./choice-parts";
+import { AskProgress } from "../ui/AskProgress";
 import { useStoreValue } from "../store-hooks";
 import { askToolRunning } from "../../domain/ask-running";
 import { displayOptionLabel } from "../../runtime/extension-dialogs";
@@ -31,14 +35,10 @@ import { LinkedText } from "../ui/LinkedText";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { ALERT_CANCEL, ALERT_DESTRUCTIVE, ConfirmDialog } from "../ui/GroupedList";
 
-// Closing hides a question without answering it. Declining one is not always
-// harmless: since omp 18.18.3 its `ask` tool walks an HTML form field by field
-// through generic select/input dialogs, and cancelling ANY field aborts the
-// whole turn and throws away every earlier answer. So whenever an `ask` is
-// running (or the dialog is the structured `ask` method) the dismiss control is
-// the quiet, twice-confirmed "Stop turn"; only unrelated extension prompts,
-// whose cancellation they define themselves, say "Skip question". Collab's
-// dialog uses the same two words.
+// Closing hides a question without answering it. Cancelling an `ask` (a
+// whole form or any field of an older RPC ask) ends the turn and discards
+// the answers. Use the quiet, twice-confirmed "Stop turn" for it, and only
+// say "Skip question" for unrelated extension prompts.
 
 const EMPTY_ASK: AskDraft = { selected: {}, custom: {} };
 
@@ -49,42 +49,6 @@ const SHEET_TITLE: Record<ExtensionDialog["method"], string> = {
   editor: "Edit text",
   ask: "Question",
 };
-
-const fieldClass =
-  "rounded-lg border-0 bg-surface-2 px-4 text-body shadow-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40";
-
-// Option cards: a separate decision, so a tinted 56dp card per choice with a
-// 24px indicator; the chosen one gains a primary ring.
-const rowClass =
-  "pressable flex min-h-14 w-full items-center gap-4 rounded-xl bg-surface-2 px-4 py-3 text-left text-body text-foreground transition-colors active:bg-surface-3 aria-checked:bg-surface-3 aria-checked:ring-1 aria-checked:ring-primary/60 outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 motion-reduce:transition-none";
-
-/** Radio (one) or checkbox (many) indicator; filled when chosen. */
-function ChoiceMark({ multi, checked }: { multi: boolean; checked: boolean }): JSX.Element {
-  return (
-    <span aria-hidden className="flex size-6 shrink-0 items-center justify-center">
-      <span
-        className={cn(
-          "flex size-5 items-center justify-center border-2 transition-colors",
-          multi ? "rounded-[0.25rem]" : "rounded-full",
-          checked ? "border-primary" : "border-muted-foreground/60",
-          checked && multi && "bg-primary text-primary-foreground",
-        )}
-      >
-        {checked ? (multi ? <CheckIcon className="size-3.5" strokeWidth={3} /> : <span className="size-2.5 rounded-full bg-primary" />) : null}
-      </span>
-    </span>
-  );
-}
-
-/** A separate disclosure, never nested in a choice or submission control. */
-function OptionPreview({ preview }: { preview?: string }): JSX.Element | null {
-  return preview ? (
-    <details className="pb-2 pl-10" data-testid="extension-option-preview">
-      <summary className="min-h-12 cursor-pointer py-3 text-meta font-medium text-primary-text">Inspect preview</summary>
-      <pre className="max-h-[50dvh] overflow-auto whitespace-pre-wrap rounded-lg bg-surface-2 p-3 text-meta break-words [overflow-wrap:anywhere]">{preview}</pre>
-    </details>
-  ) : null;
-}
 
 export interface ExtensionDialogSheetProps {
   controller: OmpSessionController;
@@ -111,9 +75,12 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
   const inFlight = useRef(new Set<string>());
   const retained = useRef(new Map<string, symbol>());
   const [chosen, setChosen] = useState<{ id: string; index: number } | null>(null);
+  const initialOption = useRef<HTMLButtonElement>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   // Which question's Stop turn confirmation is open; one tap ended the whole turn.
   const [confirmStopId, setConfirmStopId] = useState<string | null>(null);
+  // Page on screen per multi-question ask (a question index, or the review page).
+  const [pages, setPages] = useState<Record<string, number>>({});
   // omp aborts the whole turn when any field of an `ask` form is cancelled, so
   // every dialog raised while one runs must say "Stop turn".
   const askRunning = useStoreValue(store, (s) => askToolRunning(s.messages, s.streamingMessage));
@@ -135,10 +102,13 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
   // the ask ends there is nothing left to show.
   const justAnswered = askRunning ? pending.findLast(answered) : undefined;
   const dialog = unanswered[0] ?? troubled ?? justAnswered ?? null;
+  const dialogKey = dialog ? questionKey(dialog.id) : null;
+  const open = dialogKey !== null && hiddenId !== dialogKey;
+  const initialIndex = dialog?.initialIndex;
   const hasPending = unanswered.length > 0 || troubled !== undefined;
 
   useEffect(() => {
-    setTexts({}); setAsks({}); setHandoffs({}); setErrors({});
+    setTexts({}); setAsks({}); setHandoffs({}); setErrors({}); setPages({});
     setHiddenId(null); setSendingId(null); setChosen(null);
     inFlight.current.clear();
     retained.current.clear();
@@ -151,7 +121,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
     if (!retired.size) return;
     for (const key of retired) { retained.current.delete(key); inFlight.current.delete(key); }
     const discard = <T,>(all: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(all).filter(([key]) => !retired.has(key)));
-    setTexts(discard); setAsks(discard); setHandoffs(discard); setErrors(discard);
+    setTexts(discard); setAsks(discard); setHandoffs(discard); setErrors(discard); setPages(discard);
     setSendingId((key) => key && retired.has(key) ? null : key);
     setChosen((value) => value && retired.has(value.id) ? null : value);
     setHiddenId((key) => key && retired.has(key) ? null : key);
@@ -177,24 +147,39 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
   // Header banner and notification taps reopen a hidden question.
   useEffect(() => {
     const show = (): void => setHiddenId(null);
-    window.addEventListener("collab:show", show);
     window.addEventListener("extension-dialog:show", show);
     return () => {
-      window.removeEventListener("collab:show", show);
       window.removeEventListener("extension-dialog:show", show);
     };
   }, []);
 
-  if (!dialog) return null;
+  useEffect(() => {
+    if (!open || initialIndex === undefined) return;
+    // Wait for the sheet's own initial focus before moving to omp's hint.
+    // Refocusing on a countdown tick would steal focus from option previews.
+    const frame = window.requestAnimationFrame(() => {
+      const button = initialOption.current;
+      if (!button || button.disabled) return;
+      button.focus({ preventScroll: true });
+      button.scrollIntoView({ block: "nearest" });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [open, dialogKey, initialIndex]);
+
+  if (!dialog || dialogKey === null) return null;
   const stopsTurn = dialog.method === "ask" || askRunning;
-  const id = questionKey(dialog.id);
+  const id = dialogKey;
   const capacityBlocked = !retained.current.has(id) && retained.current.size >= 64;
   const busy = capacityBlocked || sendingId === id || inFlight.current.has(id) || handoffs[id] !== undefined || dialog.delivery !== undefined;
-  const open = hiddenId !== id;
   const text = texts[id] ?? (dialog.method === "editor" ? dialog.prefill ?? "" : "");
   const ask = asks[id] ?? EMPTY_ASK;
   const secondsLeft = expiresAt === null ? null : Math.max(0, Math.ceil((expiresAt - now) / 1000));
   const questions = dialog.questions ?? [];
+  const multiAsk = dialog.method === "ask" && questions.length > 1;
+  const page = Math.min(pages[id] ?? 0, multiAsk ? questions.length : 0);
+  const goTo = (next: number): void => {
+    if (retain()) setPages((all) => ({ ...all, [id]: next }));
+  };
 
   const retain = (): symbol | undefined => {
     const existing = retained.current.get(id);
@@ -300,6 +285,21 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
           </div>
         );
       case "ask":
+        if (multiAsk && page < questions.length) {
+          return (
+            <div className="flex gap-2">
+              {skip}
+              <Button
+                className={cta}
+                disabled={busy || askQuestionNeedsAnswer(questions[page]!, ask)}
+                data-testid="extension-dialog-next"
+                onClick={() => goTo(page + 1)}
+              >
+                {page === questions.length - 1 ? "Review" : "Next"}
+              </Button>
+            </div>
+          );
+        }
         return (
           <div className="flex gap-2">
             {skip}
@@ -326,6 +326,19 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
         title={dialog.method === "ask" && questions.length > 1 ? `${questions.length} questions` : SHEET_TITLE[dialog.method]}
         testId="extension-dialog"
         footer={footer}
+        subHeader={
+          multiAsk ? (
+            <AskProgress
+              steps={[
+                ...questions.map((question, index) => ({ label: `Question ${index + 1}`, done: askQuestionAnswered(question, ask) })),
+                { label: "Review", done: false },
+              ]}
+              current={page}
+              onSelect={goTo}
+              disabled={busy}
+            />
+          ) : undefined
+        }
       >
         <div className="space-y-4 pb-2" data-method={dialog.method}>
           {errors[id] ? <ErrorNotice message={errors[id]} testId="extension-dialog-error" /> : null}
@@ -370,6 +383,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
                     return (
                       <div key={`${id}-${index}`}>
                         <button
+                          ref={index === initialIndex ? initialOption : undefined}
                           type="button"
                           role={multi ? "checkbox" : undefined}
                           aria-checked={multi ? checked : undefined}
@@ -399,6 +413,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
                   <div className="flex flex-col gap-2" data-testid="extension-dialog-selection-actions">
                     {actions.map((option, offset) => (
                       <Button
+                        ref={markable + offset === initialIndex ? initialOption : undefined}
                         key={`${id}-action-${offset}`}
                         variant={offset === actions.length - 1 ? "primary" : "secondary"}
                         className="pressable h-auto min-h-12 w-full whitespace-normal rounded-lg px-4 py-2 text-ui font-semibold leading-tight"
@@ -449,70 +464,28 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
             />
           ) : null}
 
-          {dialog.method === "ask"
-            ? questions.map((question) => {
-                const picked = ask.selected[question.id] ?? [];
-                return (
-                  <section key={question.id} className="space-y-2" data-testid="extension-dialog-question">
-                    {question.header ? (
-                      <p className="text-caption font-medium text-muted-foreground">{question.header}</p>
-                    ) : null}
-                    <p className="whitespace-pre-wrap text-body font-medium text-foreground break-words [overflow-wrap:anywhere]">
-                      <LinkedText text={question.question} />
-                    </p>
-                    {question.multi ? (
-                      <p className="text-meta text-muted-foreground">Pick any, or submit none</p>
-                    ) : null}
-                    <div
-                      className="flex flex-col gap-2"
-                      role={question.multi ? "group" : "radiogroup"}
-                      aria-label={question.question}
-                    >
-                      {question.options.map((option, index) => {
-                        const checked = picked.includes(option.label);
-                        return (
-                          <div key={`${question.id}-${index}`}>
-                          <button
-                            type="button"
-                            role={question.multi ? "checkbox" : "radio"}
-                            aria-checked={checked}
-                            disabled={busy}
-                            className={rowClass}
-                            data-testid="extension-dialog-ask-option"
-                            onClick={() => { if (retain()) setAsks((all) => ({ ...all, [id]: toggleAskOption(all[id] ?? EMPTY_ASK, question, option.label) })); }}
-                          >
-                            <ChoiceMark multi={Boolean(question.multi)} checked={checked} />
-                            <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
-                              <span className="break-words [overflow-wrap:anywhere]">{option.label}</span>
-                              {index === question.recommended ? (
-                                <span className="text-caption font-medium text-primary-text">Recommended</span>
-                              ) : null}
-                              {option.description ? (
-                                <span className="text-meta text-muted-foreground break-words [overflow-wrap:anywhere]">{option.description}</span>
-                              ) : null}
-                            </span>
-                          </button>
-                          <OptionPreview preview={option.preview} />
-                          </div>
-                        );
-                      })}
-                    </div>
-                    <Input
-                      value={ask.custom[question.id] ?? ""}
-                      disabled={busy}
-                      onChange={(e) => {
-                        const value = e.currentTarget.value;
-                        if (retain()) setAsks((all) => ({ ...all, [id]: setAskCustom(all[id] ?? EMPTY_ASK, question, value) }));
-                      }}
-                      placeholder={question.options.length ? "Or write your own answer" : "Your answer"}
-                      aria-label={`Your own answer: ${question.question}`}
-                      className={`h-12 ${fieldClass}`}
-                      data-testid="extension-dialog-ask-custom"
-                    />
-                  </section>
-                );
-              })
-            : null}
+          {dialog.method === "ask" ? (
+            <AskPager
+              questions={questions}
+              draft={ask}
+              page={page}
+              busy={busy}
+              onPage={goTo}
+              onToggle={(question, label) => {
+                if (retain()) setAsks((all) => ({ ...all, [id]: toggleAskOption(all[id] ?? EMPTY_ASK, question, label) }));
+              }}
+              onCustom={(question, value) => {
+                if (retain()) setAsks((all) => ({ ...all, [id]: setAskCustom(all[id] ?? EMPTY_ASK, question, value) }));
+              }}
+              onOther={(question) => {
+                if (retain()) setAsks((all) => ({ ...all, [id]: askUseOther(all[id] ?? EMPTY_ASK, question) }));
+              }}
+              onEnter={() => {
+                if (multiAsk) goTo(Math.min(page + 1, questions.length));
+                else if (askDraftComplete(dialog, ask)) void send(askResponse(dialog, ask));
+              }}
+            />
+          ) : null}
         </div>
       </BottomSheet>
       <ConfirmDialog

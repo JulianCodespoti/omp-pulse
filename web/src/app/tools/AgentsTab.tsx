@@ -43,6 +43,7 @@ import {
   agentStateFromStatus,
   derivedAgentState,
   desktopAgentState,
+  runningAgentsFirst,
 } from "./agent-status";
 import { cn } from "@/lib/utils";
 import { formatAgo, formatDuration } from "./format";
@@ -145,22 +146,21 @@ function AgentsPanel({
 
   const store = controller.getStore();
   const messages = useStoreValue(store, (s) => s.messages);
-  const collabAgents = useStoreValue(store, (s) => s.collabAgents);
+  const liveAgents = useStoreValue(store, (s) => s.liveAgents);
   const settledAgents = useStoreValue(store, (s) => s.settledAgents);
   const turnLive = useStoreValue(store, (s) => selectSessionTurn(s, sessionPath ?? "") === "running");
   // The turn's start only matters while it runs.
   const turnStartedAt = useStoreValue(store, (s) => selectSessionTurn(s, sessionPath ?? "") === "running"
     ? selectActivity(s, sessionPath ?? "")?.turnStartedAt : undefined);
-  const desktopAttached = useStoreValue(store, (s) => s.collabAttached || s.sessionAuthorities?.[sessionPath ?? ""]?.owner.kind === "collab");
   const sourceIdentity = (s: ReturnType<typeof store.getState>) => {
     const authority = s.sessionAuthorities?.[sessionPath ?? ""];
-    return JSON.stringify([s.connection, s.collabAttached, authority?.daemonInstanceId, authority?.bindingEpoch, authority?.owner, authority?.confidence, authority?.connection]);
+    return JSON.stringify([s.connection, authority?.daemonInstanceId, authority?.bindingEpoch, authority?.owner, authority?.confidence, authority?.connection]);
   };
   const sourceKey = useStoreValue(store, sourceIdentity);
 
-  // Preserve the pre-existing RPC control/share guard independently of stricter
+  // Preserve the pre-existing RPC control guard independently of stricter
   // presentation validation. Even unusable duplicate rows must not unlock RPC.
-  const hasDesktopIdentity = Array.isArray(collabAgents) && collabAgents.some((raw) => {
+  const hasDesktopIdentity = Array.isArray(liveAgents) && liveAgents.some((raw) => {
     if (!raw || typeof raw !== "object") return false;
     const agent = raw as Record<string, unknown>;
     return typeof agent.id === "string" && Boolean(agent.id) && agent.kind !== "main";
@@ -174,15 +174,14 @@ function AgentsPanel({
     sourceKey,
     pending: null as object | null,
     action: null as object | null,
-    share: null as object | null,
     roster: null as AbortController | null,
     source: "pending" as "pending" | "desktop" | "rpc" | "idle" | "unavailable",
   }), [open, sessionPath, controller, sourceKey]);
   const [rosterSnapshot, setRosterSnapshot] = useState<{ visit: object; baseline: unknown[]; agents: unknown[]; connectionId: string } | null>(null);
-  const rosterAgents = rosterSnapshot?.visit === listVisit && rosterSnapshot.baseline === collabAgents ? rosterSnapshot.agents : collabAgents;
-  const fromCollab = useMemo(() => desktopAgentsFromSnapshot(rosterAgents), [rosterAgents]);
-  const hasDesktopRows = fromCollab.length > 0;
-  const desktopSource = hasDesktopIdentity || desktopAttached || listVisit.source === "desktop";
+  const rosterAgents = rosterSnapshot?.visit === listVisit && rosterSnapshot.baseline === liveAgents ? rosterSnapshot.agents : liveAgents;
+  const fromLive = useMemo(() => desktopAgentsFromSnapshot(rosterAgents), [rosterAgents]);
+  const hasDesktopRows = fromLive.length > 0;
+  const desktopSource = hasDesktopIdentity || listVisit.source === "desktop";
   const desktopSourceRef = useRef(desktopSource);
   useLayoutEffect(() => { desktopSourceRef.current = desktopSource; }, [desktopSource]);
   const canUseRpc = useCallback(() => {
@@ -205,8 +204,6 @@ function AgentsPanel({
     setError(null);
     setIsOwned(false);
     setLoading(false);
-    setSharing(false);
-    setShareNote(null);
     setSteerId(null);
     setSteerText("");
     setActionPending(false);
@@ -214,8 +211,6 @@ function AgentsPanel({
     return () => { currentListVisit.current = null; listVisit.roster?.abort(); listVisit.roster = null; };
   }, [open, sessionPath, listVisit]);
 
-  const [sharing, setSharing] = useState(false);
-  const [shareNote, setShareNote] = useState<string | null>(null);
   const [steerId, setSteerId] = useState<string | null>(null);
   const [steerText, setSteerText] = useState("");
   const [actionPending, setActionPending] = useState(false);
@@ -411,7 +406,7 @@ function AgentsPanel({
     if (currentListVisit.current !== listVisit || !listVisit.sessionPath || listVisit.roster) return;
     const request = new AbortController();
     listVisit.roster = request;
-    const baseline = store.getState().collabAgents;
+    const baseline = store.getState().liveAgents;
     const isCurrent = () => currentListVisit.current === listVisit && listVisit.roster === request;
     setLoading(true);
     setError(null);
@@ -420,7 +415,7 @@ function AgentsPanel({
       if (!isCurrent()) return;
       // An event received while this snapshot was in flight is newer, even if
       // its roster is empty. Never restore old rows over that event.
-      if (store.getState().collabAgents !== baseline) { listVisit.source = "desktop"; return; }
+      if (store.getState().liveAgents !== baseline) { listVisit.source = "desktop"; return; }
       if (!result || result.ok !== true || !Array.isArray(result.agents) || typeof result.connectionId !== "string" || !result.connectionId) {
         throw new Error("Your computer sent an agent list that couldn’t be read.");
       }
@@ -430,7 +425,7 @@ function AgentsPanel({
       setRosterSnapshot({ visit: listVisit, baseline, agents: result.agents, connectionId: result.connectionId });
     } catch (cause) {
       if (!isCurrent()) return;
-      if (store.getState().collabAgents !== baseline) { listVisit.source = "desktop"; return; }
+      if (store.getState().liveAgents !== baseline) { listVisit.source = "desktop"; return; }
       const code = cause && typeof cause === "object" && "code" in cause ? cause.code : undefined;
       // A failed read probe is never permission to boot an RPC child. Retain
       // the established RPC path only with a current, confirmed child owner.
@@ -440,11 +435,10 @@ function AgentsPanel({
       } else if (code === "host_unavailable" && !desktopSourceRef.current && ["none", "bridge"].includes(store.getState().sessionAuthorities?.[listVisit.sessionPath]?.owner.kind ?? "")) {
         // No live roster exists for this owner, and that is normal, not a
         // fault: nothing owns an idle phone-hosted session, and a desktop omp
-        // reached through the extension bridge never publishes one (only a
-        // shared collab room does). Both used to put "Couldn't get agents
-        // from your computer. Reconnect" on the tab. Agents the chat started
-        // still show from the transcript scan and open from their retained
-        // files; otherwise the empty state says so.
+        // reached through the extension bridge never publishes one. It used to
+        // put "Couldn't get agents from your computer. Reconnect" on the tab.
+        // Agents the chat started still show from the transcript scan and open
+        // from their retained files; otherwise the empty state says so.
         listVisit.source = "idle";
       } else {
         listVisit.source = "unavailable";
@@ -455,51 +449,10 @@ function AgentsPanel({
     }
   }, [listVisit, store, canUseRpc, load]);
 
-  const handleShare = useCallback(async () => {
-    if (currentListVisit.current !== listVisit || !listVisit.sessionPath || listVisit.share) return;
-    const request = {};
-    listVisit.share = request;
-    const isCurrent = () => currentListVisit.current === listVisit && listVisit.share === request;
-    setSharing(true);
-    setShareNote(null);
-    try {
-      await new DaemonApi(readPairingToken()).collabAttach(listVisit.sessionPath);
-      if (!isCurrent()) return;
-      setShareNote("Sharing requested. Agents appear when your computer sends its list.");
-      await load();
-    } catch (e) {
-      if (isCurrent()) setShareNote(humanizeDaemonError(e));
-    } finally {
-      if (isCurrent()) {
-        listVisit.share = null;
-        setSharing(false);
-      }
-    }
-  }, [load, listVisit]);
-
-  const shareCta = !desktopSource ? (
-    <div className="flex flex-col gap-2">
-      <Button
-        className="w-full text-meta font-semibold"
-        disabled={sharing}
-        onClick={() => void handleShare()}
-        type="button"
-        variant="secondary"
-      >
-        {sharing ? "Asking…" : "Ask your computer to share"}
-      </Button>
-      {shareNote ? (
-        <p className="px-4 text-meta leading-[1.45] text-muted-foreground">{shareNote}</p>
-      ) : null}
-    </div>
-  ) : null;
-
   useEffect(() => {
     if (!open) {
       setError(null);
       setIsOwned(false);
-      setSharing(false);
-      setShareNote(null);
       setSteerId(null);
       setSteerText("");
       setActionError(null);
@@ -615,7 +568,7 @@ function AgentsPanel({
   const rosterScroll = useRef(0);
   const restoreRosterFocus = useRef(false);
   const currentAgent = conversation?.source === "desktop"
-    ? fromCollab.find((agent) => agent.id === conversation.id && agent.createdAt === conversation.createdAt && (agent.hasSessionFile === false) === Boolean(conversation.unavailable))
+    ? fromLive.find((agent) => agent.id === conversation.id && agent.createdAt === conversation.createdAt && (agent.hasSessionFile === false) === Boolean(conversation.unavailable))
     : conversation?.source === "file"
       ? derived.find((agent) => agent.agentId === conversation.id)
       : agents.find((agent) => agent.id === conversation?.id && agent.createdAt === conversation?.createdAt && agent.sessionFile === conversation?.sessionFile);
@@ -627,9 +580,9 @@ function AgentsPanel({
   const replyTarget = useMemo(() => {
     const authority = store.getState().sessionAuthorities?.[sessionPath];
     if (!activeConversation || activeConversation.source !== "desktop" || !activeConversation.connectionId
-        || !replyEligible || activeConversation.createdAt === undefined || activeConversation.unavailable
-        || !authority || !["bridge", "collab"].includes(authority.owner.kind)
-        || authority.confidence !== "confirmed" || authority.connection !== "connected") return null;
+      || !replyEligible || activeConversation.createdAt === undefined || activeConversation.unavailable
+      || !authority || authority.owner.kind !== "bridge"
+      || authority.confidence !== "confirmed" || authority.connection !== "connected") return null;
     return {
       agentId: activeConversation.id,
       expectedCreatedAt: activeConversation.createdAt,
@@ -642,13 +595,13 @@ function AgentsPanel({
     const state = store.getState();
     return currentListVisit.current === listVisit && replyConversation.current === activeConversation
       && state.connection === "open" && sourceIdentity(state) === listVisit.sourceKey
-      && state.sessionPath === sessionPath && state.collabAgents === collabAgents
+      && state.sessionPath === sessionPath && state.liveAgents === liveAgents
       && !state.authRejected;
-  }, [listVisit, activeConversation, store, sessionPath, collabAgents]);
+  }, [listVisit, activeConversation, store, sessionPath, liveAgents]);
   const selectionPresent = lastSelection?.visit === listVisit && (lastSelection.source === "desktop"
-    ? fromCollab.some((agent) => agent.id === lastSelection.id && agent.createdAt === lastSelection.createdAt)
+    ? fromLive.some((agent) => agent.id === lastSelection.id && agent.createdAt === lastSelection.createdAt)
     : lastSelection.source === "file" ? derived.some((agent) => agent.agentId === lastSelection.id)
-    : !desktopSource && agents.some((agent) => agent.id === lastSelection.id && agent.createdAt === lastSelection.createdAt));
+      : !desktopSource && agents.some((agent) => agent.id === lastSelection.id && agent.createdAt === lastSelection.createdAt));
   useLayoutEffect(() => {
     if (lastSelection && !selectionPresent) setLastSelection(null);
   }, [lastSelection, selectionPresent]);
@@ -666,7 +619,7 @@ function AgentsPanel({
   useBackLayer(Boolean(activeConversation) && focused, { onBack: backToAgents });
   useLayoutEffect(() => {
     if (conversation && conversation.visit.sourceKey !== listVisit.sourceKey
-        && conversation.visit.sessionPath === listVisit.sessionPath) {
+      && conversation.visit.sessionPath === listVisit.sessionPath) {
       setSourceNotice("The session connection or ownership changed. Reopen the agent from the current list to continue reading.");
     } else setSourceNotice(null);
     closeTranscript();
@@ -721,7 +674,7 @@ function AgentsPanel({
     // tap against current store identity, not just the visible selection.
     if (activeConversation.source === "desktop" && !activeConversation.connectionId) return;
     const state = store.getState();
-    if (state.sessionPath !== sessionPath || sourceIdentity(state) !== sourceKey || state.collabAgents !== collabAgents) {
+    if (state.sessionPath !== sessionPath || sourceIdentity(state) !== sourceKey || state.liveAgents !== liveAgents) {
       setPrepareError("The session or agent list changed. Reopen this agent and try again.");
       return;
     }
@@ -732,17 +685,23 @@ function AgentsPanel({
     leave();
   };
 
+  const derivedRows = useMemo(
+    () => runningAgentsFirst(derived, (agent) =>
+      (agent.agentId ? outcomes[agent.agentId] : undefined) ?? derivedAgentState(agent.state)),
+    [derived, outcomes],
+  );
+  const rpcRows = useMemo(() => runningAgentsFirst(agents, (agent) => agentStateFromStatus(agent.status)), [agents]);
+
   const derivedList = hasDesktopRows ? (
     <DesktopAgentList
-      agents={fromCollab}
-      selectedId={lastSelection?.visit === listVisit && lastSelection.source === "desktop" && fromCollab.some((agent) => agent.id === lastSelection.id && agent.createdAt === lastSelection.createdAt) ? lastSelection.id : null}
+      agents={fromLive}
+      selectedId={lastSelection?.visit === listVisit && lastSelection.source === "desktop" && fromLive.some((agent) => agent.id === lastSelection.id && agent.createdAt === lastSelection.createdAt) ? lastSelection.id : null}
       onOpen={(agent: DesktopAgent, trigger) => openConversation(agent, "desktop", agent.displayName ?? agent.id, AGENT_STATE_LABEL[desktopAgentState(agent.status)], trigger, agent.hasSessionFile === false)}
     />
   ) : (
     <RowGroup title="From this chat">
-      {derived.map((a) => {
+      {derivedRows.map(({ agent: a, state }) => {
         const entryId = callIdToEntryId[a.id.split(":")[0] ?? ""] ?? callIdToEntryId[a.id];
-        const state = (a.agentId ? outcomes[a.agentId] : undefined) ?? derivedAgentState(a.state);
         const ring = agentRing(state);
         return (
           <Row
@@ -787,11 +746,10 @@ function AgentsPanel({
         {derived.length > 0 ? derivedList : (
           <EmptyState
             title="No agents yet"
-            description="This chat hasn’t started any. Your computer can share its live list."
+            description="This chat hasn’t started any."
             icon={<BotIcon />}
           />
         )}
-        {shareCta}
       </div>
     );
   } else if (error) {
@@ -813,11 +771,10 @@ function AgentsPanel({
   } else {
     body = (
       <RowGroup>
-        {agents.map((a) => {
+        {rpcRows.map(({ agent: a, state }) => {
           const id = a.id;
           const name = getAgentName(a);
           const line = progressLine(a);
-          const state = agentStateFromStatus(a.status);
           const ring = agentRing(state);
           const canControl = state === "working" && !isOwned && !desktopSource && listVisit.source === "rpc" && canUseRpc();
           const isSteering = steerId === id && canControl;
@@ -930,10 +887,10 @@ function AgentsPanel({
 
   // The roster the page shows (same precedence as `body`), summarised on top.
   const listedStates = hasDesktopRows
-    ? fromCollab.map((agent) => desktopAgentState(agent.status))
+    ? fromLive.map((agent) => desktopAgentState(agent.status))
     : agents.length > 0 && !(isOwned || error)
-      ? agents.map((agent) => agentStateFromStatus(agent.status))
-      : derived.map((agent) => derivedAgentState(agent.state));
+      ? rpcRows.map(({ state }) => state)
+      : derivedRows.map(({ state }) => state);
 
   return (
     <div data-testid="agents-tab" className="flex min-h-0 flex-1 flex-col">

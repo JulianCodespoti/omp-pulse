@@ -1,8 +1,8 @@
-//! The `/api/rpc` endpoint: the allowlist of phone-callable omp RPC commands,
-//! their ownership gate, and branch/fork.
+//! Phone-callable omp RPCs: command/ownership gates, live settings and run
+//! controls, and file/managed-child branch and fork.
 
 use super::*;
-use crate::{omp::child::PhoneControl, omp::desktop_control, sessions::jsonl};
+use crate::{omp::child::PhoneControl, sessions::jsonl};
 use axum::{Json, extract::State, http::StatusCode, response::Response};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
@@ -39,11 +39,15 @@ const ALLOWED_RPC_COMMANDS: &[&str] = &[
     "get_queue_recovery",
     "acknowledge_queue_recovery",
     "get_available_models",
+    // Native picker reads the live model, role assignments and context.
+    "get_model_picker",
     "get_prompt_config",
+    "get_session_controls",
     "get_model_mention_choices",
-    // Pulse controls over the native desktop collab agent-chat path.
+    // Subagent follow-up over the desktop link.
     "get_desktop_agent_follow_up",
     "desktop_agent_follow_up",
+    // Native set_model also accepts a quick `role` and its thinkingLevel.
     "set_model",
     "set_thinking_level",
     "set_fast_mode",
@@ -95,6 +99,10 @@ const ALLOWED_RPC_COMMANDS: &[&str] = &[
     // the first matching entry; neither re-sends anything.
     "remove_queued_message",
     "promote_queued_message",
+    // Native Continue has no visible user prompt. Interrupt-and-deliver
+    // runs input the owner already queued; neither is a read or a replay.
+    "resume",
+    "abort_and_deliver_queue",
     // Affect only one running subagent, never the parent turn.
     "steer_subagent",
     "cancel_subagent",
@@ -118,6 +126,7 @@ const ALLOWED_RPC_COMMANDS: &[&str] = &[
     // RPC commands (omp's RPC has none of them; see `phone_control_rpc`).
     // Mutating: plan mode, a tree move and a label all write the journal.
     "plan_mode",
+    "set_cost_caps",
     "tree_goto",
     "tree_label",
 ];
@@ -143,6 +152,8 @@ const MUTATING_RPC_COMMANDS: &[&str] = &[
     "set_cache_warming",
     "remove_queued_message",
     "promote_queued_message",
+    "resume",
+    "abort_and_deliver_queue",
     "steer_subagent",
     "cancel_subagent",
     "desktop_agent_follow_up",
@@ -151,6 +162,7 @@ const MUTATING_RPC_COMMANDS: &[&str] = &[
     "btw",
     "btw_cancel",
     "plan_mode",
+    "set_cost_caps",
     "tree_goto",
     "tree_label",
 ];
@@ -161,6 +173,14 @@ const MUTATING_RPC_COMMANDS: &[&str] = &[
 /// asks; verify that before extending it.
 const CATALOGUE_RPC_COMMANDS: &[&str] = &["get_available_commands", "get_available_models"];
 
+fn model_picker_unavailable() -> Response {
+    ok(json!({
+        "ok": false,
+        "code": "unsupported_rpc",
+        "error": "The runtime that owns this conversation does not expose a model picker.",
+    }))
+}
+
 fn rpc_ownership_refusal(command: &str, path: WritePath) -> Option<Response> {
     if !MUTATING_RPC_COMMANDS.contains(&command) {
         return None;
@@ -168,14 +188,17 @@ fn rpc_ownership_refusal(command: &str, path: WritePath) -> Option<Response> {
     match path {
         // A side question is not a setting: the shared refusal's "change
         // this setting there" would send the reader looking for one.
-        WritePath::Host | WritePath::Bridge(_) if command.starts_with("btw") => Some(refusal_body(
+        WritePath::Desktop(_) if command.starts_with("btw") => Some(refusal_body(
             "this conversation is open in omp on the desktop — ask side questions there",
         )),
         // Moving or labelling turns is not a setting either, and the phone
         // still has the fork that works without the writer.
-        WritePath::Host | WritePath::Bridge(_) if command.starts_with("tree_") => {
+        WritePath::Desktop(_) if command.starts_with("tree_") => Some(refusal_body(
+            "this conversation is open in omp on the desktop — do this there, or rewind into a new chat from here",
+        )),
+        WritePath::Desktop(_) if matches!(command, "resume" | "abort_and_deliver_queue") => {
             Some(refusal_body(
-                "this conversation is open in omp on the desktop — do this there, or rewind into a new chat from here",
+                "this conversation is open in omp on the desktop — control the response there",
             ))
         }
         path => ownership_refusal(path),
@@ -187,6 +210,8 @@ fn phone_control_for(command: &str) -> Option<PhoneControl> {
     match command {
         "get_prompt_config" => Some(PhoneControl::PromptConfig),
         "get_model_mention_choices" => Some(PhoneControl::ModelMentionChoices),
+        "get_session_controls" => Some(PhoneControl::SessionControls),
+        "set_cost_caps" => Some(PhoneControl::CostCaps),
         "plan_mode" => Some(PhoneControl::Plan),
         "tree_goto" => Some(PhoneControl::TreeMove),
         "tree_label" => Some(PhoneControl::Label),
@@ -215,10 +240,26 @@ fn tree_move_payload(params: &Value) -> Result<Value, &'static str> {
     Ok(payload)
 }
 
-/// Run a phone control after owner routing and, for writes, ownership admission.
-/// Metadata reads take no payload. Other parameters are validated here:
-/// `plan_mode {enabled: bool}`, `tree_goto {entryId, summarize?, customInstructions?}`, `tree_label
-/// {entryId, label: string|null}` (null or empty clears).
+/// Each field is either a positive USD threshold or null (no threshold).
+fn valid_cost_caps(params: &Value) -> bool {
+    fn threshold(value: Option<&Value>) -> Option<Option<f64>> {
+        match value? {
+            Value::Null => Some(None),
+            number => number.as_f64().filter(|amount| *amount > 0.0).map(Some),
+        }
+    }
+    match (
+        threshold(params.get("warnCost")),
+        threshold(params.get("maxCost")),
+    ) {
+        (Some(Some(warn)), Some(Some(max))) => warn <= max,
+        (Some(_), Some(_)) => true,
+        _ => false,
+    }
+}
+
+/// Run a phone control after owner routing and ownership admission. Metadata
+/// reads take no payload; mutation arguments are validated before dispatch.
 async fn phone_control_rpc(
     state: &Arc<AppState>,
     session: &str,
@@ -230,7 +271,13 @@ async fn phone_control_rpc(
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty());
     let payload = match control {
-        PhoneControl::PromptConfig | PhoneControl::ModelMentionChoices => json!({}),
+        PhoneControl::PromptConfig
+        | PhoneControl::ModelMentionChoices
+        | PhoneControl::SessionControls => json!({}),
+        PhoneControl::CostCaps => {
+            // The request is validated before selecting either owner.
+            json!({ "warnCost": params["warnCost"], "maxCost": params["maxCost"] })
+        }
         PhoneControl::Plan => match params.get("enabled").and_then(Value::as_bool) {
             Some(enabled) => json!({ "enabled": enabled }),
             None => return err_status(StatusCode::BAD_REQUEST, "enabled must be true or false"),
@@ -282,7 +329,7 @@ async fn desktop_agent_follow_up_rpc(
         == Some(authority.daemon_instance_id.as_str())
         && params["bindingEpoch"].as_u64() == Some(authority.binding_epoch);
     if !binding_matches
-        || !matches!(authority.owner.kind.as_str(), "bridge" | "collab")
+        || authority.owner.kind != "bridge"
         || authority.confidence != crate::authority::session_state::Confidence::Confirmed
         || authority.connection != crate::authority::session_state::Connection::Connected
     {
@@ -326,28 +373,20 @@ async fn desktop_agent_follow_up_rpc(
     } else {
         None
     };
-    let receiver = match state.collab.desktop_agent_follow_up(
-        session,
-        agent_id,
-        created_at,
-        connection_id,
-        text,
-    ) {
-        Ok(receiver) => receiver,
-        Err(error) if text.is_none() => {
-            return ok(json!({"ok":true, "data":{"available":false, "reason":error}}));
-        }
-        Err(error) => return err_status(StatusCode::CONFLICT, &error),
+    let available =
+        crate::omp::desktop::agent_follow_up(session, agent_id, created_at, connection_id);
+    let Some(text) = text else {
+        return ok(match available {
+            Ok(()) => json!({"ok":true, "data":{"available":true}}),
+            Err(reason) => json!({"ok":true, "data":{"available":false, "reason":reason}}),
+        });
     };
-    let Some(receiver) = receiver else {
-        return ok(json!({"ok":true, "data":{"available":true}}));
-    };
-    match tokio::time::timeout(std::time::Duration::from_secs(10), receiver).await {
-        Ok(Ok(true)) => ok(json!({"ok":true, "data":{"delivery":"handoff"}})),
-        _ => err_status(
-            StatusCode::GATEWAY_TIMEOUT,
-            "follow-up delivery is unconfirmed; check the desktop before sending again",
-        ),
+    if let Err(reason) = available {
+        return err_status(StatusCode::CONFLICT, &reason);
+    }
+    match crate::omp::desktop::agent_command(session, "chat", agent_id, Some(text)).await {
+        Ok(_) => ok(json!({"ok":true, "data":{"delivery":"handoff"}})),
+        Err(error) => err_status(StatusCode::CONFLICT, &error),
     }
 }
 
@@ -373,6 +412,39 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
     let Ok(session) = session_str(&path) else {
         return err("invalid session path");
     };
+    if cmd == "set_cost_caps" && !valid_cost_caps(&params) {
+        return err_status(
+            StatusCode::BAD_REQUEST,
+            "Enter positive spending caps in USD, with Warn at no higher than Stop at, or leave a field blank.",
+        );
+    }
+    if cmd == "compact" && (params.get("mode").is_some() || params.get("shake").is_some()) {
+        return err_status(
+            StatusCode::BAD_REQUEST,
+            "Use the slash command to select a compaction style.",
+        );
+    }
+    if matches!(
+        cmd,
+        "get_session_controls" | "set_cost_caps" | "set_auto_compaction" | "set_cache_warming"
+    ) {
+        match write_path(&state, &session).await {
+            WritePath::Desktop(pid) => {
+                if !crate::omp::desktop::owners(&session)
+                    .iter()
+                    .any(|owner| owner.pid == pid && owner.has("session_controls"))
+                {
+                    return extension_outdated_body();
+                }
+                return match crate::omp::desktop::call(&session, pid, cmd, params).await {
+                    Ok(response) => ok(response),
+                    Err(error) => err(&error),
+                };
+            }
+            WritePath::Refused(reason) => return refusal_body(&reason),
+            WritePath::Child => {}
+        }
+    }
     // The journal is per session and needs no live owner: it exists for the
     // moment after one withdrew a message, so ownership gates must not apply.
     if matches!(cmd, "get_queue_recovery" | "acknowledge_queue_recovery") {
@@ -423,7 +495,42 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
         return branch_rpc(&state, path, cmd, &params).await;
     }
     if cmd == "fork" {
-        return fork_rpc(&state, path, &session).await;
+        return fork_rpc(&state, path, &session, &params).await;
+    }
+    // Discovery reflects extensions loaded in the linked TUI, not ones a
+    // session-less child happened to load. Never pick one of several owners.
+    // Run controls and todo changes belong to that same writer.
+    let desktop_capability = match cmd {
+        "get_available_commands" => Some("commands"),
+        "resume" | "abort_and_deliver_queue" => Some(cmd),
+        "set_todos" => Some("set_todos"),
+        _ => None,
+    };
+    if let Some(capability) = desktop_capability
+        && let [owner] = crate::omp::desktop::owners(&session).as_slice()
+        && owner.has(capability)
+    {
+        return match crate::omp::desktop::call(&session, owner.pid, cmd, params).await {
+            Ok(response) => ok(response),
+            Err(e) => err(&e),
+        };
+    }
+    if cmd == "get_model_picker" {
+        // The desktop extension has no picker query API; an isolated child
+        // cannot answer contextual rows for that owner. Only its ordinary
+        // model catalogue is a truthful fallback.
+        if !matches!(
+            session_authority(&state, &session).owner.kind.as_str(),
+            "child" | "none"
+        ) {
+            return model_picker_unavailable();
+        }
+        if params
+            .get("limit")
+            .is_some_and(|limit| !matches!(limit.as_u64(), Some(1..=200)))
+        {
+            return err("The model picker limit must be between 1 and 200.");
+        }
     }
     // `peek`: a passive read (the chat header polls this on every open and
     // every 30 s). It must never boot a ~400 MB child plus its MCP servers
@@ -432,11 +539,7 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
     // still answers with full state; otherwise the file answers.
     let peek = cmd == "get_state" && body.get("peek").and_then(Value::as_bool) == Some(true);
     // A foreign omp process owns the session: settings, rename and compaction
-    // must use the desktop extension's real session API. Never fall through to
-    // collab or a second RPC child: the collab protocol carries no channel
-    // for these, and a child compact would be a second writer whose entries
-    // the host's wholesale rewrite destroys. Rename used to be refused here
-    // outright ("open in the desktop app") even with a live bridge.
+    // must use the desktop extension's real session API, never a second RPC child.
     if matches!(
         cmd,
         "get_state"
@@ -451,18 +554,10 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
         // not keep the session file open between writes, so the /proc guard
         // routinely misses a connected owner, and every one of these fell
         // through to "change this setting there" with the bridge up.
-        let owner_pid = crate::omp::bridge::live_pid(&session)
+        let owner_pid = crate::omp::desktop::live_pid(&session)
             .or_else(|| session_owner(&state, &session).map(|owner| owner.pid));
         if let Some(owner_pid) = owner_pid {
-            return match desktop_control::rpc_for_owner(
-                &state.cfg,
-                &session,
-                owner_pid,
-                cmd,
-                params.clone(),
-            )
-            .await
-            {
+            return match crate::omp::desktop::call(&session, owner_pid, cmd, params.clone()).await {
                 Ok(response) => ok(response),
                 Err(e) => err(&e),
             };
@@ -493,28 +588,16 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
             .unwrap_or_else(|_| json!({ "source": "file" }));
             return ok(json!({ "ok": true, "data": snapshot }));
         }
-        // A collab attachment has no settings channel, and compaction without
-        // a live owner has no bridge to run on. Refuse explicitly rather than
-        // allowing the generic write path to route through the host or create
-        // a second child. (Compact keeps the host-path refusal below, where
-        // the message tells the user to compact in the desktop terminal.)
-        if cmd != "compact" && state.collab.is_attached(&session) {
-            return err(
-                "desktop control bridge is unavailable for this session; restart omp and reload the desktop-control extension",
-            );
-        }
     }
 
     // Queue edits must reach the accepted live owner. A desktop queue is not
     // empty merely because the daemon has no child for the conversation.
     if matches!(cmd, "remove_queued_message" | "promote_queued_message") {
         let owner = write_path(&state, &session).await;
-        if let WritePath::Bridge(pid) = owner
+        if let WritePath::Desktop(pid) = owner
             && cmd == "remove_queued_message"
         {
-            return match desktop_control::rpc_for_owner(&state.cfg, &session, pid, cmd, params)
-                .await
-            {
+            return match crate::omp::desktop::call(&session, pid, cmd, params).await {
                 Ok(response) => ok(response),
                 Err(e) => err(&e),
             };
@@ -581,6 +664,9 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
     if cmd == "abort_retry" && !state.children.has_child(&session) {
         return ok(json!({ "ok": true, "data": {} }));
     }
+    if cmd == "abort_and_deliver_queue" && !state.children.has_child(&session) {
+        return ok(json!({ "ok": true, "data": { "aborted": false } }));
+    }
     // Read-only catalogues belong to the omp BUILD and the project, not to a
     // session: the command list and the model list are identical whichever
     // session asks. Routing them through the session's exclusive child left the
@@ -604,7 +690,9 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
             Err(e) => child_error(&e),
         };
     }
-    let requested_thinking = (cmd == "set_model")
+    // A role is a native 19.1 choice: pass its explicit effort through to
+    // the same set_model operation and let the owner report any clamping.
+    let requested_thinking = (cmd == "set_model" && params.get("role").is_none())
         .then(|| {
             params
                 .get("thinkingLevel")
@@ -675,6 +763,12 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
                 }
             }
         }
+        Err(e)
+            if cmd == "get_model_picker"
+                && (e == "Unknown command: get_model_picker" || owned_by_terminal(&e)) =>
+        {
+            model_picker_unavailable()
+        }
         Err(e) => {
             if owned_by_terminal(&e) {
                 ok(json!({ "ok": false, "error": e, "code": "session_owned_by_terminal" }))
@@ -740,15 +834,47 @@ async fn branch_rpc(state: &Arc<AppState>, path: PathBuf, cmd: &str, params: &Va
 /// phone then opens (the TUI continues in the copy). Unlike `branch` nothing
 /// is rewound. A session this daemon's own child writes runs omp's RPC `fork`
 /// (no `entryId`), so entries still in that child's memory are included and
-/// the child carries on in the copy. Any other session — the desktop's, a
-/// bridge's, or one nobody has open — is copied from its file
-/// (`branch::fork_whole`), which never writes the source. Answers
-/// `{cancelled, sessionPath}`, `sessionPath` being the new file.
-async fn fork_rpc(state: &Arc<AppState>, path: PathBuf, session: &str) -> Response {
-    if state.children.has_child(session)
-        && matches!(write_path(state, session).await, WritePath::Child)
-    {
-        return match state.children.fork_session(session).await {
+/// the child carries on in the copy. An explicit `stop` may interrupt only
+/// that child. Any other session — the desktop's, a bridge's, or one nobody
+/// has open — is copied from its file (`branch::fork_whole`) and never written.
+/// Answers `{cancelled, sessionPath}`, `sessionPath` being the new file.
+async fn fork_rpc(state: &Arc<AppState>, path: PathBuf, session: &str, params: &Value) -> Response {
+    let stop = match params.get("stop") {
+        None | Some(Value::Bool(false)) => false,
+        Some(Value::Bool(true)) => true,
+        Some(_) => return err("The fork stop option must be a boolean."),
+    };
+    let child = state.children.has_child(session)
+        && matches!(write_path(state, session).await, WritePath::Child);
+    if child {
+        let result = if stop {
+            // After withdrawing input this operation owns its only copy. It
+            // must finish journalling even if the phone leaves mid-request.
+            let state = Arc::clone(state);
+            let source = session.to_owned();
+            tokio::spawn(async move {
+                state
+                    .children
+                    .stop_and_fork_session(&source, |withdrawn| {
+                        let dir = state.cfg.state_dir.clone();
+                        let source = source.clone();
+                        async move {
+                            tokio::task::spawn_blocking(move || {
+                                queue_recovery::retain(&dir, &source, "queue", None, withdrawn)
+                                    .map(drop)
+                            })
+                            .await
+                            .map_err(|_| "withdrawn draft persistence failed".to_string())?
+                        }
+                    })
+                    .await
+            })
+            .await
+            .unwrap_or_else(|_| Err("stop and fork failed".to_string()))
+        } else {
+            state.children.fork_session(session).await
+        };
+        return match result {
             Ok(Some(forked)) => {
                 crate::sessions::index::trigger_refresh(state);
                 tracing::info!(fork = %forked, "session forked by its child");
@@ -760,6 +886,11 @@ async fn fork_rpc(state: &Arc<AppState>, path: PathBuf, session: &str) -> Respon
             Ok(None) => ok(json!({ "ok": true, "data": { "cancelled": true } })),
             Err(e) => child_error(&e),
         };
+    }
+    if stop {
+        // Ownership can change between rendering the action and the tap.
+        // Do not silently replace an interrupt with a partial file copy.
+        return err("Only a response controlled by Pulse can be stopped and forked.");
     }
     match tokio::task::spawn_blocking(move || crate::sessions::branch::fork_whole(&path)).await {
         Ok(Ok(forked)) => {
@@ -840,6 +971,31 @@ mod tests {
     }
 
     #[test]
+    fn model_picker_is_read_only_but_role_selection_and_run_controls_are_gated() {
+        assert!(ALLOWED_RPC_COMMANDS.contains(&"get_model_picker"));
+        assert!(!MUTATING_RPC_COMMANDS.contains(&"get_model_picker"));
+        // Native picker rows depend on which model, role and context the
+        // requested session holds; a catalogue process cannot answer them.
+        assert!(!CATALOGUE_RPC_COMMANDS.contains(&"get_model_picker"));
+        for command in [
+            "set_model",
+            "set_thinking_level",
+            "resume",
+            "abort_and_deliver_queue",
+        ] {
+            assert!(ALLOWED_RPC_COMMANDS.contains(&command), "{command}");
+            assert!(MUTATING_RPC_COMMANDS.contains(&command), "{command}");
+            assert!(rpc_ownership_refusal(command, WritePath::Child).is_none());
+            assert!(
+                rpc_ownership_refusal(command, WritePath::Refused("No live owner".into()))
+                    .is_some()
+            );
+        }
+        // "Continue" is a UI label; both the native RPC and collab call it resume.
+        assert!(!ALLOWED_RPC_COMMANDS.contains(&"continue"));
+    }
+
+    #[test]
     fn host_tool_cancel_is_not_allowlisted() {
         // `host_tool_cancel` is an OUTPUT frame (RpcHostToolCancelRequest in
         // rpc-types.ts, emitted BY the RPC server to the host) — there is no
@@ -867,6 +1023,38 @@ mod tests {
     }
 
     #[test]
+    fn spend_caps_write_to_the_owner_but_session_controls_read_it() {
+        assert!(ALLOWED_RPC_COMMANDS.contains(&"get_session_controls"));
+        assert!(!MUTATING_RPC_COMMANDS.contains(&"get_session_controls"));
+        assert!(!CATALOGUE_RPC_COMMANDS.contains(&"get_session_controls"));
+        assert_eq!(
+            phone_control_for("get_session_controls"),
+            Some(PhoneControl::SessionControls)
+        );
+        assert_eq!(
+            phone_control_for("set_cost_caps"),
+            Some(PhoneControl::CostCaps)
+        );
+        assert!(MUTATING_RPC_COMMANDS.contains(&"set_cost_caps"));
+        assert!(
+            rpc_ownership_refusal("set_cost_caps", WritePath::Refused("No live owner".into()))
+                .is_some()
+        );
+
+        assert!(valid_cost_caps(&json!({"warnCost":0.20, "maxCost":2.50})));
+        assert!(valid_cost_caps(&json!({"warnCost":null, "maxCost":null})));
+        for invalid in [
+            json!({"warnCost":0, "maxCost":2}),
+            json!({"warnCost":2, "maxCost":1}),
+            json!({"warnCost":null, "maxCost":"2"}),
+            json!({"warnCost":-1, "maxCost":2}),
+            json!({"warnCost":1}),
+        ] {
+            assert!(!valid_cost_caps(&invalid), "{invalid}");
+        }
+    }
+
+    #[test]
     fn every_mutating_command_is_also_allowlisted() {
         // The ownership gate can only protect commands the router reaches; a
         // mutating command that is not allowlisted is dead weight (or worse,
@@ -883,8 +1071,7 @@ mod tests {
     async fn subagent_control_refuses_desktop_owners_but_not_child_owners() {
         for command in ["steer_subagent", "cancel_subagent"] {
             for path in [
-                WritePath::Host,
-                WritePath::Bridge(42),
+                WritePath::Desktop(42),
                 WritePath::Refused("desktop owner unavailable".to_owned()),
             ] {
                 let response = rpc_ownership_refusal(command, path).unwrap();
@@ -897,7 +1084,7 @@ mod tests {
             }
             assert!(rpc_ownership_refusal(command, WritePath::Child).is_none());
         }
-        assert!(rpc_ownership_refusal("get_subagents", WritePath::Host).is_none());
+        assert!(rpc_ownership_refusal("get_subagents", WritePath::Desktop(42)).is_none());
     }
 
     #[tokio::test]
@@ -907,8 +1094,7 @@ mod tests {
         assert!(ALLOWED_RPC_COMMANDS.contains(&"abort_retry"));
         assert!(MUTATING_RPC_COMMANDS.contains(&"abort_retry"));
         for path in [
-            WritePath::Host,
-            WritePath::Bridge(42),
+            WritePath::Desktop(42),
             WritePath::Refused("desktop owner unavailable".to_owned()),
         ] {
             let response = rpc_ownership_refusal("abort_retry", path).unwrap();
@@ -929,18 +1115,16 @@ mod tests {
     async fn side_questions_refuse_desktop_owners_with_their_own_words() {
         for command in ["btw", "btw_cancel"] {
             assert!(ALLOWED_RPC_COMMANDS.contains(&command));
-            for path in [WritePath::Host, WritePath::Bridge(42)] {
-                let response = rpc_ownership_refusal(command, path).unwrap();
-                let bytes = axum::body::to_bytes(response.into_body(), 4096)
-                    .await
-                    .unwrap();
-                let body: Value = serde_json::from_slice(&bytes).unwrap();
-                assert_eq!(body["code"], "session_owned_by_terminal");
-                assert!(body["error"].as_str().unwrap().contains("side questions"));
-            }
+            let response = rpc_ownership_refusal(command, WritePath::Desktop(42)).unwrap();
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["code"], "session_owned_by_terminal");
+            assert!(body["error"].as_str().unwrap().contains("side questions"));
             assert!(rpc_ownership_refusal(command, WritePath::Child).is_none());
         }
         assert!(ALLOWED_RPC_COMMANDS.contains(&"get_btw_history"));
-        assert!(rpc_ownership_refusal("get_btw_history", WritePath::Host).is_none());
+        assert!(rpc_ownership_refusal("get_btw_history", WritePath::Desktop(42)).is_none());
     }
 }

@@ -102,4 +102,36 @@ fn cache_control_policy() {
     }
 }
 
+#[tokio::test]
+async fn retired_collab_relay_sends_terminal_4001_close() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let app = Router::new().route("/r/{*room}", get(retired_collab_relay));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let req = format!(
+        "GET /r/stale-room?role=host HTTP/1.1\r\n\
+         Host: {addr}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n"
+    );
+    stream.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut buf))
+        .await
+        .unwrap()
+        .unwrap();
+    let sep = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    let head = std::str::from_utf8(&buf[..sep]).unwrap();
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    let frame = &buf[sep + 4..];
+    assert_eq!(frame[0] & 0x0f, 0x08, "expected Close opcode: {frame:?}");
+    let len = usize::from(frame[1] & 0x7f);
+    assert!(len >= 2);
+    let code = u16::from_be_bytes([frame[2], frame[3]]);
+    assert_eq!(code, 4001);
+}
 mod receipt_binding;

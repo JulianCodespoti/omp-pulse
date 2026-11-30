@@ -16,8 +16,8 @@
  *     [░░░░░░░░░░░░░░░░░░░░░░░░] 2%
  *     resets in 4h
  *
- * Anything that does not parse is left out; the caller falls back to the raw
- * text when nothing parses at all, so a format change degrades, not breaks.
+ * Provider and limit rows we cannot parse stay visible beside the meters.
+ * If there are no meters, the caller displays the original text instead.
  */
 export interface UsageLimit {
   label: string;
@@ -25,6 +25,9 @@ export interface UsageLimit {
   /** 0-100, from the bar line (omp rounds it) */
   percent: number;
   resets?: string;
+  expires?: string;
+  credits?: { used: number; remainingPercent?: number };
+  notes?: string[];
   /** The account this session is currently billed to. */
   inUse: boolean;
 }
@@ -32,6 +35,7 @@ export interface UsageLimit {
 export interface UsageProvider {
   name: string;
   limits: UsageLimit[];
+  unparsedRows?: string[];
 }
 
 /** The provider-limits half of the Usage sheet: in flight, failed, or parsed (raw text kept as the fallback). */
@@ -55,52 +59,79 @@ export function groupByAccount(provider: UsageProvider): AccountLimits[] {
   return groups;
 }
 
+/** Only the account and amount line has a used counter; do not mistake a charge note for one. */
+const ACCOUNT_AMOUNT = /^(.+?):\s+(\d+(?:\.\d+)?)(%| [\w-]+) used(?: \((\d+(?:\.\d+)?)% left\))?(?:\s+← in use by this session)?$/;
+
 export function parseUsageReport(text: string): UsageProvider[] {
   const providers: UsageProvider[] = [];
   let provider: UsageProvider | null = null;
-  let limit: Partial<UsageLimit> | null = null;
+  let windowLabel: string | null = null;
+  let windowRows: string[] = [];
 
   const flush = (): void => {
-    if (provider && limit && typeof limit.percent === "number" && limit.label) {
-      provider.limits.push({
-        label: limit.label,
-        account: limit.account ?? "",
-        percent: limit.percent,
-        resets: limit.resets,
-        inUse: limit.inUse === true,
-      });
-    }
-    limit = null;
+    if (!provider || windowLabel === null) return;
+    const limit = parseLimit(windowLabel, windowRows);
+    if (limit) provider.limits.push(limit);
+    else (provider.unparsedRows ??= []).push(`- ${windowLabel}`, ...windowRows);
+    windowLabel = null;
+    windowRows = [];
   };
 
+  let readingModels = false;
   for (const raw of text.split("\n")) {
-    const line = raw.replace(/\s+$/, "");
+    const line = raw.trimEnd();
     if (!line || line.startsWith("```")) continue;
-    // A provider heading is the only unindented line that is not a limit.
     if (!/^\s/.test(line) && !line.startsWith("-")) {
       flush();
+      readingModels = false;
       if (/^Usage\b/.test(line)) { provider = null; continue; }
       provider = { name: line, limits: [] };
       providers.push(provider);
-      continue;
-    }
-    if (line.startsWith("- ")) {
+    } else if (line.startsWith("- ")) {
       flush();
-      limit = { label: line.slice(2).trim() };
-      continue;
-    }
-    if (!limit) continue;
-    const bar = /\]\s*(\d+(?:\.\d+)?)%\s*$/.exec(line);
-    if (bar) { limit.percent = Math.min(100, Number(bar[1])); continue; }
-    const resets = /^\s*resets in (.+)$/.exec(line);
-    if (resets) { limit.resets = resets[1]!.trim(); continue; }
-    // "<account>: 2.00% used (98.0% left)" or "<account>: 314.00 requests used (...)".
-    const account = /^\s*(.+?):\s*[\d.]+(?:%| requests?) used/.exec(line);
-    if (account) {
-      limit.account = account[1]!.replace(/\s+·\s+plan:.*$/, "").trim();
-      limit.inUse = /in use by this session/.test(line);
+      readingModels = false;
+      windowLabel = line.slice(2).trim();
+    } else if (windowLabel !== null) {
+      windowRows.push(line.trim());
+    } else if (provider && line === "  Models with usage data") {
+      // Model selectors are available in the picker; keep the limits report
+      // about quota rather than repeating every model the account can use.
+      readingModels = true;
+    } else if (provider && !(readingModels && line.startsWith("    "))) {
+      readingModels = false;
+      (provider.unparsedRows ??= []).push(line.trim());
     }
   }
   flush();
-  return providers.filter((p) => p.limits.length > 0);
+  if (!providers.some((p) => p.limits.length > 0)) return [];
+  return providers.filter((p) => p.limits.length > 0 || p.unparsedRows?.length);
+}
+
+function parseLimit(label: string, rows: readonly string[]): UsageLimit | null {
+  const limit: Partial<UsageLimit> = { label, account: "", inUse: false };
+  for (const line of rows) {
+    const bar = /^\[.*\]\s*(\d+(?:\.\d+)?)%$/.exec(line);
+    const period = /^(resets|expires) in (.+)$/.exec(line);
+    const account = ACCOUNT_AMOUNT.exec(line);
+    if (bar) {
+      limit.percent = Math.min(100, Number(bar[1]));
+    } else if (period?.[2]) {
+      if (period[1] === "expires") limit.expires = period[2];
+      else limit.resets = period[2];
+    } else if (account?.[1]) {
+      limit.account = account[1].replace(/\s+·\s+plan:.*$/, "").trim();
+      limit.inUse = line.endsWith("← in use by this session");
+      if (account[3] === " credits" || account[3] === " credit") {
+        limit.credits = {
+          used: Number(account[2]),
+          ...(account[4] ? { remainingPercent: Number(account[4]) } : {}),
+        };
+      }
+    } else {
+      (limit.notes ??= []).push(line);
+    }
+  }
+  return typeof limit.percent === "number" && label
+    ? { ...limit, label, percent: limit.percent, account: limit.account ?? "", inUse: limit.inUse === true }
+    : null;
 }

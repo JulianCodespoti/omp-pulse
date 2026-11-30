@@ -30,6 +30,14 @@ test('option click dispatches exact text and index once even with repeated click
 test('custom answer has an accessible label and retains normal submit behavior',async t=>{
  const f=await fixture(t);assert.equal(f.el('answer-text-input').getAttribute('aria-label'),'Your answer');await f.type('  Use a different approach  ');await f.click('answer-send-button');assert.equal(f.requests.length,1);assert.equal(f.requests[0].text,'Use a different approach');assert.equal(f.requests[0].identity.optionIndex,undefined);
 });
+test('clearing the typed answer returns the sheet to the options, and stays cleared after close/reopen',async t=>{
+ const initial=session(),f=await fixture(t,initial);assert.equal(f.el('answer-text-clear'),null,'nothing to clear before typing');
+ await f.type('Something else');assert.ok(f.el('answer-text-clear'));await f.click('answer-text-clear');
+ assert.equal(f.el('answer-text-input').value,'');assert.equal(f.el('answer-text-clear'),null);assert.equal(f.el('answer-send-button').disabled,true);
+ await f.act(async()=>f.mounted.render(initial,false));await f.act(async()=>f.mounted.render(initial,true));
+ assert.equal(f.el('answer-text-input').value,'','cleared draft does not come back');
+ await f.click('answer-option-2');assert.equal(f.requests.length,1);assert.equal(f.requests[0].text,'Start a new session');assert.equal(f.requests[0].identity.optionIndex,1);
+});
 test('failed answer keeps the draft and enables retry without a close',async t=>{
  const f=await fixture(t);await f.type('My answer');await f.click('answer-send-button');await f.act(async()=>f.requests[0].reject(Object.assign(new Error('Answer refused'),{status:400})));
  assert.equal(f.el('answer-text-input').value,'My answer');assert.equal(f.el('answer-send-button').disabled,false);assert.ok(f.el('answer-error'));assert.deepEqual(Array.from(f.closed),[]);
@@ -77,7 +85,7 @@ test('new pairing cannot inherit a reused session/question answer or late comple
  assert.equal(f.el('answer-text-input').value,'');await f.type('New pairing answer');
  await f.act(async()=>f.requests[0].resolve({delivery:'handoff'}));assert.equal(f.el('answer-text-input').value,'New pairing answer');assert.equal(f.el('answer-send-button').disabled,false);assert.equal(f.w.fixture.sent,0);
 });
-test('unidentified native/collab and terminal prompts route to exact dialog UI without retaining a shared lock',async t=>{
+test('unidentified native and terminal prompts route to exact dialog UI without retaining a shared lock',async t=>{
  const generic=session({pendingAsk:undefined}),f=await fixture(t,generic);let opened=0;
  await f.act(async()=>f.mounted.render(generic,true,()=>{opened++}));
  assert.equal(f.el('answer-text-input')===null,true);assert.equal(f.el('answer-send-button')===null,true);

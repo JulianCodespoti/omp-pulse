@@ -27,7 +27,9 @@ const models = [
 ];
 const reads = [], writes = [], states = [];
 DaemonApi.prototype.getAvailableModels = async () => models;
+DaemonApi.prototype.getModelPicker = async () => null;
 DaemonApi.prototype.getRecentModels = async () => [];
+DaemonApi.prototype.getConversationControls = async () => ({});
 DaemonApi.prototype.getState = (path, options) => new Promise((resolve, reject) => reads.push({ path, options, resolve, reject }));
 for (const method of ['setModel', 'setThinkingLevel', 'setFastMode'])
   DaemonApi.prototype[method] = (...args) => new Promise((resolve, reject) => writes.push({ method, args, resolve, reject }));
@@ -71,7 +73,7 @@ async function fixture(t, kind, held) {
     ack: (i) => act(async () => writes[i].resolve()),
     reject: (i, message) => act(async () => writes[i].reject(new Error(message))),
     // Let the catalogue load (the picker and the chip popover read it).
-    settle: () => act(async () => {}),
+    settle: () => act(async () => { }),
     chosen: (level) => states.map((entry) => entry.patch.thinkingLevel).filter((value) => value !== undefined).includes(level),
   };
   return f;
@@ -85,11 +87,11 @@ test('picker: a model switch shows the level omp reports, never the predicted de
   await f.settle();
   await f.click('button[data-model="p/model-two"]');
   assert.equal(f.writes[0].method, 'setModel');
-  assert.deepEqual(Array.from(f.writes[0].args), [ '/synthetic/a', 'p', 'model-two' ]);
+  assert.deepEqual(Array.from(f.writes[0].args), ['/synthetic/a', 'p', 'model-two']);
   await f.ack(0);
   assert.equal(f.reads.length, 2, 'the acknowledgement is verified against the owner');
   assert.equal(f.model().model, 'model-one', 'nothing is claimed before the owner answers');
-  // omp kept Low although the model's default is High, which is what levelAfterModelSwitch predicts.
+  // omp kept Low although the new model's default is High.
   await f.answerRead(1, owner('model-two', 'low'));
   assert.equal(f.model().model, 'model-two');
   assert.equal(f.model().thinkingLevel, 'low');
@@ -160,7 +162,7 @@ test('picker: an effort omp clamps shows the clamped level, not the requested on
   await f.answerRead(0, owner('model-one', 'low'));
   await f.settle();
   await f.click('[data-value="max"]');
-  assert.deepEqual(Array.from(f.writes[0].args), [ '/synthetic/a', 'max' ]);
+  assert.deepEqual(Array.from(f.writes[0].args), ['/synthetic/a', 'max']);
   await f.ack(0);
   await f.answerRead(1, owner('model-one', 'high'));
   assert.equal(f.model().thinkingLevel, 'high');
@@ -252,9 +254,11 @@ test('chip: a model switch settles on the owner’s report and the chip never sh
   assert.equal(f.writes[0].method, 'setModel');
   await f.ack(0);
   assert.equal(f.reads.length, 1, 'the acknowledgement is verified against the owner');
-  assert.equal(f.$('[data-testid="composer-model"]').textContent, 'Model One · Low', 'nothing is claimed before the owner answers');
+  // The chip draws the effort as its own span, so the separator spacing is layout, not text.
+  const chip = () => f.$('[data-testid="composer-model"]').textContent.replace(/\s*·\s*/, ' · ');
+  assert.equal(chip(), 'Model One · Low', 'nothing is claimed before the owner answers');
   await f.answerRead(0, owner('model-two', 'low'));
-  assert.equal(f.$('[data-testid="composer-model"]').textContent, 'Model Two · Low');
+  assert.equal(chip(), 'Model Two · Low');
   assert.equal(f.$('[data-testid="composer-model"]').getAttribute('data-level'), 'low');
 });
 

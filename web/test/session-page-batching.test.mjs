@@ -177,7 +177,7 @@ test('controller batching preserves real tracker requests and synchronous cancel
   });
   tracker.start();
   const rows=[row('/p1'),row('/p2'),row('/p3'),row('/p4',1,'idle','two'),row('/p5',1,'idle','two'),
-   controlled('/active',1,'two'),row('/p6',1,'idle','two'),controlled('/active',2,'two','collab'),
+   controlled('/active',1,'two'),row('/p6',1,'idle','two'),controlled('/active',2,'two','bridge'),
    row('/p7',99,'idle','one'),controlled('/active',99,'one'),row('/p8',1,'idle','two')];
   if(batch)c.ingestSessionSummaries(rows,2);else for(const r of rows)c.reconcileSessionState(r.path,r,2);
   tracker.stop();

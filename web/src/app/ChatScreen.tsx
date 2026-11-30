@@ -32,7 +32,7 @@ import { cn } from "@/lib/utils";
 import type { UiMessage } from "../domain/messages";
 import { provisionalTextFromPartial } from "../domain/messages";
 import { visibleStreamingMessage } from "../domain/stream-visibility";
-import { compactFocus, pluginPromptRefusal, routeComposerText } from "../domain/composer-route";
+import { parseCompactionDraft, pluginPromptRefusal, routeComposerText, type CompactDraft, type CompactionChoice } from "../domain/composer-route";
 import { deliveryForSend, sendBlockedReason, type PromptDelivery } from "../domain/send-mode";
 import type { OmpSessionSummary } from "../domain/protocol";
 import { pluginHost } from "../runtime/plugin-host";
@@ -46,9 +46,15 @@ import { useLinkIndicator } from "./link-hooks";
 import { OmpSessionController } from "../runtime/omp-session-controller";
 import { SessionHeader } from "./chat/SessionHeader";
 import { CloseOnLaptopDialog } from "./CloseOnLaptopDialog";
-import { CollabDialog } from "./chat/CollabDialog";
 import { ExtensionDialogSheet } from "./chat/ExtensionDialogSheet";
 import { ExtensionFeedback } from "./chat/ExtensionFeedback";
+import {
+  dismissAllExtensionNotices,
+  dismissExtensionNotice,
+  dismissExtensionStatus,
+  dismissExtensionWidget,
+  expireExtensionNotices,
+} from "../runtime/extension-feedback";
 import { OpenReveal } from "./chat/OpenReveal";
 import { ThumbNav } from "./chat/ThumbNav";
 import { ChatMessageRow, foldTurnWork, longTurnRuns, SenderLine, summarizeTurns, TIMELINE_NAMES, turnHeads, useLiveWhileSheetOpen, type TurnSummary, type WorkItem } from "./chat/TranscriptRows";
@@ -83,7 +89,7 @@ import { TurnFooter } from "./parts/TurnFooter";
 import { TurnModel } from "./parts/TurnModel";
 import { scaledGap, transcriptGap, TURN_FOOTER_GAP } from "./parts/spacing";
 import { pendingQuickQuestion, type PendingAsk } from "./parts/run-summary";
-import { selectBackgroundWork, selectContextPercent, selectContextTokens, selectSessionAuthority, selectSessionCapability, selectSessionCost, selectSessionTurn } from "../runtime/omp-store";
+import { selectActiveAgentCount, selectBackgroundWork, selectContextPercent, selectContextTokens, selectSessionAuthority, selectSessionCapability, selectSessionCost, selectSessionTurn } from "../runtime/omp-store";
 import type { OmpStore, OmpStoreApi } from "../runtime/omp-store";
 import { planToggleTarget, type PlanModeState } from "../runtime/plan-state";
 import { ALERT_CANCEL, ALERT_PRIMARY, ConfirmDialog } from "./ui/GroupedList";
@@ -114,6 +120,7 @@ import {
   laptopOpenedText,
   markInterruptionHandled,
   projectLabel,
+  runningAgentsText,
   sessionInterruption,
   sessionTitle,
   sessionStatus,
@@ -127,15 +134,11 @@ import { SendAnchor } from "./chat/SendAnchor";
 import { NotificationNudge } from "./chat/NotificationNudge";
 import { InterruptedBanner } from "./chat/InterruptedBanner";
 import { turnTokenRate } from "../domain/token-rate";
-import { DaemonApi, isOwnershipError } from "../runtime/rpc-client";
+import { DaemonApi, isOwnershipError, type RunControls } from "../runtime/rpc-client";
 import { haptic } from "../platform/haptic"
 import { copyText } from "../platform/clipboard";
 import { isPhoneMode } from "../platform/local-mode";
 import { fileSaveMode, saveBlob } from "../platform/native-shell";
-const LazyCollabConnectSheet = lazy(async () => {
-  const module = await import("./chat/CollabConnectSheet");
-  return { default: module.CollabConnectSheet };
-});
 const LazyAnswerSheet = lazy(async () => {
   const module = await import("./sessions/AnswerSheet");
   return { default: module.AnswerSheet };
@@ -144,6 +147,7 @@ const LazySessionSettingsSheet = lazy(async () => {
   const module = await import("./tools/SessionSettingsSheet");
   return { default: module.SessionSettingsSheet };
 });
+const LazyCompactSheet = lazy(async () => ({ default: (await import("./chat/CompactSheet")).CompactSheet }));
 const LazyFileViewer = lazy(async () => {
   const module = await import("./tools/FileViewer");
   return { default: module.FileViewer };
@@ -438,50 +442,50 @@ function normalizeRawCommands(list: unknown[]): RpcAvailableSlashCommand[] {
         name,
         aliases: Array.isArray(rec.aliases)
           ? (rec.aliases as unknown[]).filter(
-              (a): a is string => typeof a === "string",
-            )
+            (a): a is string => typeof a === "string",
+          )
           : undefined,
         description:
           typeof rec.description === "string" ? rec.description : undefined,
         input:
           rec.input &&
-          typeof rec.input === "object" &&
-          typeof (rec.input as Record<string, unknown>).hint === "string"
+            typeof rec.input === "object" &&
+            typeof (rec.input as Record<string, unknown>).hint === "string"
             ? { hint: (rec.input as Record<string, unknown>).hint as string }
             : undefined,
         subcommands: Array.isArray(rec.subcommands)
           ? (rec.subcommands as unknown[])
-              .map(
-                (
-                  s,
-                ): {
-                  name: string;
-                  description?: string;
-                  usage?: string;
-                } | null => {
-                  if (!s || typeof s !== "object") return null;
-                  const sr = s as Record<string, unknown>;
-                  const sn = typeof sr.name === "string" ? sr.name : "";
-                  if (!sn) return null;
-                  return {
-                    name: sn,
-                    description:
-                      typeof sr.description === "string"
-                        ? sr.description
-                        : undefined,
-                    usage: typeof sr.usage === "string" ? sr.usage : undefined,
-                  };
-                },
-              )
-              .filter(
-                (
-                  x,
-                ): x is {
-                  name: string;
-                  description?: string;
-                  usage?: string;
-                } => x !== null,
-              )
+            .map(
+              (
+                s,
+              ): {
+                name: string;
+                description?: string;
+                usage?: string;
+              } | null => {
+                if (!s || typeof s !== "object") return null;
+                const sr = s as Record<string, unknown>;
+                const sn = typeof sr.name === "string" ? sr.name : "";
+                if (!sn) return null;
+                return {
+                  name: sn,
+                  description:
+                    typeof sr.description === "string"
+                      ? sr.description
+                      : undefined,
+                  usage: typeof sr.usage === "string" ? sr.usage : undefined,
+                };
+              },
+            )
+            .filter(
+              (
+                x,
+              ): x is {
+                name: string;
+                description?: string;
+                usage?: string;
+              } => x !== null,
+            )
           : undefined,
         source: typeof rec.source === "string" ? rec.source : "builtin",
       });
@@ -532,9 +536,8 @@ export const ChatScreen = memo(function ChatScreen({
   // (present / has text / visible), never to the message itself. Every
   // streamed frame publishes a new `streamingMessage`; subscribing to it here
   // re-rendered the whole screen at frame rate — header, composer, ThumbNav,
-  // every sheet — to repaint one bubble. `StreamingMessage` and the tail's
-  // `LiveRunSummary` own that subscription instead, so only the live bubble
-  // or live run renders per token.
+  // `StreamingMessage` and `LiveRunSummary` own that subscription instead, so
+  // only the live bubble or live run renders per token.
   const transcriptSlice = useStoreSlice(
     store,
     (s) => {
@@ -544,7 +547,7 @@ export const ChatScreen = memo(function ChatScreen({
         messages: s.messages,
         streamingPresent: live !== null,
         streamingVisible: !!visibleLive && (!!visibleLive.text || visibleLive.parts.length > 0 || !!visibleLive.errorMessage),
-        agentWorking: selectSessionTurn(s, s.sessionPath ?? "") === "running",
+        turn: selectSessionTurn(s, s.sessionPath ?? ""),
         sendAllowed: selectSessionCapability(s, s.sessionPath ?? "", "send") !== false,
         stopAllowed: selectSessionCapability(s, s.sessionPath ?? "", "stop") !== false,
         partialText: s.partialLine?.text ?? null,
@@ -555,7 +558,7 @@ export const ChatScreen = memo(function ChatScreen({
       a.messages === b.messages &&
       a.streamingPresent === b.streamingPresent &&
       a.streamingVisible === b.streamingVisible &&
-      a.agentWorking === b.agentWorking &&
+      a.turn === b.turn &&
       a.sendAllowed === b.sendAllowed &&
       a.stopAllowed === b.stopAllowed &&
       a.isOpening === b.isOpening &&
@@ -565,18 +568,20 @@ export const ChatScreen = memo(function ChatScreen({
     messages,
     streamingPresent,
     streamingVisible,
-    agentWorking,
+    turn,
     sendAllowed,
     stopAllowed,
     partialText,
     isOpening,
   } = transcriptSlice;
+  const agentWorking = turn === "running";
   // Primitive subscriptions: they change on owner switches and taps, never
   // with stream frames, so they stay out of the transcript slice.
   const sendMode = useStoreValue(store, (s) => s.sendMode);
   const extensionFeedback = useStoreValue(store, (s) => s.extensionFeedback);
   const canQueue = useStoreValue(store, (s) => selectSessionCapability(s, s.sessionPath ?? "", "queue"));
   const canInterrupt = useStoreValue(store, (s) => selectSessionCapability(s, s.sessionPath ?? "", "interrupt"));
+  const openGeneration = useStoreValue(store, (s) => s.openGeneration);
   const sessionSlice = useStoreSlice(
     store,
     (s) => ({
@@ -635,14 +640,12 @@ export const ChatScreen = memo(function ChatScreen({
     (s) => ({
       connection: s.connection,
       error: s.error,
-      hasHeld: s.heldCollabResponse !== null,
     }),
     (a, b) =>
       a.connection === b.connection &&
-      a.error === b.error &&
-      a.hasHeld === b.hasHeld,
+      a.error === b.error,
   );
-  const { connection, error, hasHeld } = chromeSlice;
+  const { connection, error } = chromeSlice;
   // One verdict for every surface (runtime/link-indicator.ts): the socket's
   // own state flipped on every retry and made the pill flicker.
   const link = useLinkIndicator();
@@ -657,6 +660,8 @@ export const ChatScreen = memo(function ChatScreen({
   const compactOffer = useCompactOffer(store, sessionPath, agentWorking || compaction.phase !== null);
   const autoRetry = useStoreValue(store, (state) => state.autoRetry);
   const backgroundWork = useStoreValue(store, selectBackgroundWork);
+  const activeAgentCount = useStoreValue(store, (s) => selectActiveAgentCount(s, s.sessionPath ?? ""));
+  const agentsWorkingText = agentWorking ? null : runningAgentsText(activeAgentCount);
   const retryCancellable = useStoreValue(store, (state) => canCancelRetry(selectSessionAuthority(state, state.sessionPath ?? "")?.owner.kind));
   const cancelRetry = useCallback(async () => {
     try {
@@ -703,9 +708,36 @@ export const ChatScreen = memo(function ChatScreen({
     }
     return { timeline: tl, lastAssistantId: lastId, lastTextAssistantId: lastTextId, latestThoughtId };
   }, [messages, shownMessages, timelineRevision]);
+  const compactEntries = useMemo(() => timeline.flatMap((item) =>
+    item.kind === "marker" && item.icon === "compaction" ? [{ key: item.key, at: item.at }] : []), [timeline]);
+  const compactionEvidence = useCallback(() => ({
+    keys: new Set(compactEntries.map((entry) => entry.key)),
+    clockShift: controller.getClockShift(),
+  }), [compactEntries, controller]);
+  useEffect(() => {
+    compaction.observeJournal(compactEntries);
+    // A journal entry can arrive before the command's failed response switches the pill to uncertain.
+  }, [compaction.observeJournal, compactEntries, compaction.phase]);
+
+  const capFailure = useMemo(() => {
+    const latestReceipt = outbox.findLast((entry) => entry.sessionPath === sessionPath);
+    if (latestReceipt?.receipt?.code === "cost_cap") {
+      return { key: latestReceipt.id, text: humanizeDaemonError({ code: "cost_cap", error: latestReceipt.receipt.error }) };
+    }
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i]!;
+      if (message.role === "user") break;
+      if (message.role === "assistant") {
+        const reason = message.errorMessage;
+        if (reason && daemonErrorCause(reason) === "cost-cap") return { key: message.id, text: humanizeDaemonError(reason) };
+        break;
+      }
+    }
+    return null;
+  }, [messages, outbox, sessionPath]);
   // Only the newest failed turn offers Retry, and only until something newer
   // (including the retry's own echo) lands after it.
-  const failedTurn = useMemo(() => failedTurnToRetry(shownMessages), [shownMessages]);
+  const failedTurn = useMemo(() => capFailure ? null : failedTurnToRetry(shownMessages), [capFailure, shownMessages]);
   const retryingRef = useRef(false);
   const handleRetry = useCallback(async () => {
     // One tap, one re-run: the echo removes the action, but not before the
@@ -752,23 +784,30 @@ export const ChatScreen = memo(function ChatScreen({
   // Side question sheet; `question` prefills (and asks) a typed `/btw …`.
   const [btwSeed, setBtwSeed] = useState<{ question: string } | null>(null);
   const [sessionSettingsOpen, setSessionSettingsOpen] = useState(false);
-  const [collabOpen, setCollabOpen] = useState(false);
-  const [hasCollabRoom, setHasCollab] = useState(false);
+  const [settingsPage, setSettingsPage] = useState<"spending">();
+  const [dismissedCap, setDismissedCap] = useState<string | null>(null);
+  const openSpending = useCallback(() => {
+    setSettingsPage("spending");
+    setSessionSettingsOpen(true);
+  }, []);
+  const openSessionSettings = useCallback(() => {
+    setSettingsPage(undefined);
+    setSessionSettingsOpen(true);
+  }, []);
+  const [compactPicker, setCompactPicker] = useState<{ draft: CompactDraft; current: () => boolean } | null>(null);
+  const activeCompactPicker = compactPicker?.current() ? compactPicker : null;
   const [hasExtensionDialog, setHasExtensionDialog] = useState(false);
-  // Either in-chat question surface: a collab room's or this session's own
-  // omp child's (ExtensionDialogSheet). Both supersede the answer sheet.
-  const hasCollab = hasCollabRoom || hasExtensionDialog;
+  // This session's in-chat question surface (ExtensionDialogSheet); it
+  // supersedes the answer sheet.
   // The daemon's own child asks through ExtensionDialogSheet (its dialogs are
   // replayed on attach); the answer sheet is for questions asked on a laptop.
   const childOwned = useStoreValue(store, (s) => s.sessionPath !== null && selectSessionAuthority(s, s.sessionPath)?.owner.kind === "child");
-  // A collab room delivers the desktop's questions itself, field by field.
-  // Between two fields (and right after the last) no collab question is open,
-  // while the listing still says "waiting" until herdr and the listing poll
-  // catch up; the laptop answer sheet filled that gap and reopened on the
-  // form's FIRST question, which read as the questions looping back.
-  const collabDelivers = useStoreValue(store, (s) => s.collabAttached || (s.sessionPath !== null && selectSessionAuthority(s, s.sessionPath)?.owner.kind === "collab"));
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [openingOnLaptop, setOpeningOnLaptop] = useState(false);
+  const [dismissedBackgroundWork, setDismissedBackgroundWork] = useState<string | null>(null);
+  useEffect(() => {
+    if (agentWorking || !backgroundWork) setDismissedBackgroundWork(null);
+  }, [agentWorking, backgroundWork, sessionPath]);
   const [closeOnLaptopOpen, setCloseOnLaptopOpen] = useState(false);
   const [closedOnLaptop, setClosedOnLaptop] = useState<string | null>(null);
   // The move is answered once omp is up on your computer, but this screen's
@@ -788,10 +827,13 @@ export const ChatScreen = memo(function ChatScreen({
   } | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   // Each conversation's transcript stays hidden until its opening has settled (OpenReveal).
-  const revealKey = sessionPath ?? "none";
-  const [revealedKey, setRevealedKey] = useState<string | null>(null);
-  const revealed = revealedKey === revealKey;
-  const revealNow = useCallback(() => setRevealedKey(revealKey), [revealKey]);
+  const revealKey = `${sessionPath ?? "none"}:${openGeneration}`;
+  const [revealedState, setRevealedState] = useState<{ key: string; fade: boolean } | null>(null);
+  const revealed = revealedState?.key === revealKey;
+  const revealFade = revealed && revealedState?.fade === true;
+  const revealNow = useCallback((options?: { fade: boolean }) => {
+    setRevealedState({ key: revealKey, fade: options?.fade === true });
+  }, [revealKey]);
   // A transcript scroller per session (the Conversation remounts on switch).
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
   // The composer's Stop, also offered by a running agent command (BashTool):
@@ -997,20 +1039,21 @@ export const ChatScreen = memo(function ChatScreen({
     if (!(el instanceof HTMLElement)) return;
     const report = () => {
       const fromTop = el.scrollTop + el.clientHeight;
+      const overflows = el.scrollHeight > el.clientHeight + 48;
       controller.setAtBottom(
-        fromTop >= el.scrollHeight - 48,
+        overflows ? fromTop >= el.scrollHeight - 48 : el.scrollTop > 0,
         // Lower half of what is held: the oldest end is the far one.
-        fromTop - el.clientHeight / 2 >= el.scrollHeight / 2,
+        overflows ? fromTop - el.clientHeight / 2 >= el.scrollHeight / 2 : false,
       );
     };
     report();
     el.addEventListener("scroll", report, { passive: true });
     return () => el.removeEventListener("scroll", report);
-  }, [controller, sessionPath]);
+  }, [controller, sessionPath, openGeneration]);
   // The scroller remounts per session (Conversation's key); the viewport owns its resizes.
   useLayoutEffect(() => {
     setScroller(document.querySelector<HTMLElement>(".chat-scroll"));
-  }, [sessionPath]);
+  }, [sessionPath, openGeneration]);
   // A downward drag of the transcript (reading back) drops the keyboard.
   useBlurComposerOnScroll(scroller);
 
@@ -1069,22 +1112,113 @@ export const ChatScreen = memo(function ChatScreen({
   // cannot bring the notice back for a few seconds.
   const [, setInterruptionHandledTick] = useState(0);
   const interruption = sessionInterruption(summary);
-  const continueInterrupted = useCallback(async () => {
-    if (!sessionPath || !interruption) return;
+  const runOwnerEpoch = useStoreValue(store, (state) => {
+    const owner = selectSessionAuthority(state, state.sessionPath ?? "");
+    return owner?.confidence === "confirmed" && owner.connection === "connected" ? owner.bindingEpoch : null;
+  });
+  const runOwner = connection === "open" && !unreachable && runOwnerEpoch !== null &&
+    (ownerKind === "child" || ownerKind === "bridge") ? ownerKind : null;
+  const runDaemon = useStoreValue(store, (state) =>
+    selectSessionAuthority(state, state.sessionPath ?? "")?.daemonInstanceId);
+  const runToken = readPairingToken();
+  const runVisit = useMemo(
+    () => ({ sessionPath, owner: runOwner, token: runToken }),
+    [sessionPath, runOwner, runToken, runOwnerEpoch, runDaemon, openGeneration],
+  );
+  const currentRunVisit = useRef(runVisit);
+  currentRunVisit.current = runVisit;
+  const [runState, setRunState] = useState<{ visit: typeof runVisit; controls: RunControls | null }>();
+  const runControls = runState?.visit === runVisit ? runState.controls : null;
+  useEffect(() => {
+    const { sessionPath, owner, token } = runVisit;
+    if (!sessionPath || !owner) return;
+    const request = new AbortController();
+    void new DaemonApi(token).getRunControls(sessionPath, owner, request.signal).then(
+      (controls) => {
+        if (!request.signal.aborted) setRunState({ visit: runVisit, controls });
+      },
+      () => {
+        if (!request.signal.aborted) setRunState({ visit: runVisit, controls: null });
+      },
+    );
+    // Whether there is anything to resume can change when the first turn ends.
+    return () => request.abort();
+  }, [runVisit, turn]);
+  const compacting = compaction.phase?.kind === "running" || compaction.phase?.kind === "uncertain";
+  // Child RPC reports a message count, not resumability. An injected-only
+  // transcript can have a count without a conversation for omp to continue.
+  const childResumeContext = useMemo(() =>
+    runOwner === "child" && runControls?.resume === true && (
+      messages.some((message) => message.role === "user" && Boolean(message.sourceEntryId)) ||
+      timeline.some((item) => item.kind === "marker" &&
+        (item.key.startsWith("marker:compaction:") || item.key.startsWith("marker:branch:")))
+    ), [runOwner, runControls?.resume, messages, timeline]);
+  const canResume = runControls?.resume === true && (runOwner === "bridge" || childResumeContext) &&
+    turn === "idle" && sendAllowed && !hasExtensionDialog && !compacting;
+  const canDeliverQueue = runControls?.deliverQueue === true && agentWorking &&
+    stopAllowed && !hasExtensionDialog && canQueue !== false &&
+    (queuedMessages.steering.length > 0 || queuedMessages.followUp.length > 0);
+  const [runPending, setRunPending] = useState<typeof runVisit | null>(null);
+  const runRequest = useRef<{ visit: typeof runVisit } | null>(null);
+  const runNativeControl = useCallback(async (action: "continue" | "deliverQueue"): Promise<boolean> => {
+    if (!runVisit.sessionPath || runRequest.current?.visit === runVisit) return false;
+    if (action === "continue" ? !canResume : !canDeliverQueue || stopping) return false;
+    const request = { visit: runVisit };
+    runRequest.current = request;
+    const current = () => currentRunVisit.current === runVisit && runVisit.token === readPairingToken();
+    setRunPending(runVisit);
     try {
-      const receipt = await controller.sendPrompt("Continue", [], sessionPath);
-      if (receipt?.state === "failed") {
-        showErrorToast(receipt.error);
-        return;
+      const api = new DaemonApi(runVisit.token);
+      if (action === "continue") await api.resume(runVisit.sessionPath);
+      else {
+        stoppedByUser.current = true;
+        if (!await api.abortAndDeliverQueue(runVisit.sessionPath)) {
+          if (current()) {
+            stoppedByUser.current = false;
+            showToast("There is no longer a queued message waiting to run.");
+          }
+          return false;
+        }
       }
-      if (receipt?.state === "uncertain")
-        showToast(UNCERTAIN_SEND_TOAST, "warn");
+      return current();
+    } catch (error) {
+      if (current()) {
+        if (action === "deliverQueue") stoppedByUser.current = false;
+        showErrorToast(error);
+      }
+      return false;
+    } finally {
+      if (runRequest.current === request) {
+        runRequest.current = null;
+        setRunPending(null);
+      }
+    }
+  }, [runVisit, canResume, canDeliverQueue, stopping]);
+  const canContinueInterrupted = sendAllowed && !compacting && !hasExtensionDialog &&
+    runPending !== runVisit && (runOwner === null || (turn === "idle" && runState?.visit === runVisit));
+  const continueInterrupted = useCallback(async () => {
+    if (!sessionPath || !interruption || !canContinueInterrupted) return;
+    const current = captureVisit();
+    try {
+      if (canResume) {
+        if (!await runNativeControl("continue")) return;
+      } else {
+        // Older or cold owners cannot advertise resume; keep the explicit
+        // recovery prompt, never retry with text after a native dispatch.
+        const receipt = await controller.sendPrompt("Continue", [], sessionPath);
+        if (!current()) return;
+        if (receipt?.state === "failed") {
+          showErrorToast(receipt.error);
+          return;
+        }
+        if (receipt?.state === "uncertain") showToast(UNCERTAIN_SEND_TOAST, "warn");
+      }
       markInterruptionHandled(sessionPath, interruption);
       setInterruptionHandledTick((n) => n + 1);
     } catch (e) {
-      showErrorToast(e);
+      if (current()) showErrorToast(e);
     }
-  }, [controller, interruption, sessionPath]);
+  }, [controller, interruption, sessionPath, canResume, canContinueInterrupted, runNativeControl, captureVisit]);
   const dismissInterrupted = useCallback(async () => {
     if (!sessionPath || !interruption) return;
     try {
@@ -1151,24 +1285,23 @@ export const ChatScreen = memo(function ChatScreen({
     const isNeedsInputTap = state?.notificationKind === "needs_input";
     if (isNeedsInputTap && (childOwned || summary?.pendingAsk)) {
       if (childOwned) window.dispatchEvent(new CustomEvent("extension-dialog:show"));
-      else if (collabDelivers) window.dispatchEvent(new CustomEvent("collab:show"));
-      else if (!quickAskVisible && !summary?.pendingAsk?.form) setAnswerOpen(true);
+      else if (!quickAskVisible) setAnswerOpen(true);
       // Clear notificationKind so back/forth nav does not re-trigger
       try {
         const nextState = { ...state };
         delete nextState.notificationKind;
         window.history.replaceState(nextState, "", window.location.href);
-      } catch {}
+      } catch { }
     }
-  }, [summary, quickAskVisible, childOwned, collabDelivers]);
+  }, [summary, quickAskVisible, childOwned]);
 
   // A question asked on the LAPTOP (the desktop omp's `ask`, seen by the
-  // daemon as a blocked pane) has no in-chat dialog: CollabDialog only renders
-  // a daemon child's or a collab room's request. The list said "Answer" and
+  // daemon as a blocked pane) has no in-chat dialog: ExtensionDialogSheet only
+  // renders a daemon child's or a desktop-linked session's request. The list said "Answer" and
   // the chat then showed nothing at all. The answer sheet is the one surface
   // that can reply to a laptop pane, so the track strip's question pill opens it, and it
   // opens by itself once per question when the chat is entered.
-  const laptopAsk = !hasCollab && !collabDelivers && !childOwned && summary !== null && sessionStatus(summary) === "waiting";
+  const laptopAsk = !hasExtensionDialog && !childOwned && summary !== null && sessionStatus(summary) === "waiting";
   const laptopAskKey = laptopAsk && summary.pendingAsk
     ? `${summary.path}\u0000${summary.pendingAsk?.id ?? summary.pendingAsk?.question ?? ""}\u0000${summary.pendingAsk?.index ?? 0}`
     : null;
@@ -1180,10 +1313,8 @@ export const ChatScreen = memo(function ChatScreen({
     }
     if (laptopAskKey === null || shownLaptopAskRef.current === laptopAskKey) return;
     shownLaptopAskRef.current = laptopAskKey;
-    // A form (omp >= 18.18.3) cannot be answered from the sheet, only on the
-    // computer; the track strip's question pill still opens it to say so.
-    if (!quickAskVisible && !summary?.pendingAsk?.form) setAnswerOpen(true);
-  }, [laptopAsk, laptopAskKey, quickAskVisible, summary?.pendingAsk?.form]);
+    if (!quickAskVisible) setAnswerOpen(true);
+  }, [laptopAsk, laptopAskKey, quickAskVisible]);
 
   useEffect(() => {
     if (!answerOpen && !laptopAsk && !summary?.bridge) return;
@@ -1281,7 +1412,7 @@ export const ChatScreen = memo(function ChatScreen({
   // The transcript edge shows exactly ONE state. The settled marker
   // (`data-edge="settled"` on the newest reply) derives from committed turns
   // only, so without this gate it claims completion while a turn is mid-flight
-  // (foreign-driven especially: no child or collab event stream exists, hence
+  // (foreign-driven especially: no child event stream exists, hence
   // no agentWorking) and then visibly streams more.
   // A dead child has no live edge, whatever the last reported turn state says.
   const liveEdge = !childDied && (agentWorking || streamingPresent || partialText !== null);
@@ -1350,7 +1481,7 @@ export const ChatScreen = memo(function ChatScreen({
       const nextState = { ...state };
       delete nextState.jumpToEntry;
       window.history.replaceState(nextState, "", window.location.href);
-    } catch {}
+    } catch { }
     handleJump(entryId);
   }, [isOpening, sessionPath, messages.length, handleJump]);
 
@@ -1466,12 +1597,12 @@ export const ChatScreen = memo(function ChatScreen({
       else if (picker === "files") openWorkspace("files");
       else if (picker === "export") void exportConversation();
       // omp's /settings is the session's own settings, not the app's.
-      else if (picker === "settings") setSessionSettingsOpen(true);
+      else if (picker === "settings") openSessionSettings();
       else if (picker === "new-session") openNewSession(cwd);
       // The recents drawer became the session switcher.
       else if (picker === "recent") openSwitcher();
     },
-    [togglePlanMode, exportConversation, cwd],
+    [togglePlanMode, exportConversation, cwd, openSessionSettings],
   );
   // The workspace tabs live outside this screen (App mounts the panel) but
   // act on this chat: jumping, opening a branch, moving back in place,
@@ -1489,27 +1620,67 @@ export const ChatScreen = memo(function ChatScreen({
   }), [controller, handleJump, handleBranched, handleMovedHere]);
   useProvideWorkspaceHost(workspaceHost);
 
-  // omp's `compact` RPC: bare, or with the focus a typed `/compact <focus>`
-  // carries. The RPC answers when compaction is done (or refused, e.g. too
-  // small), so the outcome is shown; omp's text handler compacts in the
-  // background under RPC and prints only after the reply, which nothing saw.
-  const compactNow = useCallback(async (focus: string) => {
-    if (!sessionPath) {
-      showToast("No session open", "error");
-      return;
-    }
+  const openCompact = useCallback((draft: CompactDraft = { style: "auto" }) => {
+    if (!sessionPath) { showToast("No session open", "error"); return; }
+    setCompactPicker({ draft, current: captureVisit() });
+  }, [sessionPath, captureVisit]);
+  const runCompaction = useCallback((choice: CompactionChoice, onAdmit: () => void): boolean => {
+    if (!sessionPath || store.getState().sessionPath !== sessionPath || agentWorking || compacting) return false;
     const current = captureVisit();
-    const outcome = await compaction.run(focus.trim() || undefined);
-    if (!current()) return;
-    // The shared pill owns progress and uncertain outcomes for every entry point.
-    if (outcome.kind === "failed") showErrorToast(outcome.error);
-  }, [sessionPath, compaction.run, captureVisit]);
+    // Only explicit summaries can be reconciled from a new journal marker.
+    const journal = choice.style === "auto" || choice.style === "shake" ? undefined : compactionEvidence();
+    onAdmit();
+    void compaction.run(choice, journal).then((outcome) => {
+      if (current() && outcome.kind === "failed") showErrorToast(outcome.error);
+    });
+    return true;
+  }, [sessionPath, store, agentWorking, compacting, captureVisit, compaction.run, compactionEvidence]);
+  const [forkConfirm, setForkConfirm] = useState<{ visit: typeof runVisit; current: () => boolean } | null>(null);
+  const forkRequest = useRef<{ path: string } | null>(null);
+  const canStopAndFork = runOwner === "child" && agentWorking && stopAllowed && sendAllowed &&
+    !hasExtensionDialog && !stopping && runPending !== runVisit;
+  const requestStopAndFork = useCallback(() => {
+    if (canStopAndFork) setForkConfirm({ visit: runVisit, current: captureVisit() });
+  }, [runVisit, canStopAndFork, captureVisit]);
+  const forkConversation = useCallback(async (mode: "idle" | "stop", commandTitle: string) => {
+    if (!sessionPath || forkRequest.current?.path === sessionPath) return;
+    const operation = { path: sessionPath };
+    forkRequest.current = operation;
+    const visit = captureVisit();
+    const nonce = ++navigationRequest.current;
+    const current = () => visit() && nonce === navigationRequest.current;
+    const token = readPairingToken();
+    if (mode === "stop") {
+      stoppedByUser.current = true;
+      setStopping(true);
+    }
+    try {
+      const result = await new DaemonApi(token).fork(sessionPath, mode);
+      if (!result.cancelled && readPairingToken() === token) void controller.loadSessions();
+      if (!current()) return;
+      if (result.cancelled) {
+        setCommandResult({ command: commandTitle, title: commandTitle, ok: false, message: "Fork cancelled" });
+        return;
+      }
+      setCommandResult({ command: commandTitle, title: "Forked", ok: true, data: result, message: `Opened ${result.sessionPath}` });
+      showToast("Forked, opening the copy");
+      void controller.openSession(result.sessionPath);
+    } catch (error) {
+      if (!current()) return;
+      if (mode === "stop") stoppedByUser.current = false;
+      setCommandResult({ command: commandTitle, title: commandTitle, ok: false, message: humanizeDaemonError(error), recoveryError: error });
+    } finally {
+      if (forkRequest.current === operation) forkRequest.current = null;
+      if (mode === "stop" && current()) setStopping(false);
+    }
+  }, [sessionPath, captureVisit, controller]);
+
 
   const handlePaletteRun = useCallback(
     async (cmd: OmpCommand, subName?: string) => {
-      // Sweep: subcommands were parsed but then dropped for fast/compact/usage.
-      // Resolve via resolveDrill for ANY shape that carries subcommands, not
-      // just drill — rpc commands like fast and compact have subcommands too.
+      const compact = parseCompactionDraft(cmd.name.replace(/^\/+/, "").toLowerCase(), subName ?? "");
+      if (compact && cmd.source === "builtin") { openCompact(compact); return; }
+      // Resolve subcommands for any shape that carries them, including RPC rows.
       let effective: OmpCommand = cmd;
       if (subName) {
         const resolved = resolveDrill(cmd, subName);
@@ -1519,8 +1690,7 @@ export const ChatScreen = memo(function ChatScreen({
           showToast("Unknown subcommand", "error");
           return;
         } else {
-          // Fallback: treat as prompt with the subcommand appended, preserving
-          // the terminal's parsing (e.g. /compact soft with focus).
+          // Preserve the terminal’s argument parsing for unlisted subcommands.
           effective = {
             ...cmd,
             name: `${cmd.name} ${subName}`,
@@ -1551,37 +1721,18 @@ export const ChatScreen = memo(function ChatScreen({
         }
         const rpcName = effective.rpc;
         const commandTitle = `/${effective.name.replace(/^\/+/, "")}`;
-        const changesSession = rpcName === "fork" || rpcName === "branch";
+        if (rpcName === "fork") {
+          if (canStopAndFork) requestStopAndFork();
+          else await forkConversation("idle", commandTitle);
+          return;
+        }
+        const changesSession = rpcName === "branch";
         const currentVisit = captureVisit();
         const request = changesSession ? ++navigationRequest.current : null;
         const currentNavigation = () => currentVisit() && request === navigationRequest.current;
         try {
           const token = readPairingToken() ?? "";
           const api = new DaemonApi(token);
-          if (rpcName === "fork") {
-            const res = await api.fork(sessionPath);
-            if (!res.cancelled && (readPairingToken() ?? "") === token) void controller.loadSessions();
-            if (!currentNavigation()) return;
-            if (res.cancelled) {
-              setCommandResult({
-                command: commandTitle,
-                title: commandTitle,
-                ok: false,
-                message: "Fork cancelled",
-              });
-              return;
-            }
-            setCommandResult({
-              command: commandTitle,
-              title: "Forked",
-              ok: true,
-              data: res,
-              message: `Opened ${res.sessionPath}`,
-            });
-            showToast("Forked, opening the copy");
-            void controller.openSession(res.sessionPath);
-            return;
-          }
           if (rpcName === "branch") {
             const msgs = await api.getBranchMessages(sessionPath);
             if (!currentNavigation()) return;
@@ -1674,12 +1825,6 @@ export const ChatScreen = memo(function ChatScreen({
             showToast(next ? "Fast mode enabled" : "Fast mode disabled");
             return;
           }
-          if (rpcName === "compact") {
-            // The pill above the composer shows it running and what it freed;
-            // a failure still lands in the catch below like any command.
-            await compaction.run();
-            return;
-          }
           const data = await api.rpc(sessionPath, rpcName, {});
           if (!currentVisit()) return;
           const titleMap: Record<string, string> = {
@@ -1765,7 +1910,9 @@ export const ChatScreen = memo(function ChatScreen({
         return;
       }
     },
-    [sessionPath, controller, store, captureVisit, handleOpenPicker, messages, showUsageResult, compaction.run, agentWorking, sendMode, canQueue],
+    [sessionPath, controller, store, captureVisit, handleOpenPicker, messages, showUsageResult,
+      openCompact, agentWorking, sendMode, canQueue, canStopAndFork, requestStopAndFork,
+      forkConversation, runPrintingCommand],
   );
   // The ⋯ menu and the composer's context ring open the same Usage surface as /usage.
   const openUsage = (): void => void handlePaletteRun(classifyCommand({ name: "usage", source: "builtin" }));
@@ -1883,9 +2030,9 @@ export const ChatScreen = memo(function ChatScreen({
   // Every Tool calls mode folds each settled turn's work into its groups (the mode picks what a group holds);
   // the live turn keeps its groups inline, the newest one previewing.
   const foldLive = useLiveWhileSheetOpen(liveEdge);
-  const { folded: workFolded, workHidden, steps: workSteps, worked: workedTurns } = useMemo(
-    () => foldTurnWork(timeline, turnSummaries, foldLive, !hasCollab ? summary?.pendingAsk : undefined),
-    [timeline, turnSummaries, foldLive, hasCollab, summary?.pendingAsk],
+  const { folded: workFolded, workHidden, steps: workSteps, preSteps: preWorkSteps, worked: workedTurns } = useMemo(
+    () => foldTurnWork(timeline, turnSummaries, foldLive, !hasExtensionDialog ? summary?.pendingAsk : undefined),
+    [timeline, turnSummaries, foldLive, hasExtensionDialog, summary?.pendingAsk],
   );
   const longRuns = useMemo(() => longTurnRuns(timeline, SECTION_CALLS), [timeline]);
   // The newest turn's footer: inline after its last item, unless that turn
@@ -1963,7 +2110,7 @@ export const ChatScreen = memo(function ChatScreen({
       continued={item.continued}
       reply={item.reply}
       liveMessageId={lastAssistantId}
-      pendingAsk={!hasCollab ? summary?.pendingAsk : undefined}
+      pendingAsk={!hasExtensionDialog ? summary?.pendingAsk : undefined}
       onOtherQuestion={openQuestionSheet}
       onAnswerSent={refreshQuestions}
       defaultExpanded={expanded}
@@ -1982,20 +2129,21 @@ export const ChatScreen = memo(function ChatScreen({
     onSaved: () => Promise<boolean> | void,
     delivery?: PromptDelivery,
     agentReference?: boolean,
-    // A plugin's prompt: a message or a slash command only. It never takes
-    // the Edit path (which rewinds a turn) and never runs a shell command.
     fromPlugin = false,
   ): Promise<void> => {
-    // The TUI's leading shapes, decided against the live catalogue
-    // (domain/composer-route.ts): a typed builtin prints into a sheet,
-    // `!cmd` runs in the Terminal tab, `/btw` and `/goal` open theirs.
-    // A draft carrying an agent reference is always a message.
     const route = routeComposerText(text, commands, images.length > 0, agentReference);
-    // One rule for both plugin send routes (domain/composer-route.ts): a plugin
-    // never runs a shell command or a builtin, and never opens a sheet or an app
-    // screen on the person's phone.
     const pluginRefusal = fromPlugin ? pluginPromptRefusal(text, { kind: "open", commands }) : null;
     if (pluginRefusal !== null) throw new Error(pluginRefusal);
+    if (route.kind === "compact-picker") {
+      void onSaved();
+      openCompact();
+      return;
+    }
+    if (route.kind === "compact") {
+      if (!runCompaction(route.choice, onSaved)) throw new Error("Wait for the current turn or compaction to finish.");
+      return;
+    }
+    if (route.kind === "invalid-compaction") throw new Error(route.message);
     if (route.kind === "side-question") {
       void onSaved();
       setBtwSeed({ question: route.question });
@@ -2006,8 +2154,6 @@ export const ChatScreen = memo(function ChatScreen({
       setGoalSeed({ objective: route.objective });
       return;
     }
-    // `/plan` toggles; `/plan on` and `/plan off` are explicit. Never
-    // text: omp's `/plan` is TUI-only and the model would read it.
     if (!agentReference && /^\/plan(?:\s|$)/i.test(text.trim()) && images.length === 0) {
       void onSaved();
       const arg = text.trim().replace(/^\/plan\b\s*/i, "").toLowerCase();
@@ -2016,8 +2162,6 @@ export const ChatScreen = memo(function ChatScreen({
       return;
     }
     if (route.kind === "native") {
-      // Phone rows for omp's TUI-only commands run the phone's action;
-      // arguments have nowhere to go, as in the palette.
       const native = commands.find((c) => c.native && c.name === route.name);
       void onSaved();
       if (native) void handlePaletteRun(native);
@@ -2025,18 +2169,13 @@ export const ChatScreen = memo(function ChatScreen({
     }
     if (route.kind === "command") {
       void onSaved();
-      const compact = route.name === "compact" ? commands.find((c) => c.name.toLowerCase() === "compact") : undefined;
-      const focus = compact ? compactFocus(text, (compact.subcommands ?? []).map((s) => s.name)) : null;
-      if (focus !== null) void compactNow(focus);
-      else void runPrintingCommand(text);
+      void runPrintingCommand(text);
       return;
     }
     if (route.kind === "shell") {
       const shellPath = target ?? sessionPath;
       if (!shellPath) return;
       const current = captureVisit();
-      // Workspace pages stay lazy: a static import would parse every tool
-      // at chat boot. A failed chunk load must leave this draft intact.
       await import("./tools");
       if (!current()) throw new Error("The conversation changed before the command started.");
       const accepted = requestTerminalRun({
@@ -2052,7 +2191,6 @@ export const ChatScreen = memo(function ChatScreen({
       await onSaved();
       return;
     }
-    // A pending Edit replaces its turn (rewind, then send); photos stay with the message.
     if (!fromPlugin && edit && (target ?? sessionPath) === edit.sessionPath) {
       const authed = readPairingToken() ?? "";
       const kept = await loadMessageImages(edit.prompt, (path) => fetch(path, { headers: authed ? { Authorization: `Bearer ${authed}` } : {} }));
@@ -2075,16 +2213,12 @@ export const ChatScreen = memo(function ChatScreen({
       delivery,
     );
   };
-  // Plugins send through the identical path, with the composer's current
-  // delivery mode and no draft to clear (the user's draft is left alone).
   const pluginSend = useRef({ send: sendFromComposer, delivery: undefined as PromptDelivery | undefined });
   pluginSend.current = { send: sendFromComposer, delivery: deliveryForSend(agentWorking, sendMode, canQueue) };
   useEffect(() => {
     if (!sessionPath) return;
     return setOpenChatSender(sessionPath, (text) => pluginSend.current.send(text, [], sessionPath, async () => true, pluginSend.current.delivery, false, true));
   }, [sessionPath]);
-  // The open conversation, as the plugin host describes it; only a change in
-  // what toPluginSession reads re-publishes it.
   const pluginSessionJson = useMemo(() => (summary ? JSON.stringify(toPluginSession(summary)) : null), [summary]);
   useEffect(() => {
     pluginHost.setOpenSession(pluginSessionJson ? JSON.parse(pluginSessionJson) : null);
@@ -2126,48 +2260,49 @@ export const ChatScreen = memo(function ChatScreen({
         // and left the newest message 65px above the edge (verify-sync,
         // verify-switch-landing).
         header={(tracking) => (<>
-      <SessionHeader
-        store={store}
-        sessionPath={sessionPath}
-        summary={summary}
-        connection={connection}
-        controller={controller}
-        onRename={handleRename}
-        onOpenModelPicker={() => setModelPickerOpen(true)}
-        onOpenSessionSettings={() => setSessionSettingsOpen(true)}
-        onOpenOnComputer={onLaptop || isPhoneMode() ? undefined : () => void openOnLaptop()}
-        openOnComputerDisabled={openingOnLaptop || agentWorking}
-        onCloseOnComputer={onLaptop && summary ? () => setCloseOnLaptopOpen(true) : undefined}
-        closeOnComputerDisabled={agentWorking}
-        onReload={() => void controller.reloadHistory()}
-        modelLabel={(() => {
-          // The held state names the model first; the listing row covers a cold open.
-          const model = sessionModel?.model ?? (typeof summary?.model === "string" ? summary.model : null);
-          return model ? modelChipLabel(model, sessionModel?.thinkingLevel) : "";
-        })()}
-        // The held transcript gives the freshest figure; the listing row
-        // covers a view whose newest page carries no assistant turn.
-        contextPercent={contextPercent ?? (summary ? getCtxPercent(summary) : null)}
-        contextTokens={contextTokens?.used ?? (summary ? rowUsage(summary)?.usedTokens : undefined)}
-        contextWindow={contextTokens?.window ?? (summary ? rowUsage(summary)?.windowTokens : undefined)}
-        cost={sessionCost}
-        onOpenUsage={openUsage}
-        tracking={tracking}
-        onOpenWorkspace={() => openWorkspace()}
-        onNewChat={() => openNewSession(cwd)}
-        project={cwd ? projectName(cwd) : null}
-      >
-      <GoalChip store={store} onOpen={() => setGoalSeed({ objective: "" })} />
-      <PlanChip store={store} onOpen={() => setSessionSettingsOpen(true)} />
-      </SessionHeader>
+          <SessionHeader
+            store={store}
+            sessionPath={sessionPath}
+            summary={summary}
+            connection={connection}
+            controller={controller}
+            onRename={handleRename}
+            onOpenModelPicker={() => setModelPickerOpen(true)}
+            onOpenSessionSettings={openSessionSettings}
+            onOpenOnComputer={onLaptop || isPhoneMode() ? undefined : () => void openOnLaptop()}
+            openOnComputerDisabled={openingOnLaptop || agentWorking}
+            onCloseOnComputer={onLaptop && summary ? () => setCloseOnLaptopOpen(true) : undefined}
+            closeOnComputerDisabled={agentWorking}
+            onReload={() => void controller.reloadHistory()}
+            modelLabel={(() => {
+              // The held state names the model first; the listing row covers a cold open.
+              const model = sessionModel?.model ?? (typeof summary?.model === "string" ? summary.model : null);
+              return model ? modelChipLabel(model, sessionModel?.thinkingLevel) : "";
+            })()}
+            // The held transcript gives the freshest figure; the listing row
+            // covers a view whose newest page carries no assistant turn.
+            contextPercent={contextPercent ?? (summary ? getCtxPercent(summary) : null)}
+            contextTokens={contextTokens?.used ?? (summary ? rowUsage(summary)?.usedTokens : undefined)}
+            contextWindow={contextTokens?.window ?? (summary ? rowUsage(summary)?.windowTokens : undefined)}
+            cost={sessionCost}
+            onOpenUsage={openUsage}
+            tracking={tracking}
+            onOpenWorkspace={() => openWorkspace()}
+            onNewChat={() => openNewSession(cwd)}
+            project={cwd ? projectName(cwd) : null}
+          >
+            <GoalChip store={store} onOpen={() => setGoalSeed({ objective: "" })} />
+            <PlanChip store={store} onOpen={openSessionSettings} />
+          </SessionHeader>
         </>)}
       >
-      <TranscriptActionsContext.Provider value={transcriptActions}>
-      <Conversation
-        key={sessionPath ?? "none"}
-        className="relative min-h-0 flex-1"
-      >
-        {/* Floating notices: the chat's error, then the ONE offline
+        <TranscriptActionsContext.Provider value={transcriptActions}>
+          <Conversation
+            key={`${sessionPath ?? "none"}:${openGeneration}`}
+            streaming={streamingPresent}
+            className="relative min-h-0 flex-1"
+          >
+            {/* Floating notices: the chat's error, then the ONE offline
             indicator, stacked over the top of the transcript instead of
             pushing it down. In flow, an error arriving after a chat opened
             shrank the scroller mid-pin and left the newest message 64px above
@@ -2175,374 +2310,466 @@ export const ChatScreen = memo(function ChatScreen({
             slash palette is open, so at 150% text the palette, the field and
             its send button all stay on screen. The header and the turn footer
             stay quiet about connection state. */}
-          <InNoticeSlot>
-          <HiddenUnderPanels>
-          <div className="pointer-events-none flex w-full flex-col items-center gap-2 empty:hidden">
-            {visibleErrorText && !slashOpen ? (
-              <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)] motion-safe:animate-[fade-in_var(--dur-slow)_var(--ease-smooth)]">
-                <Notice
-                  tone="danger"
-                  testId="chat-error"
-                  // Setup and access failures need their exact destination, not a
-                  // history reload that cannot repair credentials or select a model.
-                  action={errorRecoveryAction(visibleError, () => setModelPickerOpen(true)) ?? {
-                    label: "Reload",
-                    onClick: () => {
-                      setDismissedError(visibleError);
-                      void controller.reloadHistory();
-                    },
+            <InNoticeSlot>
+              <HiddenUnderPanels>
+                <div className="pointer-events-none flex w-full flex-col items-center gap-2 empty:hidden">
+                  {capFailure && capFailure.key !== dismissedCap && !slashOpen ? (
+                    <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)]">
+                      <Notice tone="warning" testId="chat-cost-cap" action={{ label: "Spending caps", onClick: openSpending }}
+                        onDismiss={() => setDismissedCap(capFailure.key)}>{capFailure.text}</Notice>
+                    </div>
+                  ) : null}
+                  {visibleErrorText && !slashOpen && !(capFailure && daemonErrorCause(visibleError) === "cost-cap") ? (
+                    <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)] motion-safe:animate-[fade-in_var(--dur-slow)_var(--ease-smooth)]">
+                      <Notice
+                        tone="danger"
+                        testId="chat-error"
+                        // Setup and access failures need their exact destination, not a
+                        // history reload that cannot repair credentials or select a model.
+                        action={daemonErrorCause(visibleError) === "cost-cap" ? { label: "Spending caps", onClick: openSpending } : errorRecoveryAction(visibleError, () => setModelPickerOpen(true)) ?? {
+                          label: "Reload",
+                          onClick: () => {
+                            setDismissedError(visibleError);
+                            void controller.reloadHistory();
+                          },
+                        }}
+                        onDismiss={() => setDismissedError(visibleError)}
+                      >
+                        {visibleErrorText}
+                      </Notice>
+                    </div>
+                  ) : null}
+                  {exporting ? (
+                    <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)]">
+                      <Notice tone="info" testId="chat-exporting">Preparing export…</Notice>
+                    </div>
+                  ) : null}
+                  <ConnectionPill
+                    indicator={link}
+                    staleHistory={staleHistory !== null}
+                    onRetry={() => void controller.reloadHistory()}
+                  />
+                </div>
+              </HiddenUnderPanels>
+            </InNoticeSlot>
+            <TranscriptContent
+              // The transcript is the app's output surface: without a live region a
+              // screen reader never hears the agent reply. `polite` so it does not
+              // interrupt, `aria-busy` while a turn is still streaming.
+              aria-busy={liveEdge}
+              aria-live="polite"
+              // No gap: each item carries its own top margin (parts/spacing.ts).
+              // Bottom clearance for the jump-to-latest button comes and goes with
+              // the button (TranscriptContent).
+              className={cn(
+                // Clears the floating header pills (SessionHeader): 56px row + safe area.
+                "mx-auto flex w-full max-w-[48rem] flex-col justify-start pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+4.5rem)]",
+                // An empty chat centres its hero in the whole transcript area.
+                chatEmpty && "min-h-full",
+              )}
+              // Both pan axes: a sideways swipe on the transcript pages to the
+              // next tab (SessionPager); pan-y alone pinned it to the chat.
+              scrollClassName={cn(
+                "chat-scroll no-scrollbar [touch-action:pan-x_pan-y]",
+                !revealed && "opacity-0",
+                revealFade && "transition-opacity duration-[120ms] ease-[var(--ease-smooth)] motion-reduce:transition-none",
+              )}
+            >
+              {chatEmpty ? (
+                <EmptyChatHero
+                  project={summary?.cwd ? projectLabel(summary) : null}
+                  onPick={(text) => {
+                    const problem = sessionPath ? editPlacementProblem(composerDraftActions.current, sessionPath, text) : "Open the conversation first.";
+                    if (problem) showToast(problem, "error");
                   }}
-                  onDismiss={() => setDismissedError(visibleError)}
-                >
-                  {visibleErrorText}
-                </Notice>
-              </div>
-            ) : null}
-            {exporting ? (
-              <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)]">
-                <Notice tone="info" testId="chat-exporting">Preparing export…</Notice>
-              </div>
-            ) : null}
-              <ConnectionPill
-                indicator={link}
-                staleHistory={staleHistory !== null}
-                onRetry={() => void controller.reloadHistory()}
-              />
-          </div>
-          </HiddenUnderPanels>
-          </InNoticeSlot>
-        <TranscriptContent
-          // The transcript is the app's output surface: without a live region a
-          // screen reader never hears the agent reply. `polite` so it does not
-          // interrupt, `aria-busy` while a turn is still streaming.
-          aria-busy={liveEdge}
-          aria-live="polite"
-          // No gap: each item carries its own top margin (parts/spacing.ts).
-          // Bottom clearance for the jump-to-latest button comes and goes with
-          // the button (TranscriptContent).
-          className={cn(
-            // Clears the floating header pills (SessionHeader): 56px row + safe area.
-            "mx-auto flex w-full max-w-[48rem] flex-col justify-start pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+4.5rem)]",
-            // An empty chat centres its hero in the whole transcript area.
-            chatEmpty && "min-h-full",
-          )}
-          // Both pan axes: a sideways swipe on the transcript pages to the
-          // next tab (SessionPager); pan-y alone pinned it to the chat.
-          scrollClassName={cn("chat-scroll no-scrollbar [touch-action:pan-x_pan-y]", !revealed && "opacity-0")}
-        >
-          {chatEmpty ? (
-            <EmptyChatHero
-              project={summary?.cwd ? projectLabel(summary) : null}
-              onPick={(text) => {
-                const problem = sessionPath ? editPlacementProblem(composerDraftActions.current, sessionPath, text) : "Open the conversation first.";
-                if (problem) showToast(problem, "error");
-              }}
-            />
-          ) : (
-            <>
-              {trimmedTop > 0 && !evictedTop ? (
-                <p className="mx-auto max-w-[30ch] text-balance py-2 text-center text-meta text-muted-foreground">
-                  {`${trimmedTop} oldest message${trimmedTop === 1 ? "" : "s"} trimmed to save memory`}
-                </p>
-              ) : null}
-              {/* Earlier history loads by itself as the reader approaches the top,
+                />
+              ) : (
+                <>
+                  {trimmedTop > 0 && !evictedTop ? (
+                    <p className="mx-auto max-w-[30ch] text-balance py-2 text-center text-meta text-muted-foreground">
+                      {`${trimmedTop} oldest message${trimmedTop === 1 ? "" : "s"} trimmed to save memory`}
+                    </p>
+                  ) : null}
+                  {/* Earlier history loads by itself as the reader approaches the top,
                   including a span dropped to save memory: nothing to press. */}
-              <LoadEarlier
-                hasEarlier={historyCursor !== null || evictedTop !== null}
-                paused={unreachable}
-                loading={loadingEarlier}
-                messageCount={messages.length}
-                onLoadEarlier={() => (evictedTop ? controller.reloadEvictedTop() : controller.loadEarlier())}
-              />
-              {timeline.map((item, index) => {
-                const gap = { marginTop: scaledGap(transcriptGap(index > 0 ? timeline[index - 1]! : null, item)) };
-                const summaryForTurn = turnSummaries.get(index);
-                const footer = summaryForTurn && !(tailLive && index === tailTurnIndex) ? (
-                  <div key={`footer:${index}`} style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}>
-                    {renderFooter(summaryForTurn, !(index === tailTurnIndex && tailUnsettled), workedTurns.has(index))}
-                  </div>
-                ) : null;
-                const turnModel = turnModels.get(index);
-                const head = bubbles
-                  ? (turnStarts.has(index) ? <SenderLine model={turnStarts.get(index)} /> : null)
-                  : turnModel ? <TurnModel model={turnModel} /> : null;
-                const stepsHere = workSteps.get(index);
-                // A group after a message's text sits below it; a run's group stands in the run's place.
-                const steps = stepsHere ? (
-                  <div className={cn(item.kind === "message" && "mt-2", bubbles && AGENT_THREAD)}>
-                    <TurnWorkChip work={stepsHere} render={renderWork} sessionPath={sessionPath} />
-                  </div>
-                ) : null;
-                const row = item.kind === "message" ? (
-                  // A flex column: the user bubble aligns itself to the end.
-                  <div key={item.message.id} className="flex flex-col" style={gap} data-user-turn={item.message.role === "user" ? "" : undefined}>
-                    {head}
-                    <ChatMessageRow
-                      animate={arrivingIds.has(item.message.id)}
-                      bindings={messageActions.bind(item.message)}
-                      message={item.message}
-                      sessionPath={sessionPath}
-                      rowStatus={userRowStatus.get(item.message.id)}
-                      localPendingEntry={pendingPresentation.localEntries.get(item.message)}
-                      onOpenPath={handleOpenTranscriptPath}
-                      toolsLive={liveEdge && item.message.id === lastAssistantId}
-                      finalReply={item.message.role === "assistant" && item.message.id === lastTextAssistantId}
-                      latestThought={item.message.id === latestThoughtId}
-                      hideWork={workHidden.has(index)}
-                      onRetry={item.message.id === failedTurn?.failedId ? handleRetry : undefined}
-                      retryDisabled={item.message.id === failedTurn?.failedId && (liveEdge || !sendAllowed)}
-                    />
-                    {steps}
-                    {userRowStatus.get(item.message.id)?.refused ? (
-                      <div className="mt-4">
-                        <RefusalNote text={userRowStatus.get(item.message.id)!.refused!.text} />
+                  <LoadEarlier
+                    hasEarlier={historyCursor !== null || evictedTop !== null}
+                    paused={unreachable}
+                    loading={loadingEarlier}
+                    revealed={revealed}
+                    messageCount={messages.length}
+                    onLoadEarlier={() => (evictedTop ? controller.reloadEvictedTop() : controller.loadEarlier())}
+                  />
+                  {timeline.map((item, index) => {
+                    const gap = { marginTop: scaledGap(transcriptGap(index > 0 ? timeline[index - 1]! : null, item)) };
+                    const summaryForTurn = turnSummaries.get(index);
+                    const footer = summaryForTurn && !(tailLive && index === tailTurnIndex) ? (
+                      <div key={`footer:${index}`} style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}>
+                        {renderFooter(summaryForTurn, !(index === tailTurnIndex && tailUnsettled), workedTurns.has(index))}
                       </div>
-                    ) : null}
-                  </div>
-                ) : item.kind === "run" ? (
-                  workFolded.has(index) ? (
-                    // Summary mode: the run's work lives in its stretch's group, drawn here when the stretch starts here.
-                    steps ? <div key={item.key} data-testid="chat-message" className="min-w-0" style={gap}>{head}{steps}</div> : null
-                  ) : (
-                  <div key={item.key} data-testid="chat-message" className="min-w-0" style={gap}>
-                    {head}
-                    <div className={bubbles ? AGENT_THREAD : undefined}>
-                    {item.key === liveRunKey ? (
-                      <LiveRunSummary
+                    ) : null;
+                    const turnModel = turnModels.get(index);
+                    const head = bubbles
+                      ? (turnStarts.has(index) ? <SenderLine model={turnStarts.get(index)} /> : null)
+                      : turnModel ? <TurnModel model={turnModel} /> : null;
+                    const preStepsHere = preWorkSteps.get(index);
+                    const preSteps = preStepsHere ? (
+                      <div className={cn("mb-2", bubbles && AGENT_THREAD)}>
+                        <TurnWorkChip work={preStepsHere} render={renderWork} />
+                      </div>
+                    ) : null;
+                    const stepsHere = workSteps.get(index);
+                    // A group after a message's text sits below it; a run's group stands in the run's place.
+                    const steps = stepsHere ? (
+                      <div className={cn(item.kind === "message" && "mt-2", bubbles && AGENT_THREAD)}>
+                        <TurnWorkChip work={stepsHere} render={renderWork} />
+                      </div>
+                    ) : null;
+                    const row = item.kind === "message" ? (
+                      // A flex column: the user bubble aligns itself to the end.
+                      <div key={item.message.id} className="flex flex-col" style={gap} data-user-turn={item.message.role === "user" ? "" : undefined}>
+                        {head}
+                        {preSteps}
+                        <ChatMessageRow
+                          animate={arrivingIds.has(item.message.id)}
+                          bindings={messageActions.bind(item.message)}
+                          message={item.message}
+                          sessionPath={sessionPath}
+                          rowStatus={userRowStatus.get(item.message.id)}
+                          localPendingEntry={pendingPresentation.localEntries.get(item.message)}
+                          onOpenPath={handleOpenTranscriptPath}
+                          toolsLive={liveEdge && item.message.id === lastAssistantId}
+                          finalReply={item.message.role === "assistant" && item.message.id === lastTextAssistantId}
+                          latestThought={item.message.id === latestThoughtId}
+                          hideWork={workHidden.has(index)}
+                          onRetry={item.message.id === failedTurn?.failedId ? handleRetry : undefined}
+                          retryDisabled={item.message.id === failedTurn?.failedId && (liveEdge || !sendAllowed)}
+                        />
+                        {steps}
+                        {userRowStatus.get(item.message.id)?.refused ? (
+                          <div className="mt-4">
+                            <RefusalNote text={userRowStatus.get(item.message.id)!.refused!.text} />
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : item.kind === "run" ? (
+                      workFolded.has(index) ? (
+                        // Summary mode: the run's work lives in its stretch's group, drawn here when the stretch starts here.
+                        steps ? <div key={item.key} data-testid="chat-message" data-entry-id={item.messages[0]?.sourceEntryId} className="min-w-0" style={gap}>{head}{steps}</div> : null
+                      ) : (
+                        <div key={item.key} data-testid="chat-message" className="min-w-0" style={gap}>
+                          {head}
+                          <div className={bubbles ? AGENT_THREAD : undefined}>
+                            {item.key === liveRunKey ? (
+                              <LiveRunSummary
+                                store={store}
+                                messages={item.messages}
+                                sessionPath={sessionPath}
+                                liveMessageId={lastAssistantId}
+                                pendingAsk={!hasExtensionDialog ? summary?.pendingAsk : undefined}
+                                onOtherQuestion={openQuestionSheet}
+                                onAnswerSent={refreshQuestions}
+                                sectioned={longRuns.has(item.key)}
+                              />
+                            ) : renderRun(item, false, longRuns.has(item.key), true)}
+                          </div>
+                        </div>
+                      )
+                    ) : item.kind === "edits" ? (
+                      workFolded.has(index) ? (
+                        steps ? <div key={item.key} data-entry-id={item.messages[0]?.sourceEntryId} style={gap}>{head}{steps}</div> : null
+                      ) : liveEdge && item.messages.at(-1)?.id === lastAssistantId ? null : (
+                        <div key={item.key} style={gap}>
+                          {head}
+                          <EditSummary messages={item.messages} />
+                        </div>
+                      )
+                    ) : item.kind === "retry" ? (
+                      <div key={item.key} style={gap}>
+                        <RetryNotice
+                          messages={item.messages}
+                          recovered={item.recovered}
+                          live={autoRetry && item.messages.at(-1)?.id === lastAssistantId ? autoRetry : null}
+                          onCancel={retryCancellable ? cancelRetry : undefined}
+                        />
+                      </div>
+                    ) : item.kind === "marker" && item.icon === "model" && !item.detail && turnModels.has(index + 1) ? (
+                      // Only a generic switch duplicates the turn's model label; fallback explanations must remain readable.
+                      null
+                    ) : (
+                      <div key={item.key} style={gap}>
+                        <TranscriptMarkers item={item} />
+                      </div>
+                    );
+                    // A keyed Fragment, not `footer ? [row, footer] : row`: the footer
+                    // appearing when a turn settles swapped the row between a keyed
+                    // child and an index-keyed array, remounting the reply that had
+                    // just finished streaming (reparse, a one-frame height jump).
+                    return <Fragment key={item.kind === "message" ? item.message.id : item.key}>{row}{footer}</Fragment>;
+                  })}
+                  {/* The mirror of LoadEarlier: a window that dropped its newest rows
+                  reads them back by cursor as the reader nears the end. */}
+                  <LoadLater
+                    hasLater={evictedBottomAfter !== null}
+                    cursor={evictedBottomAfter}
+                    paused={unreachable}
+                    onLoadLater={() => controller.advanceToLive()}
+                  />
+                  {fallbackNotice ? (
+                    <div className="mt-4" role="status">
+                      <TranscriptMarkers item={fallbackNotice} />
+                    </div>
+                  ) : null}
+
+                  {streamingVisible ? (
+                    // The reply opens under its prompt, or joins its own turn.
+                    <div style={{ marginTop: scaledGap(tailIsUser ? 16 : 4) }}>
+                      <StreamingMessage
                         store={store}
-                        messages={item.messages}
                         sessionPath={sessionPath}
-                        liveMessageId={lastAssistantId}
-                        pendingAsk={!hasCollab ? summary?.pendingAsk : undefined}
+                        onOpenPath={handleOpenTranscriptPath}
+                        runHosted={liveRunKey !== null}
+                        opensTurn={tailOpen}
+                        previousModel={tailModel}
+                        pendingAsk={!hasExtensionDialog ? summary?.pendingAsk : undefined}
                         onOtherQuestion={openQuestionSheet}
                         onAnswerSent={refreshQuestions}
-                        sectioned={longRuns.has(item.key)}
                       />
-                    ) : renderRun(item, false, longRuns.has(item.key), true)}
                     </div>
-                  </div>
-                  )
-                ) : item.kind === "edits" ? (
-                  workFolded.has(index) ? (
-                    steps ? <div key={item.key} style={gap}>{head}{steps}</div> : null
-                  ) : liveEdge && item.messages.at(-1)?.id === lastAssistantId ? null : (
-                    <div key={item.key} style={gap}>
-                      {head}
-                      <EditSummary messages={item.messages} />
+                  ) : null}
+
+                  {isOpening && !agentWorking ? (
+                    <div className="mt-4">
+                      <ThinkingLine label="Opening session…" />
                     </div>
-                  )
-                ) : item.kind === "retry" ? (
-                  <div key={item.key} style={gap}>
-                    <RetryNotice
-                      messages={item.messages}
-                      recovered={item.recovered}
-                      live={autoRetry && item.messages.at(-1)?.id === lastAssistantId ? autoRetry : null}
-                      onCancel={retryCancellable ? cancelRetry : undefined}
-                    />
-                  </div>
-                ) : item.kind === "marker" && item.icon === "model" && !item.detail && turnModels.has(index + 1) ? (
-                  // Only a generic switch duplicates the turn's model label; fallback explanations must remain readable.
-                  null
-                ) : (
-                  <div key={item.key} style={gap}>
-                    <TranscriptMarkers item={item} />
-                  </div>
-                );
-                // A keyed Fragment, not `footer ? [row, footer] : row`: the footer
-                // appearing when a turn settles swapped the row between a keyed
-                // child and an index-keyed array, remounting the reply that had
-                // just finished streaming (reparse, a one-frame height jump).
-                return <Fragment key={item.kind === "message" ? item.message.id : item.key}>{row}{footer}</Fragment>;
-              })}
-              {/* The mirror of LoadEarlier: a window that dropped its newest rows
-                  reads them back by cursor as the reader nears the end. */}
-              <LoadLater
-                hasLater={evictedBottomAfter !== null}
-                cursor={evictedBottomAfter}
-                paused={unreachable}
-                onLoadLater={() => controller.advanceToLive()}
+                  ) : null}
+
+                  {provisional && !streamingPresent ? (
+                    <div style={{ marginTop: scaledGap(tailIsUser ? 16 : 12) }}>
+                      <PartialLine text={provisional} />
+                    </div>
+                  ) : null}
+
+                  {tailLive && liveTurn ? (
+                    // The live turn's footer closes the transcript: the step being
+                    // run and the clock sit where the eye already waits.
+                    <div style={{ marginTop: scaledGap(tailIsUser && !streamingVisible && !provisional ? 16 : TURN_FOOTER_GAP) }}>
+                      <TurnFooter
+                        running
+                        startedAt={liveTurn.startedAt}
+                        currentStep={liveTurn.currentStep}
+                        // The live work group's title is the one voice for the step (DeepSeek has no
+                        // second status line); a retry's wait and its Cancel still speak here.
+                        stepShown={liveTurn.state === "running"}
+                        action={liveTurn.action}
+                        activityAt={liveTurn.activityAt}
+                      />
+                    </div>
+                  ) : null}
+                </>
+              )}
+              {/* After the rows, inside the transcript: the send scroll (chat/SendAnchor.tsx). */}
+              <SendAnchor
+                sentId={tailEchoId}
               />
-              {fallbackNotice ? (
-                <div className="mt-4" role="status">
-                  <TranscriptMarkers item={fallbackNotice} />
-                </div>
-              ) : null}
-
-              {streamingVisible ? (
-                // The reply opens under its prompt, or joins its own turn.
-                <div style={{ marginTop: scaledGap(tailIsUser ? 16 : 4) }}>
-                  <StreamingMessage
-                    store={store}
-                    sessionPath={sessionPath}
-                    onOpenPath={handleOpenTranscriptPath}
-                    runHosted={liveRunKey !== null}
-                    opensTurn={tailOpen}
-                    previousModel={tailModel}
-                    pendingAsk={!hasCollab ? summary?.pendingAsk : undefined}
-                    onOtherQuestion={openQuestionSheet}
-                    onAnswerSent={refreshQuestions}
-                  />
-                </div>
-              ) : null}
-
-              {isOpening && !agentWorking ? (
-                <div className="mt-4">
-                  <ThinkingLine label="Opening session…" />
-                </div>
-              ) : null}
-
-              {provisional && !streamingPresent ? (
-                <div style={{ marginTop: scaledGap(tailIsUser ? 16 : 12) }}>
-                  <PartialLine text={provisional} />
-                </div>
-              ) : null}
-
-              {tailLive && liveTurn ? (
-                // The live turn's footer closes the transcript: the step being
-                // run and the clock sit where the eye already waits.
-                <div style={{ marginTop: scaledGap(tailIsUser && !streamingVisible && !provisional ? 16 : TURN_FOOTER_GAP) }}>
-                  <TurnFooter
-                    running
-                    startedAt={liveTurn.startedAt}
-                    currentStep={liveTurn.currentStep}
-                    // The live work group's title is the one voice for the step (DeepSeek has no
-                    // second status line); a retry's wait and its Cancel still speak here.
-                    stepShown={liveTurn.state === "running"}
-                    action={liveTurn.action}
-                    activityAt={liveTurn.activityAt}
-                  />
-                </div>
-              ) : null}
-            </>
-          )}
-          {/* After the rows, inside the transcript: the send scroll (chat/SendAnchor.tsx). */}
-          <SendAnchor
-            sentId={tailEchoId}
-          />
-        </TranscriptContent>
-        <StreamFollow store={store} />
-        <OpenReveal
-          rowsReady={!isOpening}
-          revealed={revealed}
-          onReveal={revealNow}
-        />
-        <ViewportBridge target={viewportRef} />
-        <ThumbNav
-          controller={controller}
-          messageCount={messageCountForJump}
-          hidden={
-            isOpening ||
-            messages.length === 0 ||
-            hasCollab ||
-            collabOpen ||
-            answerOpen ||
-            paletteOpen ||
-            inputOpen ||
-            commandResult !== null ||
-            modelPickerOpen ||
-            transcriptViewerOpen ||
-            sessionSettingsOpen ||
-            slashOpen
-          }
-        />
-      </Conversation>
-      </TranscriptActionsContext.Provider>
-
-      {messageActions.sheet}
-
-      {/* pan-y: a sideways drag in the composer edits text, never pages. */}
-      <div className="shrink-0 touch-pan-y">
-      <Composer
-        draftActionsRef={composerDraftActions}
-        extensionDraft={extensionFeedback.editorDraft}
-        onConsumeExtensionDraft={(id) => { if (sessionPath) controller.consumeEditorDraft(sessionPath, id); }}
-        controller={controller}
-        pendingSends={pendingSends}
-        busy={agentWorking}
-        sendAllowed={sendAllowed}
-        stopAllowed={stopAllowed}
-        commands={commands}
-        canQueue={canQueue}
-        canInterrupt={canInterrupt}
-        onOpenModelPicker={() => setModelPickerOpen(true)}
-        onModelChanged={() => void controller.reloadHistory()}
-        // A turn a kill cut off, a waiting question and extension notices sit
-        // on the composer, where the eye already is, and float with it.
-        above={<>
-          <NotificationNudge store={store} />
-          {edit ? (
-            <div role="status" data-testid="edit-chip" className="mx-3 mb-1 flex shrink-0 items-center gap-2 rounded-xl bg-surface-1 py-1 pl-4 pr-1 text-meta text-muted-foreground">
-              <span className="min-w-0 flex-1 truncate">Editing message{edit.prompt.parts.some((part) => part.kind === "image") ? " · photos kept" : ""}</span>
-              <button type="button" aria-label="Cancel edit" data-testid="edit-chip-cancel" onClick={() => { composerDraftActions.current?.cancelEdit(edit.sessionPath); setEdit(null); }} className="relative flex size-8 shrink-0 items-center justify-center rounded-full after:absolute after:-inset-1.5 after:content-[''] active:bg-surface-3">
-                <XIcon aria-hidden className="size-4" />
-              </button>
-            </div>
-          ) : null}
-          {interruption && !agentWorking ? (
-            <InterruptedBanner
-              interruption={interruption}
-              canSend={sendAllowed}
-              onContinue={continueInterrupted}
-              onDismiss={dismissInterrupted}
+            </TranscriptContent>
+            <StreamFollow store={store} />
+            <OpenReveal
+              rowsReady={!isOpening}
+              hasEarlier={historyCursor !== null || evictedTop !== null}
+              revealed={revealed}
+              onReveal={revealNow}
             />
-          ) : null}
-          {!agentWorking && backgroundWork ? (
-            <div role="status" data-testid="background-work" data-state={backgroundWork} className="mx-3 mb-1 shrink-0 rounded-xl bg-surface-1 px-4 py-1 text-meta text-muted-foreground">
-              {backgroundWork === "pending"
-                ? "Background work is pending. This conversation may resume."
-                : "Background work was pending. Its current status is unconfirmed."}
-            </div>
-          ) : null}
-          <TrackStrip
-            sessionPath={sessionPath}
-            question={
-              hasCollab || laptopAsk
-                ? {
-                    held: hasHeld,
-                    onOpen: () => {
-                      // A question asked on your computer has no in-chat sheet;
-                      // the answer sheet is the one surface that can reply to it.
-                      if (!hasCollab) setAnswerOpen(true);
-                      else window.dispatchEvent(new CustomEvent("collab:show"));
-                    },
-                  }
-                : hasHeld ? { held: true } : null
-            }
-            compact={
-              compaction.phase || compactOffer ? (
-                <CompactPill
-                  phase={compaction.phase}
-                  offer={compactOffer}
-                  onCompact={() => void compaction.run().catch((e: unknown) => showErrorToast(e))}
-                />
-              ) : null
-            }
-          />
+            <ViewportBridge target={viewportRef} />
+            <ThumbNav
+              controller={controller}
+              messageCount={messageCountForJump}
+              hidden={
+                isOpening ||
+                !revealed ||
+                messages.length === 0 ||
+                hasExtensionDialog ||
+                answerOpen ||
+                paletteOpen ||
+                inputOpen ||
+                commandResult !== null ||
+                modelPickerOpen ||
+                transcriptViewerOpen ||
+                sessionSettingsOpen ||
+                activeCompactPicker !== null ||
+                slashOpen
+              }
+            />
+          </Conversation>
+        </TranscriptActionsContext.Provider>
 
-          <ExtensionFeedback feedback={extensionFeedback} placement="aboveEditor" />
-        </>}
-        store={store}
-        fallbackModel={typeof summary?.model === "string" ? summary.model : null}
-        contextPercent={contextPercent ?? (summary ? getCtxPercent(summary) : null)}
-        onOpenUsage={openUsage}
-        onPrewarm={() => void controller.prewarm()}
-        // Forward the composer's tap-time session: the POST/abort must hit the
-        // conversation the user was looking at, not whatever is active when the
-        // async body runs (identical titles hide a mid-flight switch).
-        onSend={sendFromComposer}
-        onStop={runStop}
-        sessionPath={sessionPath}
-        onRunCommand={handleRunCommand}
-        onOpenPicker={handleOpenPicker}
-        sendMode={sendMode}
-        stopping={stopping}
-        sendBlockedReason={sendBlockedMessage}
-        onSendModeChange={(mode) => store.getState().setSendMode(mode)}
-        onSlashOpenChange={setSlashOpen}
-      />
-      </div>
-      <ExtensionFeedback feedback={extensionFeedback} placement="belowEditor" />
+        {messageActions.sheet}
+
+        {/* pan-y: a sideways drag in the composer edits text, never pages. */}
+        <div className="shrink-0 touch-pan-y">
+          <Composer
+            draftActionsRef={composerDraftActions}
+            extensionDraft={extensionFeedback.editorDraft}
+            onConsumeExtensionDraft={(id) => { if (sessionPath) controller.consumeEditorDraft(sessionPath, id); }}
+            controller={controller}
+            pendingSends={pendingSends}
+            busy={agentWorking}
+            sendAllowed={sendAllowed}
+            stopAllowed={stopAllowed}
+            runAction={canDeliverQueue && !stopping ? {
+              kind: "deliverQueue",
+              onClick: () => void runNativeControl("deliverQueue"),
+              pending: runPending === runVisit,
+            } : canResume && !interruption ? {
+              kind: "continue",
+              onClick: () => void runNativeControl("continue"),
+              pending: runPending === runVisit,
+            } : undefined}
+            onStopAndFork={canStopAndFork ? requestStopAndFork : undefined}
+            commands={commands}
+            canQueue={canQueue}
+            canInterrupt={canInterrupt}
+            onOpenModelPicker={() => setModelPickerOpen(true)}
+            onModelChanged={() => void controller.reloadHistory()}
+            // A turn a kill cut off, a waiting question and extension notices sit
+            // on the composer, where the eye already is, and float with it.
+            above={<>
+              <NotificationNudge store={store} />
+              {edit ? (
+                <div role="status" data-testid="edit-chip" className="mx-3 mb-1 flex shrink-0 items-center gap-2 rounded-xl bg-surface-1 py-1 pl-4 pr-1 text-meta text-muted-foreground">
+                  <span className="min-w-0 flex-1 truncate">Editing message{edit.prompt.parts.some((part) => part.kind === "image") ? " · photos kept" : ""}</span>
+                  <button type="button" aria-label="Cancel edit" data-testid="edit-chip-cancel" onClick={() => { composerDraftActions.current?.cancelEdit(edit.sessionPath); setEdit(null); }} className="relative flex size-8 shrink-0 items-center justify-center rounded-full after:absolute after:-inset-1.5 after:content-[''] active:bg-surface-3">
+                    <XIcon aria-hidden className="size-4" />
+                  </button>
+                </div>
+              ) : null}
+              {interruption && !agentWorking ? (
+                <InterruptedBanner
+                  interruption={interruption}
+                  canSend={canContinueInterrupted}
+                  onContinue={continueInterrupted}
+                  onDismiss={dismissInterrupted}
+                />
+              ) : null}
+              {agentsWorkingText ? (
+                <div role="status" data-testid="active-agents" className="mx-3 mb-1 flex min-h-10 shrink-0 items-center rounded-xl bg-surface-1 px-4 py-1 text-meta text-muted-foreground">
+                  {agentsWorkingText}
+                </div>
+              ) : !agentWorking && backgroundWork && dismissedBackgroundWork !== `${sessionPath ?? ""}:${backgroundWork}` ? (
+                <div role="status" data-testid="background-work" data-state={backgroundWork} className="mx-3 mb-1 flex shrink-0 items-center gap-2 rounded-xl bg-surface-1 py-1 pl-4 pr-1 text-meta text-muted-foreground">
+                  <span className="min-w-0 flex-1">
+                    {backgroundWork === "pending"
+                      ? "Background work is pending. This conversation may resume."
+                      : "Background work was pending. Its current status is unconfirmed."}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Dismiss"
+                    data-testid="background-work-dismiss"
+                    onClick={() => setDismissedBackgroundWork(`${sessionPath ?? ""}:${backgroundWork}`)}
+                    className="relative flex size-8 shrink-0 items-center justify-center rounded-full after:absolute after:-inset-1.5 after:content-[''] active:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <XIcon aria-hidden className="size-4" />
+                  </button>
+                </div>
+              ) : null}
+              <TrackStrip
+                sessionPath={sessionPath}
+                question={
+                  hasExtensionDialog || laptopAsk
+                    ? {
+                      onOpen: () => {
+                        // A question asked on your computer has no in-chat sheet;
+                        // the answer sheet is the one surface that can reply to it.
+                        if (!hasExtensionDialog) setAnswerOpen(true);
+                        else window.dispatchEvent(new CustomEvent("extension-dialog:show"));
+                      },
+                    }
+                    : null
+                }
+                compact={
+                  compaction.phase || compactOffer ? (
+                    <CompactPill
+                      phase={compaction.phase}
+                      offer={compactOffer}
+                      onCompact={() => openCompact()}
+                      onDismissOutcome={compaction.dismissOutcome}
+                    />
+                  ) : null
+                }
+              />
+
+              <ExtensionFeedback
+                feedback={
+                  // Hooks like `rsm-session-hygiene` call `ctx.ui.notify(text)` AND
+                  // return `{ message: { customType, content: text, display: true } }`
+                  // in the same event; drop any floating notice already recorded in the
+                  // transcript so the reader never gets the same hook note twice.
+                  extensionFeedback.notices.some((n) => messages.some((m) => m.customType !== undefined && m.text.trim() === n.message.trim()))
+                    ? {
+                      ...extensionFeedback,
+                      notices: extensionFeedback.notices.filter(
+                        (n) => !messages.some((m) => m.customType !== undefined && m.text.trim() === n.message.trim()),
+                      ),
+                    }
+                    : extensionFeedback
+                }
+                placement="aboveEditor"
+                onDismissNotice={(id) => store.getState().setExtensionFeedback((s) => dismissExtensionNotice(s, id))}
+                onDismissAllNotices={() => store.getState().setExtensionFeedback(dismissAllExtensionNotices)}
+                onDismissStatus={(key) => store.getState().setExtensionFeedback((s) => dismissExtensionStatus(s, key))}
+                onDismissWidget={(key) => store.getState().setExtensionFeedback((s) => dismissExtensionWidget(s, key))}
+                onExpireInfoNotices={() => store.getState().setExtensionFeedback((s) => expireExtensionNotices(s))}
+              />
+            </>}
+            below={
+              <ExtensionFeedback
+                feedback={extensionFeedback}
+                placement="belowEditor"
+                onDismissWidget={(key) => store.getState().setExtensionFeedback((s) => dismissExtensionWidget(s, key))}
+              />
+            }
+            store={store}
+            fallbackModel={typeof summary?.model === "string" ? summary.model : null}
+            contextPercent={contextPercent ?? (summary ? getCtxPercent(summary) : null)}
+            onOpenUsage={openUsage}
+            onPrewarm={() => void controller.prewarm()}
+            // Forward the composer's tap-time session: the POST/abort must hit the
+            // conversation the user was looking at, not whatever is active when the
+            // async body runs (identical titles hide a mid-flight switch).
+            onSend={sendFromComposer}
+            onStop={runStop}
+            sessionPath={sessionPath}
+            onRunCommand={handleRunCommand}
+            onOpenPicker={handleOpenPicker}
+            sendMode={sendMode}
+            stopping={stopping || (agentWorking && runPending === runVisit)}
+            sendBlockedReason={sendBlockedMessage}
+            onSendModeChange={(mode) => store.getState().setSendMode(mode)}
+            onSlashOpenChange={setSlashOpen}
+          />
+        </div>
+        {/* belowEditor widgets live inside Composer's `below` slot so `--composer-height` measures them and they never float beneath the composer card. */}
       </SessionPager>
+
+      <ConfirmDialog
+        open={forkConfirm?.visit === runVisit && forkConfirm.current()}
+        onOpenChange={(open) => { if (!open) setForkConfirm(null); }}
+        title="Stop and fork?"
+        description="This stops the current response and opens a copy of the conversation."
+        actions={
+          <>
+            <button type="button" className={ALERT_PRIMARY} data-testid="stop-and-fork-confirm" onClick={() => {
+              const confirm = forkConfirm;
+              setForkConfirm(null);
+              if (confirm?.visit === runVisit && confirm.current()) void forkConversation("stop", "/fork");
+            }}>
+              Stop and fork
+            </button>
+            <button type="button" className={ALERT_CANCEL} onClick={() => setForkConfirm(null)}>Cancel</button>
+          </>
+        }
+      />
 
       <ConfirmDialog
         open={planAskPath !== null && planAskPath === sessionPath}
@@ -2571,7 +2798,6 @@ export const ChatScreen = memo(function ChatScreen({
           sessionPath={sessionPath}
         />
       </LazyMount>
-      <CollabDialog controller={controller} onPendingChange={setHasCollab} />
       <ExtensionDialogSheet controller={controller} onPendingChange={setHasExtensionDialog} />
       <LazyMount open={inputOpen} onClose={() => setInputOpen(false)}>
         <LazyCommandInputSheet
@@ -2610,31 +2836,35 @@ export const ChatScreen = memo(function ChatScreen({
           }}
         />
       </LazyMount>
+      <LazyMount open={activeCompactPicker !== null} onClose={() => setCompactPicker(null)}>
+        <LazyCompactSheet
+          open={activeCompactPicker !== null}
+          onOpenChange={(open) => { if (!open) setCompactPicker(null); }}
+          sessionPath={sessionPath}
+          draft={activeCompactPicker?.draft}
+          busy={agentWorking || compacting}
+          onRun={(choice) => {
+            if (activeCompactPicker?.current()) void runCompaction(choice, () => setCompactPicker(null));
+          }}
+        />
+      </LazyMount>
       <LazyMount open={sessionSettingsOpen} onClose={() => setSessionSettingsOpen(false)}>
         <LazySessionSettingsSheet
           onStateChanged={store.getState().setSessionModel}
           sessionModelHint={sessionModel}
-          onNeedCollab={() => {
-            setSessionSettingsOpen(false);
-            setCollabOpen(true);
-          }}
           onOpenChange={setSessionSettingsOpen}
           open={sessionSettingsOpen}
           sessionPath={sessionPath}
           project={summary ? projectLabel(summary) : null}
+          cwd={cwd ?? undefined}
+          initialPage={settingsPage}
+          compactionEvidence={compactionEvidence}
           planMode={planOn}
           onSetPlanMode={setPlanMode}
           onOpenModelPicker={() => {
             setSessionSettingsOpen(false);
             setModelPickerOpen(true);
           }}
-        />
-      </LazyMount>
-      <LazyMount open={collabOpen} onClose={() => setCollabOpen(false)}>
-        <LazyCollabConnectSheet
-          onOpenChange={setCollabOpen}
-          open={collabOpen}
-          sessionPath={sessionPath}
         />
       </LazyMount>
       <LazyMount open={commandResult !== null} onClose={() => setCommandResult(null)}>
@@ -2655,7 +2885,7 @@ export const ChatScreen = memo(function ChatScreen({
           onSent={refreshQuestions}
           onOpenSession={() => {
             setAnswerOpen(false);
-            window.dispatchEvent(new CustomEvent("collab:show"));
+            window.dispatchEvent(new CustomEvent("extension-dialog:show"));
           }}
         />
       </LazyMount>

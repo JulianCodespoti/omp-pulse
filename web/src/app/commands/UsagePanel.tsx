@@ -18,17 +18,31 @@ import { groupByAccount, type UsageLimit, type UsageLimitsState } from "./usage-
 function LimitWindow({ provider, limit }: { provider: string; limit: UsageLimit }): JSX.Element {
   const percent = Math.min(100, Math.max(0, limit.percent));
   const rounded = Math.round(percent);
+  const creditText = limit.credits
+    ? `${limit.credits.used.toFixed(2)} credits used${limit.credits.remainingPercent === undefined ? "" : ` (${limit.credits.remainingPercent}% left)`}`
+    : undefined;
+  const detail = limit.expires
+    ? `Expires in ${limit.expires}`
+    : limit.resets
+      ? `Resets in ${limit.resets}`
+      : undefined;
   return (
-    <MeterBlock
-      label={limit.label}
-      valueText={`${rounded}%`}
-      detail={limit.resets ? `Resets in ${limit.resets}` : undefined}
-      detailMono={false}
-      percent={percent}
-      ariaLabel={`${provider} ${limit.label}: ${rounded}% used`}
-      testId="usage-limit"
-      className="px-4 py-3"
-    />
+    <div className="flex flex-col">
+      <MeterBlock
+        label={limit.label}
+        valueText={`${rounded}%`}
+        detail={detail}
+        detailMono={false}
+        percent={percent}
+        ariaLabel={`${provider} ${limit.label}: ${rounded}% used`}
+        testId="usage-limit"
+        className="px-4 py-3"
+      />
+      {creditText ? <span className="px-4 pb-2 text-meta tabular-nums text-muted-foreground">{creditText}</span> : null}
+      {limit.notes?.map((note, index) => (
+        <p key={index} className="px-4 pb-2 text-meta text-muted-foreground">{note}</p>
+      ))}
+    </div>
   );
 }
 
@@ -91,12 +105,17 @@ function Limits({ limits, onRetry }: { limits: UsageLimitsState; onRetry?: () =>
                 </div>
               ) : null}
               <div className="divide-y divide-hairline">
-                {group.limits.map((limit) => (
-                  <LimitWindow key={limit.label} provider={provider.name} limit={limit} />
+                {group.limits.map((limit, index) => (
+                  <LimitWindow key={index} provider={provider.name} limit={limit} />
                 ))}
               </div>
             </div>
           ))}
+          {provider.unparsedRows?.length ? (
+            <div className="space-y-1 px-4 py-2.5 text-meta text-muted-foreground">
+              {provider.unparsedRows.map((line, index) => <p key={index}>{line}</p>)}
+            </div>
+          ) : null}
         </RowGroup>
       ))}
     </div>

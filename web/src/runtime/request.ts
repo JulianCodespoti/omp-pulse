@@ -27,12 +27,12 @@ export function readRequestSignal(signal?: AbortSignal | null, timeoutMs = READ_
 }
 
 /** Every daemon request ends here, so each one is evidence about the link. */
-export async function fetchWithDeadline(input: string | URL, init: RequestInit = {}): Promise<Response> {
+export async function fetchWithDeadline(input: string | URL, init: RequestInit = {}, readTimeoutMs = READ_TIMEOUT_MS): Promise<Response> {
   const method = (init.method ?? "GET").toUpperCase();
   const read = method === "GET" || method === "HEAD";
   const slow = setTimeout(() => void probeLink(), SLOW_REQUEST_MS);
   try {
-    const response = await fetch(input, read ? { ...init, signal: readRequestSignal(init.signal) } : init);
+    const response = await fetch(input, read ? { ...init, signal: readRequestSignal(init.signal, readTimeoutMs) } : init);
     reportLinkResponse(response);
     return response;
   } catch (error) {

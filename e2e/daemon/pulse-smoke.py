@@ -549,10 +549,6 @@ async def main():
         r,
     )
 
-    # 9. collab attach negative path
-    r = api("POST", "/api/collab/attach", {"sessionPath": s0, "link": "not-a-collab-link!!"})
-    check("collab attach bogus link rejected", r.get("ok") is False and r.get("error"), r)
-
     # Seed two per-project session files independently of OMP availability.
     # Writing fixtures directly exercises the same indexed catalogue as a
     # desktop session without making a model call.

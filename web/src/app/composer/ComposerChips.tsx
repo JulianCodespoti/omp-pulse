@@ -90,6 +90,8 @@ export function ModelChip({
   if (!model || !onOpenModelPicker) return null;
   const choices = thinkingChoices(info);
   const level = held?.thinkingLevel && held.thinkingLevel !== "inherit" ? held.thinkingLevel : held?.effectiveThinkingLevel ?? "";
+  const name = shortModel(model);
+  const effort = level ? thinkingButtonLabel(level) : "";
   const label = modelChipLabel(model, level);
 
   // INVARIANT: a result only patches the store while its conversation is still
@@ -143,7 +145,12 @@ export function ModelChip({
           />
         }
       >
-        <span className="truncate">{label}</span>
+        <span className="min-w-0 truncate">{name || effort}</span>
+        {name && effort ? (
+          <span data-testid="composer-model-effort" className="shrink-0 text-muted-foreground">
+            {`· ${effort}`}
+          </span>
+        ) : null}
         <ChevronDownIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" sideOffset={10} className="w-72" data-testid="composer-model-menu">

@@ -118,14 +118,7 @@ test('actionable transient errors retain raw provider classification and their a
  assert.equal(f.destination(),'providers');assert.equal(f.f.calls.retry,0);assert.equal(f.f.calls.cancel,0);
 });
 
-test('ownership recovery opens real sharing help without adopting or replaying the retained send',async t=>{
- const f=await fixture(t,{error:'session_owned_by_terminal: session file is held open by another omp process'});
- await f.click('Sharing help');assert.equal(Boolean(f.w.document.querySelector('[data-testid="sharing-recovery"]')),true);
- assert.equal(Boolean(f.button('Copy sharing command')),true);assert.equal(f.f.calls.retry,0);assert.equal(f.f.calls.cancel,0);
- assert.equal(f.f.draft(),'Different unsent draft');
-});
-
-for(const phone of [false,true]) test(`protocol mismatch opens the host-correct update guide without reloading or sending (${phone?'phone':'remote'})`,async t=>{
+for(const phone of [false,true]) test(`missing computer protocol opens the computer update guide without reloading or sending (${phone?'phone':'remote'})`,async t=>{
  const f=await fixture(t,{phone}),opened=[];f.w.open=(...args)=>opened.push(args);
  await f.f.act(async()=>f.f.protocolMismatch());
  const banner=f.w.document.querySelector('[data-testid="app-banner"]');

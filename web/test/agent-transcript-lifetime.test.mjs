@@ -16,7 +16,7 @@ DaemonApi.prototype.getSubagents=async()=>({agents:[{id:'same',name:'Synthetic a
 DaemonApi.prototype.getSubagentMessages=(session,options,signal)=>new Promise((resolve,reject)=>requests.push({session,options,signal,resolve,reject}));
 DaemonApi.prototype.getDesktopAgentTranscript=()=>{throw new Error('RPC row must not call desktop transcript transport')};
 const rpcAuthority={owner:{kind:'child'},confidence:'confirmed',connection:'connected'};
-const state={messages:[],collabAgents:[],connection:'open',sessionAuthorities:{'/synthetic/a':rpcAuthority,'/synthetic/b':rpcAuthority}};const store={subscribe:()=>()=>{},getState:()=>state};
+const state={messages:[],liveAgents:[],connection:'open',sessionAuthorities:{'/synthetic/a':rpcAuthority,'/synthetic/b':rpcAuthority}};const store={subscribe:()=>()=>{},getState:()=>state};
 const hosts=[agentsTab.host({getStore:()=>store})];
 window.fixture={act,requests,intervals,mount:()=>agentsTab.mount({hosts})};
 `);

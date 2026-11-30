@@ -27,7 +27,7 @@ DaemonApi.prototype.getDesktopAgentRoster = (session, signal) => new Promise((re
   if (rosterMode && typeof rosterMode === 'object' && rosterMode.error) {
     const error = new Error('Synthetic passive roster unavailable'); error.code = rosterMode.error; reject(error); return;
   }
-  resolve({ ok: true, agents: rosterMode === 'mirror' ? store.getState().collabAgents : rosterMode, connectionId: 'synthetic-passive-connection' });
+  resolve({ ok: true, agents: rosterMode === 'mirror' ? store.getState().liveAgents : rosterMode, connectionId: 'synthetic-passive-connection' });
 });
 DaemonApi.prototype.getDesktopAgentTranscript = (session, id, fromByte, signal, expectedCreatedAt, expectedConnectionId) =>
   new Promise((resolve, reject) => requests.push({ session, id, fromByte, signal, expectedCreatedAt, expectedConnectionId, resolve, reject }));
@@ -49,7 +49,7 @@ DaemonApi.prototype.getSubagents = async (...args) => {
   if (Array.isArray(rpc)) return { agents: rpc };
   return { agents: [{ id: 'rpc-id', name: 'RPC worker', status: 'running' }] };
 };
-for (const method of ['getSubagentMessages', 'steerSubagent', 'cancelSubagent', 'collabAttach', 'prompt', 'abort', 'cancelTool']) {
+for (const method of ['getSubagentMessages', 'steerSubagent', 'cancelSubagent', 'prompt', 'abort', 'cancelTool']) {
   DaemonApi.prototype[method] = async (...args) => { calls.push({ method, args }); return {}; };
 }
 window.setInterval = (fn, ms) => { intervals.set(++timer, { fn, ms }); return timer; };
@@ -81,12 +81,12 @@ const taskMessage = (id, name = 'task') => ({
 });
 const rpcAuthority = (overrides = {}) => ({ daemonInstanceId: 'synthetic-daemon', bindingEpoch: 1, owner: { kind: 'child' }, confidence: 'confirmed', connection: 'connected', ...overrides });
 const rpcState = (overrides = {}) => ({ sessionPath: '/synthetic/a', connection: 'open', sessionAuthorities: { '/synthetic/a': rpcAuthority(), '/synthetic/b': rpcAuthority() }, ...overrides });
-const authority = bindingEpoch => ({ daemonInstanceId: 'synthetic-daemon', bindingEpoch, owner: { kind: 'collab' } });
+const authority = bindingEpoch => ({ daemonInstanceId: 'synthetic-daemon', bindingEpoch, owner: { kind: 'bridge' } });
 async function fixture(t, { rows = [agent()], rpc = 'owned', scan = [], messages = [], strict = false, state = {}, rosterMode = 'mirror', appearance = null } = {}) {
   const dom = createDomFixture(code), w = dom.window, f = w.fixture;
   w.TextEncoder = TextEncoder;
   w.Element.prototype.getAnimations = () => [];
-  w.HTMLElement.prototype.scrollTo = () => {};
+  w.HTMLElement.prototype.scrollTo = () => { };
   const resizeObservers = new Set();
   w.ResizeObserver = class {
     constructor(callback) { this.callback = callback; this.targets = new Set(); resizeObservers.add(this); }
@@ -103,8 +103,8 @@ async function fixture(t, { rows = [agent()], rpc = 'owned', scan = [], messages
   // through its row and sheet. The default Summary mode draws the same calls as
   // rail chips over the same callState and sheet (work-rail.test.mjs).
   w.localStorage.setItem('omp-appearance', JSON.stringify(appearance ?? { toolCalls: 'grouped' }));
-  f.store.setState({ collabAgents: rows, messages, ...state });
-  f.otherStore.setState({ collabAgents: rows, messages, ...state });
+  f.store.setState({ liveAgents: rows, messages, ...state });
+  f.otherStore.setState({ liveAgents: rows, messages, ...state });
   let mounted, unmounted = false;
   await f.act(async () => { mounted = f.mount(strict); });
   const unmount = async () => { if (!unmounted) { unmounted = true; await f.act(async () => mounted.unmount()); } };
@@ -146,7 +146,7 @@ async function fixture(t, { rows = [agent()], rpc = 'owned', scan = [], messages
     click: (id = 'agent-one') => f.act(async () => { const b = button(id); assert.ok(b, `Conversation row for ${id}`); assert.equal(roster().hidden, false); b.click(); }),
     back: () => clickButton('button[aria-label="Back to agents"]'),
     render: (...args) => f.act(async () => mounted.render(...args)),
-    setRows: rows => f.act(async () => f.store.setState({ collabAgents: rows })),
+    setRows: rows => f.act(async () => f.store.setState({ liveAgents: rows })),
     setState: patch => f.act(async () => f.store.setState(patch)),
     tick: () => f.act(async () => { for (const { fn, ms } of [...f.intervals.values()]) if (ms === 3000) fn(); }),
     respond: async (index, entries) => {
@@ -166,12 +166,14 @@ async function fixture(t, { rows = [agent()], rpc = 'owned', scan = [], messages
 }
 
 for (const rpc of ['owned', 'empty']) test(`${rpc}: desktop roster is flat, qualified and never asks generic RPC`, async t => {
-  const f = await fixture(t, { rpc, rows: [
-    agent({ id: 'idle', status: 'idle' }), agent({ id: 'aborted', status: 'aborted' }),
-    agent({ id: 'unknown', status: 'invented-status' }), agent({ id: 'running' }),
-    agent({ id: 'parked', status: 'parked' }), agent({ id: 'host', kind: 'main' }),
-  ] });
-  assert.deepEqual(f.rowButtons().map(b => b.dataset.desktopAgent), ['idle', 'aborted', 'unknown', 'running', 'parked']);
+  const f = await fixture(t, {
+    rpc, rows: [
+      agent({ id: 'idle', status: 'idle' }), agent({ id: 'aborted', status: 'aborted' }),
+      agent({ id: 'unknown', status: 'invented-status' }), agent({ id: 'first-running' }),
+      agent({ id: 'parked', status: 'parked' }), agent({ id: 'second-running' }), agent({ id: 'host', kind: 'main' }),
+    ]
+  });
+  assert.deepEqual(f.rowButtons().map(b => b.dataset.desktopAgent), ['first-running', 'second-running', 'idle', 'aborted', 'unknown', 'parked']);
   assert.doesNotMatch(f.text(), /Last received from the desktop|Status may have changed/);
   assert.equal(f.w.document.querySelector('details, summary') === null, true, 'No replacement disclosure clutter in the roster');
   assert.doesNotMatch(f.text(), /Running now|Live from|live ·|invented-status|Parent ID|Last activity|Created/);
@@ -220,11 +222,14 @@ test('RPC lifecycle states are neutral; only explicit input waits need attention
     ['needs input', 'Needs you', 'needsYou', 'attention'],
     ['running', 'Running', 'working', 'live'],
     ['completed', 'Done', 'done', undefined],
+    ['starting', 'Running', 'working', 'live'],
   ];
   const f = await fixture(t, {
     rows: [], state: rpcState(), rosterMode: { error: 'host_unavailable' },
     rpc: statuses.map(([status], index) => ({ id: `rpc-${index}`, name: `Worker ${index}`, status })),
   });
+  assert.deepEqual([...f.roster().querySelectorAll('[data-rpc-agent]')].map(row => row.dataset.rpcAgent),
+    [8, 10, 0, 1, 2, 3, 4, 5, 6, 7, 9].map(index => `rpc-${index}`));
   for (const [index, [, label, state, ring]] of statuses.entries()) {
     const row = f.w.document.querySelector(`button[data-rpc-agent="rpc-${index}"]`);
     assert.ok(row, `RPC row ${index}`);
@@ -240,6 +245,26 @@ test('RPC lifecycle states are neutral; only explicit input waits need attention
       await f.back();
     }
   }
+});
+
+test('running transcript spawns lead the merged roster; the others remain newest first', async t => {
+  const spawn = (id, name, status) => ({
+    id, role: 'assistant', parts: [{
+      kind: 'tool', name: 'task', callId: id, state: 'ok', endedAt: Date.now(),
+      args: { tasks: [{ name }] }, agents: [{ id: name, status }],
+    }],
+  });
+  const f = await fixture(t, {
+    rows: [], scan: [{ callId: 'old-scan', name: 'Older scan' }],
+    messages: [
+      spawn('older-run', 'Older running', 'running'),
+      spawn('older-done', 'Older finished', 'completed'),
+      spawn('newer-run', 'Newer running', 'running'),
+      spawn('newer-done', 'Newer finished', 'completed'),
+    ],
+  });
+  assert.deepEqual([...f.roster().querySelectorAll('button[data-slot="row"] span[title]')].map(name => name.title),
+    ['Newer running', 'Older running', 'Newer finished', 'Older finished', 'Older scan']);
 });
 
 test('whole row opens real normalized user/assistant messages and a tool call with its arguments and output', async t => {
@@ -258,10 +283,14 @@ test('whole row opens real normalized user/assistant messages and a tool call wi
   assert.equal(request.expectedConnectionId, 'synthetic-passive-connection', 'the first transcript read is bound to its passive roster connection');
   await f.respond(0, [
     entry('user-entry', 'Please inspect the child code', 'user'),
-    { type: 'message', id: 'assistant-entry', message: { role: 'assistant', content: [
-      { type: 'text', text: 'I found the child-specific result' },
-      { type: 'toolCall', id: 'inspect-call', name: 'inspect_widget', arguments: { target: 'child-only-widget', mode: 'full-inspection' } },
-    ] } },
+    {
+      type: 'message', id: 'assistant-entry', message: {
+        role: 'assistant', content: [
+          { type: 'text', text: 'I found the child-specific result' },
+          { type: 'toolCall', id: 'inspect-call', name: 'inspect_widget', arguments: { target: 'child-only-widget', mode: 'full-inspection' } },
+        ]
+      }
+    },
     { type: 'message', id: 'result-entry', message: { role: 'toolResult', toolCallId: 'inspect-call', content: [{ type: 'text', text: 'CHILD TOOL OUTPUT 42' }] } },
   ]);
   assert.deepEqual(f.lines(), ['Please inspect the child code', 'I found the child-specific result']);
@@ -286,10 +315,12 @@ test('conversation stays read only with failed parent queue, Bash and ask tool r
   assert.equal(queued.length, 1); assert.equal(queued[0].state, 'failed');
   await f.click();
   await f.respond(0, [entry('queued-lookalike', 'same text as parent queue', 'user'), {
-    type: 'message', id: 'calls', message: { role: 'assistant', content: [
-      { type: 'toolCall', id: 'bash-running', name: 'bash', arguments: { command: 'echo child-command' } },
-      { type: 'toolCall', id: 'question', name: 'ask', arguments: { question: 'Pick one', options: ['Alpha', 'Beta'] } },
-    ] },
+    type: 'message', id: 'calls', message: {
+      role: 'assistant', content: [
+        { type: 'toolCall', id: 'bash-running', name: 'bash', arguments: { command: 'echo child-command' } },
+        { type: 'toolCall', id: 'question', name: 'ask', arguments: { question: 'Pick one', options: ['Alpha', 'Beta'] } },
+      ]
+    },
   }]);
   const sheetLabels = [];
   for (const row of f.toolRows()) {
@@ -371,7 +402,7 @@ test('native Back leaves the conversation before dismissing the workspace', asyn
   assert.equal(f.workspace(), 'agents');
 });
 
-for (const transition of ['Back', 'close intent', 'close/reopen', 'session', 'controller', 'connection source', 'binding epoch', 'daemon instance', 'createdAt', 'removal', 'session-file availability']) {
+for (const transition of ['Back', 'close intent', 'close/reopen', 'session', 'controller', 'binding epoch', 'daemon instance', 'createdAt', 'removal', 'session-file availability']) {
   for (const completion of ['success', 'error']) test(`${transition} invalidates a pending desktop ${completion}, including same-ID reuse`, async t => {
     const f = await fixture(t, { state: { sessionAuthorities: { '/synthetic/a': authority(1) } } });
     await f.click(); const old = f.requests[0];
@@ -385,7 +416,6 @@ for (const transition of ['Back', 'close intent', 'close/reopen', 'session', 'co
     } else if (transition === 'close/reopen') { await f.render(false); await f.render(true); }
     else if (transition === 'session') await f.render(true, '/synthetic/b');
     else if (transition === 'controller') await f.render(true, '/synthetic/a', true);
-    else if (transition === 'connection source') await f.setState({ collabAttached: true });
     else if (transition === 'binding epoch') await f.setState({ sessionAuthorities: { '/synthetic/a': authority(2) } });
     else if (transition === 'daemon instance') await f.setState({ sessionAuthorities: { '/synthetic/a': { ...authority(1), daemonInstanceId: 'replacement-daemon' } } });
     else if (transition === 'createdAt') await f.setRows([agent({ createdAt: agent().createdAt + 1 })]);
@@ -410,7 +440,7 @@ for (const transition of ['Back', 'close intent', 'close/reopen', 'session', 'co
 test('switching source from desktop to RPC discards the desktop conversation', async t => {
   const f = await fixture(t, { rpc: 'agents' }); await f.click();
   f.configureRoster({ error: 'host_unavailable' });
-  await f.setState({ collabAgents: [], ...rpcState() });
+  await f.setState({ liveAgents: [], ...rpcState() });
   assert.equal(f.transcript() === null, true); assert.equal(f.requests[0].signal.aborted, true);
   assert.ok(f.w.document.querySelector('button[data-rpc-agent="rpc-id"]'));
   await f.respond(0, [entry('old', 'desktop stale')]); assert.equal(f.transcript() === null, true);
@@ -419,10 +449,14 @@ test('switching source from desktop to RPC discards the desktop conversation', a
 test('status and name updates retain content, cursor, an open tool sheet and conversation scroll', async t => {
   // Default Summary mode: the running→idle flip below settles the turn, and the open tool sheet must survive it (useLiveWhileSheetOpen).
   const f = await fixture(t); const row = f.button('agent-one'); await f.click();
-  const initialCursor = await f.respond(0, [{ type: 'message', id: 'stable', message: { role: 'assistant', content: [
-    { type: 'text', text: 'keep this conversation' },
-    { type: 'toolCall', id: 'keep-tool', name: 'inspect_widget', arguments: { mode: 'keep-open' } },
-  ] } }]);
+  const initialCursor = await f.respond(0, [{
+    type: 'message', id: 'stable', message: {
+      role: 'assistant', content: [
+        { type: 'text', text: 'keep this conversation' },
+        { type: 'toolCall', id: 'keep-tool', name: 'inspect_widget', arguments: { mode: 'keep-open' } },
+      ]
+    }
+  }]);
   await f.openTool(f.toolRows()[0]); const sheet = f.sheet(); assert.ok(sheet, 'tool sheet');
   const panel = f.transcript(), viewport = f.roster().closest('[data-slot="scroll-area-viewport"]'); viewport.scrollTop = 194;
   await f.setRows([agent({ status: 'idle', displayName: 'Updated worker name', lastActivity: Date.now() })]);
@@ -493,7 +527,7 @@ test('run info shows the agent model, reasoning and newest context, not the pare
 for (const [owner, confidence] of [['none', 'inferred'], ['bridge', 'confirmed']]) for (const scan of [[], [{ callId: 'recorded', name: 'Historic task' }]]) test(`${owner === 'none' ? 'idle phone' : 'desktop-bridged'} session with ${scan.length ? 'recorded tasks' : 'no tasks'} is not a reconnect error`, async t => {
   const idle = rpcAuthority({ owner: { kind: owner }, confidence });
   const f = await fixture(t, { rows: [], scan, rosterMode: { error: 'host_unavailable' }, state: rpcState({ sessionAuthorities: { '/synthetic/a': idle } }) });
-  await f.act(async () => {});
+  await f.act(async () => { });
   assert.equal(f.roster().querySelector('[data-slot="notice"]'), null, 'no error notice');
   assert.doesNotMatch(f.text(), /Reconnect|Retry/);
   if (scan.length) assert.match(f.text(), /Historic task/);
@@ -549,10 +583,14 @@ test('StrictMode effect replay aborts obsolete reads and only current results be
 
 test('a missing tool result is explicitly unknown without a live clock, shimmer or Stop, then resolves on a later page', async t => {
   const f = await fixture(t); await f.click();
-  await f.respond(0, [{ type: 'message', id: 'unknown-result', timestamp: new Date().toISOString(), message: { role: 'assistant', content: [
-    { type: 'toolCall', id: 'unknown-bash', name: 'bash', arguments: { command: 'echo pending-result' } },
-    { type: 'toolCall', id: 'unknown-generic', name: 'inspect_widget', arguments: { target: 'pending-widget' } },
-  ] } }]);
+  await f.respond(0, [{
+    type: 'message', id: 'unknown-result', timestamp: new Date().toISOString(), message: {
+      role: 'assistant', content: [
+        { type: 'toolCall', id: 'unknown-bash', name: 'bash', arguments: { command: 'echo pending-result' } },
+        { type: 'toolCall', id: 'unknown-generic', name: 'inspect_widget', arguments: { target: 'pending-widget' } },
+      ]
+    }
+  }]);
   const rows = f.toolRows();
   assert.equal(rows.length, 2);
   for (const row of rows) {
@@ -647,9 +685,13 @@ test('the newest assistant text stays expanded even after later user and tool-on
   await f.respond(0, [
     entry('earlier-long-reply', earlier), entry('latest-long-reply', latest),
     entry('later-user', 'A later user instruction', 'user'),
-    { type: 'message', id: 'later-tool-only', message: { role: 'assistant', content: [
-      { type: 'toolCall', id: 'later-tool', name: 'inspect_widget', arguments: { target: 'widget' } },
-    ] } },
+    {
+      type: 'message', id: 'later-tool-only', message: {
+        role: 'assistant', content: [
+          { type: 'toolCall', id: 'later-tool', name: 'inspect_widget', arguments: { target: 'widget' } },
+        ]
+      }
+    },
   ]);
   const earlierArticle = f.transcript().querySelector('[data-agent-message="earlier-long-reply"]');
   const latestArticle = f.transcript().querySelector('[data-agent-message="latest-long-reply"]');
@@ -677,10 +719,14 @@ test('the shared viewport follows latest content and reflow only while the user 
   });
   const scroll = value => f.act(async () => { viewport.scrollTop = value; viewport.dispatchEvent(new f.w.Event('scroll')); });
   await f.click(); height = 1200;
-  await f.respond(0, [{ type: 'message', id: 'initial-scroll', message: { role: 'assistant', content: [
-    { type: 'text', text: 'initial conversation content ' + 'earlier reply '.repeat(160) },
-    { type: 'toolCall', id: 'scroll-inspection', name: 'inspect_widget', arguments: { target: 'scroll-anchor' } },
-  ] } }]);
+  await f.respond(0, [{
+    type: 'message', id: 'initial-scroll', message: {
+      role: 'assistant', content: [
+        { type: 'text', text: 'initial conversation content ' + 'earlier reply '.repeat(160) },
+        { type: 'toolCall', id: 'scroll-inspection', name: 'inspect_widget', arguments: { target: 'scroll-anchor' } },
+      ]
+    }
+  }]);
   assert.equal(viewport.scrollTop, 700, 'initial read opens at the latest content');
   assert.equal(f.transcript().closest('[data-slot="scroll-area-viewport"]') === viewport, true, 'the tab owns the only scroller');
   await f.tick(); height = 1800; await f.respond(1, [entry('followed-tail', 'new tail while following')]);
@@ -797,7 +843,6 @@ for (const [label, state, rows] of [
   ['connecting client', rpcState({ connection: 'connecting' }), []],
   ['inferred child ownership', rpcState({ sessionAuthorities: { '/synthetic/a': rpcAuthority({ confidence: 'inferred' }) } }), []],
   ['reconnecting child authority', rpcState({ sessionAuthorities: { '/synthetic/a': rpcAuthority({ connection: 'reconnecting' }) } }), []],
-  ['collab owner', rpcState({ sessionAuthorities: { '/synthetic/a': rpcAuthority({ owner: { kind: 'collab' } }) } }), []],
   ['bridge owner', rpcState({ sessionAuthorities: { '/synthetic/a': rpcAuthority({ owner: { kind: 'bridge' } }) } }), []],
   ['foreign owner', rpcState({ sessionAuthorities: { '/synthetic/a': rpcAuthority({ owner: { kind: 'foreign' } }) } }), []],
   ['known desktop rows', rpcState(), [agent()]],
@@ -928,9 +973,13 @@ for (const [name, neutralLabel, completedLabel] of [
   ['edit', 'Edit', 'Edited'], ['apply_patch', 'Edit', 'Edited'],
 ]) test(`passive ${name} call stays neutral until its actual file result attaches`, async t => {
   const f = await fixture(t); await f.click();
-  await f.respond(0, [{ type: 'message', id: 'file-request', message: { role: 'assistant', content: [
-    { type: 'toolCall', id: 'file-call', name, arguments: { path: '/synthetic/requested-file.ts', content: 'requested content' } },
-  ] } }]);
+  await f.respond(0, [{
+    type: 'message', id: 'file-request', message: {
+      role: 'assistant', content: [
+        { type: 'toolCall', id: 'file-call', name, arguments: { path: '/synthetic/requested-file.ts', content: 'requested content' } },
+      ]
+    }
+  }]);
   const [row] = f.toolRows();
   assert.ok(row.textContent.startsWith(neutralLabel + ' '), row.textContent); assert.equal(row.dataset.state, 'ok');
   assert.doesNotMatch(row.textContent, /\b(?:Read|Wrote|Edited|Reading|Writing|Editing)\b/);
@@ -938,9 +987,11 @@ for (const [name, neutralLabel, completedLabel] of [
   assert.match(f.sheet().textContent, /This transcript has no result for this call\./);
   assert.doesNotMatch(f.sheet().textContent, /\b(?:Wrote|Edited|Reading|Writing|Editing)\b/);
   await f.closeTool();
-  await f.tick(); await f.respond(1, [{ type: 'message', id: 'file-result', message: {
-    role: 'toolResult', toolCallId: 'file-call', content: [{ type: 'text', text: `Actual ${name} result payload` }],
-  } }]);
+  await f.tick(); await f.respond(1, [{
+    type: 'message', id: 'file-result', message: {
+      role: 'toolResult', toolCallId: 'file-call', content: [{ type: 'text', text: `Actual ${name} result payload` }],
+    }
+  }]);
   assert.ok(f.toolRows()[0].textContent.startsWith(completedLabel + ' '), f.toolRows()[0].textContent);
   await f.openTool(f.toolRows()[0]);
   assert.doesNotMatch(f.sheet().textContent, /no result for this call/);
@@ -949,9 +1000,13 @@ for (const [name, neutralLabel, completedLabel] of [
 
 test('passive file requests do not promote an optimistic intent into a completed write', async t => {
   const f = await fixture(t); await f.click();
-  await f.respond(0, [{ type: 'message', id: 'intent-request', message: { role: 'assistant', content: [
-    { type: 'toolCall', id: 'intent-call', name: 'write', arguments: { path: '/synthetic/file.ts' }, intent: 'Wrote and finished the requested changes' },
-  ] } }]);
+  await f.respond(0, [{
+    type: 'message', id: 'intent-request', message: {
+      role: 'assistant', content: [
+        { type: 'toolCall', id: 'intent-call', name: 'write', arguments: { path: '/synthetic/file.ts' }, intent: 'Wrote and finished the requested changes' },
+      ]
+    }
+  }]);
   const [row] = f.toolRows();
   assert.match(row.textContent, /^Write /); assert.doesNotMatch(row.textContent, /Wrote|finished/);
   await f.openTool(row);
@@ -960,9 +1015,13 @@ test('passive file requests do not promote an optimistic intent into a completed
 
 test('passive search never invents no matches before a recorded result confirms it', async t => {
   const f = await fixture(t); await f.click();
-  await f.respond(0, [{ type: 'message', id: 'search-request', message: { role: 'assistant', content: [
-    { type: 'toolCall', id: 'search-call', name: 'grep', arguments: { pattern: 'needle', path: 'src' } },
-  ] } }]);
+  await f.respond(0, [{
+    type: 'message', id: 'search-request', message: {
+      role: 'assistant', content: [
+        { type: 'toolCall', id: 'search-call', name: 'grep', arguments: { pattern: 'needle', path: 'src' } },
+      ]
+    }
+  }]);
   const [row] = f.toolRows();
   assert.match(row.textContent, /^Search /); assert.doesNotMatch(row.textContent, /Searched|Searching/);
   await f.openTool(row);
@@ -970,9 +1029,11 @@ test('passive search never invents no matches before a recorded result confirms 
   assert.match(detail().textContent, /This transcript has no result for this call\./);
   assert.doesNotMatch(detail().textContent, /no matches|0 matches/i);
   assert.equal(detail().querySelector('[data-testid="search-result-summary"]') === null, true);
-  await f.tick(); await f.respond(1, [{ type: 'message', id: 'search-result', message: {
-    role: 'toolResult', toolCallId: 'search-call', content: [{ type: 'text', text: 'No matches found' }],
-  } }]);
+  await f.tick(); await f.respond(1, [{
+    type: 'message', id: 'search-result', message: {
+      role: 'toolResult', toolCallId: 'search-call', content: [{ type: 'text', text: 'No matches found' }],
+    }
+  }]);
   assert.match(f.toolRows()[0].textContent, /^Searched /);
   assert.match(detail().textContent, /No matches for/); assert.doesNotMatch(detail().textContent, /no result for this call/);
 });
@@ -982,9 +1043,13 @@ for (const [name, args, neutral] of [
   ['python', { code: 'print(42)' }, /^Code/],
 ]) test(`passive ${name} without a result avoids completed or live summary defaults`, async t => {
   const f = await fixture(t); await f.click();
-  await f.respond(0, [{ type: 'message', id: 'neutral-request', message: { role: 'assistant', content: [
-    { type: 'toolCall', id: 'neutral-call', name, arguments: args },
-  ] } }]);
+  await f.respond(0, [{
+    type: 'message', id: 'neutral-request', message: {
+      role: 'assistant', content: [
+        { type: 'toolCall', id: 'neutral-call', name, arguments: args },
+      ]
+    }
+  }]);
   const [row] = f.toolRows();
   assert.match(row.textContent, neutral);
   // The row carries the bare command; the state word is screen-reader text.
@@ -993,9 +1058,11 @@ for (const [name, args, neutral] of [
   assert.doesNotMatch(f.sheet().textContent, /\bRan\b|Running code|Running command/);
   assert.equal(f.sheet().querySelector('[data-testid="stop-command"]') === null, true);
   await f.closeTool();
-  await f.tick(); await f.respond(1, [{ type: 'message', id: 'neutral-result', message: {
-    role: 'toolResult', toolCallId: 'neutral-call', content: [{ type: 'text', text: 'confirmed tool output' }],
-  } }]);
+  await f.tick(); await f.respond(1, [{
+    type: 'message', id: 'neutral-result', message: {
+      role: 'toolResult', toolCallId: 'neutral-call', content: [{ type: 'text', text: 'confirmed tool output' }],
+    }
+  }]);
   if (name === 'bash') assert.match(f.toolRows()[0].textContent, /^Ran /);
   await f.openTool(f.toolRows()[0]);
   assert.match(f.sheet().textContent, /confirmed tool output/);
@@ -1003,16 +1070,18 @@ for (const [name, args, neutral] of [
 
 test('normal chat keeps live and completed File, Bash, Search and Generic labels without the passive flag', async t => {
   const dom = createDomFixture(code), w = dom.window, f = w.fixture;
-  w.TextEncoder = TextEncoder; w.Element.prototype.getAnimations = () => []; w.HTMLElement.prototype.scrollTo = () => {};
+  w.TextEncoder = TextEncoder; w.Element.prototype.getAnimations = () => []; w.HTMLElement.prototype.scrollTo = () => { };
   w.localStorage.setItem('omp-appearance', JSON.stringify({ toolCalls: 'grouped' })); // rows, as in fixture()
   const names = ['read', 'write', 'edit', 'apply_patch', 'bash', 'grep', 'python'];
   const args = name => name === 'bash' ? { command: 'echo normal-command' }
     : name === 'grep' ? { pattern: 'needle', path: 'src' }
-    : name === 'python' ? { code: 'print(42)' } : { path: '/synthetic/normal.ts' };
-  const message = state => ({ id: 'normal-tools', role: 'assistant', text: '', parts: names.map((name, index) => ({
-    kind: 'tool', callId: 'normal-' + index, name, args: args(name), state,
-    ...(state === 'ok' ? { output: name === 'grep' ? 'No matches found' : 'confirmed normal output' } : {}),
-  })) });
+      : name === 'python' ? { code: 'print(42)' } : { path: '/synthetic/normal.ts' };
+  const message = state => ({
+    id: 'normal-tools', role: 'assistant', text: '', parts: names.map((name, index) => ({
+      kind: 'tool', callId: 'normal-' + index, name, args: args(name), state,
+      ...(state === 'ok' ? { output: name === 'grep' ? 'No matches found' : 'confirmed normal output' } : {}),
+    }))
+  });
   let mounted;
   await f.act(async () => { mounted = f.mountNormal(message('running'), { toolsLive: true, sessionPath: '/synthetic/normal' }); });
   t.after(async () => { try { await f.act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
@@ -1036,76 +1105,76 @@ test('normal chat keeps live and completed File, Bash, Search and Generic labels
 });
 
 for (const status of ['running', 'idle', 'parked']) test(`direct desktop follow-up preserves ${status} agent identity and fences same-turn duplicate taps`, async t => {
-  const f = await fixture(t, { rows: [agent({status})], state: rpcState({sessionAuthorities:{'/synthetic/a':rpcAuthority({owner:{kind:'bridge'}})}}) });
+  const f = await fixture(t, { rows: [agent({ status })], state: rpcState({ sessionAuthorities: { '/synthetic/a': rpcAuthority({ owner: { kind: 'bridge' } }) } }) });
   await f.click();
-  assert.equal(f.replyReads.length,1);
-  assert.equal(f.replyReads[0].target.agentId,'agent-one');
-  assert.equal(f.replyReads[0].target.expectedCreatedAt,agent().createdAt);
-  assert.equal(f.replyReads[0].target.expectedConnectionId,'synthetic-passive-connection');
-  assert.equal(f.replyReads[0].target.bindingEpoch,1);
-  await f.act(async()=>f.replyReads[0].resolve({available:true}));
-  const input=f.w.document.querySelector('[data-testid="desktop-agent-reply"] textarea');
-  await f.act(async()=>{
-    Object.getOwnPropertyDescriptor(f.w.HTMLTextAreaElement.prototype,'value').set.call(input,'Please review the second patch');
-    input.dispatchEvent(new f.w.Event('input',{bubbles:true}));
+  assert.equal(f.replyReads.length, 1);
+  assert.equal(f.replyReads[0].target.agentId, 'agent-one');
+  assert.equal(f.replyReads[0].target.expectedCreatedAt, agent().createdAt);
+  assert.equal(f.replyReads[0].target.expectedConnectionId, 'synthetic-passive-connection');
+  assert.equal(f.replyReads[0].target.bindingEpoch, 1);
+  await f.act(async () => f.replyReads[0].resolve({ available: true }));
+  const input = f.w.document.querySelector('[data-testid="desktop-agent-reply"] textarea');
+  await f.act(async () => {
+    Object.getOwnPropertyDescriptor(f.w.HTMLTextAreaElement.prototype, 'value').set.call(input, 'Please review the second patch');
+    input.dispatchEvent(new f.w.Event('input', { bubbles: true }));
   });
-  await f.act(async()=>{
-    const send=f.w.document.querySelector('[data-testid="desktop-agent-reply-send"]');
-    send.click();send.click();
+  await f.act(async () => {
+    const send = f.w.document.querySelector('[data-testid="desktop-agent-reply-send"]');
+    send.click(); send.click();
   });
-  assert.equal(f.replyWrites.length,1);
-  assert.equal(f.replyWrites[0].text,'Please review the second patch');
-  assert.equal(f.calls.length,0,'no parent prompt, child steering, attach or restart');
-  await f.act(async()=>f.replyWrites[0].resolve({delivery:'handoff'}));
-  assert.match(f.text(),/Handed to the desktop connection/);
-  assert.equal(input.value,'Please review the second patch');
+  assert.equal(f.replyWrites.length, 1);
+  assert.equal(f.replyWrites[0].text, 'Please review the second patch');
+  assert.equal(f.calls.length, 0, 'no parent prompt, child steering, attach or restart');
+  await f.act(async () => f.replyWrites[0].resolve({ delivery: 'handoff' }));
+  assert.match(f.text(), /Handed to the desktop connection/);
+  assert.equal(input.value, 'Please review the second patch');
 });
 
-for (const change of ['back','binding','replacement','stopped']) test(`direct follow-up ignores stale availability after ${change}`, async t=>{
-  const state=rpcState({sessionAuthorities:{'/synthetic/a':rpcAuthority({owner:{kind:'collab'}})}});
-  const f=await fixture(t,{state});await f.click();
-  const read=f.replyReads[0];assert.ok(read);
-  if(change==='back')await f.back();
-  if(change==='binding')await f.setState({sessionAuthorities:{'/synthetic/a':rpcAuthority({bindingEpoch:2,owner:{kind:'collab'}})}});
-  if(change==='replacement')await f.setRows([agent({createdAt:agent().createdAt+1})]);
-  if(change==='stopped')await f.setRows([agent({status:'aborted'})]);
-  assert.equal(read.signal.aborted,true);
-  await f.act(async()=>read.resolve({available:true}));
-  assert.equal(f.w.document.querySelector('[data-testid="desktop-agent-reply-send"]'),null);
-  assert.equal(f.replyWrites.length,0);
+for (const change of ['back', 'binding', 'replacement', 'stopped']) test(`direct follow-up ignores stale availability after ${change}`, async t => {
+  const state = rpcState({ sessionAuthorities: { '/synthetic/a': rpcAuthority({ owner: { kind: 'bridge' } }) } });
+  const f = await fixture(t, { state }); await f.click();
+  const read = f.replyReads[0]; assert.ok(read);
+  if (change === 'back') await f.back();
+  if (change === 'binding') await f.setState({ sessionAuthorities: { '/synthetic/a': rpcAuthority({ bindingEpoch: 2, owner: { kind: 'bridge' } }) } });
+  if (change === 'replacement') await f.setRows([agent({ createdAt: agent().createdAt + 1 })]);
+  if (change === 'stopped') await f.setRows([agent({ status: 'aborted' })]);
+  assert.equal(read.signal.aborted, true);
+  await f.act(async () => read.resolve({ available: true }));
+  assert.equal(f.w.document.querySelector('[data-testid="desktop-agent-reply-send"]'), null);
+  assert.equal(f.replyWrites.length, 0);
 });
 
-for(const status of [409,504])test(`desktop follow-up ${status} preserves text without automatic retry`,async t=>{
-  const state=rpcState({sessionAuthorities:{'/synthetic/a':rpcAuthority({owner:{kind:'collab'}})}});
-  const f=await fixture(t,{state});await f.click();
-  await f.act(async()=>f.replyReads[0].resolve({available:true}));
-  const input=f.w.document.querySelector('[data-testid="desktop-agent-reply"] textarea');
-  await f.act(async()=>{
-    Object.getOwnPropertyDescriptor(f.w.HTMLTextAreaElement.prototype,'value').set.call(input,'Keep this reply');
-    input.dispatchEvent(new f.w.Event('input',{bubbles:true}));
+for (const status of [409, 504]) test(`desktop follow-up ${status} preserves text without automatic retry`, async t => {
+  const state = rpcState({ sessionAuthorities: { '/synthetic/a': rpcAuthority({ owner: { kind: 'bridge' } }) } });
+  const f = await fixture(t, { state }); await f.click();
+  await f.act(async () => f.replyReads[0].resolve({ available: true }));
+  const input = f.w.document.querySelector('[data-testid="desktop-agent-reply"] textarea');
+  await f.act(async () => {
+    Object.getOwnPropertyDescriptor(f.w.HTMLTextAreaElement.prototype, 'value').set.call(input, 'Keep this reply');
+    input.dispatchEvent(new f.w.Event('input', { bubbles: true }));
   });
   await f.clickButton('[data-testid="desktop-agent-reply-send"]');
-  await f.act(async()=>{const error=new f.w.Error('Synthetic refusal');error.status=status;f.replyWrites[0].reject(error)});
-  assert.equal(input.value,'Keep this reply');assert.equal(input.disabled,true);
-  if(status===504)assert.match(f.text(),/Delivery is unconfirmed/);
+  await f.act(async () => { const error = new f.w.Error('Synthetic refusal'); error.status = status; f.replyWrites[0].reject(error) });
+  assert.equal(input.value, 'Keep this reply'); assert.equal(input.disabled, true);
+  if (status === 504) assert.match(f.text(), /Delivery is unconfirmed/);
   await f.clickButton('[data-testid="desktop-agent-reply-send"]');
-  assert.equal(f.replyWrites.length,1);
+  assert.equal(f.replyWrites.length, 1);
 });
 
-test('late direct follow-up completion cannot publish into a reopened conversation',async t=>{
-  const state=rpcState({sessionAuthorities:{'/synthetic/a':rpcAuthority({owner:{kind:'collab'}})}});
-  const f=await fixture(t,{state});await f.click();
-  await f.act(async()=>f.replyReads[0].resolve({available:true}));
-  await f.act(async()=>{
-    const input=f.w.document.querySelector('[data-testid="desktop-agent-reply"] textarea');
-    Object.getOwnPropertyDescriptor(f.w.HTMLTextAreaElement.prototype,'value').set.call(input,'Old visit reply');
-    input.dispatchEvent(new f.w.Event('input',{bubbles:true}));
+test('late direct follow-up completion cannot publish into a reopened conversation', async t => {
+  const state = rpcState({ sessionAuthorities: { '/synthetic/a': rpcAuthority({ owner: { kind: 'bridge' } }) } });
+  const f = await fixture(t, { state }); await f.click();
+  await f.act(async () => f.replyReads[0].resolve({ available: true }));
+  await f.act(async () => {
+    const input = f.w.document.querySelector('[data-testid="desktop-agent-reply"] textarea');
+    Object.getOwnPropertyDescriptor(f.w.HTMLTextAreaElement.prototype, 'value').set.call(input, 'Old visit reply');
+    input.dispatchEvent(new f.w.Event('input', { bubbles: true }));
   });
   await f.clickButton('[data-testid="desktop-agent-reply-send"]');
-  await f.back();await f.click();
-  const newInput=f.w.document.querySelector('[data-testid="desktop-agent-reply"] textarea');
-  assert.equal(newInput.value,'');
-  await f.act(async()=>f.replyWrites[0].resolve({delivery:'handoff'}));
-  assert.equal(newInput.value,'');assert.doesNotMatch(f.text(),/Handed to the desktop connection/);
-  assert.equal(f.replyWrites.length,1);
+  await f.back(); await f.click();
+  const newInput = f.w.document.querySelector('[data-testid="desktop-agent-reply"] textarea');
+  assert.equal(newInput.value, '');
+  await f.act(async () => f.replyWrites[0].resolve({ delivery: 'handoff' }));
+  assert.equal(newInput.value, ''); assert.doesNotMatch(f.text(), /Handed to the desktop connection/);
+  assert.equal(f.replyWrites.length, 1);
 });

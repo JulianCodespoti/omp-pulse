@@ -47,6 +47,19 @@ test('btw and goal open their sheets with the rest of the line', () => {
   assert.deepEqual(routeComposerText('/goal ship it', catalogue), { kind: 'goal', objective: 'ship it' });
 });
 
+test('a leading question mark asks a side question and advertises that before sending', () => {
+  for (const text of ['?why is it slow', '  ?  why is it slow  ']) {
+    assert.deepEqual(routeComposerText(text, []), { kind: 'side-question', question: 'why is it slow' });
+    assert.equal(composerAction(text, []).label, 'Ask');
+    assert.match(composerAction(text, []).description, /stays out of this conversation/i);
+  }
+  assert.deepEqual(routeComposerText('?', catalogue), { kind: 'side-question', question: '' });
+  assert.deepEqual(routeComposerText('Why?', catalogue), { kind: 'prompt' });
+  assert.deepEqual(routeComposerText('? inspect this photo', catalogue, true), { kind: 'prompt' });
+  assert.deepEqual(routeComposerText('? inspect this agent', catalogue, false, true), { kind: 'prompt' });
+  assert.equal(leadsWithCommand(' ? inspect this agent'), true);
+});
+
 test('! runs a shell command into context and !! keeps it out', () => {
   assert.deepEqual(routeComposerText('!echo hi', catalogue), { kind: 'shell', command: 'echo hi', excludeFromContext: false });
   assert.deepEqual(routeComposerText(' ! ls -la ', catalogue), { kind: 'shell', command: 'ls -la', excludeFromContext: false });

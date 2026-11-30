@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sendBlockedReason, sendModeChoiceVisible } from '../src/domain/send-mode.ts';
 
-test('an allowed send has no reason; a terminal-owned chat points to /collab', () => {
+test('an allowed send has no reason; a terminal-owned chat says it cannot be controlled here', () => {
   assert.equal(sendBlockedReason(true, 'foreign'), null);
-  assert.match(sendBlockedReason(false, 'foreign'), /open on your computer.*\/collab/);
+  assert.match(sendBlockedReason(false, 'foreign'), /can’t be controlled from here/);
   assert.match(sendBlockedReason(false, undefined), /isn’t available/);
 });
 
