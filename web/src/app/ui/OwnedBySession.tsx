@@ -211,7 +211,7 @@ export function daemonErrorCause(error: unknown): DaemonErrorCause | undefined {
  * command) must not drift into hand-written variants of the same sentence.
  */
 export const NO_REASON_OWNED =
-  "This session is open on your computer, so it can\u2019t be controlled from here.";
+  "This session is open on your computer without a Pulse link. Restart omp in that terminal to control it from here.";
 
 /** The pre-hold pool refusal (and a bare busy code), however worded. */
 const AGENTS_BUSY = /child pool saturated|every child is busy|^agents_busy$/i;

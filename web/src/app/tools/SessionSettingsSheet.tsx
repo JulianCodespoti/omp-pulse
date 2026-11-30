@@ -348,7 +348,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
       body = (
         <EmptyState
           title="Settings are on your computer"
-          description="This session is open on your computer, so its settings can only be changed there."
+          description="This session is open on your computer without a Pulse link. Restart omp in that terminal to change its settings from here."
           icon={<SettingsIcon />}
           action={leaving(errorRecoveryAction("session_owned_by_terminal"))}
         />

@@ -5,7 +5,9 @@ import { bundleDomFixture, createDomFixture, root } from "./support/react-dom.mj
 
 const code = await bundleDomFixture(`
   import { foldTurnWork } from ${JSON.stringify(resolve(root, "web/src/app/chat/TranscriptRows.tsx"))};
-  window.fixture = { foldTurnWork };
+  import { entriesToTranscript } from ${JSON.stringify(resolve(root, "web/src/domain/messages.ts"))};
+  import { buildTimeline } from ${JSON.stringify(resolve(root, "web/src/domain/timeline.ts"))};
+  window.fixture = { foldTurnWork, entriesToTranscript, buildTimeline };
 `);
 const dom = createDomFixture(code);
 test.after(() => dom.close());
@@ -64,4 +66,82 @@ test("the live turn stays unfolded while it streams", () => {
   const { steps, folded } = dom.window.fixture.foldTurnWork([user, run("r1", call("a"))], new Map(), true);
   assert.equal(steps.size, 0);
   assert.equal(folded.size, 0);
+});
+
+test("a live turn folds already-finished earlier stretches and leaves only the active tail unfolded", () => {
+  const at = (s) => new Date(1_000_000 + s * 1000);
+  const m0 = { kind: "message", message: { id: "m0", role: "assistant", text: "Step 1.", createdAt: at(5), parts: [{ kind: "text", text: "Step 1." }, { ...call("a"), startedAt: 1_005_010, endedAt: 1_005_030 }] } };
+  const r1 = run("r1", { ...call("b"), startedAt: 1_006_000, endedAt: 1_035_000 });
+  const m1 = { kind: "message", message: { id: "m1", role: "assistant", text: "Step 2.", createdAt: at(40), parts: [{ kind: "text", text: "Step 2." }, { ...call("c"), startedAt: 1_040_010, endedAt: 1_040_030 }] } };
+  const r2 = run("r2", { ...call("d", "running"), startedAt: 1_041_000 });
+  const { steps, folded, workHidden } = dom.window.fixture.foldTurnWork([user, m0, r1, m1, r2], new Map(), true);
+  assert.deepEqual([...steps.keys()], [1], "earlier finished stretch folds immediately while live");
+  assert.deepEqual(ids(steps.get(1)), ["a", "b"]);
+  assert.equal(steps.get(1).summary.endedAt - steps.get(1).summary.startedAt, 34_990, "uses real stretch span, never 1s");
+  assert.ok(folded.has(2) && workHidden.has(1), "earlier run and prose post-work folded");
+  assert.ok(!folded.has(4) && !workHidden.has(3), "active trailing stretch stays live/unfolded");
+});
+
+test("an unsent local user echo at the end of a live turn does not prematurely close the live tail", () => {
+  const echo = { kind: "message", message: { id: "local:cmd-1", role: "user", text: "continue", parts: [{ kind: "text", text: "continue" }] } };
+  const { steps, folded } = dom.window.fixture.foldTurnWork([user, run("r1", call("a")), echo], new Map(), true);
+  assert.equal(steps.size, 0);
+  assert.equal(folded.size, 0);
+});
+
+test("edits items stay unfolded as their own EditSummary row instead of becoming a phantom post-reply Worked chip", () => {
+  const reply = prose("m1", "Done.");
+  const edits = { kind: "edits", key: "edits:m1", messages: [run("r1", call("a")).messages[0], reply.message] };
+  const { steps, folded, worked } = fold([user, run("r1", call("a")), reply, edits]);
+  assert.deepEqual([...steps.keys()], [1], "only the pre-reply work is a Worked chip");
+  assert.ok(!folded.has(3), "edits stays unfolded so EditSummary renders directly");
+  assert.ok(worked.has(3), "worked still marks the turn end so TurnFooter does not duplicate duration");
+});
+
+test("pre-prose thinking uses message.timestamp (startedAt) and tool_execution_start stamps are stitched from JSONL", () => {
+  const tr = dom.window.fixture.entriesToTranscript([
+    {
+      type: "message",
+      id: "e1",
+      timestamp: "2026-11-30T04:00:15.000Z",
+      message: {
+        role: "assistant",
+        timestamp: Date.parse("2026-11-30T04:00:00.000Z"),
+        completedAt: Date.parse("2026-11-30T04:00:15.000Z"),
+        duration: 15_000,
+        content: [
+          { type: "thinking", thinking: "Deep thought" },
+          { type: "text", text: "Checking now." },
+          { type: "toolCall", id: "tc1", name: "bash", arguments: { command: "ls" } },
+        ],
+      },
+    },
+    {
+      type: "custom",
+      customType: "tool_execution_start",
+      timestamp: "2026-11-30T04:00:15.010Z",
+      data: { toolCallId: "tc1", startedAt: "2026-11-30T04:00:15.005Z" },
+    },
+    {
+      type: "message",
+      id: "e2",
+      timestamp: "2026-11-30T04:00:15.505Z",
+      message: {
+        role: "toolResult",
+        toolCallId: "tc1",
+        content: [{ type: "text", text: "ok" }],
+      },
+    },
+  ]);
+  const msg = tr.messages[0];
+  assert.equal(msg.startedAt, Date.parse("2026-11-30T04:00:00.000Z"));
+  const tool = msg.parts.find((p) => p.kind === "tool");
+  assert.equal(tool.startedAt, Date.parse("2026-11-30T04:00:15.005Z"));
+  assert.equal(tool.endedAt, Date.parse("2026-11-30T04:00:15.505Z"));
+
+  const timeline = dom.window.fixture.buildTimeline(tr.messages);
+  const { preSteps } = dom.window.fixture.foldTurnWork(timeline, new Map(), false);
+  assert.equal(preSteps.size, 1);
+  const preSummary = preSteps.get(1).summary;
+  assert.equal(preSummary.endedAt - preSummary.startedAt, 15_000, "pre-prose thinking reports 15s, not 0ms/1s");
 });

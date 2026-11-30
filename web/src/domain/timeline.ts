@@ -234,15 +234,18 @@ export function buildTimeline(
       while (turnEnd < messages.length && messages[turnEnd]!.role !== "user") turnEnd++;
       editReply = -1;
       let edited = false;
+      let lastAssistant = -1;
       for (let j = turnStart; j < turnEnd; j++) {
         const entry = messages[j]!;
-        if (entry.role !== "assistant") continue;
+        if (entry.role !== "assistant" || isHiddenStep(entry)) continue;
+        lastAssistant = j;
         if (entry.text.trim() && !entry.errorMessage) editReply = j;
         // Same rule as messages.ts landedEdits; a value import would break the plain-node tests that load this file.
         if (entry.parts.some((part) => part.kind === "tool" && part.state !== "running" && !!part.edits?.some((edit) => !edit.error)
           && (part.state !== "error" || !!part.edits?.some((edit) => edit.error)))) edited = true;
       }
-      if (!edited) editReply = -1;
+      // Only place the edit summary after the turn's final reply — never mid-turn before a trailing tool run.
+      if (!edited || editReply !== lastAssistant) editReply = -1;
     }
     const date: Date | null = message.createdAt ?? prevDate;
     const at = date?.getTime() ?? 0;

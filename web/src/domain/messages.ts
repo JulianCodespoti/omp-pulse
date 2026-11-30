@@ -59,6 +59,12 @@ export interface UiMessage {
   text: string;
   parts: UiPart[];
   createdAt?: Date;
+  /**
+   * Epoch ms when the assistant response began (from `message.timestamp` or
+   * `completedAt - duration`), distinct from `createdAt` which records when
+   * the JSONL entry was persisted on completion.
+   */
+  startedAt?: number;
   /** Wall time when the daemon marked this turn complete, when present. */
   completedAt?: Date;
   sourceEntryId?: string;
@@ -1084,6 +1090,16 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
       : startedAt
         ? `started:${startedAt.getTime()}:${String(message?.provider ?? "")}:${String(message?.model ?? "")}`
         : undefined;
+  const createdAt = dateFromValue(entry.timestamp ?? message?.timestamp);
+  const completedAt = dateFromValue(entry.completedAt ?? message?.completedAt);
+  const durationMs = role === "assistant" && typeof rawDuration === "number" && Number.isFinite(rawDuration) && rawDuration > 0
+    ? rawDuration
+    : undefined;
+  const startedAtMs = role !== "assistant" ? undefined
+    : startedAt ? startedAt.getTime()
+      : durationMs !== undefined && (completedAt ?? createdAt)
+        ? Math.round((completedAt ?? createdAt)!.getTime() - durationMs)
+        : undefined;
   const uiMessage: UiMessage = {
     id: messageId(entry, message ?? {}, index),
     // Execution turns render on the assistant side; UiRole has no separate kind
@@ -1091,8 +1107,9 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
     role: isExecution || isFileMention ? "assistant" : role,
     text: textFromParts(parts),
     parts,
-    createdAt: dateFromValue(entry.timestamp ?? message?.timestamp),
-    completedAt: dateFromValue(entry.completedAt ?? message?.completedAt),
+    createdAt,
+    ...(startedAtMs !== undefined ? { startedAt: startedAtMs } : {}),
+    completedAt,
     sourceEntryId: entry.id,
     model: typeof message?.model === "string" ? message.model : undefined,
     errorMessage:
@@ -1100,9 +1117,7 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
     stopReason: typeof message?.stopReason === "string" ? message.stopReason : undefined,
     responseKey,
     ...(usage ? { usage } : {}),
-    ...(role === "assistant" && typeof rawDuration === "number" && Number.isFinite(rawDuration) && rawDuration > 0
-      ? { duration: rawDuration }
-      : {}),
+    ...(durationMs !== undefined ? { duration: durationMs } : {}),
     ...(contextSnapshot ? { contextSnapshot } : {}),
     ...(retry && role === "assistant" ? { retry } : {}),
   };
@@ -1153,14 +1168,31 @@ export function mergeToolParts(incoming: UiMessage, previous: UiMessage | null):
 }
 
 /**
- * Apply tool results to already-rendered messages. Identity is preserved for
- * every message that does not change, so memoised rows do not re-render.
+ * Epoch ms when an assistant message's work actually started (`startedAt`, or
+ * `completedAt/createdAt - duration` when recorded). Undefined when only a
+ * persistence timestamp exists, so callers can keep synthetic/legacy fallbacks.
+ */
+export function messageStartMs(message: UiMessage): number | undefined {
+  if (message.startedAt !== undefined && Number.isFinite(message.startedAt)) return message.startedAt;
+  if (message.duration !== undefined && Number.isFinite(message.duration) && message.duration > 0) {
+    const end = (message.completedAt ?? message.createdAt)?.getTime();
+    if (end !== undefined && Number.isFinite(end)) return Math.round(end - message.duration);
+  }
+  return undefined;
+}
+
+/**
+ * Apply tool results (and optional `tool_execution_start` stamps from JSONL)
+ * to already-rendered messages. Identity is preserved for every message that
+ * does not change, so memoised rows do not re-render.
  */
 export function applyToolResults(
   messages: readonly UiMessage[],
   results: readonly UiToolResult[],
+  starts?: ReadonlyMap<string, number>,
 ): { messages: UiMessage[]; unmatched: UiToolResult[] } {
-  if (results.length === 0) return { messages: messages as UiMessage[], unmatched: [] };
+  const hasStarts = !!starts && starts.size > 0;
+  if (results.length === 0 && !hasStarts) return { messages: messages as UiMessage[], unmatched: [] };
 
   const byCallId = new Map<string, UiToolResult>();
   for (const result of results) byCallId.set(result.callId, result);
@@ -1173,23 +1205,29 @@ export function applyToolResults(
       const part = message.parts[i];
       if (part.kind !== "tool") continue;
       const result = byCallId.get(part.callId);
-      if (!result) continue;
+      const startAt = part.startedAt === undefined && hasStarts ? starts!.get(part.callId) : undefined;
+      if (!result && startAt === undefined) continue;
       parts ??= message.parts.slice();
-      parts[i] = {
-        ...part,
-        state: result.isError ? "error" : "ok",
-        output: result.output,
-        pruned: result.pruned,
-        images: result.images,
-        shell: result.shell,
-        ...(result.search ? { search: result.search } : {}),
-        ...(result.presentation ? { presentation: result.presentation } : {}),
-        endedAt: part.endedAt ?? result.at,
-        edits: result.edits ?? part.edits,
-        todo: result.todo ?? part.todo,
-        ...withAgents(result.agents ?? part.agents),
-      };
-      matched.add(result.callId);
+      if (result) {
+        parts[i] = {
+          ...part,
+          state: result.isError ? "error" : "ok",
+          output: result.output,
+          pruned: result.pruned,
+          images: result.images,
+          shell: result.shell,
+          ...(result.search ? { search: result.search } : {}),
+          ...(result.presentation ? { presentation: result.presentation } : {}),
+          ...(startAt !== undefined ? { startedAt: startAt } : {}),
+          endedAt: part.endedAt ?? result.at,
+          edits: result.edits ?? part.edits,
+          todo: result.todo ?? part.todo,
+          ...withAgents(result.agents ?? part.agents),
+        };
+        matched.add(result.callId);
+      } else if (startAt !== undefined) {
+        parts[i] = { ...part, startedAt: startAt };
+      }
     }
     if (!parts) return;
     next ??= messages.slice();
@@ -1203,15 +1241,17 @@ export function applyToolResults(
 }
 
 /**
- * Fold a page of entries into renderable turns. Tool results are stitched onto
- * their calls inside the batch; anything whose call lives in another page is
- * returned so the store can apply it to what it already holds.
+ * Fold a page of entries into renderable turns. Tool results and
+ * `tool_execution_start` timestamps are stitched onto their calls inside the
+ * batch; anything whose call lives in another page is returned so the store
+ * can apply it to what it already holds.
  */
 export function entriesToTranscript(entries: readonly OmpEntry[]): Transcript {
   const seen = new Map<string, number>();
   const rawIds = new Set<string>();
   const messages: UiMessage[] = [];
   const results: UiToolResult[] = [];
+  const toolStarts = new Map<string, number>();
   const settledAgents: UiAgentStatus[] = [];
   let duplicateId = false;
 
@@ -1219,6 +1259,16 @@ export function entriesToTranscript(entries: readonly OmpEntry[]): Transcript {
     if (typeof entry.id === "string") {
       if (rawIds.has(entry.id)) duplicateId = true;
       rawIds.add(entry.id);
+    }
+    if (entry.type === "custom" && entry.customType === "tool_execution_start") {
+      const data = isJsonObject(entry.data) ? entry.data : undefined;
+      const callId = typeof data?.toolCallId === "string" ? data.toolCallId : undefined;
+      const at = dateFromValue(data?.startedAt ?? entry.timestamp)?.getTime();
+      if (callId && at !== undefined) {
+        const prev = toolStarts.get(callId);
+        if (prev === undefined || at < prev) toolStarts.set(callId, at);
+      }
+      return;
     }
     const message = entry.message;
     const custom = entry.type === "custom_message" ? entry
@@ -1245,7 +1295,7 @@ export function entriesToTranscript(entries: readonly OmpEntry[]): Transcript {
   // Role filtering and message IDs can conceal duplicate raw entry IDs.
   // Hidden claims must veto aliases without changing transcript deduplication.
   const unambiguous = duplicateId ? messages.map(withAmbiguousResponseItem) : messages;
-  const applied = applyToolResults(unambiguous, results);
+  const applied = applyToolResults(unambiguous, results, toolStarts);
   return { messages: applied.messages, orphanResults: applied.unmatched, settledAgents };
 }
 

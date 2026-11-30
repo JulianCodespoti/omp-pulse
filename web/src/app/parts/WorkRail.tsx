@@ -2,7 +2,7 @@ import { memo, useMemo, useState } from "react";
 import { BotIcon, ChevronDownIcon, ChevronRightIcon, FilePenLineIcon, FileTextIcon, ListChecksIcon, SearchIcon, TerminalIcon, WrenchIcon, type LucideIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
-import type { UiMessage } from "@/domain/messages";
+import { messageStartMs, type UiMessage } from "@/domain/messages";
 
 import { RunSummary } from "./RunSummary";
 import { spokenDuration } from "./duration";
@@ -46,8 +46,9 @@ function categoryOf(part: ToolUiPart): Category {
   if (part.name.startsWith("mcp__")) return "tool";
   const kind = toolKind(part.name);
   if (kind === "file") {
-    // A write to a tool device (xd://, agent://…) is a tool call, not a file change.
-    if (!filePathsForTool(part).some((path) => !path.includes("://"))) return "tool";
+    // A write/read on a tool device (xd://, agent://…) is a tool call, not a file change;
+    // `local://` points to a local saved output file/log, so it reads as a file read.
+    if (!filePathsForTool(part).some((path) => !path.includes("://") || path.startsWith("local://"))) return "tool";
     return part.name.toLowerCase().endsWith("read") ? "read" : "edit";
   }
   if (kind === "bash") return "bash";
@@ -58,8 +59,16 @@ function categoryOf(part: ToolUiPart): Category {
 }
 
 // A core file tool pointed at a scheme path (`xd://lsp`, `agent://…`) belongs to what the path names, not to "read".
+type ToolSource = { id: string; label: string; doing?: string; did?: string };
 const SCHEME_LABELS: Record<string, string> = { agent: "agents", skill: "skills" };
-function sourceOf(part: ToolUiPart): { id: string; label: string } {
+const NAMED_TOOL_VERBS: Record<string, { label: string; doing: string; did: string }> = {
+  eval: { label: "code", doing: "Running code", did: "Ran code" },
+  wait: { label: "wait", doing: "Waiting", did: "Waited" },
+  ask: { label: "ask", doing: "Asking", did: "Asked" },
+};
+function sourceOf(part: ToolUiPart): ToolSource {
+  const named = NAMED_TOOL_VERBS[part.name.toLowerCase()];
+  if (named) return { id: part.name.toLowerCase(), ...named };
   const path = part.name.startsWith("mcp__") ? undefined : filePathsForTool(part).find((candidate) => candidate.includes("://"));
   const scheme = path?.match(/^([a-z]+):\/\//)?.[1];
   if (!path || !scheme) return toolSource(part);
@@ -71,7 +80,7 @@ type Item =
   | { kind: "thought"; key: string; text: string; redacted: boolean }
   // `source` is set for "tool" acts only: consecutive calls to one MCP server or tool device group, others do not.
   // `thoughts` are the ones between merged calls (see mergeRuns); a rail's own items never carry them.
-  | { kind: "act"; key: string; category: Category; source?: { id: string; label: string }; calls: { part: ToolUiPart; messageId: string }[]; thoughts?: ThoughtItem[] };
+  | { kind: "act"; key: string; category: Category; source?: ToolSource; calls: { part: ToolUiPart; messageId: string }[]; thoughts?: ThoughtItem[] };
 type ThoughtItem = Extract<Item, { kind: "thought" }>;
 type ActItem = Extract<Item, { kind: "act" }>;
 type ActCall = ActItem["calls"][number];
@@ -117,8 +126,14 @@ function chipText(part: ToolUiPart, category: Category): string {
 /** A running call as a live group title says it: the rail's own verb and chip, "Reading retry.ts", "Running npm test". */
 export function liveStepLabel(part: ToolUiPart): string {
   const category = categoryOf(part);
-  const doing = category === "tool" ? `Using ${sourceOf(part).label}` : VERB[category][0];
-  const target = category === "tool" ? "" : chipText(part, category);
+  if (category === "tool") {
+    const intent = part.intent?.trim();
+    if (intent) return intent;
+    const source = sourceOf(part);
+    return source.doing ?? `Using ${source.label}`;
+  }
+  const doing = VERB[category][0];
+  const target = chipText(part, category);
   // Before a command's arguments have streamed, its face has no target and its label is already the
   // whole phrase ("Running a command"): gluing the verb on front said "Running Running a command…".
   if (target.startsWith(`${doing} a `)) return target;
@@ -165,7 +180,9 @@ function ActRow({ item, live, liveMessageId, sessionPath, toolResultUnknown, new
   const Icon = ICON[item.category];
   const shown = all ? item.calls : item.calls.slice(0, CHIP_MAX);
   const opened = item.calls.find(({ part }) => part.callId === openId);
-  const [doing, did] = item.source ? [`Using ${item.source.label}`, `Used ${item.source.label}`] : VERB[item.category];
+  const [doing, did] = item.source
+    ? [item.source.doing ?? `Using ${item.source.label}`, item.source.did ?? `Used ${item.source.label}`]
+    : VERB[item.category];
   const thoughts = item.thoughts ?? [];
   return (
     <li className={cn("relative flex gap-3 pb-3", RAIL_SEGMENT)} data-testid="rail-act" data-category={item.category}>
@@ -379,14 +396,20 @@ export const WorkRail = memo(function WorkRail({ messages, toolsLive, liveMessag
   // Settled `thinking === "latest"` opens the newest thought in full; while live,
   // thoughts stay clamped to 3 lines until tapped so long reasoning never pushes the chat off screen.
   const newestThought = !toolsLive && thinking === "latest" ? items.findLast((item) => item.kind === "thought")?.key : undefined;
-  const sections = useMemo(
+  const { sections, mergedFlat } = useMemo(
     () => {
       const calls = items.reduce((sum, item) => sum + (item.kind === "act" ? item.calls.length : 0), 0);
-      return calls > SECTION_CALLS || (sectioned && calls > 0) ? sectionsOf(items) : null;
+      if (calls <= SECTION_CALLS && !(sectioned && calls > 0)) return { sections: null, mergedFlat: false };
+      const computed = sectionsOf(items);
+      // Avoid a pointless double-fold when >12 calls have no thought cut points and yield only
+      // 1 section (unless `sectioned` explicitly requested a single summary row for a short stretch).
+      if (!sectioned && computed.length <= 1) return { sections: null, mergedFlat: true };
+      return { sections: computed, mergedFlat: false };
     },
     [items, sectioned],
   );
-  const created = useMemo(() => new Map(messages.map((message) => [message.id, message.createdAt?.getTime()])), [messages]);
+  const flatItems = useMemo(() => (mergedFlat ? mergeRuns(items) : items), [items, mergedFlat]);
+  const created = useMemo(() => new Map(messages.map((message) => [message.id, messageStartMs(message) ?? message.createdAt?.getTime()])), [messages]);
   // Tokens: a section's first call id, "more:" + that id (its hidden live steps), "earlier". Keyed by call id
   // rather than position so what the reader opened survives the rail growing under it.
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
@@ -424,7 +447,7 @@ export const WorkRail = memo(function WorkRail({ messages, toolsLive, liveMessag
     <div className="flex min-w-0 flex-col gap-3" data-testid="work-rail" data-live={toolsLive ? "true" : undefined} data-entry-id={messages[0]?.sourceEntryId}>
       {/* The work group's title is the one live voice; a second shimmer here would be a second spinner. */}
       {items.length ? <ol className="m-0 list-none p-0">
-        {!sections ? <Rows items={items} {...context} /> : null}
+        {!sections ? <Rows items={flatItems} {...context} /> : null}
         {sections && !newest && !foldOlder ? sectionRows : null}
         {foldOlder ? (
           <li className="pb-3">
@@ -473,7 +496,10 @@ export function WorkRun({ sectioned, group, ...props }: RunProps & {
   // defaultExpanded marks a run drawn inside an open group; anything else is inline in the chat.
   // Grouped and Expanded change what a group holds (tool rows instead of the rail), never whether it folds.
   // Inside a group the group is the fold, so its rows start open rather than folding a second time.
-  const rail = toolCalls !== "summary" ? <RunSummary {...props} defaultExpanded rowsOnly /> : <WorkRail messages={props.messages} toolsLive={props.toolsLive} liveMessageId={props.liveMessageId} sessionPath={props.sessionPath} toolResultUnknown={props.toolResultUnknown} sectioned={sectioned} nest={!props.defaultExpanded} />;
+  // Inside a group (either TurnWorkChip via `defaultExpanded` or RunGroup via `group`),
+  // the group itself is already the outer fold, so `WorkRail` must not add a second
+  // `Earlier · N steps` wrapper on settled runs.
+  const rail = toolCalls !== "summary" ? <RunSummary {...props} defaultExpanded rowsOnly /> : <WorkRail messages={props.messages} toolsLive={props.toolsLive} liveMessageId={props.liveMessageId} sessionPath={props.sessionPath} toolResultUnknown={props.toolResultUnknown} sectioned={sectioned} nest={!props.defaultExpanded && !group} />;
   return (
     <div className="flex min-w-0 flex-col gap-2">
       {group ? <RunGroup messages={props.messages} live={group === "live"} toolsLive={props.toolsLive} sessionPath={props.sessionPath}>{rail}</RunGroup> : rail}

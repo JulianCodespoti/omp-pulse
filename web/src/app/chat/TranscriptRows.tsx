@@ -10,7 +10,7 @@ import { Message, MessageContent } from "@/components/ai-elements/message";
 import { cn } from "@/lib/utils";
 import { useAppearance } from "@/platform/appearance";
 import { hasReplyActions } from "@/domain/reply-actions";
-import { slotOf, type UiMessage } from "@/domain/messages";
+import { messageStartMs, slotOf, type UiMessage } from "@/domain/messages";
 import { REVEAL_ARRIVAL_MIN } from "@/domain/stream-pacing";
 import type { TimelineItem } from "@/domain/timeline";
 import type { QueuedPrompt } from "@/runtime/offline-queue";
@@ -155,20 +155,37 @@ const timeOf = (date: Date | undefined): number | undefined => {
 
 /**
  * How long one stretch of work took, as a summary the chip labels like a turn's.
- * It starts at its first call (else its first message) and ends where the next
- * prose began (`endedAt`), else at its last call's end. Undefined when no
- * clock is known, so the chip falls back to counting tools.
+ * Post-prose work starts at its first tool call (after the prose was written);
+ * runs and pre-prose thinking start at the model's real start time (`startedAt`
+ * / `completedAt - duration`) when present, else first tool / `createdAt`.
+ * Ends where the next prose landed (`endedAt`), else at its last call's end.
+ * Undefined when no positive span is known (identical timestamps never invent "1s").
  */
 function stretchSummary(items: readonly WorkItem[], endedAt: number | undefined): TurnSummary | undefined {
   let startedAt: number | undefined;
   let lastEnd: number | undefined;
-  for (const item of items) for (const message of item.messages) {
-    const tools = message.parts.filter((part) => part.kind === "tool");
-    startedAt ??= tools.find((part) => part.startedAt !== undefined)?.startedAt ?? timeOf(message.createdAt);
-    for (const part of tools) if (part.endedAt !== undefined) lastEnd = Math.max(lastEnd ?? 0, part.endedAt);
+  for (const item of items) {
+    const postProse = item.kind === "message-work" && item.key.startsWith("work:");
+    for (const message of item.messages) {
+      const tools = message.parts.filter((part) => part.kind === "tool");
+      const firstToolStart = tools.find((part) => part.startedAt !== undefined)?.startedAt;
+      if (startedAt === undefined) {
+        if (postProse) {
+          startedAt = firstToolStart ?? timeOf(message.createdAt);
+        } else {
+          const msgStart = messageStartMs(message);
+          startedAt = msgStart !== undefined && firstToolStart !== undefined
+            ? Math.min(msgStart, firstToolStart)
+            : msgStart ?? firstToolStart ?? timeOf(message.createdAt);
+        }
+      }
+      for (const part of tools) if (part.endedAt !== undefined) lastEnd = Math.max(lastEnd ?? 0, part.endedAt);
+    }
   }
   const end = endedAt ?? lastEnd;
-  return startedAt !== undefined && end !== undefined ? { startedAt, endedAt: end, stopped: false, error: false, reply: null } : undefined;
+  return startedAt !== undefined && end !== undefined && end > startedAt
+    ? { startedAt, endedAt: end, stopped: false, error: false, reply: null }
+    : undefined;
 }
 
 // Projections per message, split around its prose so thoughts/calls BEFORE text
@@ -213,59 +230,95 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
   const preSteps = new Map<number, TurnWork>();
   const worked = new Set<number>();
   let last = -1;
-  let items: WorkItem[] = [];
-  let indexes: number[] = [];
-  let hidden: number[] = [];
-  // The turn's stretches: [key index, the items that stretch spans, when the prose that ended it began, true when drawn BEFORE a prose message].
-  let stretches: [number, WorkItem[], number?, boolean?][] = [];
+  // Each stretch tracks: key index, its work items, when the prose that closed it landed,
+  // whether it draws BEFORE a prose message, and the exact timeline indexes it owns
+  // (run indexes to fold, prose message indexes whose inline work moves into this stretch).
+  type Stretch = {
+    key: number;
+    items: WorkItem[];
+    endedAt?: number;
+    beforeProse?: boolean;
+    runIndexes: number[];
+    hiddenIndexes: number[];
+  };
+  let stretches: Stretch[] = [];
   const close = (newest: boolean): void => {
-    if (items.length && !(live && newest)) {
-      // Only the turn's final item can be the one it ended on; any earlier message's work was continued past.
-      const tail = items.at(-1)!;
-      if (tail.kind === "message-work" && hidden.at(-1) === last) {
-        const ended = { ...tail, continued: false };
-        items[items.length - 1] = ended;
-        const stretch = stretches.at(-1)?.[1];
-        if (stretch?.at(-1) === tail) stretch[stretch.length - 1] = ended;
+    const nonEmpty = stretches.filter((s) => s.items.length > 0);
+    if (nonEmpty.length) {
+      // While the newest turn is live, ONLY its trailing still-open stretch (no prose after it)
+      // stays unfolded for live streaming/preview. Every earlier stretch already closed by prose
+      // or a marker folds identically to a settled turn — avoiding stacked "Worked for 1s" +
+      // "Worked for 38s" duplicate chips and layout jumps when the turn settles.
+      let tailOpen: Stretch | null = null;
+      if (live && newest) {
+        const candidate = nonEmpty.at(-1)!;
+        if (candidate.endedAt === undefined) tailOpen = candidate;
       }
-      const summary = summaries.get(last);
-      for (const index of indexes) folded.add(index);
-      for (const index of hidden) workHidden.add(index);
-      const groups = stretches.filter(([, stretch]) => stretch.length > 0);
-      if (groups.length) worked.add(last);
-      for (const [key, stretch, endedAt, beforeProse] of groups) {
-        const final = stretches.at(-1)?.[1] === stretch;
-        const timed = stretchSummary(stretch, endedAt ?? (final ? summary?.endedAt : undefined));
-        // The turn's own stop or failure belongs to the stretch it ended in.
-        const group: TurnWork = {
-          items: stretch,
-          summary: timed && final ? { ...timed, stopped: !!summary?.stopped } : timed,
-          failed: itemsFailed(stretch) || (final && !!summary?.error),
-        };
-        (beforeProse ? preSteps : steps).set(key, group);
+      // If a prose message contributes its post-text calls to `tailOpen`, keep its pre-text work
+      // unfolded too (ChatMessageRow hides all work on a message in `workHidden`), so live
+      // streaming never hides active calls or duplicates pre-text thinking.
+      const tailHiddenSet = new Set(tailOpen?.hiddenIndexes ?? []);
+      const toFold = tailOpen
+        ? nonEmpty.filter((s) => s !== tailOpen && !s.hiddenIndexes.some((idx) => tailHiddenSet.has(idx)))
+        : nonEmpty;
+
+      if (toFold.length) {
+        const lastStretch = nonEmpty.at(-1)!;
+        const lastItem = lastStretch.items.at(-1)!;
+        if (!tailOpen && lastItem.kind === "message-work" && lastStretch.hiddenIndexes.at(-1) === last) {
+          lastStretch.items[lastStretch.items.length - 1] = { ...lastItem, continued: false };
+        }
+        const summary = summaries.get(last);
+        if (!tailOpen) worked.add(last);
+        for (const stretch of toFold) {
+          for (const index of stretch.runIndexes) folded.add(index);
+          for (const index of stretch.hiddenIndexes) workHidden.add(index);
+          const final = !tailOpen && stretch === lastStretch;
+          const timed = stretchSummary(stretch.items, stretch.endedAt ?? (final ? summary?.endedAt : undefined));
+          // The turn's own stop or failure belongs to the stretch it ended in.
+          const group: TurnWork = {
+            items: stretch.items,
+            summary: timed && final ? { ...timed, stopped: !!summary?.stopped } : timed,
+            failed: itemsFailed(stretch.items) || (final && !!summary?.error),
+          };
+          (stretch.beforeProse ? preSteps : steps).set(stretch.key, group);
+        }
       }
     }
     last = -1;
-    items = [];
-    indexes = [];
-    hidden = [];
     stretches = [];
     splitNext = false;
   };
   // A marker (compaction, a background job, a retry, a day) ends the stretch before it too: the work after it
   // is the next group in sequence, so a long run of tools reads as groups that finish one after another.
   let splitNext = false;
-  const stretchAt = (index: number): WorkItem[] => {
-    if (!stretches.length || (splitNext && stretches.at(-1)![1].length)) stretches.push([index, []]);
+  const stretchAt = (index: number): Stretch => {
+    if (!stretches.length || (splitNext && stretches.at(-1)!.items.length)) {
+      stretches.push({ key: index, items: [], runIndexes: [], hiddenIndexes: [] });
+    }
     splitNext = false;
-    return stretches.at(-1)![1];
+    return stretches.at(-1)!;
   };
   timeline.forEach((item, index) => {
     if (item.kind === "message" && item.message.role === "user") {
+      // An unsent local echo at the very end of a live transcript (e.g. a refused follow-up)
+      // must not prematurely close and re-fold the still-active turn above it.
+      const isTrailingUnsentEcho =
+        live &&
+        !item.message.sourceEntryId &&
+        item.message.id.startsWith("local:") &&
+        timeline.slice(index + 1).every((after) => after.kind === "message" && after.message.role === "user" && !after.message.sourceEntryId && after.message.id.startsWith("local:"));
+      if (isTrailingUnsentEcho) return;
       close(false);
       return;
     }
-    const messages = item.kind === "message" ? [item.message] : item.kind === "run" || item.kind === "edits" ? item.messages : null;
+    // EditSummary is already a single compact row after the final reply; never fold it into a
+    // second phantom "Worked for …" chip. Still advance `last` so `worked` matches `summarizeTurns`.
+    if (item.kind === "edits") {
+      last = index;
+      return;
+    }
+    const messages = item.kind === "message" ? [item.message] : item.kind === "run" ? item.messages : null;
     if (!messages || messages.length === 0) {
       if (stretches.length) splitNext = true;
       return;
@@ -277,31 +330,38 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
       const hasQuestion = pendingQuickQuestion([item.message], pendingAsk) !== null;
       if (pre && !hasQuestion) {
         const preOwn: MessageWork = { kind: "message-work", key: `prework:${item.message.id}`, messages: [pre], continued: true, reply: "" };
-        items.push(preOwn);
-        if (!stretches.length || (splitNext && stretches.at(-1)![1].length)) {
-          stretches.push([index, [], undefined, hasProse]);
+        if (!stretches.length || (splitNext && stretches.at(-1)!.items.length)) {
+          stretches.push({ key: index, items: [], beforeProse: hasProse, runIndexes: [], hiddenIndexes: [] });
           splitNext = false;
         }
-        stretches.at(-1)![1].push(preOwn);
-        hidden.push(index);
+        const target = stretches.at(-1)!;
+        target.items.push(preOwn);
+        target.hiddenIndexes.push(index);
       }
       // Prose ends the stretch before it; the message's own calls (written after its text) open the next.
       if (hasProse) {
         const open = stretches.at(-1);
-        if (open) open[2] = timeOf(item.message.createdAt);
-        stretches.push([index, []]);
+        if (open) {
+          // If this message's pre-prose thinking joined `open`, end at its completion/persistence
+          // time so the thinking duration is covered; otherwise end at response start (or createdAt).
+          const endMs = pre && !hasQuestion
+            ? timeOf(item.message.completedAt ?? item.message.createdAt)
+            : messageStartMs(item.message) ?? timeOf(item.message.createdAt);
+          open.endedAt = endMs;
+        }
+        stretches.push({ key: index, items: [], runIndexes: [], hiddenIndexes: [] });
       }
       if (!post || hasQuestion) return;
       const own: MessageWork = { kind: "message-work", key: `work:${slotOf(item.message)}`, messages: [post], continued: true, reply: "" };
-      items.push(own);
-      stretchAt(index).push(own);
-      if (!hidden.includes(index)) hidden.push(index);
-    } else if (item.kind === "run" || item.kind === "edits") {
+      const target = stretchAt(index);
+      target.items.push(own);
+      if (!target.hiddenIndexes.includes(index)) target.hiddenIndexes.push(index);
+    } else if (item.kind === "run") {
       // The run holding the pending question stays in the flow: its quick replies render only inline.
-      if (item.kind === "run" && pendingQuickQuestion(item.messages, pendingAsk) !== null) return;
-      items.push(item);
-      stretchAt(index).push(item);
-      indexes.push(index);
+      if (pendingQuickQuestion(item.messages, pendingAsk) !== null) return;
+      const target = stretchAt(index);
+      target.items.push(item);
+      target.runIndexes.push(index);
     }
   });
   close(true);

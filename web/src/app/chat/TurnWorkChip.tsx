@@ -1,7 +1,7 @@
 import { ChevronRightIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { cn } from "@/lib/utils";
-import type { UiMessage } from "@/domain/messages";
+import { messageStartMs, type UiMessage } from "@/domain/messages";
 import { PREVIEW_AFTER_MS } from "@/domain/work-timing";
 import { prefersReducedMotion, useAppearance } from "@/platform/appearance";
 import { spokenDuration } from "../parts/duration";
@@ -62,14 +62,23 @@ export function liveWorkLabel(messages: readonly UiMessage[]): string {
   let end: number | undefined;
   for (const message of messages) {
     const created = message.createdAt?.getTime();
+    const msgStart = messageStartMs(message);
     for (const part of message.parts) {
       if (part.kind !== "tool") continue;
-      start ??= part.startedAt ?? created;
+      if (start === undefined) {
+        start = msgStart !== undefined && part.startedAt !== undefined
+          ? Math.min(msgStart, part.startedAt)
+          : msgStart ?? part.startedAt ?? created;
+      }
       if (part.endedAt !== undefined) end = Math.max(end ?? 0, part.endedAt);
     }
-    start ??= created;
+    if (start === undefined) start = msgStart ?? created;
+    if (msgStart !== undefined) {
+      const done = (message.completedAt ?? message.createdAt)?.getTime();
+      if (done !== undefined && Number.isFinite(done)) end = Math.max(end ?? 0, done);
+    }
   }
-  const spoken = start !== undefined && end !== undefined ? spokenDuration(end - start) : null;
+  const spoken = start !== undefined && end !== undefined && end > start ? spokenDuration(end - start) : null;
   const used = toolsIn(messages);
   if (spoken) return `${used ? "Worked" : "Thought"} for ${spoken}`;
   return used ? `Used ${used} ${used === 1 ? "tool" : "tools"}` : "Thought";
@@ -306,10 +315,39 @@ export function RunGroup({ messages, live, toolsLive = live, sessionPath, childr
   );
 }
 
+/**
+ * Coalesce consecutive non-`edits` work items (`message-work` + `run` + `message-work`)
+ * within one stretch into a single WorkItem so the expanded group renders ONE
+ * continuous WorkRail: no broken rail lines, consecutive calls of one kind merge
+ * across message boundaries, and short message-work slices never become isolated
+ * 1-call mini-sections.
+ */
+function coalesceWorkItems(items: readonly WorkItem[]): WorkItem[] {
+  if (items.length <= 1) return items as WorkItem[];
+  const out: WorkItem[] = [];
+  for (const item of items) {
+    const prev = out.at(-1);
+    if (prev && prev.kind !== "edits" && item.kind !== "edits") {
+      out[out.length - 1] = {
+        kind: "run",
+        key: prev.key,
+        messages: [...prev.messages, ...item.messages],
+        continued: item.continued,
+        reply: item.reply || prev.reply,
+      };
+    } else {
+      out.push(item);
+    }
+  }
+  return out;
+}
+
 /** A settled stretch of a turn's work as its group, drawn where it happened. */
 export function TurnWorkChip({ work, render, sessionPath }: { work: TurnWork; render: (item: WorkItem, sectioned: boolean) => ReactNode; sessionPath?: string | null }) {
-  // Past a dozen calls the work reads as section rows; stretches split by markers would otherwise each draw their own small rail.
-  const long = toolsIn(workMessages(work)) > SECTION_CALLS;
+  const coalesced = useMemo(() => coalesceWorkItems(work.items), [work.items]);
+  // Past a dozen calls a multi-part stretch uses section rows; a single coalesced rail sections
+  // itself naturally (and skips double-folding when there is only one section).
+  const long = coalesced.length > 1 && toolsIn(workMessages(work)) > SECTION_CALLS;
   // The messages whose calls this group owns, for its plugin cards. An edits item summarises the
   // whole turn (its prompt, every run and the reply), so its calls belong to the run or message that
   // made them; counting them here drew a claimed call's card a second time under the turn's
@@ -319,7 +357,7 @@ export function TurnWorkChip({ work, render, sessionPath }: { work: TurnWork; re
     <>
       <WorkGroup title={workLabel(work)} failed={work.failed} testId="turn-work">
         <ToolCardsSuppressed.Provider value>
-          <div className="flex min-w-0 flex-col gap-3">{work.items.map((item) => <div key={item.key} className="min-w-0">{render(item, long)}</div>)}</div>
+          <div className="flex min-w-0 flex-col gap-3">{coalesced.map((item) => <div key={item.key} className="min-w-0">{render(item, long)}</div>)}</div>
         </ToolCardsSuppressed.Provider>
       </WorkGroup>
       {/* The stretch's claimed calls: plugin cards in the flow under the chip (a settled turn has no running call). */}

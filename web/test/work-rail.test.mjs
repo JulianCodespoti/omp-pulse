@@ -201,3 +201,32 @@ test("a read of an agent:// or xd:// path is grouped under what the path names, 
   const f = await mount(t, { messages: turn([call("read", { path: "agent://Scout" }), call("read", { path: "xd://lsp" })]), toolsLive: false });
   assert.deepEqual(f.all("rail-act").map((row) => row.querySelector("p").textContent), ["Used agents", "Used LSP"]);
 });
+
+test("eval, wait, ask, and local:// reads use natural verbs and avoid single-section double-folding", async (t) => {
+  const f = await mount(t, {
+    messages: turn([
+      call("eval", { code: "1+1" }),
+      call("wait", {}),
+      call("ask", { html: "<p>?</p>" }, { intent: "Confirming deploy target" }),
+      call("read", { path: "local://11.log" }),
+    ]),
+    toolsLive: false,
+  });
+  assert.deepEqual(
+    f.all("rail-act").map((row) => row.querySelector("p").textContent),
+    ["Ran code", "Waited", "Asked", "Read"],
+  );
+
+  // >12 calls with zero thoughts yields only 1 section: render merged acts directly (no double-fold).
+  const many = Array.from({ length: 16 }, (_, i) => call("read", { path: `/f${i}.ts` }));
+  const flat = await mount(t, { messages: turn(many), toolsLive: false });
+  assert.equal(flat.q("rail-section"), null, "single-section >12-call rail renders flat merged acts without double-fold");
+  assert.equal(flat.all("rail-act").length, 1);
+  assert.equal(flat.q("rail-act").querySelector("p").textContent, "Read · 16");
+
+  // WorkRun inside RunGroup (group='done') does not add a redundant Earlier wrapper on top of WorkGroup.
+  const nested = await mount(t, { messages: turn(alternating(30)), toolsLive: false, group: "done" }, {}, "run");
+  await nested.click(nested.q("turn-work-title"));
+  assert.equal(nested.q("rail-earlier"), null, "WorkGroup is already the outer fold");
+  assert.equal(nested.all("rail-section").length, 3);
+});

@@ -50,7 +50,7 @@ export function sendModeChoiceVisible(context: SendModeContext & { focused: bool
 export function sendBlockedReason(sendAllowed: boolean, ownerKind: string | undefined): string | null {
   if (sendAllowed) return null;
   return ownerKind === "foreign"
-    ? "This chat is open on your computer, so it can’t be controlled from here."
+    ? "This chat is open on your computer without a Pulse link. Restart omp in that terminal to control it from here."
     : "Sending isn’t available for this chat right now.";
 }
 

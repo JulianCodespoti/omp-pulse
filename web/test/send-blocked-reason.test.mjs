@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sendBlockedReason, sendModeChoiceVisible } from '../src/domain/send-mode.ts';
 
-test('an allowed send has no reason; a terminal-owned chat says it cannot be controlled here', () => {
+test('an allowed send has no reason; an unlinked terminal-owned chat explains how to connect it', () => {
   assert.equal(sendBlockedReason(true, 'foreign'), null);
-  assert.match(sendBlockedReason(false, 'foreign'), /can’t be controlled from here/);
+  assert.match(sendBlockedReason(false, 'foreign'), /without a Pulse link.*Restart omp/i);
   assert.match(sendBlockedReason(false, undefined), /isn’t available/);
 });
 
