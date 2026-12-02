@@ -110,6 +110,9 @@ pub(super) fn register_tap_session(
         // detach stops it through the shutdown watch — there is no guest
         // task handle to abort.
         task: None,
+        // Filled in by the tap once it knows whether a bridge owns the session
+        // (`set_mirror_anchor`).
+        mirror: None,
     };
     let mut g = match mgr.sessions.lock() {
         Ok(g) => g,
@@ -185,7 +188,33 @@ pub(super) fn tap_exit_cleanup(
             {
                 g.remove(session);
             }
+            // Nothing is attached any more: the next bridge connect or tool
+            // start may discover afresh at once, whatever the last probe learned.
+            native_dialogs::forget_probe(session);
         }
+    }
+}
+
+/// [`CollabEventSource::standing_for_frame`] that gives way to a detach: `None`
+/// when shutdown fired first, so waiting out a bridge reconnect cannot delay it.
+async fn tap_standing(
+    source: &mut CollabEventSource,
+    frame_type: Option<&str>,
+    shutdown: &mut watch::Receiver<bool>,
+) -> Option<MirrorStanding> {
+    tokio::select! {
+        _ = shutdown.changed() => None,
+        standing = source.standing_for_frame(frame_type) => Some(standing),
+    }
+}
+
+/// Why a tap must end for a dialog frame its mirror cannot carry; `None` when
+/// it can.
+fn tap_mirror_end(standing: MirrorStanding) -> Option<&'static str> {
+    match standing {
+        MirrorStanding::Bound => None,
+        MirrorStanding::Gap => Some("desktop bridge is not connected"),
+        MirrorStanding::Replaced => Some(OWNER_CHANGED),
     }
 }
 
@@ -200,7 +229,7 @@ pub(super) fn tap_exit_cleanup(
 /// host — its socket is closed by the router's room teardown, and a new host
 /// connection re-taps.
 #[allow(clippy::too_many_arguments)]
-async fn relay_tap_task(
+pub(super) async fn relay_tap_task(
     room_id: String,
     link: String,
     hub: Arc<WsHub>,
@@ -352,10 +381,21 @@ async fn relay_tap_task(
         &room_id,
         tap_generation,
         parsed.write_token.is_some(),
-        SESSION_AUTHORITY.get().cloned(),
+        authority_for(&session),
     );
+    // The tap's write token moves into its registry entry below; a resync
+    // rejoin on this same connection needs it again for `hello`.
+    let rejoin_token = write_token.clone();
     if let Some(m) = CollabManager::current() {
         session_generation = register_tap_session(&m, &session, write_token, frame_tx, shutdown_tx);
+        // Which desktop this tap mirrors, if the bridge owns the session: it
+        // is what lets discovery and the Herdr close handoff tell a mirror of
+        // the verified owner from an ordinary attachment.
+        m.set_mirror_anchor(&session, session_generation, source.anchor);
+        // Numeric request ids restart in every room and a tap replaces whatever
+        // transport the session had, so a previous room's questions must not
+        // survive to be answered into this one.
+        retire_other_room_questions(&delta, &hub, &session, &room_id, "room replaced");
         if let Some(local_route) = local_route
             .filter(|_| verified_host && welcome_matches_parent(&config, &session, &welcome))
         {
@@ -383,7 +423,7 @@ async fn relay_tap_task(
             codec: &codec,
             session_path: &session,
         };
-        if source.is_current() {
+        if source.dialogs_current() {
             flush_pending_answers(&mut sender, &delta, &hub, &session).await;
         }
         mgr = Some(m);
@@ -428,6 +468,20 @@ async fn relay_tap_task(
                     Some(frame) => {
                         // Same seal + envelope packing as the guest task —
                         // no second implementation of the wire format.
+                        let frame_type = frame.payload.get("t").and_then(Value::as_str);
+                        let Some(standing) = tap_standing(&mut source, frame_type, &mut shutdown_rx).await else {
+                            ending = TapEnding::Shutdown;
+                            break;
+                        };
+                        // A tap has no reconnect loop to rejoin with: a mirror that can no
+                        // longer prove its desktop ends cleanly (questions retired, entry
+                        // removed) so the next bridge connect discovers afresh, rather than
+                        // leaving a stale attachment that blocks it.
+                        if let Some(why) = tap_mirror_end(standing) {
+                            reason = Some(why.to_string());
+                            ending = TapEnding::Terminal;
+                            break;
+                        }
                         if !transcript_dispatch_allowed(&source, &frame.payload) {
                             continue;
                         }
@@ -461,6 +515,35 @@ async fn relay_tap_task(
                                 break;
                             }
                         };
+                        if is_resync_request(peer_id, &frame) {
+                            // Say hello again on this connection. Answers already handed
+                            // off are not resent: nothing here proves they did not land.
+                            match join_session(&mut sink, &mut stream, &codec, rejoin_token.as_deref()).await {
+                                Ok((rejoined, _)) => {
+                                    if source.is_current() {
+                                        forward_welcome_meta(&delta, &hub, &session, &rejoined);
+                                    }
+                                    continue;
+                                }
+                                Err(je) => {
+                                    let terminal = je.terminal;
+                                    reason = Some(je.message);
+                                    if terminal {
+                                        ending = TapEnding::Terminal;
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                        let Some(standing) = tap_standing(&mut source, frame.get("t").and_then(Value::as_str), &mut shutdown_rx).await else {
+                            ending = TapEnding::Shutdown;
+                            break;
+                        };
+                        if let Some(why) = tap_mirror_end(standing) {
+                            reason = Some(why.to_string());
+                            ending = TapEnding::Terminal;
+                            break;
+                        }
                         if let Some(r) = forward_collab_frame(
                             &mut source,
                             peer_id,

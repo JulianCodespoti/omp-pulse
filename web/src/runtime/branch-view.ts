@@ -88,10 +88,12 @@ export function filterAbandoned<T extends BranchEntry>(
       continue;
     }
     if (chain === null) {
-      if (entry.type === "model_usage") {
+      if (entry.type === "model_usage" || entry.activeLeafId !== undefined) {
         // omp `appendModelUsage` records usage on its initiating branch and
         // keeps the leaf where it was unless the usage hangs off that leaf.
-        // Newer omp records the leaf it left in place as `activeLeafId`; it
+        // Newer omp records the leaf it left in place as `activeLeafId`, on
+        // usage and on any other entry written off the active branch (a
+        // background bash result routed back to its branch); it
         // counts only when that entry is in this page, so a dangling or
         // unloaded id cannot hide the whole window. Without the marker
         // (omp 18.8.6) the usage is the leaf exactly when its parent was the
@@ -110,8 +112,16 @@ export function filterAbandoned<T extends BranchEntry>(
             leaf = target;
             chain = new Set([target]);
           }
-          kept.push(entry);
-          continue;
+          if (entry.type === "model_usage") {
+            kept.push(entry);
+            continue;
+          }
+          // A routed message belongs to the branch it started on: never the
+          // leaf itself, and kept below only when the chain reaches it.
+          if (chain === null || !chain.has(entry.id)) {
+            dropped.push(entry.id);
+            continue;
+          }
         }
       }
       leaf = entry.id;
@@ -145,7 +155,7 @@ function usageHangsOffLeaf(entries: readonly BranchEntry[], index: number, paren
   for (let j = index - 1; j >= 0; j--) {
     const older = entries[j];
     if (!isTreeEntry(older)) continue;
-    if (older.type === "model_usage") {
+    if (older.type === "model_usage" || older.activeLeafId !== undefined) {
       const selfSelected = older.activeLeafId === undefined
         ? usageHangsOffLeaf(entries, j, older.parentId, currentLeaf)
         : older.activeLeafId === older.id;

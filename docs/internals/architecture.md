@@ -150,7 +150,7 @@ a pill that never appeared.
 - There is no runtime read of `public/` outside `src/server/assets.rs`: the web app
   is compiled in. `--public-dir` overrides it for development only, and `assets.rs`
   is the single place that consults the override.
-- Process-wide mutable state is NOT absent: there are 94 statics across 25 modules
+- Process-wide mutable state is NOT absent: there are 97 statics across 25 modules
   (counted over every file of a module, tests included), and pretending otherwise
   would mislead. They fall into six categories, and a new one should fit an existing
   category or justify itself:
@@ -174,7 +174,9 @@ a pill that never appeared.
      request in flight), `push.rs` (the per-(kind, session) notification debounce,
      the last assistant reply held between `message_end` and the `agent_end` that
      turns it into the notification body, aborted and failed turns),
-     `adopt.rs` (submit cooldown) and `handoff.rs` (the sessions mid-move).
+     `adopt.rs` (submit cooldown), `handoff.rs` (the sessions mid-move) and
+     `collab/native_dialogs.rs` (the per-session probe cooldown and the one-at-a-time
+     slot for `omp collab` starts).
   3. **Process-lifetime registries.** `collab.rs` (link registries, the weak
      collab and relay manager handles, through which a tapped room gets the same
      write path a guest attach does, the pending-dialog store a phone with no socket

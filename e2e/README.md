@@ -15,9 +15,9 @@ suites sit among the project's other tests, and which ones the gate runs, is in
    than fall back to a real token when the harness variables are missing. A
    suite that once reached a real daemon delivered its test prompts into a live
    conversation.
-2. **Never touch real sessions.** Nothing here may write under
-   `~/.local/share/omp/sessions`; omp rewrites session files wholesale, so a
-   second writer destroys history.
+2. **Never touch real sessions.** Nothing here may write under an operator's
+   session store, whether `~/.omp/agent/sessions`, `~/.local/share/omp/sessions`
+   or a named profile. omp rewrites whole session files; a second writer destroys history.
 3. **Run them alone.** A concurrent `cargo build` or a second suite causes
    failures that look exactly like regressions. `e2e/run.sh` runs suites one at
    a time for this reason.
@@ -147,12 +147,13 @@ says what it proves and why; exit code is the number of failures.
 | `verify-issue-regressions.py` | daemon | provider-free HTTP smoke: project-scoped search, no HOME fallback and 404 downloads, resume targets, Git conflicts, withdrawn-queue journal replay and acknowledgement | no |
 | `verify-session-discovery.mjs` | daemon | real filesystem events reach the listing WebSocket with no polling | no |
 | `verify-bridge.mjs` | omp | the desktop bridge makes a desktop conversation live on the phone with the desktop omp as the only writer | yes |
-| `verify-desktop-control.py` | omp | real omp TUI plus the control extension: model and settings changes persist | no |
+| `verify-desktop-control.py` | omp | real TUI model and reasoning changes persist; two native questions reach the phone and both answers return to the desktop | no |
 | `verify-tern-adoption.py` | omp | Tern adoption of existing hosts with real Tern and omp, no helper: manual share then stop is refused, an unshared owner is refused without typing, focus or GUI launch (an unsent draft stays unchanged), an active exact owner is adopted | no |
 | `verify-laptop-handoff.mjs` | omp | "Open on laptop" moves a conversation into a herdr tab, starting herdr when safe; busy refusals | yes |
 | `verify-notify-e2e.mjs` | omp | a finished turn reaches a subscribed phone | yes |
 | `verify-stop.mjs` | omp | Stop interrupts a turn promptly | yes |
 | `verify-a11y.mjs` | browser | contrast, touch-target size and clipped text across the main surfaces | no |
+| `verify-ask-compat.mjs` | browser | a real omp asks a question, the sheet survives a reload, and the submitted answer reaches the running turn | loopback only |
 | `verify-agent-transcript.mjs` | browser | a real subagent's reply is readable from the Agents tab | yes |
 | `verify-batch-pills.mjs` | browser | identical prompts in flight get one status card per row | no |
 | `verify-branch.mjs` | browser | rewinding from the Tasks tab's timeline creates and opens the new session | no |

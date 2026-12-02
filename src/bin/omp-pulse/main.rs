@@ -795,6 +795,20 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         omp_bin = %cfg.omp_bin.display(),
         "omp-pulse starting"
     );
+    // The default stays on the folder earlier releases used while it holds
+    // sessions, even when omp saves its own somewhere else. Say so once at
+    // start; an explicit `sessions_root` is a choice, not a surprise.
+    if cfg.sessions_root == cfg.paths.sessions_root
+        && let Some(omp_root) = cfg.paths.omp_sessions_other_than(&cfg.sessions_root)
+    {
+        warn!(
+            sessions_root = %cfg.sessions_root.display(),
+            omp_sessions_root = %omp_root.display(),
+            "keeping the sessions folder earlier omp-pulse releases used because it already \
+             holds sessions; omp itself saves sessions in omp_sessions_root, which the phone \
+             does not show. Set sessions_root in config.toml to that folder to follow omp"
+        );
+    }
     if !loopback {
         warn!(
             bind = %addr,

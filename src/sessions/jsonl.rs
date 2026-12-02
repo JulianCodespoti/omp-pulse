@@ -9,6 +9,7 @@
 
 pub mod usage;
 
+mod form;
 mod listing;
 mod page;
 mod refile;
@@ -25,6 +26,7 @@ pub use page::{read_backward, read_forward};
 pub use refile::{
     RefileReport, RefileSkip, project_session_dir, refile_root_sessions, stranded_root_sessions,
 };
+pub(crate) use tail::form_question;
 pub use tail::{
     AskQuestion, PendingAsk, last_model, last_snippet, last_user_message_ms, pending_ask,
     session_metadata, turn_left_open,

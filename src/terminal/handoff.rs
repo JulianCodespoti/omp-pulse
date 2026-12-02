@@ -771,6 +771,20 @@ pub async fn open_in_herdr(
     })
 }
 
+/// Whether collaboration holds the conversation against closing the omp process
+/// `owner_pid`. Any attachment does, except the live dialog mirror of exactly
+/// that process: `is_mirror_of(pid, start)` must vouch for it, and it can only be
+/// asked once the owner's start time is known (a pid alone is reusable, so an
+/// unverifiable owner is never treated as mirrored).
+fn collab_holds_owner(
+    attached: bool,
+    owner_pid: i32,
+    owner_start: Option<u64>,
+    is_mirror_of: impl Fn(i32, u64) -> bool,
+) -> bool {
+    attached && !owner_start.is_some_and(|start| is_mirror_of(owner_pid, start))
+}
+
 /// Close only the uniquely verified laptop omp owner for session. Herdr's
 /// status and session-path report are authoritative preflight; the owner then
 /// atomically rechecks idle before graceful shutdown. No Herdr pane/tab or
@@ -790,12 +804,6 @@ pub async fn close_in_herdr(state: &Arc<AppState>, session: &str) -> Result<Clos
         return Err(refusal(
             "owner_ambiguous",
             "The phone still has an omp process for this conversation. Nothing was closed.",
-        ));
-    }
-    if state.collab.is_attached(session) {
-        return Err(refusal(
-            "owner_ambiguous",
-            "This conversation is attached through collaboration, so its owner on the computer cannot be closed safely.",
         ));
     }
 
@@ -850,6 +858,30 @@ pub async fn close_in_herdr(state: &Arc<AppState>, session: &str) -> Result<Clos
                 "Another omp process (pid {}) also owns this conversation. Nothing was closed.",
                 foreign.pid
             ),
+        ));
+    }
+
+    // Collaboration holds the session unless its only attachment is the live
+    // dialog mirror of THIS verified owner: a mirror never owns events or
+    // writes (the bridge does), so it is not a second owner to protect, and the
+    // owner's graceful exit ends its room. A guest or tap that owns the session,
+    // a mirror of any other process, or a mirror that cannot prove the owner's
+    // start time still refuses; the bridge being present proves none of that.
+    let owner_start = crate::authority::session_state::process_start_time(owner.pid);
+    if collab_holds_owner(
+        state.collab.is_attached(session),
+        owner.pid,
+        owner_start,
+        |pid, start| {
+            state.collab.is_mirror_of(session, pid, start)
+                && crate::omp::bridge::authority_snapshot(session).is_some_and(|(stamp, _)| {
+                    stamp.identity.pid == Some(pid) && stamp.identity.process_start == Some(start)
+                })
+        },
+    ) {
+        return Err(refusal(
+            "owner_ambiguous",
+            "This conversation is attached through collaboration, so its owner on the computer cannot be closed safely.",
         ));
     }
 
@@ -1109,6 +1141,38 @@ mod tests {
                 .unwrap_err()
                 .code,
             "owner_unverified"
+        );
+    }
+
+    /// Closing the computer's owner is refused for any collaboration attachment
+    /// except the dialog mirror of that very verified process. The bridge being
+    /// present is not evidence of a mirror, so every other shape still refuses.
+    #[test]
+    fn collaboration_holds_the_owner_unless_it_only_mirrors_that_verified_process() {
+        let mirror_of = |pid: i32, start: u64| (pid, start) == (4242, 7);
+        assert!(
+            !collab_holds_owner(false, 4242, Some(7), mirror_of),
+            "no attachment holds nothing"
+        );
+        assert!(
+            !collab_holds_owner(true, 4242, Some(7), mirror_of),
+            "the dialog mirror of exactly this owner is not a second owner"
+        );
+        assert!(
+            collab_holds_owner(true, 4243, Some(7), mirror_of),
+            "a mirror of another process does not vouch for this one"
+        );
+        assert!(
+            collab_holds_owner(true, 4242, Some(8), mirror_of),
+            "a reused pid with a different start time is another process"
+        );
+        assert!(
+            collab_holds_owner(true, 4242, None, |_, _| true),
+            "an owner whose start time cannot be verified is never treated as mirrored"
+        );
+        assert!(
+            collab_holds_owner(true, 4242, Some(7), |_, _| false),
+            "an ordinary guest or a tap that owns the session is not a mirror"
         );
     }
 }

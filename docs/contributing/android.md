@@ -81,6 +81,11 @@ configuration must match the **destination APK**, not the source app.
 Never put the archive or `request-state.json` on shared storage: both are private,
 and the latter contains the loopback receipt credential.
 
+The on-device daemon is pinned to `/root/.local/share/omp/sessions`
+(`OMP_PULSE_SESSIONS_ROOT` in `GuestLauncher`) instead of following omp's own
+layout (`~/.omp/agent/sessions`), so existing phone conversations and imports
+stay where the daemon reads them.
+
 From the source guest, prepare an empty private output directory:
 
 ```sh

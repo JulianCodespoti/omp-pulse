@@ -269,6 +269,7 @@ pub(super) fn test_push(cfg: &SharedConfig) -> Arc<Push> {
     Push::load(Arc::clone(cfg), devices).expect("throwaway vapid keys generate")
 }
 
+mod desktop_dialogs;
 mod link_state;
 mod relay_cleanup;
 mod relay_output_budget;

@@ -131,6 +131,18 @@ test("omp 18.8.6 usage hung off the leaf is the leaf, across batches too", () =>
   assert.equal(second.leaf, "t");
 });
 
+test("a routed message with activeLeafId is not the leaf and stays off the active branch", () => {
+  // A background bash result routed back to branch x (parent x) after b was appended.
+  const routed = (id, parentId, activeLeafId) => ({ type: "message", id, parentId, activeLeafId, message: { role: "bashExecution" } });
+  const result = filterAbandoned([entry("a", null), entry("x", "a"), entry("b", "a"), routed("r", "x", "b")], null);
+  assert.equal(result.leaf, "b");
+  assert.deepEqual(ids(result), ["a", "b"]);
+  assert.deepEqual(result.dropped, ["r", "x"]);
+  // The routed result is shown once its branch is the active one again.
+  const back = filterAbandoned([entry("a", null), entry("x", "a"), routed("r", "x", "r"), entry("t", "r")], null);
+  assert.deepEqual(ids(back), ["a", "x", "r", "t"]);
+});
+
 test("usage with activeLeafId follows the captured leaf, not its parent", () => {
   const result = filterAbandoned([entry("a", null), entry("b", "a"), usage("u", "b", "b"), entry("t", "b")], null);
   assert.equal(result.leaf, "t");

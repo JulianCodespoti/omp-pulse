@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Questions from omp 19.1 and later appear on the phone again. You can reopen a waiting form after reconnecting and submit it without ending the turn. Earlier omp question formats remain supported.
+- Questions from a bridged desktop session survive a bridge reconnect. An answer that could not be sent stays available to retry; a host that explicitly leaves no longer shows a dead question. Prompts and Stop still go through the desktop bridge.
+- Plan mode restores the original model and thinking level when a plan is reopened. Desktop skill prompts resolve model mentions and Stop restores queued messages without cancelling tools that should keep running.
+- Large form questions appear in waiting conversations, and notifications show the question rather than introductory sections. Background results routed to another branch no longer switch the phone away from the active conversation.
+- Session discovery follows omp's active profile and agent directory. Provider sign-in badges recognise both old and encrypted credential databases.
+- Usage shows reported Copilot AI credits separately from dollar cost and identifies missing charges instead of treating them as zero.
+- A `local://` link to one output line opens just that line; ranges can include the end of the file. Old `artifact://` links keep their original line-selection behaviour.
+
 ## [0.2.1] - 2026-11-24
 
 ### Changed

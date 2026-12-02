@@ -126,11 +126,16 @@ type QueuedMessage = { text: string; images?: QueuedImage[] };
 type OwnerQueue = { steering: QueuedMessage[]; followUp: QueuedMessage[]; imagesDropped?: boolean; truncated?: boolean };
 type QueueState = { steering: readonly string[]; followUp: readonly string[]; liveSteered?: number; steeringIds?: readonly string[]; followUpIds?: readonly string[] };
 
+/** Parsed `/skill:<name>` invocation: `args` feed the skill's template, `prompt` only the transcript. */
+type SkillInvocation = { name: string; args: string; prompt: string };
+type SkillPrompt = { message: string; details: unknown };
+
 type OwnerSession = QueueOwner & {
   prompt?: (text: string, options: Record<string, unknown>) => Promise<boolean>;
   promptCustomMessage?: (message: Record<string, unknown>, options: Record<string, unknown>) => Promise<boolean>;
   clearQueue?: (options: { forInterrupt: true }) => OwnerQueue;
-  abort?: (options: { reason: string }) => Promise<void>;
+  /** `detachTools` (omp >= 19.2) lets auto-backgrounding bash/eval keep running; older owners ignore it. */
+  abort?: (options: { reason: string; detachTools?: boolean }) => Promise<void>;
   getQueuedMessages?: () => QueueState;
   readonly steeringMode?: "all" | "one-at-a-time";
   readonly followUpMode?: "all" | "one-at-a-time";
@@ -149,14 +154,23 @@ type OwnerSession = QueueOwner & {
   scopedModels?: Array<{ model: { provider: string; id: string; name?: string } }>;
   modelRegistry?: { getAvailable?: () => Array<{ provider: string; id: string; name?: string }> };
   findMentionableModel?: (selector: string) => unknown;
+  /** omp >= 19.0; replaced `findMentionableModel`. */
+  resolveModelMention?: (selector: string) => unknown;
   skillsSettings?: { enableSkillCommands?: boolean };
   skills?: Array<{ name: string }>;
+  /** omp >= 18.13: loads a skill and authorizes `^provider/model` tags in its arguments for this session. */
+  buildUserSkillPrompt?: (skill: unknown, input: SkillInvocation) => Promise<SkillPrompt>;
+  /** omp >= 18.13: the render half of {@link buildUserSkillPrompt}, where tags are authorized and recorded. */
+  renderUserSkillPrompt?: (skill: unknown, input: SkillInvocation, body: string) => SkillPrompt;
 };
 type OwnerHost = {
   AgentRegistry?: { global?: () => { get?: (id: string) => { session?: OwnerSession } | undefined } };
-  parseSkillInvocation?: (text: string) => { name: string; args: string; prompt: string } | undefined;
+  parseSkillInvocation?: (text: string) => SkillInvocation | undefined;
   buildSkillPromptMessage?: (skill: unknown, invocation: unknown, attribution: "user") => Promise<{ message: string; details: unknown }>;
+  /** omp >= 18.13.2: reads a skill's body, following a plugin upgrade; `source` is the owning session. */
+  loadSkillPrompt?: (skill: unknown, source?: unknown) => Promise<{ skill: unknown; body: string }>;
   SKILL_PROMPT_MESSAGE_TYPE?: string;
+  VERSION?: string;
 };
 
 function ownerHost(state: BridgeState): OwnerHost | undefined {
@@ -177,7 +191,7 @@ function ownerSession(state: BridgeState): OwnerSession {
   return session;
 }
 
-function promptConfig(session: OwnerSession) {
+function promptConfig(session: OwnerSession, hostVersion?: string) {
   if (typeof session.settings?.rawValue !== "function" || typeof session.getEnabledToolNames !== "function") {
     throw new BridgeError("The desktop prompt configuration is unavailable in this omp version.", {
       status: 502, code: "prompt_config_unavailable",
@@ -192,8 +206,12 @@ function promptConfig(session: OwnerSession) {
   };
   if (!enabled("enabled")) return { magicKeywords: [] };
   const tools = session.getEnabledToolNames();
+  const [, major, minor] = /^(\d+)\.(\d+)/.exec(hostVersion ?? "") ?? [];
+  // omp 18.17.0 added `chillax`; older builds have no such keyword.
+  const chillax = Number(major) > 18 || (Number(major) === 18 && Number(minor) >= 17);
   const definitions = [
     { id: "ultrathink", word: "ultrathink", hue: [0, 330], requires: [] },
+    ...(chillax ? [{ id: "chillax", word: "chillax", hue: [180, 235], requires: [] as string[] }] : []),
     { id: "orchestrate", word: "orchestrate", hue: [150, 280], requires: ["task"] },
     { id: "workflow", word: "workflowz", hue: [30, 150], requires: ["task", "eval"] },
     { id: "jevify", word: "jevify", hue: [300, 420], requires: ["eval"] },
@@ -205,7 +223,7 @@ function promptConfig(session: OwnerSession) {
 
 function modelMentionChoices(session: OwnerSession) {
   if (!Array.isArray(session.scopedModels) || typeof session.modelRegistry?.getAvailable !== "function" ||
-      typeof session.findMentionableModel !== "function") {
+      (typeof session.resolveModelMention !== "function" && typeof session.findMentionableModel !== "function")) {
     throw new BridgeError("Model mention choices are unavailable in this omp version.", {
       status: 502, code: "model_mentions_unavailable",
     });
@@ -214,7 +232,9 @@ function modelMentionChoices(session: OwnerSession) {
     ? session.scopedModels.map(({ model }) => model) : session.modelRegistry.getAvailable();
   return models.flatMap((model) => {
     const selector = `${model.provider}/${model.id}`;
-    return session.findMentionableModel!(selector)
+    const mentionable = typeof session.resolveModelMention === "function"
+      ? session.resolveModelMention(selector) : session.findMentionableModel!(selector);
+    return mentionable
       ? [{ selector, name: model.name || model.id, provider: model.provider }] : [];
   });
 }
@@ -866,6 +886,37 @@ function parsePromptParams(params: Record<string, unknown>): {
 }
 
 /**
+ * The expanded user prompt of a `/skill:` invocation. From omp 18.13 the owner
+ * also authorizes `^provider/model` tags in the arguments, which appends a
+ * `model_mention` entry to its active session. omp 18.10.4 has no such step:
+ * its host builder is the whole contract, and its own terminal leaves the tags
+ * literal as well.
+ */
+async function buildSkillPrompt(
+  state: BridgeState,
+  session: OwnerSession,
+  host: OwnerHost,
+  boundPath: string,
+  skill: unknown,
+  invocation: SkillInvocation,
+): Promise<SkillPrompt> {
+  if (typeof session.buildUserSkillPrompt !== "function") {
+    if (typeof host.buildSkillPromptMessage !== "function") {
+      throw new Error("This omp version cannot process skill prompts.");
+    }
+    return host.buildSkillPromptMessage(skill, invocation, "user");
+  }
+  if (typeof session.renderUserSkillPrompt === "function" && typeof host.loadSkillPrompt === "function") {
+    // omp's own RPC order: read the skill first, then authorize tags only while
+    // the session this request is bound to is still the active one.
+    const loaded = await host.loadSkillPrompt(skill, session);
+    assertBoundSession(state, boundPath);
+    return session.renderUserSkillPrompt(loaded.skill, invocation, loaded.body);
+  }
+  return session.buildUserSkillPrompt(skill, invocation);
+}
+
+/**
  * Deliver a phone prompt through omp's own prompt flow. Idle: starts a turn,
  * exactly as if typed. Streaming: omp queues it as a steer (or the requested
  * follow-up) into the running turn — the phone never needs to wait.
@@ -908,12 +959,11 @@ async function promptSession(
       }
       const invocation = host.parseSkillInvocation(text);
       const skill = invocation && session.skills?.find((entry) => entry.name === invocation.name);
-      if (skill) {
-        if (typeof host.buildSkillPromptMessage !== "function" ||
-            typeof session.promptCustomMessage !== "function" || typeof host.SKILL_PROMPT_MESSAGE_TYPE !== "string") {
+      if (invocation && skill) {
+        if (typeof session.promptCustomMessage !== "function" || typeof host.SKILL_PROMPT_MESSAGE_TYPE !== "string") {
           throw new Error("This omp version cannot process skill prompts.");
         }
-        const built = await host.buildSkillPromptMessage(skill, invocation, "user");
+        const built = await buildSkillPrompt(state, session, host, boundPath ?? "", skill, invocation);
         custom = {
           customType: host.SKILL_PROMPT_MESSAGE_TYPE,
           content: images.length ? [{ type: "text", text: built.message }, ...images] : built.message,
@@ -1056,7 +1106,7 @@ async function dispatch(
     return jsonResponse({ ok: true, data: currentState(state) });
   }
   if (request.method === "get_prompt_config") {
-    return jsonResponse({ ok: true, data: promptConfig(ownerSession(state)) });
+    return jsonResponse({ ok: true, data: promptConfig(ownerSession(state), ownerHost(state)?.VERSION) });
   }
   if (request.method === "get_model_mention_choices") {
     return jsonResponse({ ok: true, data: { choices: modelMentionChoices(ownerSession(state)) } });
@@ -1084,7 +1134,13 @@ async function dispatch(
     const response = queue.steering.length || queue.followUp.length
       ? await retainWithdrawal(request.sessionPath, "queue", { ...queue })
       : jsonResponse({ ok: true, data: queue });
-    await session.abort({ reason: "Interrupted by user" });
+    // omp's own restore: tools that can move into the background do so only when
+    // user input was recovered (the user is redirecting the agent, not stopping
+    // its work). An empty queue is a plain stop that kills them.
+    await session.abort({
+      reason: "Interrupted by user",
+      detachTools: queue.steering.length + queue.followUp.length > 0,
+    });
     return response;
   }
   if (request.method === "remove_queued_message") {

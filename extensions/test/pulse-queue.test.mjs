@@ -161,3 +161,37 @@ for(const action of ['take','promote'])test(`${action} refuses an old selector w
   assert.equal(result,action==='take'?undefined:false);assert.equal(f.changes.length,0);
   assert.equal(f.queues.followUp.length,2);
 });
+
+test('input omp already dequeued for the next request stays listed as taken rows with no removal authority',()=>{
+  const f=fixture(),sent=user('sent'),waiting=user('waiting'),done=user('done');
+  f.owner.agent.peekDeliveringMessages=queue=>queue==='steering'?[sent]:queue==='followUp'?[done]:[];
+  f.queues.steering=[waiting];
+  const snapshot=f.access.snapshot(f.owner);
+  assert.deepEqual(snapshot.steering,['sent','waiting']);assert.equal(snapshot.liveSteered,1);
+  assert.deepEqual(snapshot.followUp,['done']);
+  assert.match(snapshot.steeringIds[0],/^taken-/);assert.match(snapshot.followUpIds[0],/^taken-/);
+  assert.doesNotMatch(snapshot.steeringIds[1],/^taken-/);
+  assert.equal(f.access.take(f.owner,'followUp',snapshot.followUpIds[0]),undefined);
+  assert.equal(f.changes.length,0);
+});
+
+test('removal takes omp 19 companions: chillax notices and agent-attributed session notices',()=>{
+  const f=fixture(),other={role:'custom',customType:'advisor',content:'keep'};
+  const agentNotice={role:'custom',attribution:'agent',display:false,customType:'session-agent-notice',content:'m1'};
+  const unrelated={role:'custom',attribution:'agent',display:false,customType:'something-else',content:'keep too'};
+  f.queues.steering=[other,unrelated,agentNotice,companion('chillax-notice'),user('relax')];
+  const id=f.access.snapshot(f.owner).steeringIds[0];
+  assert.equal(f.access.take(f.owner,'steering',id).text,'relax');
+  assert.deepEqual(f.queues.steering,[other,unrelated]);
+});
+
+test('owners with withdrawQueuedMessage remove by identity through omp so its drain latch is reconciled',()=>{
+  const f=fixture(),first=user('a'),second=user('b');f.queues.followUp=[first,second];
+  const withdrawn=[];
+  f.owner.withdrawQueuedMessage=message=>{withdrawn.push(message);f.queues.followUp=f.queues.followUp.filter(item=>item!==message);return true};
+  const snapshot=f.access.snapshot(f.owner);
+  assert.equal(f.access.take(f.owner,'followUp',snapshot.followUpIds[1]).text,'b');
+  assert.equal(withdrawn.length,1);assert.equal(withdrawn[0]===second,true);assert.deepEqual(f.changes,[]);
+  f.owner.withdrawQueuedMessage=()=>false;
+  assert.equal(f.access.take(f.owner,'followUp',snapshot.followUpIds[0]),undefined);
+});

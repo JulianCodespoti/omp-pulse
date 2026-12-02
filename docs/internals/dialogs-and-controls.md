@@ -23,17 +23,21 @@ Desktop `editor` requests remain multiline editors, not plain text questions.
 Their `prefill` is editable initial content. The exact question token owns the
 draft, including an intentional empty string across hide/reopen; Enter inserts
 a newline. Send with an empty value is distinct from Skip question.
+Native desktop hook inputs (`ctx.ui.input`, including secret inputs) stay in
+the terminal: omp does not publish them on collab. Desktop form fields use
+the mirrored editor and select dialogs; child `rpc-ui` inputs are a separate protocol.
 
 **Phone-driven sessions.** The daemon's own child runs `omp --mode rpc-ui` and speaks
 `extension_ui_request` / `extension_ui_response`. `rpc-ui`, not `rpc`: only it sets
 `session.hasUI`, and `AskTool.createIf` returns null without a UI, so an `rpc` child
 could only ask in prose. After `negotiate_protocol` the daemon sends
-`set_ask_dialog{enabled:true}` (non-fatal), so an `ask` arrives as ONE
-`method:"ask"` request carrying every question. The same path carries
-select/confirm/input/editor from hooks, extensions, tool approval and login flows.
-The chat renders them in `ExtensionDialogSheet`; the reply must carry the field the
-method reads (`confirmed`, `value` = exact option label, `answers[]`, or
-`cancelled`), or omp resolves it as a denial. `src/omp/ui_dialog.rs` builds and
+`set_ask_dialog{enabled:true}` (non-fatal), so older question-list asks arrive
+as one `method:"ask"` request. Since omp 19.1.0, the `ask` tool sends one
+`method:"form"` request independently of that flag. The same transport carries
+select/confirm/input/editor dialogs from hooks, extensions, tool approval and login.
+The chat renders them in `ExtensionDialogSheet`; the reply must carry the field
+the method reads (`confirmed`, `value`, `answers[]`, form `data`, or
+`cancelled`). `src/omp/ui_dialog.rs` constructs and
 checks every reply; `/api/panes/answer` takes `requestId` + `response` for it, and
 plain `text` from the answer sheet is mapped per method (an `ask` is held per
 question until its last answer).
@@ -96,14 +100,22 @@ not rendered, so omp's `login` RPC stays off the phone allowlist.
 omp 18.18.3 replaced the `ask` tool's `questions[]` with ONE HTML form
 (`arguments.html`). The daemon reads a pending ask from the session file
 (`pending_ask`), and an `html` call yields a `PendingAsk` with `form: true`: its
-question is the form's first legend, last paragraph before the first control, or
-first label, and it has no options. The session list projects it as
+question is the one omp titles the form's first named field with (its own label,
+else the text right before it, else its fieldset's legend, else its name; a deck's
+first card for a card-only form), and it has no options. A call whose line is cut by
+the 64 KiB tail window is completed (up to 16 MiB) and still found; an older whole
+ask behind newer records is not the pending state. A bare-string argument is read as the form. The session list projects it as
 `pendingAsk: {form: true, index: 0, total: 1, options: []}`. The laptop TUI shows a
 form dialog, not the Ask picker, so `/api/panes/answer` refuses (409) to type into a
-laptop pane for a form ask, with or without `terminalOnly`, and the answer sheet
-offers no options, text box or terminal prompt for it, only Open session. A daemon
-child walks the same form field by field as ordinary `select`/`input`/`editor`
-dialogs, which the chat's dialog sheet answers by exact request ID.
+laptop pane for a form ask, with or without `terminalOnly`. Without a live dialog
+the answer sheet offers only Open session, not a text box or terminal prompt.
+
+For a daemon-owned child, omp 18.18.3 through 19.0.x presents the form field
+by field as `select`/`input`/`editor` dialogs. Starting with 19.1.0 it sends the
+entire form in `extension_ui_request.html`. Pulse builds local controls from it
+instead of mounting agent-written HTML in the app. Submit sends one `data`
+object keyed by field name to the original request ID, never a list of labels
+or a string in `value`. Collab still mirrors desktop forms field by field.
 
 RPC gives no receipt for an answer, so an answered dialog stays pending (marked
 `pulseDelivery`) until something proves it settled. For a form, that proof is the
@@ -181,12 +193,13 @@ without this person.
 
 ## Phone controls in the child
 
-omp's RPC protocol has no plan mode, no in-place tree move, no entry labels and no
-way to keep a shell command out of the model's context (`bash` calls `executeBash`
-with the command alone). The TUI does all four through internals it owns, so the
-phone could not, and its old `/plan` row sent the literal text to the model.
+The omp version pinned for Android lacks native RPC for plan mode, in-place
+tree moves, entry labels and shell commands excluded from model context. Newer
+omp has native commands for some of these, but Pulse keeps one path for both
+versions so that cancelling a tree move, re-answering a question and using
+the configured user shell work the same way.
 
-Every child the daemon spawns (`child_args` in `src/omp/child.rs`) therefore loads
+Every child the daemon spawns (`child_args` in `src/omp/child/spawn.rs`) loads
 one more extension with `-e`: `extensions/omp-pulse-child.ts`, embedded in the binary
 and written to `<state dir>/child-extension/omp-pulse-child-<sha256 prefix>.ts` at
 startup and before each spawn (`src/omp/child/extension.rs`). The name carries a
@@ -245,10 +258,12 @@ What each control uses (tree navigation verified with omp 18.10.4):
   - Entering plan mode follows the TUI's `#enterPlanMode`: the goal guard,
     `setPlanModeState`, the built-in `write` added to the active tools, a
     plan-proposal handler, a steer of the plan context when mid-turn, and a
-    `mode_change` `plan` entry. Leaving restores the tool presentation and appends
-    `mode_change` `none`; a mid-turn exit aborts the turn the way the TUI does. The
-    plan-role model swap is not done: the phone shows and picks the session model
-    itself.
+    `mode_change` `plan` entry. When a plan role is configured, the entry saves
+    the previous model identity and thinking level before switching. Reopening
+    the plan restores that choice on exit or approval unless an explicit executor
+    was picked. Older entries without a saved model do not invent one. Leaving
+    also restores the tool presentation and appends `mode_change` `none`; a
+    mid-turn exit aborts the turn the way the TUI does.
   - The proposal handler follows ACP's `#handleAcpPlanProposal`. It asks the phone
     through `ctx.ui.select` ("Plan ready: …" with Approve and run / Keep planning /
     Discard), which is the existing dialog sheet, and it survives reconnects like any

@@ -298,11 +298,10 @@ fn fold_line(tally: &mut UsageTally, line: &[u8]) {
             }
         }
     }
-    // Native model_usage may arrive for an abandoned branch. Its explicit
-    // activeLeafId restores the captured active leaf during replay.
-    if branch.kind == Some("model_usage")
-        && let Some(active_leaf) = branch.active_leaf_id
-    {
+    // An entry written off the active branch (late model_usage, a routed
+    // background result) carries an explicit activeLeafId that restores the
+    // captured active leaf during replay.
+    if let Some(active_leaf) = branch.active_leaf_id {
         configuration = active_leaf
             .and_then(|id| tally.branch_configurations.get(id).cloned())
             .unwrap_or_default();

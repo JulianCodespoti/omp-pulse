@@ -148,13 +148,14 @@ Three rules, all learned the hard way:
 
 1. **Only through the harness** (`e2e/run.sh` or `e2e/with-test-daemon.sh`).
    Never point a suite at a daemon you did not start.
-2. **Never port 7682, never a real session file** under
-   `~/.local/share/omp/sessions`. Those belong to live conversations.
+2. **Never port 7682, never a real session file** in an omp profile, in
+   `~/.omp/agent/sessions` or in `~/.local/share/omp/sessions`.
 3. **Alone.** Concurrent cargo builds or suites cause false failures that mimic
    regressions.
 
 ## Other checks outside the gate
 
+- **Upstream omp compatibility:** the [scheduled workflow](../../.github/workflows/omp-compat.yml) checks the latest release, the Linux build of the Android pin, and reference releases for question lists (18.10.4) and field-by-field forms (19.0.0). The browser submits an ask after a reload and checks what the running turn received. The desktop suite uses a real TUI and local relay to check settings and the answers returned by two successive dialog callbacks. Neither needs provider credentials. To check a release locally, set `OMP_BIN` to the binary and run `e2e/run.sh e2e/browser/verify-ask-compat.mjs e2e/omp/verify-desktop-control.py`. This checks protocol compatibility, not installation or execution in Android's Linux guest.
 - Benchmarks: [docs/contributing/benchmarks.md](benchmarks.md).
 - UI state capture and review: [docs/contributing/ui-review.md](ui-review.md).
 - Checks against a deployed daemon: [docs/contributing/deploying.md](deploying.md#checks-against-a-deployed-daemon).

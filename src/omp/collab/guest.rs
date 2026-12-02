@@ -40,15 +40,22 @@ pub(super) async fn guest_task(
     registry: Arc<Mutex<HashMap<String, CollabSession>>>,
     transcript_reads: Arc<transcript::Reads>,
     generation: u64,
+    mirror: Option<MirrorAnchor>,
 ) {
     let mut attempt: u32 = 0;
     let mut joined_once = false;
     let mut first = Some(first_join);
+    // Set when the relay closed the room under a live guest: until it passes,
+    // "no such room" means the host is still reclaiming it, not that it is gone.
+    let mut room_wait_until: Option<tokio::time::Instant> = None;
+    // Consecutive joins a dialog mirror made without its desktop's bridge live.
+    let mut absent: u32 = 0;
 
     loop {
         if *shutdown.borrow() {
             break;
         }
+        let mut joined = false;
         let end = conn_lifetime(
             &ws_url,
             &codec,
@@ -64,8 +71,41 @@ pub(super) async fn guest_task(
             &mut shutdown,
             &mut frames,
             first.take(),
+            &mut joined,
+            mirror,
         )
         .await;
+        if joined {
+            // A connection that reached the host is the relay-client's "success":
+            // the next drop starts from a short backoff, not the previous streak.
+            attempt = 0;
+            room_wait_until = None;
+            absent = 0;
+        }
+        if matches!(end, End::HostDropped(_)) {
+            room_wait_until =
+                Some(tokio::time::Instant::now() + Duration::from_millis(HOST_RECLAIM_WINDOW_MS));
+        }
+        let end = match end {
+            End::Fatal(reason)
+                if reason == "no such room"
+                    && room_wait_until.is_some_and(|until| tokio::time::Instant::now() < until) =>
+            {
+                End::Transient(reason)
+            }
+            // A mirror never takes a session over, so a desktop whose bridge
+            // does not come back is not waited for indefinitely: the session is
+            // left to a fresh discovery when a bridge next connects.
+            End::BridgeAbsent(reason) => {
+                absent = absent.saturating_add(1);
+                if absent > MIRROR_ABSENT_RETRIES {
+                    End::Fatal(reason)
+                } else {
+                    End::BridgeAbsent(reason)
+                }
+            }
+            other => other,
+        };
         // A replaced attach owns lifecycle, links and pending questions now.
         if registry
             .lock()
@@ -80,7 +120,7 @@ pub(super) async fn guest_task(
             End::Fatal(reason) => {
                 warn!(session = %session_path, reason = %reason, "collab connection ended, no reconnect");
                 // The phone UI clears its collab badge on "collab ended:" notices.
-                if joined_once {
+                if joined || joined_once {
                     broadcast_notice(
                         &delta,
                         &hub,
@@ -119,9 +159,13 @@ pub(super) async fn guest_task(
                 {
                     g.remove(&session_path);
                 }
+                // Nothing is attached any more, so what the last discovery
+                // learned (this room, this owner) is stale: the next bridge
+                // connect or tool start may look again at once.
+                native_dialogs::forget_probe(&session_path);
                 break;
             }
-            End::Transient(reason) => {
+            End::Transient(reason) | End::HostDropped(reason) | End::BridgeAbsent(reason) => {
                 // Only reachable after a successful join (a failed FIRST join
                 // is always End::Fatal), so joined_once is implied.
                 warn!(session = %session_path, reason = %reason, "collab connection lost, reconnecting");
@@ -164,6 +208,8 @@ async fn conn_lifetime(
     shutdown: &mut watch::Receiver<bool>,
     frames: &mut mpsc::UnboundedReceiver<OutboundFrame>,
     first: Option<oneshot::Sender<Result<(), String>>>,
+    joined: &mut bool,
+    mirror: Option<MirrorAnchor>,
 ) -> End {
     let local_route = RelayManager::current().and_then(|relay| relay.capture_read_route(room_id));
     let connect = tokio::time::timeout(
@@ -184,13 +230,38 @@ async fn conn_lifetime(
             Ok(w) => w,
             Err(je) => return join_error(first, je.message, je.terminal),
         };
-    let mut source = CollabEventSource::begin(
+    let mut source = CollabEventSource::begin_pinned(
         session_path,
         room_id,
         binding_epoch,
         write_token.is_some(),
-        SESSION_AUTHORITY.get().cloned(),
+        authority_for(session_path),
+        mirror,
     );
+    if mirror.is_some() {
+        // A pinned join belongs to one desktop process. This room is only worth
+        // staying in while that process's bridge owns the session; anything
+        // else leaves the source inert (it never takes the session over) and
+        // the connection ends without having joined, so a replaced owner's
+        // room is never mistaken for the new owner's.
+        match source.mirror_standing() {
+            MirrorStanding::Bound => {}
+            standing => return mirror_join_refused(first, standing),
+        }
+    }
+    *joined = true;
+    // Which desktop process this attachment mirrors (none for an ordinary
+    // guest), kept on the registry entry so a replaced owner is noticed even
+    // while no connection is up.
+    {
+        let mut entries = sessions.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(entry) = entries
+            .get_mut(session_path)
+            .filter(|e| e.generation == binding_epoch)
+        {
+            entry.mirror = source.anchor;
+        }
+    }
     if let Some(local_route) = local_route.filter(|route| {
         verified_host && welcome_matches_parent(&route.relay.config, session_path, &welcome)
     }) {
@@ -215,7 +286,12 @@ async fn conn_lifetime(
     let started = tokio::time::Instant::now();
     let (heard_tx, heard_rx) = watch::channel(started);
     let mut silence_ticks = Box::pin(guest_liveness::ticks(started));
-    if source.is_current() {
+    let owns_state = source.is_current();
+    // A bridge-owned session keeps its events and writes on the bridge, but
+    // the host's dialogs reach the phone only through this guest, and a
+    // question is answerable only on a writable link. Such a mirror attaches
+    // for dialogs alone; its turn state stays the bridge's.
+    if owns_state || (write_token.is_some() && source.dialogs_current()) {
         set_link_state(session_path, LinkState::Attached);
         broadcast_link_state(delta, hub, session_path, LinkState::Attached, "connected");
         let mut sender = guest_liveness::GuardedAnswers {
@@ -251,6 +327,8 @@ async fn conn_lifetime(
         if let Some(end) = sender.end {
             return end;
         }
+    }
+    if owns_state {
         forward_welcome_meta(delta, hub, session_path, &welcome);
     } else if source
         .transcript
@@ -278,6 +356,21 @@ async fn conn_lifetime(
                             // The ONLY outbound seal+envelope path; the relay
                             // tap drives its writes through the same helper so
                             // the wire shape cannot drift between attach paths.
+                            let frame_type = frame.payload.get("t").and_then(Value::as_str);
+                            match source.standing_for_frame(frame_type).await {
+                                MirrorStanding::Bound => {}
+                                MirrorStanding::Gap => {
+                                    // This answer never touched a socket, so unlike a handed-off one
+                                    // it is safe to restore: the rejoin's flush delivers it once.
+                                    if frame_type == Some("ui-response") {
+                                        requeue_unsent_response(session_path, &frame.payload);
+                                    }
+                                    return End::Transient("desktop bridge is not connected".to_string());
+                                }
+                                MirrorStanding::Replaced => {
+                                    return End::Fatal(OWNER_CHANGED.to_string());
+                                }
+                            }
                             if !transcript_dispatch_allowed(&source, &frame.payload) {
                                 continue;
                             }
@@ -300,6 +393,19 @@ async fn conn_lifetime(
                                 // corruption; never reconnect.
                                 Err(e) => return End::Fatal(format!("bad key or corrupted frame: {e}")),
                             };
+                            if is_resync_request(peer_id, &frame) {
+                                // The normal reconnect is the rejoin: a fresh join, then the
+                                // guarded flush of answers that never left the queue.
+                                return End::Transient("host asked this guest to rejoin".to_string());
+                            }
+                            match source.standing_for_frame(frame.get("t").and_then(Value::as_str)).await {
+                                MirrorStanding::Bound => {}
+                                // The host replays its pending asks to the rejoin.
+                                MirrorStanding::Gap => {
+                                    return End::Transient("desktop bridge is not connected".to_string());
+                                }
+                                MirrorStanding::Replaced => return End::Fatal(OWNER_CHANGED.to_string()),
+                            }
                             if let Some(reason) = forward_collab_frame(&mut source, peer_id, delta, hub, push, session_path, &frame, &mut assistant_synced) {
                                 return End::Fatal(reason);
                             }
@@ -308,11 +414,14 @@ async fn conn_lifetime(
                             // Plaintext relay control frames (unencrypted JSON).
                             if let Ok(v) = serde_json::from_str::<Value>(text.as_str())
                                 && v.get("t").and_then(Value::as_str) == Some("room-closed") {
-                                    return End::Fatal("room closed".to_string());
+                                    return End::HostDropped("room closed".to_string());
                                 }
                         }
                         Some(Ok(Message::Close(frame))) => {
                             let code = frame.as_ref().map(|f| u16::from(f.code)).unwrap_or(1000);
+                            if code == 4001 {
+                                return End::HostDropped("room closed".to_string());
+                            }
                             if let Some(reason) = fatal_close_reason(code) {
                                 return End::Fatal(reason.to_string());
                             }
@@ -343,6 +452,26 @@ pub(super) fn build_ui_response_frame(req_id: u64, value: Option<&str>) -> Value
         frame.insert("value".to_string(), Value::String(v.to_string()));
     }
     Value::Object(frame)
+}
+
+/// The host's `{t:"error", resync:true}`: it no longer counts this guest as
+/// joined (its backlog was shed, or it forgot every peer when its relay
+/// connection was recreated) and wants a fresh `hello`. Until then it sends
+/// this guest nothing, asks included, and refuses its answers with the same
+/// error. omp's own guest re-sends `hello` on it; ignoring it left the phone
+/// connected and silent.
+pub(super) fn is_resync_request(peer_id: u32, frame: &Value) -> bool {
+    peer_id == HOST_PEER_ID
+        && frame.get("t").and_then(Value::as_str) == Some("error")
+        && frame.get("resync").and_then(Value::as_bool) == Some(true)
+}
+
+/// Pre-welcome rejections the host says will pass: it refuses a `hello` while
+/// a session transition (`/resume`, `/new`, a branch) is applying and asks the
+/// guest to join again afterwards. Every other pre-welcome error (protocol
+/// mismatch) is final.
+fn join_rejection_clears(message: &str) -> bool {
+    message.starts_with("Session transition in progress")
 }
 
 pub(super) fn transcript_dispatch_allowed(source: &CollabEventSource, frame: &Value) -> bool {
@@ -541,6 +670,33 @@ fn join_error(
     }
 }
 
+/// A pinned mirror join that cannot stand: another desktop's bridge owns the
+/// session (final), or no bridge is live yet (a wait, counted by the guest
+/// task). The FIRST join reports either to the caller.
+pub(super) fn mirror_join_refused(
+    first: Option<oneshot::Sender<Result<(), String>>>,
+    standing: MirrorStanding,
+) -> End {
+    match standing {
+        MirrorStanding::Replaced => join_error(first, OWNER_CHANGED.to_string(), true),
+        _ => {
+            let message = "the desktop's bridge is not connected".to_string();
+            if first.is_some() {
+                join_error(first, message, false)
+            } else {
+                End::BridgeAbsent(message)
+            }
+        }
+    }
+}
+
+/// Restore the `ui-response` a mirror took off its channel without writing it.
+fn requeue_unsent_response(session: &str, frame: &Value) {
+    if let Some(req_id) = frame.get("reqId").and_then(Value::as_u64) {
+        requeue_unsent_answer(session, req_id, frame.get("value").and_then(Value::as_str));
+    }
+}
+
 /// Join handshake: send `hello`, then collect `welcome` + the snapshot chunk
 /// train (entries DISCARDED — the phone already has history via REST). The
 /// welcome frame (header/state/agents metadata) is returned on completion.
@@ -665,7 +821,7 @@ pub(super) async fn join_session(
                             .unwrap_or("join rejected");
                         return Err(JoinError {
                             message: format!("collab host: {m}"),
-                            terminal: true,
+                            terminal: !join_rejection_clears(m),
                         });
                     }
                     _ => debug!(t, "collab guest ignoring pre-welcome frame"),

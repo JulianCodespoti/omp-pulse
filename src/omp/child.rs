@@ -1048,9 +1048,9 @@ impl ChildManager {
     /// `abort_bash`. Output capped at 256*1024 bytes with
     /// truncated=true. Also broadcasts ChildEvent::BashResult on completion.
     /// `exclude_from_context` is the TUI's `!!`: the output is recorded in the
-    /// transcript but never sent to the model. RPC `bash` has no such option
-    /// and no output stream (rpc-mode calls `executeBash` with the command
-    /// alone), so both variants run through the child extension, which
+    /// transcript but never sent to the model. Older RPC children lack this
+    /// option, and both variants need the configured user shell and streaming
+    /// output on every version. They run through the child extension, which
     /// streams the output as ChildEvent::BashOutput keyed `stream` (the RPC
     /// id when the caller names none). Without this extension, refuse instead
     /// of silently falling back to the agent tool's different shell environment.

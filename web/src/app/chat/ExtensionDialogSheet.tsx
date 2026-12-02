@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { JSX } from "react";
-import { CheckIcon } from "lucide-react";
+import { AskFormView } from "./AskFormView";
+import { ChoiceMark, fieldClass, rowClass } from "./dialog-controls";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
@@ -22,6 +22,7 @@ import {
   type ExtensionDialog,
   type ExtensionDialogResponse,
 } from "../../runtime/extension-dialogs";
+import { formData, initialFormDraft, parseAskForm, type FormDraft } from "../../runtime/ask-form";
 import { useStoreValue } from "../store-hooks";
 import { askToolRunning } from "../../domain/ask-running";
 import { displayOptionLabel } from "../../runtime/extension-dialogs";
@@ -48,33 +49,8 @@ const SHEET_TITLE: Record<ExtensionDialog["method"], string> = {
   input: "Answer needed",
   editor: "Edit text",
   ask: "Question",
+  form: "Questions",
 };
-
-const fieldClass =
-  "rounded-lg border-0 bg-surface-2 px-4 text-body shadow-none placeholder:text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring/40";
-
-// Option cards: a separate decision, so a tinted 56dp card per choice with a
-// 24px indicator; the chosen one gains a primary ring.
-const rowClass =
-  "pressable flex min-h-14 w-full items-center gap-4 rounded-xl bg-surface-2 px-4 py-3 text-left text-body text-foreground transition-colors active:bg-surface-3 aria-checked:bg-surface-3 aria-checked:ring-1 aria-checked:ring-primary/60 outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 motion-reduce:transition-none";
-
-/** Radio (one) or checkbox (many) indicator; filled when chosen. */
-function ChoiceMark({ multi, checked }: { multi: boolean; checked: boolean }): JSX.Element {
-  return (
-    <span aria-hidden className="flex size-6 shrink-0 items-center justify-center">
-      <span
-        className={cn(
-          "flex size-5 items-center justify-center border-2 transition-colors",
-          multi ? "rounded-[0.25rem]" : "rounded-full",
-          checked ? "border-primary" : "border-muted-foreground/60",
-          checked && multi && "bg-primary text-primary-foreground",
-        )}
-      >
-        {checked ? (multi ? <CheckIcon className="size-3.5" strokeWidth={3} /> : <span className="size-2.5 rounded-full bg-primary" />) : null}
-      </span>
-    </span>
-  );
-}
 
 /** A separate disclosure, never nested in a choice or submission control. */
 function OptionPreview({ preview }: { preview?: string }): JSX.Element | null {
@@ -106,6 +82,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
   // another session, and a late completion must never clear its draft or lock.
   const [texts, setTexts] = useState<Record<string, string>>({});
   const [asks, setAsks] = useState<Record<string, AskDraft>>({});
+  const [forms, setForms] = useState<Record<string, FormDraft>>({});
   const [hiddenId, setHiddenId] = useState<string | null>(null);
   const [sendingId, setSendingId] = useState<string | null>(null);
   const inFlight = useRef(new Set<string>());
@@ -138,7 +115,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
   const hasPending = unanswered.length > 0 || troubled !== undefined;
 
   useEffect(() => {
-    setTexts({}); setAsks({}); setHandoffs({}); setErrors({});
+    setTexts({}); setAsks({}); setForms({}); setHandoffs({}); setErrors({});
     setHiddenId(null); setSendingId(null); setChosen(null);
     inFlight.current.clear();
     retained.current.clear();
@@ -151,7 +128,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
     if (!retired.size) return;
     for (const key of retired) { retained.current.delete(key); inFlight.current.delete(key); }
     const discard = <T,>(all: Record<string, T>): Record<string, T> => Object.fromEntries(Object.entries(all).filter(([key]) => !retired.has(key)));
-    setTexts(discard); setAsks(discard); setHandoffs(discard); setErrors(discard);
+    setTexts(discard); setAsks(discard); setForms(discard); setHandoffs(discard); setErrors(discard);
     setSendingId((key) => key && retired.has(key) ? null : key);
     setChosen((value) => value && retired.has(value.id) ? null : value);
     setHiddenId((key) => key && retired.has(key) ? null : key);
@@ -185,14 +162,20 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
     };
   }, []);
 
+  // The agent's markup is only read into an inert model (never inserted).
+  const formHtml = dialog?.method === "form" ? dialog.html ?? "" : null;
+  const form = useMemo(() => (formHtml === null ? null : parseAskForm(formHtml)), [formHtml]);
   if (!dialog) return null;
-  const stopsTurn = dialog.method === "ask" || askRunning;
+  // Cancelling a form raised by omp's `ask` tool aborts the turn; so does
+  // cancelling any dialog while an ask runs.
+  const stopsTurn = dialog.method === "ask" || (dialog.method === "form" && dialog.askCall === true) || askRunning;
   const id = questionKey(dialog.id);
   const capacityBlocked = !retained.current.has(id) && retained.current.size >= 64;
   const busy = capacityBlocked || sendingId === id || inFlight.current.has(id) || handoffs[id] !== undefined || dialog.delivery !== undefined;
   const open = hiddenId !== id;
   const text = texts[id] ?? (dialog.method === "editor" ? dialog.prefill ?? "" : "");
   const ask = asks[id] ?? EMPTY_ASK;
+  const formDraft = form ? forms[id] ?? initialFormDraft(form) : null;
   const secondsLeft = expiresAt === null ? null : Math.max(0, Math.ceil((expiresAt - now) / 1000));
   const questions = dialog.questions ?? [];
 
@@ -308,6 +291,20 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
               disabled={busy || !askDraftComplete(dialog, ask)}
               data-testid="extension-dialog-submit"
               onClick={() => void send(askResponse(dialog, ask))}
+            >
+              Submit
+            </Button>
+          </div>
+        );
+      case "form":
+        return (
+          <div className="flex gap-2">
+            {skip}
+            <Button
+              className={cta}
+              disabled={busy || !form || !formDraft}
+              data-testid="extension-dialog-submit"
+              onClick={() => { if (form && formDraft) void send({ data: formData(form, formDraft) }); }}
             >
               Submit
             </Button>
@@ -447,6 +444,21 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
               className={`min-h-40 resize-none py-3 ${fieldClass}`}
               data-testid="extension-dialog-editor"
             />
+          ) : null}
+
+          {dialog.method === "form" ? (
+            form && formDraft ? (
+              <AskFormView
+                form={form}
+                draft={formDraft}
+                disabled={busy}
+                onChange={(next) => { if (retain()) setForms((all) => ({ ...all, [id]: next })); }}
+              />
+            ) : (
+              <p className="text-meta text-muted-foreground" data-testid="extension-dialog-form-unavailable">
+                This question cannot be shown on this device. Answer it on your computer, or stop the turn.
+              </p>
+            )
           ) : null}
 
           {dialog.method === "ask"

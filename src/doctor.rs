@@ -287,28 +287,46 @@ fn count_sessions(root: &Path) -> Result<usize, String> {
     Ok(n)
 }
 
-fn check_sessions_root(paths: &Paths) -> Check {
-    let root = &paths.sessions_root;
+/// A caution for the case where omp saves sessions in a different folder than
+/// the one this daemon reads (`root`) and that folder holds some: sessions
+/// started in a terminal never show up on the phone. Empty otherwise.
+fn omp_elsewhere_note(paths: &Paths, root: &Path) -> String {
+    let Some(omp) = paths.omp_sessions_other_than(root) else {
+        return String::new();
+    };
+    match count_sessions(omp) {
+        Ok(n) if n > 0 => format!(
+            "; omp itself saves {n} session file{} in {}, which this daemon does not show (set sessions_root to that folder in config.toml to follow omp; the chats shown here stay on disk)",
+            if n == 1 { "" } else { "s" },
+            omp.display()
+        ),
+        _ => String::new(),
+    }
+}
+
+fn check_sessions_root(cfg: &Config) -> Check {
+    let root = &cfg.sessions_root;
     if !root.is_dir() {
         return fail(
             "sessions-root",
             format!("{} is not a directory", root.display()),
-            "omp creates it on first run; start omp once, or point OMP_PULSE_SESSIONS_ROOT / OMP_REMOTE_SESSIONS_ROOT / XDG_DATA_HOME at the right place"
+            "omp creates it on first run; start omp once, or set OMP_PULSE_SESSIONS_ROOT (or sessions_root in config.toml) to the folder where omp keeps its sessions"
                 .to_string(),
         );
     }
+    let note = omp_elsewhere_note(&cfg.paths, root);
     match count_sessions(root) {
         Ok(0) => pass(
             "sessions-root",
             format!(
-                "{} readable, no sessions yet; an empty root just means omp has not been used on this machine",
+                "{} readable, no sessions yet; an empty root just means omp has not been used on this machine{note}",
                 root.display()
             ),
         ),
         Ok(n) => pass(
             "sessions-root",
             format!(
-                "{} readable — {n} session file{}",
+                "{} readable — {n} session file{}{note}",
                 root.display(),
                 if n == 1 { "" } else { "s" }
             ),
@@ -327,8 +345,7 @@ fn check_sessions_root(paths: &Paths) -> Check {
 /// each one is a real session invisible to the phone AND to `omp resume`.
 /// 0 = pass. Names the first few so an operator can see what is stranded
 /// from `/api/diagnostics` or the CLI doctor without guessing.
-fn check_stranded_sessions(paths: &Paths) -> Check {
-    let root = &paths.sessions_root;
+fn check_stranded_sessions(root: &Path) -> Check {
     if !root.is_dir() {
         // sessions-root already reports the missing root; do not double-fail.
         return pass(
@@ -1487,8 +1504,8 @@ pub async fn run_checks(cfg: &Config) -> Vec<Check> {
 
     let (check_omp, version) = check_omp_binary().await;
     checks.push(check_omp);
-    checks.push(check_sessions_root(&cfg.paths));
-    checks.push(check_stranded_sessions(&cfg.paths));
+    checks.push(check_sessions_root(cfg));
+    checks.push(check_stranded_sessions(&cfg.sessions_root));
     checks.push(check_state_dir(&cfg.paths));
     checks.push(check_bind_exposure_live(&cfg.paths, bind, port).await);
     checks.push(check_daemon(&cfg.paths, bind, port).await);
@@ -1567,6 +1584,43 @@ fn rooms_from_map(map: &serde_json::Map<String, serde_json::Value>) -> HashSet<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Pulse stays on the folder earlier releases used while omp saves its own
+    /// sessions elsewhere; the doctor must say so, but only when there is
+    /// something on the phone's blind side.
+    #[test]
+    fn a_differing_omp_store_is_named_only_when_it_holds_sessions() {
+        let tmp = crate::paths::testenv::scratch("doctor-omp-note");
+        let pulse = tmp.join("pulse-root");
+        let omp = tmp.join("omp-root");
+        std::fs::create_dir_all(&pulse).unwrap();
+        let paths = Paths {
+            sessions_root: pulse.clone(),
+            omp_sessions_root: Ok(omp.clone()),
+            ..Paths::default()
+        };
+
+        // Absent, then present but empty: nothing is being missed.
+        assert_eq!(omp_elsewhere_note(&paths, &pulse), "");
+        std::fs::create_dir_all(omp.join("-proj")).unwrap();
+        assert_eq!(omp_elsewhere_note(&paths, &pulse), "");
+
+        std::fs::write(omp.join("-proj/a.jsonl"), "{}\n").unwrap();
+        std::fs::write(omp.join("-proj/b.jsonl"), "{}\n").unwrap();
+        let note = omp_elsewhere_note(&paths, &pulse);
+        assert!(
+            note.contains("2 session files") && note.contains(&omp.display().to_string()),
+            "{note}"
+        );
+
+        // Reading omp's own folder, or no resolvable omp folder: silent.
+        assert_eq!(omp_elsewhere_note(&paths, &omp), "");
+        let unresolved = Paths {
+            omp_sessions_root: Err("invalid omp profile".into()),
+            ..paths
+        };
+        assert_eq!(omp_elsewhere_note(&unresolved, &pulse), "");
+    }
 
     #[test]
     fn secure_context_decisions() {

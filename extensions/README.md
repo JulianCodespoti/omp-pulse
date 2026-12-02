@@ -9,9 +9,9 @@ The skill is Markdown, embedded the same way.
 ## `omp-pulse-child.ts`: inside the daemon's own children
 
 Phone-only parity with the omp TUI for the `omp --mode rpc-ui` children the
-daemon spawns. omp's RPC protocol has no plan mode, no in-place tree navigation,
-no entry labels and no `!!` (bash kept out of the model's context); this
-extension exposes each as a slash command the daemon sends as an RPC `prompt`
+daemon spawns. For plan mode, in-place tree navigation, entry labels and `!!`
+(bash kept out of the model's context), the extension works across versions
+by exposing slash commands the daemon sends as an RPC `prompt`
 (`/pulse-plan`, `/pulse-goto`, `/pulse-label`, `/pulse-bash`) and replies
 through `setStatus` UI frames that the daemon intercepts and never forwards.
 

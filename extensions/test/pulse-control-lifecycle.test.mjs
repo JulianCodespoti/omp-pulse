@@ -51,7 +51,7 @@ async function fixture(t) {
   const rawMessages = new WeakMap(), originals = new WeakMap();
   const raw = entry => {
     if (!rawMessages.has(entry)) {
-      const message = { role: 'user', content: [{ type: 'text', text: entry.text }, ...(entry.images ?? [])] };
+      const message = entry.message ?? { role: 'user', content: [{ type: 'text', text: entry.text }, ...(entry.images ?? [])] };
       rawMessages.set(entry, message); originals.set(message, entry);
     }
     return rawMessages.get(entry);
@@ -328,10 +328,62 @@ test('desktop Stop withdraws both queues with original photos before awaiting ow
   });
   assert.deepEqual(f.ownerCalls, [
     ['clearQueue', { forInterrupt: true }],
-    ['abort', { reason: 'Interrupted by user' }],
+    ['abort', { reason: 'Interrupted by user', detachTools: true }],
   ]);
   assert.equal(f.aborts, 0, 'restoring Stop uses authoritative AgentSession abort, not the fire-and-forget context callback');
   assert.equal((await (await f.request('get_state')).json()).data.isStreaming, true, 'owner end alone settles activity');
+});
+
+test('desktop Stop detaches tools exactly when the owner recovered queued input, as omp does', async (t) => {
+  const f = await fixture(t);
+  await f.emit('agent_start');
+  const stop = async () => {
+    f.ownerCalls.length = 0;
+    assert.equal((await f.request('abort_and_restore_queue')).status, 200);
+    return f.ownerCalls.find(([name]) => name === 'abort')[1];
+  };
+  assert.deepEqual(await stop(), { reason: 'Interrupted by user', detachTools: false }, 'an empty queue is a plain stop');
+  f.queues.steering.push({ text: 'steer' });
+  assert.deepEqual(await stop(), { reason: 'Interrupted by user', detachTools: true }, 'recovered steering');
+  f.queues.followUp.push({ text: 'later' });
+  assert.deepEqual(await stop(), { reason: 'Interrupted by user', detachTools: true }, 'recovered follow-up');
+  const nativeClear = f.owner.clearQueue;
+  // Agent-authored entries stay with the owner: nothing was recovered for the user.
+  f.owner.clearQueue = (options) => { nativeClear(options); return { steering: [], followUp: [] }; };
+  f.queues.steering.push({ text: 'agent notice' });
+  assert.deepEqual(await stop(), { reason: 'Interrupted by user', detachTools: false }, 'nothing user-authored to recover');
+  // Loss flags describe the owner's recovery; they are not recovered messages.
+  f.owner.clearQueue = (options) => ({ ...nativeClear(options), imagesDropped: true, truncated: true });
+  assert.deepEqual(await stop(), { reason: 'Interrupted by user', detachTools: false });
+  // The notification's plain Stop is not a redirect: it never reaches the owner's detaching abort.
+  f.ownerCalls.length = 0;
+  f.queues.followUp.push({ text: 'stays queued' });
+  assert.equal((await f.request('abort')).status, 200);
+  assert.deepEqual(f.ownerCalls, []);
+  assert.equal(f.aborts, 1);
+  assert.equal(f.queues.followUp.length, 1);
+});
+
+test('a queued skill prompt is recovered as the typed command with its own photo, not the expanded body', async (t) => {
+  const f = await fixture(t);
+  await f.emit('agent_start');
+  const photo = { type: 'image', data: 'skill-photo', mimeType: 'image/png' };
+  const typed = '/skill:review check ^fixture/fixture';
+  const prompt = { text: typed, message: {
+    role: 'custom', customType: 'skill-prompt', attribution: 'user', display: true,
+    content: [{ type: 'text', text: 'Expanded review instructions for <m1>' }, photo],
+    details: { name: 'review', args: 'check <m1>', __queueChipText: typed },
+  } };
+  // omp queues the announcement of the newly tagged model ahead of the prompt that tagged it.
+  const announcement = { text: '', message: { role: 'custom', customType: 'session-agent-notice', attribution: 'agent', display: false, content: 'm1 is fixture/fixture' } };
+  f.queues.followUp.push(announcement, prompt);
+  const snapshot = (await (await f.request('get_state')).json()).data.queuedMessages;
+  assert.deepEqual(snapshot.followUp, [typed], 'the chip shows what was typed');
+  const taken = (await (await f.request('remove_queued_message', { itemId: snapshot.followUpIds[0], queue: 'followUp' })).json()).data;
+  assert.equal(taken.removed, true);
+  assert.equal(taken.text, typed);
+  assert.deepEqual(taken.images, [photo]);
+  assert.deepEqual(f.queues.followUp, [], 'the tag announcement leaves with its prompt');
 });
 
 test('desktop queued edit selects exact duplicate identity and its own photos, including image-only input', async (t) => {
@@ -583,6 +635,33 @@ test('effective metadata follows live switches, required tools and model scope',
   assert.equal(f.sent.length, 0, 'metadata never invokes the model');
 });
 
+test('desktop metadata follows the host: chillax from omp 18.17, resolveModelMention from omp 19.0', async (t) => {
+  const f = await fixture(t);
+  const keywords = async () => (await (await f.request('get_prompt_config')).json()).data.magicKeywords;
+  const words = async () => (await keywords()).map(({ word }) => word);
+  const legacy = ['ultrathink', 'orchestrate', 'workflowz', 'jevify'];
+  assert.deepEqual(await words(), legacy, 'a host without a version has no chillax');
+  for (const version of ['18.10.4', '18.16.9']) {
+    f.host.VERSION = version;
+    assert.deepEqual(await words(), legacy, version);
+  }
+  for (const version of ['18.17.0', '19.0.0', '19.4.1']) {
+    f.host.VERSION = version;
+    assert.deepEqual(await words(), ['ultrathink', 'chillax', 'orchestrate', 'workflowz', 'jevify'], version);
+  }
+  assert.deepEqual((await keywords())[1], { id: 'chillax', word: 'chillax', hue: [180, 235] });
+  f.settings.set('magicKeywords.chillax', false);
+  assert.equal((await words()).includes('chillax'), false, 'the native switch still applies');
+  // The 19.0 resolver wins over a leftover 18.x finder.
+  f.owner.findMentionableModel = () => false;
+  f.owner.resolveModelMention = (selector) => selector === 'fixture/fixture' ? { selector, name: 'Fixture' } : undefined;
+  assert.deepEqual((await (await f.request('get_model_mention_choices')).json()).data.choices, [
+    { selector: 'fixture/fixture', name: 'Fixture', provider: 'fixture' },
+  ]);
+  delete f.owner.findMentionableModel;
+  assert.equal((await (await f.request('get_model_mention_choices')).json()).data.choices.length, 1);
+});
+
 test('skill commands use owner-built attributed custom prompts with photos in every delivery mode', async (t) => {
   const f = await fixture(t);
   const skill = { name: 'review' };
@@ -625,6 +704,132 @@ test('skill commands use owner-built attributed custom prompts with photos in ev
   }
   assert.equal(calls.length, 3);
   assert.equal(f.sent.length, 0, 'skill invocation never falls through to the plain prompt path');
+});
+
+function skillOwner(f) {
+  const skill = { name: 'review', filePath: '/skills/review/SKILL.md' };
+  const calls = [];
+  f.owner.skillsSettings = { enableSkillCommands: true };
+  f.owner.skills = [skill];
+  f.host.SKILL_PROMPT_MESSAGE_TYPE = 'skill-prompt';
+  // omp's parseSkillInvocation for the leading form: arguments follow the name, the draft is trimmed.
+  f.host.parseSkillInvocation = (text) => {
+    const [, name, args] = /^\/skill:(\S+)\s*(.*)$/s.exec(text.trim()) ?? [];
+    return name ? { name, args, prompt: text.trim() } : undefined;
+  };
+  f.owner.promptCustomMessage = (message, options) => {
+    calls.push({ message, options });
+    options.onPromptAdmitted();
+    return new Promise(() => {});
+  };
+  return { skill, calls };
+}
+
+test('skill arguments tagged ^provider/model are built and authorized by the owner, with the typed text, author and photos', async (t) => {
+  const f = await fixture(t);
+  const { skill, calls } = skillOwner(f);
+  const built = [];
+  f.owner.buildUserSkillPrompt = async (...args) => {
+    built.push(args);
+    return { message: `Expanded ${args[1].args.replace('^fixture/fixture', '<m1>')}`, details: { name: 'review', args: 'check <m1> please', prompt: args[1].prompt } };
+  };
+  f.host.buildSkillPromptMessage = async () => { throw new Error('the host builder cannot authorize model tags'); };
+  const typed = '  /skill:review check ^fixture/fixture please ';
+  const invocation = { name: 'review', args: 'check ^fixture/fixture please', prompt: '/skill:review check ^fixture/fixture please' };
+  for (const [images, content] of [
+    [undefined, 'Expanded check <m1> please'],
+    [[{ data: 'YWJj', mimeType: 'image/png' }], [{ type: 'text', text: 'Expanded check <m1> please' }, { type: 'image', data: 'YWJj', mimeType: 'image/png' }]],
+  ]) {
+    built.length = 0;
+    const response = await f.request('prompt', { text: typed, ...(images ? { images } : {}) });
+    assert.equal(response.status, 200);
+    assert.deepEqual(built, [[skill, invocation]], 'the owner scopes the tag to the arguments and keeps the transcript prompt');
+    const { message, options } = calls.at(-1);
+    assert.deepEqual(message, {
+      customType: 'skill-prompt', content, display: true,
+      details: { name: 'review', args: 'check <m1> please', prompt: invocation.prompt }, attribution: 'user',
+    });
+    assert.equal(options.queueChipText, typed, 'the queue chip restores exactly what was typed');
+    assert.equal(options.images, undefined, 'photos belong to the custom content');
+  }
+  assert.equal(calls.length, 2);
+  assert.equal(f.sent.length, 0);
+});
+
+test('an owner that can split loading from rendering authorizes tags only while the bound session is current', async (t) => {
+  const f = await fixture(t);
+  const { skill, calls } = skillOwner(f);
+  const events = [];
+  const rediscovered = { name: 'review', filePath: '/plugins/new/review/SKILL.md' };
+  let navigate = false;
+  f.host.loadSkillPrompt = async (...args) => {
+    events.push(['load', ...args]);
+    if (navigate) {
+      assert.equal(await f.emit('session_before_switch'), undefined);
+      await f.switchSession();
+    }
+    return { skill: rediscovered, body: 'Review body' };
+  };
+  f.owner.renderUserSkillPrompt = (...args) => {
+    events.push(['render', ...args]);
+    return { message: 'Rendered', details: { path: args[0].filePath } };
+  };
+  f.owner.buildUserSkillPrompt = async () => { throw new Error('a combined build has no currentness gate'); };
+  const typed = '/skill:review ^fixture/fixture';
+  const invocation = { name: 'review', args: '^fixture/fixture', prompt: typed };
+  assert.equal((await f.request('prompt', { text: typed })).status, 200);
+  assert.deepEqual(events, [['load', skill, f.owner], ['render', rediscovered, invocation, 'Review body']]);
+  assert.deepEqual(calls.at(-1).message.details, { path: rediscovered.filePath }, 'the file actually read is the one reported');
+  events.length = 0;
+  navigate = true;
+  const stale = await f.request('prompt', { text: typed });
+  assert.equal(stale.status, 502);
+  assert.equal((await stale.json()).code, 'prompt_rejected');
+  assert.deepEqual(events.map(([name]) => name), ['load'], 'no tag is recorded in a session the request was not bound to');
+  assert.equal(calls.length, 1);
+  assert.deepEqual(f.sent, []);
+});
+
+test('a navigation during an owner skill build is never delivered into the new session', { timeout: 10_000 }, async (t) => {
+  const f = await fixture(t);
+  const { calls } = skillOwner(f);
+  f.owner.buildUserSkillPrompt = async () => {
+    assert.equal(await f.emit('session_before_switch'), undefined);
+    await f.switchSession();
+    return { message: 'Expanded', details: {} };
+  };
+  assert.equal((await f.request('prompt', { text: '/skill:review changes' })).status, 502);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(f.sent, []);
+});
+
+test('hosts without an owner skill builder keep the 18.10.4 host contract; other text stays a plain prompt', async (t) => {
+  const f = await fixture(t);
+  const { skill, calls } = skillOwner(f);
+  assert.equal(f.owner.buildUserSkillPrompt, undefined);
+  const hostBuilt = [];
+  f.host.buildSkillPromptMessage = async (...args) => {
+    hostBuilt.push(args);
+    return { message: 'Legacy expansion', details: { legacy: true } };
+  };
+  const typed = '/skill:review keep ^fixture/fixture literal';
+  assert.equal((await f.request('prompt', { text: typed })).status, 200);
+  assert.deepEqual(hostBuilt, [[skill, { name: 'review', args: 'keep ^fixture/fixture literal', prompt: typed }, 'user']]);
+  assert.deepEqual(calls.at(-1).message, { customType: 'skill-prompt', content: 'Legacy expansion', display: true, details: { legacy: true }, attribution: 'user' });
+  assert.equal((await f.request('prompt', { text: '/skill:unknown topic' })).status, 200);
+  assert.deepEqual(f.sent.map(({ text }) => text), ['/skill:unknown topic'], 'an unregistered skill is plain text');
+  f.owner.skillsSettings = { enableSkillCommands: false };
+  assert.equal((await f.request('prompt', { text: typed })).status, 200);
+  assert.equal(f.sent.at(-1).text, typed, 'disabled skill commands leave the text for the owner');
+  assert.equal(hostBuilt.length, 1);
+  assert.equal(calls.length, 1);
+  f.owner.skillsSettings = { enableSkillCommands: true };
+  delete f.host.buildSkillPromptMessage;
+  const refused = await f.request('prompt', { text: typed });
+  assert.equal(refused.status, 502);
+  assert.match((await refused.json()).error, /cannot process skill prompts/);
+  assert.equal(calls.length, 1);
+  assert.equal(f.sent.length, 2, 'a skill that cannot be built never degrades into a plain prompt');
 });
 
 test('image-only prompts and missing skill APIs never fall back to bypass delivery', async (t) => {

@@ -134,10 +134,12 @@ case!(
     &["u1", "u2"]
 );
 #[test]
-fn marker_on_non_usage_is_ignored() {
+fn marker_on_non_usage_selects_the_captured_leaf() {
+    // omp 19.4.1 `appendMessageToBranch` and `sessionEntryLeafId` replay
+    // `activeLeafId` from any entry type, not only model_usage.
     let mut rows = common();
     rows.push(json!({"type":"custom","id":"c","parentId":"a2","activeLeafId":"a3"}));
-    verify("non-usage", rows, &["u1", "u2"], "");
+    verify("non-usage", rows, &["u1", "u3"], "");
 }
 #[test]
 fn later_ordinary_entry_supersedes_marker() {

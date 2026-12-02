@@ -1,0 +1,56 @@
+# Normal CI is hermetic. Exercise the published omp binaries separately, so a
+# new upstream UI protocol can fail here even when Pulse itself hasn't changed.
+name: Upstream omp compatibility
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  phone-and-desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the client and daemon under test
+        run: |
+          npm ci --prefix web --no-audit --no-fund
+          (cd web && npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false)
+          cargo build --release --locked
+      - name: Fetch verified Linux binaries for each ask wire format
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=can1357/oh-my-pi
+          pinned=$(jq -er '.abis["arm64-v8a"].omp.version' mobile/android/app/src/main/assets/runtime/runtime.json)
+          # Keep a question-list release even after Android moves to complete forms.
+          for version in tags/v18.10.4 tags/v19.0.0 "tags/$pinned" latest; do
+            metadata=$(gh api "repos/$repo/releases/$version")
+            tag=$(jq -er .tag_name <<<"$metadata")
+            [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            dir="$RUNNER_TEMP/omp-releases/$tag"
+            if [[ -x "$dir/omp" ]]; then continue; fi
+            digest=$(jq -er '.assets[] | select(.name == "omp-linux-x64") | .digest | select(test("^sha256:[a-f0-9]{64}$")) | ltrimstr("sha256:")' <<<"$metadata")
+            mkdir -p "$dir"
+            gh release download "$tag" --repo "$repo" --pattern omp-linux-x64 --output "$dir/omp"
+            echo "$digest  $dir/omp" | sha256sum -c -
+            chmod +x "$dir/omp"
+          done
+      - name: Ask, reconnect, answer and exercise desktop controls on each version
+        run: |
+          export OMP_PULSE_CHROMIUM=$(command -v google-chrome)
+          result=0
+          for binary in "$RUNNER_TEMP"/omp-releases/*/omp; do
+            "$binary" --version
+            OMP_BIN="$binary" e2e/run.sh e2e/browser/verify-ask-compat.mjs e2e/omp/verify-desktop-control.py || result=1
+          done
+          exit "$result"

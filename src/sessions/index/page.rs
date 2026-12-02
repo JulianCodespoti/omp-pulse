@@ -617,6 +617,35 @@ mod tests {
     }
 
     #[test]
+    fn waiting_listing_projects_a_form_ask_whose_line_outgrew_the_tail_window() {
+        let html = format!(
+            "<form><p>Pick one</p><label><input type=radio name=a value=1> One</label><label><input type=radio name=a value=2> Two</label><!--{}--></form>",
+            "x".repeat(200 * 1024)
+        );
+        let call = json!({"type":"message","id":"c","message":{"role":"assistant","content":[
+            {"type":"toolCall","id":"ask-big","name":"ask","arguments":{"html":html}}]}});
+        let waiting_row = |tag: &str, content: String| {
+            let path = scratch_session(tag, &content);
+            let rows = vec![row(path.to_str().unwrap(), "id", "T", "/w")];
+            let waiting = HashSet::from([path.to_string_lossy().into_owned()]);
+            let payload = serialize_rows_for_tests(&rows, "", &HashMap::new(), &waiting);
+            let v: Value = serde_json::from_str(&payload).unwrap();
+            v["sessions"][0].clone()
+        };
+        let pending = waiting_row("big-form-ask", format!("{call}\n"));
+        assert_eq!(pending["pendingAsk"]["form"], true);
+        assert_eq!(pending["pendingAsk"]["question"], "Pick one");
+        assert_eq!(pending["pendingAsk"]["id"], "ask-big");
+        // An ask buried under later whole records is not the pending state.
+        let filler = json!({"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"y".repeat(1000)}]}});
+        let tail = format!("{filler}\n").repeat(100);
+        let small = json!({"type":"message","message":{"role":"assistant","content":[
+            {"type":"toolCall","id":"old","name":"ask","arguments":{"html":"<form><label>Name <input name=n></label></form>"}}]}});
+        let buried = waiting_row("buried-ask", format!("{small}\n{tail}"));
+        assert!(buried.get("pendingAsk").is_none());
+    }
+
+    #[test]
     fn query_matches_header_fields_and_rejects_absent_needle() {
         let alpha = scratch_session(
             "snippet-header",

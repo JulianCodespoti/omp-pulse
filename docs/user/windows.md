@@ -47,9 +47,12 @@ Configuration and state both live in `%APPDATA%\omp-pulse\` (`config.toml`,
 the owner credential `token`, which you should treat like a password, and the
 rest of the files listed in [configuration.md](configuration.md#files)).
 
-Your omp sessions are read from `%USERPROFILE%\.local\share\omp\sessions`, which
-is where omp itself puts them on every platform (omp follows the XDG layout rather
-than using `%APPDATA%`). Confirm what omp-pulse resolved with:
+Your omp sessions are read from `%USERPROFILE%\.omp\agent\sessions`, which is
+where omp itself puts them (not `%APPDATA%`; Windows ignores `XDG_DATA_HOME`).
+A named profile or `PI_CODING_AGENT_DIR` moves it, see
+[configuration.md](configuration.md#where-sessions-are-found). Chats an earlier
+release saved in `%USERPROFILE%\.local\share\omp\sessions` stay in use. Confirm
+what omp-pulse resolved with:
 
 ```powershell
 omp-pulse.exe version

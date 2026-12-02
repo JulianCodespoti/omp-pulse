@@ -222,6 +222,64 @@ pub fn live_sessions() -> HashMap<String, (i32, bool)> {
     out
 }
 
+/// Test seam for the collab mirror: publish a connected bridge for `session`
+/// exactly as an opened stream does. A second call for the same pid is a new
+/// reader generation of that process (a reconnect), replacing the first.
+#[cfg(test)]
+pub(crate) fn publish_test_bridge(session: &str, identity: SourceIdentity) {
+    let pid = identity.pid.expect("a bridge identity names its process");
+    let mut reg = registry();
+    reg.lost.remove(session);
+    reg.active.insert(
+        pid,
+        Reader {
+            key: format!("test-{}", identity.source_id),
+            generation: identity.source_id,
+        },
+    );
+    reg.links.insert(
+        pid,
+        Link {
+            session: session.to_owned(),
+            streaming: false,
+            connected: true,
+            identity,
+            sequence: 0,
+            feedback: crate::omp::ui_feedback::Feedback::default(),
+        },
+    );
+}
+
+/// Test seam: `pid`'s reader closed. With `grace` the bridge is inside its
+/// reconnect window (`live_pid` still names it); without it, it is gone.
+#[cfg(test)]
+pub(crate) fn drop_test_bridge(pid: i32, grace: bool) {
+    let mut reg = registry();
+    reg.active.remove(&pid);
+    if let Some(link) = reg.links.remove(&pid)
+        && grace
+    {
+        reg.lost.insert(
+            link.session.clone(),
+            Lost {
+                pid,
+                at: Instant::now(),
+                streaming: link.streaming,
+                generation: link.identity.source_id,
+            },
+        );
+    }
+}
+
+/// Test seam: forget everything the bridge registry holds for `pid`.
+#[cfg(test)]
+pub(crate) fn clear_test_bridge(pid: i32) {
+    let mut reg = registry();
+    reg.active.remove(&pid);
+    reg.links.remove(&pid);
+    reg.lost.retain(|_, lost| lost.pid != pid);
+}
+
 fn descriptor_event(
     event: notify::Result<notify::Event>,
     dir: &std::path::Path,
@@ -806,6 +864,9 @@ fn stream_events(
         // double-deliver alongside it, and the listing should say so at once.
         crate::sessions::index::trigger_refresh(state);
     }
+    // The bridge carries no dialogs. Join the desktop's own collab host, when it
+    // hosts one, so its asks and approvals reach the phone.
+    crate::omp::collab::ensure_dialog_attach(&state.collab, &session, true);
 
     // A new source generation must re-establish connected state even after a
     // quick reconnect. Never represent an idle hello as a running turn.
@@ -861,6 +922,10 @@ fn stream_events(
         let Ok(event) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
+        // A tool start is the cheap moment to notice a host started later
+        // (`/collab` mid-session) or a room that ended; probes are rate limited.
+        let tool_started =
+            event.get("type").and_then(Value::as_str) == Some("tool_execution_start");
         if !forward_event(
             tx,
             descriptor.pid,
@@ -871,6 +936,9 @@ fn stream_events(
             event,
         ) {
             return StreamEnd::Closed("reader generation superseded".to_string());
+        }
+        if tool_started {
+            crate::omp::collab::ensure_dialog_attach(&state.collab, &session, false);
         }
     }
 }

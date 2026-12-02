@@ -202,7 +202,7 @@ async fn overflowing_guest_isolated_while_healthy_broadcast_remains_intact() {
         };
         let value: Value = serde_json::from_str(&frame).unwrap();
         assert_eq!(value["t"], "peer-left");
-        assert_eq!(value["peer"]["id"], 2);
+        assert_eq!(value["peer"], 2, "omp's host reads a numeric relay id");
         assert!(!f.tasks[&id].0.is_finished());
     }
     f.cancelled(2).await;
@@ -221,7 +221,7 @@ async fn peer_left_cascades_remove_each_slow_guest_without_recursion() {
             panic!("peer-left")
         };
         removed.push(
-            serde_json::from_str::<Value>(&frame).unwrap()["peer"]["id"]
+            serde_json::from_str::<Value>(&frame).unwrap()["peer"]
                 .as_u64()
                 .unwrap(),
         );
@@ -543,6 +543,7 @@ fn observed_source_loss_keeps_turn_uncertain_and_existing_write_gate_closed() {
             shutdown_tx,
             write_token: Some("synthetic-noncredential".into()),
             task: None,
+            mirror: None,
         },
     )]);
     set_link_state(session, LinkState::Reconnecting);

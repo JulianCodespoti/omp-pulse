@@ -24,6 +24,7 @@ function fixture({ form = false } = {}) {
   let answerDialog = async () => nextAnswer;
   let cancelTree;
   const executed = [];
+  const calls = [];
   const statuses = [];
   const ui = {
     setStatus() {},
@@ -57,6 +58,7 @@ function fixture({ form = false } = {}) {
       resumes++;
     },
     async navigateTree(id, options) {
+      calls.push(options);
       const target = entries.get(id);
       if (target.message?.toolName === 'ask' && options.allowAskReopen && !options.reanswerAskResult) {
         return { cancelled: false, reopenAsk: form ? { toolCallId: 'q', html } : { toolCallId: 'q', questions } };
@@ -97,7 +99,7 @@ function fixture({ form = false } = {}) {
     registerCommand(name, command) { commands.set(name, command); },
   });
   return {
-    entries, session, executed, statuses,
+    entries, session, executed, statuses, calls,
     get leaf() { return leaf; },
     get persistedLeaf() { return persistedLeaf; },
     get resumes() { return resumes; },
@@ -141,6 +143,19 @@ test('native cancellation and aborted summarization leave the original branch an
     assert.equal(f.leaf, 'original');
     assert.equal(f.entries.size, 3);
   }
+});
+
+test('a move asks omp to refuse when work starts during the summary, and never drafts a skill body', async () => {
+  const f = fixture();
+  f.entries.set('skill', { id: 'skill', type: 'custom_message', customType: 'skill-prompt', parentId: 'original', content: 'EXPANDED SKILL BODY' });
+  f.entries.set('note', { id: 'note', type: 'custom_message', customType: 'note', parentId: 'original', content: 'Typed note' });
+  assert.equal((await f.request({ entryId: 'skill' })).editorText, undefined);
+  assert.equal((await f.request({ entryId: 'note' })).editorText, 'Typed note');
+  assert.deepEqual(f.calls.map(({ requireIdle }) => requireIdle), [true, true]);
+  f.session.navigateTree = async () => { throw new Error('Cannot navigate the session tree while the agent is busy'); };
+  const refused = await f.request({ entryId: 'note' });
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /busy/);
 });
 
 test('re-answering keeps the original choice on its branch and resumes only after a durable sibling result', async () => {

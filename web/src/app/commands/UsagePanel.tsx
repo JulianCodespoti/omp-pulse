@@ -121,6 +121,7 @@ export function UsagePanel({
 }): JSX.Element {
   const progress = formatted.progress;
   const cost = formatted.usage?.cost;
+  const aiCredits = formatted.usage?.aiCredits;
   const groups: FormattedSection[] = formatted.usage?.groups ?? (formatted.rows.length ? [{ title: "Details", rows: formatted.rows }] : []);
   const raw = limits && typeof limits === "object" && "raw" in limits && limits.providers.length === 0 ? limits.raw.trim() : "";
   const footer =
@@ -162,6 +163,14 @@ export function UsagePanel({
               subtitle={cost.scope || undefined}
               trailing={<span className="font-mono text-ui font-semibold tabular-nums text-foreground">{cost.value}</span>}
               testId="usage-cost"
+            />
+          ) : null}
+          {aiCredits ? (
+            <Row
+              title="AI credits"
+              subtitle={aiCredits.scope}
+              trailing={<span className="font-mono text-ui font-semibold tabular-nums text-foreground">{aiCredits.value}</span>}
+              testId="usage-ai-credits"
             />
           ) : null}
         </RowGroup>

@@ -347,11 +347,12 @@ the boundary, in the owner's clock; an older settings response cannot restore it
 Metadata-only appends advance the timeline revision, repainting the compaction
 summary without fabricating a message or changing session spend.
 
-The Usage sheet labels the same whole-file total `Session spend`, including
-discarded contexts and other branches. Native `get_session_stats` separately
-provides `Current context cost`. Without owner access, loaded-message statistics
-remain explicitly partial and are not presented as the current context; a missing
-whole-session total is unavailable, not zero.
+The Usage sheet shows one dollar cost. The whole-file total includes discarded
+contexts and other branches; native `get_session_stats` provides the current-context
+figure. Without owner access, counts from the loaded messages are labelled partial.
+A missing total is unavailable, not zero. If omp reports Copilot AI credits, a
+separate row shows the charge for the conversation and its subagents. Missing
+billing reports make a positive charge a lower bound; they do not count as free calls.
 
 ## Workspace tabs
 

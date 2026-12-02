@@ -122,18 +122,56 @@ defaults. A config file you name explicitly (`--config FILE` or
 `OMP_PULSE_CONFIG`) that does not exist is an error, and so is one that does not
 parse.
 
+### Where sessions are found
+
+Unless you set a root yourself, omp-pulse reads and writes sessions in the folder
+omp itself uses, worked out the way omp works it out:
+
+| omp setup | Sessions folder |
+|---|---|
+| nothing set | `~/.omp/agent/sessions` |
+| `OMP_PROFILE=work` (or `PI_PROFILE`) | `~/.omp/profiles/work/agent/sessions` |
+| `PI_CODING_AGENT_DIR=/dir` | `/dir/sessions` |
+| `PI_CONFIG_DIR=cfg` | `~/cfg/agent/sessions` (and `~/cfg/profiles/<name>/agent/sessions`) |
+| Linux or macOS, `XDG_DATA_HOME` set and `$XDG_DATA_HOME/omp` already exists, no `PI_CODING_AGENT_DIR` | `$XDG_DATA_HOME/omp/sessions` (`$XDG_DATA_HOME/omp/profiles/<name>/sessions` for a profile that has its own folder there) |
+
+Windows ignores `XDG_DATA_HOME`. omp-pulse and its omp children must see the same
+variables, so set them in the service's environment, not only in your shell.
+
+Earlier releases always used `$XDG_DATA_HOME/omp/sessions` (else
+`~/.local/share/omp/sessions`), wherever omp kept its own. With none of
+`OMP_PROFILE`, `PI_CODING_AGENT_DIR` or `PI_CONFIG_DIR` set, if that folder is
+not omp's and already holds sessions, omp-pulse keeps using it: nothing is
+moved, copied or deleted, so those chats stay visible and nothing else writes
+to them. The daemon log and `omp-pulse doctor` then name omp's own folder, which
+holds the sessions you start in a terminal. To follow omp instead, set
+`sessions_root` to that folder; the chats in the older folder stay on disk and
+reappear if you point `sessions_root` back at it.
+
+A profile, a `PI_CODING_AGENT_DIR` other than `~/.omp/agent` or a relocated
+`PI_CONFIG_DIR` is a store you chose, so it is always followed, even when the
+older folder holds sessions: choosing the `work` profile never shows or writes
+the default profile's chats. Those older chats are simply not read in that
+case; set `sessions_root` to the older folder to see them.
+
+`OMP_PULSE_SESSIONS_ROOT` (or `sessions_root` in `config.toml`) always wins over
+all of this. An invalid `OMP_PROFILE` stops the daemon from guessing: set a valid
+one, or set a root. The Android app sets `OMP_PULSE_SESSIONS_ROOT` for the
+on-phone daemon so its conversations stay in `/root/.local/share/omp/sessions`.
+
 ## Environment variables
 
 Every variable has an `OMP_PULSE_*` name; the legacy `OMP_REMOTE_*` name is
 still honoured for existing units and scripts. `OMP_BIN` has no prefix (it
-names an external binary) and `XDG_DATA_HOME` is standard.
+names an external binary); `OMP_PROFILE`, `PI_*` and `XDG_DATA_HOME` are omp's
+and the platform's own variables.
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `OMP_PULSE_HOST` (`OMP_PULSE_BIND`, `OMP_REMOTE_HOST`) | `127.0.0.1` | address to bind |
 | `OMP_PULSE_PORT` (`OMP_REMOTE_PORT`) | `7681` | port to listen on |
 | `OMP_PULSE_TOKEN` (`OMP_REMOTE_TOKEN`) | token file | owner credential override |
-| `OMP_PULSE_SESSIONS_ROOT` (`OMP_REMOTE_SESSIONS_ROOT`) | omp's session store | where sessions are found |
+| `OMP_PULSE_SESSIONS_ROOT` (`OMP_REMOTE_SESSIONS_ROOT`) | omp's session store ([see above](#where-sessions-are-found)) | where sessions are found |
 | `OMP_PULSE_STATE_DIR` (`OMP_REMOTE_STATE_DIR`) | platform state dir | daemon-owned state location |
 | `OMP_PULSE_MAX_CHILDREN` (`OMP_REMOTE_MAX_CHILDREN`) | `6` (`3` on Android) | cap on live RPC children (about 280 MiB each); busy children are never evicted |
 | `OMP_PULSE_WATCH_INTERVAL_MS` (`OMP_REMOTE_WATCH_INTERVAL_MS`) | `250` | fallback poll interval (native file events are primary) |
@@ -151,7 +189,7 @@ names an external binary) and `XDG_DATA_HOME` is standard.
 | `OMP_PULSE_PUBLIC_DIR` | embedded assets | serve the web app from a directory (development) |
 | `OMP_PULSE_CONFIG` | `<config_dir>/omp-pulse/config.toml` | explicit config file |
 | `OMP_BIN` | `omp` on PATH, then `~/.bun/bin/omp`, `~/.local/bin/omp` | the omp executable |
-| `XDG_DATA_HOME` | `~/.local/share` | where omp sessions live (`$XDG_DATA_HOME/omp/sessions`) |
+| `OMP_PROFILE`, `PI_PROFILE`, `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`, `XDG_DATA_HOME` | omp's own defaults | omp's variables; they decide which folder omp-pulse follows for sessions ([see above](#where-sessions-are-found)) |
 | `OMP_PULSE_ASR_PYTHON` | `<state_dir>/asr/venv/bin/python` if present | Python interpreter for the dictation sidecar |
 | `OMP_PULSE_ASR_MODEL_DIR` | the newest model directory under `<state_dir>/asr/` | sherpa-onnx model directory (must contain `encoder.int8.onnx` and `tokens.txt`) |
 | `OMP_PULSE_ASR_THREADS` (`OMP_REMOTE_ASR_THREADS`) | `6` | decoder threads; more stop helping well before the core count |
@@ -318,9 +356,10 @@ settings does not grant permission or change a setting on the user's behalf.
 - **The app works but will not install, and no notifications arrive.** You are on
   plain-http LAN, which is not a secure context. Use Tailscale Serve or a tunnel.
 - **The session list is empty.** The daemon looks in omp's session store
-  (`$XDG_DATA_HOME/omp/sessions` on every platform, because omp follows the XDG
-  rule even on macOS and Windows). Point `OMP_PULSE_SESSIONS_ROOT` elsewhere if
-  needed.
+  (`~/.omp/agent/sessions` unless a profile, `PI_CODING_AGENT_DIR` or an existing
+  `$XDG_DATA_HOME/omp` moves it: [details](#where-sessions-are-found)).
+  `omp-pulse doctor` prints the folder it reads. Point
+  `OMP_PULSE_SESSIONS_ROOT` elsewhere if needed.
 - **Live sync stopped after an omp upgrade.** omp version changes can break the
   collab link format; `doctor`'s `omp-version-drift` check reports it.
 - **Open on laptop with herdr stopped.** omp-pulse starts herdr and waits for it

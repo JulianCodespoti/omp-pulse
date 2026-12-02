@@ -45,7 +45,7 @@ export function displayOptionLabel(label: string): string {
   return stripped || label;
 }
 
-export type ExtensionDialogMethod = "select" | "confirm" | "input" | "editor" | "ask";
+export type ExtensionDialogMethod = "select" | "confirm" | "input" | "editor" | "ask" | "form";
 
 export interface ExtensionDialogOption {
   label: string;
@@ -83,6 +83,10 @@ export interface ExtensionDialog {
   markableCount?: number;
   prefill?: string;
   questions?: ExtensionAskQuestion[];
+  /** `form`: the whole HTML form omp's `ask` tool sent; drawn by parsing it into an inert model, never inserted. */
+  html?: string;
+  /** `form` raised while omp's `ask` tool runs: cancelling it aborts the turn. */
+  askCall?: boolean;
   /** Daemon transport evidence only; OMP does not acknowledge callback acceptance. */
   delivery?: "sending" | "handoff" | "uncertain";
   /** Local epoch ms after which omp gives up on the dialog; null when untimed. */
@@ -106,7 +110,8 @@ export type ExtensionDialogResponse =
   | { confirmed: boolean }
   | { value: string }
   | { cancelled: true }
-  | { answers: ExtensionAskAnswer[] };
+  | { answers: ExtensionAskAnswer[] }
+  | { data: Record<string, string | number | boolean | string[]> };
 
 export interface ExtensionAskAnswer {
   id: string;
@@ -198,6 +203,10 @@ export function parseExtensionDialog(raw: unknown, now: number): ExtensionDialog
     case "ask": {
       const questions = parseQuestions(obj.questions);
       return questions.length ? { ...base, method, questions } : null;
+    }
+    case "form": {
+      const html = text(obj.html);
+      return html?.trim() ? { ...base, method, html, ...(typeof obj.pulseAskCall === "string" ? { askCall: true } : {}) } : null;
     }
     default:
       return null;

@@ -48,6 +48,9 @@ final class GuestLauncher implements GuestExec {
                 "PATH=" + GUEST_PATH,
                 "LANG=C.UTF-8",
                 "TERM=xterm-256color",
+                // The daemon's explicit sessions root: keeps every existing phone conversation (and
+                // the conversation import target) where it is, whatever omp's own layout would pick.
+                "OMP_PULSE_SESSIONS_ROOT=" + RuntimePaths.GUEST_SESSIONS_ROOT,
                 "TMPDIR=/tmp"));
         cmd.addAll(Arrays.asList(argv));
         ProcessBuilder pb = new ProcessBuilder(cmd);

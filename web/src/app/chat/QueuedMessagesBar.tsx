@@ -85,9 +85,10 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
     ...(collapseDelivered ? [{ kind: "summary" as const, key: "summary\u0000delivered", count: deliveredCount }] : []),
     ...visible.filter(entry => !collapseDelivered || showDelivered || !isDelivered(entry))
       .map((entry) => ({ kind: "outbox" as const, text: entry.text, key: `outbox\u0000${entry.commandId}`, entry })),
+    // The owner marks input it already took (live steering, or on its way into the next request) with a taken- id.
     ...[
-      ...queued.steering.map((text, index) => ({ kind: "steering" as const, text, taken: queued.liveSteered === null || index < queued.liveSteered, itemId: queued.steeringIds?.[index] })),
-      ...queued.followUp.map((text, index) => ({ kind: "followUp" as const, text, taken: false, itemId: queued.followUpIds?.[index] })),
+      ...queued.steering.map((text, index) => ({ kind: "steering" as const, text, taken: queued.liveSteered === null || index < queued.liveSteered || queued.steeringIds?.[index]?.startsWith("taken-") === true, itemId: queued.steeringIds?.[index] })),
+      ...queued.followUp.map((text, index) => ({ kind: "followUp" as const, text, taken: queued.followUpIds?.[index]?.startsWith("taken-") === true, itemId: queued.followUpIds?.[index] })),
     ].map((row) => {
       // Exact owner IDs survive duplicate neighbours leaving the queue.
       const id = `${row.kind}\u0000${row.taken ? "taken" : "held"}\u0000${row.itemId ?? row.text}`;

@@ -17,7 +17,9 @@ activity, the completion buzz). Phone prompts and Stop go back through
 `POST /control`. The owner processes prompts through `AgentSession.prompt` and native
 skill invocation, preserving normal magic keywords, model mentions, templates,
 images and steering/follow-up queues. Plain Stop uses `ctx.abort()`; restoring
-Stop uses the owner's `clearQueue({forInterrupt:true})` before aborting. Queued Edit
+Stop uses the owner's `clearQueue({forInterrupt:true})` before aborting, and when
+that recovered queued messages it also detaches running tools, following native
+omp. Queued Edit
 and Remove instead select an exact owner-issued object ID through the shared
 `extensions/pulse-queue.ts` helper, preserving the selected message's photos and
 hidden companions even among identical texts. Taken steering rows are read-only.
@@ -28,7 +30,8 @@ the native 64 MiB bound rather than the 512 KiB settings bound; older extensions
 and collab-only owners refuse recovery instead of claiming their queues are empty.
 The owner stays the only writer, so this is also the strongest ownership proof
 `write_path` and `ChildManager::open` consult. While a session is bridged the collab
-tap stays silent for it.
+tap stays silent for its events and writes; only the host's dialogs still pass (see
+[Dialogs for a bridged session](#dialogs-for-a-bridged-session)).
 
 Before replying to a restoring Stop or a queued Edit/Remove, the extension writes the
 withdrawn text and photos to the same per-session journal the daemon reads
@@ -104,6 +107,87 @@ neither scans speculative runtime files nor logs links. With omp's opt-in
 unsupported native hosts fall back to herdr, kitty or tmux adoption, then
 manual `/collab`. Merely viewing a conversation still does not trigger adoption;
 existing stored and announced auto-attach behaviour stays.
+
+### Dialogs for a bridged session
+
+The bridge carries a desktop turn's events, prompts and Stop, and no dialogs: an
+`ask`, a tool approval or an extension prompt is raised in the owner's collab host
+and reaches the phone only through a guest in that room. A bridged session used to
+get none, because the write path hands it to the bridge before it looks for a host
+and viewing never adopts. When a bridge connects (retrying for about 40 s until the
+host is listed, even while the registry is empty) and on tool starts (one attempt, and
+only when the registry lists something), `native_dialogs.rs` asks the same native
+registry for the exact session's host, with the bridge's pid as the required owner,
+and joins it as a mirror. Probes are single-flight per session with a 90 s cooldown
+that doubles after each probe that finds nothing, only live bridged sessions are
+remembered, and only one `omp collab` start runs at a time. The cooldown belongs to
+the desktop process it was earned for: a different process owning the session is
+probed at once, and an attachment that ends clears its own. The owner is rechecked
+after discovery, and the join itself is pinned to that process (pid and start time,
+through `CollabManager::attach_mirror`). No terminal input is sent; a view-only,
+ambiguous or foreign host is left alone.
+
+The mirror's link is not `is_current` for the session authority (the bridge owns
+events and writes). It is bound to the bridge reader generation that owned the
+session when it joined, and anchored to that reader's desktop process:
+`CollabEventSource::dialogs_current` lets `ui-request` and `ui-request-end` through
+without projecting them onto the bridge's record, and marks the link attached so an
+answer can be written. Prompts, Stop and settings still route to the bridge.
+
+A dialog frame in either direction is checked against that binding
+(`CollabEventSource::mirror_standing`):
+
+- A new reader generation of the same process (same pid and start time) is followed
+  in place. The host connection is unchanged, so nothing is dropped, replayed or
+  resent; an outstanding answer is written once, on the connection it was queued for.
+  A pid without a known start time cannot be told from a reused one, so such a
+  mirror is bound to exactly the reader it joined under.
+- No verified bridge yet is a gap. A dialog frame waits for it for as long as the
+  bridge still lists the process (its 3 s reconnect grace, plus one poll for the
+  authority to learn the reader). If it does not come back, the guest ends and
+  rejoins, and an outbound answer it took off its channel without writing is put back
+  in the queue, because unlike a handed-off answer nothing about it is uncertain: the
+  rejoin's flush writes it once. A rejoin without the bridge is retried with backoff
+  but only five times before the mirror gives up; a mirror never takes the session
+  over in a bridge gap.
+- Another process owning the session is never followed. The guest ends terminally
+  (`desktop owner changed`), its room's questions retire, and nothing is restored or
+  written, so a new owner cannot be sent an answer meant for the old one. The relay
+  tap ends the same way, and also on a gap that outlasts the wait: it has no
+  reconnect loop, so it removes its entry instead of leaving a stale attachment that
+  would block discovery. A tap that takes over a session retires the questions of any
+  other room first. `ensure_dialog_attach` also replaces a mirror of a process that
+  is no longer the verified owner, even while no connection is up.
+
+The host's `bye` ends the room and is honoured by a mirror like any guest (it is a
+room lifecycle event, not an ownership one): it retires only that room's questions,
+identified by the room id each one carries, at once, and the guest or tap ends
+without reconnecting. omp suppresses `ui-request-end` while it stops, so `bye` is the
+only frame that retires the asks.
+
+omp's host keeps a question it raised until a writer joins and replays it after the
+next `hello`, so a late join still shows it. The guest honours the rest of that
+contract: the relay's `peer-left` carries the numeric peer id the host keys its
+writers on; a host `error` with `resync: true` makes the guest rejoin (a reconnect for
+the guest, `hello` on the same connection for the relay tap); `Session transition in
+progress` on a `hello` is retried; and a relay `room-closed` (close 4001) without a
+host `bye` is the host recreating its room, so the guest keeps its questions and
+retries, treating "no such room" as a wait for up to three minutes. An answer already
+handed off is never replayed on a rejoin: the pending cache cannot prove it did not
+land, and a numeric request id can be reused. Only answers that never left the queue
+(or were provably never written, above) flush, under the guest's liveness guard.
+The mirror adds no frame type: it uses only `hello`, `welcome`, `ui-request`,
+`ui-request-end`, `ui-response` and `bye`. The resync, transition-retry and replay
+behaviours above are what omp 19.x hosts do; a host that does not send them simply
+never triggers them.
+
+Collaboration does not make closing the computer's owner unsafe when its only
+attachment is the dialog mirror of that very owner
+(`CollabManager::is_mirror_of`: live, anchored to the owner's pid and start time, and
+the bridge verifying the same process). A guest or tap that owns the session, a
+mirror of any other process, a reconnecting mirror, or an owner whose start time
+cannot be read still refuses "Close on computer"; the bridge being present proves none
+of that.
 
 ### Tern adoption
 

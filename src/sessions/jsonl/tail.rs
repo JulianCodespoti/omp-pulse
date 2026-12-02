@@ -9,6 +9,8 @@ use std::path::Path;
 
 /// Tail bytes examined by `last_snippet` for the newest chat message.
 const SNIPPET_WINDOW: u64 = 64 * 1024;
+/// Largest record `pending_ask` will reassemble when its window cuts one.
+const PENDING_ASK_MAX_RECORD: u64 = 16 * 1024 * 1024;
 /// Max snippet text length before the ellipsis is appended.
 const SNIPPET_MAX: usize = 160;
 /// Newest entry satisfying `accept`, paging backward through `read_backward`
@@ -333,64 +335,101 @@ pub struct AskQuestion {
 /// and offered no options.
 pub fn pending_ask(path: &Path) -> Option<PendingAsk> {
     let mut f = fs::File::open(path).ok()?;
+    // One snapshot of the length bounds every read: bytes appended while we
+    // work are never consumed.
     let size = f.metadata().ok()?.len();
     let start = size.saturating_sub(SNIPPET_WINDOW);
-    if f.seek(SeekFrom::Start(start)).is_err() {
-        return None;
-    }
+    f.seek(SeekFrom::Start(start)).ok()?;
     let mut buf = Vec::new();
-    if f.read_to_end(&mut buf).is_err() {
+    f.by_ref().take(size - start).read_to_end(&mut buf).ok()?;
+    let mut answered: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut segments = buf.split(|&b| b == b'\n');
+    // A window starting mid-line leaves its first segment a record's tail.
+    let head = (start > 0).then(|| segments.next()).flatten();
+    let complete: Vec<&[u8]> = segments.collect();
+    for line in complete.into_iter().rev() {
+        if let Some(found) = scan_ask_line(line, &mut answered) {
+            return found;
+        }
+    }
+    // The only record worth completing is the one the window cut: a form with
+    // inline images or a long thinking block can outgrow the window. An older
+    // whole record is a detached ask, not the pending state.
+    let head = head?;
+    let mut record = read_record_head(&mut f, start)?;
+    record.extend_from_slice(head);
+    scan_ask_line(&record, &mut answered).flatten()
+}
+
+/// The part of the record that ends at byte `start` and begins after the
+/// previous newline (or at the file start), read backward in chunks bounded
+/// by `PENDING_ASK_MAX_RECORD`. `None` when the record is larger than that.
+fn read_record_head(f: &mut fs::File, start: u64) -> Option<Vec<u8>> {
+    let mut at = start;
+    let mut parts: Vec<Vec<u8>> = Vec::new();
+    let mut total = 0u64;
+    while at > 0 && total < PENDING_ASK_MAX_RECORD {
+        let from = at.saturating_sub(SNIPPET_WINDOW);
+        let mut chunk = vec![0u8; (at - from) as usize];
+        f.seek(SeekFrom::Start(from)).ok()?;
+        f.read_exact(&mut chunk).ok()?;
+        total += chunk.len() as u64;
+        at = from;
+        if let Some(nl) = chunk.iter().rposition(|&b| b == b'\n') {
+            parts.push(chunk.split_off(nl + 1));
+            return Some(parts.into_iter().rev().flatten().collect());
+        }
+        parts.push(chunk);
+    }
+    (at == 0).then(|| parts.into_iter().rev().flatten().collect())
+}
+
+/// One session line: `Some(decision)` when it holds the newest `ask` call
+/// (pending, answered or unreadable); `None` to keep scanning. A toolResult
+/// records its call id as answered.
+fn scan_ask_line(
+    line: &[u8],
+    answered: &mut std::collections::HashSet<String>,
+) -> Option<Option<PendingAsk>> {
+    if line.is_empty() {
         return None;
     }
-    let segments: Vec<&[u8]> = buf.split(|&b| b == b'\n').collect();
-    let mut answered: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let lo = if start > 0 { 1 } else { 0 };
-    for line in segments[lo..].iter().rev() {
-        if line.is_empty() {
-            continue;
-        }
-        let Ok(v) = serde_json::from_slice::<Value>(line) else {
-            continue;
-        };
-        let Some(obj) = v.as_object() else { continue };
-        match obj.get("type").and_then(|t| t.as_str()) {
-            // Legacy/flattened shape, kept for older transcripts.
-            Some("toolCall") => {
-                if let Some(found) = ask_from_call(obj, &answered) {
-                    return found;
-                }
-            }
-            Some("message") => {
-                let Some(msg) = obj.get("message").and_then(|m| m.as_object()) else {
-                    continue;
-                };
-                match msg.get("role").and_then(|r| r.as_str()) {
-                    Some("toolResult") => {
-                        if let Some(id) = msg.get("toolCallId").and_then(|i| i.as_str()) {
-                            answered.insert(id.to_string());
-                        }
+    let v = serde_json::from_slice::<Value>(line).ok()?;
+    let obj = v.as_object()?;
+    match obj.get("type").and_then(|t| t.as_str()) {
+        // Legacy/flattened shape, kept for older transcripts.
+        Some("toolCall") => ask_from_call(obj, answered),
+        Some("message") => {
+            let msg = obj.get("message").and_then(|m| m.as_object())?;
+            match msg.get("role").and_then(|r| r.as_str()) {
+                Some("toolResult") => {
+                    if let Some(id) = msg.get("toolCallId").and_then(|i| i.as_str()) {
+                        answered.insert(id.to_string());
                     }
-                    Some("assistant") => {
-                        let blocks = msg.get("content").and_then(|c| c.as_array());
-                        for block in blocks.into_iter().flatten().rev() {
-                            let Some(call) = block.as_object() else {
-                                continue;
-                            };
-                            if call.get("type").and_then(|t| t.as_str()) != Some("toolCall") {
-                                continue;
-                            }
-                            if let Some(found) = ask_from_call(call, &answered) {
-                                return found;
-                            }
-                        }
-                    }
-                    _ => {}
+                    None
                 }
+                Some("assistant") => msg
+                    .get("content")
+                    .and_then(|c| c.as_array())
+                    .into_iter()
+                    .flatten()
+                    .rev()
+                    .filter_map(Value::as_object)
+                    .filter(|call| call.get("type").and_then(|t| t.as_str()) == Some("toolCall"))
+                    .find_map(|call| ask_from_call(call, answered)),
+                _ => None,
             }
-            _ => {}
         }
+        _ => None,
     }
-    None
+}
+
+/// The form an `ask` call's arguments carry: `html`, or (omp accepts it raw)
+/// the arguments as a bare string. `questions[]` is not a form.
+pub(super) fn ask_html(arguments: &Value) -> Option<&str> {
+    arguments
+        .as_str()
+        .or_else(|| arguments.get("html").and_then(Value::as_str))
 }
 
 /// `None` when `call` is not an `ask` (keep scanning); `Some(result)` when it
@@ -410,11 +449,7 @@ fn ask_from_call(
         return Some(None);
     }
     // omp 18.18.3+: the whole ask is one HTML form, not `questions[]`.
-    if let Some(html) = call
-        .get("arguments")
-        .and_then(|a| a.get("html"))
-        .and_then(Value::as_str)
-    {
+    if let Some(html) = call.get("arguments").and_then(ask_html) {
         let question = form_question(html, MAX_QUESTION);
         return Some(Some(PendingAsk {
             call_id: id.to_string(),
@@ -484,11 +519,15 @@ fn ask_from_call(
 /// Shown when a form's markup yields no readable question text.
 const FORM_FALLBACK_QUESTION: &str = "A form needs your answers";
 
-/// The first field's question from an `ask` HTML form, without an HTML
-/// parser: the first non-empty of the first `<legend>`, the last `<p>` before
-/// the first control, the first `<label>`. The answer sheet and notification
-/// only need one readable line saying what omp is asking, not the form.
-pub(super) fn form_question(html: &str, max: usize) -> String {
+/// The first field's question from an `ask` HTML form, titled as omp titles it
+/// (see [`super::form::first_question`]). A form with no named control, which
+/// omp refuses and so is never pending, falls back to the first non-empty of
+/// the first `<legend>`, the last `<p>` before the first control, the first
+/// `<label>`: one readable line without an HTML parser.
+pub(crate) fn form_question(html: &str, max: usize) -> String {
+    if let Some(question) = super::form::first_question(html) {
+        return truncate_chars(&question, max);
+    }
     // ASCII-lowercasing keeps byte offsets identical to `html`, so positions
     // found in `lower` index the original text.
     let lower = html.to_ascii_lowercase();
@@ -565,7 +604,7 @@ fn readable_text(markup: &str) -> String {
 
 /// `&amp; &lt; &gt; &quot; &#39; &nbsp;` and numeric (`&#NN;`, `&#xHH;`)
 /// entities; anything unrecognised is kept as written.
-fn decode_entities(s: &str) -> String {
+pub(super) fn decode_entities(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while let Some(amp) = rest.find('&') {
@@ -757,6 +796,120 @@ mod tests {
             "{\"type\":\"toolCall\",\"id\":\"o\",\"name\":\"ask\",\"arguments\":{\"questions\":[{\"id\":\"q\",\"question\":\"Q?\"}]}}\n",
         );
         assert!(!pending_ask(&old).expect("old ask").form);
+    }
+
+    #[test]
+    fn form_question_titles_the_first_named_field_like_omp() {
+        let q = |html: &str| form_question(html, 500);
+        // A control's own label beats the text and legend around it.
+        assert_eq!(
+            q(
+                "<form><p>Setup</p><label>Project name <input name=n></label><fieldset><legend>Color</legend><input type=radio name=c value=r></fieldset></form>"
+            ),
+            "Project name"
+        );
+        assert_eq!(
+            q("<form><p>Setup</p><label for=a>Your name</label><input id=a name=a></form>"),
+            "Your name"
+        );
+        // A text input without a label is titled by its name, not nearby text.
+        assert_eq!(
+            q("<form><p>Which port?</p><input name=sentry_dsn></form>"),
+            "sentry dsn"
+        );
+        // A radio group takes the text right before it, then the legend.
+        assert_eq!(
+            q(
+                "<form><fieldset><legend>Retry</legend><p>Which failures?</p><label><input type=checkbox name=r value=a> 5xx</label><label><input type=checkbox name=r value=b> 4xx</label></fieldset></form>"
+            ),
+            "Which failures?"
+        );
+        assert_eq!(
+            q(
+                "<form><section>Project setup</section><section>Which store?</section><label><input type=radio name=s value=a>A</label><label><input type=radio name=s value=b>B</label></form>"
+            ),
+            "Which store?"
+        );
+        assert_eq!(
+            q(
+                "<form><p>Intro</p><fieldset><legend>Retry <b>policy</b></legend><label><input type=radio name=r value=a> a</label><label><input type=radio name=r value=b> b</label></fieldset></form>"
+            ),
+            "Retry policy"
+        );
+        // A control without a name is not a field; the next named one is.
+        assert_eq!(
+            q(
+                "<form><input type=submit><p>Skipped</p><input type=checkbox><p>Ship it?</p><label><input type=radio name=s value=y> y</label><label><input type=radio name=s value=n> n</label></form>"
+            ),
+            "Ship it?"
+        );
+        // A lone checkbox is titled by its own option.
+        assert_eq!(
+            q(
+                "<form><h2>Review</h2><pre>x</pre><label><input type=checkbox name=ok> I approve</label></form>"
+            ),
+            "I approve"
+        );
+        // Content outside the first form is ignored.
+        assert_eq!(
+            q("<p>Outside</p><form><label>Inside <input name=i></label></form>"),
+            "Inside"
+        );
+        // A deck-only form asks its first card's question.
+        assert_eq!(
+            q("<form><booldeck><card name=c1><p>Ship v2?</p></card></booldeck></form>"),
+            "Ship v2?"
+        );
+    }
+
+    #[test]
+    fn pending_ask_reads_a_call_line_larger_than_the_tail_window() {
+        let big = "x".repeat(200 * 1024);
+        let html = format!(
+            "<form><p>Pick one</p><label><input type=radio name=a value=1> One</label><label><input type=radio name=a value=2> Two</label><!--{big}--></form>"
+        );
+        let call = serde_json::json!({"type":"message","id":"c","message":{"role":"assistant","content":[
+            {"type":"thinking","thinking":"","thinkingSignature":"s"},
+            {"type":"toolCall","id":"ask-big","name":"ask","arguments":{"html":html}}]}});
+        let result = serde_json::json!({"type":"message","id":"r","message":{"role":"toolResult","toolName":"ask","toolCallId":"ask-big","content":[]}});
+        let pending = scratch("ask-big-pending", &format!("{call}\n"));
+        let ask = pending_ask(&pending).expect("pending ask despite the long line");
+        assert!(ask.form);
+        assert_eq!(ask.question, "Pick one");
+        let answered = scratch("ask-big-answered", &format!("{call}\n{result}\n"));
+        assert!(pending_ask(&answered).is_none());
+    }
+
+    #[test]
+    fn pending_ask_ignores_an_older_whole_record_outside_the_window() {
+        let ask = serde_json::json!({"type":"message","message":{"role":"assistant","content":[
+            {"type":"toolCall","id":"old","name":"ask","arguments":{"html":"<form><label>Name <input name=n></label></form>"}}]}});
+        let filler = serde_json::json!({"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"y".repeat(1000)}]}});
+        let p = scratch(
+            "ask-detached",
+            &format!("{ask}\n{}", format!("{filler}\n").repeat(100)),
+        );
+        assert!(pending_ask(&p).is_none());
+    }
+
+    #[test]
+    fn pending_ask_completes_a_cut_record_that_is_not_an_ask() {
+        // The window cuts a huge non-ask record; the ask before it is detached.
+        let ask = serde_json::json!({"type":"message","message":{"role":"assistant","content":[
+            {"type":"toolCall","id":"old","name":"ask","arguments":{"html":"<form><label>Name <input name=n></label></form>"}}]}});
+        let huge = serde_json::json!({"type":"message","message":{"role":"assistant","content":[{"type":"text","text":"z".repeat(300 * 1024)}]}});
+        let p = scratch("ask-cut-other", &format!("{ask}\n{huge}\n"));
+        assert!(pending_ask(&p).is_none());
+    }
+
+    #[test]
+    fn pending_ask_reads_a_bare_string_form() {
+        let call = serde_json::json!({"type":"message","message":{"role":"assistant","content":[
+            {"type":"toolCall","id":"raw","name":"ask","arguments":"<form><label>Name <input name=n></label></form>"}]}});
+        let p = scratch("ask-bare-string", &format!("{call}\n"));
+        let ask = pending_ask(&p).expect("pending ask");
+        assert!(ask.form);
+        assert_eq!(ask.question, "Name");
     }
 
     #[test]

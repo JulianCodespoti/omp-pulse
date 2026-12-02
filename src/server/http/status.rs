@@ -104,7 +104,11 @@ pub(super) async fn health(
 /// unreadable or schema-drifted database is intentionally indistinguishable
 /// from an empty history so opening the picker can never break the daemon.
 pub(super) async fn model_usage(State(state): State<Arc<AppState>>) -> Response {
-    let models = crate::sessions::model_usage::recent_model_keys(&state.cfg.sessions_root);
+    let candidates = crate::sessions::model_usage::agent_db_candidates(
+        &state.cfg.sessions_root,
+        &state.cfg.home,
+    );
+    let models = crate::sessions::model_usage::recent_model_keys(&candidates);
     ok(json!({ "ok": true, "models": models }))
 }
 

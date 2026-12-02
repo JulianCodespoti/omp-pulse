@@ -122,7 +122,7 @@ type Reply = Record<string, unknown>;
 type Ui = ExtensionContext["ui"];
 
 type PlanState = { enabled: boolean; planFilePath: string; workflow?: string; reentry?: boolean };
-type ToolPresentation = { enabled: string[]; mounted: string[] };
+type ToolPresentation = { enabled: string[]; mounted: string[]; registered?: string[] };
 
 
 type AskResult = { content: unknown[]; details?: Record<string, unknown>; isError?: boolean };
@@ -131,6 +131,8 @@ type TreeOptions = {
   customInstructions?: string;
   allowAskReopen?: boolean;
   reanswerAskResult?: AskResult;
+  /** omp >= 18.x: refuse (SessionBusyError) when work started while the summary ran. */
+  requireIdle?: boolean;
 };
 type TreeResult = {
   cancelled: boolean;
@@ -163,9 +165,12 @@ type LiveSession = QueueOwner & {
   applyRoleModel?: (choice: PlanRoleModel) => Promise<void>;
   setActiveToolPresentation?: (enabled: string[], mounted: string[]) => Promise<void>;
   settings?: { rawValue?: (setting: { segments: string[]; definition: object }) => unknown };
-  scopedModels?: Array<{ model: { provider: string; id: string; name?: string } }>;
-  modelRegistry?: { getAvailable?: () => Array<{ provider: string; id: string; name?: string }> };
+  scopedModels?: ReadonlyArray<{ model: PlanModel }>;
+  modelRegistry?: { getAvailable?: () => PlanModel[] };
+  /** omp < 19.0: truthy when the selector names a mentionable model. */
   findMentionableModel?: (selector: string) => unknown;
+  /** omp >= 19.0: resolves a `provider/id[:level]` mention within the picker's scope. */
+  resolveModelMention?: (selector: string) => { selector: string; name: string } | undefined;
   navigateTree?: (entryId: string, options: TreeOptions) => Promise<TreeResult>;
   abortBranchSummary?: () => void;
   buildAskReanswerContext?: (ui: Ui) => unknown;
@@ -177,12 +182,19 @@ type LiveSession = QueueOwner & {
   getPlanReferencePath?: () => string;
   setPlanReferencePath?: (path: string) => void;
   getEnabledToolNames?: () => string[];
+  /** omp >= 19.1.0: tool commands replaced xd:// devices. */
+  getMountedToolCommandNames?: () => string[];
+  /** omp < 19.1.0. */
   getMountedXdevToolNames?: () => string[];
+  getAllToolNames?: () => string[];
   hasBuiltInTool?: (name: string) => boolean;
   setActiveToolsByName?: (names: string[]) => Promise<void>;
-  restoreNonMCPToolPresentation?: (enabled: string[], mounted: string[]) => Promise<void>;
+  restoreNonMCPToolPresentation?: (enabled: string[], mounted: string[], registered?: string[]) => Promise<void>;
   sendPlanModeContext?: (options: { deliverAs: "steer" }) => Promise<void>;
+  /** omp < 19.3: hold queued input across a mode-exit teardown. */
   runModeExitTeardown?: (teardown: () => Promise<void>) => Promise<void>;
+  /** omp >= 19.3: renamed `runModeExitTeardown`. */
+  withQueueDrainPaused?: (teardown: () => Promise<void>) => Promise<void>;
   abort?: (options?: { reason?: string }) => Promise<void>;
   getGoalModeState?: () => { enabled?: boolean } | undefined;
   promptTemplates?: ReadonlyArray<{ name: string; description?: string }>;
@@ -200,6 +212,7 @@ type Entry = {
   type?: string;
   message?: { role?: string; content?: unknown; toolName?: string; toolCallId?: string };
   content?: unknown;
+  customType?: string;
 };
 
 /** The SessionManager surface this file uses (typed read-only upstream). */
@@ -217,16 +230,29 @@ type Manager = {
 
 class PhoneError extends Error {}
 
-type PlanModel = { provider: string; id: string; name?: string };
+/** `baseUrl` and `compat` carry an aggregator model's upstream pin (see `planModelIdentity`). */
+type PlanModel = { provider: string; id: string; name?: string; baseUrl?: string; compat?: unknown; compatConfig?: unknown };
 type PlanModelState = { model: PlanModel; thinkingLevel: string | undefined };
 type PlanRoleModel = { role: string; model: PlanModel; thinkingLevel?: string; explicitThinkingLevel?: boolean };
 /** An own thinkingLevel restores even undefined; an absent property does not override reasoning. */
 type PendingPlanModel = { model: PlanModel; thinkingLevel?: string | undefined; role?: PlanRoleModel; restoreBeforeRole?: PlanModelState };
 
+/**
+ * The pre-plan model a plan's journal entry carries (omp >= 19: `prePlanModelIdentity`
+ * and `prePlanThinkingLevel` in the `plan` mode_change data). Kept apart from
+ * `original` because an identity this host cannot resolve to a model is still
+ * written back unchanged, so a later reader that can resolve it still restores it.
+ */
+type PrePlanRecord = { identity: string; thinkingLevel: string | undefined };
+/** A journaled record read back; `model` is set only when the registry holds that exact model. */
+type RestoredPrePlan = PrePlanRecord & { model?: PlanModel };
+
 /** Per-session plan bookkeeping the session itself does not keep. */
 type PlanMemory = {
   saved?: ToolPresentation;
   original?: PlanModelState;
+  /** What the current plan's journal entries record; never invented for a plan that had none. */
+  prePlan?: PrePlanRecord;
   pending?: PendingPlanModel;
   entered: boolean;
 };
@@ -235,6 +261,7 @@ type PlanMemory = {
 type HostNamespace = {
   AgentRegistry?: { global?: () => { get?: (id: string) => { session?: unknown } | undefined } };
   USER_INTERRUPT_LABEL?: string;
+  VERSION?: string;
   /** omp < 18.18.3; replaced by `recoverAskHtml` when `ask` became one HTML form. */
   recoverAskQuestions?: (args: unknown) => unknown[] | undefined;
   recoverAskHtml?: (args: unknown) => string | undefined;
@@ -245,6 +272,8 @@ type HostNamespace = {
     getSessionFile: () => string | null;
     getSessionSpawns: () => null;
     getPlanModeState: () => PlanState | undefined;
+    getActiveModel?: () => unknown;
+    modelRegistry?: unknown;
   }) => {
     execute: (id: string, args: { questions: unknown[] } | { html: string }, signal: AbortSignal | undefined, update: undefined, context: unknown) => Promise<AskResult>;
   };
@@ -283,6 +312,124 @@ export function fitQueueRemovalReply(reply: Reply, reqId: string, maxBytes = 64 
   if (Buffer.byteLength(envelope, "utf8") <= maxBytes) return reply;
   const { images: _images, ...textReply } = reply;
   return { ...textReply, imagesDropped: true };
+}
+
+/** `plan.enabled` (default on): omp refuses plan mode while it is off. */
+function planModeAllowed(session: Pick<LiveSession, "settings">): boolean {
+  return session.settings?.rawValue?.({ segments: ["plan", "enabled"], definition: {} }) !== false;
+}
+
+/** Whether the host's `VERSION` is at least `major.minor`; false when it is unknown. */
+export function hostAtLeast(version: string | undefined, major: number, minor: number): boolean {
+  const parsed = /^(\d+)\.(\d+)/.exec(version ?? "");
+  return parsed !== null && (Number(parsed[1]) > major || (Number(parsed[1]) === major && Number(parsed[2]) >= minor));
+}
+
+/** Aggregator hosts whose models can be pinned to one upstream, in omp's `getUpstreamPin` order. */
+const ROUTED_HOSTS = [
+  { provider: "vercel-ai-gateway", marker: "ai-gateway.vercel.sh", routing: "vercelGatewayRouting" },
+  { provider: "openrouter", marker: "openrouter.ai", routing: "openRouterRouting" },
+] as const;
+
+/**
+ * omp's `formatModelStringWithRouting`: `provider/id`, plus `@upstream` when an
+ * OpenRouter or Vercel AI Gateway model is pinned to exactly one upstream. The
+ * host does not export it, and older hosts (18.10.4) have no pins at all.
+ */
+export function planModelIdentity(model: PlanModel): string {
+  const selector = `${model.provider}/${model.id}`;
+  const compat = model.compat;
+  if (!compat || typeof compat !== "object") return selector;
+  const baseUrl = model.baseUrl?.toLowerCase();
+  for (const host of ROUTED_HOSTS) {
+    if ((model.provider !== host.provider && !baseUrl?.includes(host.marker)) || !(host.routing in compat)) continue;
+    const routing: unknown = Reflect.get(compat, host.routing);
+    const only: unknown = routing && typeof routing === "object" && "only" in routing ? routing.only : undefined;
+    const upstream = Array.isArray(only) && only.length === 1 && typeof only[0] === "string" ? only[0] : "";
+    return upstream ? `${selector}@${upstream}` : selector;
+  }
+  return selector;
+}
+
+/** omp's `UPSTREAM_ROUTING_SLUG`: a provider slug, optionally tiered (`google-ai-studio/priority`). */
+const UPSTREAM_SLUG = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/i;
+
+/**
+ * omp's `splitUpstreamRouting`: a trailing `@<slug>` leaves the base, and a `:suffix`
+ * after it stays on the base. Ids that merely contain `@` (`claude-opus-4-8@default`) never split.
+ */
+function splitUpstream(selector: string): { base: string; upstream: string } | undefined {
+  const at = selector.lastIndexOf("@");
+  if (at <= 0) return undefined;
+  const rest = selector.slice(at + 1);
+  const colon = rest.indexOf(":");
+  const upstream = colon === -1 ? rest : rest.slice(0, colon);
+  if (!UPSTREAM_SLUG.test(upstream)) return undefined;
+  return { base: selector.slice(0, at) + (colon === -1 ? "" : rest.slice(colon)), upstream };
+}
+
+const THINKING_WORDS = ["inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** omp's `parseThinkingSuffix` with `max` and `auto` allowed: a word, `auto`, or an unambiguous abbreviation (`med`). */
+function isThinkingSuffix(suffix: string): boolean {
+  if (suffix === "auto" || THINKING_WORDS.includes(suffix)) return true;
+  return suffix.length >= 2 && THINKING_WORDS.filter((word) => word.startsWith(suffix)).length === 1;
+}
+
+/** omp's `findOpenRouterRouteVariant`: `openrouter/<id>:<route>` cloned from the catalog row for `<id>`. */
+function routeVariant(selector: string, models: readonly PlanModel[]): PlanModel | undefined {
+  if (!selector.startsWith("openrouter/")) return undefined;
+  const id = selector.slice("openrouter/".length);
+  const colon = id.lastIndexOf(":");
+  const suffix = colon === -1 ? "" : id.slice(colon + 1).trim();
+  // A thinking selector is never a route, and `model@rev:free` derives from `model@rev`.
+  if (!suffix || isThinkingSuffix(suffix) || (suffix.includes("@") && splitUpstream(id))) return undefined;
+  const baseId = id.slice(0, colon);
+  const base = models.find((model) => model.provider === "openrouter" && model.id === baseId);
+  return base && { ...base, id, ...(base.name === base.id ? { name: id } : {}) };
+}
+
+/**
+ * omp's `resolveExactModelIdentity` (config/model-resolver.ts), which the host does not export:
+ * a recorded `formatModelStringWithRouting` string back to a model, never reading any part of the
+ * id as a thinking selector. Rows already in `models` win (pass the session's scoped models first:
+ * a pin can live there); otherwise an `@upstream` pin or an OpenRouter `:route` variant is rebuilt
+ * from its available base. The result must re-format to exactly `identity`.
+ */
+export function resolvePlanModelIdentity(identity: string, models: readonly PlanModel[]): PlanModel | undefined {
+  const literal = models.find((model) => planModelIdentity(model) === identity);
+  if (literal) return literal;
+  const routing = splitUpstream(identity);
+  if (!routing) return routeVariant(identity, models);
+  const base = models.find((model) => `${model.provider}/${model.id}` === routing.base) ?? routeVariant(routing.base, models);
+  const baseUrl = base?.baseUrl?.toLowerCase();
+  // Only aggregators honor per-request routing; Vercel is tried first, as omp does.
+  const host = base && ROUTED_HOSTS.find((candidate) => base.provider === candidate.provider || baseUrl?.includes(candidate.marker));
+  if (!base || !host) return undefined;
+  // The pin lives in both the resolved compat and the configured one a rebuilt row would keep.
+  const only = { only: [routing.upstream] };
+  const routed: PlanModel = {
+    ...base,
+    compat: { ...(base.compat && typeof base.compat === "object" ? base.compat : {}), [host.routing]: only },
+    compatConfig: { ...(base.compatConfig && typeof base.compatConfig === "object" ? base.compatConfig : {}), [host.routing]: only },
+  };
+  return planModelIdentity(routed) === identity ? routed : undefined;
+}
+
+/** omp's configured-thinking selectors, as journaled (`parseConfiguredThinkingLevel` without abbreviations). */
+const THINKING_SELECTORS: Record<string, true> = {
+  inherit: true, off: true, minimal: true, low: true, medium: true, high: true, xhigh: true, max: true, auto: true,
+};
+
+/** The `plan` mode_change data: omp 19 adds the pre-plan model whenever a plan update is persisted. */
+function planJournalData(prePlan: PrePlanRecord | undefined, planFilePath: string): Record<string, unknown> {
+  return {
+    planFilePath,
+    ...(prePlan ? {
+      prePlanModelIdentity: prePlan.identity,
+      ...(prePlan.thinkingLevel !== undefined ? { prePlanThinkingLevel: prePlan.thinkingLevel } : {}),
+    } : {}),
+  };
 }
 
 const READ_ONLY_CONTROLS: Record<string, true> = {
@@ -391,6 +538,18 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     }
   };
 
+  /** omp 19.1.0 renamed the mounted-tool accessor when tool commands replaced xd:// devices. */
+  const mountedToolNames = (session: LiveSession): string[] =>
+    typeof session.getMountedToolCommandNames === "function"
+      ? session.getMountedToolCommandNames()
+      : session.getMountedXdevToolNames!();
+  /** The non-MCP split plus the registered names omp >= 19.1 needs to restore late tools. */
+  const presentationOf = (session: LiveSession): ToolPresentation => ({
+    enabled: session.getEnabledToolNames!().filter((name) => !name.startsWith("mcp__")),
+    mounted: mountedToolNames(session).filter((name) => !name.startsWith("mcp__")),
+    ...(typeof session.getAllToolNames === "function" ? { registered: session.getAllToolNames() } : {}),
+  });
+
   // abort() stops the native loop synchronously, before its first await.
   // Do not await it inside the proposal tool (it waits for that tool to
   // settle), but do await its cleanup before changing models or prompting.
@@ -447,7 +606,23 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
   };
 
   const sameModel = (a: PlanModel | undefined, b: PlanModel): boolean =>
-    a?.provider === b.provider && a.id === b.id;
+    a !== undefined && planModelIdentity(a) === planModelIdentity(b);
+
+  /** A journaled pre-plan model: its identity resolved against the session's scope, then the registry. */
+  const restoredPrePlan = (session: LiveSession, data: Record<string, unknown> | undefined): RestoredPrePlan | undefined => {
+    const identity = data?.prePlanModelIdentity;
+    if (typeof identity !== "string" || !identity) return undefined;
+    const thinking = data?.prePlanThinkingLevel;
+    const model = resolvePlanModelIdentity(identity, [
+      ...(session.scopedModels ?? []).map((scoped) => scoped.model),
+      ...(session.modelRegistry?.getAvailable?.() ?? []),
+    ]);
+    return {
+      identity,
+      thinkingLevel: typeof thinking === "string" && Object.hasOwn(THINKING_SELECTORS, thinking) ? thinking : undefined,
+      ...(model ? { model } : {}),
+    };
+  };
 
   const modelState = (session: LiveSession): PlanModelState | undefined =>
     session.model ? { model: session.model, thinkingLevel: session.configuredThinkingLevel!() } : undefined;
@@ -480,18 +655,21 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     ctx: ExtensionContext,
     session: LiveSession,
     persist: boolean,
-    options: { deferModelRestore?: boolean; preserveRestoredModel?: boolean } = {},
+    options: { deferModelRestore?: boolean; preserveRestoredModel?: boolean; approvedPlan?: string } = {},
   ): Promise<void> => {
     const memory = memoryFor(session);
     const state = session.getPlanModeState?.();
     const currentModel = modelState(session);
     const tools = session.getEnabledToolNames!();
-    const mounted = session.getMountedXdevToolNames!();
+    const mounted = mountedToolNames(session);
     const pending = memory.pending;
     session.setPlanModeState!(undefined);
     try {
       if (memory.saved) {
-        await session.restoreNonMCPToolPresentation!(memory.saved.enabled, memory.saved.mounted);
+        const { enabled, mounted, registered } = memory.saved;
+        // Approval keeps `read` enabled so the durable local:// plan stays reachable while executing.
+        const execution = options.approvedPlan && !enabled.includes("read") ? [...enabled, "read"] : enabled;
+        await session.restoreNonMCPToolPresentation!(execution, mounted, registered);
       }
       memory.pending = undefined;
       if (memory.original && !options.deferModelRestore && !options.preserveRestoredModel) {
@@ -513,9 +691,12 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     }
     session.setPlanProposalHandler!(null);
     memory.saved = undefined;
+    memory.prePlan = undefined;
     if (!options.deferModelRestore) memory.original = undefined;
     if (persist) {
-      manager(ctx).appendModeChange?.("none");
+      // Only a recorded approval turns the draft file into the execution
+      // reference when the session is read again (omp >= 19.1).
+      manager(ctx).appendModeChange?.("none", options.approvedPlan ? { approvedPlanFilePath: options.approvedPlan } : undefined);
       await manager(ctx).flush?.().catch(() => undefined);
     }
   };
@@ -577,8 +758,10 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     // prompt tells the model to keep planning, so a live turn would resume
     // on the stale instructions with write access.
     if (session.isStreaming) {
-      requireMethods(session, "runModeExitTeardown", "abort");
-      await session.runModeExitTeardown!(async () => {
+      const hold = session.withQueueDrainPaused ?? session.runModeExitTeardown;
+      if (typeof hold !== "function") throw new PhoneError("This omp version can't do that from the phone yet.");
+      requireMethods(session, "abort");
+      await hold.call(session, async () => {
         await session.abort!({ reason: host?.USER_INTERRUPT_LABEL });
         await tearDown(ctx, session, persist);
       });
@@ -601,7 +784,7 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     if (state?.enabled && state.planFilePath !== planFilePath) {
       // The next planning turn must target the plan just reviewed.
       session.setPlanModeState?.({ ...state, planFilePath });
-      manager(ctx).appendModeChange?.("plan", { planFilePath });
+      manager(ctx).appendModeChange?.("plan", planJournalData(memoryFor(session).prePlan, planFilePath));
     }
     const preview = planPreview(await readPlan(ctx, planFilePath));
     const ask = ui ?? ctx.ui;
@@ -650,10 +833,7 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
       freshAfterTurn = {
         session, ctx, path: planFilePath, source, content, execution, original,
         state: { ...state },
-        tools: memoryFor(session).saved ?? {
-          enabled: session.getEnabledToolNames!().filter((name) => !name.startsWith("mcp__")),
-          mounted: session.getMountedXdevToolNames!().filter((name) => !name.startsWith("mcp__")),
-        },
+        tools: memoryFor(session).saved ?? presentationOf(session),
       };
       const pending = freshAfterTurn;
       pending.stopped = stopForApproval(session, ask, () => {
@@ -681,7 +861,7 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     }
     if (choice === APPROVE_COMPACT) {
       requireMethods(session, "abort", "markPlanInternalAbortPending", "clearPlanInternalAbortPending");
-      await tearDown(ctx, session, true, { deferModelRestore: true });
+      await tearDown(ctx, session, true, { deferModelRestore: true, approvedPlan: planFilePath });
       // Pinned before compaction so the plan is re-inlined on the next prompt
       // (AgentSession's plan reference), as the TUI does.
       session.setPlanReferencePath?.(planFilePath);
@@ -730,27 +910,51 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
   const enterPlan = async (
     ctx: ExtensionContext,
     session: LiveSession,
-    options: { persist: boolean; planFilePath?: string; preserveRestoredModel?: boolean },
+    options: {
+      persist: boolean; planFilePath?: string; preserveRestoredModel?: boolean;
+      /** The pre-plan model the journal recorded for this plan; only with `preserveRestoredModel`. */
+      restored?: RestoredPrePlan;
+    },
   ): Promise<void> => {
     if (planEnabled(session)) return;
+    if (typeof session.getMountedToolCommandNames !== "function" &&
+        typeof session.getMountedXdevToolNames !== "function") {
+      throw new PhoneError("This omp version can't do that from the phone yet.");
+    }
     requireMethods(session, "setPlanModeState", "setPlanProposalHandler", "getEnabledToolNames",
-      "getMountedXdevToolNames", "setActiveToolsByName", "setActiveToolPresentation",
+      "setActiveToolsByName", "setActiveToolPresentation",
       "restoreNonMCPToolPresentation", "configuredThinkingLevel", "resolveRoleModelWithThinking",
       "setModelTemporary", "setThinkingLevel", "getRoleModelCycle", "applyRoleModel");
     if (session.isStreaming) requireMethods(session, "sendPlanModeContext");
     if (session.getGoalModeState?.()?.enabled) {
       throw new PhoneError("Finish or pause the goal first.");
     }
+    if (options.persist && !planModeAllowed(session)) {
+      throw new PhoneError("Plan mode is turned off in omp's settings (plan.enabled).");
+    }
     const memory = memoryFor(session);
     const resolved = options.preserveRestoredModel ? undefined : session.resolveRoleModelWithThinking!("plan");
-    const original = resolved?.model ? modelState(session) : undefined;
+    const captured = resolved?.model ? modelState(session) : undefined;
+    const restored = options.restored;
+    // A plan the journal recorded no model for (omp 18) keeps none: nothing is invented.
+    const original = captured ?? (restored?.model ? { model: restored.model, thinkingLevel: restored.thinkingLevel } : undefined);
+    const prePlan: PrePlanRecord | undefined = captured
+      ? { identity: planModelIdentity(captured.model), thinkingLevel: captured.thinkingLevel }
+      : restored && { identity: restored.identity, thinkingLevel: restored.thinkingLevel };
     const planFilePath = options.planFilePath || session.getPlanReferencePath?.() || DEFAULT_PLAN_FILE;
     const previousTools = session.getEnabledToolNames!();
-    const previousMounted = session.getMountedXdevToolNames!();
-    // The plan prompt drafts the plan with `write` and approval itself is a
-    // `write` to xd://propose; only the BUILT-IN write qualifies (a shadowing
-    // extension tool would bypass plan mode's read-only guard).
-    const planTools = session.hasBuiltInTool?.("write") ? ["write"] : [];
+    const saved = presentationOf(session);
+    // The plan prompt drafts the plan with `write`; approval is `propose`
+    // (a `write` to xd://propose before omp 19.1.0). Only the BUILT-IN write
+    // qualifies: a shadowing extension tool would bypass plan mode's
+    // read-only guard, so omp drops it while planning.
+    const builtInWrite = session.hasBuiltInTool?.("write") === true;
+    const planTools = builtInWrite ? ["write"] : [];
+    const draftTools = typeof session.hasBuiltInTool === "function" && !builtInWrite
+      ? previousTools.filter((name) => name !== "write") : previousTools;
+    if (draftTools.length !== previousTools.length) {
+      (ui ?? ctx.ui).notify("Plan mode: the `write` tool is provided by an extension and stays disabled while planning.", "warning");
+    }
     const previousState = session.getPlanModeState?.();
     // State before tools: under Code Mode the direct surface keeps `write`
     // only while plan mode says it needs it (TUI ordering).
@@ -761,19 +965,17 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
       reentry: memory.entered,
     });
     try {
-      await session.setActiveToolsByName!([...new Set([...previousTools, ...planTools])]);
+      await session.setActiveToolsByName!([...new Set([...draftTools, ...planTools])]);
     } catch (error) {
       session.setPlanModeState!(previousState);
       throw error;
     }
-    memory.saved = {
-      enabled: previousTools.filter((name) => !name.startsWith("mcp__")),
-      mounted: previousMounted.filter((name) => !name.startsWith("mcp__")),
-    };
+    memory.saved = saved;
     session.setPlanProposalHandler!((title) => handleProposal(ctx, session, title));
     activePlanSession = session;
     memory.pending = undefined;
     memory.original = original;
+    memory.prePlan = prePlan;
     try {
       if (session.isStreaming) await session.sendPlanModeContext!({ deliverAs: "steer" });
     } catch (error) {
@@ -793,7 +995,7 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     }
     memory.entered = true;
     if (options.persist) {
-      manager(ctx).appendModeChange?.("plan", { planFilePath });
+      manager(ctx).appendModeChange?.("plan", planJournalData(prePlan, planFilePath));
       await manager(ctx).flush?.().catch(() => undefined);
     }
   };
@@ -846,12 +1048,21 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
           });
         } else {
           memoryFor(previous).original = undefined;
+          memoryFor(previous).prePlan = undefined;
         }
       }
       activePlanSession = session;
-      if (context.mode === "plan") {
-        const planFilePath = typeof context.modeData?.planFilePath === "string" ? context.modeData.planFilePath : undefined;
-        await enterPlan(ctx, session, { persist: false, planFilePath, preserveRestoredModel: true });
+      if (context.mode === "plan" || context.mode === "plan_paused") {
+        if (!planModeAllowed(session)) {
+          // Native clears a journaled plan, active or paused, when plan.enabled is off.
+          manager(ctx).appendModeChange?.("none");
+        } else if (context.mode === "plan") {
+          const planFilePath = typeof context.modeData?.planFilePath === "string" ? context.modeData.planFilePath : undefined;
+          await enterPlan(ctx, session, {
+            persist: false, planFilePath, preserveRestoredModel: true,
+            restored: restoredPrePlan(session, context.modeData),
+          });
+        }
       }
     } catch (error) {
       ctx.ui.notify(`Could not restore plan mode: ${String(error)}`, "warning");
@@ -896,7 +1107,7 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     const planningModel = modelState(session);
     const planningTools = {
       enabled: session.getEnabledToolNames!(),
-      mounted: session.getMountedXdevToolNames!(),
+      mounted: mountedToolNames(session),
     };
     try {
       if (generation !== lifecycle || sm.getSessionFile?.() !== source || session.isStreaming) return;
@@ -925,12 +1136,14 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
       session.setPlanModeState!(undefined);
       session.setPlanProposalHandler!(null);
       const tools = fresh.tools.enabled.includes("read") ? fresh.tools.enabled : [...fresh.tools.enabled, "read"];
-      await session.restoreNonMCPToolPresentation!(tools, fresh.tools.mounted);
+      await session.restoreNonMCPToolPresentation!(tools, fresh.tools.mounted, fresh.tools.registered);
       await applyModel(session, fresh.original);
       // Unlike the keep-context path, a failed executor change MUST NOT
       // dispatch work with a different model.
       if (fresh.execution) await session.applyRoleModel!(fresh.execution);
       session.setPlanReferencePath!(planPath);
+      // The recorded approval lets a respawned child resume from the plan (omp >= 19.1).
+      sm.appendModeChange?.("none", { approvedPlanFilePath: planPath });
       sm.appendCustomEntry?.("omp-pulse-approved-plan", {
         sourceSession: source, sourcePlanPath: fresh.path, planFilePath: planPath,
       });
@@ -941,6 +1154,7 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
       reserved = false;
       memoryFor(session).pending = undefined;
       memoryFor(session).original = undefined;
+      memoryFor(session).prePlan = undefined;
       memoryFor(session).saved = undefined;
       activePlanSession = session;
       lifecycle++;
@@ -1000,7 +1214,7 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
         if (run?.session === session) {
           runAfterTurn = undefined;
           const memory = memoryFor(session);
-          await tearDown(run.ctx, session, true, { deferModelRestore: true });
+          await tearDown(run.ctx, session, true, { deferModelRestore: true, approvedPlan: run.path });
           if (generation !== lifecycle) return;
           if (run.original) await applyModel(session, run.original);
           if (generation !== lifecycle) return;
@@ -1027,7 +1241,14 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
         let cancelled = false;
         let failed = false;
         try {
-          await ctx.compact({ internalGuidance: planCompactGuidance(compact.path), suppressContinuation: true });
+          // The model that reads the summary is the one that executes (omp >= 19.1 skips
+          // a provider-native summary that model cannot replay).
+          const readerModel = compact.execution?.model ?? memory.original?.model ?? session.model;
+          await ctx.compact({
+            internalGuidance: planCompactGuidance(compact.path),
+            suppressContinuation: true,
+            ...(readerModel ? { readerModel } : {}),
+          });
         } catch (error) {
           cancelled = error instanceof Error && /cancel|abort/i.test(error.message);
           failed = !cancelled;
@@ -1077,7 +1298,9 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
   /** The prompt the TUI would put back in the editor for a rewound user turn. */
   const draftOf = (entry: Entry): string | undefined => {
     if (entry?.type === "message" && entry.message?.role === "user") return textOf(entry.message.content);
-    if (entry?.type === "custom_message") return textOf(entry.content);
+    // A skill prompt is rewound by the native move itself (its title text);
+    // its expanded body is never a draft.
+    if (entry?.type === "custom_message") return entry.customType === "skill-prompt" ? undefined : textOf(entry.content);
     return undefined;
   };
 
@@ -1119,6 +1342,8 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
       const tools = session.getEnabledToolNames!();
       const definitions = [
         { id: "ultrathink", word: "ultrathink", hue: [0, 330], requires: [] },
+        // `chillax` first shipped in omp 18.17.0, before the new ask forms.
+        ...(hostAtLeast(host?.VERSION, 18, 17) ? [{ id: "chillax", word: "chillax", hue: [180, 235], requires: [] as string[] }] : []),
         { id: "orchestrate", word: "orchestrate", hue: [150, 280], requires: ["task"] },
         { id: "workflow", word: "workflowz", hue: [30, 150], requires: ["task", "eval"] },
         { id: "jevify", word: "jevify", hue: [300, 420], requires: ["eval"] },
@@ -1130,14 +1355,16 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
     "pulse-model-mention-choices": async (_args, ctx) => {
       const session = liveSession(ctx);
       if (!Array.isArray(session.scopedModels) || typeof session.modelRegistry?.getAvailable !== "function" ||
-          typeof session.findMentionableModel !== "function") {
+          (typeof session.resolveModelMention !== "function" && typeof session.findMentionableModel !== "function")) {
         throw new PhoneError("Model mention choices are unavailable in this omp version.");
       }
       const models = session.scopedModels.length
         ? session.scopedModels.map(({ model }) => model) : session.modelRegistry.getAvailable();
       return { choices: models.flatMap((model) => {
         const selector = `${model.provider}/${model.id}`;
-        return session.findMentionableModel!(selector)
+        const mentionable = typeof session.resolveModelMention === "function"
+          ? session.resolveModelMention(selector) : session.findMentionableModel!(selector);
+        return mentionable
           ? [{ selector, name: model.name || model.id, provider: model.provider }] : [];
       }) };
     },
@@ -1209,6 +1436,7 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
         summarize: args.summarize === true,
         ...(typeof args.customInstructions === "string" ? { customInstructions: args.customInstructions } : {}),
         ...(isAsk ? { allowAskReopen: true } : {}),
+        requireIdle: true,
       };
       treeMovePending = true;
       const abort = new AbortController();
@@ -1238,6 +1466,8 @@ export default function ompPulseChild(pi: ExtensionAPI): void {
               getSessionFile: () => sm.getSessionFile!() ?? null,
               getSessionSpawns: () => null,
               getPlanModeState: () => session.getPlanModeState?.(),
+              getActiveModel: () => session.model,
+              modelRegistry: session.modelRegistry,
             });
             const reopen = result.reopenAsk;
             const args = typeof reopen.html === "string" ? { html: reopen.html } : { questions: reopen.questions ?? [] };

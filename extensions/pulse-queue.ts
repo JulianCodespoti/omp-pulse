@@ -1,19 +1,27 @@
-// OMP 18.10.4 session/queued-messages.ts and agent-core's public replaceQueue.
+// OMP 18.10.4..19.4.1 session/queued-messages.ts and agent-core's public replaceQueue.
 // Object identity, not chip text or array position, identifies held input.
 type Message = Record<string, unknown>;
 type QueueName = "steering" | "followUp";
 export type QueueOwner = {
   promoteQueuedMessage?: (text: string) => boolean;
+  /** omp >= 19.x: removes one queued user message and its companions, reconciling the drain. */
+  withdrawQueuedMessage?: (message: Message) => boolean;
   agent?: {
     peekSteeringQueue(): readonly Message[];
     peekFollowUpQueue(): readonly Message[];
     peekLiveSteeredMessages(): readonly Message[];
+    /** omp >= 19.x: input dequeued for the next request that the transcript has not recorded. */
+    peekDeliveringMessages?(queue?: QueueName): readonly Message[];
     replaceQueue(queue: QueueName, messages: readonly Message[]): void;
   };
 };
 const userMessage = (message: Message): boolean => message.attribution !== "agent" &&
   (message.role === "user" || (message.role === "custom" && message.attribution === "user" && message.display !== false));
-const companionTypes: Record<string, true> = { "ultrathink-notice": true, "orchestrate-notice": true, "workflow-notice": true, "jevify-notice": true, "image-attachment-description": true, "video-attachment": true, "image-attachment": true };
+const companionTypes: Record<string, true> = { "ultrathink-notice": true, "chillax-notice": true, "orchestrate-notice": true, "workflow-notice": true, "jevify-notice": true, "image-attachment-description": true, "video-attachment": true, "image-attachment": true };
+/** Hidden notice queued ahead of the prompt it belongs to; omp's `isHiddenUserCompanion`. */
+const companionOf = (message: Message): boolean => message.role === "custom" && message.display === false &&
+  (message.customType === "session-agent-notice" ||
+    (message.attribution === "user" && Object.hasOwn(companionTypes, String(message.customType))));
 function chip(message: Message): string {
   const details = message.details;
   if (message.role === "custom" && details && typeof details === "object" && typeof (details as Message).__queueChipText === "string") {
@@ -42,15 +50,20 @@ export class OwnerQueueAccess {
       if (!id) { id = `${this.prefix}-${++this.sequence}`; this.ids.set(message, id); }
       return id;
     };
-    const live = agent.peekLiveSteeredMessages().filter(userMessage);
-    const steering = [...live, ...agent.peekSteeringQueue().filter(userMessage)];
-    const followUp = agent.peekFollowUpQueue().filter(userMessage);
+    const delivering = (queue: QueueName) =>
+      typeof agent.peekDeliveringMessages === "function" ? agent.peekDeliveringMessages(queue).filter(userMessage) : [];
+    // omp lists input it already took (live steering, then messages on their way
+    // into the next request) first in their queue until the transcript records it.
+    const sent = [...agent.peekLiveSteeredMessages().filter(userMessage), ...delivering("steering")];
+    const steering = [...sent, ...agent.peekSteeringQueue().filter(userMessage)];
+    const delivered = delivering("followUp");
+    const followUp = [...delivered, ...agent.peekFollowUpQueue().filter(userMessage)];
     return {
-      steering: steering.map(chip), followUp: followUp.map(chip), liveSteered: live.length,
+      steering: steering.map(chip), followUp: followUp.map(chip), liveSteered: sent.length,
       // Taken rows have no removal authority, even when an owner reuses the
       // same raw object in its still-held queue.
-      steeringIds: steering.map((message, index) => index < live.length ? `taken-${index}-${identify(message)}` : identify(message)),
-      followUpIds: followUp.map(identify),
+      steeringIds: steering.map((message, index) => index < sent.length ? `taken-${index}-${identify(message)}` : identify(message)),
+      followUpIds: followUp.map((message, index) => index < delivered.length ? `taken-${index}-${identify(message)}` : identify(message)),
     };
   }
 
@@ -62,16 +75,15 @@ export class OwnerQueueAccess {
     if (index < 0) return undefined;
     const selected = messages[index];
     if (messages.some((message, position) => position !== index && message === selected)) return undefined;
-    let start = index;
-    while (start > 0) {
-      const previous = messages[start - 1];
-      if (previous.role !== "custom" || previous.attribution !== "user" || previous.display !== false ||
-          !Object.hasOwn(companionTypes, String(previous.customType))) break;
-      start--;
-    }
     const images = Array.isArray(selected.content) ? selected.content.filter(part => part?.type === "image" &&
       typeof part.data === "string" && typeof part.mimeType === "string") : [];
     const restored = { text: chip(selected), ...(images.length ? { images } : {}) };
+    if (typeof owner.withdrawQueuedMessage === "function") {
+      // The native identity-based removal also reconciles the drain latch.
+      return owner.withdrawQueuedMessage(selected) ? restored : undefined;
+    }
+    let start = index;
+    while (start > 0 && companionOf(messages[start - 1])) start--;
     // One synchronous native mutation: no text lookup, prompt reprocessing,
     // intermediate queue state or companion from another duplicate is touched.
     agent.replaceQueue(queue, [...messages.slice(0, start), ...messages.slice(index + 1)]);

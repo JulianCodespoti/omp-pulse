@@ -91,6 +91,14 @@ fn native_line_selector_forms_return_selected_bytes() {
         f.read("a", "local://with%20space.txt:2-2").unwrap().0,
         b"two\n"
     );
+    fs::write(f.0.join("a").join("local").join("0.log"), "a\nb\nc\nd\ne").unwrap();
+    for (uri, expected) in [
+        ("local://0.log:2", "b\n"),
+        ("local://0.log:2-", "b\nc\nd\ne"),
+        ("local://0.log:1,4-5,-2:raw", "a\nd\ne"),
+    ] {
+        assert_eq!(f.read("a", uri).unwrap(), (expected.into(), false), "{uri}");
+    }
 }
 
 #[test]

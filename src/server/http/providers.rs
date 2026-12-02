@@ -325,9 +325,12 @@ pub(super) async fn providers_list(State(state): State<Arc<AppState>>) -> Respon
             format!("omp exited with code {code}: {tail}")
         });
     }
-    let root = state.cfg.sessions_root.clone();
+    let candidates = crate::sessions::model_usage::agent_db_candidates(
+        &state.cfg.sessions_root,
+        &state.cfg.home,
+    );
     let signed_in = tokio::task::spawn_blocking(move || {
-        crate::sessions::model_usage::signed_in_providers(&root)
+        crate::sessions::model_usage::signed_in_providers(&candidates)
     })
     .await
     .unwrap_or_default();

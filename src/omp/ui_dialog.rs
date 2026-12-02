@@ -3,14 +3,15 @@
 //!
 //! WHY: omp resolves a dialog only from the field its method reads
 //! (rpc-mode.ts `RpcExtensionUIContext`): `confirm` reads `confirmed`,
-//! `select`/`input`/`editor` read `value`, `ask` reads `answers`, and any other
-//! shape silently resolves as "no answer". The phone used to reply
-//! `{value: text}` to everything, so every confirm and every tool approval came
-//! back as a denial (a select must even match an option label exactly). This
-//! module is the single place that knows each method's reply, and it checks a
-//! phone answer against the request that is still pending before anything
-//! reaches the child: omp throws on a malformed `ask` answer, which would fail
-//! the agent's tool call instead of answering it.
+//! `select`/`input`/`editor` read `value`, `ask` reads `answers`, `form` reads
+//! `data`, and any other shape silently resolves as "no answer". The phone
+//! used to reply `{value: text}` to everything, so every confirm and every
+//! tool approval came back as a denial (a select must even match an option
+//! label exactly). This module is the single place that knows each method's
+//! reply, and it checks a phone answer against the request that is still
+//! pending before anything reaches the child: omp throws on a malformed `ask`
+//! or `form` answer, which would fail the agent's tool call instead of
+//! answering it.
 //!
 //! Two answer paths share it:
 //! - structured (`reply_frame`): the chat's dialog sheet sends exactly what the
@@ -28,7 +29,10 @@ use serde_json::{Map, Value, json};
 /// Methods that block the agent until the phone answers. Every other method
 /// (`notify`, `setStatus`, `setWidget`, `setTitle`, `set_editor_text`,
 /// `open_url`) is fire-and-forget, and `cancel` closes an earlier request.
-pub const BLOCKING_METHODS: [&str; 5] = ["select", "confirm", "input", "editor", "ask"];
+/// `form` is one whole HTML form (`ui.formDialog`, which omp's `ask` tool
+/// uses whenever the host offers it since omp 19.x); it is answered with
+/// `data`, the submitted value of each named control.
+pub const BLOCKING_METHODS: [&str; 6] = ["select", "confirm", "input", "editor", "ask", "form"];
 
 /// True for a request the agent is blocked on until a reply arrives.
 pub fn is_blocking(method: Option<&str>) -> bool {
@@ -81,12 +85,20 @@ pub fn replay_payload(stored: &Value, now_ms: u64) -> Value {
 
 /// What a `needs_input` push should say: the question itself, never the
 /// method name. `ask` carries its text per question; the first one leads.
+/// A `form` leads with the first question its HTML asks.
 /// Every other method leads with its LAST blank-line-separated paragraph:
 /// omp's field-by-field ask sends `${context}\n\n${question}` as the title,
 /// so notifications used to open with the form's context paragraphs and
 /// bury the question being asked.
 pub fn question_text(request: &Value) -> Option<String> {
-    let ask = request.get("method").and_then(Value::as_str) == Some("ask");
+    let method = request.get("method").and_then(Value::as_str);
+    if method == Some("form") {
+        return request
+            .get("html")
+            .and_then(Value::as_str)
+            .map(|html| crate::sessions::jsonl::form_question(html, 200));
+    }
+    let ask = method == Some("ask");
     let text = if ask {
         request
             .pointer("/questions/0/question")
@@ -230,7 +242,10 @@ fn ask_answer(
 /// The reply frame for a structured answer to `request`. `response` holds
 /// exactly the method's field: `{confirmed}` (confirm), `{value}` (select,
 /// input, editor), `{answers: [{id, selectedOptions, customInput?}]}` (ask,
-/// every question in order), or `{cancelled: true}` for any method.
+/// every question in order), `{data: {name: value}}` (form: a string, number,
+/// boolean or list of strings per control; the phone builds it from the form
+/// it rendered, and omp rejects names the form does not have), or
+/// `{cancelled: true}` for any method.
 pub fn reply_frame(request: &Value, response: &Value) -> Result<Value, String> {
     let id = request_id(request)?;
     if response.get("cancelled").and_then(Value::as_bool) == Some(true) {
@@ -286,6 +301,33 @@ pub fn reply_frame(request: &Value, response: &Value) -> Result<Value, String> {
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(frame(id, json!({ "answers": answers })))
+        }
+        Some("form") => {
+            let data = response
+                .get("data")
+                .and_then(Value::as_object)
+                .ok_or_else(|| "answer the form".to_string())?;
+            let mut bytes = 0;
+            for (name, value) in data {
+                bytes += name.len();
+                match value {
+                    Value::String(text) => bytes += text.len(),
+                    Value::Number(_) | Value::Bool(_) => {}
+                    Value::Array(items) => {
+                        for item in items {
+                            bytes += item
+                                .as_str()
+                                .ok_or_else(|| "form answers must be text".to_string())?
+                                .len();
+                        }
+                    }
+                    _ => return Err("form answers must be text, a number, yes/no or a list".into()),
+                }
+            }
+            if bytes > MAX_VALUE_BYTES {
+                return Err("that answer is too long".into());
+            }
+            Ok(frame(id, json!({ "data": data })))
         }
         _ => Err("this dialog does not take an answer".into()),
     }
@@ -391,6 +433,7 @@ pub fn text_reply(request: &Value, text: &str, option: Option<usize>) -> Result<
             let answers = map.remove(id).unwrap_or_default();
             Ok(TextReply::Send(frame(id, json!({ "answers": answers }))))
         }
+        Some("form") => Err("This question is a form; answer it in its dialog".into()),
         _ => Err("this dialog does not take an answer".into()),
     }
 }
@@ -667,5 +710,76 @@ mod tests {
                 .as_deref(),
             Some("Only one paragraph\nof two lines")
         );
+    }
+}
+
+#[cfg(test)]
+mod form_tests {
+    use super::*;
+
+    fn form_request() -> Value {
+        json!({
+            "type": "extension_ui_request", "id": "f1", "method": "form",
+            "html": "<form><fieldset><legend>Which database?</legend><label><input type=radio name=db value=pg>Postgres</label></fieldset></form>",
+            "timeout": 30000
+        })
+    }
+
+    #[test]
+    fn a_form_blocks_the_agent_and_is_answered_with_data() {
+        assert!(is_blocking(Some("form")));
+        let reply = reply_frame(
+            &form_request(),
+            &json!({"data": {"db": "pg", "extras": ["auth", "cache"], "n": 3, "ok": true}}),
+        )
+        .unwrap();
+        assert_eq!(
+            reply,
+            json!({"type": "extension_ui_response", "id": "f1",
+                   "data": {"db": "pg", "extras": ["auth", "cache"], "n": 3, "ok": true}})
+        );
+        assert_eq!(
+            reply_frame(&form_request(), &json!({"cancelled": true})).unwrap()["cancelled"],
+            json!(true)
+        );
+    }
+
+    #[test]
+    fn a_form_is_never_answered_with_another_methods_field() {
+        for wrong in [
+            json!({"value": "pg"}),
+            json!({"confirmed": true}),
+            json!({"answers": []}),
+            json!({"data": ["pg"]}),
+            json!({"data": {"db": null}}),
+            json!({"data": {"db": {"x": 1}}}),
+            json!({"data": {"db": ["pg", 1]}}),
+        ] {
+            assert!(reply_frame(&form_request(), &wrong).is_err(), "{wrong}");
+        }
+        let big = "x".repeat(MAX_VALUE_BYTES + 1);
+        assert!(reply_frame(&form_request(), &json!({"data": {"note": big}})).is_err());
+    }
+
+    #[test]
+    fn typed_text_never_answers_a_form() {
+        assert!(text_reply(&form_request(), "pg", None).is_err());
+        assert!(text_reply(&form_request(), "pg", Some(0)).is_err());
+    }
+
+    #[test]
+    fn a_form_push_names_its_first_question() {
+        assert_eq!(
+            question_text(&form_request()).as_deref(),
+            Some("Which database?")
+        );
+    }
+
+    #[test]
+    fn a_replayed_form_keeps_its_html_and_the_time_left() {
+        let stored = stored_request(&form_request(), 1_000);
+        let replay = replay_payload(&stored, 11_000);
+        assert_eq!(replay["html"], form_request()["html"]);
+        assert_eq!(replay["timeout"], json!(20_000));
     }
 }

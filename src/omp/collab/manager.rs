@@ -131,6 +131,34 @@ impl CollabManager {
     /// `Err` (and tears the task down). Once joined, the task reconnects with
     /// backoff until `detach` or a terminal close.
     pub async fn attach(&self, session_path: &str, link: &str) -> Result<(), String> {
+        self.attach_with(session_path, link, None).await
+    }
+
+    /// [`Self::attach`] for a link native discovery pinned to the desktop process
+    /// `(owner_pid, owner_process_start)`, whose bridge owns the session. The guest
+    /// joins as that process's dialog mirror: it refuses to join for any other
+    /// owner, never takes the session over, and follows only that same process to
+    /// a new bridge reader generation.
+    pub async fn attach_mirror(
+        &self,
+        session_path: &str,
+        link: &str,
+        owner_pid: i32,
+        owner_process_start: u64,
+    ) -> Result<(), String> {
+        let owner = MirrorAnchor {
+            pid: owner_pid,
+            process_start: owner_process_start,
+        };
+        self.attach_with(session_path, link, Some(owner)).await
+    }
+
+    async fn attach_with(
+        &self,
+        session_path: &str,
+        link: &str,
+        mirror: Option<MirrorAnchor>,
+    ) -> Result<(), String> {
         let parsed = parse_collab_link(link)?;
         let codec = Codec::new(&parsed.key)?;
         let write_token = parsed
@@ -164,6 +192,7 @@ impl CollabManager {
             Arc::clone(&self.sessions),
             Arc::clone(&self.transcript_reads),
             generation,
+            mirror,
         ));
 
         // Register before the join so a concurrent detach can cancel it.
@@ -176,6 +205,7 @@ impl CollabManager {
                     shutdown_tx,
                     write_token,
                     task: Some(task),
+                    mirror,
                 },
             );
         }
@@ -262,6 +292,59 @@ impl CollabManager {
             return false;
         };
         guard.contains_key(session_path) && link_state(session_path) == LinkState::Attached
+    }
+
+    /// Whether the session's live attachment is nothing but the dialog mirror
+    /// of the desktop process `(pid, process_start)`: joined for that process's
+    /// bridge, never the session's event owner, and connected right now. This is
+    /// the one collab attachment that does not make closing that process's omp
+    /// unsafe; an ordinary guest, a tap that owns the session, a mirror of any
+    /// other process, and a mirror that is reconnecting are all not it.
+    pub fn is_mirror_of(&self, session_path: &str, pid: i32, process_start: u64) -> bool {
+        let Ok(guard) = self.sessions.lock() else {
+            return false;
+        };
+        guard
+            .get(session_path)
+            .is_some_and(|entry| entry.mirror == Some(MirrorAnchor { pid, process_start }))
+            && link_state(session_path) == LinkState::Attached
+    }
+
+    /// Whether the session is attached as a dialog mirror of a desktop process
+    /// other than `owner` (the bridge's current, verified one). Such an
+    /// attachment can only deliver the previous process's room, so discovery
+    /// replaces it instead of treating the session as already covered.
+    pub(super) fn mirrors_other_process(
+        &self,
+        session_path: &str,
+        owner: (Option<i32>, Option<u64>),
+    ) -> bool {
+        let Ok(guard) = self.sessions.lock() else {
+            return false;
+        };
+        guard.get(session_path).is_some_and(|entry| {
+            entry
+                .mirror
+                .is_some_and(|anchor| owner != (Some(anchor.pid), Some(anchor.process_start)))
+        })
+    }
+
+    /// Record which desktop process the attachment `generation` mirrors (or
+    /// that it mirrors none), once its connection has bound a bridge. A newer
+    /// attachment for the session is left alone.
+    pub(super) fn set_mirror_anchor(
+        &self,
+        session_path: &str,
+        generation: u64,
+        anchor: Option<MirrorAnchor>,
+    ) {
+        if let Ok(mut guard) = self.sessions.lock()
+            && let Some(entry) = guard
+                .get_mut(session_path)
+                .filter(|entry| entry.generation == generation)
+        {
+            entry.mirror = anchor;
+        }
     }
 
     /// Return the connected collab source and its known turn for HTTP state

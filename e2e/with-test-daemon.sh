@@ -7,7 +7,7 @@
 # conversation. Tests must not be able to reach anything real.
 #
 # This instance gets its own port, token, sessions root and state directory, so:
-#   * `/api/sessions` sees only sessions this run creates (OMP_REMOTE_SESSIONS_ROOT;
+#   * `/api/sessions` sees only sessions this run creates (OMP_PULSE_SESSIONS_ROOT;
 #     XDG_DATA_HOME must stay real or omp's native addon fails to load);
 #   * the collab link registry, push store and VAPID keys are throwaway;
 #   * terminal adoption can never match a pane: no real conversation's text
@@ -54,6 +54,17 @@ if curl -sf -o /dev/null -m 1 "http://127.0.0.1:$PORT/" 2>/dev/null; then
 fi
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/omp-pulse-test-XXXXXX")"
+# Provider-free suites can install a loopback model before the first child
+# boots. Never let their models.yml reach the developer's omp configuration.
+if [[ ${1:-} == --isolated-agent ]]; then
+  shift
+  # A named profile ignores PI_CODING_AGENT_DIR. A release canary must never
+  # inherit a desktop profile, model catalogue, credentials or Pulse config.
+  unset OMP_PROFILE PI_PROFILE PI_CONFIG_DIR OMP_PULSE_CONFIG OMP_PULSE_PUBLIC_DIR
+  export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/config" XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state"
+  export PI_CODING_AGENT_DIR="$TMP/agent"
+  mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$PI_CODING_AGENT_DIR"
+fi
 TOKEN="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n')"
 mkdir -p "$TMP/data/omp/sessions" "$TMP/state" "$TMP/handoff-bin"
 export HERDR_CONFIG_PATH="$TMP/herdr.toml"
@@ -144,11 +155,10 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-OMP_REMOTE_PORT="$PORT" \
-  OMP_REMOTE_HOST="127.0.0.1" \
-  OMP_REMOTE_TOKEN="$TOKEN" \
-  OMP_REMOTE_SESSIONS_ROOT="$TMP/data/omp/sessions" \
-  OMP_REMOTE_STATE_DIR="$TMP/state" \
+OMP_PULSE_PORT="$PORT" \
+  OMP_PULSE_HOST="127.0.0.1" \
+  OMP_PULSE_TOKEN="$TOKEN" \
+  OMP_PULSE_SESSIONS_ROOT="$TMP/data/omp/sessions" \
   RUST_LOG="${RUST_LOG:-warn}" \
   "$BIN" >"$TMP/daemon.log" 2>&1 &
 PID=$!

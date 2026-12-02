@@ -152,6 +152,78 @@ pub(super) fn retire_collab_questions(
     );
 }
 
+/// Retire the pending dialogs of ONE room (its host said `bye`). A room's
+/// questions carry its id (`pulseRoomId`), and numeric request ids restart in
+/// every room, so this never touches a question another room raised for the
+/// same session: a new owner's `reqId 3` is not the old owner's.
+pub(super) fn retire_room_questions(
+    delta: &DeltaEncoder,
+    hub: &WsHub,
+    session: &str,
+    room_id: &str,
+    reason: &str,
+) {
+    retire_questions_where(delta, hub, session, reason, |room| room == Some(room_id));
+}
+
+/// Retire the pending dialogs raised by any room other than `keep_room`: a
+/// transport that just took over a session (a tap for a newly connected host)
+/// must not be handed answers to a previous room's questions, whose request ids
+/// the new host reuses. Questions that name no room are left alone.
+pub(super) fn retire_other_room_questions(
+    delta: &DeltaEncoder,
+    hub: &WsHub,
+    session: &str,
+    keep_room: &str,
+    reason: &str,
+) {
+    retire_questions_where(delta, hub, session, reason, |room| {
+        room.is_some_and(|room| room != keep_room)
+    });
+}
+
+/// [`retire_collab_questions`] for the dialogs `select` picks by room id.
+/// Each retired dialog also drops its answer reservation and queued answer
+/// ([`forget_collab_ui`]), and one notice explains the cards that vanished.
+fn retire_questions_where(
+    delta: &DeltaEncoder,
+    hub: &WsHub,
+    session: &str,
+    reason: &str,
+    select: impl Fn(Option<&str>) -> bool,
+) {
+    let _delivery = COLLAB_UI_DELIVERY.lock().unwrap_or_else(|p| p.into_inner());
+    let req_ids: Vec<u64> = {
+        let map = match PENDING_COLLAB_UI.lock() {
+            Ok(m) => m,
+            Err(p) => p.into_inner(),
+        };
+        map.get(session)
+            .map(|list| {
+                list.iter()
+                    .filter(|(_, request)| {
+                        select(request.get("pulseRoomId").and_then(Value::as_str))
+                    })
+                    .map(|(id, _)| *id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if req_ids.is_empty() {
+        return;
+    }
+    for req_id in req_ids {
+        let event = forget_collab_ui(session, req_id);
+        broadcast_event(delta, hub, session, &event);
+    }
+    broadcast_notice(
+        delta,
+        hub,
+        session,
+        &format!("collab questions ended: {reason}"),
+    );
+}
+
 /// A transport handoff acknowledgement, including after reconnect flush.
 /// This is NOT a callback receipt; only the host's ui-request-end closes it.
 pub(super) fn ack_ui_response_ok(
@@ -265,9 +337,34 @@ pub(super) fn forward_collab_frame(
         broadcast_agents(delta, hub, session, agents);
         return None;
     }
+    // The host's goodbye ends the room. It is a room lifecycle event, not an
+    // ownership one, so a dialog mirror honours it too: `accept_frame` drops every
+    // non-dialog frame for a source that is not the session's event owner, and
+    // dropping this one left the room's questions on the phone, answerable on
+    // paper only, until the relay gave up on the room minutes later. omp's host
+    // suppresses its `ui-request-end` frames while it stops, so `bye` is the only
+    // frame that retires the asks. It is authentic when it opens under the room
+    // key and the relay stamped the host as its sender; only THIS room's dialogs
+    // retire, never another room's questions for the same session.
+    if peer_id == HOST_PEER_ID && t == "bye" {
+        source.transcript.take();
+        let reason = frame
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("host ended the session");
+        // Retire BEFORE the task's terminal-loss branch runs: that branch would
+        // otherwise see an already-cleared store, and a phone that missed these
+        // frames would keep a dead card.
+        if let Some(room) = source.identity.room_id.as_deref() {
+            retire_room_questions(delta, hub, session, room, reason);
+        }
+        // Raw reason; the task formats the "collab ended: <reason>" notice
+        // exactly once on terminal exit.
+        return Some(reason.to_string());
+    }
     // A new welcome is a new parent/snapshot binding; do not keep reading
     // against the earlier identity even if this source mirrors a bridge.
-    if peer_id == HOST_PEER_ID && matches!(t, "bye" | "welcome") {
+    if peer_id == HOST_PEER_ID && t == "welcome" {
         source.transcript.take();
     }
     if !source.accept_frame(peer_id, frame) {
@@ -311,7 +408,7 @@ pub(super) fn forward_collab_frame(
         "ui-request" => {
             if let Some(request) = frame.get("request") {
                 let _delivery = COLLAB_UI_DELIVERY.lock().unwrap_or_else(|p| p.into_inner());
-                if !source.is_current() {
+                if !source.dialogs_current() {
                     return None;
                 }
                 // Store before broadcasting. The snapshot barrier and lifecycle
@@ -349,7 +446,7 @@ pub(super) fn forward_collab_frame(
         "ui-request-end" => {
             if let Some(req_id) = frame.get("reqId").and_then(Value::as_u64) {
                 let _delivery = COLLAB_UI_DELIVERY.lock().unwrap_or_else(|p| p.into_inner());
-                if !source.is_current() {
+                if !source.dialogs_current() {
                     return None;
                 }
                 let event = forget_collab_ui(session, req_id);
@@ -357,21 +454,6 @@ pub(super) fn forward_collab_frame(
                 // Answered or withdrawn: the next question buzzes again.
                 crate::server::push::rearm_needs_input(session);
             }
-        }
-        "bye" => {
-            let reason = frame
-                .get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or("host ended the session");
-            // The room is gone, so no remembered dialog can ever be
-            // answered: retire each with a `collab_ui_request_end` frame and
-            // one notice BEFORE the task's terminal-loss branch runs — that
-            // branch would otherwise see an already-cleared store and a
-            // phone that missed these frames would keep a dead card.
-            retire_collab_questions(delta, hub, session, reason);
-            // Raw reason; the task formats the "collab ended: <reason>"
-            // notice exactly once on terminal exit.
-            return Some(reason.to_string());
         }
         "error" => {
             let message = frame

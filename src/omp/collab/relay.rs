@@ -350,10 +350,7 @@ impl RelayManager {
                 .map(|p| (p.id, p.tx.clone()))
                 .collect()
         };
-        let joined: Utf8Bytes =
-            json!({ "t": "peer-joined", "peer": { "id": peer_id, "name": GUEST_NAME } })
-                .to_string()
-                .into();
+        let joined: Utf8Bytes = peer_control("peer-joined", peer_id).into();
         let failed = send_peer_frames(others, RouteFrame::Text(joined));
         if retire_failed_outputs(&self.rooms, room_id, generation, failed) {
             teardown_room(
@@ -665,6 +662,14 @@ pub(super) fn route_frame(
     send_peer_frames(txs, frame)
 }
 
+/// A plaintext relay control frame for the host. omp's host reads `peer` as the
+/// numeric relay id (`{"t":"peer-left","peer":N}`, the wire package's
+/// `RelayControlToHost`); an object there never matches a registered peer, so
+/// the host kept a departed guest registered as a writer.
+pub(super) fn peer_control(kind: &str, peer_id: u32) -> String {
+    json!({ "t": kind, "peer": peer_id }).to_string()
+}
+
 /// Consume the exact current guest value: admission closes under registry
 /// ownership, while task cancellation happens after the mutex is released.
 pub(super) fn remove_relay_guest(
@@ -715,13 +720,13 @@ pub(super) fn retire_failed_outputs(
             return false;
         }
         if let Some(name) = remove_relay_guest(rooms, room_id, generation, peer_id) {
-            let left = json!({ "t": "peer-left", "peer": { "id": peer_id, "name": name } });
+            let left = peer_control("peer-left", peer_id);
             for id in route_frame(
                 rooms,
                 room_id,
                 generation,
                 peer_id,
-                RouteFrame::Text(left.to_string().into()),
+                RouteFrame::Text(left.into()),
             ) {
                 if scheduled.insert(id) {
                     failed.push(id);
@@ -730,6 +735,7 @@ pub(super) fn retire_failed_outputs(
             info!(
                 room = room_id,
                 peer = peer_id,
+                name = %name,
                 "collab relay guest output retired"
             );
         }
@@ -785,12 +791,12 @@ async fn relay_room_task(
                         continue;
                     }
                     if let Some(name) = remove_relay_guest(&rooms, &room_id, generation, peer_id) {
-                        let left = json!({ "t": "peer-left", "peer": { "id": peer_id, "name": name } }).to_string();
+                        let left = peer_control("peer-left", peer_id);
                         let failed = route_frame(&rooms, &room_id, generation, peer_id, RouteFrame::Text(left.into()));
                         if retire_failed_outputs(&rooms, &room_id, generation, failed) {
                             teardown = Some("host output unavailable".to_string());
                         }
-                        info!(room = %room_id, peer = peer_id, "collab relay guest left");
+                        info!(room = %room_id, peer = peer_id, name = %name, "collab relay guest left");
                     }
                 }
             }

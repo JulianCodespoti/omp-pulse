@@ -43,11 +43,12 @@ const streamingFrames = (content) => [
   ev({ type: "message_start", message: { role: "assistant", responseId: "cap-r1", content } }),
 ];
 const ASK = (extra) => ev({ type: "collab_ui_request", request: { reqId: 7, prompt: "Which retry budget should the webhook client use?", ...extra } });
-// omp >= 18.18.3 asks with one HTML form; over RPC it arrives field by field
-// as plain select/input dialogs while the `ask` tool call is still running.
+// Earlier RPC hosts walked these form questions field by field; from 19.1
+// omp sends the entire HTML form in a single blocking request.
+const RETRY_FORM = '<form><p>Retry policy for the webhook client.</p><fieldset><legend>Which failures should retry?</legend><label><input type="checkbox" name="retry" value="5xx" checked> Server errors (5xx)</label><label><input type="checkbox" name="retry" value="timeout"> Timeouts</label></fieldset><label>Notes<textarea name="notes"></textarea></label></form>';
 const ASK_FORM_FRAMES = (dialog) => [
   ...streamingFrames([{ type: "text", text: "Two choices before I change the retry policy." }]),
-  ev({ type: "tool_execution_start", toolCallId: "cap-ask", toolName: "ask", args: { html: "<form><p>Retry policy for the webhook client.</p><fieldset><legend>Which failures should retry?</legend><label><input type=\"checkbox\" name=\"retry\" value=\"5xx\" checked> Server errors (5xx)</label></fieldset></form>" } }),
+  ev({ type: "tool_execution_start", toolCallId: "cap-ask", toolName: "ask", args: { html: RETRY_FORM } }),
   ev({ type: "extension_ui_request", id: "cap-ask-field", ...dialog }),
 ];
 
@@ -900,6 +901,14 @@ export const RECIPES = [
       await ui.el("[data-testid='track-strip'] [data-testid='collab-banner']");
       await ui.text("Question");
     } },
+  { id: "live-ask-form", group: "Live turn", title: "Agent question: complete form",
+    setup: (env) => ({ hash: env.chatHash("tsconfig") }),
+    run: async (ui) => {
+      await ui.chat(); await ui.socket("chat");
+      await ui.frames("chat", ASK_FORM_FRAMES({ method: "form", html: RETRY_FORM }));
+      await ui.el("[data-testid='extension-dialog'] [data-method='form']");
+      await ui.text("Which failures should retry?"); await ui.el("[data-testid='extension-dialog-submit']");
+    } },
   { id: "live-ask-checkbox", group: "Live turn", title: "Agent question: checkbox field", note: "a ticked choice, Done selecting as its own button (Nerd Font glyph stripped), and Stop turn because cancelling any field ends the turn",
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),
     run: async (ui) => {
@@ -1144,7 +1153,7 @@ export const RECIPES = [
   // ── Usage: ⋯ › Usage, /usage and the composer's context meter open one surface ──
   { id: "session-usage", group: "Usage", title: "Usage (⋯ › Usage)", note: "this conversation, then plan limits per provider, then the counts grid",
     setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [USAGE_STUB] }),
-    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-usage"); await ui.el("[data-testid='usage-limits']"); await ui.el("[data-testid='usage-summary']"); } },
+    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-usage"); await ui.el("[data-testid='usage-limits']"); await ui.el("[data-testid='usage-ai-credits']"); } },
   { id: "session-usage-bottom", group: "Usage", title: "Usage: scrolled to the details grid",
     setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [USAGE_STUB] }),
     run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-usage"); await ui.el("[data-testid='usage-limits']"); await ui.revealText("Cache write"); } },

@@ -370,7 +370,11 @@ impl ChildManager {
 
     /// Opt in to omp's structured `ask` dialog (all questions in one
     /// `extension_ui_request` with `method:"ask"`, answered by one `answers`
-    /// reply). Without it an `--mode rpc-ui` child still asks, but as one
+    /// reply) for extensions that use `ui.askDialog`. omp's own `ask` tool
+    /// does not depend on it: from omp 19.x it sends one `method:"form"`
+    /// request whenever the host has a form surface (always, in rpc-ui), and
+    /// older omps walk the form field by field as select/input dialogs.
+    /// Without the opt-in an `--mode rpc-ui` extension still asks, but as one
     /// select per question with a "Done" pick for multi-select. Best-effort:
     /// an omp that refuses keeps that fallback, which the phone also answers.
     pub(super) async fn enable_ask_dialog(&self, child: &Arc<Child>) {

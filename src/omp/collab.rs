@@ -27,6 +27,7 @@ mod fanout;
 mod guest;
 mod guest_liveness;
 mod manager;
+mod native_dialogs;
 mod pending;
 mod registry;
 mod relay;
@@ -41,6 +42,7 @@ use registry::*;
 use relay::*;
 use relay_tap::*;
 
+pub use native_dialogs::ensure_dialog_attach;
 pub use pending::{collab_ui_snapshot, pending_collab_ui_request, sessions_awaiting_ui};
 pub use transcript::{
     Chunk as TranscriptChunk, Error as TranscriptError, MAX_SAFE_CURSOR, valid_request,
@@ -81,6 +83,87 @@ pub fn init_authority(authority: Arc<SessionStateRegistry>) {
 pub fn authority_snapshot(session_path: &str) -> Option<(SourceStamp, bool)> {
     CollabManager::current()?.authority_snapshot(session_path)
 }
+
+/// The authority a transport for `session` projects into: the daemon's. Tests
+/// install a per-session registry instead of the process-wide one, which would
+/// stamp every unrelated test's frames.
+fn authority_for(session: &str) -> Option<Arc<SessionStateRegistry>> {
+    test_authority(session).or_else(|| SESSION_AUTHORITY.get().cloned())
+}
+
+#[cfg(not(test))]
+fn test_authority(_session: &str) -> Option<Arc<SessionStateRegistry>> {
+    None
+}
+
+#[cfg(test)]
+static TEST_AUTHORITIES: std::sync::LazyLock<Mutex<HashMap<String, Arc<SessionStateRegistry>>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(test)]
+fn test_authority(session: &str) -> Option<Arc<SessionStateRegistry>> {
+    TEST_AUTHORITIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(session)
+        .cloned()
+}
+
+#[cfg(test)]
+fn install_test_authority(session: &str, registry: Arc<SessionStateRegistry>) {
+    TEST_AUTHORITIES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(session.to_owned(), registry);
+}
+
+/// The desktop process whose collab room a dialog mirror joined. A bridge reader
+/// generation comes and goes under one process (a dropped stream, a session
+/// switch's reconnect), but a room belongs to its host process for as long as that
+/// lives, so this is the one thing a mirror may follow to a new reader generation
+/// and nothing else: a pid alone is reusable, and a different process's room is
+/// never this room's.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct MirrorAnchor {
+    pid: i32,
+    process_start: u64,
+}
+
+impl MirrorAnchor {
+    /// Only a bridge whose pid AND start time are both known can anchor.
+    fn of(bridge: &SourceIdentity) -> Option<Self> {
+        (bridge.kind == SourceKind::Bridge).then_some(())?;
+        Some(Self {
+            pid: bridge.pid?,
+            process_start: bridge.process_start?,
+        })
+    }
+
+    fn matches(&self, bridge: &SourceIdentity) -> bool {
+        Self::of(bridge) == Some(*self)
+    }
+}
+
+/// Whether a dialog mirror may carry the dialog frame in hand.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MirrorStanding {
+    /// Not a mirror, or the bridge that owns the session is this mirror's own
+    /// desktop process (a new reader generation was followed in place).
+    Bound,
+    /// This mirror's desktop process has no verified bridge right now.
+    Gap,
+    /// A different desktop process owns the session: this room is not its
+    /// owner's, whatever else it still says.
+    Replaced,
+}
+
+/// How long a mirror waits for its desktop's bridge to come back before a dialog
+/// frame gives up on it. The bridge declares a lost reader gone after its own
+/// 3 s `RECONNECT_GRACE` (a reconnect itself takes 20-50 ms), so the wait ends
+/// with that grace and one more poll for the authority to project the new reader.
+const MIRROR_REBIND_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+const MIRROR_REBIND_POLL: std::time::Duration = std::time::Duration::from_millis(25);
+
 struct CollabEventSource {
     session: String,
     identity: SourceIdentity,
@@ -88,6 +171,12 @@ struct CollabEventSource {
     authority: Option<Arc<SessionStateRegistry>>,
     registered: bool,
     transcript: Option<transcript::ReadConnection>,
+    /// The exact bridge reader generation that owned the session when this guest
+    /// joined (or that it last rebound to), when one did. Dialogs flow only while
+    /// that same reader still owns the session.
+    mirror: Option<SourceIdentity>,
+    /// The desktop process behind `mirror`, which survives a reader change.
+    anchor: Option<MirrorAnchor>,
 }
 
 impl CollabEventSource {
@@ -97,6 +186,23 @@ impl CollabEventSource {
         binding_epoch: u64,
         can_write: bool,
         authority: Option<Arc<SessionStateRegistry>>,
+    ) -> Self {
+        Self::begin_pinned(session, room_id, binding_epoch, can_write, authority, None)
+    }
+
+    /// `pin` is the desktop process this room was verified to belong to (native
+    /// discovery is pid-pinned). A pinned join mirrors only that process's bridge
+    /// and never becomes the session's event owner, so a bridge that is absent or
+    /// belongs to another process leaves the source inert for the caller to refuse
+    /// (see [`Self::mirror_standing`]) instead of letting a guest of that room
+    /// take over a session it does not own.
+    fn begin_pinned(
+        session: &str,
+        room_id: &str,
+        binding_epoch: u64,
+        can_write: bool,
+        authority: Option<Arc<SessionStateRegistry>>,
+        pin: Option<MirrorAnchor>,
     ) -> Self {
         let identity = SourceIdentity {
             kind: SourceKind::Collab,
@@ -108,9 +214,15 @@ impl CollabEventSource {
             room_id: Some(room_id.to_owned()),
             can_write: Some(can_write),
         };
+        let mirror = authority
+            .as_ref()
+            .and_then(|registry| verified_live_bridge_mirror(registry, session))
+            .filter(|bridge| pin.is_none_or(|pin| pin.matches(bridge)));
+        let anchor = pin.or_else(|| mirror.as_ref().and_then(MirrorAnchor::of));
         let mut registered = false;
         if let Some(registry) = &authority
-            && !verified_live_bridge_mirror(registry, session)
+            && mirror.is_none()
+            && anchor.is_none()
         {
             let previous = registry.current(session).filter(|state| {
                 state.owner.kind == "collab"
@@ -155,6 +267,8 @@ impl CollabEventSource {
             authority,
             registered,
             transcript: None,
+            mirror,
+            anchor,
         }
     }
 
@@ -171,11 +285,117 @@ impl CollabEventSource {
         })
     }
 
+    /// Whether this transport may deliver the host's DIALOGS
+    /// (`ui-request` / `ui-request-end`). Event ownership and dialog delivery
+    /// are different questions: while a verified desktop bridge owns the
+    /// session, this guest is a mirror and is not `is_current` (the bridge
+    /// streams the turn, so a second copy would double every token), but the
+    /// bridge carries no dialogs at all. An `ask` or tool approval is raised
+    /// in the owner's collab host and reaches the phone only through this
+    /// guest. This is a pure check against the bridge reader generation the
+    /// mirror is bound to: once another reader owns the session it is false
+    /// until [`Self::mirror_standing`] has followed it (same desktop process) or
+    /// refused to (anything else).
+    fn dialogs_current(&self) -> bool {
+        self.is_current()
+            || self.mirror.as_ref().is_some_and(|bridge| {
+                self.authority
+                    .as_ref()
+                    .is_some_and(|registry| bridge_owns_session(registry, &self.session, bridge))
+            })
+    }
+
+    /// Whether the dialog frame in hand depends on this mirror's binding, and
+    /// if so whether the binding still holds.
+    ///
+    /// A new bridge reader generation of the SAME desktop process (same pid
+    /// and start time as the one this room was joined for) is followed in
+    /// place: the host connection is unchanged, so the guest is still the
+    /// writer the host registered, and nothing is dropped, replayed or resent.
+    /// Any other change is not followed. A different process owning the
+    /// session means this room is not its owner's; no verified bridge at all
+    /// is a gap that may close. Neither ever rebinds blindly to whichever
+    /// bridge happens to be live.
+    fn mirror_standing(&mut self) -> MirrorStanding {
+        if self.mirror.is_none() && self.anchor.is_none() {
+            return MirrorStanding::Bound;
+        }
+        if self.dialogs_current() {
+            return MirrorStanding::Bound;
+        }
+        let Some(anchor) = self.anchor else {
+            // An unanchored mirror (no process start time) can only be exactly
+            // the reader it joined under; a rejoin captures the new one.
+            return MirrorStanding::Gap;
+        };
+        let now = self
+            .authority
+            .as_ref()
+            .and_then(|registry| verified_live_bridge_mirror(registry, &self.session));
+        match now {
+            Some(bridge) if anchor.matches(&bridge) => {
+                self.mirror = Some(bridge);
+                MirrorStanding::Bound
+            }
+            Some(_) => MirrorStanding::Replaced,
+            None => MirrorStanding::Gap,
+        }
+    }
+
+    /// Whether the bridge still lists this mirror's own process, connected or
+    /// inside its reconnect grace: a gap the authority (or the reader) is about to
+    /// close rather than a loss.
+    fn bridge_still_lists_anchor(&self) -> bool {
+        self.anchor
+            .is_some_and(|anchor| crate::omp::bridge::live_pid(&self.session) == Some(anchor.pid))
+    }
+
+    /// [`Self::mirror_standing`], waiting out a bridge reconnect. The authority
+    /// learns a new reader from its first event, so the standing can lag the
+    /// bridge's own registry by a moment; while the bridge still lists this
+    /// mirror's process a gap is a wait, bounded by [`MIRROR_REBIND_WAIT`].
+    /// Cancel-safe: it only polls.
+    async fn settled_standing(&mut self) -> MirrorStanding {
+        let deadline = tokio::time::Instant::now() + MIRROR_REBIND_WAIT;
+        loop {
+            let standing = self.mirror_standing();
+            let reconnecting = standing == MirrorStanding::Gap && self.bridge_still_lists_anchor();
+            if !reconnecting || tokio::time::Instant::now() >= deadline {
+                return standing;
+            }
+            tokio::time::sleep(MIRROR_REBIND_POLL).await;
+        }
+    }
+
+    /// Dialog frames, in either direction, are the ones a mirror's binding gates.
+    fn is_dialog_frame(frame_type: Option<&str>) -> bool {
+        matches!(
+            frame_type,
+            Some("ui-request" | "ui-request-end" | "ui-response")
+        )
+    }
+
+    /// The standing a frame of this type is held to, waiting out a bridge
+    /// reconnect for a dialog frame; any other frame is not gated by the mirror.
+    async fn standing_for_frame(&mut self, frame_type: Option<&str>) -> MirrorStanding {
+        if Self::is_dialog_frame(frame_type) {
+            self.settled_standing().await
+        } else {
+            MirrorStanding::Bound
+        }
+    }
+
     fn accept_frame(&mut self, peer_id: u32, frame: &Value) -> bool {
-        if !self.is_current() || peer_id != HOST_PEER_ID {
+        if peer_id != HOST_PEER_ID {
             return false;
         }
-        match frame.get("t").and_then(Value::as_str) {
+        let kind = frame.get("t").and_then(Value::as_str);
+        if !self.is_current() {
+            // A mirror delivers dialogs without projecting them onto the
+            // bridge-owned authority record, so nothing here can rebind it.
+            return matches!(kind, Some("ui-request" | "ui-request-end")) && self.dialogs_current();
+        }
+        match kind {
             Some("event") => frame
                 .get("event")
                 .is_some_and(|event| self.accept_event(event)),
@@ -240,22 +460,28 @@ impl Drop for CollabEventSource {
     }
 }
 
-fn verified_live_bridge_mirror(registry: &SessionStateRegistry, session: &str) -> bool {
-    let Some((bridge_stamp, _)) = crate::omp::bridge::authority_snapshot(session) else {
-        return false;
-    };
-    if bridge_stamp.identity.kind != SourceKind::Bridge {
-        return false;
-    }
-    let Some(current_stamp) = registry.source_snapshot(session) else {
-        return false;
-    };
-    let Some(current) = registry.current(session) else {
-        return false;
-    };
-    current_stamp.identity == bridge_stamp.identity
-        && current.connection == Connection::Connected
-        && current.owner == bridge_stamp.identity.wire_owner()
+/// The bridge identity that verifiably owns `session` right now, if any.
+fn verified_live_bridge_mirror(
+    registry: &SessionStateRegistry,
+    session: &str,
+) -> Option<SourceIdentity> {
+    let (bridge_stamp, _) = crate::omp::bridge::authority_snapshot(session)?;
+    (bridge_stamp.identity.kind == SourceKind::Bridge
+        && bridge_owns_session(registry, session, &bridge_stamp.identity))
+    .then_some(bridge_stamp.identity)
+}
+
+fn bridge_owns_session(
+    registry: &SessionStateRegistry,
+    session: &str,
+    bridge: &SourceIdentity,
+) -> bool {
+    registry
+        .source_snapshot(session)
+        .is_some_and(|stamp| stamp.identity == *bridge)
+        && registry.current(session).is_some_and(|current| {
+            current.connection == Connection::Connected && current.owner == bridge.wire_owner()
+        })
 }
 /// Wire protocol version carried in `hello`; the host rejects mismatches.
 /// The shipping omp binary (17.2.12) speaks v3 — verified from the embedded
@@ -275,6 +501,18 @@ const WELCOME_TIMEOUT_MS: u64 = 30_000;
 const SNAPSHOT_PROGRESS_TIMEOUT_MS: u64 = 30_000;
 const BACKOFF_BASE_MS: u64 = 1_000;
 const BACKOFF_MAX_MS: u64 = 30_000;
+/// How long a guest keeps retrying a room whose host connection dropped. omp's
+/// host reclaims its room for 150 s (`HOST_RECLAIM_WINDOW_MS` in relay-client.ts)
+/// from the moment it notices the drop; the extra 30 s covers the relay
+/// closing guests before the host has noticed. Until then the relay answers
+/// "no such room", which is a wait here, not a verdict.
+const HOST_RECLAIM_WINDOW_MS: u64 = 180_000;
+/// How many consecutive joins a dialog mirror makes while its desktop's bridge is
+/// not verified (about a minute of backoff) before it gives up and leaves the
+/// session to a fresh discovery. A pinned mirror never takes the session over.
+const MIRROR_ABSENT_RETRIES: u32 = 5;
+/// Why a mirror ends when another desktop process now owns its session.
+const OWNER_CHANGED: &str = "desktop owner changed";
 /// Guest display name sent in `hello`.
 const GUEST_NAME: &str = "omp-pulse";
 /// Host peer id: the first peer to register a room is the host; guests get
@@ -288,11 +526,22 @@ type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 enum End {
     /// Detach requested (or the manager dropped the frame sender).
     Shutdown,
-    /// Terminal: no reconnect (bye, room-closed, fatal close code, decrypt
-    /// failure, or a failed FIRST join).
+    /// Terminal: no reconnect (bye, a fatal close code, decrypt failure, or a
+    /// failed FIRST join). A bare relay `room-closed` is not terminal; see
+    /// [`End::HostDropped`].
     Fatal(String),
     /// Transient drop: reconnect with backoff while still attached.
     Transient(String),
+    /// The relay closed the room (`room-closed` / close 4001) without a host
+    /// `bye`: the host's own relay connection dropped. omp's host reclaims the
+    /// same room for [`HOST_RECLAIM_WINDOW_MS`] and keeps its pending asks for
+    /// the guest that says `hello` again, so the guest retries (as omp's own
+    /// relay client does) instead of retiring every question.
+    HostDropped(String),
+    /// A dialog mirror joined its room but the bridge of the desktop it was
+    /// verified for is not live right now (a reconnect, or gone). The same
+    /// reconnect loop retries, but only [`MIRROR_ABSENT_RETRIES`] times in a row.
+    BridgeAbsent(String),
 }
 
 /// A join-phase failure; `terminal` distinguishes hard rejections (room
@@ -668,6 +917,10 @@ struct CollabSession {
     shutdown_tx: watch::Sender<bool>,
     write_token: Option<String>,
     task: Option<tokio::task::JoinHandle<()>>,
+    /// The desktop process this attachment is a dialog mirror of: set when it
+    /// was joined for a verified bridge owner, and kept across reconnects so a
+    /// replaced owner is noticed even while no connection is up.
+    mirror: Option<MirrorAnchor>,
 }
 
 // ───────────────────────────────────────────────────────────────────────────

@@ -436,6 +436,7 @@ async fn writes_refused_while_reconnecting() {
             shutdown_tx,
             write_token: Some("token".to_string()),
             task: Some(task),
+            mirror: None,
         },
     );
     set_link_state(session, LinkState::Reconnecting);
@@ -614,6 +615,7 @@ async fn detach_retires_pending_dialogs() {
             shutdown_tx,
             write_token: Some("token".to_string()),
             task: Some(task),
+            mirror: None,
         },
     );
     set_link_state(session, LinkState::Attached);

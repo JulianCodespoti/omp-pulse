@@ -114,8 +114,8 @@ const ALLOWED_RPC_COMMANDS: &[&str] = &[
     "btw",
     "btw_cancel",
     "get_btw_history",
-    // Phone controls the daemon serves through its child extension, not omp
-    // RPC commands (omp's RPC has none of them; see `phone_control_rpc`).
+    // Phone controls the daemon serves through its child extension across
+    // omp versions rather than forwarding as native RPC (`phone_control_rpc`).
     // Mutating: plan mode, a tree move and a label all write the journal.
     "plan_mode",
     "tree_goto",

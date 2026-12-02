@@ -253,10 +253,26 @@ impl Config {
         // equivalent but breaks the omp children: their native addon
         // (`pi_natives`) resolves under that path and fails to load, so a
         // child exits immediately.
-        let sessions_root = env2("OMP_PULSE_SESSIONS_ROOT", "OMP_REMOTE_SESSIONS_ROOT")
+        //
+        // An explicit root (env, then config file) always wins. Only the
+        // DEFAULT depends on omp's layout, so only the default can fail when
+        // that layout cannot be resolved: with an invalid `OMP_PROFILE` there
+        // is no omp store to follow, and guessing one could write sessions
+        // somewhere omp never looks.
+        let sessions_root = match env2("OMP_PULSE_SESSIONS_ROOT", "OMP_REMOTE_SESSIONS_ROOT")
             .map(PathBuf::from)
             .or(file.sessions_root)
-            .unwrap_or_else(|| paths.sessions_root.clone());
+        {
+            Some(explicit) => explicit,
+            None => match &paths.omp_sessions_root {
+                Ok(_) => paths.sessions_root.clone(),
+                Err(e) => {
+                    return Err(format!(
+                        "cannot find omp's sessions: {e} (fix OMP_PROFILE, or set OMP_PULSE_SESSIONS_ROOT / sessions_root to choose the folder yourself)"
+                    ));
+                }
+            },
+        };
         let omp_bin = cli
             .omp_bin
             .clone()
@@ -441,9 +457,14 @@ pub fn default_config_toml() -> &'static str {
 # HTTP port for the PWA and API.
 # port = 7681
 
-# Where omp keeps its sessions. Auto-detected with omp's own rule
-# ($XDG_DATA_HOME else ~/.local/share, then omp/sessions) on every platform;
-# only set this to point at a different omp install.
+# Where omp keeps its sessions. Auto-detected with omp's own layout rules
+# (OMP_PROFILE, PI_CODING_AGENT_DIR, PI_CONFIG_DIR, and XDG_DATA_HOME when
+# its omp folder exists; a default install is ~/.omp/agent/sessions). With
+# none of those set, a folder earlier omp-pulse releases used
+# (~/.local/share/omp/sessions) that already holds sessions stays in use, so
+# those chats do not disappear; set this to follow omp's own folder instead,
+# or to point at a different install. A profile or custom omp folder you
+# choose is always followed.
 # sessions_root = ""
 
 # The omp executable. Auto-detected: $OMP_BIN, then PATH, then
@@ -516,6 +537,12 @@ mod tests {
             ("USERPROFILE", None),
             ("XDG_DATA_HOME", None),
             ("XDG_STATE_HOME", None),
+            // omp's own layout, which decides the default sessions root.
+            ("XDG_CONFIG_HOME", None),
+            ("PI_CODING_AGENT_DIR", None),
+            ("PI_CONFIG_DIR", None),
+            ("OMP_PROFILE", None),
+            ("PI_PROFILE", None),
             ("OMP_PULSE_STATE_DIR", None),
             ("OMP_REMOTE_STATE_DIR", None),
             ("OMP_PULSE_CONFIG", None),
@@ -614,7 +641,9 @@ mod tests {
         assert_eq!(cfg.child_idle_secs, 900);
         assert_eq!(cfg.child_unwatched_secs, 60);
         assert!(cfg.child_lean_js);
-        assert_eq!(cfg.sessions_root, home.join(".local/share/omp/sessions"));
+        // A fresh machine follows omp itself, which keeps sessions beside its
+        // config, not under ~/.local/share.
+        assert_eq!(cfg.sessions_root, home.join(".omp/agent/sessions"));
         // Our state follows platform convention (paths::platform_state_dir).
         #[cfg(target_os = "linux")]
         let state_dir = home.join(".local/state/omp-pulse");
@@ -705,6 +734,121 @@ mod tests {
         assert!(!cfg.child_lean_js);
         // Env beats file for the reap knob too.
         assert_eq!(cfg.child_unwatched_secs, 45);
+    }
+
+    /// The default is omp's own store; an explicit root of any kind beats it
+    /// and never needs omp's layout to resolve; sessions an earlier release
+    /// left in the XDG-only folder keep the default where they are.
+    #[test]
+    fn sessions_root_defaults_to_omps_store_and_explicit_roots_win() {
+        let tmp = testenv::scratch("sessions-root");
+        let home = tmp.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let omp = home.join(".omp/agent/sessions");
+        let legacy = home.join(".local/share/omp/sessions");
+        let by_file = tmp.join("by-file");
+        let by_env = tmp.join("by-env");
+        let by_legacy_env = tmp.join("by-legacy-env");
+        let config = write_config(
+            &tmp,
+            &format!("sessions_root = {:?}\n", by_file.to_string_lossy()),
+        );
+        let load = |extra: &[(&'static str, Option<&str>)], with_file: bool| {
+            let _g = testenv::set_env_owned(&full_env(&home, extra));
+            let cli = CliOverrides {
+                config: with_file.then(|| config.clone()),
+                ..Default::default()
+            };
+            Config::from_layers(&cli)
+        };
+        let env_root = Some(by_env.to_str().unwrap());
+        let legacy_env_root = Some(by_legacy_env.to_str().unwrap());
+
+        // Fresh machine and a named profile follow omp's own layout.
+        assert_eq!(load(&[], false).unwrap().sessions_root, omp);
+        assert_eq!(
+            load(&[("OMP_PROFILE", Some("work"))], false)
+                .unwrap()
+                .sessions_root,
+            home.join(".omp/profiles/work/agent/sessions")
+        );
+
+        // Explicit roots: file, then env over file, new env name over legacy.
+        assert_eq!(load(&[], true).unwrap().sessions_root, by_file);
+        assert_eq!(
+            load(&[("OMP_REMOTE_SESSIONS_ROOT", legacy_env_root)], true)
+                .unwrap()
+                .sessions_root,
+            by_legacy_env
+        );
+        assert_eq!(
+            load(
+                &[
+                    ("OMP_REMOTE_SESSIONS_ROOT", legacy_env_root),
+                    ("OMP_PULSE_SESSIONS_ROOT", env_root),
+                ],
+                true
+            )
+            .unwrap()
+            .sessions_root,
+            by_env
+        );
+
+        // Chats an earlier release wrote to the XDG-only folder: still the
+        // default, never moved, and never allowed to override an explicit root.
+        std::fs::create_dir_all(legacy.join("-proj")).unwrap();
+        std::fs::write(
+            legacy.join("-proj/2026-01-01T00-00-00-000Z_a.jsonl"),
+            "{}\n",
+        )
+        .unwrap();
+        assert_eq!(load(&[], false).unwrap().sessions_root, legacy);
+        // A store the user selected is followed, never shadowed by that
+        // folder: choosing the work profile or a custom agent dir must not
+        // show, or write to, the default profile's chats.
+        assert_eq!(
+            load(&[("OMP_PROFILE", Some("work"))], false)
+                .unwrap()
+                .sessions_root,
+            home.join(".omp/profiles/work/agent/sessions")
+        );
+        let custom = tmp.join("custom-agent");
+        assert_eq!(
+            load(
+                &[("PI_CODING_AGENT_DIR", Some(custom.to_str().unwrap()))],
+                false
+            )
+            .unwrap()
+            .sessions_root,
+            custom.join("sessions")
+        );
+        assert_eq!(load(&[], true).unwrap().sessions_root, by_file);
+        assert_eq!(
+            load(&[("OMP_PULSE_SESSIONS_ROOT", env_root)], false)
+                .unwrap()
+                .sessions_root,
+            by_env
+        );
+        assert!(!home.join(".omp").exists(), "omp's store is never created");
+
+        // An invalid profile leaves the DEFAULT unresolvable, so the daemon
+        // refuses to guess; an explicit root does not depend on it.
+        let invalid = [("OMP_PROFILE", Some("Not Valid"))];
+        let err = load(&invalid, false).unwrap_err();
+        assert!(err.contains("invalid omp profile"), "{err}");
+        assert_eq!(load(&invalid, true).unwrap().sessions_root, by_file);
+        assert_eq!(
+            load(
+                &[
+                    ("OMP_PROFILE", Some("Not Valid")),
+                    ("OMP_PULSE_SESSIONS_ROOT", env_root),
+                ],
+                false
+            )
+            .unwrap()
+            .sessions_root,
+            by_env
+        );
     }
 
     #[test]

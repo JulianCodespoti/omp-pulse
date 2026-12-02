@@ -1,9 +1,10 @@
 //! Platform-aware paths. Resolves every filesystem location
 //! the daemon touches ONCE at startup: our own state follows the platform
-//! convention (`directories`), while omp's session store follows omp's OWN
-//! XDG rule on every OS — see [`omp_sessions_root`].
+//! convention (`directories`), while the session store follows omp's OWN
+//! layout rules (profile, `PI_CODING_AGENT_DIR`, the XDG data dir): see
+//! [`omp_sessions_root`] and [`default_sessions_root`].
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use directories::BaseDirs;
 
@@ -42,8 +43,16 @@ pub struct Paths {
     pub plugins_dir: PathBuf,
     /// `<state_dir>/plugins.json` — per-plugin on/off decisions and approved hashes.
     pub plugins_state_file: PathBuf,
-    /// omp's own session store (see [`omp_sessions_root`]).
+    /// Where the daemon reads and writes sessions when nothing overrides it
+    /// (`OMP_PULSE_SESSIONS_ROOT`, `sessions_root` in config.toml): omp's own
+    /// session store, unless that is a different folder and the one earlier
+    /// releases used already holds sessions (see [`default_sessions_root`]).
     pub sessions_root: PathBuf,
+    /// omp's own session store ([`omp_sessions_root`]), or why it cannot be
+    /// resolved (an invalid `OMP_PROFILE`). Kept next to `sessions_root` so a
+    /// caller can tell when Pulse and omp use different folders, and so the
+    /// daemon refuses to guess when an invalid profile leaves nothing to follow.
+    pub omp_sessions_root: Result<PathBuf, String>,
     /// The user's home directory.
     pub home: PathBuf,
 }
@@ -60,6 +69,16 @@ impl Paths {
     /// not, they are COPIED across (one log line each, copy never clobbers),
     /// so an existing token keeps working — the author's live daemon and
     /// phone depend on that token continuing to work.
+    ///
+    /// The default sessions root follows omp's own layout
+    /// ([`omp_sessions_root`]). Releases before that always used
+    /// `$XDG_DATA_HOME|~/.local/share` + `omp/sessions` wherever omp kept its
+    /// sessions, so when omp's store is just the implicit default (no profile,
+    /// no `PI_CODING_AGENT_DIR`, no `PI_CONFIG_DIR`) a folder like that which
+    /// already holds sessions stays the default: nothing is moved, copied or
+    /// deleted, no chat disappears and no second writer appears. A store the
+    /// user selected explicitly is always followed
+    /// ([`default_sessions_root`]).
     pub fn resolve() -> Result<Paths, String> {
         let home = home_dir().ok_or_else(|| {
             "cannot determine home directory (set HOME or USERPROFILE)".to_string()
@@ -67,6 +86,9 @@ impl Paths {
         let base =
             BaseDirs::new().ok_or_else(|| "cannot determine base directories".to_string())?;
         let state_dir = state_dir_env().unwrap_or_else(|| platform_state_dir(&base));
+        let layout = omp_layout(&home);
+        let explicit_store = layout.as_ref().is_ok_and(|layout| layout.explicit_store);
+        let omp_sessions_root = layout.map(|layout| layout.data_dir().join("sessions"));
         let paths = Paths {
             config_file: base.config_dir().join("omp-pulse").join("config.toml"),
             token_file: state_dir.join("token"),
@@ -78,7 +100,8 @@ impl Paths {
             plugins_dir: env_nonempty("OMP_PULSE_PLUGINS_DIR")
                 .unwrap_or_else(|| base.config_dir().join("omp-pulse").join("plugins")),
             plugins_state_file: state_dir.join("plugins.json"),
-            sessions_root: omp_sessions_root(),
+            sessions_root: default_sessions_root(&home, &omp_sessions_root, explicit_store),
+            omp_sessions_root,
             state_dir,
             home,
         };
@@ -102,17 +125,118 @@ impl Paths {
     }
 }
 
-/// Where omp itself keeps sessions. CRITICAL: omp uses the XDG rule on EVERY
-/// platform (`XDG_DATA_HOME` else `~/.local/share`, verified in omp's
-/// cli/commands/init-xdg.ts:13) — it does NOT use ~/Library or %APPDATA%. So
-/// this MUST mirror omp, NOT platform convention, or we look in the wrong
-/// place.
-pub fn omp_sessions_root() -> PathBuf {
-    let home = home_dir().unwrap_or_default();
-    let data = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".local/share"));
-    data.join("omp").join("sessions")
+/// omp's own session store: `<omp data dir>/sessions`. omp's data dir is
+/// `$XDG_DATA_HOME/omp` (per profile) when that directory already exists, the
+/// platform is Linux or macOS and the agent dir is not overridden, otherwise
+/// the agent dir itself. A default install is therefore
+/// `~/.omp/agent/sessions`, NOT `~/.local/share/omp/sessions`: omp never
+/// adopts the XDG location without `XDG_DATA_HOME` pointing at an existing
+/// `omp` directory. Verified against omp 18.10.4 and 19.4.1
+/// (`packages/utils/src/dirs.ts`, `DirResolver`).
+pub fn omp_sessions_root(home: &Path) -> Result<PathBuf, String> {
+    omp_layout(home).map(|layout| layout.data_dir().join("sessions"))
+}
+
+/// Where Pulse looked for sessions before it followed omp's layout:
+/// `$XDG_DATA_HOME` (else `~/.local/share`) + `omp/sessions`, on every
+/// platform. Pulse also WROTE its phone-started sessions there
+/// (`--session-dir`), so this folder can hold chats omp itself never lists.
+fn legacy_sessions_root(home: &Path) -> PathBuf {
+    xdg_data_home(home).join("omp").join("sessions")
+}
+
+/// The sessions root a daemon uses when nothing overrides it.
+///
+/// omp's own store ([`omp_sessions_root`]) is the answer, with one exception:
+/// if omp's store is only the IMPLICIT default and the folder earlier releases
+/// used ([`legacy_sessions_root`]) is a DIFFERENT directory that already holds
+/// sessions, it stays the root. Those are chats started from the phone (the
+/// Android guest keeps every conversation there), and switching would hide
+/// them with no way back short of editing the config. Staying put is also what
+/// keeps a single writer: moving or copying the files would risk a second copy
+/// that diverges the moment either is resumed.
+///
+/// `explicit_store` (a named profile, a `PI_CODING_AGENT_DIR` other than the
+/// default, a relocated `PI_CONFIG_DIR`) turns that exception off: the user
+/// chose a store, and showing or writing the default profile's chats in it
+/// would be wrong. The old folder is then simply not read; pointing
+/// `sessions_root` at it brings it back.
+///
+/// Fail closed: a legacy folder that cannot be read counts as holding sessions,
+/// and an omp layout that cannot be resolved (invalid profile) keeps the legacy
+/// folder rather than guessing a new one (the daemon refuses to start on it
+/// unless a root is set explicitly). The choice depends only on the legacy
+/// folder's contents, which this daemon never populates once it has chosen
+/// omp's store, so it does not flip back and forth between runs.
+pub fn default_sessions_root(
+    home: &Path,
+    omp_root: &Result<PathBuf, String>,
+    explicit_store: bool,
+) -> PathBuf {
+    let legacy = legacy_sessions_root(home);
+    match omp_root {
+        Ok(omp) if explicit_store || same_dir(omp, &legacy) || !holds_sessions(&legacy) => {
+            omp.clone()
+        }
+        _ => legacy,
+    }
+}
+
+/// Whether `root` holds at least one session file: a stray `<root>/*.jsonl`
+/// (the startup refile moves those into place) or `<root>/<project>/*.jsonl`.
+/// Stops at the first one. Anything unreadable counts as history, so a folder
+/// that cannot be proven empty is never abandoned.
+fn holds_sessions(root: &Path) -> bool {
+    let is_jsonl = |path: &Path| path.extension().is_some_and(|ext| ext == "jsonl");
+    match std::fs::metadata(root) {
+        Ok(meta) if meta.is_dir() => {}
+        Ok(_) => return false,
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+    }
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return true;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return true };
+        let path = entry.path();
+        if path.is_dir() {
+            let Ok(inner) = std::fs::read_dir(&path) else {
+                return true;
+            };
+            for file in inner {
+                match file {
+                    Ok(file) if is_jsonl(&file.path()) => return true,
+                    Ok(_) => {}
+                    Err(_) => return true,
+                }
+            }
+        } else if is_jsonl(&path) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Two paths name the same directory: equal, or both resolve to one place
+/// (a symlinked `~/.local/share`).
+fn same_dir(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+}
+
+impl Paths {
+    /// omp's own session store when it is a DIFFERENT folder than `root`, the
+    /// one this daemon actually reads (usually [`Paths::sessions_root`], which
+    /// stays on the folder earlier releases used when that holds sessions):
+    /// sessions started in a terminal then land where the phone does not look.
+    /// `None` when they agree, or when omp's store cannot be resolved.
+    pub fn omp_sessions_other_than(&self, root: &Path) -> Option<&Path> {
+        let omp = self.omp_sessions_root.as_deref().ok()?;
+        (!same_dir(omp, root)).then_some(omp)
+    }
 }
 
 /// omp's agent directory, resolved exactly as omp's `getAgentDir()` does: a
@@ -146,25 +270,45 @@ pub fn omp_blob_dirs(home: &Path) -> Vec<PathBuf> {
     dirs
 }
 
+/// omp's `agent.db` (settings and auth storage): `<data dir>/agent.db`, as
+/// upstream `getAgentDbPath` resolves it. `None` when the layout is invalid.
+pub fn omp_agent_db_path(home: &Path) -> Option<PathBuf> {
+    omp_layout(home)
+        .ok()
+        .map(|layout| layout.data_dir().join("agent.db"))
+}
+
+/// Linux and macOS: the only platforms where omp redirects its data dir to
+/// `$XDG_DATA_HOME/omp` (`process.platform === "linux" || "darwin"`). Windows
+/// ignores `XDG_DATA_HOME` entirely.
+const XDG_PLATFORM: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
 struct OmpLayout {
     agent_dir: PathBuf,
     profile: Option<String>,
     /// `PI_CODING_AGENT_DIR` moved the agent dir away from its default; omp
     /// then keeps data beside it instead of under `XDG_DATA_HOME`.
     overridden: bool,
+    /// The user selected a store beyond omp's defaults: a named profile, an
+    /// overriding `PI_CODING_AGENT_DIR`, or a `PI_CONFIG_DIR` other than
+    /// `~/.omp`. Pulse must follow it rather than keep an older folder.
+    explicit_store: bool,
 }
 
 impl OmpLayout {
+    /// omp's "data" directory: sessions, blobs, `agent.db`. The XDG one only
+    /// when it already exists (omp never creates it on its own), else the
+    /// agent dir.
     fn data_dir(&self) -> PathBuf {
-        if !self.overridden
-            && let Some(xdg) = env_trimmed("XDG_DATA_HOME")
+        if XDG_PLATFORM
+            && !self.overridden
+            && let Some(xdg) = env_string("XDG_DATA_HOME")
         {
             let mut dir = PathBuf::from(xdg).join("omp");
             if let Some(profile) = &self.profile {
                 dir = dir.join("profiles").join(profile);
             }
-            // omp only adopts the XDG dir when it already exists.
-            if dir.is_dir() {
+            if dir.exists() {
                 return dir;
             }
         }
@@ -172,72 +316,128 @@ impl OmpLayout {
     }
 }
 
+/// omp's directory layout, resolved exactly as `getAgentDir()` and its
+/// `DirResolver` do: the config root is `<home>/<PI_CONFIG_DIR | .omp>`
+/// (`path.join`, so a leading `/` does not make it absolute); a named profile
+/// (`OMP_PROFILE`, else `PI_PROFILE`) puts the agent dir under
+/// `<config root>/profiles/<name>/agent` and ignores `PI_CODING_AGENT_DIR`;
+/// otherwise `PI_CODING_AGENT_DIR` wins, else `<config root>/agent`.
 fn omp_layout(home: &Path) -> Result<OmpLayout, String> {
-    let config_root = match env_trimmed("PI_CONFIG_DIR") {
-        Some(raw) => {
-            let path = PathBuf::from(raw);
-            if path.is_absolute() {
-                path
-            } else {
-                home.join(path)
-            }
-        }
-        None => home.join(".omp"),
+    let config_root = match env_string("PI_CONFIG_DIR") {
+        Some(raw) => join_under(home, Path::new(&raw)),
+        None => lexical_clean(&home.join(".omp")),
     };
-    let profile = env_trimmed("OMP_PROFILE").or_else(|| env_trimmed("PI_PROFILE"));
-    let profile = match profile.as_deref().map(str::trim) {
-        None | Some("") | Some("default") => None,
-        Some(profile) if is_valid_profile(profile) => Some(profile.to_owned()),
-        Some(profile) => {
-            return Err(format!(
-                "invalid omp profile {profile:?}; expected lowercase letters, digits, '.', '_' or '-'"
-            ));
-        }
+    // An EMPTY `OMP_PROFILE` selects the default profile; only an unset one
+    // falls through to `PI_PROFILE`.
+    let profile_env = match std::env::var("OMP_PROFILE") {
+        Ok(value) => value,
+        Err(_) => std::env::var("PI_PROFILE").unwrap_or_default(),
     };
-    if let Some(profile) = profile {
+    let relocated = config_root != lexical_clean(&home.join(".omp"));
+    if let Some(profile) = normalize_profile(&profile_env)? {
         let agent_dir = config_root.join("profiles").join(&profile).join("agent");
         return Ok(OmpLayout {
             agent_dir,
             profile: Some(profile),
             overridden: false,
+            explicit_store: true,
         });
     }
+    // A `PI_CODING_AGENT_DIR` equal to a profile's own agent dir was exported
+    // by a parent omp that activated that profile; it is not an override.
+    let inherited_profile_dir = std::env::var("PI_PROFILE")
+        .ok()
+        .and_then(|raw| normalize_profile(&raw).ok().flatten())
+        .map(|profile| config_root.join("profiles").join(profile).join("agent"));
     let default_dir = config_root.join("agent");
-    let agent_dir = match env_trimmed("PI_CODING_AGENT_DIR") {
-        Some(raw) => make_absolute(PathBuf::from(raw))?,
+    let agent_dir = match env_string("PI_CODING_AGENT_DIR")
+        .filter(|raw| inherited_profile_dir.as_deref().and_then(Path::to_str) != Some(raw.as_str()))
+    {
+        Some(raw) => make_absolute(Path::new(&raw))?,
         None => default_dir.clone(),
     };
+    let overridden = agent_dir != default_dir;
     Ok(OmpLayout {
-        overridden: agent_dir != default_dir,
+        overridden,
         agent_dir,
         profile: None,
+        explicit_store: overridden || relocated,
     })
 }
 
 fn xdg_data_home(home: &Path) -> PathBuf {
-    std::env::var_os("XDG_DATA_HOME")
-        .filter(|v| !v.is_empty())
+    env_string("XDG_DATA_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join(".local/share"))
 }
 
-fn make_absolute(path: PathBuf) -> Result<PathBuf, String> {
+/// `path.resolve(path)`: absolute against the working directory, `.` and `..`
+/// collapsed.
+fn make_absolute(path: &Path) -> Result<PathBuf, String> {
     if path.is_absolute() {
-        return Ok(path);
+        return Ok(lexical_clean(path));
     }
     std::env::current_dir()
-        .map(|cwd| cwd.join(path))
+        .map(|cwd| lexical_clean(&cwd.join(path)))
         .map_err(|e| format!("cannot resolve omp agent directory: {e}"))
 }
 
-fn env_trimmed(name: &str) -> Option<String> {
-    std::env::var(name)
-        .ok()
-        .filter(|value| !value.trim().is_empty())
+/// `path.join(home, rel)`: `rel` stays under `home` even when it starts with a
+/// separator, and `.`/`..` collapse.
+fn join_under(home: &Path, rel: &Path) -> PathBuf {
+    let tail: PathBuf = rel
+        .components()
+        .filter(|c| !matches!(c, Component::Prefix(_) | Component::RootDir))
+        .collect();
+    lexical_clean(&home.join(tail))
+}
+
+/// Collapse `.` and `..` without touching the filesystem, as Node's
+/// `path.normalize` does (omp compares these strings; symlinks are not
+/// followed).
+fn lexical_clean(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match out.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    out.pop();
+                }
+                // `/..` is `/`.
+                Some(Component::RootDir | Component::Prefix(_)) => {}
+                _ => out.push(".."),
+            },
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// A set, non-empty environment variable, untrimmed: omp tests these for
+/// truthiness only.
+fn env_string(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// omp's `normalizeProfileName`: blank and `default` mean the default profile
+/// (`None`); anything that is not a valid profile name is an error.
+fn normalize_profile(raw: &str) -> Result<Option<String>, String> {
+    let name = raw.trim();
+    if name.is_empty() || name == "default" {
+        return Ok(None);
+    }
+    if is_valid_profile(name) {
+        return Ok(Some(name.to_owned()));
+    }
+    Err(format!(
+        "invalid omp profile {name:?}; expected lowercase letters, digits, '.', '_' or '-', not ending in '.' and not a Windows device name"
+    ))
 }
 
 fn is_valid_profile(profile: &str) -> bool {
     profile.len() <= 64
+        && !profile.ends_with('.')
         && profile
             .chars()
             .next()
@@ -245,6 +445,17 @@ fn is_valid_profile(profile: &str) -> bool {
         && profile
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
+        && !is_windows_device_name(profile)
+}
+
+/// `CON`, `PRN`, `AUX`, `NUL`, `COM0-9`, `LPT0-9`, alone or with an extension:
+/// omp rejects them as profile names on every platform.
+fn is_windows_device_name(profile: &str) -> bool {
+    let stem = profile.split('.').next().unwrap_or(profile);
+    matches!(stem, "con" | "prn" | "aux" | "nul")
+        || ((stem.starts_with("com") || stem.starts_with("lpt"))
+            && stem.len() == 4
+            && stem.ends_with(|c: char| c.is_ascii_digit()))
 }
 
 /// The `omp` executable: `OMP_BIN` wins outright; otherwise every candidate on
@@ -418,6 +629,7 @@ impl Default for Paths {
             plugins_dir: base.join("plugins"),
             plugins_state_file: base.join("plugins.json"),
             sessions_root: base.join("sessions"),
+            omp_sessions_root: Ok(base.join("sessions")),
             home: base,
         }
     }
@@ -517,29 +729,408 @@ mod tests {
     use super::testenv::scratch;
     use super::*;
 
+    /// Pin every variable omp's layout and Pulse's defaults read, so a
+    /// developer's own `PI_CODING_AGENT_DIR` or `XDG_DATA_HOME` can never
+    /// reach an assertion. `extra` overrides the baseline.
+    fn layout_env(home: &Path, extra: &[(&str, Option<&str>)]) -> testenv::EnvGuard {
+        let state = home.parent().unwrap().join("state");
+        let mut kvs: Vec<(String, Option<String>)> = vec![
+            ("HOME", Some(home.to_string_lossy().into_owned())),
+            ("USERPROFILE", None),
+            ("XDG_DATA_HOME", None),
+            ("XDG_STATE_HOME", None),
+            ("XDG_CONFIG_HOME", None),
+            ("XDG_CACHE_HOME", None),
+            ("PI_CODING_AGENT_DIR", None),
+            ("PI_CONFIG_DIR", None),
+            ("OMP_PROFILE", None),
+            ("PI_PROFILE", None),
+            (
+                "OMP_PULSE_STATE_DIR",
+                Some(state.to_string_lossy().into_owned()),
+            ),
+            ("OMP_REMOTE_STATE_DIR", None),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        kvs.extend(
+            extra
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.map(str::to_owned))),
+        );
+        testenv::set_env_owned(&kvs)
+    }
+
+    fn write_session(root: &Path, project: &str, name: &str) {
+        let dir = root.join(project);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(name), b"{\"type\":\"session\"}\n").unwrap();
+    }
+
+    fn s(path: &Path) -> &str {
+        path.to_str().unwrap()
+    }
+
+    /// omp keeps sessions beside its config, NOT under `~/.local/share`: the
+    /// XDG data dir is adopted only when `XDG_DATA_HOME` is set, the platform
+    /// is Linux or macOS, the agent dir is not overridden and `<it>/omp`
+    /// already exists. Pulse used to assume `~/.local/share/omp/sessions` and
+    /// so looked where omp had never written.
     #[test]
-    fn sessions_root_follows_xdg_rule_with_and_without_env() {
-        let tmp = scratch("xdg");
+    fn omp_sessions_root_follows_omps_layout() {
+        let tmp = scratch("layout");
+        let home = tmp.join("home");
+        let xdg = tmp.join("xdg");
+        std::fs::create_dir_all(&home).unwrap();
+        let agent_sessions = home.join(".omp/agent/sessions");
+
+        // Fresh machine.
+        let g = layout_env(&home, &[]);
+        assert_eq!(omp_sessions_root(&home).unwrap(), agent_sessions);
+        drop(g);
+
+        // `XDG_DATA_HOME` alone adopts nothing: `<it>/omp` does not exist yet.
+        let g = layout_env(&home, &[("XDG_DATA_HOME", Some(s(&xdg)))]);
+        assert_eq!(omp_sessions_root(&home).unwrap(), agent_sessions);
+        assert_eq!(
+            omp_agent_db_path(&home).unwrap(),
+            home.join(".omp/agent/agent.db")
+        );
+        drop(g);
+
+        // A migrated install: `<XDG_DATA_HOME>/omp` exists. Windows ignores it.
+        std::fs::create_dir_all(xdg.join("omp")).unwrap();
+        let migrated_sessions = if XDG_PLATFORM {
+            xdg.join("omp/sessions")
+        } else {
+            agent_sessions.clone()
+        };
+        let g = layout_env(&home, &[("XDG_DATA_HOME", Some(s(&xdg)))]);
+        assert_eq!(omp_sessions_root(&home).unwrap(), migrated_sessions);
+        assert_eq!(
+            omp_agent_db_path(&home).unwrap(),
+            migrated_sessions.parent().unwrap().join("agent.db")
+        );
+        drop(g);
+
+        // An agent dir override keeps its data beside it, XDG or not.
+        let custom = tmp.join("custom-agent");
+        let g = layout_env(
+            &home,
+            &[
+                ("XDG_DATA_HOME", Some(s(&xdg))),
+                ("PI_CODING_AGENT_DIR", Some(s(&custom))),
+            ],
+        );
+        assert_eq!(omp_sessions_root(&home).unwrap(), custom.join("sessions"));
+        drop(g);
+
+        // The "override" is spelled like the default: not an override at all.
+        let spelled = format!("{}/.omp/x/../agent/", home.display());
+        let g = layout_env(
+            &home,
+            &[
+                ("XDG_DATA_HOME", Some(s(&xdg))),
+                ("PI_CODING_AGENT_DIR", Some(&spelled)),
+            ],
+        );
+        assert_eq!(omp_sessions_root(&home).unwrap(), migrated_sessions);
+        drop(g);
+
+        // `PI_CONFIG_DIR` is joined under home like Node's `path.join`, even
+        // when it starts with a separator.
+        let g = layout_env(&home, &[("PI_CONFIG_DIR", Some(".config/omp-alt"))]);
+        assert_eq!(
+            omp_sessions_root(&home).unwrap(),
+            home.join(".config/omp-alt/agent/sessions")
+        );
+        drop(g);
+        let g = layout_env(&home, &[("PI_CONFIG_DIR", Some("/srv/omp-cfg"))]);
+        assert_eq!(
+            omp_sessions_root(&home).unwrap(),
+            home.join("srv/omp-cfg/agent/sessions")
+        );
+        drop(g);
+    }
+
+    /// A named profile has its own agent dir, ignores `PI_CODING_AGENT_DIR`,
+    /// and adopts XDG only when the PROFILE's own XDG folder exists (never
+    /// because the base `<xdg>/omp` does), so its location cannot move after
+    /// first use.
+    #[test]
+    fn named_profiles_get_their_own_sessions() {
+        let tmp = scratch("profiles");
+        let home = tmp.join("home");
+        let xdg = tmp.join("xdg");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(xdg.join("omp")).unwrap();
+        let work = home
+            .join(".omp")
+            .join("profiles")
+            .join("work")
+            .join("agent");
+        let custom = tmp.join("custom-agent");
+
+        let g = layout_env(
+            &home,
+            &[
+                ("OMP_PROFILE", Some("work")),
+                ("XDG_DATA_HOME", Some(s(&xdg))),
+                ("PI_CODING_AGENT_DIR", Some(s(&custom))),
+            ],
+        );
+        // The base XDG dir exists, the profile's does not: stays under ~/.omp.
+        assert_eq!(omp_sessions_root(&home).unwrap(), work.join("sessions"));
+        assert_eq!(omp_agent_dir(&home).unwrap(), work);
+        drop(g);
+
+        std::fs::create_dir_all(xdg.join("omp/profiles/work")).unwrap();
+        let g = layout_env(
+            &home,
+            &[
+                ("OMP_PROFILE", Some("work")),
+                ("XDG_DATA_HOME", Some(s(&xdg))),
+            ],
+        );
+        let expected = if XDG_PLATFORM {
+            xdg.join("omp/profiles/work/sessions")
+        } else {
+            work.join("sessions")
+        };
+        assert_eq!(omp_sessions_root(&home).unwrap(), expected);
+        drop(g);
+
+        // `PI_PROFILE` is the legacy spelling; an EMPTY `OMP_PROFILE` still
+        // selects the default profile instead of falling through to it.
+        let default_sessions = home.join(".omp/agent/sessions");
+        let g = layout_env(&home, &[("PI_PROFILE", Some("work"))]);
+        assert_eq!(omp_sessions_root(&home).unwrap(), work.join("sessions"));
+        drop(g);
+        for blank in ["", "default", "  "] {
+            let g = layout_env(
+                &home,
+                &[("OMP_PROFILE", Some(blank)), ("PI_PROFILE", Some("work"))],
+            );
+            assert_eq!(omp_sessions_root(&home).unwrap(), default_sessions);
+            drop(g);
+        }
+
+        // A parent omp exports the profile's agent dir as PI_CODING_AGENT_DIR;
+        // with the default profile selected that is inherited state, not an
+        // override. A genuinely different dir still is one.
+        let inherited = work.to_string_lossy().into_owned();
+        let g = layout_env(
+            &home,
+            &[
+                ("OMP_PROFILE", Some("")),
+                ("PI_PROFILE", Some("work")),
+                ("PI_CODING_AGENT_DIR", Some(&inherited)),
+            ],
+        );
+        assert_eq!(omp_sessions_root(&home).unwrap(), default_sessions);
+        drop(g);
+        let g = layout_env(
+            &home,
+            &[
+                ("OMP_PROFILE", Some("")),
+                ("PI_PROFILE", Some("work")),
+                ("PI_CODING_AGENT_DIR", Some(s(&custom))),
+            ],
+        );
+        assert_eq!(omp_sessions_root(&home).unwrap(), custom.join("sessions"));
+        drop(g);
+
+        // Names omp rejects are errors, never a guessed directory.
+        for bad in ["Work", "../x", "work.", "nul", "con.txt", "com1", "-x"] {
+            let g = layout_env(&home, &[("OMP_PROFILE", Some(bad))]);
+            assert!(
+                omp_sessions_root(&home).is_err(),
+                "{bad:?} must be rejected"
+            );
+            drop(g);
+        }
+        for good in ["a.b_c-1", "com10", "9"] {
+            let g = layout_env(&home, &[("OMP_PROFILE", Some(good))]);
+            assert!(omp_sessions_root(&home).is_ok(), "{good:?} is valid");
+            drop(g);
+        }
+    }
+
+    /// Sessions that earlier releases wrote to the XDG-only folder must not
+    /// vanish from the phone because the default moved to omp's own store.
+    #[test]
+    fn default_root_never_hides_history_from_earlier_releases() {
+        let tmp = scratch("default-root");
+        let home = tmp.join("home");
+        let xdg = tmp.join("xdg");
+        std::fs::create_dir_all(&home).unwrap();
+        let omp = home.join(".omp/agent/sessions");
+        let legacy = home.join(".local/share/omp/sessions");
+        let ok = |p: &Path| Ok::<PathBuf, String>(p.to_path_buf());
+        let g = layout_env(&home, &[]);
+
+        // Fresh: nothing anywhere.
+        assert_eq!(default_sessions_root(&home, &ok(&omp), false), omp);
+        // Folders and files that are not sessions are not history.
+        std::fs::create_dir_all(legacy.join("-empty-project")).unwrap();
+        std::fs::write(legacy.join("notes.txt"), b"x").unwrap();
+        std::fs::write(legacy.join("-empty-project/readme.md"), b"x").unwrap();
+        assert_eq!(default_sessions_root(&home, &ok(&omp), false), omp);
+
+        // One session is enough: the old folder stays, and omp's own store
+        // having sessions too does not flip it back (no flip-flopping, no
+        // second writer).
+        write_session(&legacy, "-proj", "2026-01-01T00-00-00-000Z_a.jsonl");
+        assert_eq!(default_sessions_root(&home, &ok(&omp), false), legacy);
+        write_session(&omp, "-proj", "2026-02-02T00-00-00-000Z_b.jsonl");
+        assert_eq!(default_sessions_root(&home, &ok(&omp), false), legacy);
+        // Nothing was moved, copied or deleted.
+        assert!(
+            legacy
+                .join("-proj/2026-01-01T00-00-00-000Z_a.jsonl")
+                .is_file()
+        );
+        assert!(omp.join("-proj/2026-02-02T00-00-00-000Z_b.jsonl").is_file());
+        assert!(!omp.join("-proj/2026-01-01T00-00-00-000Z_a.jsonl").exists());
+
+        // A store the user selected (profile, custom agent dir, relocated
+        // config dir) is always followed, populated old folder or not: the old
+        // folder's chats belong to the default store, not to this one.
+        assert_eq!(default_sessions_root(&home, &ok(&omp), true), omp);
+
+        // An invalid omp profile leaves nothing to follow: keep the old one.
+        assert_eq!(
+            default_sessions_root(&home, &Err("invalid omp profile".into()), true),
+            legacy
+        );
+
+        // A session stranded directly at the old root counts as history too.
+        std::fs::remove_dir_all(&legacy).unwrap();
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join("stray.jsonl"), b"{}\n").unwrap();
+        assert_eq!(default_sessions_root(&home, &ok(&omp), false), legacy);
+        drop(g);
+
+        // omp's own store IS the old folder (XDG adopted): the answer is that folder.
+        let g = layout_env(&home, &[("XDG_DATA_HOME", Some(s(&xdg)))]);
+        let shared = xdg.join("omp/sessions");
+        write_session(&shared, "-proj", "2026-03-03T00-00-00-000Z_c.jsonl");
+        assert_eq!(default_sessions_root(&home, &ok(&shared), false), shared);
+        drop(g);
+    }
+
+    /// End to end through `Paths::resolve`: fresh, previously used (old
+    /// history kept for the implicit layout, nothing touched), an explicitly
+    /// selected store (profile, custom agent dir, relocated config dir: the
+    /// populated old folder must NOT shadow it), and an invalid profile.
+    #[test]
+    fn resolve_picks_the_default_sessions_root_without_touching_history() {
+        let tmp = scratch("resolve-root");
         let home = tmp.join("home");
         std::fs::create_dir_all(&home).unwrap();
-        let _g = testenv::set_env(&[
-            ("HOME", Some(home.to_str().unwrap())),
-            ("XDG_DATA_HOME", None),
-        ]);
-        // No XDG_DATA_HOME -> ~/.local/share, exactly like omp.
-        assert_eq!(omp_sessions_root(), home.join(".local/share/omp/sessions"));
-        drop(_g);
-        let data = tmp.join("data");
-        let _g = testenv::set_env(&[
-            ("HOME", Some(home.to_str().unwrap())),
-            ("XDG_DATA_HOME", Some(data.to_str().unwrap())),
-        ]);
-        assert_eq!(omp_sessions_root(), data.join("omp/sessions"));
+        let omp = home.join(".omp/agent/sessions");
+        let legacy = home.join(".local/share/omp/sessions");
+        let custom = tmp.join("custom-agent");
+        let profile = home.join(".omp/profiles/work/agent/sessions");
+        let relocated = home.join(".config/omp-alt/agent/sessions");
+
+        let g = layout_env(&home, &[]);
+        let fresh = Paths::resolve().unwrap();
+        assert_eq!(fresh.sessions_root, omp);
+        assert_eq!(fresh.omp_sessions_root.as_ref().unwrap(), &omp);
+        assert!(
+            fresh
+                .omp_sessions_other_than(&fresh.sessions_root)
+                .is_none()
+        );
+        // Resolving creates nothing under omp's store.
+        assert!(!home.join(".omp").exists());
+        drop(g);
+
+        // A profile follows ITS omp store while there is no earlier history.
+        let g = layout_env(&home, &[("OMP_PROFILE", Some("work"))]);
+        let profiled = Paths::resolve().unwrap();
+        assert_eq!(profiled.omp_sessions_root.as_ref().unwrap(), &profile);
+        assert_eq!(profiled.sessions_root, profile);
+        drop(g);
+
+        // Earlier releases wrote phone-started chats to the XDG-only folder.
+        // With the implicit layout they stay the default, in place, and the
+        // difference with omp's own store is reported.
+        write_session(&legacy, "-proj", "2026-01-01T00-00-00-000Z_a.jsonl");
+        let g = layout_env(&home, &[]);
+        let used = Paths::resolve().unwrap();
+        assert_eq!(used.sessions_root, legacy);
+        assert_eq!(
+            used.omp_sessions_other_than(&used.sessions_root),
+            Some(omp.as_path())
+        );
+        drop(g);
+        // A PI_CODING_AGENT_DIR / PI_CONFIG_DIR that merely spells the default
+        // selects nothing: still the implicit layout.
+        let spelled = format!("{}/.omp/x/../agent", home.display());
+        let g = layout_env(&home, &[("PI_CODING_AGENT_DIR", Some(&spelled))]);
+        assert_eq!(Paths::resolve().unwrap().sessions_root, legacy);
+        drop(g);
+        let g = layout_env(&home, &[("PI_CONFIG_DIR", Some(".omp"))]);
+        assert_eq!(Paths::resolve().unwrap().sessions_root, legacy);
+        drop(g);
+
+        // Explicit stores win over the populated old folder. Choosing the
+        // work profile must not show, or write to, the default profile's chats.
+        let g = layout_env(&home, &[("OMP_PROFILE", Some("work"))]);
+        let profiled = Paths::resolve().unwrap();
+        assert_eq!(profiled.sessions_root, profile);
+        assert!(
+            profiled
+                .omp_sessions_other_than(&profiled.sessions_root)
+                .is_none()
+        );
+        drop(g);
+        let g = layout_env(&home, &[("PI_CODING_AGENT_DIR", Some(s(&custom)))]);
+        let custom_agent = Paths::resolve().unwrap();
+        assert_eq!(custom_agent.sessions_root, custom.join("sessions"));
+        assert!(
+            custom_agent
+                .omp_sessions_other_than(&custom_agent.sessions_root)
+                .is_none()
+        );
+        drop(g);
+        let g = layout_env(&home, &[("PI_CONFIG_DIR", Some(".config/omp-alt"))]);
+        assert_eq!(Paths::resolve().unwrap().sessions_root, relocated);
+        drop(g);
+
+        // No file was moved or created along the way.
+        assert!(
+            legacy
+                .join("-proj/2026-01-01T00-00-00-000Z_a.jsonl")
+                .is_file()
+        );
+        assert!(
+            !home.join(".omp").exists(),
+            "nothing created for omp's store"
+        );
+        assert!(!custom.exists());
+
+        // Invalid profile: resolving still works; the error is carried and
+        // the daemon keeps the old folder instead of guessing.
+        let g = layout_env(&home, &[("OMP_PROFILE", Some("Not Valid"))]);
+        let invalid = Paths::resolve().unwrap();
+        assert!(invalid.omp_sessions_root.is_err());
+        assert_eq!(invalid.sessions_root, legacy);
+        assert!(
+            invalid
+                .omp_sessions_other_than(&invalid.sessions_root)
+                .is_none()
+        );
+        drop(g);
     }
 
     /// The "Image could not be loaded" bug: omp writes blobs to its agent dir
     /// unless `$XDG_DATA_HOME/omp` already exists, and the daemon only looked
     /// in `~/.local/share/omp/blobs`.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn blob_dirs_follow_omps_data_dir_and_keep_the_old_location() {
         let tmp = scratch("blobs");

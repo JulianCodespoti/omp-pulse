@@ -613,6 +613,14 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
                 lock_poisoned(&child.dialog_scope).take();
             }
             let mut event = v.clone();
+            // A live `form` carries the ask call it belongs to, as a replay of
+            // it does, so the phone knows cancelling it aborts the turn.
+            if t == "extension_ui_request"
+                && v.get("method").and_then(Value::as_str) == Some("form")
+                && let Some(call) = lock_poisoned(&child.ask_call).as_deref()
+            {
+                event["pulseAskCall"] = json!(call);
+            }
             let command_id = if t == "prompt_result" {
                 let id = v
                     .get("id")
@@ -1307,6 +1315,62 @@ mod tests {
         closed.sort();
         assert_eq!(closed, ["db", "notes"]);
         assert!(lock_poisoned(&child.ask_call).is_none());
+    }
+
+    #[tokio::test]
+    async fn an_ask_forms_dialog_is_tracked_replayed_and_settled_by_the_ask_result() {
+        // omp >= 19 asks with ONE `form` request (`ui.formDialog`). It blocks
+        // the agent, so it must be tracked as pending (it was ignored, leaving
+        // the phone with no question while the turn waited), replay with its
+        // HTML, and retire when the ask tool ends after the answer.
+        let child = stand_in_child();
+        let (tx, mut rx) = broadcast::channel(32);
+        dispatch_value(
+            &tx,
+            &child,
+            &json!({"type":"tool_execution_start","toolName":"ask","toolCallId":"ask-1"}),
+        );
+        let html = "<form><input name=q></form>";
+        dispatch_value(
+            &tx,
+            &child,
+            &json!({"type":"extension_ui_request","method":"form","id":"form-1","html":html,"timeout":60000}),
+        );
+        assert_eq!(
+            lock_poisoned(&child.pending_ui).len(),
+            1,
+            "a form is a question waiting for the phone"
+        );
+        {
+            let pending = lock_poisoned(&child.pending_ui);
+            assert_eq!(pending["form-1"]["html"], html);
+            assert_eq!(pending["form-1"]["pulseAskCall"], "ask-1");
+        }
+        let frame = json!({"type":"extension_ui_response","id":"form-1","data":{"q":"x"}});
+        start_ui_response_to_child(&tx, Arc::clone(&child), "/synthetic/turn.jsonl", &frame)
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            lock_poisoned(&child.pending_ui)["form-1"]["pulseDelivery"],
+            json!("handoff"),
+            "an answered form no longer needs the phone"
+        );
+        while rx.try_recv().is_ok() {}
+        dispatch_value(
+            &tx,
+            &child,
+            &json!({"type":"tool_execution_end","toolName":"ask","toolCallId":"ask-1","result":{}}),
+        );
+        assert!(lock_poisoned(&child.pending_ui).is_empty());
+        let mut closed = Vec::new();
+        while let Ok(ChildEvent::Event { event, .. }) = rx.try_recv() {
+            if event["method"] == "cancel" && event["settled"] == true {
+                closed.push(event["targetId"].as_str().unwrap_or_default().to_owned());
+            }
+        }
+        assert_eq!(closed, ["form-1"]);
     }
 
     // Linux only: the fixture relies on a write to a shut-down socketpair peer

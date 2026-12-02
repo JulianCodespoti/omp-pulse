@@ -124,6 +124,27 @@ pub(super) fn mark_collab_answer_handoff(session: &str, req_id: u64) {
     }
 }
 
+/// Restore an answer the transport took off its channel but provably never
+/// wrote (a mirror that could not verify its desktop). Unlike a handed-off
+/// answer, nothing here is uncertain: the host has not seen it, so the rejoin's
+/// flush may deliver it exactly once. Only the reservation this very answer holds
+/// comes back, and only while its question is still waiting, so a question that
+/// ended meanwhile (a `bye`, a replaced owner) is never answered late.
+pub(super) fn requeue_unsent_answer(session: &str, req_id: u64, value: Option<&str>) {
+    let _delivery = COLLAB_UI_DELIVERY.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(token) = collab_question_token(session, req_id) else {
+        return;
+    };
+    {
+        let mut sent = DISPATCHED_UI.lock().unwrap_or_else(|p| p.into_inner());
+        match sent.get_mut(&(session.to_string(), req_id)) {
+            Some((queued, previous)) if previous.as_deref() == value => *queued = true,
+            _ => return,
+        }
+    }
+    queue_collab_answer(session, req_id, value, &token);
+}
+
 #[cfg(test)]
 pub(super) fn collab_question_pending(session: &str, req_id: u64) -> bool {
     PENDING_COLLAB_UI
@@ -133,8 +154,9 @@ pub(super) fn collab_question_pending(session: &str, req_id: u64) -> bool {
         .is_some_and(|list| list.iter().any(|(id, _)| *id == req_id))
 }
 
-/// Test inspection; production guards compare borrowed tokens without cloning.
-#[cfg(test)]
+/// The identity token of a waiting question. The hot guards compare borrowed
+/// tokens without cloning; only the rare requeue of an unsent answer and tests
+/// need an owned copy.
 pub(super) fn collab_question_token(session: &str, req_id: u64) -> Option<String> {
     PENDING_COLLAB_UI
         .lock()

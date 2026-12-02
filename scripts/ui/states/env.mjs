@@ -79,5 +79,5 @@ const DEFAULT_STUBS = [
     method: "POST", path: "/api/rpc", rpc: "get_state",
     body: { ok: true, data: { model: { provider: "anthropic", id: "claude-opus-4-1", name: "Claude Opus 4.1" }, thinkingLevel: "medium", isStreaming: false, steeringMode: "one-at-a-time", followUpMode: "one-at-a-time", interruptMode: "immediate", autoCompactionEnabled: true, fastModeEnabled: false, contextUsage: { percent: 34, tokens: 68_000, contextWindow: 200_000 }, messageCount: 84, queuedMessageCount: 0 } },
   },
-  { method: "POST", path: "/api/rpc", rpc: "get_session_stats", body: { ok: true, data: { tokens: { input: 412_000, output: 38_200, cacheRead: 1_900_000, cacheWrite: 96_000, total: 2_446_200 }, cost: 4.82, userMessages: 34, assistantMessages: 51, toolCalls: 12 } } },
+  { method: "POST", path: "/api/rpc", rpc: "get_session_stats", body: { ok: true, data: { tokens: { input: 412_000, output: 38_200, cacheRead: 1_900_000, cacheWrite: 96_000, total: 2_446_200 }, cost: 4.82, aiu: { nano: 1_250_000_000, unknownCalls: 1 }, userMessages: 34, assistantMessages: 51, toolCalls: 12 } } },
 ];

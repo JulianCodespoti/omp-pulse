@@ -228,9 +228,11 @@ struct AskDecision {
     questions: Option<String>,
 }
 
-/// OMP 18.10.4 late usage keeps its initiating parent but may capture another
-/// active leaf. Keep null distinct from an absent/malformed marker, and retain
-/// only the newest self-selecting entry for dangling-marker recovery.
+/// An entry written off the active branch (omp 18.10.4 late usage; later also
+/// a background bash result routed back to its branch) keeps its initiating
+/// parent but captures the active leaf in `activeLeafId`, on any entry type.
+/// Keep null distinct from an absent/malformed marker, and retain only the
+/// newest self-selecting entry for dangling-marker recovery.
 #[derive(Default)]
 pub(crate) struct ActiveLeafSelection {
     selected: Option<String>,
@@ -247,14 +249,10 @@ fn is_session_entry(value: &Value) -> bool {
 
 impl ActiveLeafSelection {
     pub(crate) fn observe(&mut self, id: &str, value: &Value) {
-        let captured = if value.get("type").and_then(Value::as_str) == Some("model_usage") {
-            match value.get("activeLeafId") {
-                Some(Value::String(target)) => Some(Some(target.as_str())),
-                Some(Value::Null) => Some(None),
-                _ => None,
-            }
-        } else {
-            None
+        let captured = match value.get("activeLeafId") {
+            Some(Value::String(target)) => Some(Some(target.as_str())),
+            Some(Value::Null) => Some(None),
+            _ => None,
         };
         self.captured = captured.is_some();
         self.selected = captured.unwrap_or(Some(id)).map(str::to_string);
@@ -385,8 +383,7 @@ fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
                             .filter_map(|q| q.get("question").and_then(Value::as_str))
                             .collect::<Vec<_>>()
                             .join("\n")
-                    } else if let Some(html) =
-                        part.pointer("/arguments/html").and_then(Value::as_str)
+                    } else if let Some(html) = part.get("arguments").and_then(super::tail::ask_html)
                     {
                         super::tail::form_question(html, FORM_QUESTION_MAX)
                     } else {
@@ -747,6 +744,21 @@ mod tests {
             &serde_json::json!({"type":"model_usage","activeLeafId":"header"}),
         );
         assert_eq!(leaf.resolve(|id| matches!(id, "m1" | "m2")), None);
+    }
+
+    #[test]
+    fn a_routed_message_marker_keeps_the_active_leaf() {
+        // A background bash result appended to branch `x` while `b` is active
+        // is a message entry, not model_usage, and still must not become the leaf.
+        let mut leaf = ActiveLeafSelection::default();
+        leaf.observe("a", &serde_json::json!({"type":"message","parentId":null}));
+        leaf.observe("b", &serde_json::json!({"type":"message","parentId":"a"}));
+        leaf.observe(
+            "r",
+            &serde_json::json!({"type":"message","parentId":"x","activeLeafId":"b",
+                "message":{"role":"bashExecution"}}),
+        );
+        assert_eq!(leaf.resolve(|id| id == "b").as_deref(), Some("b"));
     }
 
     // --- read_tree: the /api/tree branch shape -------------------------------

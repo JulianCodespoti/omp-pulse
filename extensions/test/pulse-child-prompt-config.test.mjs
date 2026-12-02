@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import install from '../omp-pulse-child.ts';
 
-function fixture() {
+function fixture({ version } = {}) {
   const commands = new Map();
   const settings = new Map();
   let tools = ['task', 'eval'];
@@ -16,7 +16,7 @@ function fixture() {
     prompt() { modelCalls++; throw new Error('metadata must not prompt'); },
   };
   install({
-    pi: { AgentRegistry: { global: () => ({ get: (id) => id === 'child' ? { session } : undefined }) } },
+    pi: { VERSION: version, AgentRegistry: { global: () => ({ get: (id) => id === 'child' ? { session } : undefined }) } },
     on() {},
     registerCommand(name, command) { commands.set(name, command); },
   });
@@ -80,4 +80,25 @@ test('phone speed tier distinguishes ultrafast from fast and stays unavailable o
   assert.equal(await tier(), 'fast');
   f.session.isFastModeEnabled = () => false;
   assert.equal(await tier(), 'off');
+});
+
+test('chillax is offered only by omp builds that have the keyword', async () => {
+  for (const [version, expected] of [['18.10.4', false], ['18.16.0', false], ['18.17.0', true], ['19.0.0', true], ['19.4.1', true], ['20.0.0', true], [undefined, false]]) {
+    const f = fixture({ version });
+    const keywords = (await f.request('pulse-prompt-config')).magicKeywords;
+    assert.equal(keywords.some(({ word }) => word === 'chillax'), expected, String(version));
+    if (expected) assert.deepEqual(keywords[1], { id: 'chillax', word: 'chillax', hue: [180, 235] });
+  }
+  const f = fixture({ version: '19.4.1' });
+  f.settings.set('magicKeywords.chillax', false);
+  assert.equal((await f.request('pulse-prompt-config')).magicKeywords.some(({ word }) => word === 'chillax'), false);
+});
+
+test('model mention choices resolve through omp 19 resolveModelMention when findMentionableModel is gone', async () => {
+  const f = fixture();
+  delete f.session.findMentionableModel;
+  f.session.resolveModelMention = (selector) => selector === 'p/base' ? { selector, name: 'Base' } : undefined;
+  assert.deepEqual((await f.request('pulse-model-mention-choices')).choices, [{ selector: 'p/base', name: 'Base', provider: 'p' }]);
+  f.session.scopedModels = [{ model: { provider: 'q', id: 'invalid' } }];
+  assert.deepEqual((await f.request('pulse-model-mention-choices')).choices, []);
 });
