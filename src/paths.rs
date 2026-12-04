@@ -269,12 +269,13 @@ fn omp_layout(home: &Path) -> Result<OmpLayout, String> {
     let agent_dir = match env_string("PI_CODING_AGENT_DIR") {
         Some(raw) => {
             // A parent omp exports its profile's agent dir; it isn't a user
-            // override when this invocation selects the default profile.
+            // override when this invocation selects the default profile. Compare
+            // path components so either Windows separator spells the same path.
             let inherited = std::env::var("PI_PROFILE")
                 .ok()
                 .and_then(|raw| normalize_profile(&raw).ok().flatten())
                 .map(|profile| profile_dir(&profile));
-            if inherited.as_deref().and_then(Path::to_str) == Some(raw.as_str()) {
+            if inherited.as_deref() == Some(Path::new(&raw)) {
                 default_dir.clone()
             } else {
                 make_absolute(Path::new(&raw))?
@@ -690,7 +691,11 @@ mod tests {
         let tmp = scratch("profile-layout");
         let home = tmp.join("home");
         let xdg = tmp.join("data");
-        let work = home.join(".omp/profiles/work/agent");
+        let work = home
+            .join(".omp")
+            .join("profiles")
+            .join("work")
+            .join("agent");
         std::fs::create_dir_all(xdg.join("omp")).unwrap();
         let guard = layout_env(
             &home,
@@ -713,17 +718,20 @@ mod tests {
         let guard = layout_env(&home, &[("PI_PROFILE", Some("work"))]);
         assert_eq!(omp_sessions_root(&home).unwrap(), work.join("sessions"));
         drop(guard);
+        // On Windows an inherited path can use forward slashes even though
+        // Pulse builds the corresponding profile path with backslashes.
+        let inherited = home.join(".omp/profiles/work/agent");
         let guard = layout_env(
             &home,
             &[
                 ("OMP_PROFILE", Some("")),
                 ("PI_PROFILE", Some("work")),
-                ("PI_CODING_AGENT_DIR", work.to_str()),
+                ("PI_CODING_AGENT_DIR", inherited.to_str()),
             ],
         );
         assert_eq!(
             omp_sessions_root(&home).unwrap(),
-            home.join(".omp/agent/sessions")
+            home.join(".omp").join("agent").join("sessions")
         );
         drop(guard);
         for invalid in [

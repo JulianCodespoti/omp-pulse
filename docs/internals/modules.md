@@ -61,7 +61,7 @@ Last verified: 2026-12-04
 | `omp/form_dialog.rs` | 90 | Translate omp's native HTML dialogs to the phone's existing question sheet and map checked answers back to values keyed by form control name. |
 | `omp/ui_dialog.rs` | 874 | Store blocking omp dialogs and validate phone answers before either an RPC child or a desktop link sees them. |
 | `omp/ui_feedback.rs` | 301 | Nonblocking extension feedback, independent of pending dialogs and turn state. |
-| `paths.rs` | 1171 | Platform-aware paths. |
+| `paths.rs` | 1179 | Platform-aware paths. |
 | `plugins.rs` | 31 | Plugins: user-supplied folders (a manifest and one client script) that the daemon discovers, hashes, approves and serves, and whose declared host commands ("sources" read on demand, "actions" run on a |
 | `plugins/actions.rs` | 391 | Plugin actions: runs a host command a plugin declared in `[[actions]]` when the owner taps something it drew, with at most one validated argument. |
 | `plugins/manifest.rs` | 1503 | Plugin manifest: parses and validates `pulse-plugin.toml` and the client script next to it, and computes the content hash a plugin is approved by. |
@@ -135,7 +135,7 @@ Last verified: 2026-12-04
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1012 | Shared types for the omp-pulse daemon. |
 
-Totals: 126 module files, 72913 lines (test-only files excluded).
+Totals: 126 module files, 72921 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive
