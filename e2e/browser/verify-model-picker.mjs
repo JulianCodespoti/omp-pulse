@@ -271,10 +271,10 @@ try {
     const auto = entry?.reasoning === true && entry?.thinking?.unverified !== true;
     const efforts = entry?.thinking?.efforts ?? [];
     const expected = entry && entry.reasoning !== false && (efforts.length || auto) ? ["off", ...(auto ? ["auto"] : []), ...efforts] : [];
-    const shown = await page.evaluate(() => Array.from(document.querySelectorAll("[data-testid='model-thinking'] button")).map((b) => b.getAttribute("data-value")));
+    const shown = await page.evaluate(() => Array.from(document.querySelectorAll("[data-testid='model-thinking'] [role='radio']"), (segment) => segment.getAttribute("data-value")));
     check("the thinking segments are exactly the chosen model's own ladder", !!entry && JSON.stringify(shown) === JSON.stringify(expected), JSON.stringify({ model: chosen.id, expected, shown }));
-    // Six segments share one phone-width row; a label that does not fit is cut off.
-    const clipped = await page.evaluate(() => Array.from(document.querySelectorAll("[data-testid='model-thinking'] button")).filter((b) => b.scrollWidth > b.clientWidth).map((b) => b.textContent));
+    // The full ladder shares one phone-width row; a label that does not fit is cut off.
+    const clipped = await page.evaluate(() => Array.from(document.querySelectorAll("[data-testid='model-thinking'] [role='radio']")).filter((segment) => segment.scrollWidth > segment.clientWidth).map((segment) => segment.textContent));
     check("no thinking segment clips its label", clipped.length === 0, JSON.stringify({ model: chosen.id, clipped }));
   }
   const high = await page.evaluate(() => {
