@@ -200,6 +200,20 @@ async function mountChat(t) {
   const dom = createDomFixture(chatCode), w = dom.window, { act, store } = w.fixture;
   w.HTMLElement.prototype.scrollIntoView = () => {};
   w.HTMLElement.prototype.getAnimations = () => [];
+  // A slow transcript test can outlast the workspace warmup. Serve just its
+  // read-only requests; keep every other request subject to the network guard.
+  const workspace = new Map([
+    ["/api/tree", { ok: true, rows: [], total: 0 }],
+    ["/api/agents", { agents: [] }],
+    ["/api/agents/roster", { ok: true, agents: [], connectionId: "synthetic" }],
+  ]);
+  const denyFetch = w.fetch;
+  w.fetch = (input, ...args) => {
+    const url = new URL(input, w.location.href);
+    const body = url.origin === w.location.origin && url.searchParams.get("session") === "/synthetic/run"
+      && (args[0]?.method ?? "GET") === "GET" ? workspace.get(url.pathname) : undefined;
+    return body ? Promise.resolve(Response.json(body)) : denyFetch(input, ...args);
+  };
   let mounted;
   await act(async () => { mounted = w.fixture.mount(); });
   t.after(async () => { try { await act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
