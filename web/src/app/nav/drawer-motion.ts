@@ -8,6 +8,16 @@ import { springFrames as sharedSpringFrames } from "../ui/motion";
 const SPRING = { stiffness: 1500, dampingRatio: 0.9 };
 /** DeepSeek im3: velocityThreshold = 326dp/s. A CSS px is a dp, so 0.326 px/ms. */
 export const FLICK_VELOCITY = 0.326;
+/** ChatGPT 1.2026.328 NovaSidebar (m571.java): critically damped spring(1.0, 440.0). */
+export const NOVA_SPRING = { stiffness: 440, dampingRatio: 1 };
+/** ChatGPT 1.2026.328 CollapsibleSidebarLayout (c571.d): velocityThreshold = 500dp/s. */
+export const NOVA_FLICK_VELOCITY = 0.5;
+/** ChatGPT 1.2026.328 NovaSidebarContent (our0.java / t481.x): 150dp content glide distance. */
+export const NOVA_CONTENT_SHIFT = 150;
+/** ChatGPT 1.2026.328 NovaSidebarContent (j7m1.java): 8dp unblur on list, 6dp on actions. */
+export const NOVA_CONTENT_BLUR = 8;
+/** ChatGPT 1.2026.328 SidebarContentWithEffects (e8a.java): chat scales down 5% behind glass. */
+export const NOVA_BG_SCALE = 0.05;
 /** Only the last 100ms of the finger's path says where it is going. */
 const VELOCITY_WINDOW_MS = 100;
 // Stop once the panel is within half a pixel and creeping slower than that
@@ -15,6 +25,7 @@ const VELOCITY_WINDOW_MS = 100;
 // The sampling itself lives in ../ui/motion so the sheets, menus and bars share
 // one integrator.
 const REST = { frameMs: 4, maxMs: 600, restDistance: 0.5, restVelocity: 20 };
+const NOVA_REST = { frameMs: 4, maxMs: 700, restDistance: 0.4, restVelocity: 12 };
 
 /**
  * Finger velocity in px/ms: the least-squares slope of x over the samples in
@@ -52,4 +63,15 @@ export function drawerTarget(px: number, width: number, velocity: number): numbe
  */
 export function springFrames(from: number, to: number, velocity: number): { ms: number; x: number }[] {
   return sharedSpringFrames(from, to, velocity, SPRING, REST);
+}
+
+/** ChatGPT NovaSidebar anchor decision: 500dp/s flick threshold, else half distance (eg3 case 25). */
+export function novaDrawerTarget(px: number, width: number, velocity: number): number {
+  if (Math.abs(velocity) >= NOVA_FLICK_VELOCITY) return velocity > 0 ? width : 0;
+  return px >= width / 2 ? width : 0;
+}
+
+/** Sampled frames for ChatGPT NovaSidebar's critically-damped spring (k=440, zeta=1.0). */
+export function novaSpringFrames(from: number, to: number, velocity: number): { ms: number; x: number }[] {
+  return sharedSpringFrames(from, to, velocity, NOVA_SPRING, NOVA_REST);
 }

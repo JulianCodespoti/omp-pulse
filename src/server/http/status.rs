@@ -104,7 +104,14 @@ pub(super) async fn health(
 /// unreadable or schema-drifted database is intentionally indistinguishable
 /// from an empty history so opening the picker can never break the daemon.
 pub(super) async fn model_usage(State(state): State<Arc<AppState>>) -> Response {
-    let models = crate::sessions::model_usage::recent_model_keys(&state.cfg.sessions_root);
+    let models = tokio::task::spawn_blocking(move || {
+        crate::sessions::model_usage::recent_model_keys(
+            &state.cfg.sessions_root,
+            state.cfg.paths.omp_sessions_root.as_deref().ok(),
+        )
+    })
+    .await
+    .unwrap_or_default();
     ok(json!({ "ok": true, "models": models }))
 }
 

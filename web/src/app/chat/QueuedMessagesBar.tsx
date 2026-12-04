@@ -85,9 +85,16 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
     ...(collapseDelivered ? [{ kind: "summary" as const, key: "summary\u0000delivered", count: deliveredCount }] : []),
     ...visible.filter(entry => !collapseDelivered || showDelivered || !isDelivered(entry))
       .map((entry) => ({ kind: "outbox" as const, text: entry.text, key: `outbox\u0000${entry.commandId}`, entry })),
+    // The owner marks messages it has taken out of the queue with a taken- ID.
     ...[
-      ...queued.steering.map((text, index) => ({ kind: "steering" as const, text, taken: queued.liveSteered === null || index < queued.liveSteered, itemId: queued.steeringIds?.[index] })),
-      ...queued.followUp.map((text, index) => ({ kind: "followUp" as const, text, taken: false, itemId: queued.followUpIds?.[index] })),
+      ...queued.steering.map((text, index) => {
+        const itemId = queued.steeringIds?.[index];
+        return { kind: "steering" as const, text, taken: queued.liveSteered === null || index < queued.liveSteered || itemId?.startsWith("taken-") === true, itemId };
+      }),
+      ...queued.followUp.map((text, index) => {
+        const itemId = queued.followUpIds?.[index];
+        return { kind: "followUp" as const, text, taken: itemId?.startsWith("taken-") === true, itemId };
+      }),
     ].map((row) => {
       // Exact owner IDs survive duplicate neighbours leaving the queue.
       const id = `${row.kind}\u0000${row.taken ? "taken" : "held"}\u0000${row.itemId ?? row.text}`;
@@ -213,6 +220,8 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
               );
             }
             const actions = row.kind === "outbox" ? outboxActions(row.entry, row.key) : queueActions(row);
+            // A bad steering count does not prove delivery; an explicit taken ID does.
+            const steeringUnknown = row.kind === "steering" && queued.liveSteered === null && row.itemId?.startsWith("taken-") !== true;
             const busy = busyKeys.has(row.key);
             const outcome = row.kind === "outbox" ? turnOutcome(row.entry) : null;
             const recovery = row.kind === "outbox" && row.entry.state === "failed"
@@ -244,8 +253,8 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
                   </span>
                 ) : null}
                 {row.kind !== "outbox" && (row.taken || !row.itemId) ? (
-                  <span role="status" title={row.taken && queued.liveSteered !== null ? "OMP has taken this instruction into the active response. This does not confirm the provider has acted on it." : undefined} className="shrink-0 text-meta text-muted-foreground">
-                    {queued.liveSteered === null ? "Queue state unavailable" : row.taken ? "Taken into response" : "Queue actions unavailable"}
+                  <span role="status" title={row.taken && !steeringUnknown ? "OMP has taken this message out of the queue. This does not confirm the provider has acted on it." : undefined} className="shrink-0 text-meta text-muted-foreground">
+                    {steeringUnknown ? "Queue state unavailable" : row.taken ? "Taken into response" : "Queue actions unavailable"}
                   </span>
                 ) : null}
                 {row.kind === "outbox" ? (

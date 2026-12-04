@@ -117,7 +117,8 @@ export function pageShim(cfg) {
       connectLaptop: json({ ok: true }),
       prepare() {},
       grant() {},
-      providers: json([]),
+      providersStart() {},
+      providersPoll: json({ running: false, raw: "[]" }),
       loginStart() {}, loginInput() {}, loginCancel() {},
       loginState: json({}),
     };

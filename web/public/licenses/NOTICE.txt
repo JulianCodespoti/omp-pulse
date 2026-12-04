@@ -11,6 +11,8 @@ lobe-icons-MIT.txt  Model maker logos in providers/, from LobeHub's lobe-icons,
                     MIT, Copyright (c) 2023 LobeHub. providers/xiaomi.svg is from
                     Simple Icons (CC0-1.0). The logos are trademarks of their
                     owners and identify which company makes a model.
+omp-MIT.txt         Form handling adapted from Oh My Pi
+                    (https://github.com/can1357/oh-my-pi), MIT.
 shadcn-ui-MIT.txt   UI primitives generated with shadcn/ui, MIT, Copyright (c)
                     2023 shadcn.
 Apache-2.0.txt      Apache License 2.0, covering AI Elements (Copyright 2023

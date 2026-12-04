@@ -7,12 +7,11 @@ always ships the version it speaks to and an edit here needs a Rust rebuild.
 
 ## `omp-pulse-child.ts`: inside the daemon's own children
 
-Phone-only parity with the omp TUI for the `omp --mode rpc-ui` children the
-daemon spawns. omp's RPC protocol has no plan mode, no in-place tree navigation,
-no entry labels and no `!!` (bash kept out of the model's context); this
-extension exposes each as a slash command the daemon sends as an RPC `prompt`
-(`/pulse-plan`, `/pulse-goto`, `/pulse-label`, `/pulse-bash`) and replies
-through `setStatus` UI frames that the daemon intercepts and never forwards.
+Phone controls for the omp children the daemon spawns with `--mode rpc-ui`.
+Across omp 18 and 19, the daemon sends plan controls, tree navigation, entry
+labels and user shell commands as RPC `prompt` slash commands (`/pulse-plan`,
+`/pulse-goto`, `/pulse-label`, `/pulse-bash`). The extension replies through
+`setStatus` frames that the daemon intercepts and never forwards.
 
 - Embedded by `src/omp/child/extension.rs`, which writes it to
   `<state_dir>/child-extension/` (atomically, versioned per build) and passes it

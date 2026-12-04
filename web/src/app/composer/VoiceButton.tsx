@@ -43,7 +43,7 @@ export function VoiceButton({ dictation }: { dictation: UseDictationReturn }) {
       onClick={() => void dictation.start()}
       className="text-foreground"
     >
-      <MicIcon aria-hidden strokeWidth={2} />
+      <MicIcon aria-hidden strokeWidth={1.75} />
     </Button>
   );
 }

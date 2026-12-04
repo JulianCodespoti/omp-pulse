@@ -38,7 +38,7 @@ test('away from the live edge: one 44px round Down at the right edge, and no Up'
   // Centred, it sat over a message's own action row and hid its copy/read-aloud controls.
   assert.ok(nav.className.includes('justify-end')&&nav.className.includes('pr-4'),'Down sits at the right, clear of the action row');
   assert.equal(f.el('jump-prev'),null,'message stepping is gone; the Timeline goes back');
-  for(const cls of ['rounded-full','bg-surface-2','size-11'])assert.ok(down.className.includes(cls),cls);
+  for(const cls of ['rounded-full','glass-pill','size-11'])assert.ok(down.className.includes(cls),cls);
   assert.equal(down.tabIndex,0);
   assert.equal(down.getAttribute('aria-label'),'Jump to latest','no message below: down means latest');
 });

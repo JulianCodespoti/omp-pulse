@@ -835,7 +835,7 @@ pub async fn open_in_herdr(
 async fn close_owner(state: &Arc<AppState>, session: &str) -> Result<(), Refusal> {
     let mut owners: Vec<_> = crate::omp::desktop::owners(session)
         .into_iter()
-        .filter(|owner| !process_exited(owner.pid))
+        .filter(|owner| !owner.exited())
         .collect();
     if owners.is_empty() {
         return Err(refusal(
@@ -850,6 +850,12 @@ async fn close_owner(state: &Arc<AppState>, session: &str) -> Result<(), Refusal
         ));
     }
     let owner = owners.pop().expect("one owner checked above");
+    if !owner.verified_running() {
+        return Err(refusal(
+            "owner_unverified",
+            "The original omp process could not be verified. Nothing was closed.",
+        ));
+    }
     if !owner.has("close_if_idle") {
         return Err(refusal(
             "extension_unsupported",
@@ -857,9 +863,9 @@ async fn close_owner(state: &Arc<AppState>, session: &str) -> Result<(), Refusal
         ));
     }
 
-    if let Some(foreign) = crate::authority::guard::foreign_session_owner(session, &[])
-        && foreign.pid != owner.pid
-    {
+    // The guard returns its first match: exclude the proven link owner so
+    // that its argv, open file or sidecar cannot hide a second writer.
+    if let Some(foreign) = crate::authority::guard::foreign_session_owner(session, &[owner.pid]) {
         return Err(refusal(
             "owner_ambiguous",
             format!(
@@ -868,9 +874,7 @@ async fn close_owner(state: &Arc<AppState>, session: &str) -> Result<(), Refusal
             ),
         ));
     }
-    let response = crate::omp::desktop::call(session, owner.pid, "close_if_idle", json!({}))
-    .await
-    .map_err(|e| {
+    let response = owner.close_if_idle(session).await.map_err(|e| {
         refusal(
             "close_unconfirmed",
             format!(
@@ -894,7 +898,7 @@ async fn close_owner(state: &Arc<AppState>, session: &str) -> Result<(), Refusal
                 .to_string(),
         ));
     }
-    if !wait_until(OWNER_EXIT_TIMEOUT, || process_exited(owner.pid)).await {
+    if !wait_until(OWNER_EXIT_TIMEOUT, || owner.exited()).await {
         return Err(refusal(
             "shutdown_timeout",
             "The computer accepted a graceful close request, but its original omp process is still running. It was not killed; wait for it to finish, then try again.",

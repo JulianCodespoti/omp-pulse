@@ -2,6 +2,7 @@ import type { UiMessage } from "../domain/messages";
 import { ownsLocalSend } from "../domain/local-send-provenance";
 import type { QueuedPrompt } from "./offline-queue";
 import type { QueuedMessages } from "./omp-store";
+import { heldQueueCounts } from "./held-echo-presentation";
 import { turnOutcome } from "./receipt-outcome";
 
 export function isPendingIntent(entry: QueuedPrompt): boolean {
@@ -75,11 +76,7 @@ export function projectPendingIntents(
   if (!scope || !sessionPath) return { messages, pending: [], localEntries };
   const scoped = entries.filter(entry => entry.sessionPath === sessionPath);
   const canonical = mode === "native" ? canonicalIntents(messages, scoped, clockShift) : new Set<string>();
-  const held = new Map<string, number>();
-  if (mode === "native" && queued) {
-    const steering = queued.liveSteered ? queued.steering.slice(queued.liveSteered) : queued.steering;
-    for (const text of [...steering, ...queued.followUp]) held.set(text.trim(), (held.get(text.trim()) ?? 0) + 1);
-  }
+  const held = mode === "native" && queued ? heldQueueCounts(queued) : new Map<string, number>();
   const heldIds = new Set<string>();
   for (const entry of scoped) {
     if (entry.state !== "accepted" && entry.state !== "received" && entry.state !== "running") continue;

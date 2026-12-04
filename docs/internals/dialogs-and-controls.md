@@ -27,10 +27,10 @@ it: a phone answer (sent as the
 `answer_dialog` request, which skips the operation queue) dismisses the terminal
 dialog through its abort signal, a terminal answer withdraws the phone's copy
 with a `cancel`, and a phone dismissal resolves the dialog as cancelled (a
-denial for an approval). Every hello re-offers the open dialogs under fresh ids,
-and a closed link withdraws them, so a phone never answers a dialog no omp is
-showing. An extension older than the link speaks no WebSocket and is not linked
-at all; its dialogs stay in the terminal.
+denial for an approval). On reconnect the owner re-offers its open dialogs.
+Pulse keeps the phone's request identity and draft for the same verified owner
+and dialog. Explicit closure or a different owner retires the old request.
+An older extension that cannot link keeps its dialogs in the terminal.
 
 **Phone-driven sessions.** The daemon's own child runs `omp --mode rpc-ui` and speaks
 `extension_ui_request` / `extension_ui_response`. `rpc-ui`, not `rpc`: only it sets
@@ -113,6 +113,12 @@ name, or `cancelled: true`. A rejected field value does not reserve a child
 pipe write, so the phone can correct it. Push notifications use the first
 question, and reconnects replay the same questions with the remaining timeout.
 
+For a saved form, the session list and notifications use the first named
+field's prompt rather than the form's introduction. Without a live dialog,
+Pulse can show what is waiting but cannot submit the form. Open the linked
+session or answer in the terminal instead. Pulse never types form answers into
+the terminal.
+
 The native terminal can attach images to option notes, but omp 19.1's RPC
 form result only reads `data`; it does not accept notes or image attachments.
 
@@ -181,10 +187,9 @@ the configuration file and entry when omp reports an invalid rule.
 
 ## Phone controls in the child
 
-omp's RPC protocol has no plan mode, no in-place tree move, no entry labels and no
-way to keep a shell command out of the model's context (`bash` calls `executeBash`
-with the command alone). The TUI does all four through internals it owns, so the
-phone could not, and its old `/plan` row sent the literal text to the model.
+The Android-pinned omp does not expose plan mode, in-place tree moves, entry
+labels or shell commands excluded from model context over native RPC. Pulse
+uses the owner's extension for those controls across supported versions.
 
 Every child the daemon spawns (`child_args` in `src/omp/child.rs`) therefore loads
 one more extension with `-e`: `extensions/omp-pulse-child.ts`, embedded in the binary
@@ -245,9 +250,11 @@ What each control uses (tree navigation verified with omp 18.10.4):
   - Entering plan mode follows the TUI's `#enterPlanMode`: the goal guard,
     `setPlanModeState`, the built-in `write` added to the active tools, a
     plan-proposal handler, a steer of the plan context when mid-turn, and a
-    `mode_change` `plan` entry. Leaving restores the saved tool presentation and
-    appends `mode_change` `none`; a mid-turn exit aborts the turn the way the TUI
-    does. omp 19.1 replaced `xd://` tool devices with tool commands: the extension
+    `mode_change` `plan` entry. If the plan role changes model or thinking
+    effort, the entry records the previous settings so they can be restored even
+    after reopening the conversation. Leaving restores the tool layout, appends
+    `mode_change` `none` and aborts a running turn as the TUI does. omp 19.1
+    replaced `xd://` tool devices with tool commands: the extension
     reads the mounted set from `getMountedToolCommandNames()` there and from
     `getMountedXdevToolNames()` on 18.22, and the model proposes through omp's
     `propose` command (inside `bash` when bash is active, a top-level tool

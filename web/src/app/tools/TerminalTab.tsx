@@ -41,9 +41,10 @@ const CONNECTION_LINE: Record<ConnectionState, { tone: StatusTone; text: string 
   closed: { tone: "danger", text: "Not connected. Commands can’t run" },
 };
 
-/** One quiet line saying whether a command can reach the computer. */
-function ConnectionLine({ store }: { store: OmpStoreApi }): JSX.Element {
+/** One quiet line saying when a command cannot reach the computer. Hidden while connected. */
+function ConnectionLine({ store }: { store: OmpStoreApi }): JSX.Element | null {
   const state = useStoreValue(store, (s) => s.connection);
+  if (state === "open") return null;
   const line = CONNECTION_LINE[state];
   return (
     <p data-testid="terminal-connection" data-state={state} role="status" className="flex items-center gap-2 text-meta text-muted-foreground">
@@ -330,12 +331,7 @@ export function TerminalTab({ sessionPath, active }: { sessionPath: string; acti
           ) : null}
           {output ? (
             <section className="flex min-w-0 flex-col gap-2" data-testid="bash-output">
-              <div
-                className={cn(
-                  "overflow-hidden rounded-lg border bg-surface-1",
-                  failed ? "border-danger/35" : "border-success/30",
-                )}
-              >
+              <div className="overflow-hidden rounded-lg border border-hairline bg-surface-1">
                 <div className="flex min-w-0 items-center justify-between gap-2 border-b border-hairline bg-surface-2 px-3 py-2 font-mono text-code">
                   <span className="min-w-0 flex-1 truncate text-foreground">$ {output.command}</span>
                   {failed ? (
@@ -373,8 +369,8 @@ export function TerminalTab({ sessionPath, active }: { sessionPath: string; acti
           {!output && !running && !error && recent.length === 0 ? (
             <EmptyState
               icon={<SquareTerminalIcon />}
-              title="Run a command"
-              description="Runs in this session’s folder on your computer, without asking the agent."
+              title="Session shell"
+              description="Runs in this project folder without interrupting the agent."
             />
           ) : null}
         </div>

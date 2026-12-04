@@ -342,7 +342,7 @@ const DIFF_ROW_CLASS: Record<DiffRowKind, string> = {
 const DIFF_GUTTER: Record<DiffRowKind, string> = { file: " ", hunk: " ", add: "+", del: "−", context: " ", meta: " " };
 const DIFF_GUTTER_CLASS: Partial<Record<DiffRowKind, string>> = {
   add: "font-medium text-success",
-  del: "font-medium text-danger-text",
+  del: "font-medium text-danger",
 };
 
 function renderDiffRows(rows: DiffRow[]): React.ReactNode[] {

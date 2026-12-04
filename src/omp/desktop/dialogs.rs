@@ -11,9 +11,12 @@
 //! answers first wins, and the owner withdraws the request with a `cancel`
 //! frame. What is kept here is only what a newly attached phone must be
 //! shown and what a reply is checked against.
+//! An owner may re-key its wire id on hello. During reconnect grace, the
+//! owner's stable dialog key keeps the phone's id (and any draft) unchanged.
 
 use serde_json::{Value, json};
 
+use super::AnswerError;
 use crate::omp::ui_dialog::{self, PendingDialog};
 
 /// The owner's extension holds the same bound; past it a dialog stays in the
@@ -23,7 +26,56 @@ const MAX_PENDING: usize = 64;
 #[derive(Default)]
 pub(super) struct Dialogs {
     /// Oldest first: omp shows one dialog at a time, in this order.
-    pending: Vec<PendingDialog>,
+    pending: Vec<Dialog>,
+}
+
+struct Dialog {
+    request: PendingDialog,
+    /// Only stored when it differs from the phone's id.
+    key: Option<String>,
+    wire_id: Option<String>,
+}
+
+impl Dialog {
+    fn open(frame: &Value, key: &str, now_ms: u64) -> Option<Self> {
+        let mut request = PendingDialog::open(frame, now_ms)?;
+        let key = (key != request.id()).then(|| key.to_owned());
+        if let Some(fields) = request.payload_mut().as_object_mut() {
+            fields.remove("dialogKey");
+        }
+        Some(Self {
+            request,
+            key,
+            wire_id: None,
+        })
+    }
+
+    fn key(&self) -> &str {
+        self.key.as_deref().unwrap_or_else(|| self.request.id())
+    }
+
+    fn wire_id(&self) -> &str {
+        self.wire_id.as_deref().unwrap_or_else(|| self.request.id())
+    }
+
+    fn cancel(self) -> Value {
+        let id = self.request.id();
+        ui_dialog::forget_partial(id);
+        cancel_frame(id)
+    }
+}
+
+fn identifiers(frame: &Value) -> Option<(&str, &str)> {
+    let id = frame
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())?;
+    let key = frame
+        .get("dialogKey")
+        .and_then(Value::as_str)
+        .filter(|key| !key.is_empty())
+        .unwrap_or(id);
+    Some((id, key))
 }
 
 /// Whether an owner frame is about a dialog this module may hold. A `cancel`
@@ -48,45 +100,88 @@ impl Dialogs {
 
     /// Every pending request as stored, for checking a reply against.
     pub(super) fn stored(&self) -> Vec<Value> {
-        self.pending.iter().map(|d| d.payload().clone()).collect()
+        self.pending
+            .iter()
+            .map(|d| d.request.payload().clone())
+            .collect()
     }
 
     /// Every pending request for a phone that just attached, oldest first.
     pub(super) fn replay(&self, now_ms: u64) -> Vec<Value> {
-        self.pending.iter().map(|d| d.replay(now_ms)).collect()
+        self.pending
+            .iter()
+            .map(|d| d.request.replay(now_ms))
+            .collect()
     }
 
     /// Take a request the owner raised. Returns what the phone should be
     /// sent, or `None` when it is not offered to the phone.
     pub(super) fn open(&mut self, frame: &Value, now_ms: u64) -> Option<Value> {
-        let dialog = PendingDialog::open(frame, now_ms)?;
-        if self.pending.len() >= MAX_PENDING || self.pending.iter().any(|d| d.id() == dialog.id()) {
+        let (id, key) = identifiers(frame)?;
+        if self.pending.len() >= MAX_PENDING || self.has_owner_dialog(id, key) {
             return None;
         }
-        let request = dialog.payload().clone();
+        let dialog = Dialog::open(frame, key, now_ms)?;
+        let request = dialog.request.payload().clone();
         self.pending.push(dialog);
         Some(request)
     }
 
-    /// The owner withdrew `target`: it was answered, cancelled or timed out.
-    /// False when no dialog here has that id.
-    pub(super) fn close(&mut self, target: &str) -> bool {
-        let before = self.pending.len();
-        self.pending.retain(|d| d.id() != target);
-        ui_dialog::forget_partial(target);
-        self.pending.len() != before
+    pub(super) fn contains(&self, phone_id: &str) -> bool {
+        self.pending.iter().any(|d| d.request.id() == phone_id)
+    }
+
+    fn has_owner_dialog(&self, id: &str, key: &str) -> bool {
+        self.pending
+            .iter()
+            .any(|d| d.wire_id() == id || d.key() == key)
+    }
+
+    /// A hello is the owner's exact pending set, not a second source. Keep
+    /// matching questions and their deadlines; retire ones that settled
+    /// while the socket was down. The caller has already proved continuity.
+    pub(super) fn reconcile(&mut self, reported: &Value, now_ms: u64) -> Vec<Value> {
+        let mut old = std::mem::take(&mut self.pending);
+        for frame in reported.as_array().into_iter().flatten().take(MAX_PENDING) {
+            let Some((id, key)) = identifiers(frame) else {
+                continue;
+            };
+            if self.has_owner_dialog(id, key) {
+                continue;
+            }
+            if let Some(index) = old.iter().position(|d| d.key() == key) {
+                let mut dialog = old.swap_remove(index);
+                dialog.wire_id = (dialog.request.id() != id).then(|| id.to_owned());
+                self.pending.push(dialog);
+            } else if let Some(dialog) = Dialog::open(frame, key, now_ms) {
+                self.pending.push(dialog);
+            }
+        }
+        old.into_iter().map(Dialog::cancel).collect()
+    }
+
+    /// Translate the owner's withdrawal to the id the phone knows. False
+    /// when the owner cancelled something other than a pending dialog.
+    pub(super) fn close(&mut self, frame: &mut Value) -> bool {
+        let Some(target) = frame.get("targetId").and_then(Value::as_str) else {
+            return false;
+        };
+        let Some(index) = self.pending.iter().position(|d| d.wire_id() == target) else {
+            return false;
+        };
+        let dialog = self.pending.remove(index);
+        let id = dialog.request.id();
+        ui_dialog::forget_partial(id);
+        if id != target {
+            frame["targetId"] = json!(id);
+        }
+        true
     }
 
     /// Drop everything, returning the frames that close each dialog on the
     /// phone: the owner that raised them is gone or has moved on.
     pub(super) fn withdraw_all(&mut self) -> Vec<Value> {
-        self.pending
-            .drain(..)
-            .map(|d| {
-                ui_dialog::forget_partial(d.id());
-                cancel_frame(d.id())
-            })
-            .collect()
+        self.pending.drain(..).map(Dialog::cancel).collect()
     }
 
     /// What to send the owner for `reply`, a response `ui_dialog` already
@@ -95,16 +190,22 @@ impl Dialogs {
     /// # Errors
     ///
     /// The dialog is gone, or the answers do not fit the form behind it.
-    pub(super) fn owner_response(&self, reply: &Value) -> Result<Value, String> {
+    pub(super) fn owner_response(&self, reply: &Value) -> Result<Value, AnswerError> {
         let id = reply.get("id").and_then(Value::as_str);
         let dialog = self
             .pending
             .iter()
-            .find(|d| Some(d.id()) == id)
-            .ok_or_else(|| "that question is no longer waiting".to_string())?;
-        dialog
+            .find(|d| Some(d.request.id()) == id)
+            .ok_or_else(AnswerError::gone)?;
+        let mut response = dialog
+            .request
             .owner_response(reply)
-            .map(std::borrow::Cow::into_owned)
+            .map_err(AnswerError::Invalid)?
+            .into_owned();
+        if let Some(wire_id) = &dialog.wire_id {
+            response["id"] = json!(wire_id);
+        }
+        Ok(response)
     }
 }
 
@@ -132,8 +233,10 @@ mod tests {
                 "type": "extension_ui_request", "id": "d1", "method": "ask", "timeout": 60_000,
                 "questions": [
                     {"id": "q0", "question": "Database?", "multi": false, "recommended": 0,
-                     "options": [{"label": "SQLite"}, {"label": "Postgres"}]},
-                    {"id": "q1", "question": "Notes", "multi": true, "options": []},
+                     "options": [{"label": "SQLite"}, {"label": "Postgres"}],
+                     "form": {"required": false, "allowCustom": true, "initialOptions": [0]}},
+                    {"id": "q1", "question": "Notes", "multi": false, "options": [],
+                     "form": {"required": false, "allowCustom": true, "multiline": true}},
                 ],
             })
         );
@@ -160,6 +263,58 @@ mod tests {
     }
 
     #[test]
+    fn native_form_defaults_are_draft_only_and_submission_preserves_its_data_shape() {
+        let request = json!({
+            "id": "mixed", "type": "extension_ui_request", "method": "form",
+            "html": r#"<form>
+              <label>Region <select name=region><option disabled>Hidden</option><option>East</option><option selected>West</option></select></label>
+              <fieldset><legend>Targets</legend><label><input name=targets type=checkbox required> Core</label><label><input name=targets type=checkbox value=edge checked> Edge</label></fieldset>
+              <label>Notes<textarea name=notes>
+ line 1 &amp; two
+ &lt;line 2&gt; </textarea></label>
+              <label>Token<input name=token type=password value=private-default></label>
+              <booldeck no=Keep><card name=archive><p>Archive it?</p></card></booldeck>
+            </form>"#,
+        });
+        let mut dialogs = Dialogs::default();
+        let shown = dialogs.open(&request, 1_000).unwrap();
+        let questions = shown["questions"].as_array().unwrap();
+        assert_eq!(
+            questions[0]["form"],
+            json!({"required": false, "allowCustom": false, "initialOptions": [1]}),
+        );
+        assert_eq!(
+            questions[1]["form"],
+            json!({"required": true, "allowCustom": true, "initialOptions": [1]}),
+        );
+        let notes = " line 1 & two\n <line 2> ";
+        assert_eq!(questions[2]["form"]["initialText"], notes);
+        assert_eq!(questions[2]["form"]["multiline"], true);
+        assert_eq!(questions[3]["form"]["secret"], true);
+        assert!(!shown.to_string().contains("private-default"));
+        assert_eq!(questions[4]["question"], "Archive it?");
+
+        let mut answers = json!({"answers": [
+            {"id": "q0", "selectedOptions": []},
+            {"id": "q1", "selectedOptions": []},
+            {"id": "q2", "customInput": notes},
+            {"id": "q3", "customInput": "edited-secret"},
+            {"id": "q4", "selectedOptions": ["Keep"]},
+        ]});
+        assert!(
+            ui_dialog::reply_frame(&shown, &answers).is_err(),
+            "required checkbox group"
+        );
+        answers["answers"][1]["selectedOptions"] = json!(["Edge"]);
+        let reply = ui_dialog::reply_frame(&shown, &answers).unwrap();
+        assert_eq!(
+            dialogs.owner_response(&reply).unwrap()["data"],
+            json!({"targets": ["edge"], "notes": notes, "token": "edited-secret", "archive": false}),
+            "a cleared optional default is not submitted on behalf of the phone",
+        );
+    }
+
+    #[test]
     fn a_replay_counts_down_and_a_withdrawn_dialog_is_forgotten() {
         let mut dialogs = Dialogs::default();
         let select = json!({
@@ -172,8 +327,8 @@ mod tests {
         let reply = json!({"type": "extension_ui_response", "id": "s1", "value": "A"});
         assert_eq!(dialogs.owner_response(&reply), Ok(reply.clone()));
 
-        assert!(dialogs.close("s1"));
-        assert!(!dialogs.close("s1"));
+        assert!(dialogs.close(&mut cancel_frame("s1")));
+        assert!(!dialogs.close(&mut cancel_frame("s1")));
         assert!(dialogs.is_empty());
         assert!(dialogs.owner_response(&reply).is_err());
 
@@ -188,6 +343,46 @@ mod tests {
             ]
         );
         assert!(dialogs.is_empty());
+    }
+
+    #[test]
+    fn reconnect_keeps_the_public_id_and_deadline_but_routes_to_the_new_wire_id() {
+        let mut dialogs = Dialogs::default();
+        let form = form_request();
+        dialogs.open(&form, 1_000).unwrap();
+        let mut approval = json!({"id": "old", "method": "confirm", "title": "Approve?"});
+        dialogs.open(&approval, 1_010).unwrap();
+
+        let mut reoffered = form;
+        reoffered["id"] = json!("d1-reconnected");
+        reoffered["dialogKey"] = json!("d1");
+        approval["id"] = json!("new");
+        let cancelled = dialogs.reconcile(&json!([reoffered, approval]), 3_000);
+        assert_eq!(cancelled, [cancel_frame("old")]);
+        let replayed = dialogs.replay(4_000);
+        assert_eq!(replayed.len(), 2);
+        assert_eq!(replayed[0]["id"], "d1");
+        assert_eq!(replayed[0]["timeout"], 57_000);
+        assert!(replayed[0].get("dialogKey").is_none());
+
+        let reply = ui_dialog::reply_frame(
+            &replayed[0],
+            &json!({"answers": [
+                {"id": "q0", "selectedOptions": ["Postgres"]},
+                {"id": "q1", "customInput": "use pgbouncer"},
+            ]}),
+        )
+        .unwrap();
+        let native = dialogs.owner_response(&reply).unwrap();
+        assert_eq!(native["id"], "d1-reconnected");
+        assert_eq!(
+            native["data"],
+            json!({"db": "pg", "notes": "use pgbouncer"})
+        );
+        let mut withdrawal = cancel_frame("d1-reconnected");
+        assert!(dialogs.close(&mut withdrawal));
+        assert_eq!(withdrawal["targetId"], "d1");
+        assert_eq!(dialogs.owner_response(&reply), Err(AnswerError::gone()));
     }
 
     #[test]

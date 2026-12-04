@@ -51,7 +51,7 @@ public final class PulseWidget extends AppWidgetProvider {
     private static final String OFFLINE = "offline";
     /** Unpaired, or the daemon refused the token: either way the fix is to open the app. */
     private static final String AUTH = "auth";
-    private static final int FETCH = 5;
+    private static final int FETCH = 15;
     private static final int MAX_ROWS = 3;
     private static final int MAX_BODY = 1 << 20;
 
@@ -195,17 +195,39 @@ public final class PulseWidget extends AppWidgetProvider {
         }
     }
 
-    /** Listing rows (web/src/domain/protocol.ts OmpSessionSummary) to the few fields drawn. */
+    /**
+     * Listing rows (web/src/domain/protocol.ts OmpSessionSummary) to the top
+     * three drawn, triaged so Needs-you and Running chats always surface above
+     * idle ones on the home screen.
+     */
     private static JSONArray rowsFrom(JSONArray sessions) throws Exception {
-        JSONArray rows = new JSONArray();
-        for (int i = 0; sessions != null && i < sessions.length() && rows.length() < MAX_ROWS; i++) {
+        java.util.List<JSONObject> parsed = new java.util.ArrayList<>();
+        for (int i = 0; sessions != null && i < sessions.length(); i++) {
             JSONObject session = sessions.optJSONObject(i);
             String path = session == null ? "" : session.optString("path", "");
             if (path.isEmpty()) continue;
-            rows.put(new JSONObject().put("path", path).put("title", titleOf(session))
-                    .put("state", stateOf(session)).put("at", session.optLong("activeAt", session.optLong("mtime", 0))));
+            parsed.add(new JSONObject()
+                    .put("path", path)
+                    .put("title", titleOf(session))
+                    .put("state", stateOf(session))
+                    .put("at", session.optLong("activeAt", session.optLong("mtime", 0))));
+        }
+        parsed.sort((a, b) -> {
+            int rankDiff = stateRank(a.optString("state")) - stateRank(b.optString("state"));
+            if (rankDiff != 0) return rankDiff;
+            return Long.compare(b.optLong("at", 0), a.optLong("at", 0));
+        });
+        JSONArray rows = new JSONArray();
+        for (int i = 0; i < parsed.size() && rows.length() < MAX_ROWS; i++) {
+            rows.put(parsed.get(i));
         }
         return rows;
+    }
+
+    private static int stateRank(String state) {
+        if (NEEDS_INPUT.equals(state)) return 0;
+        if (RUNNING.equals(state)) return 1;
+        return 2;
     }
 
     private static String titleOf(JSONObject session) {
@@ -223,10 +245,11 @@ public final class PulseWidget extends AppWidgetProvider {
 
     /** Mirrors the web's sessionTurn precedence: the canonical record, then the legacy flags. */
     private static String stateOf(JSONObject session) {
-        if (session.has("pendingAsk") && !session.isNull("pendingAsk") || "waiting".equals(session.optString("status"))) {
+        JSONObject authority = session.optJSONObject("sessionState");
+        boolean approval = authority != null && authority.optJSONObject("pendingApproval") != null;
+        if (approval || (session.has("pendingAsk") && !session.isNull("pendingAsk")) || "waiting".equals(session.optString("status"))) {
             return NEEDS_INPUT;
         }
-        JSONObject authority = session.optJSONObject("sessionState");
         boolean running = authority != null
                 ? "running".equals(authority.optString("turn"))
                 : session.optBoolean("running") || "streaming".equals(session.optString("status"));

@@ -13,7 +13,7 @@ import {
   SparklesIcon,
   SquarePenIcon,
 } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { JSX, ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -32,7 +32,7 @@ import type { OmpSessionSummary } from "../../domain/protocol";
 import { DaemonApi } from "../../runtime/rpc-client";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { startVisibleInterval } from "../../runtime/visible-interval";
-import { contextWindowFor, parsePassiveSessionModel, rememberContextWindows, type ConnectionState, type OmpStoreApi } from "../../runtime/omp-store";
+import { contextWindowFor, parsePassiveSessionModel, rememberContextWindows, selectSessionTurn, type ConnectionState, type OmpStoreApi } from "../../runtime/omp-store";
 import { useBackLayer } from "../back-layer";
 import { openSwitcher } from "../nav/panels";
 import { NeedsYouDot } from "../sessions/NeedsYouDot";
@@ -123,6 +123,7 @@ export function SessionHeader({
   // Read from the store, not a prop snapshot: a rename seen in the transcript
   // patches the listing row and the title follows at once.
   const listedSummary = useStoreValue(store, (s) => s.sessions.find((row) => row.path === sessionPath) ?? null);
+  const working = useStoreValue(store, (s) => selectSessionTurn(s, sessionPath ?? "") === "running");
   // A chat missing from the listing (an old or filtered session) still has
   // its own fetched row from the chat screen; the listing row wins when both
   // exist because it is the one patched live.
@@ -217,10 +218,27 @@ export function SessionHeader({
     cost ? `${cost} spent` : null,
   ].filter(Boolean).join(", ");
   const badge = tracking ? workspaceBadge(tracking) : null;
+  const topFadeRef = useRef<HTMLDivElement>(null);
 
-  // ChatGPT's pills, measured: #303030 fill with a 1px ring ~10% lighter, so
-  // they never melt into a user bubble or code block scrolling behind them.
-  const pill = "flex items-center rounded-full bg-surface-2 ring-1 ring-inset ring-white/10 pointer-events-auto";
+  // ChatGPT uu60.java scroll-reactive top elevatedContentGradient: stays
+  // invisible at scrollTop === 0 so the header floats over pure open canvas,
+  // then fades smoothly in over the first 22px of scroll to shield the title.
+  useEffect(() => {
+    const fade = topFadeRef.current;
+    const scroller = fade?.closest("main")?.querySelector<HTMLElement>(".chat-scroll") ?? document.querySelector<HTMLElement>(".chat-scroll");
+    if (!fade || !scroller) return;
+    const update = () => {
+      const alpha = Math.min(1, Math.max(0, (scroller.scrollTop * 2) / 44));
+      fade.style.opacity = String(alpha);
+    };
+    update();
+    scroller.addEventListener("scroll", update, { passive: true });
+    return () => scroller.removeEventListener("scroll", update);
+  }, [sessionPath]);
+
+  // Clear-glass floating pills (ChatGPT 1.2026.328 ControlMaterial): frosted
+  // translucency with a subtle specular edge in Dark and clean glass in Light.
+  const pill = "flex items-center rounded-full glass-pill pointer-events-auto";
   const pillBtn = "relative size-10 shrink-0 rounded-full text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] after:absolute after:-inset-0.5 after:content-[''] motion-reduce:transition-none";
 
   return (
@@ -229,12 +247,22 @@ export function SessionHeader({
     // the pills. The wrapper ignores pointer events; only the pills take taps.
     // The transcript's top padding starts its first line clear of them.
     <div className="pointer-events-none absolute inset-x-0 top-0 z-sticky pt-[env(safe-area-inset-top)]">
-      {/* ChatGPT's top fade, held solid under the title. It used to reach full opacity only at the very
-          top edge, so scrolled text showed through at 20-60% and the title read as part of a message
-          ("Fix double retries on…test"). The band is now opaque for the header row and clears over the
-          32px below it, which is what keeps content from colliding with the heading while it still
-          fades out of view. */}
-      <div aria-hidden className="absolute inset-x-0 top-0 -z-10 h-[calc(env(safe-area-inset-top)+5.5rem)] bg-background" style={{ maskImage: "linear-gradient(to top, #0000 0%, #0000001a 8%, #00000066 16%, #000000d9 28%, #000 36%, #000 100%)" }} />
+      {working ? (
+        <div
+          aria-hidden
+          data-testid="header-working-edge"
+          className="turn-shimmer absolute inset-x-0 top-[env(safe-area-inset-top)] h-[2px]"
+        />
+      ) : null}
+      {/* ChatGPT's scroll-reactive top fade (uu60.java): invisible at scrollTop 0,
+          then opaque under the header row and clearing over the 32px below it so
+          scrolled transcript text dissolves smoothly beneath the title. */}
+      <div
+        ref={topFadeRef}
+        aria-hidden
+        className="absolute inset-x-0 top-0 -z-10 h-[calc(env(safe-area-inset-top)+5.5rem)] bg-background transition-opacity duration-[var(--dur-fast)] motion-reduce:transition-none"
+        style={{ maskImage: "linear-gradient(to top, #0000 0%, #0000001a 8%, #00000066 16%, #000000d9 28%, #000 36%, #000 100%)" }}
+      />
       <header className="relative flex h-14 items-center justify-between gap-1.5 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]">
         <Button
           aria-label="Open sessions"
@@ -254,7 +282,7 @@ export function SessionHeader({
             apart. The pills used to be the only header, so a chat with messages
             named neither. */}
         <h1 data-testid="chat-heading" className="pointer-events-none min-w-0 flex-1 px-1 text-center">
-          <span className="block truncate text-ui font-semibold text-foreground">
+          <span key={title || "empty"} className={cn("block truncate text-ui font-semibold text-foreground", title && "step-crossfade")}>
             {title || (
               <>
                 {/* A blank line keeps the title's height; "Chat" read as the conversation's name. */}
@@ -263,7 +291,7 @@ export function SessionHeader({
               </>
             )}
           </span>
-          {project ? <span data-testid="chat-heading-project" className="mt-0.5 block truncate text-caption font-normal text-muted-foreground">{project}</span> : null}
+          {project ? <span data-testid="chat-heading-project" className="mt-0.5 block truncate text-meta font-normal text-muted-foreground">{project}</span> : null}
         </h1>
         <div className={pill}>
           {onOpenWorkspace ? (
@@ -283,7 +311,7 @@ export function SessionHeader({
                   data-testid="workspace-badge"
                   data-tone={badge.tone}
                   className={cn(
-                    "absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.6875rem] font-semibold leading-none tabular-nums ring-2 ring-surface-2",
+                    "absolute right-1 top-1 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.6875rem] font-semibold leading-none tabular-nums ring-1 ring-background/85",
                     BADGE_TONE[badge.tone],
                   )}
                 >

@@ -70,6 +70,8 @@ function fixture({ form = false, rpcForm = false, savedArgs = form ? { html } : 
         }
       }
       if (options.summarize) {
+        // The native owner can become busy while the summary is being produced.
+        if (options.requireIdle && !idle) throw new Error('The session started before the summary finished.');
         if (summary?.cancelled) return summary;
         summary = options.customInstructions ?? 'Native summary';
       }
@@ -150,6 +152,25 @@ test('moving to an autoloaded skill does not put its expanded instructions in th
   assert.equal(result.cancelled, false);
   assert.equal(result.editorText, undefined);
   assert.equal(f.entries.get(f.persistedLeaf).parentId, 'skill');
+});
+
+test('a summary that finishes after the owner starts work cannot commit a branch move', async () => {
+  const f = fixture();
+  const navigate = f.session.navigateTree.bind(f.session);
+  const start = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  f.session.navigateTree = async (...args) => {
+    start.resolve();
+    await finish.promise;
+    return navigate(...args);
+  };
+  const move = f.request({ entryId: 'user', summarize: true });
+  await start.promise;
+  f.setIdle(false);
+  finish.resolve();
+  assert.equal((await move).ok, false);
+  assert.equal(f.persistedLeaf, 'original');
+  assert.equal(f.entries.size, 3);
 });
 
 test('native cancellation and aborted summarization leave the original branch and journal untouched', async () => {

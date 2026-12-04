@@ -15,9 +15,9 @@ suites sit among the project's other tests, and which ones the gate runs, is in
    than fall back to a real token when the harness variables are missing. A
    suite that once reached a real daemon delivered its test prompts into a live
    conversation.
-2. **Never touch real sessions.** Nothing here may write under
-   `~/.local/share/omp/sessions`; omp rewrites session files wholesale, so a
-   second writer destroys history.
+2. **Never touch real sessions.** Keep test writes out of the operator's session
+   store, including `~/.omp/agent/sessions`, `~/.local/share/omp/sessions` and
+   named profiles. omp rewrites whole session files; a second writer can destroy history.
 3. **Run them alone.** A concurrent `cargo build` or a second suite causes
    failures that look exactly like regressions. `e2e/run.sh` runs suites one at
    a time for this reason.
@@ -30,7 +30,7 @@ needs everything the one above it needs.
 | Tier | Needs | In the gate |
 |---|---|---|
 | `daemon/` | a release build with the web client embedded, `curl`, `python3` (with `websockets` for the smoke suite), Node.js | default |
-| `omp/` | also `omp` on PATH with a model provider configured; laptop handoff also needs `herdr`; the Tern suite needs Linux, `tern`, `xvfb-run`, `Xvfb` and usable GL or software rendering, not model credentials | `--full` |
+| `omp/` | also omp (`OMP_BIN` or `omp` on PATH); suites marked Model=yes need a configured provider. Desktop control also needs Chromium and `npm ci` in `web/`; laptop handoff needs `herdr`; the Tern suite needs Linux, `tern`, `xvfb-run`, `Xvfb` and usable GL or software rendering | `--full` |
 | `browser/` | also Chromium and `npm ci` in `web/` (provides puppeteer-core and vite); several suites spawn an omp child or make model calls | `--full` |
 | `android/` | also the Android SDK, an AVD and JDK 21; see the header of `e2e/with-emulator.sh` | `--full` |
 
@@ -62,6 +62,25 @@ e2e/with-test-daemon.sh python3 e2e/daemon/pulse-smoke.py
 e2e/with-test-daemon.sh e2e/with-emulator.sh node e2e/android/verify-native.mjs
 ```
 
+### Upstream omp compatibility
+
+After building as above, run against a published omp binary:
+
+```sh
+OMP_BIN=/absolute/path/to/omp OMP_PULSE_CHROMIUM=/usr/bin/chromium \
+  e2e/run.sh e2e/browser/verify-ask-compat.mjs e2e/omp/verify-desktop-control.py
+```
+
+The latest stable release and Android's pinned version run in the scheduled
+and manually dispatched **Upstream omp compatibility** workflow. It also keeps
+three known protocol versions: v18.10.4 (structured questions), v19.0.0 (HTML
+fields asked one at a time) and v19.1.0 (a whole HTML form). To require a
+specific path locally, set `OMP_PULSE_TEST_ASK_WIRE=questions`, `fields` or
+`form`, respectively. Otherwise the ask suite detects which protocol to check.
+Version downloads and a first build need network access. The suites themselves
+use loopback only for daemon, desktop link, browser and scripted model traffic;
+no model account or `OMP_PULSE_TEST_MODEL` is needed.
+
 Two further scripts are not suites:
 
 - `e2e/fresh-install.sh [path-to-binary]` runs the built binary against a
@@ -81,10 +100,14 @@ Two further scripts are not suites:
   the desktop link endpoint, push store and VAPID keys are throwaway;
 - named herdr session (`HERDR_SESSION`) and herdr config. Never isolate herdr
   with `HERDR_SOCKET_PATH` alone;
-- plugins folder (`OMP_PULSE_PLUGINS_DIR`), and `OMP_PULSE_SKIP_SKILL_REFRESH`,
-  because omp's agent directory stays real (its sign-ins live there) and a
-  starting daemon would otherwise rewrite the developer's installed
-  `pulse-plugin` skill with this checkout's copy.
+- plugins folder (`OMP_PULSE_PLUGINS_DIR`) and `OMP_PULSE_SKIP_SKILL_REFRESH`.
+  Suites that use real model sign-ins keep omp's agent directory, so the daemon
+  must not rewrite the developer's installed `pulse-plugin` skill.
+
+For the two compatibility suites `e2e/run.sh` adds `--isolated-agent`, which
+also gives the daemon and suite a scratch home, agent directory and configuration.
+If running either suite by hand, pass that flag before the command. They install
+their own `models.yml` and will not run against the operator's agent directory.
 
 It also unsets the terminal-integration variables (`HERDR_PANE_ID`, `TERN_PANE`,
 `TERN_WINDOW_KEY` and friends) so spawned processes cannot inherit the developer's
@@ -143,13 +166,14 @@ says what it proves and why; exit code is the number of failures.
 | `verify-issue-regressions.py` | daemon | provider-free HTTP smoke: project-scoped search, no HOME fallback and 404 downloads, resume targets, Git conflicts, withdrawn-queue journal replay and acknowledgement | no |
 | `verify-session-discovery.mjs` | daemon | real filesystem events reach the listing WebSocket with no polling | no |
 | `verify-bridge.mjs` | omp | the desktop bridge makes a desktop conversation live on the phone with the desktop omp as the only writer | yes |
-| `verify-desktop-control.py` | omp | real omp TUI plus the control extension: model and settings changes persist | no |
+| `verify-desktop-control.py` | omp | real TUI over the desktop link: model and reasoning changes persist; editor, select and (where supported) whole-form answers reach the same TUI after a phone reload | no |
 | `verify-desktop-dialogs.py` | omp | real omp TUI dialogs over the desktop link: a select, input, tool approval, structured ask and (omp 18.18.6+) HTML form ask raised in the terminal are answered or dismissed from the phone, a terminal answer closes the phone's copy, and an exiting omp withdraws them; set `OMP_BIN` to a Tern-managed build for the form ask | no |
 | `verify-tern-handoff.mjs` | omp | "Open on laptop" with Tern: a conversation moves into a tab of a private Tern session (re-runs itself under a second harness whose `OMP_BIN` is `tern-omp-wrapper.sh`), is bridged back, and an idle one closes; the user's own Tern session is untouched | no |
 | `verify-laptop-handoff.mjs` | omp | "Open on laptop" moves a conversation into a herdr tab, starting herdr when safe; busy refusals | yes |
 | `verify-notify-e2e.mjs` | omp | a finished turn reaches a subscribed phone | yes |
 | `verify-stop.mjs` | omp | Stop interrupts a turn promptly | yes |
 | `verify-a11y.mjs` | browser | contrast, touch-target size and clipped text across the main surfaces | no |
+| `verify-ask-compat.mjs` | browser | real omp asks via structured questions, separate HTML fields or one native form; the pending question survives reload, rejected values can be corrected, and the answers reach the running turn | loopback only |
 | `verify-agent-transcript.mjs` | browser | a real subagent's reply is readable from the Agents tab | yes |
 | `verify-batch-pills.mjs` | browser | identical prompts in flight get one status card per row | no |
 | `verify-branch.mjs` | browser | rewinding from the Tasks tab's timeline creates and opens the new session | no |

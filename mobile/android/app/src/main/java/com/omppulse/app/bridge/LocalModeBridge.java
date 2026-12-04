@@ -232,9 +232,15 @@ public final class LocalModeBridge {
     }
 
     @JavascriptInterface
-    public String providers() {
-        if (!trusted()) return "[]";
-        return ProviderLogin.providers(LocalRuntime.get(activity));
+    public void providersStart() {
+        if (!trusted()) return;
+        ProviderLogin.startProviders(LocalRuntime.get(activity));
+    }
+
+    @JavascriptInterface
+    public String providersPoll() {
+        if (!trusted()) return "{\"running\":false,\"raw\":\"[]\"}";
+        return ProviderLogin.pollProviders();
     }
 
     @JavascriptInterface

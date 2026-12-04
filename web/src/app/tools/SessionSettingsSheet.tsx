@@ -426,14 +426,14 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
                 onSetAuto={(checked) => void mutate("autoCompact", () => api().setAutoCompaction(sessionPath, checked))} />
             </div>
           ) : page === "messages" ? (
-            <RowGroup footer={readOnly ? "These are set on your computer." : undefined}>
+            <RowGroup inset="sheet" footer={readOnly ? "These are set on your computer." : undefined}>
               {messageChoices.map((choice) => (
                 <ChoiceField key={choice.testId} {...choice} disabled={busy} readOnly={readOnly} />
               ))}
             </RowGroup>
           ) : <>
 
-            <RowGroup title="Model & thinking">
+            <RowGroup inset="sheet" title="Model & thinking">
               <Row
                 testId="settings-model"
                 leading={<SparklesIcon />}
@@ -444,7 +444,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
               />
             </RowGroup>
 
-            <RowGroup title="Context">
+            <RowGroup inset="sheet" title="Context">
               {contextPercent !== null ? (
                 <div className="flex items-center gap-4 px-4 py-3" data-testid="settings-context">
                   <ContextRing percent={contextPercent} />
@@ -465,7 +465,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
               <Row leading={<Minimize2Icon />} title="Compact now" onClick={() => setPage("compact")} disabled={busy} chevron />
             </RowGroup>
 
-            <RowGroup title="This conversation">
+            <RowGroup inset="sheet" title="This conversation">
               {onSetPlanMode ? (
                 <SwitchRow id="plan-mode" label="Plan mode">
                   <Switch
@@ -512,7 +512,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
               {sessionPath ? <ChatNotificationsRow sessionPath={sessionPath} /> : null}
             </RowGroup>
 
-            <RowGroup title="More">
+            <RowGroup inset="sheet" title="More">
               <Row testId="settings-messages" leading={<MessagesSquareIcon />} title="Messages" subtitle={messagesSummary || undefined} onClick={() => setPage("messages")} chevron />
               {cost ? <Row testId="settings-spending" leading={<WalletIcon />} title="Spending caps" subtitle={spendingSummary(cost)} onClick={() => setPage("spending")} chevron /> : null}
               {prewalk !== undefined ? <Row testId="settings-prewalk" leading={<FootprintsIcon />} title="Prewalk" subtitle={prewalkSummary(prewalk)} onClick={() => setPage("prewalk")} chevron /> : null}
@@ -533,7 +533,7 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
     }} title={PAGE_TITLES[page]} description={project ?? undefined} leading={back} testId="session-settings-sheet">
       {body}
       {page === "settings" && sessionPath ? <>
-        <RowGroup title="Tools" className="mt-4">
+        <RowGroup inset="sheet" title="Tools" className="mt-4">
           <Row leading={<ListChecksIcon />} title="Jobs and services" onClick={cwd ? () => setPage("jobs") : undefined} disabled={!cwd} chevron={Boolean(cwd)} />
           <Row leading={<PlugIcon />} title="MCP servers" onClick={() => setPage("mcp")} chevron />
           <Row leading={<BotIcon />} title="Agents and roles" subtitle={cwd ? undefined : "Project folder not reported"} onClick={cwd ? () => setPage("agents") : undefined} disabled={!cwd} chevron={Boolean(cwd)} />

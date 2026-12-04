@@ -23,6 +23,8 @@ export type DerivedAgentState = "running" | "ok" | "done" | "error" | "stopped";
 export interface DerivedAgent {
   id: string; // the tool callId that spawned it (suffix added when one call spawns many)
   name: string; // task name/id from the tool args (agent type only as a fallback)
+  /** The agent role/type ("scout", "worker", "reviewer") when named in the spawn call. */
+  agentType?: string;
   intent?: string; // the task given to it
   state: DerivedAgentState;
   startedAt?: Date;
@@ -133,6 +135,14 @@ function entryAgentId(entry: Record<string, unknown> | null): string | undefined
   return undefined;
 }
 
+function entryAgentType(entry: Record<string, unknown> | null, fallback?: unknown): string | undefined {
+  if (entry) {
+    if (typeof entry.agent === "string" && entry.agent.trim()) return entry.agent.trim();
+    if (typeof entry.subagent_type === "string" && entry.subagent_type.trim()) return entry.subagent_type.trim();
+  }
+  return typeof fallback === "string" && fallback.trim() ? fallback.trim() : undefined;
+}
+
 const IDENTIFIER = /^[A-Za-z][A-Za-z0-9]*(?:[-_.][A-Za-z0-9]+)*$/;
 
 /**
@@ -197,9 +207,11 @@ export function deriveAgents(messages: readonly UiMessage[], context: AgentConte
       const reportedIds = part.agents;
       const push = (id: string, name: string, intent: string | undefined, index: number, entry: Record<string, unknown> | null, count: number): void => {
         const agentId = reportedIds && reportedIds.length === count ? reportedIds[index]!.id : entryAgentId(entry);
+        const agentType = entryAgentType(entry, argsObj?.agent ?? argsObj?.subagent_type);
         out.push({
           id,
           name,
+          ...(agentType ? { agentType } : {}),
           intent,
           ...stateOf(part, agentId, statuses, spawnedAt, context),
           startedAt: msg.createdAt,

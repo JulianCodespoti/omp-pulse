@@ -213,7 +213,7 @@ fn idle_owner_overrules_stale_activity_without_expiring_live_turns() {
         crate::authority::activity::current(session)["state"],
         "writing"
     );
-    let (_binding, _queue) = link(session, pid, generation, &[]);
+    let (binding, _queue) = link(session, pid, generation, &[]);
     assert!(crate::authority::activity::current(session).is_null());
     crate::authority::activity::observe(session, &token);
     assert!(
@@ -229,24 +229,13 @@ fn idle_owner_overrules_stale_activity_without_expiring_live_turns() {
         "writing"
     );
     // A reconnecting owner keeps the state it had when its socket closed.
-    {
-        let mut reg = registry();
-        reg.links.remove(&pid);
-        reg.lost.insert(
-            session.into(),
-            Lost {
-                pid,
-                at: Instant::now(),
-                streaming: true,
-                generation,
-            },
-        );
-    }
+    let (tx, _) = broadcast::channel(8);
+    disconnect(&mut registry(), &binding, &tx, false);
     assert_eq!(
         crate::authority::activity::current(session)["state"],
         "writing"
     );
-    registry().lost.get_mut(session).unwrap().streaming = false;
+    registry().lost.get_mut(session).unwrap().ended.streaming = false;
     assert!(crate::authority::activity::current(session).is_null());
     unlink(pid, session);
     crate::authority::activity::end(session);
@@ -276,19 +265,8 @@ fn authority_is_the_open_socket_of_the_current_generation() {
     );
 
     // Reconnect grace keeps the write route, but is not a connected source.
-    {
-        let mut reg = registry();
-        reg.links.remove(&pid);
-        reg.lost.insert(
-            session.into(),
-            Lost {
-                pid,
-                at: Instant::now(),
-                streaming: false,
-                generation: newer.generation,
-            },
-        );
-    }
+    let (tx, _) = broadcast::channel(8);
+    disconnect(&mut registry(), &newer, &tx, false);
     assert!(authority_snapshot(session).is_none());
     assert_eq!(live_pid(session), Some(pid));
     unlink(pid, session);
@@ -429,15 +407,9 @@ async fn queue_replies_keep_photos_larger_than_the_settings_limit() {
 async fn a_request_during_a_reconnect_waits_for_the_owner_then_is_delivered() {
     let session = "/tmp/link-rpc-reconnect.jsonl";
     let pid = FAKE_PID + 43;
-    registry().lost.insert(
-        session.into(),
-        Lost {
-            pid,
-            at: Instant::now(),
-            streaming: true,
-            generation: 9_124_300,
-        },
-    );
+    let (binding, _old_queue) = link(session, pid, 9_124_300, &["abort"]);
+    let (tx, _) = broadcast::channel(8);
+    disconnect(&mut registry(), &binding, &tx, false);
     let waiting = tokio::spawn(call(session, pid, "abort", json!({})));
     tokio::time::sleep(Duration::from_millis(40)).await;
     assert!(!waiting.is_finished(), "the gap is not a refusal");
@@ -578,24 +550,25 @@ async fn a_terminal_dialog_reaches_the_phone_and_the_phones_answer_reaches_the_o
     assert_eq!(pending_dialogs(session), std::slice::from_ref(&request));
     assert!(sessions_awaiting_dialog().contains(&session.to_string()));
 
-    // The owner is the arbiter: its refusal is the phone's refusal.
+    // A validation refusal does not close the question or prevent correction.
     let stored = stored_dialogs(session);
     let reply = crate::omp::ui_dialog::reply_frame(&stored[0], &json!({"value": "Approve"}))
         .expect("a valid answer");
-    let late = {
+    let invalid = {
         let reply = reply.clone();
         tokio::spawn(async move { answer_dialog(session, &reply).await })
     };
-    let gone =
-        json!({"ok": false, "error": "that question is no longer waiting", "code": "dialog_gone"});
-    let sent = answer(&mut queue, pid, gone).await;
+    let sent = answer(
+        &mut queue,
+        pid,
+        json!({"ok": false, "error": "pick an available option", "code": "invalid_answer"}),
+    )
+    .await;
     assert_eq!(sent["method"], "answer_dialog");
     assert_eq!(sent["params"]["response"], reply);
     assert_eq!(
-        late.await.unwrap(),
-        Err(AnswerError::Refused(
-            "that question is no longer waiting".into()
-        ))
+        invalid.await.unwrap(),
+        Err(AnswerError::Invalid("pick an available option".into()))
     );
 
     let accepted = {
@@ -629,7 +602,7 @@ async fn a_terminal_dialog_reaches_the_phone_and_the_phones_answer_reaches_the_o
 }
 
 #[test]
-fn a_form_dialog_is_published_as_an_ask_and_dialogs_close_when_the_link_ends() {
+fn a_form_dialog_is_published_as_an_ask_and_closes_on_explicit_exit() {
     let session = "/tmp/link-dialog-form.jsonl";
     let pid = FAKE_PID + 48;
     let (mut binding, _queue) = link(session, pid, 9_124_800, &[]);
@@ -656,16 +629,215 @@ fn a_form_dialog_is_published_as_an_ask_and_dialogs_close_when_the_link_ends() {
     ));
     assert!(rx.try_recv().is_err());
 
-    let link = registry().links.remove(&pid).expect("the link");
-    let (_owner, mut ended) = link.end();
+    assert!(matches!(
+        disconnect(&mut registry(), &binding, &tx, true),
+        Departure::Exited
+    ));
+    assert_eq!(next_event(&mut rx)["type"], "extension_ui_snapshot");
     assert_eq!(
-        ended.dialogs.withdraw_all(),
-        [json!({
+        next_event(&mut rx),
+        json!({
             "type": "extension_ui_request", "id": "pulse-dialog:a:2:end",
             "method": "cancel", "targetId": "pulse-dialog:a:2",
-        })]
+        })
+    );
+    assert_eq!(next_event(&mut rx)["type"], "session_binding_retired");
+    assert!(pending_dialogs(session).is_empty());
+    assert_eq!(
+        live_pid(session),
+        None,
+        "an exit does not start reconnect grace"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_answer_waits_through_reconnect_and_uses_the_new_native_id() {
+    let session = "/tmp/link-dialog-reconnect.jsonl";
+    let pid = FAKE_PID + 201;
+    let (mut binding, _old_queue) = link(session, pid, 9_125_100, &[]);
+    let (tx, mut rx) = broadcast::channel(16);
+    let request = json!({
+        "type": "extension_ui_request", "id": "question", "method": "confirm",
+        "title": "Continue?",
+    });
+    assert!(forward_event(&tx, &mut binding, request.clone()));
+    next_event(&mut rx);
+    assert!(matches!(
+        disconnect(&mut registry(), &binding, &tx, false),
+        Departure::Reconnecting(_)
+    ));
+    assert!(
+        rx.try_recv().is_err(),
+        "a reconnect does not cancel the question"
+    );
+    assert_eq!(pending_dialogs(session), std::slice::from_ref(&request));
+    assert!(sessions_awaiting_dialog().contains(&session.to_owned()));
+    let reply = json!({"type": "extension_ui_response", "id": "question", "confirmed": true});
+    let waiting = tokio::spawn(async move { answer_dialog(session, &reply).await });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(!waiting.is_finished());
+
+    let (mut current, mut queue) = link(session, pid, 9_125_101, &[]);
+    {
+        let mut reg = registry();
+        let mut dialogs = reg.lost.remove(session).unwrap().ended.dialogs;
+        let mut reoffered = request.clone();
+        reoffered["id"] = json!("native-reconnect-id");
+        reoffered["dialogKey"] = json!("question");
+        assert!(dialogs.reconcile(&json!([reoffered]), 0).is_empty());
+        reg.links.get_mut(&pid).unwrap().dialogs = dialogs;
+    }
+    let sent = answer(&mut queue, pid, json!({"ok": true})).await;
+    assert_eq!(sent["method"], "answer_dialog");
+    assert_eq!(sent["params"]["response"]["id"], "native-reconnect-id");
+    assert_eq!(sent["params"]["response"]["confirmed"], true);
+    assert_eq!(waiting.await.unwrap(), Ok(()));
+    assert_eq!(pending_dialogs(session), [request]);
+    assert!(forward_event(
+        &tx,
+        &mut current,
+        json!({"type": "extension_ui_request", "method": "cancel", "targetId": "native-reconnect-id"}),
+    ));
+    assert_eq!(next_event(&mut rx)["targetId"], "question");
+    assert!(pending_dialogs(session).is_empty());
+    unlink(pid, session);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unsent_answer_can_be_retried_but_a_missing_receipt_is_uncertain() {
+    let session = "/tmp/link-dialog-retry.jsonl";
+    let pid = FAKE_PID + 202;
+    let (mut binding, mut queue) = link(session, pid, 9_125_200, &[]);
+    let (tx, _) = broadcast::channel(16);
+    let request = json!({"type": "extension_ui_request", "id": "retry", "method": "confirm"});
+    assert!(forward_event(&tx, &mut binding, request.clone()));
+    let queued = {
+        let reg = registry();
+        let owner = &reg.links[&pid].owner;
+        (0..64)
+            .take_while(|_| owner.tell("watch".to_owned()))
+            .count()
+    };
+    let reply = json!({"type": "extension_ui_response", "id": "retry", "confirmed": true});
+    assert!(matches!(
+        answer_dialog(session, &reply).await,
+        Err(AnswerError::Retryable(_))
+    ));
+    assert_eq!(pending_dialogs(session), std::slice::from_ref(&request));
+
+    for _ in 0..queued {
+        assert_eq!(queue.next().await.as_deref(), Some("watch"));
+    }
+    let waiting = tokio::spawn(async move { answer_dialog(session, &reply).await });
+    let sent: Value = serde_json::from_str(&queue.next().await.unwrap()).unwrap();
+    assert_eq!(sent["params"]["response"]["id"], "retry");
+    disconnect(&mut registry(), &binding, &tx, false);
+    assert!(matches!(
+        waiting.await.unwrap(),
+        Err(AnswerError::Undelivered(_))
+    ));
+    assert_eq!(pending_dialogs(session), [request]);
+    unlink(pid, session);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_expired_reconnect_closes_only_its_own_pending_dialog() {
+    let session = "/tmp/link-dialog-expiry.jsonl";
+    let pid = FAKE_PID + 203;
+    let (mut binding, _queue) = link(session, pid, 9_125_300, &[]);
+    let (tx, mut rx) = broadcast::channel(16);
+    let request = json!({"type": "extension_ui_request", "id": "expiring", "method": "confirm"});
+    assert!(forward_event(&tx, &mut binding, request));
+    next_event(&mut rx);
+    disconnect(&mut registry(), &binding, &tx, false);
+    assert!(!expire_loss(
+        &mut registry(),
+        session,
+        binding.generation - 1,
+        &tx
+    ));
+    assert_eq!(pending_dialogs(session)[0]["id"], "expiring");
+
+    tokio::time::advance(RECONNECT_GRACE).await;
+    assert!(expire_loss(
+        &mut registry(),
+        session,
+        binding.generation,
+        &tx
+    ));
+    assert_eq!(next_event(&mut rx)["type"], "extension_ui_snapshot");
+    assert_eq!(next_event(&mut rx)["targetId"], "expiring");
+    assert_eq!(next_event(&mut rx)["bridgeLost"], true);
+    assert!(pending_dialogs(session).is_empty());
+    assert_eq!(live_pid(session), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_waiting_stop_cannot_cross_a_reused_pid() {
+    let session = "/tmp/link-stop-reused-pid.jsonl";
+    let pid = FAKE_PID + 204;
+    let (binding, _queue) = link(session, pid, 9_125_400, &["abort"]);
+    let (tx, _) = broadcast::channel(8);
+    disconnect(&mut registry(), &binding, &tx, false);
+    let stop = tokio::spawn(call(session, pid, "abort", json!({})));
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(!stop.is_finished());
+
+    let (_binding, mut queue) = link(session, pid, 9_125_401, &["abort"]);
+    registry()
+        .links
+        .get_mut(&pid)
+        .unwrap()
+        .identity
+        .process_start = Some(43);
+    assert!(stop.await.unwrap().unwrap_err().contains("unavailable"));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), queue.next())
+            .await
+            .is_err()
     );
     unlink(pid, session);
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_close_never_chooses_between_owners_or_retargets_after_rebind() {
+    let session = "/tmp/link-idle-close-pin.jsonl";
+    let first = FAKE_PID + 205;
+    let other = FAKE_PID + 206;
+    let (_binding, mut first_queue) = link(session, first, 9_125_500, &["close_if_idle"]);
+    let selected = owners(session).pop().unwrap();
+    let (_binding, mut other_queue) = link(session, other, 9_125_600, &["close_if_idle"]);
+    let refused = selected.close_if_idle(session).await.unwrap_err();
+    assert!(
+        refused.contains("conflicting live session owners"),
+        "{refused}"
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), first_queue.next())
+            .await
+            .is_err()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), other_queue.next())
+            .await
+            .is_err()
+    );
+    unlink(other, session);
+
+    let (_binding, mut new_queue) = link(session, first, 9_125_501, &["close_if_idle"]);
+    assert!(
+        selected
+            .close_if_idle(session)
+            .await
+            .unwrap_err()
+            .contains("unavailable")
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), new_queue.next())
+            .await
+            .is_err()
+    );
+    unlink(first, session);
 }
 
 #[tokio::test]

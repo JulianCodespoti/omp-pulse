@@ -37,8 +37,8 @@ export function formatTokens(tokens: number): string {
 
 const TONE_TEXT: Record<AgentTone, string> = {
   running: "text-primary-text",
-  failed: "text-danger-text",
-  uncertain: "text-attention",
+  failed: "text-danger",
+  uncertain: "text-warning",
   quiet: "text-muted-foreground",
 };
 
@@ -48,7 +48,7 @@ export function AgentStatus({ label, tone, title, className }: { label: string; 
     <span
       data-testid="agent-status"
       title={title}
-      className={cn("inline-flex shrink-0 items-center gap-1.5 text-caption font-medium", TONE_TEXT[tone], className)}
+      className={cn("inline-flex shrink-0 items-center gap-1.5 text-meta font-medium", TONE_TEXT[tone], className)}
     >
       {tone === "running" ? <span aria-hidden className="size-1.5 rounded-full bg-primary-text" /> : null}
       {label}

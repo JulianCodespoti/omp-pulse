@@ -2,6 +2,7 @@ import * as React from "react"
 import { Menu as MenuPrimitive } from "@base-ui/react/menu"
 
 import { cn } from "@/lib/utils"
+import { haptic } from "@/platform/haptic"
 import { ChevronRightIcon, CheckIcon } from "lucide-react"
 
 function DropdownMenu({ ...props }: MenuPrimitive.Root.Props) {
@@ -54,7 +55,7 @@ function DropdownMenuContent({
       >
         <MenuPrimitive.Popup
           data-slot="dropdown-menu-content"
-          className={cn("z-sheet max-h-(--available-height) w-max min-w-60 max-w-[calc(100vw-1.5rem)] origin-(--transform-origin) overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl bg-surface-1 p-1.5 text-foreground shadow-[var(--shadow-float)] duration-100 outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:overflow-hidden data-closed:fade-out-0 data-closed:zoom-out-95", className )}
+          className={cn("z-sheet max-h-(--available-height) w-max min-w-60 max-w-[calc(100vw-1.5rem)] origin-(--transform-origin) overflow-x-hidden overflow-y-auto overscroll-contain rounded-xl border border-border-subtle bg-surface-1 p-1.5 text-foreground shadow-[var(--shadow-float)] duration-[160ms] ease-[var(--ease-spring)] outline-none data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:overflow-hidden data-closed:fade-out-0 data-closed:zoom-out-95", className )}
           {...props}
         />
       </MenuPrimitive.Positioner>
@@ -90,6 +91,7 @@ function DropdownMenuItem({
   className,
   inset,
   variant = "default",
+  onClick,
   ...props
 }: MenuPrimitive.Item.Props & {
   inset?: boolean
@@ -100,8 +102,12 @@ function DropdownMenuItem({
       data-slot="dropdown-menu-item"
       data-inset={inset}
       data-variant={variant}
+      onClick={(event) => {
+        if (!props.disabled) haptic("selection")
+        onClick?.(event)
+      }}
       className={cn(
-        "group/dropdown-menu-item relative flex min-h-12 cursor-default items-center gap-3 rounded-xl px-3 py-0 text-body outline-hidden select-none focus:bg-surface-2 focus:text-foreground not-data-[variant=danger]:focus:**:text-foreground data-inset:pl-7 data-[variant=danger]:text-danger data-[variant=danger]:focus:bg-danger-tint data-[variant=danger]:focus:text-danger dark:data-[variant=danger]:focus:bg-danger/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-5 data-[variant=danger]:*:[svg]:text-danger",
+        "group/dropdown-menu-item relative flex min-h-12 cursor-default items-center gap-3 rounded-xl px-3 py-0 text-body outline-hidden select-none transition-[background-color,transform] duration-[var(--dur-fast)] active:scale-[0.98] focus:bg-surface-2 focus:text-foreground not-data-[variant=danger]:focus:**:text-foreground data-inset:pl-7 data-[variant=danger]:text-danger data-[variant=danger]:focus:bg-danger-tint data-[variant=danger]:focus:text-danger dark:data-[variant=danger]:focus:bg-danger/20 data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-5 data-[variant=danger]:*:[svg]:text-danger",
         className
       )}
       {...props}

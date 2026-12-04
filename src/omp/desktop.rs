@@ -31,22 +31,22 @@
 //! joining the omp's Collab room as a guest, which both worked only in some
 //! terminals and knew a question only as text.
 //!
-//! The owner dials, the daemon listens. The connection is the liveness: an
-//! omp that exits or crashes closes its socket, so there is no descriptor
-//! directory to watch, no dead-pid rescan and no retry backoff (the earlier
-//! design had all three, plus one blocking reader thread per omp).
+//! The owner dials, the daemon listens. The connection is the liveness: a
+//! transient loss retains the turn and dialogs briefly, without requiring a
+//! descriptor directory, a dead-pid rescan or a reader thread per omp.
 //! Everything learnt from a socket is published through a lock held for map
 //! operations only.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 use tokio::sync::{Notify, broadcast};
+use tokio::time::Instant;
 
 use crate::authority::session_state::{SourceIdentity, SourceKind, SourceStamp};
 use crate::server::http::AppState;
@@ -160,12 +160,10 @@ struct Registry {
     lost: HashMap<String, Lost>,
 }
 
-#[derive(Clone)]
 struct Lost {
     pid: i32,
     at: Instant,
-    streaming: bool,
-    generation: u64,
+    ended: Ended,
 }
 
 /// One accepted connection after its hello: what its reader needs to stamp
@@ -187,8 +185,8 @@ pub(crate) struct Binding {
 }
 
 static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| Mutex::new(Registry::default()));
-/// Woken whenever a link binds, so a write that arrived during a reconnect
-/// goes out the moment the owner is back instead of being refused.
+/// Woken when a binding changes, so writes waiting during a reconnect can
+/// use the new socket as soon as the exact owner is back.
 static BOUND: LazyLock<Notify> = LazyLock::new(Notify::new);
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 static NEXT_BINDING_EPOCH: AtomicU64 = AtomicU64::new(1);
@@ -208,6 +206,13 @@ fn in_grace<'a>(reg: &'a Registry, session: &str) -> Option<&'a Lost> {
     reg.lost
         .get(session)
         .filter(|lost| lost.at.elapsed() < RECONNECT_GRACE)
+}
+
+fn same_process(a: &SourceIdentity, b: &SourceIdentity) -> bool {
+    a.pid.is_some()
+        && a.pid == b.pid
+        && a.process_start.is_some()
+        && a.process_start == b.process_start
 }
 
 /// One-lock link authority snapshot for HTTP. Only an open socket is
@@ -254,7 +259,7 @@ pub fn live_pid(session: &str) -> Option<i32> {
 pub fn is_streaming(session: &str) -> bool {
     let reg = registry();
     current_link(&reg, session).is_some_and(|(_, link)| link.run.is_streaming())
-        || in_grace(&reg, session).is_some_and(|lost| lost.streaming)
+        || in_grace(&reg, session).is_some_and(|lost| lost.ended.streaming)
 }
 
 /// True only when a known owner is idle; absence is not evidence of idle.
@@ -268,7 +273,7 @@ pub(crate) fn is_idle(session: &str) -> bool {
         owned = true;
     }
     if let Some(lost) = in_grace(&reg, session) {
-        if lost.streaming {
+        if lost.ended.streaming {
             return false;
         }
         owned = true;
@@ -285,7 +290,7 @@ pub fn live_sessions() -> HashMap<String, (i32, bool)> {
         .lost
         .iter()
         .filter(|(_, lost)| lost.at.elapsed() < RECONNECT_GRACE)
-        .map(|(session, lost)| (session.clone(), (lost.pid, lost.streaming)))
+        .map(|(session, lost)| (session.clone(), (lost.pid, lost.ended.streaming)))
         .collect();
     out.extend(
         reg.links
@@ -317,12 +322,42 @@ pub fn link_state_summary() -> &'static str {
 #[derive(Debug, Clone)]
 pub struct Owner {
     pub pid: i32,
+    identity: SourceIdentity,
     capabilities: Vec<String>,
 }
 
 impl Owner {
     pub fn has(&self, capability: &str) -> bool {
         self.capabilities.iter().any(|have| have == capability)
+    }
+
+    pub(crate) fn verified_running(&self) -> bool {
+        matches!(process(self.pid), Process::Running { started: Some(start) }
+            if self.identity.process_start == Some(start))
+    }
+
+    /// Wait for the original process, not a later one that inherited its pid.
+    pub(crate) fn exited(&self) -> bool {
+        match process(self.pid) {
+            Process::Gone => true,
+            Process::Running { started } => self
+                .identity
+                .process_start
+                .zip(started)
+                .is_some_and(|(original, current)| original != current),
+        }
+    }
+
+    pub(crate) async fn close_if_idle(&self, session: &str) -> Result<Value, String> {
+        rpc::call_bound(
+            session,
+            self.pid,
+            self.identity.source_id,
+            "close_if_idle",
+            json!({}),
+        )
+        .await
+        .map_err(rpc::CallError::reason)
     }
 }
 
@@ -336,6 +371,7 @@ pub fn owners(session: &str) -> Vec<Owner> {
         .filter(|(_, link)| link.session == session)
         .map(|(pid, link)| Owner {
             pid: *pid,
+            identity: link.identity.clone(),
             capabilities: link.capabilities.clone(),
         })
         .collect()
@@ -357,9 +393,10 @@ fn process(pid: i32) -> Process {
     sys.refresh_processes_specifics(
         ProcessesToUpdate::Some(&[target]),
         true,
-        ProcessRefreshKind::nothing(),
+        ProcessRefreshKind::nothing().without_tasks(),
     );
     match sys.process(target) {
+        Some(found) if found.status() == ProcessStatus::Zombie => Process::Gone,
         None => Process::Gone,
         Some(found) => Process::Running {
             started: crate::authority::session_state::process_start_time(pid)
@@ -371,37 +408,65 @@ fn process(pid: i32) -> Process {
 /// Why a phone's answer to a desktop dialog did not land.
 #[derive(Debug, PartialEq, Eq)]
 pub enum AnswerError {
-    /// Nothing was delivered: the dialog is gone, or the answer does not fit it.
+    /// The exact dialog is gone, or no longer uniquely owned.
     Refused(String),
+    /// The owner or the form behind the dialog can take a corrected answer.
+    Invalid(String),
+    /// Nothing was queued to the owner. The question can still be answered.
+    Retryable(String),
     /// The owner did not confirm; the answer may or may not have applied.
     Undelivered(String),
+}
+
+impl AnswerError {
+    fn gone() -> Self {
+        Self::Refused("that question is no longer waiting".to_string())
+    }
+}
+
+fn session_dialogs<'a>(reg: &'a Registry, session: &str) -> Option<&'a dialogs::Dialogs> {
+    current_link(reg, session)
+        .map(|(_, link)| &link.dialogs)
+        .or_else(|| in_grace(reg, session).map(|lost| &lost.ended.dialogs))
 }
 
 /// Dialogs the owner of `session` is showing, as stored: what a phone's reply
 /// is checked against (`ui_dialog::reply_frame`).
 pub fn stored_dialogs(session: &str) -> Vec<Value> {
     let reg = registry();
-    current_link(&reg, session)
-        .map(|(_, link)| link.dialogs.stored())
+    session_dialogs(&reg, session)
+        .map(dialogs::Dialogs::stored)
         .unwrap_or_default()
 }
 
 /// Dialogs the owner of `session` is showing, for a phone that just attached.
 pub fn pending_dialogs(session: &str) -> Vec<Value> {
     let reg = registry();
-    current_link(&reg, session)
-        .map(|(_, link)| link.dialogs.replay(crate::authority::activity::now_ms()))
+    session_dialogs(&reg, session)
+        .map(|dialogs| dialogs.replay(crate::authority::activity::now_ms()))
         .unwrap_or_default()
 }
 
 /// Sessions whose desktop owner is showing a dialog a phone can answer.
 pub fn sessions_awaiting_dialog() -> Vec<String> {
-    registry()
+    let reg = registry();
+    let mut sessions: Vec<String> = reg
         .links
         .values()
         .filter(|link| !link.dialogs.is_empty())
         .map(|link| link.session.clone())
-        .collect()
+        .collect();
+    sessions.extend(
+        reg.lost
+            .iter()
+            .filter(|(session, lost)| {
+                lost.at.elapsed() < RECONNECT_GRACE
+                    && !lost.ended.dialogs.is_empty()
+                    && current_link(&reg, session).is_none()
+            })
+            .map(|(session, _)| session.clone()),
+    );
+    sessions
 }
 
 /// Deliver `reply`, a response `ui_dialog` checked against one of
@@ -409,40 +474,68 @@ pub fn sessions_awaiting_dialog() -> Vec<String> {
 ///
 /// # Errors
 ///
-/// [`AnswerError::Refused`] when the owner or the form behind the dialog
-/// turned the answer down, [`AnswerError::Undelivered`] when nothing confirms
-/// it arrived.
+/// [`AnswerError::Undelivered`] if a dispatched request did not return a
+/// receipt; [`AnswerError::Retryable`] proves it was not dispatched.
 pub async fn answer_dialog(session: &str, reply: &Value) -> Result<(), AnswerError> {
-    let (pid, response) = {
-        let reg = registry();
-        let Some((pid, link)) = current_link(&reg, session) else {
-            return Err(AnswerError::Refused(
-                "that question is no longer waiting".to_string(),
+    let id = reply
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(AnswerError::gone)?;
+    let deadline = Instant::now() + RECONNECT_GRACE;
+    let mut reconnecting: Option<SourceIdentity> = None;
+    let (pid, generation, response) = loop {
+        let bound = BOUND.notified();
+        {
+            let reg = registry();
+            if let Some((pid, link)) = current_link(&reg, session) {
+                if reconnecting
+                    .as_ref()
+                    .is_some_and(|previous| !same_process(previous, &link.identity))
+                {
+                    return Err(AnswerError::gone());
+                }
+                break (
+                    pid,
+                    link.identity.source_id,
+                    link.dialogs.owner_response(reply)?,
+                );
+            }
+            let lost = in_grace(&reg, session)
+                .filter(|lost| lost.ended.dialogs.contains(id))
+                .ok_or_else(AnswerError::gone)?;
+            reconnecting.get_or_insert_with(|| lost.ended.identity.clone());
+        }
+        if tokio::time::timeout_at(deadline, bound).await.is_err() {
+            return Err(AnswerError::Retryable(
+                "The computer has not reconnected yet. Nothing was sent.".to_string(),
             ));
-        };
-        let response = link
-            .dialogs
-            .owner_response(reply)
-            .map_err(AnswerError::Refused)?;
-        (pid, response)
+        }
     };
-    let body = call(
+    let body = rpc::call_bound(
         session,
         pid,
+        generation,
         "answer_dialog",
         json!({ "response": response }),
     )
     .await
-    .map_err(AnswerError::Undelivered)?;
+    .map_err(|error| match error {
+        rpc::CallError::Unsent(reason) => AnswerError::Retryable(reason),
+        rpc::CallError::Unconfirmed(reason) => AnswerError::Undelivered(reason),
+    })?;
     if body.get("ok").and_then(Value::as_bool) == Some(true) {
         return Ok(());
     }
-    Err(AnswerError::Refused(
-        body.get("error")
-            .and_then(Value::as_str)
-            .unwrap_or("the desktop omp did not take that answer")
-            .to_string(),
-    ))
+    let reason = body
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or("the desktop omp did not take that answer")
+        .to_owned();
+    if body.get("code").and_then(Value::as_str) == Some("invalid_answer") {
+        Err(AnswerError::Invalid(reason))
+    } else {
+        Err(AnswerError::Refused(reason))
+    }
 }
 
 /// Running and recent subagents of the omp that holds `session`, for a phone
@@ -592,6 +685,35 @@ struct Ended {
     dialogs: dialogs::Dialogs,
 }
 
+enum BindingEnd {
+    Released,
+    Lost,
+}
+
+impl Ended {
+    fn publish_end(&mut self, tx: &broadcast::Sender<ChildEvent>, end: BindingEnd) {
+        let terminal = match end {
+            BindingEnd::Released => json!({"type": "session_binding_retired"}),
+            BindingEnd::Lost => json!({
+                "type": "agent_end", "messages": [], "isTerminal": false, "bridgeLost": true,
+            }),
+        };
+        let closing = std::iter::once(json!({"type": "extension_ui_snapshot", "requests": []}))
+            .chain(self.dialogs.withdraw_all())
+            .chain([terminal]);
+        for (offset, event) in (1u64..).zip(closing) {
+            let _ = tx.send(ChildEvent::Event {
+                session: self.session.clone(),
+                event,
+                source: Some(SourceStamp {
+                    identity: self.identity.clone(),
+                    sequence: self.sequence.saturating_add(offset),
+                }),
+            });
+        }
+    }
+}
+
 impl Link {
     fn end(self) -> (rpc::Owner, Ended) {
         (
@@ -737,57 +859,90 @@ pub(crate) fn bind(
         &hello.feedback_requests,
         crate::authority::activity::now_ms(),
     );
-    // Every hello offers the owner's open dialogs under ids of its own, so a
-    // phone never mistakes one for a copy it already saw close.
-    let mut offered = dialogs::Dialogs::default();
-    let requests: Vec<Value> = hello
-        .dialog_requests
-        .as_array()
-        .map(|listed| {
-            let now = crate::authority::activity::now_ms();
-            listed
-                .iter()
-                .filter_map(|frame| offered.open(frame, now))
-                .collect()
-        })
-        .unwrap_or_default();
+    let now = crate::authority::activity::now_ms();
+    let same_socket = matches!(&arrival, Arrival::Rebound(_));
     let mut roster = agents::Roster::default();
     roster.replace(&session, &hello.agents);
     let roster_event = roster.event(None);
-    let (replaced, resumed) = {
+    let tx = state.children.event_sender();
+    let (was_streaming, dialogs_changed, switched_from) = {
         let mut reg = registry();
+        if current_link(&reg, &session).is_some_and(|(owner, _)| owner != pid)
+            || in_grace(&reg, &session).is_some_and(|lost| lost.pid != pid)
+        {
+            return Err("that session already has another desktop link".to_string());
+        }
         let (owner, replaced) = take_over(&mut reg, pid, arrival)?;
-        reg.links.insert(
-            pid,
-            Link {
-                session: session.clone(),
-                run,
-                watching: true,
-                identity,
-                sequence: 0,
-                feedback,
-                dialogs: offered,
-                agents: roster,
-                capabilities: hello.capabilities,
-                owner,
-            },
-        );
-        (replaced, reg.lost.remove(&session))
-    };
-    // The same omp moved to another conversation: the old one has no owner
-    // now, and says so at once rather than after the reconnect grace.
-    let mut withdrawn = Vec::new();
-    let was_streaming = match replaced {
-        Some(mut ended) if ended.session == session => {
-            withdrawn = ended.dialogs.withdraw_all();
-            Some(ended.streaming)
+        let mut link = Link {
+            session: session.clone(),
+            run,
+            watching: true,
+            identity,
+            sequence: 0,
+            feedback,
+            dialogs: dialogs::Dialogs::default(),
+            agents: roster,
+            capabilities: hello.capabilities,
+            owner,
+        };
+        let lost = reg.lost.remove(&session);
+        let switched_from = reg
+            .lost
+            .iter()
+            .find_map(|(path, lost)| (lost.pid == pid).then(|| path.clone()));
+        let switched_while_down = switched_from.and_then(|path| reg.lost.remove(&path));
+        let previous = replaced
+            .map(|ended| (ended, same_socket, true))
+            .into_iter()
+            .chain(lost.map(|lost| {
+                let within = lost.at.elapsed() < RECONNECT_GRACE;
+                (lost.ended, false, within)
+            }))
+            .chain(switched_while_down.map(|lost| (lost.ended, false, false)));
+        let mut was_streaming = None;
+        let mut withdrawn = Vec::new();
+        let mut switched_from = None;
+        for (mut ended, same_socket, within_grace) in previous {
+            if ended.session != session {
+                ended.publish_end(&tx, BindingEnd::Released);
+                switched_from = Some(ended.session);
+                continue;
+            }
+            let same_process = same_process(&ended.identity, &link.identity);
+            if was_streaming.is_none() && (same_socket || within_grace && same_process) {
+                was_streaming = Some(ended.streaming);
+                link.dialogs = ended.dialogs;
+            } else {
+                // A different process never inherits the old pending set,
+                // even if it happens to report the same session or wire id.
+                if !same_process {
+                    state
+                        .session_states
+                        .retire_source(&session, &ended.identity);
+                }
+                withdrawn.extend(ended.dialogs.withdraw_all());
+            }
         }
-        Some(ended) => {
-            announce_lost(state, pid, ended, None);
-            resumed.map(|lost| lost.streaming)
+        withdrawn.extend(link.dialogs.reconcile(&hello.dialog_requests, now));
+        let dialogs_changed = !withdrawn.is_empty() || !link.dialogs.is_empty();
+        let requests = link.dialogs.replay(now);
+        let snapshot = link.feedback.snapshot(now);
+        // Publish under the binding lock: no answer or later generation can
+        // overtake the initial roster, lifecycle, and pending-set reconciliation.
+        link.send_event(&tx, roster_event);
+        if let Some(event) = run.hello_event(was_streaming.is_some()) {
+            link.send_event(&tx, event);
         }
-        None => resumed.map(|lost| lost.streaming),
+        link.send_event(&tx, snapshot);
+        for frame in withdrawn.into_iter().chain(requests) {
+            link.send_event(&tx, frame);
+        }
+        reg.links.insert(pid, link);
+        (was_streaming, dialogs_changed, switched_from)
     };
+    if let Some(previous) = &switched_from {
+        crate::authority::activity::end(previous);
+    }
     match was_streaming {
         Some(_) => tracing::debug!(pid, %session, streaming, "desktop link reconnected"),
         None => tracing::info!(pid, %session, streaming, "desktop link connected"),
@@ -798,7 +953,7 @@ pub(crate) fn bind(
     // memory). A link must retire a daemon child before its events can affect
     // the session.
     let hosted = state.children.has_child(&session);
-    if was_streaming != Some(streaming) {
+    if was_streaming != Some(streaming) || dialogs_changed || switched_from.is_some() {
         // The link is now the session's live path; the listing should say so
         // at once.
         crate::sessions::index::trigger_refresh(state);
@@ -817,21 +972,6 @@ pub(crate) fn bind(
     audience_changed(&binding.session, || {
         state.hub.client_count(&binding.session)
     });
-    let tx = state.children.event_sender();
-    // Start the generation with its roster, even if empty, so a reconnect
-    // never briefly shows the new owner with the old owner's count (or zero).
-    emit_event(&tx, &binding, roster_event);
-    // A new source generation restores connected state even after a quick
-    // reconnect, without making an idle or paused owner look like a new run.
-    if let Some(event) = run.hello_event(was_streaming.is_some()) {
-        emit_event(&tx, &binding, event);
-    }
-    if let Some(snapshot) = feedback_snapshot(&binding.session) {
-        emit_event(&tx, &binding, snapshot);
-    }
-    for frame in withdrawn.into_iter().chain(requests) {
-        emit_event(&tx, &binding, frame);
-    }
     if hosted {
         tracing::warn!(pid, session = %binding.session,
             "desktop link connected to a session we host — shutting our writer down");
@@ -879,102 +1019,93 @@ fn announce_owner(state: &Arc<AppState>, binding: &Binding) {
     crate::sessions::index::trigger_refresh(state);
 }
 
-/// The connection behind `binding` ended. Its session keeps its owner for
-/// RECONNECT_GRACE, unless a newer connection already replaced it.
-pub(crate) fn unbind(state: &Arc<AppState>, binding: &Binding, reason: &str) {
-    let closed = {
-        let mut reg = registry();
-        let ours = reg
-            .links
-            .get(&binding.pid)
-            .is_some_and(|link| link.identity.source_id == binding.generation);
-        if !ours {
-            None
-        } else {
-            reg.links.remove(&binding.pid).map(|link| {
-                let at = Instant::now();
-                reg.lost.insert(
-                    link.session.clone(),
-                    Lost {
-                        pid: binding.pid,
-                        at,
-                        streaming: link.run.is_streaming(),
-                        generation: binding.generation,
-                    },
-                );
-                (link.end().1, at)
-            })
-        }
-    };
-    tracing::debug!(pid = binding.pid, %reason, "desktop link closed");
-    if let Some((ended, at)) = closed {
-        announce_lost(state, binding.pid, ended, Some(at));
-    }
+enum Departure {
+    Superseded,
+    Exited,
+    Reconnecting(Instant),
 }
 
-/// Tell the phone a link is gone. With `grace` the session keeps its turn
-/// until RECONNECT_GRACE passes without the owner returning.
-fn announce_lost(state: &Arc<AppState>, pid: i32, mut ended: Ended, grace: Option<Instant>) {
+fn disconnect(
+    reg: &mut Registry,
+    binding: &Binding,
+    tx: &broadcast::Sender<ChildEvent>,
+    exited: bool,
+) -> Departure {
+    if !is_current(reg, binding) {
+        return Departure::Superseded;
+    }
+    let Some(link) = reg.links.remove(&binding.pid) else {
+        return Departure::Superseded;
+    };
+    let mut ended = link.end().1;
+    if exited {
+        ended.publish_end(tx, BindingEnd::Released);
+        return Departure::Exited;
+    }
+    let at = Instant::now();
+    if let Some(mut older) = reg.lost.insert(
+        binding.session.clone(),
+        Lost {
+            pid: binding.pid,
+            at,
+            ended,
+        },
+    ) {
+        older.ended.publish_end(tx, BindingEnd::Lost);
+    }
+    Departure::Reconnecting(at)
+}
+
+fn expire_loss(
+    reg: &mut Registry,
+    session: &str,
+    generation: u64,
+    tx: &broadcast::Sender<ChildEvent>,
+) -> bool {
+    if reg
+        .lost
+        .get(session)
+        .is_some_and(|lost| lost.ended.identity.source_id == generation)
+        && let Some(mut lost) = reg.lost.remove(session)
+    {
+        lost.ended.publish_end(tx, BindingEnd::Lost);
+        return true;
+    }
+    false
+}
+
+/// Keep pending input and the last turn through a transient disconnect.
+/// Only an explicit exit, a different binding, or the grace timeout closes it.
+pub(crate) fn unbind(state: &Arc<AppState>, binding: &Binding, reason: &str, exited: bool) {
     let tx = state.children.event_sender();
-    let generation = ended.identity.source_id;
-    // Notices and dialogs close before the turn ends: nothing of the owner's
-    // may outlive it on the phone.
-    let mut closing = vec![json!({"type": "extension_ui_snapshot", "requests": []})];
-    closing.extend(ended.dialogs.withdraw_all());
-    closing.push(json!({
-        "type": "agent_end", "messages": [], "isTerminal": false, "bridgeLost": true,
-        "reconnectGrace": grace.is_some(),
-    }));
-    let session = ended.session;
-    let identity = ended.identity;
-    for (offset, event) in (1u64..).zip(closing) {
-        let _ = tx.send(ChildEvent::Event {
-            session: session.clone(),
-            event,
-            source: Some(SourceStamp {
-                identity: identity.clone(),
-                sequence: ended.sequence.saturating_add(offset),
-            }),
-        });
-    }
-
-    let Some(at) = grace else {
-        crate::authority::activity::end(&session);
-        crate::sessions::index::trigger_refresh(state);
-        return;
-    };
-
-    let state = Arc::clone(state);
-    tokio::spawn(async move {
-        tokio::time::sleep(RECONNECT_GRACE).await;
-        let expired = {
-            let mut reg = registry();
-            match reg.lost.get(&session) {
-                Some(lost) if lost.at == at && lost.generation == generation => {
-                    reg.lost.remove(&session)
-                }
-                _ => None,
-            }
-        };
-        if expired.is_some() {
-            tracing::info!(pid, session = %session, "desktop link gone");
-            if state.session_states.retire_source(&session, &identity) {
-                publish_agent_authority(&state, &session);
-            }
-            crate::authority::activity::end(&session);
-            crate::sessions::index::trigger_refresh(&state);
+    let departure = disconnect(&mut registry(), binding, &tx, exited);
+    tracing::debug!(pid = binding.pid, %reason, "desktop link closed");
+    match departure {
+        Departure::Superseded => {}
+        Departure::Exited => {
+            BOUND.notify_waiters();
+            link_gone(state, &binding.session);
         }
-    });
+        Departure::Reconnecting(at) => {
+            let state = Arc::clone(state);
+            let session = binding.session.clone();
+            let pid = binding.pid;
+            let generation = binding.generation;
+            tokio::spawn(async move {
+                tokio::time::sleep_until(at + RECONNECT_GRACE).await;
+                if expire_loss(&mut registry(), &session, generation, &tx) {
+                    tracing::info!(pid, %session, "desktop link gone");
+                    BOUND.notify_waiters();
+                    link_gone(&state, &session);
+                }
+            });
+        }
+    }
 }
 
-fn publish_agent_authority(state: &AppState, session: &str) {
-    if state.hub.client_count(session) == 0 && state.hub.client_count("__sessions__") == 0 {
-        return;
-    }
-    // Expiry can happen with an idle parent and no turn activity to publish.
-    let frame = crate::authority::activity::sessions_frame(session, &Value::Null);
-    state.hub.broadcast(session, &frame);
-    state.hub.broadcast("__sessions__", &frame);
+fn link_gone(state: &Arc<AppState>, session: &str) {
+    crate::authority::activity::end(session);
+    crate::sessions::index::trigger_refresh(state);
 }
 
 fn is_current(reg: &Registry, binding: &Binding) -> bool {
@@ -1141,35 +1272,25 @@ fn forward_event(
             return registry_is_current(binding);
         }
         let method = event.get("method").and_then(Value::as_str);
-        let shown = {
-            let mut reg = registry();
-            if !is_current(&reg, binding) {
-                return false;
-            }
-            let Some(link) = reg.links.get_mut(&binding.pid) else {
-                return false;
-            };
-            let now = crate::authority::activity::now_ms();
-            if dialogs::is_dialog(method) {
-                // `None`: a dialog the phone is not offered stays in the terminal.
-                Some(link.dialogs.open(&event, now))
-            } else {
-                let withdrawn = method == Some("cancel")
-                    && event
-                        .get("targetId")
-                        .and_then(Value::as_str)
-                        .is_some_and(|target| link.dialogs.close(target));
-                if !withdrawn {
-                    link.feedback.apply(&event, now);
-                }
-                None
-            }
-        };
-        match shown {
-            Some(Some(request)) => return emit_event(tx, binding, request),
-            Some(None) => return true,
-            None => {}
+        let mut reg = registry();
+        if !is_current(&reg, binding) {
+            return false;
         }
+        let Some(link) = reg.links.get_mut(&binding.pid) else {
+            return false;
+        };
+        let now = crate::authority::activity::now_ms();
+        if dialogs::is_dialog(method) {
+            if let Some(request) = link.dialogs.open(&event, now) {
+                link.send_event(tx, request);
+            }
+        } else {
+            if !(method == Some("cancel") && link.dialogs.close(&mut event)) {
+                link.feedback.apply(&event, now);
+            }
+            link.send_event(tx, event);
+        }
+        return true;
     }
     let is_assistant = event
         .get("message")

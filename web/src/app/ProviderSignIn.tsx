@@ -62,11 +62,22 @@ function parseLoginState(raw: string): SignInState {
 /** Credentials stay on this phone: the web layer only relays the choice and pasted text. */
 export function bridgeSignInTransport(bridge: OmpLocalBridge): SignInTransport {
   return {
-    // providers() spawns omp on the bridge thread; let the surface paint first.
+    // Runs omp auth-broker list on a native background thread so the WebView JS thread never stalls.
     list: () =>
-      new Promise((resolve) =>
-        window.setTimeout(() => {
-          const listed = parseProviders(bridge.providers());
+      new Promise((resolve) => {
+        bridge.providersStart();
+        const check = () => {
+          let state: { running?: boolean; raw?: string } = {};
+          try {
+            state = JSON.parse(bridge.providersPoll()) as { running?: boolean; raw?: string };
+          } catch {
+            state = { running: false, raw: "[]" };
+          }
+          if (state.running) {
+            window.setTimeout(check, 120);
+            return;
+          }
+          const listed = parseProviders(state.raw ?? "[]");
           resolve({
             providers: listed.providers.map((p) => ({
               id: p.id, label: p.label, signedIn: p.signedIn === true,
@@ -74,8 +85,9 @@ export function bridgeSignInTransport(bridge: OmpLocalBridge): SignInTransport {
             })),
             error: listed.error ?? (listed.providers.length === 0 ? "omp didn’t list any providers." : null),
           });
-        }, 150),
-      ),
+        };
+        window.setTimeout(check, 60);
+      }),
     start: async (id) => bridge.loginStart(id),
     state: async () => parseLoginState(bridge.loginState()),
     send: async (text) => bridge.loginInput(text),
@@ -414,7 +426,7 @@ export function ProviderSignIn({
               autoComplete="off"
               autoCapitalize="none"
               spellCheck={false}
-              className="h-12 min-w-0 flex-1 rounded-lg border border-border bg-card px-4 text-body md:text-body"
+              className="h-12 min-w-0 flex-1 rounded-lg border border-control bg-surface-1 px-4 text-body md:text-body"
               value={input}
               onChange={(event) => setInput(event.target.value)}
             />

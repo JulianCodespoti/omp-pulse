@@ -45,6 +45,7 @@ import {
   type PromptDelivery,
   type SendMode,
 } from "../../domain/send-mode";
+import { COMPOSER_CARD_CLASS } from "./composer-card";
 import { ContextChip, ModelChip } from "./ComposerChips";
 import { DropdownMenu, DropdownMenuChoice, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useBackLayer } from "../back-layer";
@@ -123,9 +124,27 @@ export type ComposerDraftActions = {
   cancelEdit: (sessionPath: string) => void;
 };
 
+/**
+ * The composer addressing one delegated agent instead of the session. It is
+ * the same card (mic, context, model, plus) laid out in flow inside the
+ * workspace, with what an agent cannot take switched off: the model and
+ * context are a read-only readout, photos, commands and forking are disabled
+ * or hidden, and the draft is its own, never the main chat's.
+ */
+export interface AgentComposerMode {
+  /** Draft and dictation identity, distinct from the session path so the two drafts never mix. */
+  draftKey: string;
+  /** The agent's own model id and reasoning level, shown on the disabled chip. */
+  model: string | null;
+  level: string | null;
+  /** What the empty field says, in place of the main chat's. */
+  placeholder: string;
+}
+
 export interface ComposerProps {
   draftActionsRef?: Ref<ComposerDraftActions>;
   sessionPath: string | null;
+  agent?: AgentComposerMode;
   extensionDraft?: ExtensionEditorDraft | null;
   onConsumeExtensionDraft?: (id: string) => void;
   busy: boolean;
@@ -196,7 +215,8 @@ const dictationTargets = new Map<string, (words: string) => void>();
 
 export function Composer({
   draftActionsRef,
-  sessionPath,
+  sessionPath: sessionPathProp,
+  agent,
   extensionDraft = null,
   onConsumeExtensionDraft,
   busy,
@@ -228,8 +248,13 @@ export function Composer({
   stopping = false,
   sendBlockedReason = null,
 }: ComposerProps): JSX.Element {
+  // `sessionPath` is the draft identity throughout; `apiPath` is the session
+  // the daemon calls (files, history, models) are made against. They differ
+  // only for an agent, whose draft must not share the main chat's slot.
+  const sessionPath = agent?.draftKey ?? sessionPathProp;
+  const apiPath = sessionPathProp;
   const { text, setText, clearDraft, draftPath, flush: flushDraft, restoreText, remapReferences } = useDraft(sessionPath);
-  const promptKeywords = usePromptKeywords(sessionPath);
+  const promptKeywords = usePromptKeywords(apiPath);
   const persistenceNamespaceRef = useRef(getDraftNamespace());
   const draftRevision = useRef(0);
   const sessionPathRef = useRef(sessionPath);
@@ -664,7 +689,7 @@ export function Composer({
     ? mentionAtCaret(visibleText, caret)
     : null;
   const mention = rawMention && rawMention.start !== mentionDismissed ? rawMention : null;
-  const mentionListing = useMentionEntries(dictationApi, sessionPath, mention);
+  const mentionListing = useMentionEntries(dictationApi, apiPath, mention);
   const mentionEntries = mentionListing.entries;
   const showMention = !!mention && !!mentionEntries && mentionEntries.length > 0;
   const mentionOpen = rawMention !== null;
@@ -675,10 +700,11 @@ export function Composer({
   useEffect(() => {
     setMentionSelected(0);
   }, [mentionKey]);
-  const rawModelMention = !showSlash && !rawMention && sessionPath && caret !== null && caret <= visibleText.length
+  // An agent's model is fixed, so there is nothing to mention it into.
+  const rawModelMention = !agent && !showSlash && !rawMention && sessionPath && caret !== null && caret <= visibleText.length
     ? modelMentionAtCaret(visibleText, caret) : null;
   const modelMention = rawModelMention && rawModelMention.start !== modelMentionDismissed ? rawModelMention : null;
-  const modelMentionEntries = useModelMentionEntries(dictationApi, sessionPath, modelMention);
+  const modelMentionEntries = useModelMentionEntries(dictationApi, apiPath, modelMention);
   const showModelMention = !!modelMention && !!modelMentionEntries?.length;
   const modelMentionKey = modelMention ? `${sessionPath}:${modelMention.start}:${modelMention.query}` : "";
   useEffect(() => { setModelMentionSelected(0); }, [modelMentionKey]);
@@ -804,6 +830,8 @@ export function Composer({
 
   const handlePaste = useCallback(
     async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+      // An agent takes text only: let the browser paste whatever text came with it.
+      if (agent) return;
       const items = e.clipboardData?.items;
       if (!items) return;
       const files: File[] = [];
@@ -840,7 +868,7 @@ export function Composer({
         await addFiles(files);
       }
     },
-    [addFiles, setVisibleDraftText],
+    [addFiles, agent, setVisibleDraftText],
   );
 
   const handleRemoveImage = useCallback((idx: number) => {
@@ -1141,7 +1169,10 @@ export function Composer({
 
 
   const hasContent = text.trim().length > 0 || images.length > 0;
-  const action = composerAction(text, commands, images.length > 0 || intakePending, !!projection?.references.length);
+  // An agent only ever receives a message: `!cmd` and `/btw` are the main chat's routes.
+  const action = agent
+    ? { label: "Send" as const, description: null }
+    : composerAction(text, commands, images.length > 0 || intakePending, !!projection?.references.length);
   const sendable = hasContent || intakePending || cleanupPending;
   // The one action slot: Send whenever there is something to send, Stop when
   // a turn runs and the box is empty.
@@ -1168,7 +1199,9 @@ export function Composer({
   // observed via ResizeObserver + viewport changes.
   useLayoutEffect(() => {
     const el = composerRef.current;
-    if (!el) return;
+    // The agent's card sits in flow inside the workspace; it must not overwrite
+    // the main chat's floating-composer measurements.
+    if (!el || agent) return;
     // Writing a custom property on <html> invalidates style for the whole
     // document, and visualViewport scroll fires per frame while the keyboard
     // animates; only write when the clearance actually changed.
@@ -1210,15 +1243,18 @@ export function Composer({
   return (
     // The anchor takes no height: the composer floats over the transcript
     // (which pads itself by --composer-clearance) instead of reserving a strip.
-    <div className="relative h-0 shrink-0">
+    // An agent's card is in flow instead, under the agent's own transcript.
+    <div className={agent ? "shrink-0" : "relative h-0 shrink-0"}>
       <div
         ref={composerRef}
-        className="absolute inset-x-0 bottom-0 z-raised mx-auto w-full max-w-[48rem] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[calc(env(safe-area-inset-bottom)+0.5rem)] pt-1"
+        className={agent
+          ? "w-full pb-[max(env(safe-area-inset-bottom),0.5rem)] pt-1.5"
+          : "absolute inset-x-0 bottom-0 z-raised mx-auto w-full max-w-[48rem] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[calc(env(safe-area-inset-bottom)+0.5rem)] pt-1"}
       >
         {/* Scrim: solid page colour behind the banners and the composer, fading in over its top 40px (ChatGPT's).
           The old "no backdrop band" stance avoided a translucent black fade smudging the reply; text
           scrolling under the pills and the Down button is the worse failure. Styled in styles.css. */}
-        <div aria-hidden className="composer-scrim pointer-events-none absolute inset-x-0 bottom-0 top-0 -z-10" />
+        {agent ? null : <div aria-hidden className="composer-scrim pointer-events-none absolute inset-x-0 bottom-0 top-0 -z-10" />}
         {above ? <div className="-mx-3 flex flex-col pt-2">{above}</div> : null}
         {extensionDraft ? <details key={extensionDraft.id} className="mb-2 rounded-md bg-surface-2 px-3 py-2 text-meta" data-testid="extension-editor-draft">
           <summary className="min-h-12 cursor-pointer py-3 leading-6 text-muted-foreground">Extension prepared {extensionDraft.text === "" ? "an editor clear" : "text"} · Review</summary>
@@ -1335,7 +1371,7 @@ export function Composer({
           data-testid="composer-card"
           // `@container`: the chips drop words by the card's width in rem, so a
           // smaller system font (which shrinks rem) keeps them.
-          className="@container flex flex-col rounded-[calc(28px*var(--radius-scale,1))] bg-surface-2 shadow-[var(--shadow-float)]"
+          className={COMPOSER_CARD_CLASS}
         >
           {images.length > 0 || pendingFiles.length > 0 ? (
             <div className="px-3 pt-3" data-testid="composer-attachments">
@@ -1378,7 +1414,7 @@ export function Composer({
               onPaste={handlePaste}
               // Offline the box says what happens to a message, so sending
               // without a connection never feels like shouting into a void.
-              placeholder={sendBlockedReason ? "Can’t send from here" : linkDown ? "Message omp (sent when online)" : "Message omp"}
+              placeholder={agent ? agent.placeholder : sendBlockedReason ? "Can’t send from here" : linkDown ? "Message omp (sent when online)" : "Message omp"}
               rows={1}
               value={visibleText}
             />
@@ -1427,22 +1463,26 @@ export function Composer({
                   </DropdownMenuTrigger>
                   {/* Items close the menu as they run, so a sheet they open is the only layer up. */}
                   <DropdownMenuContent side="top" align="start" sideOffset={10} className="w-72" data-testid="composer-plus-sheet">
-                    <DropdownMenuItem data-testid="composer-add-image" onClick={() => fileRef.current?.click()}>
+                    <DropdownMenuItem data-testid="composer-add-image" disabled={!!agent} onClick={() => fileRef.current?.click()}>
                       <ImageIcon aria-hidden className="size-5" />Add image
                     </DropdownMenuItem>
-                    <DropdownMenuItem data-testid="composer-take-photo" onClick={() => cameraRef.current?.click()}>
+                    <DropdownMenuItem data-testid="composer-take-photo" disabled={!!agent} onClick={() => cameraRef.current?.click()}>
                       <CameraIcon aria-hidden className="size-5" />Take photo
                     </DropdownMenuItem>
                     {/* The touch route to prompt history; a hardware keyboard has Up. */}
                     <DropdownMenuItem data-testid="composer-history" onClick={() => setHistoryOpen(true)}>
                       <HistoryIcon aria-hidden className="size-5" />History
                     </DropdownMenuItem>
-                    <DropdownMenuItem data-testid="composer-insert-skill" onClick={openSkillPicker}>
-                      <BookOpenIcon aria-hidden className="size-5" />Insert skill
-                    </DropdownMenuItem>
-                    <DropdownMenuItem data-testid="composer-commands" onClick={openCommands}>
-                      <SquareSlashIcon aria-hidden className="size-5" />Commands
-                    </DropdownMenuItem>
+                    {agent ? null : (
+                      <DropdownMenuItem data-testid="composer-insert-skill" onClick={openSkillPicker}>
+                        <BookOpenIcon aria-hidden className="size-5" />Insert skill
+                      </DropdownMenuItem>
+                    )}
+                    {agent ? null : (
+                      <DropdownMenuItem data-testid="composer-commands" onClick={openCommands}>
+                        <SquareSlashIcon aria-hidden className="size-5" />Commands
+                      </DropdownMenuItem>
+                    )}
                     {runAction ? (
                       <DropdownMenuItem
                         data-testid={runAction.kind === "continue" ? "composer-continue" : "composer-deliver-queue"}
@@ -1461,8 +1501,14 @@ export function Composer({
                     <PluginMenuItems variant="dropdown" views={pluginActions.views} onAction={pluginActions.onAction} onClose={() => setPlusOpen(false)} />
                   </DropdownMenuContent>
                 </DropdownMenu>
-                {store ? <ModelChip store={store} sessionPath={sessionPath} fallbackModel={fallbackModel} onOpenModelPicker={onOpenModelPicker} onModelChanged={onModelChanged} /> : null}
-                <ContextChip percent={contextPercent} onOpen={onOpenUsage} />
+                {agent ? (
+                  <ModelChip
+                    readOnly={{ model: agent.model, level: agent.level }}
+                    store={store}
+                    sessionPath={apiPath}
+                  />
+                ) : store ? <ModelChip store={store} sessionPath={apiPath} fallbackModel={fallbackModel} onOpenModelPicker={onOpenModelPicker} onModelChanged={onModelChanged} /> : null}
+                <ContextChip percent={contextPercent} onOpen={onOpenUsage} readOnly={!!agent} />
                 <span className="min-w-0 flex-1" />
                 <VoiceButton dictation={dictation} />
                 {stopVisible ? (
@@ -1473,7 +1519,7 @@ export function Composer({
                     type="button"
                     variant={stopOnly ? "primary" : "secondary"}
                     className={cn(
-                      "rounded-full",
+                      "rounded-full transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none",
                       stopOnly ? "animate-[send-in_var(--dur-base)_var(--ease-spring)_both]" : "relative !size-9 bg-surface-3 after:absolute after:-inset-1 after:content-['']",
                     )}
                     size="icon"
@@ -1489,7 +1535,7 @@ export function Composer({
                     {stopping ? (
                       <Spinner size={16} label={null} />
                     ) : (
-                      <SquareIcon aria-hidden className={cn("size-3.5 fill-current", stopOnly ? "text-primary-foreground" : "text-foreground")} />
+                      <SquareIcon aria-hidden className={cn("size-3.5 fill-current step-crossfade", stopOnly ? "text-primary-foreground" : "text-foreground")} />
                     )}
                   </Button>
                 ) : null}
@@ -1499,7 +1545,7 @@ export function Composer({
                     variant={sendDisabled ? "secondary" : "primary"}
                     // Something to send: the filled accent circle grows in (0.85 → 1).
                     // The animation restarts each time this class is re-added.
-                    className={cn("rounded-full", !sendDisabled && "animate-[send-in_var(--dur-base)_var(--ease-spring)_both]")}
+                    className={cn("rounded-full transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none", !sendDisabled && "animate-[send-in_var(--dur-base)_var(--ease-spring)_both]")}
                     size={action.label === "Send" ? "icon" : "sm"}
                     aria-label={intakePending ? "Preparing images" : cleanupPending ? "Retry saved draft cleanup" : action.label}
                     aria-busy={intakePending || sendPending}
@@ -1559,7 +1605,7 @@ export function Composer({
           open={historyOpen}
           onOpenChange={setHistoryOpen}
           api={dictationApi}
-          sessionPath={sessionPath}
+          sessionPath={apiPath}
           prepareInsert={prepareHistoryInsert}
         />
         <SkillPicker open={skillPickerOpen} onOpenChange={setSkillPickerOpen} commands={commands} onPick={pickSkill} returnFocus={returnSkillFocus} />

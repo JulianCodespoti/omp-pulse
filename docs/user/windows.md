@@ -47,9 +47,10 @@ Configuration and state both live in `%APPDATA%\omp-pulse\` (`config.toml`,
 the owner credential `token`, which you should treat like a password, and the
 rest of the files listed in [configuration.md](configuration.md#files)).
 
-Your omp sessions are read from `%USERPROFILE%\.local\share\omp\sessions`, which
-is where omp itself puts them on every platform (omp follows the XDG layout rather
-than using `%APPDATA%`). Confirm what omp-pulse resolved with:
+Pulse follows omp's session folder, normally `%USERPROFILE%\.omp\agent\sessions`.
+It keeps reading an older Pulse store with existing chats unless you pick a
+profile or override the folder. See [where sessions are found](configuration.md#where-sessions-are-found).
+To check what Pulse resolved:
 
 ```powershell
 omp-pulse.exe version

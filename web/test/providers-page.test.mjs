@@ -16,7 +16,7 @@ import {ProvidersPage} from ${JSON.stringify(resolve(root, 'web/src/app/settings
 const store={getState:()=>({sessions:[]}),subscribe:()=>()=>{}};
 const bridgeCalls=[];
 window.fixture={act,bridgeCalls,mount(mode){
-  window.OmpLocal=mode==='web'?undefined:{state:()=>JSON.stringify({mode,supported:true}),providers:()=>{bridgeCalls.push('providers');return JSON.stringify([{id:'anthropic',label:'Claude',signedIn:true}])},loginState:()=>JSON.stringify({running:false,exitCode:null,output:''}),loginStart:()=>bridgeCalls.push('start'),loginInput:()=>{},loginCancel:()=>{}};
+  window.OmpLocal=mode==='web'?undefined:{state:()=>JSON.stringify({mode,supported:true}),providersStart:()=>{bridgeCalls.push('providers')},providersPoll:()=>JSON.stringify({running:false,raw:JSON.stringify([{id:'anthropic',label:'Claude',signedIn:true}])}),loginState:()=>JSON.stringify({running:false,exitCode:null,output:''}),loginStart:()=>bridgeCalls.push('start'),loginInput:()=>{},loginCancel:()=>{}};
   const r=createRoot(document.getElementById('root'));r.render(h(ProvidersPage,{controller:{getStore:()=>store}}));return ()=>r.unmount()}};
 `, [{ name: 'providers-page-daemon', resolveId: (id, importer) => importer?.endsWith('/ProvidersPage.tsx') && id === '../../runtime/rpc-client' ? '\0stub:daemon' : null, load: (id) => id === '\0stub:daemon' ? daemon : null }]);
 

@@ -140,13 +140,13 @@ function FileCode({ content, language }: { content: string; language: BundledLan
           <span key={index} className={LINE_CLASS}>
             {coloured
               ? coloured[index].map((token, at) => {
-                  const style: Record<string, string> = {};
-                  const color = token.htmlStyle?.color ?? token.color;
-                  if (color) style["--sdm-c"] = color;
-                  const dark = token.htmlStyle?.["--shiki-dark"];
-                  if (dark) style["--shiki-dark"] = dark;
-                  return <span key={at} className={TOKEN_CLASS} style={style}>{token.content}</span>;
-                })
+                const style: Record<string, string> = {};
+                const color = token.htmlStyle?.color ?? token.color;
+                if (color) style["--sdm-c"] = color;
+                const dark = token.htmlStyle?.["--shiki-dark"];
+                if (dark) style["--shiki-dark"] = dark;
+                return <span key={at} className={TOKEN_CLASS} style={style}>{token.content}</span>;
+              })
               : lines[index]}
             {index < count - 1 || trailingBreak ? "\n" : ""}
           </span>
@@ -493,9 +493,9 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
               setEditing(false);
             }
           }}
-          // The bounded editor owns text-scroll gestures. Do not arm the sheet's
-          // outer drag-to-dismiss while its viewport remains at scrollTop zero.
-          onTouchStart={(event) => event.stopPropagation()}
+          // The sheet handles touchstart natively, before React can stop it.
+          // Keep gestures in the editor even at the top of the sheet.
+          data-swipe-ignore
           rows={14}
           spellCheck={false}
           autoComplete="off"

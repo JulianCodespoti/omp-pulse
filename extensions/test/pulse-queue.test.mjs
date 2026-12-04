@@ -161,3 +161,52 @@ for(const action of ['take','promote'])test(`${action} refuses an old selector w
   assert.equal(result,action==='take'?undefined:false);assert.equal(f.changes.length,0);
   assert.equal(f.queues.followUp.length,2);
 });
+
+test('dequeued input is still shown in native order but only held rows grant editing authority',()=>{
+  const f=fixture(),live=user('live'),delivering=user('same','taken'),held=user('same','held');
+  f.queues.live=[live];f.queues.followUp=[held];
+  f.owner.agent.peekDeliveringMessages=queue=>queue==='steering'?[user('sent')]:[delivering];
+  const state=f.access.snapshot(f.owner);
+  assert.deepEqual(state.steering,['live','sent']);
+  assert.equal(state.liveSteered,2);
+  assert.deepEqual(state.followUp,['same','same']);
+  assert.match(state.followUpIds[0],/^taken-/);
+  assert.equal(f.access.promote(f.owner,state.followUpIds[0]),false);
+  assert.equal(f.access.take(f.owner,'followUp',state.followUpIds[0]),undefined);
+  assert.deepEqual(f.changes,[]);
+  assert.equal(f.access.take(f.owner,'followUp',state.followUpIds[1]).images[0].data,'held');
+});
+
+test('native identity withdrawal releases the drain latch without editing another occurrence',()=>{
+  const f=fixture(),first=user('same','first'),second=user('same','second');
+  f.queues.followUp=[first,companion('chillax-notice'),second];
+  let drainHeld=true;
+  f.owner.withdrawQueuedMessage=message=>{
+    if(message!==second)return false;
+    f.queues.followUp.splice(1,2);drainHeld=false;
+    return true;
+  };
+  const id=f.access.snapshot(f.owner).followUpIds[1];
+  assert.equal(f.access.take(f.owner,'followUp',id).images[0].data,'second');
+  assert.equal(drainHeld,false);
+  assert.deepEqual(f.queues.followUp,[first]);
+  assert.equal(f.access.take(f.owner,'followUp',id),undefined);
+});
+
+test('native follow-up withdrawal cannot remove a steering row that shares its object',()=>{
+  const f=fixture(),message=user('same','photo');
+  f.queues.steering=[message];f.queues.followUp=[message];
+  f.owner.withdrawQueuedMessage=selected=>{
+    for(const queue of ['steering','followUp']){
+      const index=f.queues[queue].indexOf(selected);
+      if(index<0)continue;
+      f.queues[queue].splice(index,1);
+      return true;
+    }
+    return false;
+  };
+  const id=f.access.snapshot(f.owner).followUpIds[0];
+  assert.equal(f.access.take(f.owner,'followUp',id),undefined);
+  assert.deepEqual(f.queues.steering,[message]);
+  assert.deepEqual(f.queues.followUp,[message]);
+});

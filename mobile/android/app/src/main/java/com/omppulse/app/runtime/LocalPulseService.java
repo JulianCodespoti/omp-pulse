@@ -6,6 +6,9 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -49,6 +52,7 @@ public class LocalPulseService extends Service {
     private BusyLockPolicy lockPolicy;
     /** The READY daemon's busy long-poll; written by the worker, stopped from either thread. */
     private volatile BusyWatcher busyWatcher;
+    private ConnectivityManager.NetworkCallback networkCallback;
     private Thread worker;
 
     public static void start(Context c) {
@@ -87,10 +91,51 @@ public class LocalPulseService extends Service {
                     }
                 });
             }
+            registerNetworkRefresh();
             worker = new Thread(this::supervise, "omp-local-daemon");
             worker.start();
         }
         return START_STICKY;
+    }
+
+    /** Refresh guest /etc/resolv.conf whenever Android switches Wi-Fi, cellular, or VPN/Tailscale. */
+    private void registerNetworkRefresh() {
+        if (Build.VERSION.SDK_INT < 24 || networkCallback != null) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) { refreshDnsAsync(); }
+                @Override public void onLinkPropertiesChanged(Network network, LinkProperties lp) { refreshDnsAsync(); }
+            };
+            cm.registerDefaultNetworkCallback(cb);
+            networkCallback = cb;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "cannot register network callback for guest DNS", e);
+        }
+    }
+
+    private void unregisterNetworkRefresh() {
+        ConnectivityManager.NetworkCallback cb = networkCallback;
+        networkCallback = null;
+        if (cb == null || Build.VERSION.SDK_INT < 24) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) cm.unregisterNetworkCallback(cb);
+        } catch (RuntimeException ignored) {}
+    }
+
+    private void refreshDnsAsync() {
+        if (!running) return;
+        Thread t = new Thread(() -> {
+            try {
+                LocalRuntime.get(this).refreshNetworkConfig();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "guest DNS refresh failed", e);
+            }
+        }, "omp-local-dns");
+        t.setDaemon(true);
+        t.start();
     }
 
     @Override
@@ -107,6 +152,7 @@ public class LocalPulseService extends Service {
             stopBusyWatcher();
             PhoneApi.stop();
         }
+        unregisterNetworkRefresh();
         // The supervisor thread stops the daemon under SUPERVISOR (see shutdownDaemon): doing it here
         // would block or race the main thread and a SIGKILL from here would orphan the guest.
         Thread t = worker;
@@ -121,9 +167,9 @@ public class LocalPulseService extends Service {
         Intent open = new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
         Notification n = new NotificationCompat.Builder(this, NotificationHelper.CH_FG)
-                .setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle("omp-pulse")
-                .setContentText("Running omp on this phone")
+                .setSmallIcon(com.omppulse.app.R.drawable.ic_stat_omp)
+                .setContentTitle("OMP Pulse")
+                .setContentText("Running on this phone")
                 .setOngoing(true)
                 .setSilent(true)
                 .setShowWhen(false)

@@ -344,3 +344,13 @@ test('deliberate attachment export saves the original bytes and media type',asyn
   const buffer=await new Promise((resolve,reject)=>{const reader=new x.w.FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(reader.error);reader.readAsArrayBuffer(savedBlob)});
   assert.equal(Buffer.from(buffer).toString(),'original bytes');
 });
+
+test('a hung native setToken times out instead of deadlocking subsequent retries',async t=>{
+  const x=await fixture(t);let calls=0;
+  x.w.OmpNative={senderRequired:()=>true};
+  x.w.Capacitor={Plugins:{OmpNotify:{setToken:()=>{calls+=1;return calls===1?new Promise(()=>{}):Promise.resolve({ok:true})}}}};
+  x.w.localStorage.setItem('omp-remote-token','retry-synthetic-credential');
+  await assert.rejects(x.f.syncNativeNotificationToken('retry-synthetic-credential',30),/did not respond in time/);
+  await x.f.syncNativeNotificationToken('retry-synthetic-credential',100);
+  assert.equal(calls,2);
+});

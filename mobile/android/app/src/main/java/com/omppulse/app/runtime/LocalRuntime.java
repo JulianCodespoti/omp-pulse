@@ -127,8 +127,25 @@ public final class LocalRuntime {
                 && paths.ompPulseLib().isFile();
     }
 
+    private volatile Boolean installedCache;
+
     public boolean isInstalled() {
-        return isSupported() && plan().installed();
+        if (!isSupported()) return false;
+        Boolean cached = installedCache;
+        if (cached != null) return cached;
+        boolean installed = plan().installed();
+        installedCache = installed;
+        return installed;
+    }
+
+    /** Invalidate cached install check whenever install steps run or complete. */
+    void invalidateInstalledCache() {
+        installedCache = null;
+    }
+
+    /** Refresh guest /etc/resolv.conf on active network changes without restarting the daemon. */
+    void refreshNetworkConfig() {
+        if (isInstalled()) guestFiles.writeNetworkConfig();
     }
 
     public RuntimeStatus.Snapshot status() {
@@ -274,9 +291,17 @@ public final class LocalRuntime {
     void installIfNeeded() throws Exception {
         if (!isSupported()) throw new IOException(unsupportedReason());
         InstallPlan plan = plan();
-        if (plan.installed()) return;
+        if (plan.installed()) {
+            installedCache = Boolean.TRUE;
+            return;
+        }
+        invalidateInstalledCache();
         status.enter(RuntimeStatus.INSTALLING, "Preparing");
-        plan.install(endpoints().daemonPort());
+        try {
+            plan.install(endpoints().daemonPort());
+        } finally {
+            invalidateInstalledCache();
+        }
     }
 
     /**

@@ -47,6 +47,7 @@ for suite in "${suites[@]}"; do
   esac
   case "$suite" in
   e2e/android/*) harness=(e2e/with-test-daemon.sh e2e/with-emulator.sh) ;;
+  */verify-ask-compat.mjs|*/verify-desktop-control.py) harness=(e2e/with-test-daemon.sh --isolated-agent) ;;
   *) harness=(e2e/with-test-daemon.sh) ;;
   esac
   printf '  %-52s' "$suite"

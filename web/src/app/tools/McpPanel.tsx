@@ -2,8 +2,8 @@ import { PlugIcon } from "lucide-react";
 import { useCallback, useState } from "react";
 
 import { EmptyState } from "@/app/ui/EmptyState";
-import { ListRow, ListSection } from "@/app/ui/GroupedList";
 import { Notice } from "@/app/ui/Notice";
+import { Row, RowGroup } from "@/app/ui/Row";
 import { SheetLoading } from "@/app/ui/Sheet";
 import { Button } from "@/components/ui/button";
 import { readPairingToken } from "@/platform/browser-storage";
@@ -71,14 +71,20 @@ function SessionMcp({ sessionPath }: McpPanelProps) {
               <Button type="button" variant="secondary" size="sm" disabled={pending} onClick={() => void run({ sessionPath, action: "reload" })}>Reload</Button>
             </div>
             {state.value.length === 0 ? <EmptyState icon={<PlugIcon />} title="No MCP servers configured" /> : (
-              <ListSection aria-label="MCP servers">
-                {state.value.map((server) => (
+              <RowGroup inset="sheet" aria-label="MCP servers">
+                {[...state.value]
+                  .sort((a, b) => {
+                    const rank = (s: OmpMcpServer) => (s.error ? 0 : s.enabled ? 1 : 2);
+                    const diff = rank(a) - rank(b);
+                    return diff !== 0 ? diff : a.name.localeCompare(b.name);
+                  })
+                  .map((server) => (
                   <div key={server.name}>
                     <ServerRow server={server} locked={pending} run={(action) => void run({ sessionPath, action, name: server.name })} />
-                    {server.name === feedbackName ? <div className="pb-3">{feedback}</div> : null}
+                    {server.name === feedbackName ? <div className="px-4 pb-3">{feedback}</div> : null}
                   </div>
                 ))}
-              </ListSection>
+              </RowGroup>
             )}
           </>
         )}
@@ -97,9 +103,9 @@ function ServerRow({ server, locked, run }: { server: OmpMcpServer; locked: bool
   ].filter(Boolean).join(" · ");
   return (
     <div>
-      <ListRow label={server.name} detail={details} />
-      {server.error ? <p className="mb-2 text-meta [overflow-wrap:anywhere]">{server.error}</p> : null}
-      <div role="group" aria-label={`${server.name} actions`} className="flex flex-wrap items-center gap-x-3 gap-y-2 pb-3">
+      <Row title={server.name} subtitle={details} />
+      {server.error ? <p className="mb-2 px-4 text-meta text-danger [overflow-wrap:anywhere]">{server.error}</p> : null}
+      <div role="group" aria-label={`${server.name} actions`} className="flex flex-wrap items-center gap-x-2 gap-y-2 px-4 pb-3">
         <Button type="button" variant="ghost" size="sm" disabled={locked} onClick={() => run(server.enabled ? "disable" : "enable")}>
           {server.enabled ? "Disable" : "Enable"}
         </Button>

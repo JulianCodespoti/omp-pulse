@@ -8,38 +8,72 @@ import {
 } from "shiki";
 import type { ThemeInput } from "@streamdown/code";
 
-// The ONE place the app creates Shiki highlighters. Markdown fences
+// The ONE place the app creates a Shiki highlighter. Markdown fences
 // (code-plugin.ts) and tool/file code blocks (ai-elements/code-block.tsx) both
-// come here, so a language highlighted in both places is compiled once.
+// share a single Highlighter instance and single JS regex engine, loading each
+// language grammar and theme lazily on demand.
 //
-// WHY ONE ENGINE: the JS regex engine caches every pattern it compiles, and
-// that cache is most of a highlighter's memory. Measured in Node/V8 after one
-// tokenize: a TypeScript highlighter with its own engine retains ~16 MB; a
-// second TypeScript highlighter on the SAME engine retains ~0.5 MB.
-// TypeScript + TSX + JavaScript cost 45 MB on separate engines and 22.5 MB on
-// one, because the grammars share most patterns. code-block.tsx used to build
-// a fresh engine per language, beside code-plugin's own, so every grammar used
-// in both a fence and a tool block was compiled twice.
+// WHY ONE HIGHLIGHTER + ONE ENGINE: the JS regex engine caches every compiled
+// pattern, and each separate Highlighter duplicates the theme registry and
+// Shiki core tables. Sharing one Highlighter keeps multi-language chats to a
+// single grammar/theme table and evicts rejected loads so transient network
+// hiccups can retry.
 //
 // `forgiving` skips a pattern the JS engine cannot translate instead of
 // failing the whole highlight; the fence plugin already relied on it.
 
 export type Highlighter = HighlighterGeneric<BundledLanguage, BundledTheme>;
 
-let engine: RegexEngine | null = null;
-const highlighters = new Map<string, Promise<Highlighter>>();
+let shared: Promise<Highlighter> | null = null;
+const loadedThemes = new Map<string, Promise<void>>();
+const loadedLangs = new Map<string, Promise<void>>();
 
 export const themeName = (theme: ThemeInput) =>
   typeof theme === "string" ? theme : (theme.name ?? "custom");
 
-/** One highlighter per language and theme pair, created on first use and kept for the page's life. */
-export function highlighterFor(language: string, themes: readonly [ThemeInput, ThemeInput]): Promise<Highlighter> {
-  const key = `${language}-${themeName(themes[0])}-${themeName(themes[1])}`;
-  let highlighter = highlighters.get(key);
-  if (!highlighter) {
-    engine ??= createJavaScriptRegexEngine({ forgiving: true });
-    highlighter = createHighlighter({ themes: [themes[0], themes[1]], langs: [language as BundledLanguage], engine });
-    highlighters.set(key, highlighter);
+function getSharedHighlighter(): Promise<Highlighter> {
+  if (!shared) {
+    const engine: RegexEngine = createJavaScriptRegexEngine({ forgiving: true });
+    shared = createHighlighter({ themes: [], langs: [], engine }).catch((err) => {
+      shared = null;
+      throw err;
+    });
   }
+  return shared;
+}
+
+function ensureTheme(highlighter: Highlighter, theme: ThemeInput): Promise<void> {
+  const key = themeName(theme);
+  let task = loadedThemes.get(key);
+  if (!task) {
+    task = highlighter.loadTheme(theme as BundledTheme).catch((err) => {
+      loadedThemes.delete(key);
+      throw err;
+    });
+    loadedThemes.set(key, task);
+  }
+  return task;
+}
+
+function ensureLanguage(highlighter: Highlighter, language: string): Promise<void> {
+  let task = loadedLangs.get(language);
+  if (!task) {
+    task = highlighter.loadLanguage(language as BundledLanguage).catch((err) => {
+      loadedLangs.delete(language);
+      throw err;
+    });
+    loadedLangs.set(language, task);
+  }
+  return task;
+}
+
+/** Shared highlighter with the requested language and themes loaded on demand. */
+export async function highlighterFor(language: string, themes: readonly [ThemeInput, ThemeInput]): Promise<Highlighter> {
+  const highlighter = await getSharedHighlighter();
+  await Promise.all([
+    ensureTheme(highlighter, themes[0]),
+    ensureTheme(highlighter, themes[1]),
+    ensureLanguage(highlighter, language),
+  ]);
   return highlighter;
 }

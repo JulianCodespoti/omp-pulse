@@ -232,6 +232,12 @@ public class OmpShellActivity extends BridgeActivity {
         moveTaskToBack(true);
     }
 
+    /** Match the underlying WebView clear color to the active theme background. */
+    void setShellBackgroundColor(int color) {
+        WebView wv = webView();
+        if (wv != null) wv.setBackgroundColor(color);
+    }
+
     /** Whether a relaunched instance re-opens its launch Intent's target; see onCreate. */
     protected boolean reopensLaunchTarget() {
         return false;
@@ -864,11 +870,29 @@ public class OmpShellActivity extends BridgeActivity {
         String key = "client_reset:" + origin;
         int version = BuildConfig.VERSION_CODE;
         if (prefs.getInt(key, -1) == version) return false;
-        prefs.edit().putInt(key, version).commit();
-        view.evaluateJavascript("(async()=>{try{"
-                + "const r=await navigator.serviceWorker?.getRegistrations?.()??[];await Promise.all(r.map(x=>x.unregister()));"
-                + "const k=await caches?.keys?.()??[];await Promise.all(k.map(x=>caches.delete(x)));"
-                + "}catch(e){}location.reload();})()", null);
+        // Only run on a real app document (never on Chromium's error page, where
+        // navigator.serviceWorker is absent and committing client_reset would
+        // burn recovery). Never wipe omp-pulse-release-* caches while a worker
+        // is still attached: unregister() leaves the current worker controlling
+        // this client through location.reload(), so deleting its cache first
+        // caused sw.js to reject navigation with net::ERR_FAILED (black screen
+        // with the upside-down Android icon). The next worker's activate event
+        // prunes superseded release caches once it owns the page.
+        view.evaluateJavascript("(function(){try{"
+                + "if(!document.getElementById('root')||!navigator.serviceWorker)return 'skip';"
+                + "(async()=>{try{"
+                + "const r=await navigator.serviceWorker.getRegistrations();"
+                + "await Promise.all(r.map(x=>x.unregister()));"
+                + "const k=await caches?.keys?.()??[];"
+                + "await Promise.all(k.filter(n=>!n.startsWith('omp-pulse-release-')).map(x=>caches.delete(x)));"
+                + "}catch(e){}location.reload();})();"
+                + "return 'ok';"
+                + "}catch(e){return 'skip';}})()",
+                result -> {
+                    if ("\"ok\"".equals(result)) {
+                        prefs.edit().putInt(key, version).apply();
+                    }
+                });
         return true;
     }
 

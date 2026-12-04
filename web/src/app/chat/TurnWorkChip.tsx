@@ -1,12 +1,13 @@
 import { ChevronRightIcon } from "lucide-react";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from "react";
 import { cn } from "@/lib/utils";
-import { messageStartMs, type UiMessage } from "@/domain/messages";
+import { messageStartMs, slotOf, type UiMessage } from "@/domain/messages";
 import { PREVIEW_AFTER_MS } from "@/domain/work-timing";
 import { prefersReducedMotion, useAppearance } from "@/platform/appearance";
+import { startVisibleInterval } from "../../runtime/visible-interval";
 import { spokenDuration } from "../parts/duration";
 import { ShimmerText } from "../parts/ShimmerText";
-import { liveStepLabel, SECTION_CALLS } from "../parts/WorkRail";
+import { liveStepLabel, SECTION_CALLS, WORK_CATEGORY_ICON, workCategories, type WorkCategory } from "../parts/WorkRail";
 import { PluginFlowCards } from "../plugins/PluginFlowCards";
 import { ToolCardsSuppressed } from "../plugins/PluginCard";
 import type { TurnWork, WorkItem } from "./TranscriptRows";
@@ -95,7 +96,9 @@ const MAX_FIRST_SEEN = 64;
 
 function groupFirstSeen(messages: readonly UiMessage[]): number {
   const first = messages[0];
-  const key = first?.responseKey ?? first?.id ?? "";
+  // `slotOf` preserves the live row's identity across commit even without a responseKey,
+  // so committing the first step of a run never resets the 2s preview timer and snaps shut.
+  const key = first ? (first.responseKey ?? slotOf(first)) : "";
   const seen = firstSeen.get(key);
   if (seen !== undefined) return seen;
   const now = Date.now();
@@ -177,16 +180,28 @@ function useNewestPreview(root: RefObject<HTMLElement | null>, wants: boolean): 
   return true;
 }
 
+/** Live elapsed duration (`14s`, `1m 12s`) while a work group is running; pauses when hidden. */
+function useLiveElapsed(active: boolean, since: number | undefined): string | null {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active || since === undefined) return;
+    setNow(Date.now());
+    return startVisibleInterval(() => setNow(Date.now()), 1_000);
+  }, [active, since]);
+  if (!active || since === undefined) return null;
+  const elapsed = now - since;
+  if (elapsed < PREVIEW_AFTER_MS) return null;
+  return spokenDuration(elapsed);
+}
+
 /**
- * DeepSeek's thinking group: one title line over a turn's stretch of work.
- * Live it is the newest group: the title shimmers the step in hand and the
- * body is fully open, growing downward as steps arrive, so the reader can see
- * the whole thing without scrolling inside it. When the stretch ends (the
- * answer starts, or the next group begins) the body shrinks into the title,
- * which then reads like a settled one ("Worked for 42s"). A tap opens the
- * whole timeline in place (never a sheet: the reader keeps their place).
+ * DeepSeek's thinking group + ChatGPT 1.2026.328's ReasoningView header: one
+ * title line over a turn's stretch of work. Live it crossfades its shimmering
+ * step title with a live elapsed readout and inline tool-icon cluster; settled
+ * it folds into "Worked for 42s" with its compact tool icons and a tap opens
+ * the whole timeline in place.
  */
-export const WorkGroup = memo(function WorkGroup({ title, liveTitle, since, shimmer = true, failed = false, children, testId = "work-group" }: {
+export const WorkGroup = memo(function WorkGroup({ title, liveTitle, since, shimmer = true, failed = false, categories, children, testId = "work-group" }: {
   /** The settled title ("Worked for 42s"): every group but the newest live one reads this. */
   title: string;
   /** Set while the group is the newest open one: its body is expanded and grows as steps arrive. */
@@ -196,6 +211,8 @@ export const WorkGroup = memo(function WorkGroup({ title, liveTitle, since, shim
   /** False when the live title already reads like a settled one (nothing in flight): no shimmer. */
   shimmer?: boolean;
   failed?: boolean;
+  /** Up to 4 distinct tool categories touched by this stretch (ChatGPT 1.2026.328 `MAX_TOOL_ICONS`). */
+  categories?: readonly WorkCategory[];
   children: ReactNode;
   testId?: string;
 }) {
@@ -203,6 +220,7 @@ export const WorkGroup = memo(function WorkGroup({ title, liveTitle, since, shim
   const root = useRef<HTMLDivElement>(null);
   const newest = useNewestPreview(root, liveTitle !== undefined);
   const live = liveTitle !== undefined && newest;
+  const elapsed = useLiveElapsed(live && shimmer, since);
   // The wait is measured from when this device first saw the group, not from this instance: the row that
   // replaces a live one when its message is saved mounts a new group, and one that waited again would
   // close an open group and open it a second later.
@@ -256,22 +274,46 @@ export const WorkGroup = memo(function WorkGroup({ title, liveTitle, since, shim
     void Promise.all(finished.map((animation) => animation.finished)).then(() => setClosing(false), () => { /* cancelled by a newer change */ });
   }, [mode]);
   const mounted = mode !== "collapsed" || closing;
+  const icons = categories?.length ? categories : null;
   return (
     <div ref={root} className="min-w-0" data-testid={testId} data-mode={mode}>
-      <button
-        type="button"
-        data-testid={`${testId}-title`}
-        aria-expanded={expanded}
-        onClick={() => setExpanded((value) => !value)}
-        // The visual is 28px tall; the pseudo-element extends the hit area to 44px. No press fill (DeepSeek: indication alpha 0).
-        className={cn(
-          "relative inline-flex h-7 max-w-full items-center gap-1 rounded-md text-ui outline-none after:absolute after:inset-x-0 after:-inset-y-2 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring",
-          failed ? "text-danger" : "text-muted-foreground active:text-foreground",
-        )}
-      >
-        <span className="min-w-0 truncate" aria-live="off">{live ? (shimmer ? <ShimmerText>{liveTitle}</ShimmerText> : liveTitle) : title}</span>
-        <ChevronRightIcon aria-hidden className={cn("size-4 shrink-0 transition-transform duration-[var(--dur-disclosure)] motion-reduce:transition-none", expanded && "rotate-90")} />
-      </button>
+      <div className="flex min-w-0 items-center gap-2">
+        <button
+          type="button"
+          data-testid={`${testId}-title`}
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+          // The visual is 28px tall; the pseudo-element extends the hit area to 44px.
+          // While actively running, a faint purple wash pill softly highlights live work.
+          className={cn(
+            "relative inline-flex h-7 max-w-full min-w-0 items-center gap-1.5 rounded-full text-ui outline-none transition-[background,box-shadow,padding] duration-[var(--dur-control)] after:absolute after:inset-x-0 after:-inset-y-2 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
+            failed ? "text-danger" : "text-muted-foreground active:text-foreground",
+            live && shimmer && !failed && "work-live-pill -ml-2.5 px-2.5 text-foreground/90",
+          )}
+        >
+          <span
+            key={live ? liveTitle : undefined}
+            className={cn("min-w-0 truncate", live && "step-crossfade")}
+            aria-live="off"
+          >
+            {live ? (shimmer ? <ShimmerText>{liveTitle}</ShimmerText> : liveTitle) : title}
+          </span>
+          {icons ? (
+            <span aria-hidden data-testid="work-group-icons" className="inline-flex shrink-0 items-center gap-1 text-tertiary">
+              {icons.map((category) => {
+                const Icon = WORK_CATEGORY_ICON[category];
+                return <Icon key={category} className="size-3.5 shrink-0" strokeWidth={1.8} />;
+              })}
+            </span>
+          ) : null}
+          <ChevronRightIcon aria-hidden className={cn("size-4 shrink-0 transition-transform duration-[var(--dur-disclosure)] motion-reduce:transition-none", expanded && "rotate-90")} />
+        </button>
+        {elapsed ? (
+          <span aria-hidden data-testid="work-group-elapsed" className="shrink-0 text-meta tabular-nums text-tertiary">
+            {elapsed}
+          </span>
+        ) : null}
+      </div>
       {mounted ? (
         <div ref={body} className="min-w-0 overflow-hidden">
           {/* The newest group is fully open: it grows downward as steps arrive, and the transcript follows its end.
@@ -304,9 +346,10 @@ export function RunGroup({ messages, live, toolsLive = live, sessionPath, childr
   const { thinking } = useAppearance();
   if (!live && !hasShownWork(messages, thinking)) return null;
   const current = live ? liveWorkTitle(messages) : null;
+  const categories = useMemo(() => workCategories(messages), [messages]);
   return (
     <>
-      <WorkGroup title={liveWorkLabel(messages)} liveTitle={live ? current ?? liveWorkLabel(messages) : undefined} since={live ? groupFirstSeen(messages) : undefined} shimmer={current !== null} testId="turn-work">
+      <WorkGroup title={liveWorkLabel(messages)} liveTitle={live ? current ?? liveWorkLabel(messages) : undefined} since={live ? groupFirstSeen(messages) : undefined} shimmer={current !== null} categories={categories} testId="turn-work">
         <ToolCardsSuppressed.Provider value>{children}</ToolCardsSuppressed.Provider>
       </WorkGroup>
       {/* A claimed call's plugin card stays in the flow, beside the group, whatever the Tool calls mode. */}
@@ -353,9 +396,10 @@ export const TurnWorkChip = memo(function TurnWorkChip({ work, render, sessionPa
   // made them; counting them here drew a claimed call's card a second time under the turn's
   // edit-summary group, after the reply.
   const messages = useMemo(() => work.items.flatMap((item) => (item.kind === "edits" ? [] : item.messages)), [work]);
+  const categories = useMemo(() => workCategories(messages), [messages]);
   return (
     <>
-      <WorkGroup title={workLabel(work)} failed={work.failed} testId="turn-work">
+      <WorkGroup title={workLabel(work)} failed={work.failed} categories={categories} testId="turn-work">
         <ToolCardsSuppressed.Provider value>
           <div className="flex min-w-0 flex-col gap-3">{coalesced.map((item) => <div key={item.key} className="min-w-0">{render(item, long)}</div>)}</div>
         </ToolCardsSuppressed.Provider>

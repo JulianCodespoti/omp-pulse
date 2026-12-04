@@ -85,6 +85,10 @@ test("held-echo pairing: oldest echo first, delivered twins, live-steered prefix
   assert.equal(hide([echoA, echoB], { steering: [], followUp: ["yes", "yes"] }), "");
   assert.equal(hide([echoA], { steering: ["yes"], followUp: [], liveSteered: 1 }), "local:a",
     "a live-steered entry is already with the model");
+  assert.equal(hide([echoA], { steering: ["yes"], steeringIds: ["taken-steer"], followUp: [] }), "local:a",
+    "a taken steer is not held even outside the live-steered prefix");
+  assert.equal(hide([echoA, echoB], { steering: [], followUp: ["yes", "yes"], followUpIds: ["taken-a", "held-b"] }), "local:b",
+    "only one of the duplicate follow-ups is held");
   assert.equal(hide([echoA], { steering: ["yes"], followUp: [] }), "", "a held steer is its chip too");
   assert.equal(hide([echoA], { steering: [], followUp: ["yes"] }, [{ commandId: "a", state: "failed" }]), "local:a",
     "a failed send never reached omp; its Retry stays");

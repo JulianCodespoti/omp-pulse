@@ -391,9 +391,11 @@ impl ChildManager {
         }
     }
 
-    /// Older extensions can request the structured `ask` dialog by opt-in.
-    /// omp 19.1's ask tool emits a native form regardless of this setting;
-    /// older ask tools can still send their `select` / `input` field prompts.
+    /// Opt extensions using `ui.askDialog` into one structured `ask` request
+    /// with an `answers` reply. Omp's native form surface in `rpc-ui` is
+    /// separate: the built-in ask tool sends `form` on omp 19.x regardless of
+    /// this flag. Older field-by-field `select` / `input` prompts still work
+    /// if the child does not support the opt-in.
     pub(super) async fn enable_ask_dialog(&self, child: &Arc<Child>) {
         if self
             .rpc_on(

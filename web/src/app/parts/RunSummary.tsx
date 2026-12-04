@@ -15,11 +15,11 @@ import {
   WrenchIcon,
   type LucideIcon,
 } from "lucide-react";
-import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 
 import type { UiMessage } from "@/domain/messages";
 import { cn } from "@/lib/utils";
-import { prefersReducedMotion, useAppearance } from "@/platform/appearance";
+import { useAppearance } from "@/platform/appearance";
 
 import { ImagePart } from "./ImagePart";
 import { QuickReplies } from "./QuickReplies";
@@ -86,62 +86,33 @@ interface StepProps {
   shimmer: boolean;
 }
 
-/**
- * A streaming thought folds to a one-line row the moment its first call starts,
- * which dropped the whole transcript tail by the thought's height in one frame.
- * Tween that shrink instead. The last settled height comes from a
- * ResizeObserver (post-layout, so no extra forced layout per streamed frame).
- */
-function useSettleTween(ref: RefObject<HTMLElement | null>, live: boolean) {
-  const last = useRef(0);
-  const was = useRef(live);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || typeof ResizeObserver !== "function") return;
-    const observer = new ResizeObserver(() => { last.current = el.offsetHeight; });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [ref]);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (el && was.current && !live && typeof el.animate === "function" && !prefersReducedMotion()) {
-      const from = last.current;
-      const to = el.offsetHeight;
-      if (from - to > 8) {
-        el.style.overflow = "hidden";
-        const done = () => { el.style.overflow = ""; };
-        const tween = el.animate([{ height: `${from}px` }, { height: `${to}px` }], { duration: 220, easing: "cubic-bezier(0.4, 0, 0.2, 1)" });
-        tween.onfinish = done;
-        tween.oncancel = done;
-      }
-    }
-    was.current = live;
-  });
+const EMPTY_INLINE_CALLS: ReadonlySet<string> = new Set();
+
+function sameInlineCalls(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  if (a.size !== b.size) return false;
+  for (const id of a) if (!b.has(id)) return false;
+  return true;
 }
 
-/** One thought and the calls it led to, flush: a run reads as one block of activity. */
+/**
+ * One thought and the calls it led to, flush in strict chronological order:
+ * reasoning first, then the calls it issued below it. Keeping the same order
+ * live and settled prevents incoming tool calls from inserting above the
+ * thought and stops the layout from jumping when a step settles.
+ */
 const RunStepRows = memo(function RunStepRows({ step, current, live, liveMessageId, sessionPath, hiddenCallId, finalFailureId, inlineCalls, toolResultUnknown, latestThought, shimmer }: StepProps) {
-  const ref = useRef<HTMLDivElement>(null);
   const thoughtLive = current && step.tools.length === 0;
-  useSettleTween(ref, thoughtLive);
-  // The model keeps appending to its thinking part while the calls that part already issued run and
-  // report, so part order shows reasoning ABOVE work that came after it (owner's screenshot: four
-  // running reads under a thought still streaming). While the run is live the newest thought is the
-  // last line, as DeepSeek draws its current block: work already done above it, reasoning at the end.
-  // A settled run keeps the true order (thought, then what it led to).
-  const thoughtRow = step.thought ? <Thought thought={step.thought} live={thoughtLive} ms={step.thoughtMs} latest={latestThought} /> : null;
-  const thoughtLast = current && live && !!step.thought;
   return (
-    <div ref={ref} className="flex min-w-0 flex-col" data-testid="run-step" data-current={current ? "true" : undefined}>
-      {thoughtLast ? null : thoughtRow}
+    <div className="flex min-w-0 flex-col" data-testid="run-step" data-current={current ? "true" : undefined}>
+      {step.thought ? <Thought thought={step.thought} live={thoughtLive} ms={step.thoughtMs} latest={latestThought} /> : null}
       {step.tools.map(({ part, messageId }) => part.callId === hiddenCallId ? null : (
         <ToolPart key={part.callId} part={part} sessionPath={sessionPath} live={live && (!liveMessageId || messageId === liveMessageId)} resultUnknown={toolResultUnknown && part.state === "running"} showImages={!!part.images?.length && !inlineCalls.has(part.callId)} routineFailure={part.callId !== finalFailureId} shimmer={shimmer} />
       ))}
-      {thoughtLast ? thoughtRow : null}
     </div>
   );
 }, (a, b) => {
-  if (a.current !== b.current || a.live !== b.live || a.liveMessageId !== b.liveMessageId || a.sessionPath !== b.sessionPath || a.hiddenCallId !== b.hiddenCallId || a.finalFailureId !== b.finalFailureId || a.inlineCalls !== b.inlineCalls || a.toolResultUnknown !== b.toolResultUnknown || a.latestThought !== b.latestThought || a.shimmer !== b.shimmer) return false;
+  if (a.current !== b.current || a.live !== b.live || a.liveMessageId !== b.liveMessageId || a.sessionPath !== b.sessionPath || a.hiddenCallId !== b.hiddenCallId || a.finalFailureId !== b.finalFailureId || !sameInlineCalls(a.inlineCalls, b.inlineCalls) || a.toolResultUnknown !== b.toolResultUnknown || a.latestThought !== b.latestThought || a.shimmer !== b.shimmer) return false;
   // Steps are regrouped every frame; a step whose parts are the same objects has not changed.
   if (a.step.thought !== b.step.thought || a.step.thoughtMs !== b.step.thoughtMs || a.step.tools.length !== b.step.tools.length) return false;
   return a.step.tools.every((tool, index) => tool.part === b.step.tools[index]!.part && tool.messageId === b.step.tools[index]!.messageId);
@@ -198,10 +169,10 @@ export const RunSummary = memo(function RunSummary({
   const { toolCalls } = useAppearance();
   const summary = useMemo(() => summarizeRun(messages, { continued, live: toolsLive, reply }), [messages, continued, toolsLive, reply]);
   const inlinePhotos = useMemo(() => summary.photos.filter((photo) => photo.inline), [summary]);
-  const inlineCalls = useMemo(
-    () => new Set(inlinePhotos.flatMap((photo) => (photo.callId === null ? [] : [photo.callId]))),
-    [inlinePhotos],
-  );
+  const inlineCalls = useMemo(() => {
+    const ids = inlinePhotos.flatMap((photo) => (photo.callId === null ? [] : [photo.callId]));
+    return ids.length ? new Set(ids) : EMPTY_INLINE_CALLS;
+  }, [inlinePhotos]);
   // Failures the agent went on past are counted, not alarmed: only the one
   // the turn ended on earns the danger icon and colour.
   const endedOnFailure = summary.finalFailureId !== null;
@@ -232,7 +203,7 @@ export const RunSummary = memo(function RunSummary({
         </span>
       </RunRow>}
       {steps ? (
-        <div className={cn("ml-2 flex min-w-0 flex-col border-l border-hairline pl-3", expanded && "disclosure")} data-testid="run-steps-inline">
+        <div className={cn("ml-2 flex min-w-0 flex-col border-l border-hairline pl-3", expanded && !rowsOnly && "disclosure")} data-testid="run-steps-inline">
           {steps.map((step, index) => {
             // Steps only ever append, so position is the stable identity: it
             // survives the live message being renamed when it is committed.

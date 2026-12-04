@@ -250,7 +250,7 @@ const HUE_TRACK = `linear-gradient(to right, ${Array.from({ length: 13 }, (_, i)
 const SWATCH: Record<Accent, string> = {
   // White buttons, blue links.
   chatgpt: "linear-gradient(135deg, oklch(1 0 0) 50%, oklch(0.718 0.154 248) 50%)",
-  violet: "oklch(0.56 0.21 285)",
+  violet: "oklch(0.58 0.23 299)",
   magenta: "oklch(0.56 0.2 330)",
   cyan: "oklch(0.52 0.085 205)",
   mono: "oklch(0.9 0.01 285)",
@@ -300,7 +300,7 @@ function AppearancePreview({ appearance }: { appearance: Appearance }): JSX.Elem
       <div className="flex max-h-[40vh] flex-col overflow-hidden rounded-lg bg-background p-4 ring-1 ring-hairline" style={gap}>
         <p className={cn("ml-auto max-w-[85%] px-4 py-2.5 text-body", bubbles ? "rounded-[calc(1.125rem*var(--radius-scale,1))] rounded-br-md bg-user-bubble" : "rounded-xl bg-user-bubble")}>Can you check the failing test?</p>
         {bubbles ? (
-          <span className="-mb-2 pl-8 text-caption text-muted-foreground">omp · Opus 4.5</span>
+          <span className="-mb-2 pl-8 text-meta text-muted-foreground">omp · Opus 4.5</span>
         ) : null}
         <div className={cn("flex flex-col", bubbles && AGENT_THREAD)} style={gap}>
         {appearance.thinking === "hidden" ? null : (

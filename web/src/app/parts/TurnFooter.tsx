@@ -31,7 +31,7 @@ function FooterCopy({ onCopy }: { onCopy: () => unknown }) {
       size="icon-sm"
       aria-label={copied ? "Copied" : "Copy reply"}
       data-testid="turn-copy"
-      className="text-muted-foreground"
+      className="text-muted-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none"
       onClick={async () => {
         const result = await onCopy();
         if (result === false) {
@@ -39,7 +39,7 @@ function FooterCopy({ onCopy }: { onCopy: () => unknown }) {
           return;
         }
         setCopied(true);
-        haptic("light");
+        haptic("success");
         if (timer.current !== null) window.clearTimeout(timer.current);
         timer.current = window.setTimeout(() => { timer.current = null; setCopied(false); }, 1200);
       }}
@@ -59,8 +59,12 @@ function FooterSpeak({ text }: { text: string }) {
       size="icon-sm"
       aria-label={speaking ? "Stop reading aloud" : "Read reply aloud"}
       data-testid="turn-speak"
-      className="text-muted-foreground"
-      onClick={() => (speaking ? stopSpeaking() : speak(text))}
+      className="text-muted-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none"
+      onClick={() => {
+        haptic("light");
+        if (speaking) stopSpeaking();
+        else speak(text);
+      }}
     >
       {speaking ? <SquareIcon aria-hidden className="size-4" /> : <Volume2Icon aria-hidden className="size-4" />}
     </Button>

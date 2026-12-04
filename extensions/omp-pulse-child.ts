@@ -135,6 +135,7 @@ type TreeOptions = {
   customInstructions?: string;
   allowAskReopen?: boolean;
   reanswerAskResult?: AskResult;
+  requireIdle?: boolean;
 };
 type TreeResult = {
   cancelled: boolean;
@@ -177,7 +178,7 @@ type LiveSession = QueueOwner & {
     flush?: () => Promise<void>;
   };
   scopedModels?: ReadonlyArray<{ model: PlanModel }>;
-  modelRegistry?: { getAvailable?: () => Array<{ provider: string; id: string; name?: string }> };
+  modelRegistry?: { getAvailable?: () => PlanModel[] };
   resolveModelMention?: (selector: string) => { selector: string; name: string } | undefined;
   findMentionableModel?: (selector: string) => unknown;
   navigateTree?: (entryId: string, options: TreeOptions) => Promise<TreeResult>;
@@ -199,6 +200,7 @@ type LiveSession = QueueOwner & {
   restoreNonMCPToolPresentation?: (enabled: string[], mounted: string[], registered: readonly string[]) => Promise<void>;
   sendPlanModeContext?: (options: { deliverAs: "steer" }) => Promise<void>;
   runModeExitTeardown?: (teardown: () => Promise<void>) => Promise<void>;
+  withQueueDrainPaused?: (teardown: () => Promise<void>) => Promise<void>;
   abort?: (options?: { reason?: string }) => Promise<void>;
   getGoalModeState?: () => { enabled?: boolean } | undefined;
   getVibeModeState?: () => { enabled?: boolean } | undefined;
@@ -232,16 +234,19 @@ type Manager = {
 
 class PhoneError extends Error { }
 
-type PlanModel = { provider: string; id: string; name?: string };
+type PlanModel = NonNullable<ExtensionContext["model"]>;
 type PlanModelState = { model: PlanModel; thinkingLevel: string | undefined };
 type PlanRoleModel = { role: string; model: PlanModel; thinkingLevel?: string; explicitThinkingLevel?: boolean };
 /** An own thinkingLevel restores even undefined; an absent property does not override reasoning. */
 type PendingPlanModel = { model: PlanModel; thinkingLevel?: string | undefined; role?: PlanRoleModel; restoreBeforeRole?: PlanModelState };
+/** Retain the journal entry even when this owner cannot resolve its original model. */
+type PrePlanRecord = { identity: string; thinkingLevel?: string };
 
 /** Per-session plan bookkeeping the session itself does not keep. */
 type PlanMemory = {
   saved?: ToolPresentation;
   original?: PlanModelState;
+  prePlan?: PrePlanRecord;
   pending?: PendingPlanModel;
   entered: boolean;
 };
@@ -250,6 +255,7 @@ type PlanMemory = {
 type HostNamespace = {
   AgentRegistry?: { global?: () => { get?: (id: string) => { session?: unknown } | undefined } };
   USER_INTERRUPT_LABEL?: string;
+  VERSION?: string;
   /** omp < 18.18.3; replaced by `recoverAskHtml` when `ask` became one HTML form. */
   recoverAskQuestions?: (args: unknown) => unknown[] | undefined;
   recoverAskHtml?: (args: unknown) => string | undefined;
@@ -260,6 +266,8 @@ type HostNamespace = {
     getSessionFile: () => string | null;
     getSessionSpawns: () => null;
     getPlanModeState: () => PlanState | undefined;
+    getActiveModel: () => PlanModel | undefined;
+    modelRegistry: LiveSession["modelRegistry"];
   }) => {
     execute: (id: string, args: AskInput, signal: AbortSignal | undefined, update: undefined, context: unknown) => Promise<AskResult>;
   };
@@ -330,6 +338,92 @@ function recoverHistoricalAsk(host: HostNamespace, input: unknown): AskRecovery 
   if (host.recoverAskQuestions?.(input)?.length) return { kind: "native" };
   return undefined;
 }
+
+const ROUTED_HOSTS = [
+  { provider: "vercel-ai-gateway", endpoint: "ai-gateway.vercel.sh", routing: "vercelGatewayRouting" },
+  { provider: "openrouter", endpoint: "openrouter.ai", routing: "openRouterRouting" },
+] as const;
+
+const matchesHost = (model: PlanModel, host: typeof ROUTED_HOSTS[number]): boolean =>
+  model.provider === host.provider || model.baseUrl?.toLowerCase().includes(host.endpoint) === true;
+
+function upstreamPin(model: PlanModel): string | undefined {
+  const compat = model.compat;
+  if (!compat || typeof compat !== "object") return undefined;
+  for (const host of ROUTED_HOSTS) {
+    if (!matchesHost(model, host) || !(host.routing in compat)) continue;
+    const only: unknown = Reflect.get(compat, host.routing)?.only;
+    return Array.isArray(only) && only.length === 1 && typeof only[0] === "string" && only[0] !== "" ? only[0] : undefined;
+  }
+  return undefined;
+}
+
+/** The `provider/id[@upstream]` identity written by omp to the plan journal. */
+function planModelIdentity(model: PlanModel): string {
+  const upstream = upstreamPin(model);
+  return `${model.provider}/${model.id}${upstream ? `@${upstream}` : ""}`;
+}
+
+const UPSTREAM_SLUG = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\/[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$/i;
+const THINKING_LEVELS = ["inherit", "off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+function planThinkingLevel(value: string | undefined): string | undefined {
+  if (value === undefined || value === "auto" || THINKING_LEVELS.includes(value)) return value;
+  if (value.length < 2) return undefined;
+  const matches = THINKING_LEVELS.filter((level) => level.startsWith(value));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** Rebuild a native journal identity, not a fuzzy model selector or a reasoning override. */
+function resolvePlanModel(session: LiveSession, identity: string): PlanModel | undefined {
+  let available: PlanModel[] | undefined;
+  const find = (matches: (model: PlanModel) => boolean): PlanModel | undefined =>
+    session.scopedModels?.find(({ model }) => matches(model))?.model ??
+    (available ??= session.modelRegistry?.getAvailable?.() ?? []).find(matches);
+  const literal = find((model) => planModelIdentity(model) === identity);
+  if (literal) return literal;
+  // Routing follows any OpenRouter `:route`. Match literal catalog IDs first:
+  // ordinary model IDs can contain `@` or `:`.
+  const at = identity.lastIndexOf("@");
+  const suffix = at > 0 ? identity.slice(at + 1) : "";
+  const upstream = UPSTREAM_SLUG.test(suffix) ? suffix : undefined;
+  const selector = upstream ? identity.slice(0, at) : identity;
+  let model = upstream ? find((row) => `${row.provider}/${row.id}` === selector) : undefined;
+  if (!model && selector.startsWith("openrouter/")) {
+    const id = selector.slice("openrouter/".length);
+    const colon = id.lastIndexOf(":");
+    const route = colon === -1 ? "" : id.slice(colon + 1).trim();
+    if (route && !planThinkingLevel(route)) {
+      const baseId = id.slice(0, colon);
+      const base = find((row) => row.provider === "openrouter" && row.id === baseId);
+      if (base) model = { ...base, id, ...(base.name === base.id ? { name: id } : {}) };
+    }
+  }
+  if (upstream && model) {
+    const base = model;
+    const host = ROUTED_HOSTS.find((candidate) => matchesHost(base, candidate));
+    if (!host) return undefined;
+    const routing = { only: [upstream] };
+    model = {
+      ...base,
+      compat: { ...base.compat, [host.routing]: routing },
+      compatConfig: { ...base.compatConfig, [host.routing]: routing },
+    };
+  }
+  return model && planModelIdentity(model) === identity ? model : undefined;
+}
+
+function planJournalData(planFilePath: string, prePlan: PrePlanRecord | undefined): Record<string, unknown> {
+  if (!prePlan) return { planFilePath };
+  return {
+    planFilePath,
+    prePlanModelIdentity: prePlan.identity,
+    ...(prePlan.thinkingLevel !== undefined ? { prePlanThinkingLevel: prePlan.thinkingLevel } : {}),
+  };
+}
+
+const planModeAllowed = (session: LiveSession): boolean =>
+  session.settings?.rawValue?.({ segments: ["plan", "enabled"], definition: {} }) !== false;
 
 /**
  * Native AgentSession expands the first template with a matching name.
@@ -486,10 +580,6 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
       ...(modelFallback !== undefined ? { modelFallback } : {}),
     }));
   };
-  const publishQueueState = (ctx: ExtensionContext, session: LiveSession): void => {
-    const snapshot = queueAccess.snapshot(session);
-    if (snapshot) ctx.ui.setStatus("omp-pulse-queue", JSON.stringify(snapshot));
-  };
 
   const watchOwnerState = (ctx: ExtensionContext, session: LiveSession, generation: number): void => {
     // Session-switch hooks run before omp restores the destination thinking
@@ -503,11 +593,15 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
     } else {
       publishModelState(ctx, session);
     }
+    const publishQueue = (snapshot = queueAccess.snapshot(session)): void => {
+      if (snapshot) ctx.ui.setStatus("omp-pulse-queue", JSON.stringify(snapshot));
+    };
+    const active = () => generation === lifecycle;
     unsubscribeQueue?.();
-    unsubscribeQueue = session.subscribe?.(event => {
-      if (event.type === "queue_update" && generation === lifecycle) publishQueueState(ctx, session);
+    unsubscribeQueue = queueAccess.observeDeliveries(session, publishQueue, active) ?? session.subscribe?.(event => {
+      if (event.type === "queue_update" && active()) publishQueue();
     });
-    publishQueueState(ctx, session);
+    publishQueue();
   };
 
   const requireMethods = <K extends keyof LiveSession>(session: LiveSession, ...names: K[]): void => {
@@ -597,7 +691,7 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
   };
 
   const sameModel = (a: PlanModel | undefined, b: PlanModel): boolean =>
-    a?.provider === b.provider && a.id === b.id;
+    a === b || (a !== undefined && a.provider === b.provider && a.id === b.id && upstreamPin(a) === upstreamPin(b));
 
   const modelState = (session: LiveSession): PlanModelState | undefined =>
     session.model ? { model: session.model, thinkingLevel: session.configuredThinkingLevel!() } : undefined;
@@ -662,6 +756,7 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
     }
     session.setPlanProposalHandler!(null);
     memory.saved = undefined;
+    memory.prePlan = undefined;
     if (!options.deferModelRestore) memory.original = undefined;
     if (persist) {
       const path = options.approvedPlanFilePath;
@@ -728,8 +823,10 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
     // prompt tells the model to keep planning, so a live turn would resume
     // on the stale instructions with write access.
     if (session.isStreaming) {
-      requireMethods(session, "runModeExitTeardown", "abort");
-      await session.runModeExitTeardown!(async () => {
+      const hold = session.withQueueDrainPaused ?? session.runModeExitTeardown;
+      if (typeof hold !== "function") throw new PhoneError("This omp version can't do that from the phone yet.");
+      requireMethods(session, "abort");
+      await hold.call(session, async () => {
         await session.abort!({ reason: host?.USER_INTERRUPT_LABEL });
         await tearDown(ctx, session, persist);
       });
@@ -760,7 +857,7 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
       // The next planning turn must target the plan just reviewed.
       state = { ...state, planFilePath };
       session.setPlanModeState?.(state);
-      sm.appendModeChange?.("plan", { planFilePath });
+      sm.appendModeChange?.("plan", planJournalData(planFilePath, memoryFor(session).prePlan));
     }
     const preview = planPreview(await readPlan(ctx, planFilePath));
     requireCurrentProposal();
@@ -883,7 +980,7 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
   const enterPlan = async (
     ctx: ExtensionContext,
     session: LiveSession,
-    options: { persist: boolean; planFilePath?: string; preserveRestoredModel?: boolean },
+    options: { persist: true } | { persist: false; modeData?: Record<string, unknown> },
   ): Promise<void> => {
     if (planEnabled(session)) return;
     requireMethods(session, "getPlanModeState", "setPlanModeState", "setPlanProposalHandler", "preparePlanForReview",
@@ -895,10 +992,25 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
       throw new PhoneError("Exit goal mode first.");
     }
     if (session.getVibeModeState?.()?.enabled) throw new PhoneError("Exit vibe mode first.");
+    if (options.persist && !planModeAllowed(session)) {
+      throw new PhoneError("Plan mode is turned off in omp's settings (plan.enabled).");
+    }
     const memory = memoryFor(session);
-    const resolved = options.preserveRestoredModel ? undefined : session.resolveRoleModelWithThinking!("plan");
-    const original = resolved?.model ? modelState(session) : undefined;
-    const planFilePath = options.planFilePath || session.getPlanReferencePath?.() || DEFAULT_PLAN_FILE;
+    const resolved = options.persist ? session.resolveRoleModelWithThinking!("plan") : undefined;
+    const restored = options.persist ? undefined : options.modeData;
+    let original = resolved?.model ? modelState(session) : undefined;
+    let prePlan: PrePlanRecord | undefined;
+    if (original) {
+      prePlan = { identity: planModelIdentity(original.model), thinkingLevel: original.thinkingLevel };
+    } else if (typeof restored?.prePlanModelIdentity === "string" && restored.prePlanModelIdentity) {
+      const identity = restored.prePlanModelIdentity;
+      const thinkingLevel = typeof restored.prePlanThinkingLevel === "string" ? restored.prePlanThinkingLevel : undefined;
+      prePlan = { identity, thinkingLevel };
+      const model = resolvePlanModel(session, identity);
+      if (model) original = { model, thinkingLevel: planThinkingLevel(thinkingLevel) };
+    }
+    const path = restored?.planFilePath;
+    const planFilePath = (typeof path === "string" ? path : "") || session.getPlanReferencePath?.() || DEFAULT_PLAN_FILE;
     const previousTools = selectedTools(session);
     const saved = snapshotTools(session, previousTools);
     const planTools = previousTools.enabled.filter((name) => name !== "write");
@@ -928,6 +1040,7 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
     activePlanSession = session;
     memory.pending = undefined;
     memory.original = original;
+    memory.prePlan = prePlan;
     try {
       if (session.isStreaming) await session.sendPlanModeContext!({ deliverAs: "steer" });
     } catch (error) {
@@ -947,7 +1060,7 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
     }
     memory.entered = true;
     if (options.persist) {
-      manager(ctx).appendModeChange?.("plan", { planFilePath });
+      manager(ctx).appendModeChange?.("plan", planJournalData(planFilePath, prePlan));
       await manager(ctx).flush?.().catch(() => undefined);
     }
   };
@@ -985,7 +1098,8 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
         return;
       }
       watchOwnerState(ctx, session, lifecycle);
-      const context = manager(ctx).buildSessionContext?.();
+      const sm = manager(ctx);
+      const context = sm.buildSessionContext?.();
       if (!context) return;
       // Native lifecycle restoration already selected the destination journal's
       // model. Never replace it with the branch we just left's temporary model.
@@ -997,13 +1111,19 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
             preserveRestoredModel: previous !== session || Object.keys(context.models ?? {}).length > 0,
           });
         } else {
-          memoryFor(previous).original = undefined;
+          const memory = memoryFor(previous);
+          memory.original = undefined;
+          memory.prePlan = undefined;
         }
       }
       activePlanSession = session;
-      if (context.mode === "plan") {
-        const planFilePath = typeof context.modeData?.planFilePath === "string" ? context.modeData.planFilePath : undefined;
-        await enterPlan(ctx, session, { persist: false, planFilePath, preserveRestoredModel: true });
+      if (context.mode === "plan" || context.mode === "plan_paused") {
+        if (!planModeAllowed(session)) {
+          sm.appendModeChange?.("none");
+          await sm.flush?.().catch(() => undefined);
+        } else if (context.mode === "plan") {
+          await enterPlan(ctx, session, { persist: false, modeData: context.modeData });
+        }
       }
     } catch (error) {
       ctx.ui.notify(`Could not restore plan mode: ${String(error)}`, "warning");
@@ -1174,7 +1294,13 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
         let cancelled = false;
         let failed = false;
         try {
-          await ctx.compact({ internalGuidance: planCompactGuidance(compact.path), suppressContinuation: true });
+          // A provider-native summary must be readable by the execution model.
+          const readerModel = compact.execution?.model ?? memory.original?.model ?? session.model;
+          await ctx.compact({
+            internalGuidance: planCompactGuidance(compact.path),
+            suppressContinuation: true,
+            ...(readerModel ? { readerModel } : {}),
+          });
         } catch (error) {
           cancelled = error instanceof Error && /cancel|abort/i.test(error.message);
           failed = !cancelled;
@@ -1182,11 +1308,11 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
         if (generation !== lifecycle) return;
         // Native leaves the planning model on compaction failure; successful
         // and cancelled compaction restore the selected/original executor.
-        if (!failed && memory.original) {
+        if (!failed) {
           const original = memory.original;
           if (compact.execution) {
             await applyExecution(session, compact.execution, ui ?? ctx.ui);
-          } else {
+          } else if (original) {
             try { await applyModel(session, original); } catch (error) {
               (ui ?? ctx.ui).notify(`Could not restore pre-plan model: ${String(error)}`, "warning");
               return;
@@ -1230,6 +1356,8 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
       getSessionFile: () => sm.getSessionFile?.() ?? null,
       getSessionSpawns: () => null,
       getPlanModeState: () => session.getPlanModeState?.(),
+      getActiveModel: () => session.model,
+      modelRegistry: session.modelRegistry,
     });
     return { recovery, tool, context: session.buildAskReanswerContext!(ctx.ui) };
   };
@@ -1317,8 +1445,11 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
         : undefined;
       if (!enabled("enabled")) return { magicKeywords: [], fastModeTier };
       const tools = session.getEnabledToolNames!();
+      const [, major, minor] = /^(\d+)\.(\d+)/.exec(host?.VERSION ?? "") ?? [];
+      const chillax = Number(major) > 18 || (Number(major) === 18 && Number(minor) >= 17);
       const definitions = [
         { id: "ultrathink", word: "ultrathink", hue: [0, 330], requires: [] },
+        ...(chillax ? [{ id: "chillax", word: "chillax", hue: [180, 235], requires: [] }] : []),
         { id: "orchestrate", word: "orchestrate", hue: [150, 280], requires: ["task"] },
         { id: "workflow", word: "workflowz", hue: [30, 150], requires: ["task", "eval"] },
         { id: "jevify", word: "jevify", hue: [300, 420], requires: ["eval"] },
@@ -1378,6 +1509,8 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
         summarize: args.summarize === true,
         ...(typeof args.customInstructions === "string" ? { customInstructions: args.customInstructions } : {}),
         ...(ask ? { allowAskReopen: true } : {}),
+        // The owner checks again after a potentially slow branch summary.
+        requireIdle: true,
       };
       const abort = new AbortController();
       treeMoveAbort = abort;

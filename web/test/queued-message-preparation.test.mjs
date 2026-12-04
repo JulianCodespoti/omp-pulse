@@ -175,6 +175,20 @@ test('taken steering immediately loses Edit and Remove while identical held rows
   });
 });
 
+test('taken owner IDs lock steering and follow-up rows but leave identical held messages actionable',async t=>{
+  await withQueue(t,async c=>{
+    await c.update({steering:['same','same'],followUp:['later','later'],liveSteered:0,steeringIds:['taken-steer','held-steer'],followUpIds:['taken-follow-up','held-follow-up']});
+    const [takenSteering,heldSteering,takenFollowUp,heldFollowUp]=rows(c.w);
+    const actions=row=>[...row.querySelectorAll('button')].map(button=>button.getAttribute('aria-label'));
+    for(const row of [takenSteering,takenFollowUp]){
+      assert.deepEqual(actions(row),[]);
+      assert.match(row.textContent,/Taken into response/);
+    }
+    assert.deepEqual(actions(heldSteering),['Edit','Remove queued message']);
+    assert.deepEqual(actions(heldFollowUp),['Edit','Send now','Remove queued message']);
+  });
+});
+
 test('P1 existing get_state seed retains selected nested metadata',async t=>{
   await withQueue(t,async c=>{assert.deepEqual(plain(c.store.getState().queuedMessages),queueValue(1));assert.equal(rows(c.w).length,4);assert.equal(c.commands().length,0)},{seed:{queuedMessages:queueValue(1)}});
 });

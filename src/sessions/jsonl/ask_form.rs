@@ -7,14 +7,13 @@
 //! fallback and the history rows have only this form to read. Desktop-linked
 //! omp and 19.1+ RPC children also send the form's HTML, which is read here
 //! and answered with [`Form::data`]. This is not an HTML parser: it
-//! understands exactly the controls the dialog renders (fieldset and
-//! `name`-grouped radios and checkboxes, text-like inputs, textarea, select,
-//! hidden inputs) and ignores every other tag.
+//! understands the controls the phone can project: named choices, text boxes,
+//! hidden values and boolean deck cards.
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
+use std::{borrow::Cow, collections::HashMap};
 
 /// One question the form asks. `recommended` is the pre-checked radio.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -29,12 +28,27 @@ pub(crate) struct FormQuestion {
 #[derive(Debug, Default)]
 pub(crate) struct Form {
     pub questions: Vec<FormQuestion>,
+    /// Title for metadata when there are no ordinary questions.
+    pub(super) fallback_question: Option<String>,
     /// What each question submits, parallel to `questions`.
     controls: Vec<Control>,
     /// Radio and checkbox groups and selects, in document order.
     groups: Vec<Group>,
     /// Hidden inputs, submitted as written.
     hidden: Vec<(String, String)>,
+    cards: Vec<Card>,
+}
+
+/// Phone presentation for a form question. Control names and submitted values
+/// stay on the daemon.
+pub(crate) struct LiveQuestion<'a> {
+    pub question: &'a FormQuestion,
+    pub required: bool,
+    pub allow_custom: bool,
+    pub initial_options: &'a [usize],
+    pub initial_text: Option<&'a str>,
+    pub secret: bool,
+    pub multiline: bool,
 }
 
 /// An answer to one question: the option labels picked and any typed text.
@@ -49,20 +63,19 @@ struct Control {
     /// options. Empty for a text control.
     options: Vec<(usize, String)>,
     text: Option<TextField>,
+    initial_options: Vec<usize>,
 }
 
 impl Control {
-    /// The group typed "Other" text joins: only when every option is one
-    /// group's and omp's dialog offers that group a free-text choice.
+    /// The group offers "Other" only when omp's native dialog does.
     fn other_group(&self, groups: &[Group]) -> Option<usize> {
-        let (first, _) = self.options.first()?;
-        (self.options.iter().all(|(group, _)| group == first) && groups[*first].takes_other())
-            .then_some(*first)
+        let (group, _) = self.options.first()?;
+        groups[*group].takes_other().then_some(*group)
     }
 }
 
 /// One submitted field of choices. omp keys a group by control type and name
-/// wherever its options sit in the form, so a group can span questions.
+/// wherever its options sit in the form.
 #[derive(Debug, Default)]
 struct Group {
     /// Checkboxes, or a `<select multiple>`.
@@ -74,6 +87,9 @@ struct Group {
     required: bool,
     /// An option already labelled "Other…": omp then adds no free-text one.
     offers_other: bool,
+    disabled_values: Vec<String>,
+    /// The question that shows this group, assigned by the builder.
+    question: Option<usize>,
 }
 
 impl Group {
@@ -97,6 +113,7 @@ struct TextField {
     max: Option<f64>,
     min_length: Option<usize>,
     max_length: Option<usize>,
+    initial: String,
 }
 
 impl TextField {
@@ -106,11 +123,11 @@ impl TextField {
     /// answer the terminal accepts.
     fn value(&self, text: &str, question: &str) -> Result<Value, String> {
         let refuse = |why: String| Err(format!("{question}: {why}"));
-        if text.is_empty() {
+        if text.trim().is_empty() {
             return if self.required {
                 refuse("an answer is required".into())
             } else {
-                Ok(json!(""))
+                Ok(json!(text))
             };
         }
         let length = text.encode_utf16().count();
@@ -126,7 +143,7 @@ impl TextField {
         }
         match self.kind.as_str() {
             "number" | "range" => {
-                let Some(number) = text.parse::<f64>().ok().filter(|n| n.is_finite()) else {
+                let Some(number) = text.trim().parse::<f64>().ok().filter(|n| n.is_finite()) else {
                     return refuse("enter a number".into());
                 };
                 if let Some(min) = self.min
@@ -148,22 +165,48 @@ impl TextField {
 }
 
 impl Form {
-    /// Whether question `index` may be left blank: a text control the form
-    /// does not require.
-    pub(crate) fn optional_text(&self, index: usize) -> bool {
-        self.controls
-            .get(index)
-            .and_then(|control| control.text.as_ref())
-            .is_some_and(|field| !field.required)
+    /// Ordinary controls first, then named deck cards, in their form order.
+    pub(crate) fn live_questions(&self) -> impl Iterator<Item = LiveQuestion<'_>> {
+        self.questions
+            .iter()
+            .zip(&self.controls)
+            .map(|(question, control)| {
+                let text = control.text.as_ref();
+                let group = control
+                    .options
+                    .first()
+                    .map(|(index, _)| &self.groups[*index]);
+                LiveQuestion {
+                    question,
+                    required: text.is_some_and(|field| field.required)
+                        || group.is_some_and(|group| group.required),
+                    allow_custom: text.is_some() || control.other_group(&self.groups).is_some(),
+                    initial_options: &control.initial_options,
+                    initial_text: text
+                        .filter(|field| !field.initial.is_empty())
+                        .map(|field| field.initial.as_str()),
+                    secret: text.is_some_and(|field| field.kind == "password"),
+                    multiline: text.is_some_and(|field| field.kind == "textarea"),
+                }
+            })
+            .chain(self.cards.iter().map(|card| LiveQuestion {
+                question: &card.question,
+                required: false,
+                allow_custom: false,
+                initial_options: &[],
+                initial_text: None,
+                secret: false,
+                multiline: false,
+            }))
     }
 
     /// The form data omp's own dialog would submit for `answers`, one per
     /// question in order, following its rules: a hidden input submits its
     /// value; one radio or a lone checkbox submits a value or nothing; a
     /// checkbox group submits a list; typed "Other" text replaces a radio's
-    /// value and joins a list; a control without a name submits nothing.
+    /// value and joins a list; a deck verdict submits a boolean if picked.
     pub(crate) fn data(&self, answers: &[FormAnswer<'_>]) -> Result<Map<String, Value>, String> {
-        if answers.len() != self.questions.len() {
+        if answers.len() != self.questions.len() + self.cards.len() {
             return Err("every question needs an answer".into());
         }
         let mut data = Map::new();
@@ -171,11 +214,12 @@ impl Form {
             data.insert(name.clone(), json!(value));
         }
         let mut picked: Vec<Vec<&str>> = vec![Vec::new(); self.groups.len()];
-        for ((question, control), answer) in self.questions.iter().zip(&self.controls).zip(answers)
+        let mut answers = answers.iter();
+        for ((question, control), answer) in
+            self.questions.iter().zip(&self.controls).zip(&mut answers)
         {
-            let typed = answer.custom.map(str::trim).filter(|text| !text.is_empty());
             if let Some(field) = &control.text {
-                let value = field.value(typed.unwrap_or(""), &question.question)?;
+                let value = field.value(answer.custom.unwrap_or(""), &question.question)?;
                 if !field.name.is_empty() {
                     data.insert(field.name.clone(), value);
                 }
@@ -197,16 +241,29 @@ impl Form {
             indices.dedup();
             for index in indices {
                 let (group, value) = &control.options[index];
-                picked[*group].push(value);
+                if !picked[*group].contains(&value.as_str()) {
+                    picked[*group].push(value);
+                }
             }
+            let typed = answer.custom.map(str::trim).filter(|text| !text.is_empty());
             if let Some(typed) = typed {
                 let group = control
                     .other_group(&self.groups)
                     .ok_or_else(|| format!("{}: pick one of the options", question.question))?;
+                if self.groups[group]
+                    .disabled_values
+                    .iter()
+                    .any(|value| value == typed)
+                    && !control.options.iter().any(|(_, value)| value == typed)
+                {
+                    continue;
+                }
                 if !self.groups[group].array() {
                     picked[group].clear();
                 }
-                picked[group].push(typed);
+                if !picked[group].contains(&typed) {
+                    picked[group].push(typed);
+                }
             }
         }
         for (group, values) in self.groups.iter().zip(picked) {
@@ -220,6 +277,21 @@ impl Form {
                 data.insert(group.name.clone(), json!(values));
             } else if let Some(first) = values.first() {
                 data.insert(group.name.clone(), json!(first));
+            }
+        }
+        for (card, answer) in self.cards.iter().zip(answers) {
+            match answer.selected.as_slice() {
+                [] => {}
+                [label] => {
+                    let verdict = card
+                        .question
+                        .options
+                        .iter()
+                        .position(|option| option == label)
+                        .ok_or_else(|| format!("\"{label}\" is not one of the options"))?;
+                    data.insert(card.name.clone(), Value::Bool(verdict == 0));
+                }
+                _ => return Err("a deck card takes one verdict".into()),
             }
         }
         Ok(data)
@@ -242,21 +314,84 @@ static OTHER: LazyLock<Regex> =
 static EMAIL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[^\s@]+@[^\s@]+$").expect("static regex"));
 
-/// Fallback prompt for a choice group that names nothing at all.
-const UNNAMED_CHOICE: &str = "Choose an option";
-
-pub(super) fn questions(html: &str) -> Vec<FormQuestion> {
+#[cfg(test)]
+fn questions(html: &str) -> Vec<FormQuestion> {
     parse(html).questions
 }
 
 pub(crate) fn parse(html: &str) -> Form {
     let mut builder = Builder::default();
+    let mut in_form = false;
+    let mut skipped: Option<(String, usize)> = None;
     for token in TOKEN.captures_iter(html) {
+        if builder.textarea.is_some()
+            && !(token
+                .get(2)
+                .is_some_and(|name| name.as_str().eq_ignore_ascii_case("textarea"))
+                && token.get(1).is_some_and(|slash| slash.as_str() == "/"))
+        {
+            builder.text(&token[0]);
+            continue;
+        }
         if let Some(name) = token.get(2) {
-            let attrs = attributes(token.get(3).map_or("", |m| m.as_str()));
+            let name = name.as_str().to_ascii_lowercase();
             let closing = token.get(1).is_some_and(|slash| !slash.as_str().is_empty());
-            builder.tag(&name.as_str().to_ascii_lowercase(), closing, &attrs);
-        } else if let Some(text) = token.get(4) {
+            if let Some((tag, depth)) = &mut skipped {
+                if *tag == name {
+                    if closing {
+                        *depth -= 1;
+                        if *depth == 0 {
+                            skipped = None;
+                        }
+                    } else {
+                        *depth += 1;
+                    }
+                }
+                continue;
+            }
+            if matches!(
+                name.as_str(),
+                "head" | "script" | "style" | "template" | "iframe" | "button" | "pre" | "svg"
+            ) {
+                if !closing {
+                    if matches!(name.as_str(), "pre" | "svg") {
+                        builder.flush_caption();
+                        builder.loose.clear();
+                    }
+                    skipped = Some((name, 1));
+                }
+                continue;
+            }
+            if name == "form" {
+                if closing && in_form {
+                    break;
+                }
+                if !closing && !in_form {
+                    builder = Builder::default();
+                    in_form = true;
+                }
+                continue;
+            }
+            let attrs = if !closing
+                && matches!(
+                    name.as_str(),
+                    "input"
+                        | "textarea"
+                        | "select"
+                        | "option"
+                        | "label"
+                        | "booldeck"
+                        | "card"
+                        | "img"
+                ) {
+                attributes(token.get(3).map_or("", |m| m.as_str()))
+            } else {
+                Vec::new()
+            };
+            builder.tag(&name, closing, &attrs);
+        } else if skipped.is_none()
+            && let Some(text) = token.get(4)
+        {
             builder.text(text.as_str());
         }
     }
@@ -265,30 +400,94 @@ pub(crate) fn parse(html: &str) -> Form {
 
 fn attributes(source: &str) -> Vec<(String, String)> {
     ATTR.captures_iter(source)
-        .map(|attr| {
+        .filter_map(|attr| {
+            let name = attr[1].to_ascii_lowercase();
+            // In particular, never copy an inline picture's src or style
+            // attribute merely to name the question next to it.
+            if !matches!(
+                name.as_str(),
+                "id" | "name"
+                    | "type"
+                    | "for"
+                    | "aria-label"
+                    | "title"
+                    | "alt"
+                    | "value"
+                    | "checked"
+                    | "required"
+                    | "disabled"
+                    | "multiple"
+                    | "min"
+                    | "max"
+                    | "minlength"
+                    | "maxlength"
+                    | "selected"
+                    | "yes"
+                    | "no"
+            ) {
+                return None;
+            }
             let value = (2..=4)
                 .find_map(|group| attr.get(group))
-                .map_or_else(String::new, |value| decode(value.as_str()));
-            (attr[1].to_ascii_lowercase(), value)
+                .map_or_else(String::new, |value| decode(value.as_str()).into_owned());
+            Some((name, value))
         })
         .collect()
 }
 
-fn decode(text: &str) -> String {
-    text.replace("&nbsp;", " ")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&")
+fn decode(text: &str) -> Cow<'_, str> {
+    let Some(first) = text.find('&') else {
+        return Cow::Borrowed(text);
+    };
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..first]);
+    let mut rest = &text[first..];
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        if let Some(end) = rest.as_bytes().iter().take(12).position(|&b| b == b';') {
+            let entity = &rest[..end];
+            let ch = match entity {
+                "nbsp" => Some(' '),
+                "amp" => Some('&'),
+                "lt" => Some('<'),
+                "gt" => Some('>'),
+                "quot" => Some('"'),
+                "apos" => Some('\''),
+                _ => entity.strip_prefix('#').and_then(|digits| {
+                    digits
+                        .strip_prefix(['x', 'X'])
+                        .map_or_else(
+                            || digits.parse().ok(),
+                            |hex| u32::from_str_radix(hex, 16).ok(),
+                        )
+                        .and_then(char::from_u32)
+                }),
+            };
+            if let Some(ch) = ch {
+                out.push(ch);
+                rest = &rest[end + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
 }
 
 fn clean(text: &str) -> String {
-    decode(text)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    let decoded = decode(text);
+    let mut words = decoded.split_whitespace();
+    let Some(first) = words.next() else {
+        return String::new();
+    };
+    let mut out = first.to_owned();
+    for word in words {
+        out.push(' ');
+        out.push_str(word);
+    }
+    out
 }
 
 #[derive(Default)]
@@ -300,6 +499,8 @@ struct Choice {
     /// What picking it submits: the `value`, or `on` as a browser would.
     submit: String,
     name: String,
+    id: Option<String>,
+    label_hint: String,
     required: bool,
     disabled: bool,
 }
@@ -307,7 +508,8 @@ struct Choice {
 #[derive(Default)]
 struct Field {
     name: String,
-    placeholder: String,
+    id: Option<String>,
+    label_hint: String,
     options: Vec<String>,
     /// What each select option submits, parallel to `options`.
     values: Vec<String>,
@@ -317,10 +519,12 @@ struct Field {
     required: bool,
     /// Set for a text control; a select has options instead.
     text: Option<TextField>,
+    initial_options: Vec<usize>,
 }
 
 #[derive(Default)]
 struct Label {
+    target: Option<String>,
     text: String,
     choice: Option<Choice>,
     fields: Vec<Field>,
@@ -328,8 +532,129 @@ struct Label {
 
 struct Select {
     field: Field,
-    /// The open `<option>`: its text so far, its `value` and whether it is disabled.
-    option: Option<(String, Option<String>, bool)>,
+    option: Option<SelectOption>,
+    marked: bool,
+}
+
+struct SelectOption {
+    text: String,
+    value: Option<String>,
+    disabled: bool,
+    selected: bool,
+}
+
+struct Textarea {
+    field: Field,
+    text: String,
+}
+
+#[derive(Debug)]
+struct Card {
+    name: String,
+    question: FormQuestion,
+}
+
+struct DeckLabels {
+    yes: String,
+    no: String,
+}
+
+impl DeckLabels {
+    fn read(attrs: &[(String, String)], parent: Option<&Self>) -> Self {
+        let label = |key: &str| {
+            attrs
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| clean(value))
+                .filter(|value| !value.is_empty())
+        };
+        Self {
+            yes: label("yes")
+                .unwrap_or_else(|| parent.map_or_else(|| "Yes".into(), |p| p.yes.clone())),
+            no: label("no").unwrap_or_else(|| parent.map_or_else(|| "No".into(), |p| p.no.clone())),
+        }
+    }
+
+    fn options(self) -> Vec<String> {
+        if self.yes == self.no {
+            vec!["Yes".into(), "No".into()]
+        } else {
+            vec![self.yes, self.no]
+        }
+    }
+}
+
+struct CardHeading {
+    name: String,
+    labels: DeckLabels,
+    text: String,
+    first_text: Option<String>,
+    alt: Option<String>,
+}
+
+impl CardHeading {
+    fn finish_block(&mut self) {
+        if self.first_text.is_none() {
+            let text = clean(&self.text);
+            if !text.is_empty() {
+                self.first_text = Some(text);
+            }
+        }
+        self.text.clear();
+    }
+}
+
+fn caption_boundary(tag: &str) -> bool {
+    matches!(
+        tag,
+        "address"
+            | "article"
+            | "aside"
+            | "blockquote"
+            | "dd"
+            | "details"
+            | "div"
+            | "dl"
+            | "dt"
+            | "figure"
+            | "figcaption"
+            | "footer"
+            | "header"
+            | "li"
+            | "main"
+            | "nav"
+            | "p"
+            | "section"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+            | "summary"
+            | "hr"
+    )
+}
+
+#[derive(Default)]
+struct Fieldset {
+    legend: String,
+    choice_questions: Vec<usize>,
+}
+
+#[derive(Default)]
+struct Fallback {
+    legend: Option<String>,
+    label: Option<String>,
+    paragraph: Option<String>,
+    in_paragraph: bool,
+    saw_control: bool,
+}
+
+impl Fallback {
+    fn question(self) -> Option<String> {
+        self.legend.or(self.paragraph).or(self.label)
+    }
 }
 
 #[derive(Default)]
@@ -339,19 +664,22 @@ struct Builder {
     controls: Vec<Control>,
     groups: Vec<Group>,
     hidden: Vec<(String, String)>,
-    /// Indices of questions opened by a `<fieldset>`: dropped when no choice
-    /// ever landed in them (a legend over a text field names that field).
-    fieldset_questions: HashSet<usize>,
-    fieldset: Option<usize>,
-    by_name: HashMap<String, usize>,
+    fieldsets: Vec<Fieldset>,
+    fallback: Fallback,
+    detached_labels: HashMap<String, String>,
+    label_targets: Vec<(String, usize, Option<usize>)>,
     legend: Option<String>,
     label: Option<Label>,
     select: Option<Select>,
     /// A radio or checkbox outside a `<label>`: its text is the next text node.
     pending: Option<Choice>,
-    in_textarea: bool,
+    textarea: Option<Textarea>,
     /// The most recent text outside any control: the prompt of what follows.
     loose: String,
+    inline: String,
+    deck: Option<DeckLabels>,
+    card: Option<CardHeading>,
+    cards: Vec<Card>,
 }
 
 impl Builder {
@@ -363,36 +691,89 @@ impl Builder {
                 .map(|(_, v)| v.as_str())
         };
         let has = |key: &str| attrs.iter().any(|(n, _)| n == key);
+        if name == "booldeck" {
+            self.flush_pending();
+            self.flush_caption();
+            self.loose.clear();
+            self.finish_card();
+            self.deck = (!closing).then(|| DeckLabels::read(attrs, None));
+            return;
+        }
+        if let Some(deck) = &self.deck {
+            match (name, closing) {
+                ("card", false) => {
+                    let labels = DeckLabels::read(attrs, Some(deck));
+                    self.finish_card();
+                    if let Some(name) = attr("name").filter(|name| !name.is_empty()) {
+                        self.card = Some(CardHeading {
+                            name: name.to_owned(),
+                            labels,
+                            text: String::new(),
+                            first_text: None,
+                            alt: None,
+                        });
+                    }
+                }
+                ("card", true) => self.finish_card(),
+                ("img", false) => {
+                    if let Some(card) = &mut self.card
+                        && card.alt.is_none()
+                    {
+                        card.alt = attr("alt").map(clean).filter(|alt| !alt.is_empty());
+                    }
+                }
+                _ if caption_boundary(name) => {
+                    if let Some(card) = &mut self.card {
+                        card.finish_block();
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         match (name, closing) {
             ("fieldset", false) => {
                 self.flush_pending();
-                let index = self.open(
-                    FormQuestion {
-                        question: self.loose.clone(),
-                        ..FormQuestion::default()
-                    },
-                    Control::default(),
-                );
-                self.fieldset_questions.insert(index);
-                self.fieldset = Some(index);
+                self.inline.clear();
+                self.loose.clear();
+                self.fieldsets.push(Fieldset::default());
             }
             ("fieldset", true) => {
                 self.flush_pending();
-                self.fieldset = None;
+                self.fieldsets.pop();
+                self.inline.clear();
+                self.loose.clear();
             }
             ("legend", false) => self.legend = Some(String::new()),
             ("legend", true) => {
-                if let (Some(text), Some(index)) = (self.legend.take(), self.fieldset) {
-                    self.out[index].question = clean(&text);
+                if let Some(text) = self.legend.take() {
+                    let text = clean(&text);
+                    if self.fallback.legend.is_none() && !text.is_empty() {
+                        self.fallback.legend = Some(text.clone());
+                    }
+                    if let Some(fieldset) = self.fieldsets.last_mut() {
+                        fieldset.legend = text;
+                        for &index in &fieldset.choice_questions {
+                            if self.out[index].question.is_empty() {
+                                self.out[index].question.clone_from(&fieldset.legend);
+                            }
+                        }
+                    }
                 }
             }
             ("label", false) => {
                 self.flush_pending();
-                self.label = Some(Label::default());
+                self.flush_caption();
+                self.label = Some(Label {
+                    target: attr("for").map(str::to_owned),
+                    ..Label::default()
+                });
             }
             ("label", true) => self.end_label(),
             ("input", false) => {
                 self.flush_pending();
+                self.flush_caption();
+                self.fallback.saw_control = true;
                 let kind = attr("type").unwrap_or("text").to_ascii_lowercase();
                 match kind.as_str() {
                     "radio" | "checkbox" => {
@@ -402,6 +783,10 @@ impl Builder {
                             value: clean(attr("value").unwrap_or("")),
                             submit: attr("value").unwrap_or("on").to_string(),
                             name: attr("name").unwrap_or("").to_string(),
+                            id: attr("id").map(str::to_owned),
+                            label_hint: clean(
+                                attr("aria-label").or_else(|| attr("title")).unwrap_or(""),
+                            ),
                             required: has("required"),
                             disabled: has("disabled"),
                         };
@@ -418,45 +803,71 @@ impl Builder {
                     }
                     "button" | "file" | "image" | "reset" | "submit" => {}
                     // Every other type is a text box in omp's dialog.
-                    _ => self.field(attrs, &kind),
+                    _ => self.place_field(Self::field(attrs, &kind)),
                 }
             }
             ("textarea", false) => {
                 self.flush_pending();
-                self.in_textarea = true;
-                self.field(attrs, "textarea");
+                self.flush_caption();
+                self.fallback.saw_control = true;
+                self.textarea = Some(Textarea {
+                    field: Self::field(attrs, "textarea"),
+                    text: String::new(),
+                });
             }
-            ("textarea", true) => self.in_textarea = false,
+            ("textarea", true) => self.end_textarea(),
             ("select", false) => {
                 self.flush_pending();
+                self.flush_caption();
+                self.fallback.saw_control = true;
                 self.select = Some(Select {
                     field: Field {
                         name: attr("name").unwrap_or("").to_string(),
+                        id: attr("id").map(str::to_owned),
+                        label_hint: clean(
+                            attr("aria-label").or_else(|| attr("title")).unwrap_or(""),
+                        ),
                         multiple: has("multiple"),
                         required: has("required"),
                         ..Field::default()
                     },
                     option: None,
+                    marked: false,
                 });
             }
             ("option", false) => {
                 self.end_option();
                 if let Some(select) = &mut self.select {
-                    select.option = Some((
-                        String::new(),
-                        attr("value").map(str::to_string),
-                        has("disabled"),
-                    ));
+                    select.option = Some(SelectOption {
+                        text: String::new(),
+                        value: attr("value").map(str::to_string),
+                        disabled: has("disabled"),
+                        selected: has("selected"),
+                    });
                 }
             }
             ("option", true) => self.end_option(),
             ("select", true) => {
                 self.end_option();
-                if let Some(select) = self.select.take() {
-                    match &mut self.label {
-                        Some(label) => label.fields.push(select.field),
-                        None => self.add_field(select.field, ""),
+                if let Some(mut select) = self.select.take() {
+                    if !select.field.multiple && !select.marked && !select.field.options.is_empty()
+                    {
+                        select.field.initial_options.push(0);
                     }
+                    self.place_field(select.field);
+                }
+            }
+            ("br", false) => self.text(" "),
+            ("img", false) => {
+                self.flush_pending();
+                self.flush_caption();
+                self.loose.clear();
+            }
+            _ if caption_boundary(name) => {
+                self.flush_pending();
+                self.flush_caption();
+                if name == "p" {
+                    self.fallback.in_paragraph = !closing && !self.fallback.saw_control;
                 }
             }
             _ => {}
@@ -464,50 +875,106 @@ impl Builder {
     }
 
     fn text(&mut self, raw: &str) {
-        if self.in_textarea {
+        if self.deck.is_some() {
+            if let Some(card) = &mut self.card
+                && card.first_text.is_none()
+            {
+                card.text.push_str(raw);
+            }
+            return;
+        }
+        if let Some(textarea) = &mut self.textarea {
+            textarea.text.push_str(raw);
             return;
         }
         if let Some(legend) = &mut self.legend {
             legend.push_str(raw);
         } else if let Some(select) = &mut self.select {
-            if let Some((text, _, _)) = &mut select.option {
-                text.push_str(raw);
+            if let Some(option) = &mut select.option {
+                option.text.push_str(raw);
             }
         } else if let Some(label) = &mut self.label {
             label.text.push_str(raw);
-        } else {
+        } else if self.pending.is_some() {
             let text = clean(raw);
-            if text.is_empty() {
-                return;
+            if !text.is_empty()
+                && let Some(choice) = self.pending.take()
+            {
+                self.add_choice(choice, &text);
             }
-            match self.pending.take() {
-                Some(choice) => self.add_choice(choice, &text),
-                None => self.loose = text,
+        } else {
+            self.inline.push_str(raw);
+        }
+    }
+
+    fn flush_caption(&mut self) {
+        let text = clean(&self.inline);
+        self.inline.clear();
+        if !text.is_empty() {
+            if self.fallback.in_paragraph {
+                self.fallback.paragraph = Some(text.clone());
             }
+            self.loose = text;
+        }
+    }
+
+    fn finish_card(&mut self) {
+        if let Some(mut card) = self.card.take() {
+            card.finish_block();
+            self.cards.push(Card {
+                name: card.name.clone(),
+                question: FormQuestion {
+                    question: card.first_text.or(card.alt).unwrap_or(card.name),
+                    options: card.labels.options(),
+                    ..FormQuestion::default()
+                },
+            });
         }
     }
 
     fn finish(mut self) -> Form {
+        self.end_textarea();
         self.end_option();
         self.end_label();
         self.flush_pending();
+        self.flush_caption();
+        self.finish_card();
+        for (id, index, option) in self.label_targets {
+            let Some(label) = self.detached_labels.get(&id) else {
+                continue;
+            };
+            if let Some(option) = option {
+                self.out[index].options[option].clone_from(label);
+            } else {
+                self.out[index].question.clone_from(label);
+            }
+        }
         let mut form = Form {
             groups: self.groups,
+            fallback_question: self
+                .cards
+                .first()
+                .map(|card| card.question.question.clone())
+                .or_else(|| self.fallback.question()),
+            cards: self.cards,
             hidden: self.hidden,
             ..Form::default()
         };
-        for (index, (mut question, control)) in self.out.into_iter().zip(self.controls).enumerate()
-        {
-            if question.options.is_empty() && self.fieldset_questions.contains(&index) {
-                continue;
-            }
+        for (mut question, control) in self.out.into_iter().zip(self.controls) {
             if question.question.is_empty() {
-                question.question = match question.options.as_slice() {
-                    [] => continue,
-                    // A lone tick box is its own question, as in omp's dialog.
-                    [only] => only.clone(),
-                    _ => UNNAMED_CHOICE.to_string(),
-                };
+                if let Some(&(group, _)) = control.options.first() {
+                    let group = &form.groups[group];
+                    question.question = if group.total == 1 {
+                        question.options[0].clone()
+                    } else {
+                        group.name.clone()
+                    };
+                } else {
+                    continue;
+                }
+            }
+            for ((group, _), label) in control.options.iter().zip(&question.options) {
+                form.groups[*group].offers_other |= OTHER.is_match(label);
             }
             form.questions.push(question);
             form.controls.push(control);
@@ -540,18 +1007,25 @@ impl Builder {
 
     fn end_option(&mut self) {
         if let Some(select) = &mut self.select
-            && let Some((text, value, disabled)) = select.option.take()
+            && let Some(option) = select.option.take()
         {
-            select.field.total += 1;
-            let text = clean(&text);
-            let label = match &value {
-                Some(value) if text.is_empty() => clean(value),
-                _ => text.clone(),
-            };
-            if !label.is_empty() && !disabled {
-                select.field.options.push(label);
-                select.field.values.push(value.unwrap_or(text));
+            let field = &mut select.field;
+            field.total += 1;
+            select.marked |= option.selected;
+            if option.disabled {
+                return;
             }
+            let text = clean(&option.text);
+            let label = if text.is_empty() {
+                option.value.as_deref().map_or_else(String::new, clean)
+            } else {
+                text.clone()
+            };
+            if option.selected && (field.multiple || field.initial_options.is_empty()) {
+                field.initial_options.push(field.options.len());
+            }
+            field.options.push(label);
+            field.values.push(option.value.unwrap_or(text));
         }
     }
 
@@ -560,6 +1034,17 @@ impl Builder {
             return;
         };
         let text = clean(&label.text);
+        if self.fallback.label.is_none() && !text.is_empty() {
+            self.fallback.label = Some(text.clone());
+        }
+        if let Some(target) = label.target
+            && label.choice.is_none()
+            && label.fields.is_empty()
+            && !text.is_empty()
+        {
+            self.detached_labels.entry(target).or_insert(text);
+            return;
+        }
         match label.choice {
             Some(choice) => self.add_choice(choice, &text),
             None => {
@@ -576,10 +1061,7 @@ impl Builder {
         }
     }
 
-    /// A text control of the given input type. Inside a `<label>` the label
-    /// text names it, which is only known at `</label>`; otherwise it is
-    /// named at once.
-    fn field(&mut self, attrs: &[(String, String)], kind: &str) {
+    fn field(attrs: &[(String, String)], kind: &str) -> Field {
         let attr = |key: &str| {
             attrs
                 .iter()
@@ -587,8 +1069,9 @@ impl Builder {
                 .map(|(_, v)| v.as_str())
         };
         let name = attr("name").unwrap_or("").to_string();
-        let field = Field {
-            placeholder: clean(attr("placeholder").unwrap_or("")),
+        Field {
+            id: attr("id").map(str::to_owned),
+            label_hint: clean(attr("aria-label").or_else(|| attr("title")).unwrap_or("")),
             text: Some(TextField {
                 name: name.clone(),
                 kind: kind.to_string(),
@@ -597,10 +1080,33 @@ impl Builder {
                 max: attr("max").and_then(|v| v.trim().parse().ok()),
                 min_length: attr("minlength").and_then(|v| v.trim().parse().ok()),
                 max_length: attr("maxlength").and_then(|v| v.trim().parse().ok()),
+                initial: if kind == "password" {
+                    String::new()
+                } else {
+                    attr("value").unwrap_or("").to_owned()
+                },
             }),
             name,
             ..Field::default()
-        };
+        }
+    }
+
+    fn end_textarea(&mut self) {
+        if let Some(mut textarea) = self.textarea.take() {
+            let text = textarea
+                .text
+                .strip_prefix("\r\n")
+                .or_else(|| textarea.text.strip_prefix('\n'))
+                .unwrap_or(&textarea.text);
+            if let Some(field) = &mut textarea.field.text {
+                field.initial = decode(text).into_owned();
+            }
+            self.place_field(textarea.field);
+        }
+    }
+
+    /// A wrapping label is only known at `</label>`.
+    fn place_field(&mut self, field: Field) {
         match &mut self.label {
             Some(label) => label.fields.push(field),
             None => self.add_field(field, ""),
@@ -608,24 +1114,33 @@ impl Builder {
     }
 
     fn add_field(&mut self, field: Field, prompt: &str) {
-        let legend = self
-            .fieldset
-            .map(|index| self.out[index].question.clone())
-            .unwrap_or_default();
-        let question = [
-            prompt,
-            &legend,
-            &field.placeholder,
-            &self.loose,
-            &field.name,
-        ]
-        .into_iter()
-        .find(|candidate| !candidate.is_empty())
-        .unwrap_or_default()
-        .to_string();
+        if field.name.is_empty() {
+            self.loose.clear();
+            return;
+        }
+        let question = if !prompt.is_empty() {
+            prompt.to_owned()
+        } else if !field.label_hint.is_empty() {
+            field.label_hint
+        } else if field.text.is_some() {
+            clean(&field.name.replace(['_', '-'], " "))
+        } else if !self.loose.is_empty() {
+            std::mem::take(&mut self.loose)
+        } else {
+            self.fieldsets
+                .last()
+                .map(|fieldset| &fieldset.legend)
+                .filter(|legend| !legend.is_empty())
+                .or_else(|| (field.options.len() == 1).then(|| &field.options[0]))
+                .unwrap_or(&field.name)
+                .clone()
+        };
+        self.loose.clear();
+        let id = field.id;
         let mut control = Control {
             options: Vec::new(),
             text: field.text,
+            initial_options: field.initial_options,
         };
         if control.text.is_none() {
             self.groups.push(Group {
@@ -634,7 +1149,7 @@ impl Builder {
                 name: field.name,
                 total: field.total,
                 required: field.required,
-                offers_other: false,
+                ..Group::default()
             });
             let group = self.groups.len() - 1;
             control.options = field
@@ -643,7 +1158,7 @@ impl Builder {
                 .map(|value| (group, value))
                 .collect();
         }
-        self.open(
+        let index = self.open(
             FormQuestion {
                 question,
                 options: field.options,
@@ -652,48 +1167,72 @@ impl Builder {
             },
             control,
         );
+        if prompt.is_empty()
+            && let Some(id) = id
+        {
+            self.label_targets.push((id, index, None));
+        }
     }
 
     fn add_choice(&mut self, choice: Choice, label: &str) {
-        let text = if label.is_empty() {
-            &choice.value
-        } else {
-            label
-        };
+        if choice.name.is_empty() {
+            self.loose.clear();
+            return;
+        }
+        let text = [label, &choice.label_hint, &choice.value, &choice.name]
+            .into_iter()
+            .find(|text| !text.is_empty())
+            .unwrap_or_default();
         let group = self.group(choice.checkbox, &choice.name);
         let entry = &mut self.groups[group];
         entry.total += 1;
         entry.required |= choice.required;
-        entry.offers_other |= OTHER.is_match(text);
-        // A disabled option counts towards its group, as it does in omp's
-        // dialog, but nobody can pick it.
-        if text.is_empty() || choice.disabled {
+        // A disabled option counts towards its group but cannot be selected.
+        if choice.disabled {
+            entry.offers_other |= OTHER.is_match(text);
+            entry.disabled_values.push(choice.submit);
             return;
         }
-        let text = text.to_string();
-        let index = match self.fieldset {
+        let text = text.to_owned();
+        let index = match self.groups[group].question {
             Some(index) => index,
-            None => match self.by_name.get(&choice.name) {
-                Some(&index) if !choice.name.is_empty() => index,
-                _ => {
-                    let index = self.open(
-                        FormQuestion {
-                            question: self.loose.clone(),
-                            ..FormQuestion::default()
-                        },
-                        Control::default(),
-                    );
-                    if !choice.name.is_empty() {
-                        self.by_name.insert(choice.name.clone(), index);
-                    }
-                    index
+            None => {
+                let question = if !self.loose.is_empty() {
+                    std::mem::take(&mut self.loose)
+                } else {
+                    self.fieldsets
+                        .last()
+                        .map_or_else(String::new, |fieldset| fieldset.legend.clone())
+                };
+                let index = self.open(
+                    FormQuestion {
+                        question,
+                        ..FormQuestion::default()
+                    },
+                    Control::default(),
+                );
+                self.groups[group].question = Some(index);
+                if let Some(fieldset) = self.fieldsets.last_mut() {
+                    fieldset.choice_questions.push(index);
                 }
-            },
+                index
+            }
         };
         let question = &mut self.out[index];
         question.multi |= choice.checkbox;
         if choice.checked && !choice.checkbox && question.recommended.is_none() {
             question.recommended = Some(question.options.len());
+        }
+        if choice.checked && (choice.checkbox || self.controls[index].initial_options.is_empty()) {
+            self.controls[index]
+                .initial_options
+                .push(question.options.len());
+        }
+        if label.is_empty()
+            && let Some(id) = choice.id
+        {
+            self.label_targets
+                .push((id, index, Some(question.options.len())));
         }
         question.options.push(text);
         self.controls[index].options.push((group, choice.submit));
@@ -764,7 +1303,7 @@ mod tests {
             <p>Which database?</p>
             <input type="radio" name="db" value="sqlite"> SQLite
             <input type="radio" name="db" value="pg"> Postgres
-            <fieldset><legend>Your name</legend><input type="text" name="n"></fieldset>
+            <fieldset><legend>About you</legend><input type="text" name="n" aria-label="Your name"></fieldset>
             </form>"#;
         assert_eq!(
             questions(html),
@@ -779,6 +1318,69 @@ mod tests {
     fn a_form_with_no_controls_asks_nothing() {
         assert!(questions("<form><p>Just reading</p></form>").is_empty());
         assert!(questions("").is_empty());
+    }
+
+    #[test]
+    fn forms_title_the_first_real_field_and_ignore_intro_and_outside_content() {
+        for (html, expected) in [
+            (
+                "<input name=outside><form><p>Setup</p><label>Project &#110;ame <input name=n></label></form>",
+                "Project name",
+            ),
+            (
+                "<form><p>Setup</p><input id=a name=a><label for=a>Your name</label></form>",
+                "Your name",
+            ),
+            (
+                "<form><p>Which port?</p><input name=sentry_dsn></form>",
+                "sentry dsn",
+            ),
+            (
+                "<form><fieldset><legend>Settings</legend><input name=project_name><label><input name=rebuild type=checkbox> Rebuild</label></fieldset></form>",
+                "project name",
+            ),
+            (
+                "<form><fieldset><legend>Retry</legend><p>Which <b>failures?</b></p><label><input type=checkbox name=r value=a> 5xx</label><label><input type=checkbox name=r value=b> 4xx</label></fieldset></form>",
+                "Which failures?",
+            ),
+            (
+                "<form><section>Setup</section><section>Which store?</section><input name=s type=radio value=a><input name=s type=radio value=b></form>",
+                "Which store?",
+            ),
+            (
+                "<form><input type=submit><p>Skipped</p><input type=checkbox><p>Ship it?</p><input name=s type=radio value=y><input name=s type=radio value=n></form>",
+                "Ship it?",
+            ),
+            (
+                "<form><h2>Review</h2><pre>x</pre><label for=ok>I approve</label><input id=ok name=ok type=checkbox></form>",
+                "I approve",
+            ),
+        ] {
+            assert_eq!(questions(html)[0].question, expected);
+        }
+    }
+
+    #[test]
+    fn named_deck_cards_are_optional_boolean_verdicts() {
+        let form = parse(
+            "<form><booldeck no=Later><card><p>Unnamed</p></card>\
+             <card name=ship yes=Deploy><p>Ship <b>v2?</b></p></card>\
+             <card name=skip><p>Skip this</p></card>\
+             <card name=archive><img alt='Archive v1?'></card></booldeck></form>",
+        );
+        assert_eq!(form.fallback_question.as_deref(), Some("Ship v2?"));
+        assert!(
+            form.questions.is_empty(),
+            "file metadata uses the first deck title"
+        );
+        let data = form
+            .data(&[
+                answer(&["Deploy"], None),
+                answer(&[], None),
+                answer(&["Later"], None),
+            ])
+            .unwrap();
+        assert_eq!(Value::Object(data), json!({"ship": true, "archive": false}));
     }
 
     fn answer<'a>(selected: &[&'a str], custom: Option<&'a str>) -> FormAnswer<'a> {
@@ -879,9 +1481,13 @@ mod tests {
             <label>Contact <input type="email" name="contact" maxlength="12"></label>
             </form>"#,
         );
-        assert!(!form.optional_text(1), "a choice is never skipped as text");
-        assert!(!form.optional_text(2), "a required field is not optional");
-        assert!(form.optional_text(3));
+        let fields: Vec<_> = form.live_questions().collect();
+        assert!(
+            !fields[1].allow_custom,
+            "an explicit Other choice is not free text"
+        );
+        assert!(fields[2].required);
+        assert!(!fields[3].required);
         let try_with = |region: FormAnswer<'_>,
                         mode: FormAnswer<'_>,
                         replicas: Option<&str>,
@@ -988,5 +1594,10 @@ mod tests {
         assert_eq!(form.questions[0].options, ["Linux"]);
         let data = form.data(&[answer(&["Linux"], None)]).expect("valid");
         assert_eq!(Value::Object(data), json!({"t": ["linux"]}));
+        assert_eq!(
+            form.data(&[answer(&["Linux"], Some("plan9"))]).unwrap()["t"],
+            json!(["linux"]),
+            "typing the value of a disabled option cannot bypass the disabled state",
+        );
     }
 }

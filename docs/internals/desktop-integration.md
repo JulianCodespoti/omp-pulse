@@ -37,11 +37,11 @@ session switch or a daemon hiccup without a false "turn ended".
 Phone prompts and Stop go back as `rpc` requests. The owner processes prompts
 through `AgentSession.prompt` and native skill invocation, preserving normal magic
 keywords, model mentions, templates, images and steering/follow-up queues. Plain
-Stop uses `ctx.abort()`; restoring
-Stop uses the owner's `clearQueue({forInterrupt:true})` before aborting. Queued Edit
-and Remove instead select an exact owner-issued object ID through the shared
-`extensions/pulse-queue.ts` helper, preserving the selected message's photos and
-hidden companions even among identical texts. Taken steering rows are read-only.
+Stop uses `ctx.abort()`. Stop with queue recovery first withdraws held messages
+and lets eligible running tools continue, as omp does for a redirected turn.
+Queued Edit and Remove select an exact owner-issued object ID through
+`extensions/pulse-queue.ts`, preserving photos and hidden companions even among
+identical texts. Steering and follow-up rows already taken by omp are read-only.
 Promotion delegates to native `promoteQueuedMessage` with a one-shot, exact-index
 matcher; the native owner still performs its single queue move, idle drain and
 retry unblocking. No mutation falls back to text matching. Recovery responses have

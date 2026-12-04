@@ -1,16 +1,18 @@
-import { BoxIcon, CheckIcon, PlusIcon, RotateCwIcon, SearchIcon } from "lucide-react";
+import { ArrowUpDownIcon, BoxIcon, CheckIcon, ChevronDownIcon, EyeIcon, PlusIcon, RotateCwIcon, SearchIcon, SparklesIcon, ZapIcon } from "lucide-react";
 import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { formatTokens, MeterBlock } from "../ui/ContextMeter";
-import { Switch } from "@/components/ui/switch";
+import { contextFill, formatTokens } from "../ui/ContextMeter";
+import { ContextRing } from "../ui/ContextRing";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { BottomSheet, SheetSearch } from "../ui/Sheet";
 import { Notice } from "../ui/Notice";
 import { Row, RowGroup, RowSkeleton, RowTile } from "../ui/Row";
-import { Segmented } from "../ui/Segmented";
 import { daemonErrorCause, humanizeDaemonError } from "../ui/OwnedBySession";
 import { errorRecoveryAction } from "../ui/error-recovery";
 import { openSettingsPage } from "../nav/panels";
 import { shortModel } from "../session-format";
 import { ProviderLogo } from "../ui/ProviderLogo";
+import { EffortGaugeSlider } from "../composer/EffortGaugeSlider";
+import { haptic } from "../../platform/haptic";
 import { readPairingToken } from "../../platform/browser-storage";
 import { DaemonApi, isOwnershipError, reportedThinkingLevels, type ModelPickerRow, type NativeModelPicker } from "../../runtime/rpc-client";
 import { parsePassiveSessionModel, rememberContextWindows, type SessionModel, type SessionModelSource } from "../../runtime/omp-store";
@@ -18,6 +20,15 @@ import { listModels } from "../../runtime/omp-admin";
 import { settleSessionChange } from "../../runtime/session-model-change";
 import type { ModelInfo, SessionState } from "../../runtime/api-types";
 import { compareByRelease } from "./model-order";
+import {
+  availableModelSorts,
+  compareModels,
+  formatModelPrice,
+  highlightMatch,
+  MODEL_SORT_LABELS,
+  modelSupportsVision,
+  type ModelSort,
+} from "./model-meta";
 import { levelAfterModelSwitch, provenModelSwitch, provenThinkingLevel, thinkingButtonLabel, thinkingChoices } from "./thinking-levels";
 import { ScreenActivityContext } from "../nav/screen-activity";
 
@@ -153,18 +164,48 @@ export function providerLabel(provider: string): string {
   return PROVIDER_LABEL[provider] ?? provider.split(/[-_\s]+/).filter(Boolean).map((word) => BRAND_WORD[word.toLowerCase()] ?? word[0].toUpperCase() + word.slice(1)).join(" ");
 }
 
+const SORT_GROUP_TITLES: Record<Exclude<ModelSort, "default">, string> = {
+  smartest: "By intelligence",
+  fastest: "By speed",
+  cheapest: "By price",
+  context: "By context",
+};
+
 /**
  * Current first, then omp's own most-recently-used order (the list the
  * terminal selector opens on), then every provider alphabetically with its
- * models newest release first. Catalogue order is oldest-first, which buried
- * the current models under 2024 releases. Each model appears once.
+ * models newest release first. When a metric sort is chosen, non-current models
+ * flatten into one ranked group so providers can be compared side by side.
  */
-function groupModels(models: readonly ModelInfo[], recent: readonly string[], selected: ModelInfo | undefined, query: string): Group[] {
+function groupModels(
+  models: readonly ModelInfo[],
+  recent: readonly string[],
+  selected: ModelInfo | undefined,
+  query: string,
+  providerFilter: string | null = null,
+  sort: ModelSort = "default",
+): Group[] {
   const search = query.trim().toLowerCase();
   // The provider's display name too: people type "GitHub Copilot", not "github-copilot".
-  const visible = models.filter((model) => !search || `${shortModel(model.name || model.id)} ${model.id} ${model.provider} ${providerLabel(model.provider)}`.toLowerCase().includes(search));
+  const visible = models.filter((model) => {
+    if (providerFilter && model.provider !== providerFilter) return false;
+    if (!search) return true;
+    return `${shortModel(model.name || model.id)} ${model.id} ${model.provider} ${providerLabel(model.provider)}`.toLowerCase().includes(search);
+  });
   const groups: Group[] = [];
   if (selected && visible.includes(selected)) groups.push({ key: "current", title: "Current", models: [selected], byProvider: false });
+  if (sort !== "default") {
+    const rest = visible.filter((model) => model !== selected).sort((a, b) => compareModels(a, b, sort));
+    if (rest.length) {
+      groups.push({
+        key: `sorted:${sort}`,
+        title: providerFilter ? `${providerLabel(providerFilter)} · ${SORT_GROUP_TITLES[sort]}` : SORT_GROUP_TITLES[sort],
+        models: rest,
+        byProvider: providerFilter !== null,
+      });
+    }
+    return groups;
+  }
   const recentModels = recent
     .map((key) => visible.find((model) => model !== selected && modelKey(model) === key))
     .filter((model): model is ModelInfo => !!model);
@@ -185,7 +226,21 @@ function groupModels(models: readonly ModelInfo[], recent: readonly string[], se
 // Group titles stay pinned while their rows scroll under them.
 const STICKY_TITLE = "[&>h2]:sticky [&>h2]:top-0 [&>h2]:z-raised [&>h2]:bg-surface-1 [&>h2]:pt-2";
 
-const SHORT_LEVEL: Record<string, string> = { minimal: "Min", medium: "Med", xhigh: "XHigh" };
+const FILTER_CHIP = "press-bounce inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-meta font-medium outline-none transition-[background-color,color,transform] duration-[var(--dur-fast)] active:scale-[0.95] focus-visible:ring-2 focus-visible:ring-ring";
+
+function HighlightedText({ text, query }: { text: string; query: string }) {
+  const segments = highlightMatch(text, query);
+  if (segments.length === 1 && !segments[0]!.hit) return <>{text}</>;
+  return (
+    <>
+      {segments.map((segment, index) => (
+        segment.hit
+          ? <mark key={index} className="rounded-[3px] bg-primary-tint px-0.5 text-foreground">{segment.text}</mark>
+          : <Fragment key={index}>{segment.text}</Fragment>
+      ))}
+    </>
+  );
+}
 
 function ModelSheet({
   open,
@@ -235,30 +290,51 @@ function ModelSheet({
   trailingFooter?: ReactNode;
 }) {
   const [draftQuery, setDraftQuery] = useState("");
-  useEffect(() => { if (open) setDraftQuery(""); }, [open]);
+  const [providerFilter, setProviderFilter] = useState<string | null>(null);
+  const [sort, setSort] = useState<ModelSort>("default");
+  useEffect(() => {
+    if (open) {
+      setDraftQuery("");
+      setProviderFilter(null);
+      setSort("default");
+    }
+  }, [open]);
   const query = search?.query ?? draftQuery;
   const setQuery = search?.setQuery ?? setDraftQuery;
   const quickRoles = native !== undefined && query.trimStart().startsWith("@");
-  // Hold the open height while a search narrows the list: a sheet that shrinks
-  // under each keystroke moves the field the reader is typing in.
+  // Hold the open height while a search or filter narrows the list: a sheet
+  // that shrinks under each keystroke moves the field the reader is typing in.
   const listRef = useRef<HTMLDivElement>(null);
   const [heldHeight, setHeldHeight] = useState<number | null>(null);
   const searching = query.trim() !== "";
+  const filtering = searching || providerFilter !== null;
   useLayoutEffect(() => {
-    if (!searching) setHeldHeight(null);
+    if (!filtering) setHeldHeight(null);
     else if (heldHeight === null && listRef.current) setHeldHeight(listRef.current.offsetHeight);
-  }, [searching, heldHeight]);
+  }, [filtering, heldHeight]);
+
+  const providers = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const model of models) counts.set(model.provider, (counts.get(model.provider) ?? 0) + 1);
+    return [...counts.entries()]
+      .sort(([a], [b]) => providerLabel(a).localeCompare(providerLabel(b)))
+      .map(([id, count]) => ({ id, label: providerLabel(id), count }));
+  }, [models]);
+  const activeProviderFilter = providerFilter && providers.some((p) => p.id === providerFilter) ? providerFilter : null;
+  const sorts = useMemo(() => availableModelSorts(models), [models]);
+  const activeSort = sorts.includes(sort) ? sort : "default";
+
   const nativeRows = useMemo(() => native && !quickRoles ? new Map(native.rows.map((row) => [row.model, row])) : undefined, [native, quickRoles]);
   const groups = useMemo(() => {
-    if (!native) return groupModels(models, recent, selected, query);
+    if (!native) return groupModels(models, recent, selected, query, activeProviderFilter, activeSort);
     if (quickRoles) return [];
     // Keep omp's recent order in Recent. Group the rest by provider so a
     // busy catalogue does not bury a whole provider beneath other releases.
     const current = native.rows.find((row) => row.current)?.model;
     const recentKeys = searching ? [] : native.rows.slice(0, native.recent).map((row) => modelKey(row.model));
     // omp already matched the query, including its provider/ search syntax.
-    return groupModels(models, recentKeys, current, "");
-  }, [native, models, recent, selected, query, quickRoles, searching]);
+    return groupModels(models, recentKeys, current, "", activeProviderFilter, activeSort);
+  }, [native, models, recent, selected, query, quickRoles, searching, activeProviderFilter, activeSort]);
   // Detect ambiguity against the whole catalogue so narrowing the search does
   // not make the exact version disappear from the one remaining result.
   const ambiguous = useMemo(() => {
@@ -279,16 +355,53 @@ function ModelSheet({
     const name = shortModel(model.name || model.id);
     const checked = row ? row.current : model === selected;
     const context = formatContextWindow(model.contextWindow);
-    // Mixed groups name the provider. Native roles and context warnings are
-    // reported by omp, never guessed from a model's name.
-    const facts = [
-      byProvider ? null : <span key="provider" data-testid="model-provider">{providerLabel(model.provider)}</span>,
-      context ? `${context} context` : null,
-      ambiguous.has(modelLabelKey(model)) ? <span key="id" data-testid="model-exact-id">{model.id}</span> : null,
-      row?.roles?.length ? row.roles.map((role) => `${role.label}${role.auto ? " (auto)" : ""}`).join(", ") : null,
-      row?.thinkingLevel ? `Thinking ${thinkingButtonLabel(row.thinkingLevel)}` : null,
-      row?.overContext ? "Context exceeds this model’s window" : null,
-    ].filter((fact) => fact !== null);
+    const price = formatModelPrice(model);
+    const hasIntel = typeof model.int === "number" && Number.isFinite(model.int) && model.int > 0;
+    const hasTps = typeof model.tps === "number" && Number.isFinite(model.tps) && model.tps > 0;
+    const vision = modelSupportsVision(model);
+    // Clean icon-anchored micro-metrics (no "Int " text boilerplate or middot soup).
+    const subtitleItems = [
+      byProvider ? null : <span key="provider" data-testid="model-provider"><HighlightedText text={providerLabel(model.provider)} query={query} /></span>,
+      hasIntel ? (
+        <span key="int" className="inline-flex items-center gap-0.5 tabular-nums text-muted-foreground" title={`Intelligence ${Math.round(model.int!)}`}>
+          <SparklesIcon aria-hidden className="size-3 text-primary-text/75" />
+          {Math.round(model.int!)}
+        </span>
+      ) : null,
+      hasTps ? (
+        <span key="tps" className="inline-flex items-center gap-0.5 tabular-nums text-muted-foreground" title={`${Math.round(model.tps!)} tokens per second`}>
+          <ZapIcon aria-hidden className="size-3 text-tertiary" />
+          {`${Math.round(model.tps!)}/s`}
+        </span>
+      ) : null,
+      ambiguous.has(modelLabelKey(model)) ? <span key="id" data-testid="model-exact-id" className="font-mono text-[11px]">{model.id}</span> : null,
+      row?.roles?.length ? <span key="roles">{row.roles.map((role) => `${role.label}${role.auto ? " (auto)" : ""}`).join(", ")}</span> : null,
+      row?.thinkingLevel ? <span key="level">{`Thinking ${thinkingButtonLabel(row.thinkingLevel)}`}</span> : null,
+      row?.overContext ? <span key="over" className="text-warning">Context exceeds window</span> : null,
+    ].filter((item) => item !== null);
+    const subtitle = subtitleItems.length ? (
+      <span className="inline-flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+        {subtitleItems}
+      </span>
+    ) : undefined;
+    const hasRightMeta = Boolean(context || price);
+    const trailing = hasRightMeta || checked ? (
+      <span className="flex items-center gap-2">
+        {hasRightMeta ? (
+          <span data-testid="model-metrics" className="flex flex-col items-end font-mono tabular-nums leading-tight">
+            {context ? (
+              <span className={row?.overContext ? "text-[12px] font-medium text-warning" : "text-[12px] font-medium text-foreground/85"}>
+                {context}
+              </span>
+            ) : null}
+            {price ? (
+              <span className="text-[11px] text-tertiary">{price}</span>
+            ) : null}
+          </span>
+        ) : null}
+        {checked ? <CheckIcon data-testid="model-current-check" aria-hidden className="size-5 shrink-0 text-primary-text" /> : null}
+      </span>
+    ) : null;
     return (
       <Row
         key={row?.role ?? key}
@@ -299,18 +412,29 @@ function ModelSheet({
         aria-pressed={checked}
         aria-label={row?.role ? `@${row.role} · ${name} · ${key}` : `${name} · ${key}`}
         disabled={disabled}
-        className={checked ? "bg-primary-tint/50" : undefined}
-        onClick={() => onSelectModel(model, row)}
+        className={checked ? "mx-3 !w-[calc(100%-1.5rem)] rounded-lg bg-primary-tint/50 pl-3 ring-1 ring-inset ring-primary-text/20 [&_[data-slot=row-body]]:pr-3" : undefined}
+        onClick={() => {
+          haptic("selection");
+          onSelectModel(model, row);
+        }}
         // Show the maker rather than the host (one provider can mix makers).
         leadingSize="sm-tile"
         leading={
-          <RowTile className={checked ? "border-primary-text/25 bg-primary-tint" : undefined}>
+          <RowTile className={checked ? "border-primary-text/25 bg-primary-tint" : "border-border-subtle bg-surface-2/80"}>
             <ProviderLogo model={model.id} provider={model.provider} className="size-4.5" />
           </RowTile>
         }
-        title={<span data-testid="model-name" className={checked ? "font-medium" : undefined}>{row?.role ? `@${row.role} · ${name}` : name}</span>}
-        subtitle={facts.length ? facts.map((fact, index) => <Fragment key={index}>{index > 0 ? " · " : ""}{fact}</Fragment>) : undefined}
-        trailing={checked ? <CheckIcon data-testid="model-current-check" aria-hidden className="size-5 text-primary-text" /> : null}
+        title={
+          <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+            <span data-testid="model-name" className={checked ? "min-w-0 truncate font-medium" : "min-w-0 truncate"}>
+              {row?.role ? `@${row.role} · ` : null}
+              <HighlightedText text={name} query={query} />
+            </span>
+            {vision ? <EyeIcon aria-hidden className="size-3 shrink-0 text-tertiary" /> : null}
+          </span>
+        }
+        subtitle={subtitle}
+        trailing={trailing}
       />
     );
   };
@@ -324,23 +448,47 @@ function ModelSheet({
       </Notice>
     );
   } else if (loading) {
-    body = <RowGroup inset="sheet">{[0, 1, 2, 3].map((index) => <RowSkeleton key={index} leading="tile" subtitle />)}</RowGroup>;
+    body = <RowGroup>{[0, 1, 2, 3].map((index) => <RowSkeleton key={index} leading="tile" subtitle />)}</RowGroup>;
   } else if (models.length === 0 && (!native || !searching)) {
     body = empty;
   } else if ((quickRoles ? native.rows.length : groups.length) === 0) {
     body = (
-      <Notice tone="info" icon={SearchIcon} action={{ label: "Clear search", onClick: () => setQuery("") }}>
+      <Notice
+        tone="info"
+        icon={SearchIcon}
+        action={{
+          label: activeProviderFilter ? "Show all providers" : "Clear search",
+          onClick: () => {
+            if (activeProviderFilter) setProviderFilter(null);
+            else setQuery("");
+          },
+        }}
+      >
         {quickRoles ? "No matching roles." : "No matching models."}
       </Notice>
     );
   } else {
     body = <>
       {quickRoles ? (
-        <RowGroup inset="sheet" title="Roles" className={STICKY_TITLE}>
+        <RowGroup title="Roles" className={STICKY_TITLE}>
           {native.rows.map((row) => renderModel(row.model, false, row))}
         </RowGroup>
       ) : groups.map((group) => (
-        <RowGroup key={group.key} inset="sheet" title={group.title} className={STICKY_TITLE} testId={`model-group-${group.key}`}>
+        <RowGroup
+          key={group.key}
+          title={
+            group.key !== "current" && group.models.length > 1 ? (
+              <span
+                data-count={String(group.models.length)}
+                className="flex items-center justify-between gap-2 after:font-mono after:text-[11px] after:font-normal after:tabular-nums after:text-tertiary after:content-[attr(data-count)]"
+              >
+                {group.title}
+              </span>
+            ) : group.title
+          }
+          className={STICKY_TITLE}
+          testId={`model-group-${group.key}`}
+        >
           {group.models.map((model) => renderModel(model, group.byProvider, nativeRows?.get(model)))}
         </RowGroup>
       ))}
@@ -356,66 +504,72 @@ function ModelSheet({
   const usageRounded = usage ? Math.round(Math.min(100, Math.max(0, usage.percent))) : 0;
   const usageUsedLabel = formatTokens(usedTokens);
   const usageTotalLabel = formatTokens(windowTokens);
-  const usageDetail = usageUsedLabel && usageTotalLabel
-    ? `${usageUsedLabel} / ${usageTotalLabel} · ${usageRounded}%`
-    : `${usageRounded}%`;
-  const footer = selected || trailingFooter ? (
-    <div className="space-y-3">
+  const contextTone = contextFill(usageRounded);
+
+  // Compact circular context ring in the sheet header — instant visual gauge
+  // without burning an entire horizontal bar row in the bottom footer.
+  const headerActions = usage ? (
+    <span
+      role="meter"
+      aria-valuenow={usageRounded}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-label={`Context ${usageRounded}% used`}
+      data-testid="model-context"
+      className="inline-flex h-8 items-center gap-1.5 rounded-full bg-surface-2/80 pl-1.5 pr-2.5 font-mono text-[11.5px] tabular-nums ring-1 ring-inset ring-border-subtle"
+    >
+      <ContextRing percent={usageRounded} compact className="size-5" />
+      <span className={contextTone.tier ? `font-medium ${contextTone.tone}` : "text-foreground/85"}>
+        {usageUsedLabel && usageTotalLabel ? `${usageUsedLabel}/${usageTotalLabel}` : `${usageRounded}%`}
+      </span>
+    </span>
+  ) : selectedContext ? (
+    <span
+      data-testid="model-facts"
+      className="inline-flex h-7 items-center rounded-full bg-surface-2/70 px-2.5 font-mono text-[11.5px] tabular-nums text-muted-foreground ring-1 ring-inset ring-border-subtle"
+    >
+      {`${selectedContext} ctx`}
+    </span>
+  ) : undefined;
+
+  const hasFooterContent = levels.length > 0 || (selected && levels.length === 0) || Boolean(trailingFooter);
+  const footer = hasFooterContent ? (
+    <div className="space-y-1.5">
       {levels.length > 0 ? (
-        <div className="space-y-1.5">
-          <p aria-hidden className="text-meta font-medium text-muted-foreground">Thinking</p>
-          <Segmented
-            aria-label="Thinking"
+        <>
+          <EffortGaugeSlider
             testId="model-thinking"
-            variant="card"
-            accent
-            // Six efforts plus Off leave ~50px a segment on a phone: full words
-            // would be cut, so long ladders show short ones and keep the full
-            // word for screen readers.
-            className={levels.length > 5 ? "[&>button]:px-1" : undefined}
-            options={levels.map((level) => ({
-              value: level,
-              disabled,
-              label: levels.length > 5 && SHORT_LEVEL[level] ? (
-                <>
-                  <span aria-hidden>{SHORT_LEVEL[level]}</span>
-                  <span className="sr-only">{thinkingButtonLabel(level)}</span>
-                </>
-              ) : thinkingButtonLabel(level),
-            }))}
+            optionTestId="model-thinking-option"
+            choices={levels}
             value={thinkingLevel && levels.includes(thinkingLevel) ? thinkingLevel : ""}
-            onChange={onSelectLevel}
+            disabled={disabled}
+            headerTrailing={trailingFooter}
+            onSelect={onSelectLevel}
           />
           {thinkingLevel === "auto" ? (
             <p data-testid="model-auto-effort" className="text-meta text-muted-foreground">
               Auto chooses effort each turn{effectiveThinkingLevel ? ` · current effort: ${thinkingButtonLabel(effectiveThinkingLevel)}` : ""}.
             </p>
           ) : null}
-        </div>
-      ) : null}
-      {selected?.thinking?.requiresEffort && levels.length > 0 ? (
-        <p className="text-meta text-muted-foreground">This model always thinks. Off uses its lowest effort.</p>
-      ) : null}
-      {selected && levels.length === 0 ? (
-        <p data-testid="model-no-thinking" className="text-meta text-muted-foreground">No thinking levels for {shortModel(selected.name || selected.id)}.</p>
-      ) : null}
-      {usage ? (
-        <MeterBlock
-          testId="model-context"
-          label="Context"
-          detail={usageDetail}
-          percent={usage.percent}
-          ariaLabel={`Context ${usageRounded}% used`}
-        />
-      ) : null}
-      {(!usage && selectedContext) || trailingFooter ? (
-        <div className="flex min-h-11 items-center justify-between gap-3">
-          <p data-testid="model-facts" className="min-w-0 font-mono text-meta text-muted-foreground">{!usage && selectedContext ? `Context · ${selectedContext}` : ""}</p>
+          {selected?.thinking?.requiresEffort ? (
+            <p className="text-meta text-muted-foreground">This model always thinks. Off uses its lowest effort.</p>
+          ) : null}
+        </>
+      ) : (
+        <div className="flex min-h-8 items-center justify-between gap-3">
+          {selected ? (
+            <p data-testid="model-no-thinking" className="min-w-0 truncate text-meta text-muted-foreground">
+              No thinking levels for {shortModel(selected.name || selected.id)}.
+            </p>
+          ) : <span />}
           {trailingFooter}
         </div>
-      ) : null}
+      )}
     </div>
   ) : undefined;
+
+  const activeProvider = activeProviderFilter ? providers.find((p) => p.id === activeProviderFilter) : null;
+  const showControlsRow = !loading && (providers.length > 1 || native !== undefined || sorts.length > 1);
 
   return (
     <BottomSheet
@@ -423,28 +577,144 @@ function ModelSheet({
       onOpenChange={onOpenChange}
       testId="model-picker"
       title="Model"
+      headerActions={headerActions}
       subHeader={models.length > 0 || native && searching ? (
-        <div className="flex items-center gap-2 px-4 pb-3">
-          <div className="min-w-0 flex-1">
-            <SheetSearch value={query} onChange={setQuery} placeholder={quickRoles ? "Search roles" : "Search models"} testId="model-search" />
-          </div>
-          {native ? (
-            <button type="button" aria-pressed={quickRoles} data-testid="model-quick-roles" className="pressable min-h-11 shrink-0 rounded-full px-3 text-ui font-medium text-primary-text hover:bg-surface-2 active:bg-surface-3" onClick={() => setQuery(quickRoles ? "" : "@")}>
-              Roles
-            </button>
+        <div className="space-y-2 px-4 pb-2.5">
+          <SheetSearch
+            value={query}
+            onChange={setQuery}
+            placeholder={quickRoles ? "Search roles" : "Search models"}
+            testId="model-search"
+            className="min-h-10 [&_input]:min-h-10 [&_label]:min-h-10"
+          />
+          {showControlsRow ? (
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {providers.length > 1 ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger
+                      render={
+                        <button
+                          type="button"
+                          data-testid="model-provider-filter"
+                          aria-label={activeProvider ? `Provider: ${activeProvider.label}` : "Filter by provider"}
+                          className={
+                            activeProvider
+                              ? `${FILTER_CHIP} max-w-[11rem] bg-foreground text-background`
+                              : `${FILTER_CHIP} max-w-[11rem] bg-surface-2/75 text-muted-foreground ring-1 ring-inset ring-border-subtle`
+                          }
+                        />
+                      }
+                    >
+                      {activeProvider ? (
+                        <ProviderLogo model="" provider={activeProvider.id} className="size-3.5 shrink-0" />
+                      ) : null}
+                      <span className="truncate">{activeProvider ? activeProvider.label : "All providers"}</span>
+                      <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 opacity-70" />
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" side="bottom" sideOffset={6} className="w-60">
+                      <DropdownMenuItem
+                        data-testid="model-filter-all"
+                        onClick={() => {
+                          if (quickRoles) setQuery("");
+                          setProviderFilter(null);
+                        }}
+                      >
+                        <span className="flex-1">All providers</span>
+                        <span className="font-mono text-meta tabular-nums text-tertiary">{models.length}</span>
+                        {!quickRoles && activeProviderFilter === null ? <CheckIcon aria-hidden className="size-4 text-primary-text" /> : null}
+                      </DropdownMenuItem>
+                      <DropdownMenuSeparator className="my-1" />
+                      {providers.map((provider) => {
+                        const selectedProvider = !quickRoles && activeProviderFilter === provider.id;
+                        return (
+                          <DropdownMenuItem
+                            key={provider.id}
+                            data-testid={`model-filter-${provider.id}`}
+                            onClick={() => {
+                              if (quickRoles) setQuery("");
+                              setProviderFilter(selectedProvider ? null : provider.id);
+                            }}
+                          >
+                            <ProviderLogo model="" provider={provider.id} className="size-4 shrink-0" />
+                            <span className="min-w-0 flex-1 truncate">{provider.label}</span>
+                            <span className="font-mono text-meta tabular-nums text-tertiary">{provider.count}</span>
+                            {selectedProvider ? <CheckIcon aria-hidden className="size-4 text-primary-text" /> : null}
+                          </DropdownMenuItem>
+                        );
+                      })}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : null}
+                {native ? (
+                  <button
+                    type="button"
+                    aria-pressed={quickRoles}
+                    data-testid="model-quick-roles"
+                    onClick={() => {
+                      haptic("selection");
+                      setProviderFilter(null);
+                      setQuery(quickRoles ? "" : "@");
+                    }}
+                    className={
+                      quickRoles
+                        ? `${FILTER_CHIP} bg-foreground text-background`
+                        : `${FILTER_CHIP} bg-surface-2/75 text-primary-text ring-1 ring-inset ring-border-subtle`
+                    }
+                  >
+                    Roles
+                  </button>
+                ) : null}
+              </div>
+
+              {!quickRoles && sorts.length > 1 ? (
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <button
+                        type="button"
+                        data-testid="model-sort"
+                        aria-label={`Sort models: ${MODEL_SORT_LABELS[activeSort]}`}
+                        className={
+                          activeSort !== "default"
+                            ? `${FILTER_CHIP} bg-primary-tint text-primary-text ring-1 ring-inset ring-primary-text/25`
+                            : `${FILTER_CHIP} bg-surface-2/75 text-muted-foreground ring-1 ring-inset ring-border-subtle`
+                        }
+                      />
+                    }
+                  >
+                    <ArrowUpDownIcon aria-hidden className="size-3.5 shrink-0" />
+                    <span>{MODEL_SORT_LABELS[activeSort]}</span>
+                    <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 opacity-70" />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" side="bottom" sideOffset={6} className="w-44">
+                    {sorts.map((option) => (
+                      <DropdownMenuItem
+                        key={option}
+                        data-testid={`model-sort-${option}`}
+                        onClick={() => setSort(option)}
+                      >
+                        <span className="flex-1">{MODEL_SORT_LABELS[option]}</span>
+                        {activeSort === option ? <CheckIcon aria-hidden className="size-4 text-primary-text" /> : null}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              ) : null}
+            </div>
           ) : null}
         </div>
       ) : undefined}
       footer={footer}
     >
-      <div ref={listRef} className="space-y-4" aria-label="Available models" style={heldHeight !== null ? { minHeight: heldHeight } : undefined}>
+      <div ref={listRef} className="space-y-3" aria-label="Available models" style={heldHeight !== null ? { minHeight: heldHeight } : undefined}>
         {notice}
         {body}
         {!loading && models.length > 0 ? (
-          <RowGroup inset="sheet">
+          <RowGroup>
             <Row
               leadingSize="sm-tile"
-              leading={<RowTile><PlusIcon aria-hidden /></RowTile>}
+              leading={<RowTile className="border-border-subtle bg-surface-2/80"><PlusIcon aria-hidden /></RowTile>}
               title="Add a provider"
               chevron
               onClick={() => openProviders(onOpenChange)}
@@ -713,11 +983,14 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
     if (native.data) {
       const row = native.data.rows.find((row) => row.current);
       if (current.model && current.provider) {
+        const matched = native.data.rows.find((r) => r.model.id === current.model && r.model.provider === current.provider)?.model
+          ?? (row?.model.id === current.model ? row.model : undefined);
         return {
+          ...matched,
           id: current.model,
           provider: current.provider,
-          name: row?.model.id === current.model ? row.model.name : undefined,
-          contextWindow: current.contextWindow,
+          name: matched?.name,
+          contextWindow: current.contextWindow ?? matched?.contextWindow,
         };
       }
       return row?.model;
@@ -831,10 +1104,29 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
       onSelectLevel={(level) => void mutate((api, path) => api.setThinkingLevel(path, level), provenThinkingLevel(level), "thinking level")}
       usage={current.ctxPercent == null ? undefined : { percent: current.ctxPercent, windowTokens: current.contextWindow }}
       trailingFooter={current.fastMode === undefined ? null : (
-        <label className="flex shrink-0 items-center gap-3 text-meta text-muted-foreground">
-          {current.fastMode && current.fastModeActive === false ? <span data-testid="fast-mode-inactive">Not available for this model</span> : "Fast mode"}
-          <Switch aria-label="Fast mode" checked={current.fastMode} disabled={unavailable} onCheckedChange={(enabled) => void mutate((api, path) => api.setFastMode(path, enabled), { fastMode: enabled }, "fast mode")} />
-        </label>
+        <button
+          type="button"
+          role="switch"
+          aria-label="Fast mode"
+          aria-checked={current.fastMode}
+          disabled={unavailable}
+          onClick={() => {
+            haptic("selection");
+            void mutate((api, path) => api.setFastMode(path, !current.fastMode), { fastMode: !current.fastMode }, "fast mode");
+          }}
+          className={
+            current.fastMode
+              ? "press-bounce inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-primary-tint px-2.5 text-[12px] font-medium text-primary-text ring-1 ring-inset ring-primary-text/30 outline-none transition-[background-color,transform] duration-[var(--dur-fast)] active:scale-[0.95] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              : "press-bounce inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-surface-2/80 px-2.5 text-[12px] font-medium text-muted-foreground ring-1 ring-inset ring-border-subtle outline-none transition-[background-color,transform] duration-[var(--dur-fast)] active:scale-[0.95] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+          }
+        >
+          <ZapIcon aria-hidden className="size-3 shrink-0" />
+          {current.fastMode && current.fastModeActive === false ? (
+            <span data-testid="fast-mode-inactive">Unavailable</span>
+          ) : (
+            <span>Fast</span>
+          )}
+        </button>
       )}
     />
   );

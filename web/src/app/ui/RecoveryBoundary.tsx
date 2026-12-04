@@ -51,10 +51,10 @@ export function RecoveryMessage({ onRetry, error, visible = true }: { onRetry: (
   };
   return (
     <div role="alert" className="flex flex-col items-start gap-4 p-4">
-      <p className="text-sm text-muted-foreground">{reloadRequired
+      <p className="text-ui text-muted-foreground">{reloadRequired
         ? "Couldn’t load this view. Check your connection, then reload the app. Your drafts will be saved first."
         : "Couldn’t open this view. Try again or go back."}</p>
-      {saveError ? <p className="text-sm text-destructive">Couldn’t save your drafts. The app was not reloaded. Keep this window open and try again.</p> : null}
+      {saveError ? <p className="text-ui text-danger">Couldn’t save your drafts. The app was not reloaded. Keep this window open and try again.</p> : null}
       <Button disabled={saving} onClick={() => { void recover(); }}>{saving ? "Saving drafts…" : reloadRequired ? "Reload app" : "Retry"}</Button>
     </div>
   );
@@ -70,9 +70,9 @@ function ScreenFallback({ title, onBack, onRetry, error }: {
     <main className="flex h-dvh flex-col bg-background">
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-hairline px-2 pt-[env(safe-area-inset-top)] box-content">
         {onBack ? <Button aria-label="Back" size="icon" variant="ghost" onClick={onBack}><ChevronLeftIcon className="size-6" /></Button> : null}
-        <h1 className="text-base font-medium">{title}</h1>
+        <h1 className="text-title font-medium">{title}</h1>
       </header>
-      {onRetry ? <RecoveryMessage onRetry={onRetry} error={error} /> : <p role="status" aria-busy="true" className="p-4 text-sm text-muted-foreground">Loading…</p>}
+      {onRetry ? <RecoveryMessage onRetry={onRetry} error={error} /> : <p role="status" aria-busy="true" className="p-4 text-ui text-muted-foreground">Loading…</p>}
     </main>
   );
 }

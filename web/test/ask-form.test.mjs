@@ -1,0 +1,166 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { bundleDomFixture, createDomFixture, root } from './support/react-dom.mjs';
+
+const require = createRequire(resolve(root, 'web/package.json'));
+// Both owners send an ask projection. The daemon retains the original form
+// and translates the sheet's answers back to the native form data.
+const code = await bundleDomFixture(`
+ import { createElement as h, act } from ${JSON.stringify(require.resolve('react'))};
+ import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
+ import { ExtensionDialogSheet } from ${JSON.stringify(resolve(root, 'web/src/app/chat/ExtensionDialogSheet.tsx'))};
+ import { createOmpStore } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
+ import { clearExtensionDialogs, reduceExtensionDialogSnapshot } from ${JSON.stringify(resolve(root, 'web/src/runtime/extension-dialogs.ts'))};
+ const store = createOmpStore(), requests = [];
+ const controller = { getStore: () => store, answerExtensionDialog: (id, response, path) => new Promise((resolve, reject) => requests.push({ id, response, path, resolve, reject })) };
+ const replay = requests => store.getState().setExtensionDialogs(state => reduceExtensionDialogSnapshot(state, { type: 'extension_dialog_snapshot', requests }, Date.now()));
+ window.fixture = { act, requests, replay, disconnect() { store.getState().setExtensionDialogs(clearExtensionDialogs); }, mount(request) {
+  store.setState({ sessionPath: '/a', messages: [{ id: 'assistant', role: 'assistant', text: '', parts: [{ kind: 'tool', callId: 'active-ask', name: 'ask', state: 'running', args: {} }] }] });
+  replay([request]);
+  const root = createRoot(document.getElementById('root'));
+  root.render(h(ExtensionDialogSheet, { controller }));
+  return () => root.unmount();
+ } };
+`);
+
+const form = (...questions) => ({ id: 'f1', method: 'ask', questions });
+const question = (id, caption, options, control, extra = {}) => ({
+  id, question: caption, options, multi: false, form: { required: false, allowCustom: false, ...control }, ...extra,
+});
+const custom = 'extension-dialog-ask-custom';
+const next = 'extension-dialog-next';
+const submit = 'extension-dialog-submit';
+const plain = value => JSON.parse(JSON.stringify(value));
+
+async function fixture(t, request) {
+  const dom = createDomFixture(code), w = dom.window, f = w.fixture;
+  const act = fn => f.act(async () => { await fn(); });
+  w.Element.prototype.getAnimations = () => [];
+  w.HTMLElement.prototype.scrollIntoView = () => { };
+  w.HTMLElement.prototype.scrollTo = () => { };
+  let unmount;
+  await act(() => { unmount = f.mount(request); });
+  t.after(async () => {
+    try { await act(unmount); assert.deepEqual(dom.blocked, []); }
+    finally { dom.close(); }
+  });
+  const sel = id => `[data-testid="${id}"]`;
+  const el = id => w.document.querySelector(sel(id));
+  const active = id => el('ask-pages').querySelector(`[data-testid="ask-page"]:not([inert]) ${sel(id)}`);
+  const click = id => act(() => el(id).click());
+  const type = (node, value) => act(() => {
+    const prototype = node.tagName === 'TEXTAREA' ? w.HTMLTextAreaElement.prototype : w.HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(prototype, 'value').set.call(node, value);
+    node.dispatchEvent(new w.Event('input', { bubbles: true }));
+  });
+  return { w, act, el, active, click, type, requests: f.requests, disconnect: () => act(f.disconnect), replay: requests => act(() => f.replay(requests)) };
+}
+
+test('projected form defaults are checked, allowed blanks stay blank, and text submits unchanged after review', async t => {
+  const prefill = '  first line\nsecond line  ';
+  const request = form(
+    question('q0', 'Database?', ['Postgres', 'SQLite'], { required: true, initialOptions: [1] }, { recommended: 0 }),
+    question('q1', 'Extras?', ['Auth', 'Cache'], { required: true, allowCustom: true }, { multi: true }),
+    question('q2', 'Notes', [], { allowCustom: true, multiline: true, initialText: prefill }),
+    question('q3', 'Ship it?', ['Ship', 'Hold'], {}),
+  );
+  const f = await fixture(t, request);
+  const database = f.el('ask-pages').querySelectorAll('[role="radio"]');
+  assert.equal(database[0].getAttribute('aria-checked'), 'false', 'recommendation does not select a value');
+  assert.equal(database[1].getAttribute('aria-checked'), 'true');
+  assert.equal(f.active('extension-dialog-ask-other') === null, true, 'the native select offers no Other');
+  await f.click(next);
+  assert.equal(f.el(next).disabled, true, 'a required checkbox group is not complete when empty');
+  await f.act(() => f.active('extension-dialog-ask-option').click());
+  await f.click(next);
+  assert.equal(f.active(custom).tagName, 'TEXTAREA');
+  assert.equal(f.active(custom).value, prefill);
+  await f.click(next);
+  assert.equal(f.active('extension-dialog-ask-other') === null, true, 'an optional card has only its verdicts');
+  await f.click(next);
+  assert.equal(f.requests.length, 0, 'nothing dispatches before Submit');
+  assert.match(f.el('extension-dialog-review').textContent, /SQLite/);
+  await f.click(submit);
+  assert.deepEqual(plain(f.requests[0].response), {
+    answers: [
+      { id: 'q0', selectedOptions: ['SQLite'] },
+      { id: 'q1', selectedOptions: ['Auth'] },
+      { id: 'q2', selectedOptions: [], customInput: prefill },
+      { id: 'q3', selectedOptions: [] },
+    ]
+  });
+});
+
+test('form captions remain plain text and passwords are masked in entry and review', async t => {
+  const caption = 'Enter the code shown at https://example.invalid/docs <archive>';
+  const f = await fixture(t, form(
+    question('q0', caption, [], { required: true, allowCustom: true, secret: true }),
+    question('q1', 'Comments', [], { allowCustom: true }),
+  ));
+  assert.match(f.el('extension-dialog-question').textContent, /<archive>/);
+  assert.equal(f.el('extension-dialog-question').querySelector('a, archive') === null, true);
+  const input = f.active(custom);
+  assert.equal(input.type, 'password');
+  await f.type(input, ' synthetic value ');
+  await f.click(next);
+  await f.click(next);
+  assert.match(f.el('extension-dialog-review').textContent, /••••••/);
+  assert.doesNotMatch(f.el('extension-dialog-review').textContent, /synthetic value/);
+  await f.click(submit);
+  assert.equal(f.requests[0].response.answers[0].customInput, ' synthetic value ');
+});
+
+test('closing a whole form saves it; stopping the turn sends only after confirmation', async t => {
+  const f = await fixture(t, form(question('q0', 'Notes', [], { allowCustom: true, multiline: true })));
+  await f.type(f.active(custom), 'kept\nnotes');
+  await f.click('sheet-close');
+  assert.equal(f.el('extension-dialog')?.hasAttribute('data-open') ?? false, false);
+  assert.equal(f.requests.length, 0);
+  await f.click('extension-dialog-reopen');
+  assert.equal(f.active(custom).value, 'kept\nnotes');
+  await f.click('extension-dialog-stop');
+  assert.equal(f.requests.length, 0);
+  await f.click('extension-dialog-stop-confirm');
+  assert.deepEqual(plain(f.requests[0].response), { cancelled: true });
+});
+
+test('a definitely unsent form answer stays editable across reconnect and closes after handoff', async t => {
+  const request = form(question('q0', 'Notes', [], { allowCustom: true, multiline: true, initialText: 'Default' }));
+  const f = await fixture(t, request);
+  await f.type(f.active(custom), ' Draft from this phone\n');
+  await f.click(submit);
+  await f.act(() => f.requests[0].reject(Object.assign(new Error('Desktop connection is not ready'), { status: 503, code: 'answer_retryable' })));
+  assert.doesNotMatch(f.el('extension-dialog-error').textContent, /Delivery is unknown/);
+  await f.disconnect();
+  await f.replay([request]);
+  assert.equal(f.active(custom).value, ' Draft from this phone\n');
+  assert.equal(f.el(submit).disabled, false);
+  assert.equal(f.requests.length, 1, 'reconnect never dispatches automatically');
+  await f.click(submit);
+  assert.deepEqual(plain(f.requests[1].response), plain(f.requests[0].response));
+  await f.act(() => f.requests[1].resolve());
+  await f.replay([{ ...request, pulseDelivery: 'handoff' }]);
+  assert.equal(f.el('extension-dialog') === null, true, 'the complete form is gone even while ask is finishing');
+  assert.equal(f.el('extension-dialog-reopen') === null, true);
+  await f.replay([]);
+  await f.replay([request]);
+  assert.equal(f.el('extension-dialog') === null, true, 'a stale replay cannot revive the answered form');
+  assert.equal(f.requests.length, 2);
+});
+
+test('an uncertain form answer is kept and cannot be dispatched again on reconnect', async t => {
+  const request = form(question('q0', 'Note', [], { allowCustom: true }));
+  const f = await fixture(t, request);
+  await f.type(f.active(custom), 'Keep this');
+  await f.click(submit);
+  await f.act(() => f.requests[0].reject(Object.assign(new Error('No answer receipt'), { status: 503, code: 'answer_delivery_uncertain' })));
+  await f.disconnect();
+  await f.replay([request]);
+  assert.equal(f.active(custom).value, 'Keep this');
+  assert.match(f.el('extension-dialog-error').textContent, /Delivery is unknown/);
+  assert.equal(f.el(submit).disabled, true);
+  await f.click(submit);
+  assert.equal(f.requests.length, 1);
+});

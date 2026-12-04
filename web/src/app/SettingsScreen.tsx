@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, JSX, ReactNode } from "react";
 import {
   PaletteIcon,
@@ -7,6 +7,7 @@ import {
   ArrowLeftIcon,
   ArrowRightIcon,
   BellIcon,
+  BlocksIcon,
   CopyIcon,
   CpuIcon,
   DownloadIcon,
@@ -33,21 +34,16 @@ import {
 import { Button } from "@/components/ui/button";
 
 import { bindPairingRecovery, readPairingRecovery, readPairingRecoveryEntries, readPairingRecoveryEntry, readPairingRecoveryText, readPairingRecoveryImage, savePairingRecoveryAttachment, type PairingRecoveryArchive, type PairingRecoveryEntry } from "../runtime/offline-queue";
-import { AppearanceSettings } from "./AppearanceSettings";
-import { PerformanceSettings } from "./PerformanceSettings";
 import { CopyButton } from "./parts/CopyButton";
 import { clearPairingToken, readPairingToken } from "../platform/browser-storage";
 import { ClipboardAttempt } from "../platform/clipboard";
-import { clearNativeNotificationToken } from "../platform/native-notifications";
+import { clearNativeNotificationToken, hasNativeNotificationControls } from "../platform/native-notifications";
 import { unsubscribePush } from "../platform/push";
 import { updateClientNow } from "./update-client";
 import type { OmpSessionController } from "../runtime/omp-session-controller";
 import { DaemonApi } from "../runtime/rpc-client";
 import { leaveComputer } from "../platform/local-mode";
 import { useBackLayer } from "./back-layer";
-import { ConnectComputer } from "./ConnectComputer";
-import { DeviceAccess, PairAnotherDevice } from "./DeviceAccess";
-import { HealthDetails, HealthPanel } from "./HealthPanel";
 import {
   PhoneAccessSettings,
   RunOnSettings,
@@ -56,16 +52,8 @@ import {
 import type { LocalRuntime } from "./LocalModeSettings";
 import { openNewSession, openSettingsPage, type SettingsPage, type SettingsRequest } from "./nav/panels";
 import { ScreenActivityContext } from "./nav/screen-activity";
-import { PairScreen } from "./PairScreen";
-import { CompactionDefaults } from "./chat/OmpSessionDefaults";
-import { AgentsPage } from "./settings/AgentsPage";
 import { NotificationsPage, useNotificationsStatus } from "./settings/NotificationsPage";
-import { PluginsSettings } from "./plugins/PluginsSettings";
-import { OmpSettingsPage } from "./settings/OmpSettingsPage";
 import { OmpSettingsState, useOmpSettingsData } from "./settings/omp-settings-data";
-import { PluginsPage } from "./settings/PluginsPage";
-import { ProvidersPage } from "./settings/ProvidersPage";
-import { SkillsPage } from "./settings/SkillsPage";
 import { pushMutationInFlight, trackPushMutation } from "./settings/use-push-notifications";
 import { showToast } from "./Notices";
 import { computerName as nameComputer, sessionTitle } from "./session-format";
@@ -73,11 +61,30 @@ import { useStoreValue } from "./store-hooks";
 import { Notice } from "./ui/Notice";
 import { daemonErrorCause, humanizeDaemonError } from "./ui/OwnedBySession";
 import { ErrorNotice } from "./ui/ErrorNotice";
+import { retryableLazy as lazy } from "./ui/retryable-lazy";
 import { Row, RowGroup, RowSkeleton } from "./ui/Row";
 import { ScreenHeader } from "./ui/ScreenHeader";
 import { BottomSheet, ConfirmSheet } from "./ui/Sheet";
 import { EmptyState } from "./ui/EmptyState";
 import { StatusDot } from "./ui/Status";
+
+// Sub-pages load on demand so opening Settings paints the root menu immediately
+// without parsing all 20 screens into mobile memory up front.
+const AppearanceSettings = lazy(() => import("./AppearanceSettings").then((m) => ({ default: m.AppearanceSettings })));
+const PerformanceSettings = lazy(() => import("./PerformanceSettings").then((m) => ({ default: m.PerformanceSettings })));
+const ConnectComputer = lazy(() => import("./ConnectComputer").then((m) => ({ default: m.ConnectComputer })));
+const DeviceAccess = lazy(() => import("./DeviceAccess").then((m) => ({ default: m.DeviceAccess })));
+const PairAnotherDevice = lazy(() => import("./DeviceAccess").then((m) => ({ default: m.PairAnotherDevice })));
+const HealthPanel = lazy(() => import("./HealthPanel").then((m) => ({ default: m.HealthPanel })));
+const HealthDetails = lazy(() => import("./HealthPanel").then((m) => ({ default: m.HealthDetails })));
+const PairScreen = lazy(() => import("./PairScreen").then((m) => ({ default: m.PairScreen })));
+const CompactionDefaults = lazy(() => import("./chat/OmpSessionDefaults").then((m) => ({ default: m.CompactionDefaults })));
+const AgentsPage = lazy(() => import("./settings/AgentsPage").then((m) => ({ default: m.AgentsPage })));
+const PluginsSettings = lazy(() => import("./plugins/PluginsSettings").then((m) => ({ default: m.PluginsSettings })));
+const OmpSettingsPage = lazy(() => import("./settings/OmpSettingsPage").then((m) => ({ default: m.OmpSettingsPage })));
+const PluginsPage = lazy(() => import("./settings/PluginsPage").then((m) => ({ default: m.PluginsPage })));
+const ProvidersPage = lazy(() => import("./settings/ProvidersPage").then((m) => ({ default: m.ProvidersPage })));
+const SkillsPage = lazy(() => import("./settings/SkillsPage").then((m) => ({ default: m.SkillsPage })));
 
 type OmpDetail = "omp-settings" | "agents-and-roles" | "omp-plugins" | "skills";
 type Page = SettingsPage | OmpDetail;
@@ -128,6 +135,54 @@ const CONNECTION_LABEL: Record<Connection, string> = {
   connected: "Connected",
   unreachable: "Can\u2019t reach",
 };
+
+interface ApkUpdateInfo {
+  installedCode: number;
+  installedName: string | null;
+  availableCode: number;
+  availableName: string | null;
+  sizeBytes: number;
+  href: string;
+  hasUpdate: boolean;
+}
+
+function useApkUpdate(enabled: boolean): ApkUpdateInfo | null {
+  const [info, setInfo] = useState<ApkUpdateInfo | null>(null);
+  useEffect(() => {
+    if (!enabled || !hasNativeNotificationControls()) return;
+    let alive = true;
+    const cap = (window as Window & {
+      Capacitor?: { Plugins?: { OmpNotify?: { getStatus?: () => Promise<{ versionCode?: number; versionName?: string }> } } };
+    }).Capacitor?.Plugins?.OmpNotify;
+    if (typeof cap?.getStatus !== "function") return;
+    void Promise.all([
+      cap.getStatus().catch(() => null),
+      fetch("/app-release.json", { cache: "no-store" })
+        .then((res) => (res.ok ? res.json() : null))
+        .catch(() => null),
+    ]).then(([nativeStatus, remote]) => {
+      if (!alive || !nativeStatus || typeof nativeStatus.versionCode !== "number") return;
+      if (!remote || typeof remote !== "object" || typeof remote.versionCode !== "number") return;
+      const apkFile = typeof remote.apk === "string" && remote.apk.endsWith(".apk") ? remote.apk : "app-release.apk";
+      setInfo({
+        installedCode: nativeStatus.versionCode,
+        installedName: typeof nativeStatus.versionName === "string" ? nativeStatus.versionName : null,
+        availableCode: remote.versionCode,
+        availableName: typeof remote.versionName === "string" ? remote.versionName : null,
+        sizeBytes: typeof remote.size === "number" ? remote.size : 0,
+        href: `/${apkFile.replace(/^\/+/, "")}`,
+        hasUpdate: remote.versionCode > nativeStatus.versionCode,
+      });
+    });
+    return () => { alive = false; };
+  }, [enabled]);
+  return info;
+}
+
+function formatApkSize(bytes: number): string {
+  if (bytes <= 0) return "";
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 /**
  * Settings as a full-screen stack: a list of rows that push detail pages.
@@ -248,6 +303,7 @@ export function SettingsScreen({
   }, []);
 
   const notifications = useNotificationsStatus();
+  const apkUpdate = useApkUpdate(!unpaired && connection === "connected" && local?.onPhone !== true);
 
   const credential = readPairingToken();
   const ompApi = useMemo(() => new DaemonApi(credential), [credential]);
@@ -323,6 +379,7 @@ export function SettingsScreen({
             unpaired={unpaired}
             savedWorkKept={savedWorkKept}
             isStale={isStale}
+            apkUpdateAvailable={apkUpdate?.hasUpdate === true}
             versionKnown={daemonVersion !== null}
             ompSettings={!unpaired && connection === "connected" ? (
               <OmpSettingsState {...ompAccess} loadingLabel="Checking omp settings access">
@@ -381,6 +438,7 @@ export function SettingsScreen({
             daemonVersion={daemonVersion}
             connection={connection}
             isStale={isStale}
+            apkUpdate={apkUpdate}
             onViewPending={() => {
               const path = controller.getUpdateSafety().pendingSessionPath
                 ?? controller.getStore().getState().sessionPath;
@@ -418,7 +476,9 @@ export function SettingsScreen({
             />
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-2">
               <ScreenActivityContext.Provider value={active && top}>
-                {renderPage(entry.page)}
+                <Suspense fallback={<RowGroup inset><RowSkeleton /><RowSkeleton /><RowSkeleton /></RowGroup>}>
+                  {renderPage(entry.page)}
+                </Suspense>
               </ScreenActivityContext.Provider>
             </div>
           </section>
@@ -536,7 +596,7 @@ function SavedPairingWork({ controller, credential, onOpenSession }: { controlle
     return () => { current = false; };
   }, [credential, offset, attempt]);
   return <section aria-label="Saved work from pairing repair" className="flex min-w-0 flex-col gap-4">
-    <h2 className="text-headline font-semibold">Saved work</h2>
+    <h2 className="text-title font-semibold">Saved work</h2>
     <p className="text-meta text-muted-foreground">Read-only copies. Nothing is sent automatically, and messages may already have been sent, so check before reusing them. Later draft changes are included; earlier copies are listed separately.</p>
     {error ? <ErrorNotice message="Couldn't read saved work." details="Retry when device storage is available." onRetry={() => setAttempt(value => value + 1)} /> : null}
     {!page && !error ? <RowGroup><RowSkeleton leading subtitle /><RowSkeleton leading subtitle /></RowGroup> : null}
@@ -665,6 +725,7 @@ function RootPage({
   unpaired,
   savedWorkKept,
   isStale,
+  apkUpdateAvailable,
   versionKnown,
   ompSettings,
   onForget,
@@ -680,6 +741,7 @@ function RootPage({
   unpaired: boolean;
   savedWorkKept: boolean;
   isStale: boolean;
+  apkUpdateAvailable: boolean;
   versionKnown: boolean;
   ompSettings: ReactNode;
   onForget: () => Promise<void>;
@@ -869,8 +931,9 @@ function RootPage({
           testId="settings-performance"
         />
         <Row
-          leading={<PuzzleIcon />}
+          leading={<BlocksIcon />}
           title="Plugins"
+          subtitle="Custom chips, cards and actions"
           chevron
           onClick={() => push("plugins")}
           testId="settings-plugins"
@@ -883,8 +946,8 @@ function RootPage({
           leading={<InfoIcon />}
           title="Version"
           trailing={
-            isStale ? (
-              <span className="text-primary-text">Update available</span>
+            isStale || apkUpdateAvailable ? (
+              <span className="text-primary-text">{apkUpdateAvailable && !isStale ? "APK update" : "Update available"}</span>
             ) : versionKnown ? (
               "Up to date"
             ) : connection === "unreachable" ? (
@@ -942,7 +1005,7 @@ function OmpSettingsRows({ push }: { push: (page: Page) => void }): JSX.Element 
     <RowGroup title="omp" inset>
       <Row leading={<SlidersHorizontalIcon />} title={TITLE["omp-settings"]} chevron onClick={() => push("omp-settings")} testId="settings-omp" />
       <Row leading={<UsersRoundIcon />} title={TITLE["agents-and-roles"]} chevron onClick={() => push("agents-and-roles")} testId="settings-agents-and-roles" />
-      <Row leading={<PuzzleIcon />} title={TITLE["omp-plugins"]} chevron onClick={() => push("omp-plugins")} testId="settings-omp-plugins" />
+      <Row leading={<PuzzleIcon />} title={TITLE["omp-plugins"]} subtitle="Extensions and marketplaces" chevron onClick={() => push("omp-plugins")} testId="settings-omp-plugins" />
       <Row leading={<LibraryIcon />} title={TITLE.skills} chevron onClick={() => push("skills")} testId="settings-skills" />
     </RowGroup>
   );
@@ -1019,6 +1082,7 @@ function AboutPage({
   daemonVersion,
   connection,
   isStale,
+  apkUpdate,
   onViewPending,
 }: {
   controller: OmpSessionController;
@@ -1026,6 +1090,7 @@ function AboutPage({
   daemonVersion: string | null;
   connection: Connection;
   isStale: boolean;
+  apkUpdate: ApkUpdateInfo | null;
   onViewPending: () => void;
 }): JSX.Element {
   const [updating, setUpdating] = useState(false);
@@ -1036,13 +1101,15 @@ function AboutPage({
     setUpdating(false);
   }
 
+  const apkSize = apkUpdate ? formatApkSize(apkUpdate.sizeBytes) : "";
+
   return (
     <div className="flex flex-col gap-6">
       <RowGroup inset>
         <Row
           title="Status"
           trailing={
-            isStale ? (
+            isStale || apkUpdate?.hasUpdate ? (
               <span className="text-primary-text">Update available</span>
             ) : daemonVersion !== null ? (
               "Up to date"
@@ -1066,7 +1133,34 @@ function AboutPage({
             )
           }
         />
+        {apkUpdate ? (
+          <Row
+            title="Android app"
+            trailing={
+              <span className="tabular-nums text-muted-foreground">
+                #{apkUpdate.installedCode}
+                {apkUpdate.hasUpdate ? ` → #${apkUpdate.availableCode}` : ""}
+              </span>
+            }
+          />
+        ) : null}
       </RowGroup>
+      {apkUpdate?.hasUpdate ? (
+        <div className="flex flex-col gap-2">
+          <a
+            href={apkUpdate.href}
+            download
+            data-testid="install-apk-update"
+            className="pressable press-bounce inline-flex min-h-12 w-full items-center justify-center gap-2 rounded-full bg-primary px-5 py-2.5 text-ui font-medium text-primary-foreground"
+          >
+            <DownloadIcon aria-hidden className="size-4" />
+            Install app update{apkSize ? ` (${apkSize})` : ""}
+          </a>
+          <p className="text-meta text-muted-foreground">
+            Downloads the signed Android app straight from your computer and opens the installer.
+          </p>
+        </div>
+      ) : null}
       {isStale ? (
         <div className="flex flex-col gap-2">
           <Button variant="primary" className="h-auto min-h-12 w-full whitespace-normal" disabled={updating} onClick={() => void update()}>

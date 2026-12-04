@@ -20,8 +20,8 @@ export type TextSize = "small" | "default" | "large" | "larger";
 export type Density = "comfortable" | "compact";
 /** Hues clear of the status family (success 155, warning 75, danger 27, running 250). */
 export type Accent = "chatgpt" | "violet" | "magenta" | "cyan" | "mono" | "custom";
-/** The page and its three surfaces. Black is OLED; Dim and Grey lift the page like ChatGPT's web and DeepSeek's app. */
-export type Background = "black" | "dim" | "grey";
+/** The page and its three surfaces. Black is OLED; Dim and Grey lift the dark page; Light is daylight paper. */
+export type Background = "black" | "dim" | "grey" | "light";
 /** "high" lifts secondary text and dividers for low vision or bright sun. */
 export type Contrast = "standard" | "high";
 /** Scales every named radius; pills (rounded-full) stay round. */
@@ -108,6 +108,7 @@ export const BACKGROUNDS: readonly Choice<Background>[] = [
   { value: "black", label: "Black" },
   { value: "dim", label: "Dim" },
   { value: "grey", label: "Grey" },
+  { value: "light", label: "Light" },
 ];
 export const CONTRASTS: readonly Choice<Contrast>[] = [
   { value: "standard", label: "Standard" },
@@ -310,27 +311,40 @@ function systemFontScale(): number {
 }
 
 /** sRGB hex of each Background's page colour (--background in styles.css), for the browser chrome. Black matches index.html and the manifest. */
-const BACKGROUND_THEME_COLOR: Record<Background, string> = { black: "#000000", dim: "#0f0f0f", grey: "#212121" };
+const BACKGROUND_THEME_COLOR: Record<Background, string> = { black: "#000000", dim: "#0f0f0f", grey: "#212121", light: "#fafafa" };
+
+function syncNativeSystemBars(light: boolean): void {
+  try {
+    (window as Window & { OmpNative?: { setLightSystemBars?: (light: boolean) => void } })
+      .OmpNative?.setLightSystemBars?.(light);
+  } catch {
+    // Browser or older shell without bar appearance hook.
+  }
+}
 
 /** Put the visual choices on <html>. Call before the first render and after every change. */
 export function applyAppearance(appearance: Appearance = getAppearance()): void {
   const root = document.documentElement;
+  const isLight = appearance.background === "light";
   const percent = (TEXT_SIZES.find((size) => size.value === appearance.textSize)?.percent ?? 100) * systemFontScale();
   // 100% clears the override so the platform's 16px root stays in charge.
   root.style.fontSize = Math.abs(percent - 100) < 0.01 ? "" : `${percent}%`;
+  root.classList.toggle("dark", !isLight);
+  document.getElementById("root")?.classList.toggle("dark", !isLight);
   root.dataset.density = appearance.density;
   root.dataset.mdColour = appearance.colourMarkdown ? "on" : "off";
   root.dataset.accent = appearance.accent;
   root.dataset.background = appearance.background;
-  // PWA and WebView chrome painted black above a Dim or Grey page until this followed the choice.
+  // PWA and WebView chrome painted black above Dim, Grey or Light until this followed the choice.
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", BACKGROUND_THEME_COLOR[appearance.background]);
+  syncNativeSystemBars(isLight);
   root.dataset.contrast = appearance.contrast;
   root.dataset.font = appearance.font;
   root.dataset.bubble = appearance.userBubble;
   scaleVar(root, "--code-scale", CODE_SIZES.find((size) => size.value === appearance.codeSize)?.scale ?? 1);
   scaleVar(root, "--radius-scale", CORNERS.find((corner) => corner.value === appearance.corners)?.scale ?? 1);
   scaleVar(root, "--leading-scale", LINE_SPACING.find((step) => step.value === appearance.lineSpacing)?.scale ?? 1);
-  applyCustomAccent(appearance.accent === "custom" ? appearance.accentHue : null);
+  applyCustomAccent(appearance.accent === "custom" ? appearance.accentHue : null, isLight);
   if (appearance.motion === "reduce") root.dataset.motion = "reduce";
   else delete root.dataset.motion;
 }
@@ -343,11 +357,11 @@ function scaleVar(root: HTMLElement, name: string, scale: number): void {
 // A stylesheet, not inline vars on <html>: `.dark` on #root redeclares the
 // accent tokens, so only a rule with the accent selectors' reach wins there.
 const CUSTOM_ACCENT_ID = "omp-custom-accent";
-function applyCustomAccent(hueValue: number | null): void {
+function applyCustomAccent(hueValue: number | null, light = false): void {
   const existing = document.getElementById(CUSTOM_ACCENT_ID);
   if (hueValue === null) { existing?.remove(); return; }
   const style = existing ?? Object.assign(document.createElement("style"), { id: CUSTOM_ACCENT_ID });
-  const t = customAccentTokens(hueValue);
+  const t = customAccentTokens(hueValue, light);
   style.textContent = `html[data-accent="custom"],html[data-accent="custom"] .dark{${Object.entries(t).map(([k, v]) => `--${k}:${v}`).join(";")}}`;
   if (!existing) document.head.append(style);
 }
@@ -387,26 +401,32 @@ function fitChroma(l: number, h: number, cap: number): number {
  * because chroma is fitted into gamut rather than clipped (clipping moves
  * lightness, which is what contrast depends on).
  */
-export function customAccentTokens(h: number): Record<string, string> {
-  const fill = fitChroma(0.52, h, 0.2), text = fitChroma(0.81, h, 0.12), glow = fitChroma(0.66, h, 0.2);
+export function customAccentTokens(h: number, light = false): Record<string, string> {
+  const fill = fitChroma(0.52, h, 0.2);
+  const textL = light ? 0.44 : 0.81;
+  const text = fitChroma(textL, h, light ? 0.16 : 0.12);
+  const glow = fitChroma(light ? 0.54 : 0.66, h, 0.2);
   const c = (l: number, chroma: number, alpha?: number) => `oklch(${l} ${floor3(chroma)} ${h}${alpha === undefined ? "" : ` / ${alpha}`})`;
   return {
     primary: c(0.52, fill),
     "primary-foreground": "oklch(1 0 0)",
-    "primary-text": c(0.81, text),
-    "primary-tint": c(0.81, text, 0.16),
-    ring: c(0.66, glow),
-    "dot-unread": c(0.72, fitChroma(0.72, h, 0.15)),
-    "accent-glow": c(0.66, glow),
+    "primary-text": c(textL, text),
+    "primary-tint": c(textL, text, light ? 0.12 : 0.16),
+    ring: c(light ? 0.52 : 0.66, glow),
+    "dot-unread": c(light ? 0.52 : 0.72, fitChroma(light ? 0.52 : 0.72, h, 0.15)),
+    "accent-glow": c(light ? 0.54 : 0.66, glow),
     "switch-on": "var(--primary)",
     "switch-thumb-on": "var(--primary-foreground)",
-    "user-bubble": `oklch(from var(--surface-1) l ${floor3(fitChroma(0.25, h, 0.1))} ${h})`,
+    "user-bubble": light
+      ? c(0.93, fitChroma(0.93, h, 0.045))
+      : `oklch(from var(--surface-1) l ${floor3(fitChroma(0.25, h, 0.1))} ${h})`,
   };
 }
 
 /** One tap, many choices: each preset sets only the look, never behaviour you tuned (Enter key, haptics…). */
 export const PRESETS: readonly { readonly value: string; readonly label: string; readonly patch: Partial<Appearance> }[] = [
   { value: "pulse", label: "OMP Pulse", patch: { accent: "violet", background: "black", corners: "default", font: "system", messageStyle: "plain", userBubble: "tinted", density: "comfortable", lineSpacing: "default" } },
+  { value: "daylight", label: "Daylight", patch: { accent: "violet", background: "light", corners: "default", font: "system", messageStyle: "plain", userBubble: "tinted", density: "comfortable", lineSpacing: "default" } },
   { value: "chatgpt", label: "ChatGPT", patch: { accent: "chatgpt", background: "black", corners: "default", font: "system", messageStyle: "plain", userBubble: "tinted", density: "comfortable", lineSpacing: "default" } },
   { value: "deepseek", label: "DeepSeek", patch: { accent: "custom", accentHue: 268, background: "grey", corners: "round", font: "system", messageStyle: "plain", userBubble: "neutral", density: "comfortable", lineSpacing: "relaxed" } },
   { value: "terminal", label: "Terminal", patch: { accent: "mono", background: "black", corners: "square", font: "mono", messageStyle: "plain", userBubble: "neutral", density: "compact", lineSpacing: "tight", streaming: "caret", toolCalls: "expanded", colourMarkdown: true } },

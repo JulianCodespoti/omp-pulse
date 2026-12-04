@@ -20,7 +20,7 @@ import { EmptyState } from "@/app/ui/EmptyState";
 import { Notice } from "@/app/ui/Notice";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
-import { RowSkeleton } from "@/app/ui/Row";
+import { RowSkeleton, RowTile } from "@/app/ui/Row";
 import { BottomSheet } from "@/app/ui/Sheet";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -147,9 +147,9 @@ function ChangedFile({
         {expanded ? (
           <status.Icon aria-hidden className={cn("size-3.5 shrink-0", status.tone)} />
         ) : (
-          <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-md bg-surface-2">
-            <status.Icon className={cn("size-4.5", status.tone)} />
-          </span>
+          <RowTile size="md" tone="page" className="border-transparent">
+            <status.Icon aria-hidden className={cn("size-4.5", status.tone)} />
+          </RowTile>
         )}
         <span className="flex min-w-0 flex-1 flex-col">
           <FilePath path={file.path} stacked={!expanded} />
@@ -417,7 +417,7 @@ export function ChangesTab({ sessionPath, active }: { sessionPath: string; activ
         className={cn("text-muted-foreground", notesMode && "bg-surface-3 text-foreground")}
       >
         <NotebookPenIcon aria-hidden className="size-4" />
-        {notes.length ? <span aria-hidden className="absolute -right-0.5 -top-0.5 min-w-4 rounded-full bg-primary px-1 text-center text-caption text-primary-foreground">{notes.length}</span> : null}
+        {notes.length ? <span aria-hidden className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[0.6875rem] font-semibold leading-none tabular-nums text-primary-foreground">{notes.length}</span> : null}
       </Button>
       {ready && ready.files.some((file) => !file.binary && file.patch) ? (
         <Button
@@ -454,15 +454,15 @@ export function ChangesTab({ sessionPath, active }: { sessionPath: string; activ
         <div key={load.state === "loading" ? "loading" : "ready"} className="px-4 pb-6 pt-3 motion-safe:animate-fade-in">
           {ready ? null : <div className="mb-3 flex items-center justify-end gap-1">{toolbar}</div>}
           {ready ? (
-            <div data-testid="changes-summary" className="mb-3 flex flex-col gap-2.5 rounded-lg border border-hairline bg-surface-1 p-4">
+            <div data-testid="changes-summary" className="mb-3 flex flex-col gap-2 rounded-lg border border-hairline bg-surface-1 px-3.5 py-2.5">
               <div className="flex items-center gap-2">
-                <span className="min-w-0 flex-1 truncate text-title font-semibold text-foreground">
+                <span className="min-w-0 flex-1 truncate text-ui font-semibold text-foreground">
                   {ready.files.length === 0 ? "No changes" : ready.files.length === 1 ? "1 file" : `${ready.files.length} files`}
                 </span>
                 {toolbar}
               </div>
               {totals && totals.additions + totals.deletions > 0 ? (
-                <div aria-hidden className="flex h-1.5 overflow-hidden rounded-full bg-surface-3">
+                <div aria-hidden className="flex h-1 overflow-hidden rounded-full bg-surface-3">
                   <span className="bg-success" style={{ width: `${(totals.additions / (totals.additions + totals.deletions)) * 100}%` }} />
                   <span className="flex-1 bg-danger" />
                 </div>
@@ -512,7 +512,7 @@ export function ChangesTab({ sessionPath, active }: { sessionPath: string; activ
         description={editor?.note.file.path}
         testId="review-note-editor"
         footer={(
-          <div className="flex gap-2 p-4">
+          <div className="flex gap-2">
             {editor?.saved ? <Button type="button" variant="danger" className="min-h-12" onClick={removeNote}>Remove</Button> : null}
             <Button type="button" variant="ghost" className="min-h-12" onClick={() => { setEditor(null); setNoteError(null); }}>Cancel</Button>
             <Button type="button" className="ml-auto min-h-12" disabled={!editor?.text.trim()} onClick={saveNote}>Save note</Button>

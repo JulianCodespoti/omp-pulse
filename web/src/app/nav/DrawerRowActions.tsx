@@ -173,12 +173,12 @@ export function DrawerRowActions({
             className={cn(
               // The message menu's own numbers: it pops from the row at 0.95 with a fast fade,
               // so the same gesture feels the same everywhere.
-              "absolute left-4 z-10 w-64 max-w-[calc(100%-2rem)] origin-top overflow-hidden rounded-xl bg-surface-2 text-foreground shadow-[var(--shadow-float)] ring-1 ring-white/10 transition-[opacity,transform] duration-150 motion-reduce:transition-none",
+              "absolute left-4 z-10 w-64 max-w-[calc(100%-2rem)] origin-top overflow-hidden rounded-xl bg-surface-2 text-foreground shadow-[var(--shadow-float)] ring-1 ring-inset ring-hairline transition-[opacity,transform] duration-150 motion-reduce:transition-none",
               top === null ? "invisible" : shown ? "scale-100 opacity-100" : "scale-95 opacity-0",
             )}
             style={{ top: top ?? 0 }}
           >
-            {session ? <p className="truncate px-4 pb-1 pt-3 text-caption text-muted-foreground">{sessionTitle(session)}</p> : null}
+            {session ? <p className="truncate px-4 pb-1 pt-3 text-meta text-muted-foreground">{sessionTitle(session)}</p> : null}
             <div role="menu" aria-label="Session actions" className="py-1">
               {items.map((entry) => (
                 <button
@@ -193,7 +193,7 @@ export function DrawerRowActions({
                   {entry.icon}
                   <span className="min-w-0">
                     <span className="block truncate">{entry.label}</span>
-                    {"hint" in entry && entry.hint ? <span className="block truncate text-caption text-muted-foreground">{entry.hint}</span> : null}
+                    {"hint" in entry && entry.hint ? <span className="block truncate text-meta text-muted-foreground">{entry.hint}</span> : null}
                   </span>
                 </button>
               ))}

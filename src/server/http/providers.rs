@@ -331,9 +331,12 @@ pub(super) async fn providers_list(State(state): State<Arc<AppState>>) -> Respon
             format!("omp exited with code {code}: {tail}")
         });
     }
-    let root = state.cfg.sessions_root.clone();
+    let cfg = state.cfg.clone();
     let signed_in = tokio::task::spawn_blocking(move || {
-        crate::sessions::model_usage::signed_in_providers(&root)
+        crate::sessions::model_usage::signed_in_providers(
+            &cfg.sessions_root,
+            cfg.paths.omp_sessions_root.as_deref().ok(),
+        )
     });
     let paused = output.status.success()
         && !listed.iter().any(|(id, _)| id == ANTIGRAVITY_PROVIDER)

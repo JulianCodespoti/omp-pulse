@@ -421,9 +421,8 @@ public final class PhoneApi {
         NotificationManagerCompat.from(ctx).notify(
                 (int) (System.currentTimeMillis() & Integer.MAX_VALUE),
                 new NotificationCompat.Builder(ctx, NotificationHelper.CH_ALERTS)
-                        // Not the app icon: it is adaptive, and Android 8.0 kills the process
-                        // ("Couldn't create icon") when an adaptive icon is a small icon.
-                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        // Monochrome status icon (adaptive launcher icon crashes Android 8.0).
+                        .setSmallIcon(com.omppulse.app.R.drawable.ic_stat_omp)
                         .setContentTitle(body.optString("title", "omp"))
                         .setContentText(text)
                         .setStyle(new NotificationCompat.BigTextStyle().bigText(text))

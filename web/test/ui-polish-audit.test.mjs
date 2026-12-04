@@ -330,5 +330,5 @@ test('5 & 9. Markdown table renders inside a bordered surface card with edge-fad
   });
   const rowBtn = w.document.querySelector('[data-testid="session-row"]');
   assert.ok(rowBtn);
-  assert.match(rowBtn.className, /min-h-1[12]/, 'session-row button itself meets the >= 44px minimum touch height');
+  assert.match(rowBtn.className, /min-h-(?:1[12]|\[4[4-9]px\])/, 'session-row button itself meets the >= 44px minimum touch height');
 });

@@ -342,6 +342,9 @@ fn serialize_selected_rows_with_live(
                 "options": q.options,
                 "recommended": q.recommended,
             });
+            if ask.form {
+                row["pendingAsk"]["form"] = json!(true);
+            }
         }
         if let Some(st) = live.get(&s.path) {
             row["model"] = json!(st.model);
@@ -623,6 +626,26 @@ mod tests {
         let none = serialize_rows_for_tests(&rows, "zebra", &HashMap::new(), &HashSet::new());
         let v: Value = serde_json::from_str(&none).unwrap();
         assert_eq!(v["sessions"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn waiting_listing_names_the_first_question_of_an_oversized_form() {
+        let html = format!(
+            "<form><p>Storage setup</p><label>Project name <input name=p></label><!--{}--></form>",
+            "x".repeat(200 * 1024)
+        );
+        let call = json!({"type":"message","id":"c","message":{"role":"assistant","content":[
+            {"type":"toolCall","id":"big","name":"ask","arguments":{"html":html}}]}});
+        let path = scratch_session("oversized-form", &format!("{call}\n"));
+        let rows = [row(path.to_str().unwrap(), "id", "Title", "/work")];
+        let waiting = HashSet::from([path.to_string_lossy().into_owned()]);
+        let payload = serialize_rows_for_tests(&rows, "", &HashMap::new(), &waiting);
+        let row: Value = serde_json::from_str(&payload).unwrap();
+        let pending = &row["sessions"][0]["pendingAsk"];
+        assert_eq!(pending["form"], true);
+        assert_eq!(pending["question"], "Project name");
+        assert_eq!(pending["id"], "big");
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

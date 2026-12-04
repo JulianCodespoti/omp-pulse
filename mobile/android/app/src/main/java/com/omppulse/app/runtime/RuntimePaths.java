@@ -25,6 +25,8 @@ final class RuntimePaths {
     static final String GUEST_HARNESS_STATUS = "/root/.config/omp-phone/harness-seed.json";
     /** Written by `omp-pulse setup`; the daemon's owner credential. */
     static final String GUEST_OWNER_TOKEN = "/root/.local/state/omp-pulse/token";
+    /** Keep existing phone chats and the conversation import target visible to the guest daemon. */
+    static final String GUEST_SESSIONS_ROOT = "/root/.local/share/omp/sessions";
 
     /** Linux's MAXSYMLINKS: the guest kernel would give up at the same depth (ELOOP). */
     private static final int MAX_SYMLINK_HOPS = 40;

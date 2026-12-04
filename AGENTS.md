@@ -151,7 +151,8 @@ calls. Rules:
    token, sessions root, state directory, runtime directory and herdr session.
    Never point a suite at a daemon you did not start (the conventional
    real-daemon port 7682 is refused), never write to a session file under
-   `~/.local/share/omp/sessions`, and never fall back to a real token when the
+   an omp profile, `~/.omp/agent/sessions`, or `~/.local/share/omp/sessions`, and
+   never fall back to a real token when the
    harness variables are missing: fail with a clear message instead. A suite
    that once reached a real daemon delivered its test prompts into a live
    conversation.

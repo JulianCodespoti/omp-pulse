@@ -4,12 +4,23 @@ type Message = Record<string, unknown>;
 type QueueName = "steering" | "followUp";
 export type QueueOwner = {
   promoteQueuedMessage?: (text: string) => boolean;
+  withdrawQueuedMessage?: (message: Message) => boolean;
   agent?: {
     peekSteeringQueue(): readonly Message[];
     peekFollowUpQueue(): readonly Message[];
     peekLiveSteeredMessages(): readonly Message[];
+    /** Input dequeued for the next request that the transcript has not recorded yet. */
+    peekDeliveringMessages?(queue: QueueName): readonly Message[];
+    onQueueChange?(listener: () => void): () => void;
     replaceQueue(queue: QueueName, messages: readonly Message[]): void;
   };
+};
+type QueueSnapshot = {
+  steering: string[];
+  followUp: string[];
+  liveSteered: number;
+  steeringIds: string[];
+  followUpIds: string[];
 };
 const userMessage = (message: Message): boolean => message.attribution !== "agent" &&
   (message.role === "user" || (message.role === "custom" && message.attribution === "user" && message.display !== false));
@@ -40,46 +51,88 @@ function chip(message: Message): string {
   return message.content.some(part => part?.type === "image") ? "[Image]" : "";
 }
 
+function queueAgent(owner: QueueOwner): QueueOwner["agent"] {
+  const agent = owner.agent;
+  if (agent && typeof agent.peekSteeringQueue === "function" && typeof agent.peekFollowUpQueue === "function" &&
+    typeof agent.peekLiveSteeredMessages === "function" && typeof agent.replaceQueue === "function") return agent;
+  return undefined;
+}
+
 /** One instance per extension owner. Weak keys cannot retain finished queues. */
 export class OwnerQueueAccess {
   private readonly ids = new WeakMap<object, string>();
   private sequence = 0;
   private readonly prefix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 
-  snapshot(owner: QueueOwner) {
-    const agent = owner.agent;
-    if (!agent || typeof agent.peekSteeringQueue !== "function" || typeof agent.peekFollowUpQueue !== "function" ||
-      typeof agent.peekLiveSteeredMessages !== "function" || typeof agent.replaceQueue !== "function") return null;
-    const identify = (message: Message) => {
-      let id = this.ids.get(message);
-      if (!id) { id = `${this.prefix}-${++this.sequence}`; this.ids.set(message, id); }
-      return id;
+  snapshot(owner: QueueOwner): QueueSnapshot | null {
+    const agent = queueAgent(owner);
+    if (!agent) return null;
+    const steering: string[] = [], steeringIds: string[] = [], followUp: string[] = [], followUpIds: string[] = [];
+    const append = (messages: readonly Message[], rows: string[], ids: string[], taken = false) => {
+      for (const message of messages) {
+        if (!userMessage(message)) continue;
+        let id = this.ids.get(message);
+        if (!id) { id = `${this.prefix}-${++this.sequence}`; this.ids.set(message, id); }
+        // In-flight rows have no removal authority, even if the owner reuses
+        // their raw object for still-held input.
+        ids.push(taken ? `taken-${rows.length}-${id}` : id);
+        rows.push(chip(message));
+      }
     };
-    const live = agent.peekLiveSteeredMessages().filter(userMessage);
-    const steering = [...live, ...agent.peekSteeringQueue().filter(userMessage)];
-    const followUp = agent.peekFollowUpQueue().filter(userMessage);
-    return {
-      steering: steering.map(chip), followUp: followUp.map(chip), liveSteered: live.length,
-      // Taken rows have no removal authority, even when an owner reuses the
-      // same raw object in its still-held queue.
-      steeringIds: steering.map((message, index) => index < live.length ? `taken-${index}-${identify(message)}` : identify(message)),
-      followUpIds: followUp.map(identify),
-    };
+    append(agent.peekLiveSteeredMessages(), steering, steeringIds, true);
+    if (typeof agent.peekDeliveringMessages === "function") {
+      append(agent.peekDeliveringMessages("steering"), steering, steeringIds, true);
+      append(agent.peekDeliveringMessages("followUp"), followUp, followUpIds, true);
+    }
+    const liveSteered = steering.length;
+    append(agent.peekSteeringQueue(), steering, steeringIds);
+    append(agent.peekFollowUpQueue(), followUp, followUpIds);
+    return { steering, followUp, liveSteered, steeringIds, followUpIds };
+  }
+
+  /** The higher-level queue event de-duplicates by chip text, not edit authority. */
+  observeDeliveries(owner: QueueOwner, publish: (queue: QueueSnapshot) => void, active: () => boolean): (() => void) | undefined {
+    const agent = queueAgent(owner);
+    if (typeof agent?.onQueueChange !== "function" || typeof agent.peekDeliveringMessages !== "function") return undefined;
+    let previous: QueueSnapshot | undefined;
+    return agent.onQueueChange(() => {
+      if (!active()) {
+        previous = undefined;
+        return;
+      }
+      const next = this.snapshot(owner);
+      if (!next) return;
+      const old = previous;
+      if (old && old.liveSteered === next.liveSteered &&
+        old.steering.length === next.steering.length && old.followUp.length === next.followUp.length &&
+        next.steering.every((text, index) => old.steering[index] === text && old.steeringIds[index] === next.steeringIds[index]) &&
+        next.followUp.every((text, index) => old.followUp[index] === text && old.followUpIds[index] === next.followUpIds[index])) return;
+      previous = next;
+      publish(next);
+    });
   }
 
   take(owner: QueueOwner, queue: QueueName, itemId: string) {
-    const agent = owner.agent;
-    if (!this.snapshot(owner) || !agent) throw new Error("Exact queue actions are unavailable in this OMP version.");
+    const agent = queueAgent(owner);
+    if (!agent) throw new Error("Exact queue actions are unavailable in this OMP version.");
     const messages = queue === "steering" ? agent.peekSteeringQueue() : agent.peekFollowUpQueue();
     const index = messages.findIndex(message => userMessage(message) && this.ids.get(message) === itemId);
     if (index < 0) return undefined;
     const selected = messages[index];
     if (messages.some((message, position) => position !== index && message === selected)) return undefined;
-    let start = index;
-    while (start > 0 && hiddenCompanion(messages[start - 1])) start--;
+    const withdraw = owner.withdrawQueuedMessage;
+    // OMP scans steering first when withdrawing by identity. Do not let
+    // an object shared by the two queues redirect a follow-up withdrawal.
+    if (typeof withdraw === "function" && queue === "followUp" && agent.peekSteeringQueue().includes(selected)) return undefined;
     const images = Array.isArray(selected.content) ? selected.content.filter(part => part?.type === "image" &&
       typeof part.data === "string" && typeof part.mimeType === "string") : [];
     const restored = { text: chip(selected), ...(images.length ? { images } : {}) };
+    if (typeof withdraw === "function") {
+      // New owners reconcile the queue-drain latch when withdrawing by identity.
+      return withdraw.call(owner, selected) ? restored : undefined;
+    }
+    let start = index;
+    while (start > 0 && hiddenCompanion(messages[start - 1])) start--;
     // One synchronous native mutation: no text lookup, prompt reprocessing,
     // intermediate queue state or companion from another duplicate is touched.
     agent.replaceQueue(queue, [...messages.slice(0, start), ...messages.slice(index + 1)]);
@@ -87,9 +140,9 @@ export class OwnerQueueAccess {
   }
 
   promote(owner: QueueOwner, itemId: string): boolean {
-    const agent = owner.agent;
+    const agent = queueAgent(owner);
     const promote = owner.promoteQueuedMessage;
-    if (!this.snapshot(owner) || !agent || typeof promote !== "function") {
+    if (!agent || typeof promote !== "function") {
       throw new Error("Exact queue promotion is unavailable in this OMP version.");
     }
     const messages = agent.peekFollowUpQueue();

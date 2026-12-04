@@ -3,7 +3,7 @@
 import * as React from "react";
 
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
-import { InboxIcon, SearchIcon, XIcon } from "lucide-react";
+import { InboxIcon, XIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogDescription, DialogHeader, DialogPortal, DialogTitle } from "@/components/ui/dialog";
@@ -14,6 +14,7 @@ import { prefersReducedMotion } from "@/platform/appearance";
 import { SETTLE, springFrames, springKeyframes } from "./motion";
 import { EmptyState } from "@/app/ui/EmptyState";
 import { Notice } from "@/app/ui/Notice";
+import { SearchField } from "@/app/ui/SearchField";
 import { ScreenActivityContext } from "../nav/screen-activity";
 
 // BottomSheet — single unified sheet shell
@@ -82,11 +83,9 @@ export type BottomSheetProps = {
 };
 
 // Drag constants
-const DISTANCE_THRESHOLD = 64;
-const VELOCITY_THRESHOLD = 0.6; // px/ms over last ~80 ms
-const RUBBER_FRICTION = 0.35;
-const RUBBER_START = 64;
-const DRAG_MAX = 180;
+const DISTANCE_THRESHOLD = 96;
+const VELOCITY_THRESHOLD = 0.45; // px/ms over last ~80 ms
+const DRAG_CLAIM_PX = 6;
 // How far a predictive back swipe lowers the sheet at full progress.
 const BACK_PREVIEW_MAX = 96;
 
@@ -127,13 +126,16 @@ export function BottomSheet({
     }
   }, [active, requestedOpen]);
 
-  // Drag state
+  // Drag state — kept strictly in refs + DOM attributes so finger tracking
+  // never triggers a React re-render of the sheet or its list.
+  const startXRef = React.useRef<number | null>(null);
   const startYRef = React.useRef<number | null>(null);
-  const startTRef = React.useRef<number | null>(null);
+  const dragOriginYRef = React.useRef<number | null>(null);
   const historyRef = React.useRef<Array<{ y: number; t: number }>>([]);
   const draggingRef = React.useRef(false);
-  const scrollDragArmedRef = React.useRef(false);
-  const [isDragging, setIsDragging] = React.useState(false);
+  const armedModeRef = React.useRef<"none" | "header" | "scroll">("none");
+  const dismissArmedRef = React.useRef(false);
+  const suppressClickUntilRef = React.useRef(0);
   // The finger-follow path never touches React state: moves write the panel's
   // transform and the scrim's opacity straight to the DOM, one write per frame.
   const dragYRef = React.useRef(0);
@@ -144,10 +146,36 @@ export function BottomSheet({
   // it, or `fill: forwards` would overrule the inline transform.
   const settleAnimationsRef = React.useRef<Animation[]>([]);
   const backdropRef = React.useRef<HTMLDivElement | null>(null);
+  const setDraggingAttr = React.useCallback((dragging: boolean) => {
+    const panel = panelRef.current;
+    if (!panel) return;
+    if (dragging) panel.dataset.dragging = "true";
+    else delete panel.dataset.dragging;
+  }, []);
   const stopSettle = React.useCallback(() => {
     for (const animation of settleAnimationsRef.current) animation.cancel();
     settleAnimationsRef.current = [];
   }, []);
+  const finishEnterAnimations = React.useCallback(() => {
+    // Finish any still-running `sheet-in`/`scrim-in` CSS animation so inline
+    // transform/opacity takes immediate 1:1 control without re-triggering entry.
+    for (const node of [panelRef.current, backdropRef.current]) {
+      if (!node || typeof node.getAnimations !== "function") continue;
+      for (const anim of node.getAnimations()) {
+        if (!settleAnimationsRef.current.includes(anim) && anim.playState === "running") {
+          try {
+            anim.finish();
+          } catch {
+            // Ignore animations without a finite end time.
+          }
+        }
+      }
+    }
+  }, []);
+  const panelHeight = React.useCallback(
+    () => Math.max(240, panelRef.current?.getBoundingClientRect().height || 420),
+    [],
+  );
   const paint = React.useCallback(() => {
     rafRef.current = 0;
     stopSettle();
@@ -155,15 +183,16 @@ export function BottomSheet({
     const p = panelRef.current?.style;
     if (p) {
       p.transition = "none";
-      p.transform = y > 0 ? `translateY(${y}px)` : "";
+      p.transform = y > 0 ? `translate3d(0, ${y}px, 0)` : "";
+      p.willChange = y > 0 ? "transform" : "";
     }
-    // The scrim follows the finger: fully dim at rest, clear at DRAG_MAX.
+    // The scrim fades proportionally as the sheet glides down under the finger.
     const s = backdropRef.current?.style;
     if (s) {
       s.transition = "none";
-      s.opacity = y > 0 ? String(Math.max(0.2, 1 - y / (DRAG_MAX * 1.4))) : "";
+      s.opacity = y > 0 ? String(Math.max(0.12, 1 - y / panelHeight())) : "";
     }
-  }, []);
+  }, [panelHeight, stopSettle]);
   const queuePaint = React.useCallback(() => {
     if (!rafRef.current) rafRef.current = requestAnimationFrame(paint);
   }, [paint]);
@@ -173,17 +202,19 @@ export function BottomSheet({
     window.clearTimeout(settleTimerRef.current);
     stopSettle();
     dragYRef.current = 0;
+    setDraggingAttr(false);
     const p = panelRef.current?.style;
     if (p) {
       p.transform = "";
       p.transition = "";
+      p.willChange = "";
     }
     const s = backdropRef.current?.style;
     if (s) {
       s.opacity = "";
       s.transition = "";
     }
-  }, [stopSettle]);
+  }, [setDraggingAttr, stopSettle]);
   React.useEffect(() => clearInline, [clearInline]);
   // Where the exit animation starts. A flick-to-dismiss used to reset the drag
   // to 0 and then play the exit from the resting position, so the sheet
@@ -253,12 +284,13 @@ export function BottomSheet({
       }
       // also reset any drag state when the sheet closes externally
       draggingRef.current = false;
+      startXRef.current = null;
       startYRef.current = null;
-      startTRef.current = null;
+      dragOriginYRef.current = null;
       historyRef.current = [];
-      scrollDragArmedRef.current = false;
+      armedModeRef.current = "none";
+      dismissArmedRef.current = false;
       clearInline();
-      setIsDragging(false);
     }
     // Reopen, owner replacement and session unmount invalidate this visit.
     return () => cancelRestore?.();
@@ -280,12 +312,13 @@ export function BottomSheet({
 
   const resetDrag = React.useCallback(() => {
     draggingRef.current = false;
+    startXRef.current = null;
     startYRef.current = null;
-    startTRef.current = null;
+    dragOriginYRef.current = null;
     historyRef.current = [];
-    scrollDragArmedRef.current = false;
+    armedModeRef.current = "none";
+    dismissArmedRef.current = false;
     clearInline();
-    setIsDragging(false);
   }, [clearInline]);
 
   // Snap back with the shared spring — do not teleport (MOTION-04). It starts
@@ -304,9 +337,10 @@ export function BottomSheet({
       resetDrag();
       return;
     }
-    const dim = (y: number) => Math.max(0, 1 - y / DRAG_MAX);
+    const h = panelHeight();
+    const dim = (y: number) => Math.max(0.12, 1 - y / h);
     const frames = springFrames(from, 0, velocity, SETTLE);
-    const move = springKeyframes(frames, (y) => ({ transform: `translateY(${y}px)` }));
+    const move = springKeyframes(frames, (y) => ({ transform: `translate3d(0, ${y}px, 0)` }));
     const animations = [panel.animate(move.keyframes, { duration: move.duration, fill: "forwards" })];
     const backdrop = backdropRef.current;
     if (backdrop) {
@@ -315,7 +349,7 @@ export function BottomSheet({
     }
     settleAnimationsRef.current = animations;
     settleTimerRef.current = window.setTimeout(resetDrag, move.duration);
-  }, [resetDrag, stopSettle]);
+  }, [panelHeight, resetDrag, stopSettle]);
 
   // Android predictive back: the sheet lowers with the system swipe exactly as
   // it does under a finger drag, springs back if the swipe is abandoned, and
@@ -327,6 +361,7 @@ export function BottomSheet({
         backOffsetRef.current = progress * BACK_PREVIEW_MAX;
         cancelAnimationFrame(rafRef.current);
         window.clearTimeout(settleTimerRef.current);
+        finishEnterAnimations();
         dragYRef.current = backOffsetRef.current;
         paint();
       },
@@ -335,19 +370,14 @@ export function BottomSheet({
         snapBack();
       },
       onCommit: () => {
+        panelRef.current?.style.setProperty("--sheet-from", `${backOffsetRef.current}px`);
         setCloseFrom(backOffsetRef.current);
         backOffsetRef.current = 0;
         resetDrag();
       },
     }),
-    [paint, resetDrag, snapBack],
+    [finishEnterAnimations, paint, resetDrag, snapBack],
   );
-
-  const computeEffective = React.useCallback((delta: number): number => {
-    if (delta <= RUBBER_START) return delta;
-    const over = delta - RUBBER_START;
-    return Math.min(RUBBER_START + over * RUBBER_FRICTION, DRAG_MAX);
-  }, []);
 
   const computeVelocity = React.useCallback((): number => {
     const h = historyRef.current;
@@ -369,145 +399,187 @@ export function BottomSheet({
     return dy / dt; // px/ms, positive = downward
   }, []);
 
-  const onPointerDown = React.useCallback((clientY: number, fromScrollViewport: boolean) => {
-    // If the drag originates from the scroll viewport, only arm it — the
-    // actual drag starts on move when we confirm scrollTop === 0 and
-    // delta > 0. From the header/handle zone we start dragging immediately.
-    if (fromScrollViewport) {
-      scrollDragArmedRef.current = true;
-      startYRef.current = clientY;
-      startTRef.current = performance.now();
-      historyRef.current = [{ y: clientY, t: performance.now() }];
-      return;
-    }
-    startYRef.current = clientY;
-    startTRef.current = performance.now();
-    historyRef.current = [{ y: clientY, t: performance.now() }];
+  const claimDrag = React.useCallback((originY: number) => {
     draggingRef.current = true;
-    setIsDragging(true);
+    dragOriginYRef.current = originY;
+    setDraggingAttr(true);
     window.clearTimeout(settleTimerRef.current);
     stopSettle();
-  }, [stopSettle]);
+    finishEnterAnimations();
+  }, [finishEnterAnimations, setDraggingAttr, stopSettle]);
 
-  const onPointerMove = React.useCallback(
-    (clientY: number) => {
-      const now = performance.now();
-
-      // Handle scroll-viewport armed drag: only start dragging if the viewport
-      // is at the top and the finger is moving down. Otherwise let the
-      // viewport scroll naturally.
-      if (scrollDragArmedRef.current && !draggingRef.current) {
-        const sY = startYRef.current;
-        if (sY == null) return;
-        const delta = clientY - sY;
-        const scrollTop = scrollRef.current?.scrollTop ?? 0;
-        if (delta > 8 && scrollTop <= 0) {
-          draggingRef.current = true;
-          setIsDragging(true);
-          window.clearTimeout(settleTimerRef.current);
-        } else if (delta < -4 || scrollTop > 0) {
-          // Finger moved up or viewport is scrollable — this is a scroll, not a drag.
-          scrollDragArmedRef.current = false;
-          startYRef.current = null;
-          historyRef.current = [];
-          return;
-        } else {
-          // Still within threshold, keep arming.
-          historyRef.current.push({ y: clientY, t: now });
-          if (historyRef.current.length > 12) historyRef.current.shift();
-          return;
-        }
-      }
-
-      if (!draggingRef.current || startYRef.current == null) return;
-      const delta = clientY - startYRef.current;
-      if (delta <= 0) {
-        dragYRef.current = 0;
-        queuePaint();
-        return;
-      }
-      dragYRef.current = computeEffective(delta);
+  const updateDragPosition = React.useCallback((clientY: number, now: number) => {
+    const origin = dragOriginYRef.current ?? startYRef.current;
+    if (origin == null) return;
+    const delta = clientY - origin;
+    if (delta <= 0) {
+      dragYRef.current = 0;
+      dismissArmedRef.current = false;
       queuePaint();
-      historyRef.current.push({ y: clientY, t: now });
-      if (historyRef.current.length > 12) historyRef.current.shift();
-      // Keep only last ~100 ms of history
-      const cutoff = now - 120;
-      while (historyRef.current.length > 2 && historyRef.current[0].t < cutoff) {
-        historyRef.current.shift();
-      }
-    },
-    [computeEffective, queuePaint],
-  );
+      return;
+    }
+    // 1:1 finger tracking all the way down so the sheet glides smoothly under the thumb.
+    const effective = Math.min(delta, panelHeight());
+    dragYRef.current = effective;
+    const threshold = Math.min(DISTANCE_THRESHOLD, panelHeight() * 0.28);
+    const crossed = effective > threshold;
+    if (crossed !== dismissArmedRef.current) {
+      dismissArmedRef.current = crossed;
+      if (crossed) haptic("selection");
+    }
+    queuePaint();
+    historyRef.current.push({ y: clientY, t: now });
+    if (historyRef.current.length > 12) historyRef.current.shift();
+    const cutoff = now - 120;
+    while (historyRef.current.length > 2 && historyRef.current[0].t < cutoff) {
+      historyRef.current.shift();
+    }
+  }, [panelHeight, queuePaint]);
 
-  const onPointerUp = React.useCallback(() => {
-    // If we were only armed from the scroll viewport and never started dragging,
-    // just reset the arm.
-    if (scrollDragArmedRef.current && !draggingRef.current) {
-      scrollDragArmedRef.current = false;
+  const finishDrag = React.useCallback(() => {
+    if (!draggingRef.current) {
+      armedModeRef.current = "none";
+      startXRef.current = null;
       startYRef.current = null;
+      dragOriginYRef.current = null;
       historyRef.current = [];
       return;
     }
-    if (!draggingRef.current) return;
     const dragY = dragYRef.current;
     const velocity = computeVelocity();
-    const shouldClose = dragY > DISTANCE_THRESHOLD || velocity > VELOCITY_THRESHOLD;
+    if (dragY > 4) {
+      // Suppress any synthetic click fired right after releasing a downward drag
+      // so swiping down over a list item never accidentally activates it.
+      suppressClickUntilRef.current = performance.now() + 350;
+    }
+    const threshold = Math.min(DISTANCE_THRESHOLD, panelHeight() * 0.28);
+    const shouldClose = dragY > threshold || (velocity > VELOCITY_THRESHOLD && dragY > 24);
     if (shouldClose) {
+      // Write `--sheet-from` synchronously before React flips `data-closed` so
+      // `sheet-out` starts from the exact pixel under the finger without jumping.
+      // Leave inline transform in place until `open` becomes false so there is
+      // never a 1-frame flash back to 0px before `sheet-out` engages.
+      panelRef.current?.style.setProperty("--sheet-from", `${dragY}px`);
+      draggingRef.current = false;
+      armedModeRef.current = "none";
+      startXRef.current = null;
+      startYRef.current = null;
+      dragOriginYRef.current = null;
+      historyRef.current = [];
+      dismissArmedRef.current = false;
+      setDraggingAttr(false);
       setCloseFrom(dragY);
       onOpenChange(false);
-      // reset immediately; the exit animation takes over from `closeFrom`
-      resetDrag();
     } else {
       snapBack(velocity);
     }
-  }, [computeVelocity, onOpenChange, resetDrag, snapBack]);
+  }, [computeVelocity, onOpenChange, panelHeight, resetDrag, snapBack]);
 
-  // Touch handlers for the header/handle zone (and scroll viewport when needed)
-  const handleHeaderTouchStart = (e: React.TouchEvent) => {
-    const target = e.target as HTMLElement;
-    // Don't start a drag when the close button, header actions or leading slot are the target
-    if (target.closest('[data-testid="sheet-close"]') || target.closest("[data-sheet-header-action]")) return;
-    onPointerDown(e.touches[0].clientY, false);
-  };
-  const handleHeaderTouchMove = (e: React.TouchEvent) => {
-    if (!draggingRef.current && !scrollDragArmedRef.current) return;
-    // Prevent the page from scrolling while dragging the sheet
-    if (draggingRef.current) e.preventDefault();
-    onPointerMove(e.touches[0].clientY);
-  };
-  const handleHeaderTouchEnd = () => onPointerUp();
+  // Native non-passive touch listeners on the sheet panel so `preventDefault()`
+  // actually cancels scrolling and suppresses row tap highlights while dragging.
+  React.useEffect(() => {
+    if (!open) return;
+    const panel = panelRef.current;
+    if (!panel) return;
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const target = e.target instanceof Element ? e.target : null;
+      if (
+        target?.closest(
+          '[data-testid="sheet-close"], [data-sheet-header-action], [data-sheet-footer], [role="slider"], [data-swipe-ignore], input[type="range"]',
+        )
+      ) {
+        return;
+      }
+      const touch = e.touches[0];
+      const inScroll = Boolean(scrollRef.current && target && scrollRef.current.contains(target));
+      if (inScroll) {
+        if ((scrollRef.current?.scrollTop ?? 0) > 0) return;
+        armedModeRef.current = "scroll";
+      } else {
+        armedModeRef.current = "header";
+      }
+      startXRef.current = touch.clientX;
+      startYRef.current = touch.clientY;
+      dragOriginYRef.current = null;
+      historyRef.current = [{ y: touch.clientY, t: performance.now() }];
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const touch = e.touches[0];
+      if (!touch) return;
+      if (!draggingRef.current) {
+        if (armedModeRef.current === "none" || startXRef.current == null || startYRef.current == null) return;
+        const dx = touch.clientX - startXRef.current;
+        const dy = touch.clientY - startYRef.current;
+        if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 6) {
+          armedModeRef.current = "none";
+          return;
+        }
+        if (armedModeRef.current === "scroll") {
+          const scrollTop = scrollRef.current?.scrollTop ?? 0;
+          if (dy < -4 || scrollTop > 0) {
+            armedModeRef.current = "none";
+            return;
+          }
+          if (dy > DRAG_CLAIM_PX && dy > Math.abs(dx) * 1.15 && scrollTop <= 0) {
+            // Claim from current touchY so the sheet begins smoothly at 0px with no jump.
+            claimDrag(touch.clientY);
+          } else {
+            historyRef.current.push({ y: touch.clientY, t: performance.now() });
+            if (historyRef.current.length > 12) historyRef.current.shift();
+            return;
+          }
+        } else {
+          if (dy < -4) {
+            armedModeRef.current = "none";
+            return;
+          }
+          if (dy > 4 && dy > Math.abs(dx)) {
+            claimDrag(startYRef.current);
+          } else {
+            return;
+          }
+        }
+      }
+      if (draggingRef.current) {
+        if (e.cancelable) e.preventDefault();
+        updateDragPosition(touch.clientY, performance.now());
+      }
+    };
+
+    const onTouchEnd = () => finishDrag();
+
+    panel.addEventListener("touchstart", onTouchStart, { passive: true });
+    panel.addEventListener("touchmove", onTouchMove, { passive: false });
+    panel.addEventListener("touchend", onTouchEnd, { passive: true });
+    panel.addEventListener("touchcancel", onTouchEnd, { passive: true });
+    return () => {
+      panel.removeEventListener("touchstart", onTouchStart);
+      panel.removeEventListener("touchmove", onTouchMove);
+      panel.removeEventListener("touchend", onTouchEnd);
+      panel.removeEventListener("touchcancel", onTouchEnd);
+    };
+  }, [claimDrag, finishDrag, open, updateDragPosition]);
 
   const handleHeaderMouseDown = (e: React.MouseEvent) => {
     const target = e.target as HTMLElement;
     if (target.closest('[data-testid="sheet-close"]') || target.closest("[data-sheet-header-action]")) return;
     if (e.button !== 0) return;
-    onPointerDown(e.clientY, false);
-  };
-
-  const handleScrollTouchStart = (e: React.TouchEvent) => {
-    // Only arm a viewport drag when at the very top
-    const top = scrollRef.current?.scrollTop ?? 0;
-    if (top > 0) return;
-    onPointerDown(e.touches[0].clientY, true);
-  };
-  const handleScrollTouchMove = (e: React.TouchEvent) => {
-    if (!scrollDragArmedRef.current && !draggingRef.current) return;
-    if (draggingRef.current) e.preventDefault();
-    onPointerMove(e.touches[0].clientY);
-  };
-  const handleScrollTouchEnd = () => onPointerUp();
-
-  React.useEffect(() => {
-    if (!isDragging) return;
-    const onMove = (ev: MouseEvent) => onPointerMove(ev.clientY);
-    const onUp = () => onPointerUp();
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    return () => {
+    startXRef.current = e.clientX;
+    startYRef.current = e.clientY;
+    historyRef.current = [{ y: e.clientY, t: performance.now() }];
+    claimDrag(e.clientY);
+    const onMove = (ev: MouseEvent) => updateDragPosition(ev.clientY, performance.now());
+    const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      finishDrag();
     };
-  }, [isDragging, onPointerMove, onPointerUp]);
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   const panelStyle = { "--sheet-from": `${closeFrom}px` } as React.CSSProperties;
 
@@ -522,12 +594,18 @@ export function BottomSheet({
           // another, so a sheet (or ConfirmSheet) opened over a sheet left the
           // first sheet's rows undimmed and tappable-looking behind it.
           forceRender
-          className="fixed inset-0 z-overlay bg-scrim data-open:animate-[scrim-in_320ms_var(--ease-sheet)_both] data-closed:animate-[scrim-out_240ms_var(--ease-sheet)_both]"
+          className="fixed inset-0 z-overlay sheet-scrim will-change-[opacity] data-open:animate-[scrim-in_320ms_var(--ease-sheet)_backwards] data-closed:animate-[scrim-out_240ms_var(--ease-sheet)_both]"
           ref={backdropRef}
         />
         <DialogPrimitive.Popup
           data-testid={testId}
           data-sheet-panel
+          onClickCapture={(event) => {
+            if (performance.now() < suppressClickUntilRef.current) {
+              event.preventDefault();
+              event.stopPropagation();
+            }
+          }}
           // The panel itself takes initial focus on a tap: screen readers enter
           // the dialog at its top, and no control wears a focus ring nobody
           // asked for. A keyboard open lands on the close button (when the
@@ -557,7 +635,7 @@ export function BottomSheet({
           } : undefined}
           ref={panelRef}
           tabIndex={-1}
-          className="z-sheet fixed !left-0 !right-0 !top-auto !bottom-0 !translate-x-0 !translate-y-0 !max-w-none flex h-auto max-h-[88dvh] w-full flex-col gap-0 overflow-hidden rounded-t-xl rounded-b-none bg-surface-1 p-0 shadow-[0_-1px_0_oklch(1_0_0/0.07),0_-24px_48px_-24px_oklch(0_0_0/0.6),0_48px_0_0_var(--surface-1)] data-open:animate-[sheet-in_var(--dur-panel)_var(--ease-sheet)_both] data-closed:animate-[sheet-out_240ms_var(--ease-smooth)_both] outline-none"
+          className="group/sheet z-sheet fixed !left-0 !right-0 !top-auto !bottom-0 !translate-x-0 !translate-y-0 !max-w-none flex h-auto max-h-[88dvh] w-full flex-col gap-0 overflow-hidden rounded-t-[24px] rounded-b-none border-t border-border-subtle bg-surface-1 p-0 shadow-[var(--shadow-sheet)] data-open:animate-[sheet-in_var(--dur-panel)_var(--ease-sheet)_backwards] data-closed:animate-[sheet-out_240ms_var(--ease-smooth)_both] outline-none"
           style={panelStyle}
         >
           {/* Drag zone — header + handle share one 48 px+ hit area (MOTION-06, TOUCH-10).
@@ -566,28 +644,27 @@ export function BottomSheet({
               close button is enforced by the header's gap. */}
           <div
             className="flex shrink-0 flex-col touch-none select-none"
-            onTouchStart={handleHeaderTouchStart}
-            onTouchMove={handleHeaderTouchMove}
-            onTouchEnd={handleHeaderTouchEnd}
             onMouseDown={handleHeaderMouseDown}
             role="presentation"
           >
-            {/* Grab handle — 20 px strip, M3 drag handle 32×4 */}
+            {/* Grab handle — 20 px strip, refined pill 36×4 that brightens while dragging */}
             <div className="flex h-5 shrink-0 items-end justify-center" aria-hidden="true">
-              <div className="h-1 w-9 rounded-full bg-foreground/25" />
+              <div
+                className="h-1 w-9 rounded-full bg-foreground/20 transition-[width,background-color] duration-[var(--dur-fast)] group-data-[dragging=true]/sheet:w-10 group-data-[dragging=true]/sheet:bg-foreground/45 motion-reduce:transition-none"
+              />
             </div>
 
             {/* Header — part of the same drag zone so the whole top edge drags.
-                Edge padding and the 48px row are fixed px: at 150% text the
-                title grows a little (capped at 26px), the chrome does not. */}
-            <div className="flex shrink-0 items-start justify-between gap-2 px-[16px] pb-2 pt-2">
+                Edge padding and the 44px icon controls stay fixed px so chrome
+                matches SessionHeader/ScreenHeader without inflating at 150% text. */}
+            <div className="flex shrink-0 items-center justify-between gap-2 px-[16px] pb-2 pt-2">
               {leading ? (
-                <span className="flex min-h-[48px] shrink-0 items-center" data-sheet-header-action>
+                <span className="flex min-h-[44px] shrink-0 items-center" data-sheet-header-action>
                   {leading}
                 </span>
               ) : null}
-              <DialogHeader className="min-w-0 flex-1 gap-0 p-0 text-left">
-                <DialogTitle className="flex min-h-[48px] items-center text-title font-semibold">
+              <DialogHeader className="min-w-0 flex-1 gap-0 p-0 py-1.5 text-left">
+                <DialogTitle className="text-title font-semibold leading-snug">
                   <span data-testid="sheet-title-text" title={title} className="line-clamp-2 break-words [overflow-wrap:anywhere]">{title}</span>
                 </DialogTitle>
                 {description ? (
@@ -601,8 +678,11 @@ export function BottomSheet({
                     ref={closeBtnRef}
                     variant="ghost"
                     size="icon"
-                    className="size-[48px] text-muted-foreground hover:text-foreground"
-                    onClick={() => onOpenChange(false)}
+                    className="-mr-2 size-[44px] text-muted-foreground transition-[color,transform] duration-[var(--dur-fast)] hover:text-foreground active:scale-[0.92] motion-reduce:transition-none"
+                    onClick={() => {
+                      haptic("selection");
+                      onOpenChange(false);
+                    }}
                     aria-label="Close"
                     data-testid="sheet-close"
                   >
@@ -648,9 +728,6 @@ export function BottomSheet({
               scrolled ? "border-hairline" : "border-transparent",
             )}
             onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 0)}
-            onTouchStart={handleScrollTouchStart}
-            onTouchMove={handleScrollTouchMove}
-            onTouchEnd={handleScrollTouchEnd}
           >
             {/* `clip`, not `hidden`: overflow-x:hidden makes this div a scroll
                 container (overflow-y computes to auto), which breaks
@@ -659,7 +736,13 @@ export function BottomSheet({
           </div>
 
           {footer ? (
-            <div className="shrink-0 border-t border-hairline bg-surface-1 p-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">{footer}</div>
+            <div data-sheet-footer className="relative shrink-0 border-t border-hairline bg-surface-1 p-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-0 bottom-full h-5 bg-gradient-to-t from-surface-1 to-transparent"
+              />
+              {footer}
+            </div>
           ) : (
             // safe-area for sheets without a footer — pad the scroll viewport bottom via spacer
             <div className="shrink-0 pb-[env(safe-area-inset-bottom)]" aria-hidden="true" />
@@ -730,79 +813,7 @@ export function SectionLabel({ children, className }: { children: React.ReactNod
 }
 
 
-/**
- * Flat list group on the sheet canvas. Rows and section headings share the
- * shell gutter; only separators and interaction states add visual structure.
- */
-export function SheetGroup({ children, className, footnote, testId }: { children: React.ReactNode; className?: string; footnote?: React.ReactNode; testId?: string }) {
-  // Inset hairlines between rows only; no border-y closing the group.
-  return (
-    <div className={className}>
-      <div data-slot="sheet-group" data-testid={testId} className="divide-y divide-hairline [&_[data-slot=sheet-row]]:rounded-none [&_[data-slot=sheet-row]]:px-0">
-        {children}
-      </div>
-      {footnote ? <p className="pt-2 text-caption text-muted-foreground">{footnote}</p> : null}
-    </div>
-  );
-}
-
-/**
- * The one tappable list row in sheets: borderless, optional leading icon,
- * title + one meta line, optional trailing slot. 48dp minimum, surface-3 on
- * press, and a calm surface when `selected` (never a tick). Title 16 / meta
- * 14, the same pair as ListRow, so rows read the same in every sheet.
- */
-export function SheetRow({
-  icon,
-  title,
-  meta,
-  trailing,
-  selected,
-  onClick,
-  disabled,
-  className,
-  testId,
-  ariaLabel,
-}: {
-  icon?: React.ReactNode;
-  title: React.ReactNode;
-  meta?: React.ReactNode;
-  trailing?: React.ReactNode;
-  selected?: boolean;
-  onClick?: () => void;
-  disabled?: boolean;
-  className?: string;
-  testId?: string;
-  ariaLabel?: string;
-}) {
-  const body = (
-    <>
-      {icon ? <span className="flex size-6 shrink-0 items-center justify-center text-muted-foreground [&_svg]:size-5">{icon}</span> : null}
-      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-body text-foreground">{title}</span>
-        {meta ? <span className="truncate text-meta text-muted-foreground">{meta}</span> : null}
-      </span>
-      {trailing ? <span className="flex shrink-0 items-center gap-1 text-meta text-muted-foreground">{trailing}</span> : null}
-    </>
-  );
-  const cls = cn(
-    "flex min-h-12 w-full min-w-0 items-center gap-4 rounded-lg px-0 py-2 text-left transition-colors",
-    selected && "bg-surface-3",
-    onClick && "pressable active:bg-surface-3 hover:bg-surface-3/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring disabled:opacity-50",
-    className,
-  );
-  return onClick ? (
-    <button type="button" data-slot="sheet-row" className={cls} onClick={onClick} disabled={disabled} data-testid={testId} aria-label={ariaLabel} aria-current={selected ? "true" : undefined}>
-      {body}
-    </button>
-  ) : (
-    <div data-slot="sheet-row" className={cls} data-testid={testId} aria-label={ariaLabel}>
-      {body}
-    </div>
-  );
-}
-
-/** The one search field in sheets (the model picker's look, without cmdk). */
+/** The one search field in sheets, backed by the shared SearchField primitive. */
 export function SheetSearch({
   value,
   onChange,
@@ -820,34 +831,16 @@ export function SheetSearch({
   onKeyDown?: React.KeyboardEventHandler<HTMLInputElement>;
   autoFocus?: boolean;
 }) {
-  const inputRef = React.useRef<HTMLInputElement>(null);
   return (
-    // The one field recipe: 44px, 12px radius, borderless surface-2
-    // on the sheet canvas; focus is a 1px ring-coloured border, not a halo.
-    <div className={cn("flex h-11 items-center gap-2 rounded-lg border border-transparent bg-surface-2 pl-3 transition-colors focus-within:border-ring", value ? "pr-1" : "pr-4", className)}>
-      <label className="flex h-full min-w-0 flex-1 items-center gap-2">
-        <SearchIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <input
-          ref={inputRef}
-          type="search"
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          onKeyDown={onKeyDown}
-          placeholder={placeholder}
-          aria-label={placeholder}
-          autoFocus={autoFocus}
-          data-testid={testId}
-          className="h-full min-w-0 flex-1 bg-transparent text-body outline-hidden placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
-        />
-      </label>
-      {value ? (
-        <button type="button" aria-label="Clear search"
-          className="pressable flex size-11 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          onClick={() => { onChange(""); inputRef.current?.focus(); }}>
-          <XIcon aria-hidden className="size-4" />
-        </button>
-      ) : null}
-    </div>
+    <SearchField
+      value={value}
+      onChange={onChange}
+      placeholder={placeholder}
+      testId={testId}
+      className={className}
+      onKeyDown={onKeyDown}
+      autoFocus={autoFocus}
+    />
   );
 }
 
@@ -874,6 +867,8 @@ export type ConfirmSheetProps = {
   busy?: boolean;
   busyLabel?: string;
   cancelLabel?: string;
+  /** Override the confirm button's data-testid when callers or tests target it specifically. */
+  confirmTestId?: string;
   /** Extra content under the description (an inline Notice after a failure). */
   children?: React.ReactNode;
   testId?: string;
@@ -897,6 +892,7 @@ export function ConfirmSheet({
   busy = false,
   busyLabel,
   cancelLabel = "Cancel",
+  confirmTestId = "confirm-sheet-confirm",
   children,
   testId,
 }: ConfirmSheetProps) {
@@ -912,15 +908,24 @@ export function ConfirmSheet({
           <Button
             variant={tone === "danger" ? "danger" : "primary"}
             disabled={busy}
-            data-testid="confirm-sheet-confirm"
+            className="rounded-full"
+            data-testid={confirmTestId}
             onClick={() => {
-              if (tone === "danger") haptic("warning");
+              haptic(tone === "danger" ? "warning" : "light");
               onConfirm();
             }}
           >
             {busy && busyLabel ? busyLabel : confirmLabel}
           </Button>
-          <Button variant="secondary" disabled={busy} onClick={() => onOpenChange(false)}>
+          <Button
+            variant="secondary"
+            disabled={busy}
+            className="rounded-full"
+            onClick={() => {
+              haptic("selection");
+              onOpenChange(false);
+            }}
+          >
             {cancelLabel}
           </Button>
         </SheetFooter>

@@ -122,11 +122,39 @@ defaults. A config file you name explicitly (`--config FILE` or
 `OMP_PULSE_CONFIG`) that does not exist is an error, and so is one that does not
 parse.
 
+### Where sessions are found
+
+By default Pulse follows omp's sessions folder:
+
+| omp setup | Sessions folder |
+|---|---|
+| Default | `~/.omp/agent/sessions` |
+| `OMP_PROFILE=work` (or `PI_PROFILE`) | `~/.omp/profiles/work/agent/sessions` |
+| `PI_CODING_AGENT_DIR=/dir` | `/dir/sessions` |
+| `PI_CONFIG_DIR=cfg` | `~/cfg/agent/sessions`, or `~/cfg/profiles/<name>/agent/sessions` for a profile |
+| Linux or macOS, `XDG_DATA_HOME` set and `$XDG_DATA_HOME/omp` already exists | `$XDG_DATA_HOME/omp/sessions`, or `$XDG_DATA_HOME/omp/profiles/<name>/sessions` when that profile directory exists |
+
+Windows ignores `XDG_DATA_HOME`. Set omp's variables in the service environment
+so the daemon and its child processes agree with your terminal.
+
+If you have not selected a profile or custom omp directory and a folder used
+by an earlier Pulse release already holds chats, Pulse keeps reading that
+folder. Nothing is moved. If new terminal chats are missing, `omp-pulse doctor`
+reports both folders. Set `sessions_root` to the omp folder to follow it.
+
+`OMP_PULSE_SESSIONS_ROOT` overrides `sessions_root` in `config.toml`; either
+overrides discovery. With an invalid profile, the daemon requires a valid
+profile or an explicit root. The Android app sets an explicit root so its
+existing conversations stay visible.
+
+See [the desktop extension](#the-desktop-extension) to keep interactive
+desktop sessions linked across upgrades.
+
 ## Environment variables
 
-Every variable has an `OMP_PULSE_*` name; the legacy `OMP_REMOTE_*` name is
-still honoured for existing units and scripts. `OMP_BIN` has no prefix (it
-names an external binary) and `XDG_DATA_HOME` is standard.
+Pulse variables use `OMP_PULSE_*`; legacy `OMP_REMOTE_*` names are still
+honoured. `OMP_BIN` names an external binary. omp's own variables also affect
+[session discovery](#where-sessions-are-found).
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -151,7 +179,7 @@ names an external binary) and `XDG_DATA_HOME` is standard.
 | `OMP_PULSE_PUBLIC_DIR` | embedded assets | serve the web app from a directory (development) |
 | `OMP_PULSE_CONFIG` | `<config_dir>/omp-pulse/config.toml` | explicit config file |
 | `OMP_BIN` | `omp` on PATH, then `~/.bun/bin/omp`, `~/.local/bin/omp` | the omp executable |
-| `XDG_DATA_HOME` | `~/.local/share` | where omp sessions live (`$XDG_DATA_HOME/omp/sessions`) |
+| `OMP_PROFILE`, `PI_PROFILE`, `PI_CODING_AGENT_DIR`, `PI_CONFIG_DIR`, `XDG_DATA_HOME` | omp's defaults | choose omp's [session store](#where-sessions-are-found) |
 | `OMP_PULSE_ASR_PYTHON` | `<state_dir>/asr/venv/bin/python` if present | Python interpreter for the dictation sidecar |
 | `OMP_PULSE_ASR_MODEL_DIR` | the newest model directory under `<state_dir>/asr/` | sherpa-onnx model directory (must contain `encoder.int8.onnx` and `tokens.txt`) |
 | `OMP_PULSE_ASR_THREADS` (`OMP_REMOTE_ASR_THREADS`) | `6` | decoder threads; more stop helping well before the core count |
@@ -284,10 +312,10 @@ settings does not grant permission or change a setting on the user's behalf.
   points at the right port.
 - **The app works but will not install, and no notifications arrive.** You are on
   plain-http LAN, which is not a secure context. Use Tailscale Serve or a tunnel.
-- **The session list is empty.** The daemon looks in omp's session store
-  (`$XDG_DATA_HOME/omp/sessions` on every platform, because omp follows the XDG
-  rule even on macOS and Windows). Point `OMP_PULSE_SESSIONS_ROOT` elsewhere if
-  needed.
+- **The session list is empty.** `omp-pulse doctor` prints the folder the daemon
+  reads. See [where sessions are found](#where-sessions-are-found) for overrides.
+  Check that the service sees the same omp profile as your terminal.
+  Sessions in other stores remain on disk.
 - **A desktop session is read-only or stopped syncing after an upgrade.** The
   daemon refreshes the extension it installed when it starts, so restart the idle
   desktop omp sessions to load it. If that does not help, run

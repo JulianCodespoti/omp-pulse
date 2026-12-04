@@ -1,6 +1,6 @@
 import { agentDiscussionReference, type AgentDiscussionReference } from "@/domain/agent-discussion";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX } from "react";
-import { ArrowLeftIcon, BotIcon } from "lucide-react";
+import { ArrowLeftIcon, BotIcon, CornerUpLeftIcon } from "lucide-react";
 import { fetchWithDeadline } from "@/runtime/request";
 
 import { Notice } from "@/app/ui/Notice";
@@ -26,8 +26,8 @@ import { useStoreValue } from "@/app/store-hooks";
 import { desktopAgentsFromSnapshot, type DesktopAgent } from "@/domain/desktop-agents";
 import { agentOutcome, type AgentOutcome } from "@/domain/agent-outcome";
 import { closePanels } from "@/app/nav/panels";
-import { DesktopAgentList } from "./DesktopAgentList";
-import { AgentConversation } from "./AgentConversation";
+import { DesktopAgentList, type AgentHint } from "./DesktopAgentList";
+import { AgentConversation, type AgentRunReadout } from "./AgentConversation";
 import { DesktopAgentReply } from "./DesktopAgentReply";
 import { useBackLayer } from "@/app/back-layer";
 import type { AgentTranscriptReader, AgentTranscriptSource } from "@/runtime/agent-transcript-reader";
@@ -37,14 +37,19 @@ import {
   AgentSummary,
   AgentStatusGlyph,
   AgentTile,
-  agentDisplayName,
-  agentMeta,
+  AgentTitle,
+  AgentTrailing,
+  activeAgentCardClass,
   agentRing,
+  agentRowClass,
   agentStateFromStatus,
   derivedAgentState,
   desktopAgentState,
+  isActiveAgentState,
   runningAgentsFirst,
 } from "./agent-status";
+import { formatTokens } from "@/app/ui/ContextMeter";
+import { shortModel } from "@/app/session-format";
 import { cn } from "@/lib/utils";
 import { formatAgo, formatDuration } from "./format";
 import { useWorkspaceHost } from "./workspace-host";
@@ -66,6 +71,7 @@ type AgentRow = {
   displayName?: string;
   status?: string;
   createdAt?: number;
+  index?: number;
   sessionFile?: string;
   task?: string;
   lastIntent?: string;
@@ -91,15 +97,35 @@ function getAgentId(a: unknown): string | null {
 }
 
 function getAgentName(a: AgentRow): string {
-  return a.agent || a.name || a.displayName || a.id;
+  return a.name || a.displayName || a.agent || a.id;
 }
 
 function progressLine(a: AgentRow): string {
+  if (a.currentTool && a.lastIntent) {
+    const cleanTool = a.currentTool.trim();
+    const cleanIntent = a.lastIntent.trim();
+    if (cleanTool && cleanIntent && !cleanIntent.toLowerCase().includes(cleanTool.toLowerCase())) {
+      return `${cleanTool} · ${cleanIntent}`;
+    }
+    return cleanIntent || `Using ${cleanTool}`;
+  }
   if (a.lastIntent) return a.lastIntent;
   if (a.currentTool) return `Using ${a.currentTool}`;
   if (a.task) return a.task;
-  if (a.recentOutputTail) return a.recentOutputTail.slice(0, 80);
+  if (a.recentOutputTail) return a.recentOutputTail.slice(0, 120);
   return "";
+}
+
+function rpcMetricDetail(a: AgentRow): string | undefined {
+  const parts: string[] = [];
+  if (a.contextTokens && a.contextWindow && a.contextWindow > 0) {
+    parts.push(`${Math.min(100, Math.round((a.contextTokens / a.contextWindow) * 100))}% ctx`);
+  } else if (a.tokens && a.tokens > 0) {
+    parts.push(`${formatTokens(a.tokens)} tok`);
+  }
+  const model = a.model ? shortModel(a.model) : "";
+  if (model) parts.push(model);
+  return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
 function hubSnapshotList(data: unknown): AgentRow[] {
@@ -257,9 +283,8 @@ function AgentsPanel({
           body.agents.map((a) => ({
             id: a.callId ?? "",
             name: a.name ?? "task",
-            intent: a.agent
-              ? `${a.agent}${a.intent ? ` · ${a.intent}` : ""}`
-              : (a.intent ?? undefined),
+            ...(a.agent ? { agentType: a.agent } : {}),
+            intent: a.intent ?? undefined,
             // The scan cannot say how a past subagent ended; "ok" claims only
             // that it was started. Statuses the chat holds are laid over it.
             state: "ok" as const,
@@ -548,6 +573,9 @@ function AgentsPanel({
     trigger: HTMLButtonElement;
   };
   const [prepareError, setPrepareError] = useState<string | null>(null);
+  // The open agent's own model and context, read from its transcript, for the reply composer's chips.
+  const [readout, setReadout] = useState<AgentRunReadout | null>(null);
+  const onRunInfo = useCallback((next: AgentRunReadout) => setReadout(next), []);
   const [conversation, setConversation] = useState<Conversation | null>(null);
   const [sourceNotice, setSourceNotice] = useState<string | null>(null);
   const [lastSelection, setLastSelection] = useState<Pick<Conversation, "visit" | "id" | "source" | "createdAt"> | null>(null);
@@ -686,28 +714,69 @@ function AgentsPanel({
   };
 
   const derivedRows = useMemo(
-    () => runningAgentsFirst(derived, (agent) =>
-      (agent.agentId ? outcomes[agent.agentId] : undefined) ?? derivedAgentState(agent.state)),
+    () => runningAgentsFirst(
+      derived,
+      (agent) => (agent.agentId ? outcomes[agent.agentId] : undefined) ?? derivedAgentState(agent.state),
+      (agent) => agent.startedAt?.getTime(),
+    ),
     [derived, outcomes],
   );
-  const rpcRows = useMemo(() => runningAgentsFirst(agents, (agent) => agentStateFromStatus(agent.status)), [agents]);
+  const rpcRows = useMemo(
+    () => runningAgentsFirst(
+      agents,
+      (agent) => agentStateFromStatus(agent.status),
+      (agent) => agent.createdAt ?? (typeof agent.index === "number" ? agent.index : undefined),
+    ),
+    [agents],
+  );
+  const desktopHints = useMemo(() => {
+    const map = new Map<string, AgentHint>();
+    for (const agent of derived) {
+      const hint: AgentHint = { intent: agent.intent, agentType: agent.agentType };
+      if (!hint.intent && !hint.agentType) continue;
+      if (agent.agentId && !map.has(agent.agentId)) map.set(agent.agentId, hint);
+      if (agent.name && !map.has(agent.name)) map.set(agent.name, hint);
+    }
+    return map;
+  }, [derived]);
+
+  const rosterHasRunning = hasDesktopRows
+    ? fromLive.some((agent) => desktopAgentState(agent.status) === "working")
+    : agents.length > 0 && !(isOwned || error)
+      ? rpcRows.some(({ state }) => state === "working")
+      : derivedRows.some(({ state }) => state === "working");
+  const [liveNow, setLiveNow] = useState(() => Date.now());
+  const clockActive = open && !activeConversation && rosterHasRunning;
+  useEffect(() => {
+    if (!clockActive) return;
+    setLiveNow(Date.now());
+    return startVisibleInterval(() => setLiveNow(Date.now()), 1000, { tickOnShow: true });
+  }, [clockActive]);
 
   const derivedList = hasDesktopRows ? (
     <DesktopAgentList
       agents={fromLive}
       selectedId={lastSelection?.visit === listVisit && lastSelection.source === "desktop" && fromLive.some((agent) => agent.id === lastSelection.id && agent.createdAt === lastSelection.createdAt) ? lastSelection.id : null}
       onOpen={(agent: DesktopAgent, trigger) => openConversation(agent, "desktop", agent.displayName ?? agent.id, AGENT_STATE_LABEL[desktopAgentState(agent.status)], trigger, agent.hasSessionFile === false)}
+      hints={desktopHints}
+      now={liveNow}
     />
   ) : (
-    <RowGroup title="From this chat">
+    <RowGroup aria-label="From this chat">
       {derivedRows.map(({ agent: a, state }) => {
         const entryId = callIdToEntryId[a.id.split(":")[0] ?? ""] ?? callIdToEntryId[a.id];
         const ring = agentRing(state);
+        const tappable = Boolean(a.agentId || entryId);
+        const time = a.startedAt
+          ? state === "working" && liveNow >= a.startedAt.getTime()
+            ? formatDuration(liveNow - a.startedAt.getTime())
+            : formatAgo(a.startedAt, liveNow)
+          : undefined;
         return (
           <Row
             key={a.id}
             data-ring={ring}
-            className={AGENT_ROW_CLASS}
+            className={agentRowClass(state)}
             aria-current={a.agentId && lastSelection?.visit === listVisit && lastSelection.source === "file" && lastSelection.id === a.agentId ? "true" : undefined}
             // omp keeps every agent's own transcript beside the chat: open it,
             // live or finished. Older calls that named no agent id still jump
@@ -715,12 +784,12 @@ function AgentsPanel({
             onClick={a.agentId
               ? (event) => openConversation({ id: a.agentId! }, "file", a.name, AGENT_STATE_LABEL[state], event.currentTarget)
               : entryId ? () => handleDerivedTap(a) : undefined}
-            leading={<AgentTile kind={a.name} state={state} />}
+            leading={<AgentTile kind={a.agentType ?? a.name} state={state} />}
             leadingSize="tile"
-            title={<span title={a.name} className="block min-w-0 truncate font-medium">{agentDisplayName(a.name)}</span>}
-            // The transcript records who was asked what, not a model or usage;
-            // a task with no known outcome reads "Started", never a guess.
-            subtitle={agentMeta(state, a.startedAt ? formatAgo(a.startedAt) : undefined, a.intent)}
+            title={<AgentTitle name={a.name} role={a.agentType} />}
+            subtitle={a.intent}
+            trailing={<AgentTrailing state={state} time={time} />}
+            chevron={tappable}
           />
         );
       })}
@@ -776,26 +845,36 @@ function AgentsPanel({
           const name = getAgentName(a);
           const line = progressLine(a);
           const ring = agentRing(state);
+          const isCard = isActiveAgentState(state);
           const canControl = state === "working" && !isOwned && !desktopSource && listVisit.source === "rpc" && canUseRpc();
           const isSteering = steerId === id && canControl;
+          const time = a.durationMs !== undefined
+            ? formatDuration(a.durationMs)
+            : a.createdAt !== undefined
+              ? state === "working" && liveNow >= a.createdAt
+                ? formatDuration(liveNow - a.createdAt)
+                : formatAgo(a.createdAt, liveNow)
+              : undefined;
+          const detail = rpcMetricDetail(a);
           return (
-            // The row and its controls are one agent.
-            <div key={id} data-ring={ring} className="border-transparent!">
+            // The row and its controls are one agent inside a stable RowGroup so
+            // running->done transitions keep DOM identity and focus intact.
+            <div key={id} data-ring={ring} className={activeAgentCardClass(state)}>
               <Row
-                className={AGENT_ROW_CLASS}
+                className={isCard ? "min-h-16 [&_[data-slot=row-body]]:border-transparent" : AGENT_ROW_CLASS}
                 data-rpc-agent={id}
                 aria-label={`Open ${name} conversation`}
                 aria-current={lastSelection?.visit === listVisit && lastSelection.source === "rpc" && lastSelection.id === id && lastSelection.createdAt === a.createdAt ? "true" : undefined}
                 onClick={(event) => openConversation(a, "rpc", name, AGENT_STATE_LABEL[state], event.currentTarget)}
                 leading={<AgentTile kind={a.agent ?? name} state={state} />}
                 leadingSize="tile"
-                // Ellipsis needs a shrinkable text child, not anonymous flex text.
-                title={<span title={name} className="block min-w-0 truncate font-medium">{agentDisplayName(name)}</span>}
-                subtitle={agentMeta(state, a.durationMs !== undefined ? formatDuration(a.durationMs) : a.createdAt ? formatAgo(a.createdAt) : undefined, line)}
+                title={<AgentTitle name={name} role={a.agent} />}
+                subtitle={line || undefined}
+                trailing={<AgentTrailing state={state} time={time} detail={detail} />}
+                chevron
               />
               {canControl ? (
-                // Indented to the title: 4px margin + 12px pad + 36px tile + 12px gap.
-                <div className="flex gap-1.5 pb-2 pl-16 pr-4">
+                <div className={cn("flex gap-1.5 pb-2.5 pr-4", isCard ? "border-t border-hairline/70 pt-2 pl-4" : "pl-16")}>
                   {isSteering ? (
                     <div className="flex flex-1 items-center gap-1.5">
                       <Input
@@ -895,7 +974,7 @@ function AgentsPanel({
   return (
     <div data-testid="agents-tab" className="flex min-h-0 flex-1 flex-col">
       {activeConversation && conversationState ? (
-        <div className="flex min-h-12 shrink-0 items-center gap-2 border-b border-hairline pr-4">
+        <div className="flex min-h-11 shrink-0 items-center gap-1.5 border-b border-hairline px-1.5 py-1">
           <Button ref={backRef} type="button" variant="ghost" size="icon" onClick={backToAgents} aria-label="Back to agents">
             <ArrowLeftIcon className="size-5" aria-hidden />
           </Button>
@@ -906,6 +985,21 @@ function AgentsPanel({
               {AGENT_STATE_LABEL[conversationState]} · Read only
             </span>
           </span>
+          {onPrepareResponse ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={prepareResponse}
+              disabled={activeConversation.source === "desktop" && !activeConversation.connectionId}
+              data-testid="agent-prepare-response"
+              aria-label="Discuss in main chat"
+              title="Discuss in main chat"
+              className="shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+            >
+              <CornerUpLeftIcon className="size-[18px]" aria-hidden />
+            </Button>
+          ) : null}
         </div>
       ) : null}
       <ScrollArea className="min-h-0 flex-1">
@@ -922,6 +1016,7 @@ function AgentsPanel({
               selection={activeConversation}
               readerRef={readerRef}
               onBackToAgents={backToAgents}
+              onRunInfo={onRunInfo}
               onMessages={activeConversation.source === "file" ? (messages) => {
                 const outcome = agentOutcome(messages);
                 const id = activeConversation.id;
@@ -936,8 +1031,14 @@ function AgentsPanel({
           ) : null}
         </div>
       </ScrollArea>
-      {activeConversation && (onPrepareResponse || activeConversation.source === "desktop") ? (
-        <div className="flex shrink-0 flex-col gap-2 border-t border-hairline px-4 pb-[max(env(safe-area-inset-bottom),12px)] pt-3">
+      {activeConversation && (replyTarget || prepareError || (activeConversation.source === "desktop" && !activeConversation.connectionId)) ? (
+        <div className="flex shrink-0 flex-col gap-1.5 px-3 pb-[max(env(safe-area-inset-bottom),0.5rem)] pt-1.5 empty:hidden">
+          {activeConversation.source === "desktop" && !activeConversation.connectionId ? (
+            <Notice tone="warning" action={loading ? undefined : { label: "Back to agents", onClick: backToAgents }}>
+              {loading ? "Waiting for your computer…" : "Couldn’t identify this agent on your computer."}
+            </Notice>
+          ) : null}
+          {prepareError ? <Notice tone="danger" action={errorRecoveryAction(prepareError) ?? { label: "Back to agents", onClick: backToAgents }}>{prepareError}</Notice> : null}
           {replyTarget ? <DesktopAgentReply
             key={JSON.stringify([listVisit.sourceKey, sessionPath, replyTarget])}
             sessionPath={sessionPath}
@@ -945,14 +1046,8 @@ function AgentsPanel({
             name={conversationName ?? activeConversation.name}
             isCurrent={replyIsCurrent}
             onBackToAgents={backToAgents}
-          /> : activeConversation.source === "desktop" ? <p className="text-meta text-muted-foreground" data-testid="desktop-agent-reply-unavailable">Direct reply is unavailable for this agent or connection. Stopped work is never restarted automatically.</p> : null}
-          {activeConversation.source === "desktop" && !activeConversation.connectionId ? (
-            <Notice tone="warning" action={loading ? undefined : { label: "Back to agents", onClick: backToAgents }}>
-              {loading ? "Waiting for your computer…" : "Couldn’t identify this agent on your computer."}
-            </Notice>
-          ) : null}
-          {prepareError ? <Notice tone="danger" action={errorRecoveryAction(prepareError) ?? { label: "Back to agents", onClick: backToAgents }}>{prepareError}</Notice> : null}
-          {onPrepareResponse ? <Button type="button" variant={replyTarget ? "secondary" : "primary"} className="w-full" onClick={prepareResponse} disabled={activeConversation.source === "desktop" && !activeConversation.connectionId} data-testid="agent-prepare-response">Discuss in main chat</Button> : null}
+            readout={readout}
+          /> : null}
         </div>
       ) : null}
     </div>

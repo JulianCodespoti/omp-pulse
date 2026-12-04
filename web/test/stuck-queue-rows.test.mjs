@@ -85,6 +85,17 @@ test('a delivered message the transcript window has scrolled past stops waiting 
   assert.equal(ids(loaded, held), 'c', 'a message omp is holding stays out of the outbox rows too');
 });
 
+test('a taken follow-up does not consume the only receipt for an unconfirmed send', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const sent = entry('own', 'running', { text: 'Continue' });
+  const queue = { steering: [], followUp: ['Continue'], liveSteered: 0, followUpIds: ['taken-older'] };
+  const ids = queued => Array.from(dom.window.fixture.projectPendingIntents(
+    [], [sent], path, 'scope', {}, 'native', queued, 0,
+  ).pending, e => e.commandId).join(',');
+  assert.equal(ids(queue), 'own');
+  assert.equal(ids({ ...queue, followUpIds: ['held-current'] }), '');
+});
+
 async function mountBar(t, entries) {
   const dom = createDomFixture(code), w = dom.window, f = w.fixture;
   w.Element.prototype.getAnimations = () => [];

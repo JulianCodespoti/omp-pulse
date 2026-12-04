@@ -116,14 +116,14 @@ export function NoticePill({
       {...data}
       onClick={tap}
       className={cn(
-        "relative flex min-h-12 w-fit max-w-[min(100%,calc(100vw-2rem))] min-w-0 items-center gap-3 overflow-hidden rounded-xl bg-surface-2 py-2 pl-2.5 text-foreground shadow-[var(--shadow-float)]",
+        "relative flex min-h-12 w-fit max-w-[min(100%,calc(100vw-2rem))] min-w-0 items-center gap-3 overflow-hidden rounded-xl glass-toast py-2 pl-2.5 text-foreground",
         action || onDismiss ? "pr-2" : "pr-3",
         interactive && "cursor-pointer",
         className,
       )}
     >
       <span aria-hidden className={cn("flex size-7 shrink-0 items-center justify-center rounded-full", chip)}>
-        {Glyph === "spinner" ? <Spinner size={16} label={null} /> : <Glyph className="size-4" strokeWidth={2} />}
+        {Glyph === "spinner" ? <Spinner size={16} label={null} /> : <Glyph className="size-4" />}
       </span>
       <div className="min-w-0 flex-1">
         {title ? <div className="truncate text-ui font-medium text-foreground">{title}</div> : null}

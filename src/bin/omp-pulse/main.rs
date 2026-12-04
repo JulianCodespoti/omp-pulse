@@ -752,6 +752,17 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         omp_bin = %cfg.omp_bin.display(),
         "omp-pulse starting"
     );
+    if cfg.sessions_root == cfg.paths.sessions_root
+        && let Some(omp_root) = cfg.paths.omp_sessions_other_than(&cfg.sessions_root)
+    {
+        warn!(
+            sessions_root = %cfg.sessions_root.display(),
+            omp_sessions_root = %omp_root.display(),
+            "keeping the earlier omp-pulse sessions folder so its chats remain available; \
+             this daemon does not show sessions from omp's own folder. \
+             Set sessions_root in config.toml to follow omp instead."
+        );
+    }
     if !loopback {
         warn!(
             bind = %addr,

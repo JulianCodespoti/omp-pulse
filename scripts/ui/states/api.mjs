@@ -183,7 +183,11 @@ export function recipeApi(page, env, net) {
     /** Call the real notice module in either Vite or the embedded build; never pin a generated export alias. */
     async toast({ message, tone = "info", title, open, dismissible }) {
       await page.evaluate(async ({ message, tone, title, open, dismissible }) => {
-        const embedded = performance.getEntriesByType("resource").find((r) => /\/Notices-[^/]+\.js$/.test(r.name))?.name;
+        const resources = performance.getEntriesByType("resource");
+        const embedded = (
+          resources.find((r) => /\/Notices-[^/]+\.js$/.test(r.name)) ??
+          resources.find((r) => /\/index-[^/]+\.js$/.test(r.name))
+        )?.name;
         const module = await import(embedded ?? "/src/app/Notices.tsx");
         const showToast = module.showToast ?? Object.values(module).find((value) =>
           typeof value === "function" && /performance\.now\(\)/.test(String(value)) && /durationMs/.test(String(value)));

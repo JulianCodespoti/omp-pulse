@@ -18,4 +18,5 @@ test('a command that has not streamed yet reads as one phrase, and one that has 
   const { liveStepLabel } = dom.window.fixture;
   assert.equal(liveStepLabel(call({})), 'Running a command');
   assert.equal(liveStepLabel(call({ command: 'uptime' })), 'Running uptime');
+  assert.equal(liveStepLabel(call({ command: 'npx tsc -p .' }, { intent: 'Building with tsc' })), 'Building with tsc');
 });

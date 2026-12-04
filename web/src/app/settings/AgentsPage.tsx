@@ -145,7 +145,7 @@ function AgentSettings({ api, access, target, onBusyChange, onRetryAccess }: {
                     {agent.disabled || agent.disabledSource ? <span className={agent.disabled ? "block text-warning" : "block"}>{agent.disabled ? "Off" : "On"} · {scopeLabel(agent.disabledSource ?? "default")}</span> : null}
                   </>
                 )}
-                trailing={<span className="rounded-full bg-surface-2 px-2 py-0.5 text-caption">{DEFINITION_SOURCE[agent.source]}</span>}
+                trailing={<span className="rounded-full bg-surface-2 px-2 py-0.5 text-meta">{DEFINITION_SOURCE[agent.source]}</span>}
                 chevron={canEdit(agent)}
                 onClick={canEdit(agent) ? () => setEditing({ kind: "agent", agent }) : undefined}
               />

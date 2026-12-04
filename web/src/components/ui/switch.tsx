@@ -3,6 +3,7 @@
 import { Switch as SwitchPrimitive } from "@base-ui/react/switch"
 
 import { cn } from "@/lib/utils"
+import { haptic } from "@/platform/haptic"
 
 /**
  * Material 3 switch: a 52×32dp track whose thumb grows from 16dp (off) to
@@ -17,11 +18,16 @@ import { cn } from "@/lib/utils"
  */
 function Switch({
   className,
+  onCheckedChange,
   ...props
 }: SwitchPrimitive.Root.Props) {
   return (
     <SwitchPrimitive.Root
       data-slot="switch"
+      onCheckedChange={(checked, eventDetails) => {
+        haptic("selection")
+        onCheckedChange?.(checked, eventDetails)
+      }}
       className={cn(
         "peer group/switch relative inline-flex h-[32px] w-[52px] shrink-0 items-center rounded-full border-2 border-transparent transition-[background-color,border-color,box-shadow] duration-[var(--dur-control)] ease-[var(--ease-control)] outline-none group-has-[:focus-visible]/field-label:border-transparent group-has-[:focus-visible]/field-label:ring-0 after:absolute after:-inset-x-1 after:-inset-y-[8px] focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-danger aria-invalid:ring-3 aria-invalid:ring-danger/20 dark:aria-invalid:border-danger/50 dark:aria-invalid:ring-danger/40 data-checked:bg-[var(--switch-on)] data-unchecked:border-control data-unchecked:bg-surface-1 data-disabled:cursor-not-allowed data-disabled:opacity-50",
         className

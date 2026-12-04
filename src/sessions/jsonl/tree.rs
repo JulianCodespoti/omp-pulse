@@ -224,9 +224,9 @@ struct AskDecision {
     questions: Option<String>,
 }
 
-/// OMP 18.10.4 late usage keeps its initiating parent but may capture another
-/// active leaf. Keep null distinct from an absent/malformed marker, and retain
-/// only the newest self-selecting entry for dangling-marker recovery.
+/// An off-branch entry (late usage or a routed background result) keeps its
+/// original parent but records the actual active leaf in `activeLeafId`.
+/// Keep null distinct from an absent or invalid marker.
 #[derive(Default)]
 pub(crate) struct ActiveLeafSelection {
     selected: Option<String>,
@@ -243,14 +243,10 @@ fn is_session_entry(value: &Value) -> bool {
 
 impl ActiveLeafSelection {
     pub(crate) fn observe(&mut self, id: &str, value: &Value) {
-        let captured = if value.get("type").and_then(Value::as_str) == Some("model_usage") {
-            match value.get("activeLeafId") {
-                Some(Value::String(target)) => Some(Some(target.as_str())),
-                Some(Value::Null) => Some(None),
-                _ => None,
-            }
-        } else {
-            None
+        let captured = match value.get("activeLeafId") {
+            Some(Value::String(target)) => Some(Some(target.as_str())),
+            Some(Value::Null) => Some(None),
+            _ => None,
         };
         self.captured = captured.is_some();
         self.selected = captured.unwrap_or(Some(id)).map(str::to_string);
@@ -367,27 +363,35 @@ fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
                         continue;
                     }
                     if let Some(call_id) = part.get("id").and_then(Value::as_str) {
-                        let text = match part
-                            .pointer("/arguments/questions")
-                            .and_then(Value::as_array)
+                        let text = if let Some(html) =
+                            part.get("arguments").and_then(super::tail::ask_html)
                         {
-                            Some(questions) => questions
-                                .iter()
+                            let form = super::ask_form::parse(html);
+                            let mut text = if form.questions.is_empty() {
+                                form.fallback_question.unwrap_or_else(|| {
+                                    super::tail::FORM_FALLBACK_QUESTION.to_owned()
+                                })
+                            } else {
+                                form.questions
+                                    .into_iter()
+                                    .map(|q| q.question)
+                                    .collect::<Vec<_>>()
+                                    .join("\n")
+                            };
+                            if let Some((at, _)) =
+                                text.char_indices().nth(super::tail::MAX_QUESTION)
+                            {
+                                text.truncate(at);
+                            }
+                            text
+                        } else {
+                            part.pointer("/arguments/questions")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
                                 .filter_map(|q| q.get("question").and_then(Value::as_str))
                                 .collect::<Vec<_>>()
-                                .join("\n"),
-                            // omp 18.18 sends the questions as an `html` form.
-                            None => part
-                                .pointer("/arguments/html")
-                                .and_then(Value::as_str)
-                                .map(|html| {
-                                    super::ask_form::questions(html)
-                                        .iter()
-                                        .map(|q| q.question.as_str())
-                                        .collect::<Vec<_>>()
-                                        .join("\n")
-                                })
-                                .unwrap_or_default(),
+                                .join("\n")
                         };
                         if !text.trim().is_empty() {
                             calls.insert(call_id.to_string(), text);
@@ -529,7 +533,7 @@ fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
             if let Some(calls) = ask_calls.get(id) {
                 if let Some(text) = calls.get(&ask.tool_call_id) {
                     // The call proves the decision is on this branch; a form's
-                    // result names every field, where its HTML gave only one.
+                    // recorded answers supply names from the actual dialog.
                     entry.text = Some(ask.questions.clone().unwrap_or_else(|| text.clone()));
                     user_turns.insert(entry.id.clone(), index);
                 }
@@ -880,7 +884,7 @@ mod tests {
         let call = serde_json::json!({
             "type":"message", "id":"call", "parentId":"u",
             "message":{"role":"assistant","content":[{"type":"toolCall","id":"f","name":"ask",
-                "arguments":{"html":"<form><fieldset><legend>Which database?</legend><label><input type=\"radio\" name=\"db\" value=\"pg\" checked> Postgres</label></fieldset><label>Notes <input name=\"notes\"></label></form>"}}]}
+                "arguments":"<form><p>Storage setup</p><fieldset><legend>Which database?</legend><label><input type=\"radio\" name=\"db\" value=\"pg\" checked> Postgres</label></fieldset><label>Notes <input name=\"notes\"></label></form>"}]}
         })
         .to_string();
         let answered = serde_json::json!({

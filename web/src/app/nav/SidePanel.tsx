@@ -6,7 +6,15 @@ import { Dialog, DialogPortal } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 
 import { prefersReducedMotion } from "../../platform/appearance";
-import { drawerTarget, releaseVelocity, springFrames } from "./drawer-motion";
+import {
+  NOVA_BG_SCALE,
+  NOVA_CONTENT_SHIFT,
+  drawerTarget,
+  novaDrawerTarget,
+  novaSpringFrames,
+  releaseVelocity,
+  springFrames,
+} from "./drawer-motion";
 
 // A drawer that slides in from the left (the session switcher,
 // min(85vw, 360px)) or the right (the workspace, wider), with the chat still
@@ -88,6 +96,9 @@ export function SidePanel({
   size = SWITCHER_SIZE,
   keepMounted = false,
   push,
+  background,
+  variant = "drawer",
+  expanded = false,
   children,
 }: {
   open: boolean;
@@ -104,8 +115,15 @@ export function SidePanel({
   keepMounted?: boolean;
   /** A screen to slide and shrink with the drawer instead of leaving it still under a dark scrim. */
   push?: RefObject<HTMLElement | null>;
+  /** A screen to scale in place behind a ChatGPT NovaSidebar frosted-glass overlay (e8a.java: 1 -> 0.95). */
+  background?: RefObject<HTMLElement | null>;
+  /** "nova" ports ChatGPT 1.2026.328's NovaSidebar (m571/j7m1/c571): critically-damped k=440 spring, full-screen progressive blur, 150dp content glide + 8dp unblur. */
+  variant?: "drawer" | "nova";
+  /** Expand a NovaSidebar to full viewport width (ChatGPT's r871.Fullscreen anchor, e.g. while searching). */
+  expanded?: boolean;
   children: ReactNode;
 }): JSX.Element {
+  const nova = variant === "nova";
   const popupRef = useRef<HTMLDivElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
   const shadeRef = useRef<HTMLDivElement | null>(null);
@@ -137,7 +155,10 @@ export function SidePanel({
     onOpenChangeRef.current = onOpenChange;
   });
 
-  const width = useCallback(() => Math.max(1, Math.min(window.innerWidth * size.vw, size.max)), [size.vw, size.max]);
+  const width = useCallback(
+    () => (nova ? Math.max(1, Math.min(window.innerWidth, 320)) : Math.max(1, Math.min(window.innerWidth * size.vw, size.max))),
+    [nova, size.vw, size.max],
+  );
   const sign = side === "left" ? -1 : 1;
 
   // The pushed screen's styles at open fraction `p` (0 closed, 1 open). Inline
@@ -148,16 +169,41 @@ export function SidePanel({
     scale: String(1 - PUSH_SCALE * p),
   }), [sign, width]);
 
+  // ChatGPT NovaSidebar content transform at open fraction `p` (j7m1.java nur0 + our0.java):
+  // glides across min(w, 150px) while fading 0 -> 1. Kept strictly to GPU-composited
+  // properties (translate + opacity; no per-frame filter blur) so opening stays locked at 60/120fps.
+  const novaPanelAt = useCallback((p: number, w: number): Keyframe => {
+    const clamped = Math.min(1, Math.max(0, p));
+    const shift = Math.min(w, NOVA_CONTENT_SHIFT) * (1 - clamped);
+    return {
+      translate: `${sign * shift}px 0`,
+      opacity: String(clamped),
+    };
+  }, [sign]);
+
   // Apply `motion` to the panel and scrim; null clears the inline motion so the
   // class list's rest position owns it again.
   const paint = useCallback(() => {
     raf.current = 0;
     const m = motion.current;
-    const p = m === null ? (shown.current ? 1 : 0) : 1 - m / width();
+    const w = width();
+    const p = m === null ? (shown.current ? 1 : 0) : Math.min(1, Math.max(0, 1 - m / w));
     const panel = popupRef.current?.style;
     if (panel) {
-      panel.translate = m === null ? "" : `${sign * m}px 0`;
-      panel.scale = m === null || !push ? "" : String(1 - PUSH_SCALE * (1 - Math.min(1, p)));
+      if (nova) {
+        if (m === null) {
+          panel.translate = "";
+          panel.opacity = "";
+        } else {
+          const shift = Math.min(w, NOVA_CONTENT_SHIFT) * (1 - p);
+          panel.translate = `${sign * shift}px 0`;
+          panel.opacity = String(p);
+        }
+        panel.scale = "";
+      } else {
+        panel.translate = m === null ? "" : `${sign * m}px 0`;
+        panel.scale = m === null || !push ? "" : String(1 - PUSH_SCALE * (1 - Math.min(1, p)));
+      }
     }
     const scrim = backdropRef.current?.style;
     if (scrim) scrim.opacity = m === null ? "" : String(p);
@@ -168,9 +214,19 @@ export function SidePanel({
       const at = pushAt(p);
       screen.translate = p > 0 ? String(at.translate) : "";
       screen.scale = p > 0 ? String(at.scale) : "";
-      screen.willChange = p > 0 ? "translate, scale" : "";
+      // Only promote the full transcript tree to its own GPU layer while moving;
+      // keeping will-change pinned while a drawer rests open holds a huge texture.
+      screen.willChange = m !== null || flight.current.length > 0 ? "translate, scale" : "";
     }
-  }, [sign, width, push, pushAt]);
+    // ChatGPT NovaSidebar (c571.f + e8a.java case 12): background screen scales
+    // in place 1 -> 0.95 on the GPU compositor while `.nova-scrim` handles the
+    // frosted backdrop blur — avoiding a second per-frame filter pass over the transcript.
+    const bg = background?.current?.style;
+    if (bg) {
+      bg.scale = p > 0 ? String(1 - NOVA_BG_SCALE * p) : "";
+      bg.willChange = m !== null || flight.current.length > 0 ? "scale" : "";
+    }
+  }, [sign, width, push, pushAt, background, nova]);
 
   const stop = useCallback(() => {
     for (const animation of flight.current) animation.cancel();
@@ -221,9 +277,17 @@ export function SidePanel({
   // `rest` when nothing has moved it.
   const position = useCallback((rest: number) => {
     const popup = popupRef.current;
-    if (popup && flight.current.length) return Math.abs(parseFloat(getComputedStyle(popup).translate)) || 0;
+    if (popup && flight.current.length) {
+      const tx = Math.abs(parseFloat(getComputedStyle(popup).translate)) || 0;
+      if (nova) {
+        const w = width();
+        const shift = Math.max(1, Math.min(w, NOVA_CONTENT_SHIFT));
+        return Math.min(w, (tx / shift) * w);
+      }
+      return tx;
+    }
     return motion.current ?? rest;
-  }, []);
+  }, [nova, width]);
 
   // Spring to `to` (0 open, width closed) from wherever the panel is, seeded
   // with `velocity` (px/ms toward closed) so a flick carries on without a stall.
@@ -253,20 +317,30 @@ export function SidePanel({
     }
     motion.current = from;
     paint();
-    const frames = springFrames(from, to, velocity);
+    const frames = nova ? novaSpringFrames(from, to, velocity) : springFrames(from, to, velocity);
     const total = frames[frames.length - 1].ms;
     const w = width();
-    const play = (el: HTMLElement | null | undefined, at: (x: number) => Keyframe) =>
-      el?.animate(frames.map((f) => ({ ...at(f.x), offset: f.ms / total })), { duration: total, fill: "forwards" });
+    const play = (el: HTMLElement | null | undefined, at: (x: number, isLast: boolean) => Keyframe) =>
+      el?.animate(frames.map((f, idx) => ({ ...at(f.x, idx === frames.length - 1), offset: f.ms / total })), { duration: total, fill: "forwards" });
     const frac = (x: number) => 1 - x / w;
     const animations = [
-      play(popup, (x) => ({
-        translate: `${sign * x}px 0`,
-        ...(push ? { scale: String(1 - PUSH_SCALE * (1 - Math.min(1, frac(x)))) } : {}),
-      })),
+      play(popup, (x) =>
+        nova
+          ? novaPanelAt(frac(x), w)
+          : {
+              translate: `${sign * x}px 0`,
+              ...(push ? { scale: String(1 - PUSH_SCALE * (1 - Math.min(1, frac(x)))) } : {}),
+            },
+      ),
       play(backdropRef.current, (x) => ({ opacity: Math.min(1, Math.max(0, frac(x))) })),
       play(shadeRef.current, (x) => ({ opacity: PANEL_SHADE * Math.min(1, Math.max(0, 1 - frac(x))) })),
       play(push?.current, (x) => pushAt(Math.max(0, frac(x)))),
+      play(background?.current, (x) => {
+        const clamped = Math.min(1, Math.max(0, frac(x)));
+        return {
+          scale: String(1 - NOVA_BG_SCALE * clamped),
+        };
+      }),
     ].filter((animation): animation is Animation => !!animation);
     flight.current = animations;
     animations[0].onfinish = () => {
@@ -276,7 +350,7 @@ export function SidePanel({
       rest();
       if (mode === "abort") reveal(false);
     };
-  }, [paint, position, stop, rest, reveal, sign, width, push, pushAt]);
+  }, [paint, position, stop, rest, reveal, sign, width, push, pushAt, background, nova, novaPanelAt]);
 
   useLayoutEffect(() => {
     if (open === shown.current) return;
@@ -327,7 +401,9 @@ export function SidePanel({
       if (event.touches.length !== 1) return;
       const touch = event.touches[0];
       if (openRef.current) {
-        if (!popupRef.current?.contains(event.target as Node)) return;
+        const hitPanel = popupRef.current?.contains(event.target as Node);
+        const hitNovaBackdrop = nova && backdropRef.current?.contains(event.target as Node);
+        if (!hitPanel && !hitNovaBackdrop) return;
         begin({ kind: "close", startX: touch.clientX, startY: touch.clientY, claimed: false, samples: [] }, event.target);
         return;
       }
@@ -404,7 +480,7 @@ export function SidePanel({
       if (!g?.claimed) return;
       // Panel offset grows toward closed, which is closeSign along x.
       const velocity = releaseVelocity(g.samples, performance.now()) * closeSign;
-      const to = drawerTarget(motion.current ?? 0, width(), velocity);
+      const to = (nova ? novaDrawerTarget : drawerTarget)(motion.current ?? 0, width(), velocity);
       if (g.deferred) {
         if (to === 0) {
           settle(0, velocity, "enter");
@@ -421,7 +497,7 @@ export function SidePanel({
       document.removeEventListener("touchstart", onStart);
       release();
     };
-  }, [settle, width, side, paint, position, stop, reveal, cancelCommit, commitLater]);
+  }, [settle, width, side, paint, position, stop, reveal, cancelCommit, commitLater, nova]);
 
   const back = {
     onProgress: (progress: number) => {
@@ -441,11 +517,15 @@ export function SidePanel({
   // dark band between the chat and the panel.) No hairline ring: the panel
   // is set apart by its shadow and rounded edge, not a border.
   const bleed = `${sign * 24}px 0 0 0 var(--color-${side === "left" ? "surface-1" : "background"})`;
-  const panelStyle: CSSProperties = {
-    width: `min(${size.vw * 100}vw, ${size.max}px)`,
-    // Pushing, the screen abuts the panel and the veil sets it apart; a shadow would only smudge its edge.
-    boxShadow: push ? bleed : `0 0 48px -8px oklch(0 0 0 / 0.6), ${bleed}`,
-  };
+  const panelStyle: CSSProperties = nova
+    ? {
+        width: "100vw",
+      }
+    : {
+        width: `min(${size.vw * 100}vw, ${size.max}px)`,
+        // Pushing, the screen abuts the panel and the veil sets it apart; a shadow would only smudge its edge.
+        boxShadow: push ? bleed : `0 0 48px -8px oklch(0 0 0 / 0.6), ${bleed}`,
+      };
 
   const setPopup = useCallback((node: HTMLDivElement | null) => {
     popupRef.current = node;
@@ -487,8 +567,8 @@ export function SidePanel({
         <DialogPrimitive.Backdrop
           className={cn(
             "fixed inset-0 z-overlay will-change-[opacity] data-starting-style:opacity-0 data-ending-style:opacity-0",
-            // Pushing, DeepSeek's veil: a faint lift in the drawer's light, not a black scrim.
-            push ? "bg-[oklch(1_0_0/0.06)]" : "bg-[oklch(0_0_0/0.38)]",
+            // NovaSidebar: full-screen 40% frosted wash + progressive blur; pushing: DeepSeek veil; overlay: soft scrim.
+            nova ? "nova-scrim" : push ? "bg-foreground/[0.06]" : "glass-scrim",
           )}
           ref={setBackdrop}
         />
@@ -496,21 +576,25 @@ export function SidePanel({
           ref={setPopup}
           aria-label={label}
           data-testid={testId}
+          data-variant={variant}
           initialFocus={popupRef}
           tabIndex={-1}
           className={cn(
-            // The left drawer is ChatGPT's #212121 sheet over the black chat.
-            "fixed inset-y-0 z-overlay flex flex-col overflow-hidden outline-none touch-pan-y will-change-[translate,scale]",
-            side === "left" ? "bg-surface-1" : "bg-background",
-            "pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]",
-            side === "left"
-              ? cn("left-0 pl-[env(safe-area-inset-left)] data-starting-style:-translate-x-full data-ending-style:-translate-x-full", push ? "border-r border-border" : "rounded-r-xl")
-              : cn("right-0 pr-[env(safe-area-inset-right)] data-starting-style:translate-x-full data-ending-style:translate-x-full", push ? "border-l border-border" : "rounded-l-xl"),
+            "fixed inset-y-0 z-overlay flex flex-col overflow-hidden [contain:layout_paint] outline-none touch-pan-y",
+            nova
+              ? "inset-x-0 bg-transparent pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)] will-change-[translate,opacity] data-starting-style:-translate-x-[150px] data-starting-style:opacity-0 data-ending-style:-translate-x-[150px] data-ending-style:opacity-0"
+              : cn(
+                  "will-change-[translate,scale] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]",
+                  side === "left" ? "glass-drawer" : "bg-background",
+                  side === "left"
+                    ? cn("left-0 pl-[env(safe-area-inset-left)] data-starting-style:-translate-x-full data-ending-style:-translate-x-full", push ? "border-r border-hairline" : "rounded-r-[24px] border-r border-border-subtle")
+                    : cn("right-0 pr-[env(safe-area-inset-right)] data-starting-style:translate-x-full data-ending-style:translate-x-full", push ? "border-l border-hairline" : "rounded-l-xl"),
+                ),
           )}
           style={panelStyle}
         >
           {children}
-          {push && <div ref={shadeRef} aria-hidden className="pointer-events-none absolute inset-0 bg-black opacity-0 will-change-[opacity]" />}
+          {push && !nova && <div ref={shadeRef} aria-hidden className="pointer-events-none absolute inset-0 bg-black opacity-0 will-change-[opacity]" />}
         </DialogPrimitive.Popup>
       </DialogPortal>
     </Dialog>

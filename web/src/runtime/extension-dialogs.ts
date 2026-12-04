@@ -66,6 +66,15 @@ export interface ExtensionAskQuestion {
   multi: boolean;
   /** Index into `options` the agent recommends. */
   recommended?: number;
+  /** Native form controls projected by the daemon; absent on older asks. */
+  form?: {
+    required: boolean;
+    allowCustom: boolean;
+    initialSelection?: readonly string[];
+    initialText?: string;
+    secret?: true;
+    multiline?: true;
+  };
 }
 
 export interface ExtensionDialog {
@@ -147,6 +156,32 @@ function parseOptions(raw: unknown, details?: unknown): ExtensionDialogOption[] 
   return out;
 }
 
+function parseFormQuestion(raw: unknown, options: readonly ExtensionDialogOption[], multi: boolean): ExtensionAskQuestion["form"] {
+  const form = record(raw);
+  if (!form) return undefined;
+  const allowCustom = form.allowCustom === true;
+  const secret = form.secret === true;
+  const initialText = allowCustom && !secret && options.length === 0 ? text(form.initialText) : undefined;
+  let initialSelection: string[] | undefined;
+  if (Array.isArray(form.initialOptions)) {
+    for (const index of form.initialOptions) {
+      if (typeof index !== "number" || !Number.isInteger(index)) continue;
+      const option = options[index];
+      if (!option || initialSelection?.includes(option.label)) continue;
+      (initialSelection ??= []).push(option.label);
+      if (!multi) break;
+    }
+  }
+  return {
+    required: form.required === true,
+    allowCustom,
+    ...(initialSelection ? { initialSelection } : {}),
+    ...(initialText !== undefined ? { initialText } : {}),
+    ...(secret ? { secret: true } : {}),
+    ...(!secret && form.multiline === true ? { multiline: true } : {}),
+  };
+}
+
 function parseQuestions(raw: unknown): ExtensionAskQuestion[] {
   if (!Array.isArray(raw)) return [];
   const out: ExtensionAskQuestion[] = [];
@@ -159,13 +194,16 @@ function parseQuestions(raw: unknown): ExtensionAskQuestion[] {
     const recommended = typeof obj.recommended === "number" && Number.isInteger(obj.recommended)
       && obj.recommended >= 0 && obj.recommended < options.length ? obj.recommended : undefined;
     const header = text(obj.header)?.trim();
+    const multi = obj.multi === true;
+    const form = parseFormQuestion(obj.form, options, multi);
     out.push({
       id,
       question,
       ...(header ? { header } : {}),
       options,
-      multi: obj.multi === true,
+      multi,
       ...(recommended !== undefined ? { recommended } : {}),
+      ...(form ? { form } : {}),
     });
   }
   return out;
@@ -311,9 +349,22 @@ export interface AskDraft {
   custom: Readonly<Record<string, string>>;
 }
 
+const NO_ASK_SELECTION: readonly string[] = [];
+
+export function askPickedOptions(question: ExtensionAskQuestion, draft: AskDraft): readonly string[] {
+  if (Object.hasOwn(draft.selected, question.id)) return draft.selected[question.id]!;
+  return question.form?.initialSelection ?? NO_ASK_SELECTION;
+}
+
+export function askCustomText(question: ExtensionAskQuestion, draft: AskDraft): string {
+  if (question.form?.allowCustom === false) return "";
+  if (Object.hasOwn(draft.custom, question.id)) return draft.custom[question.id]!;
+  return question.form?.initialText ?? "";
+}
+
 /** Toggle one option: single-select replaces the pick and clears typed text. */
 export function toggleAskOption(draft: AskDraft, question: ExtensionAskQuestion, label: string): AskDraft {
-  const current = draft.selected[question.id] ?? [];
+  const current = askPickedOptions(question, draft);
   if (!question.multi) {
     const nextSelected = current.length === 1 && current[0] === label ? [] : [label];
     return { selected: { ...draft.selected, [question.id]: nextSelected }, custom: { ...draft.custom, [question.id]: "" } };
@@ -336,28 +387,44 @@ export function askUseOther(draft: AskDraft, question: ExtensionAskQuestion): As
   return question.multi ? draft : { ...draft, selected: { ...draft.selected, [question.id]: [] } };
 }
 
-/**
- * What the phone will send for one question, in words: the picked options and
- * then the typed text (typed text replaces the pick on a single-choice
- * question, as `askResponse` does). Null when nothing valid is chosen; a pick
- * that is no longer among the options does not count.
- */
+function askSubmittedText(question: ExtensionAskQuestion, draft: AskDraft): string {
+  const value = askCustomText(question, draft);
+  // Form text controls keep what was entered; an Other choice (or an older
+  // ask's custom answer) is still read as a choice label.
+  return question.form && question.options.length === 0 ? value : value.trim();
+}
+
+function askOptionExists(question: ExtensionAskQuestion, label: string): boolean {
+  return question.options.some((option) => option.label === label);
+}
+
+function askSubmittedOptions(question: ExtensionAskQuestion, draft: AskDraft, custom: string): string[] {
+  const selected: string[] = [];
+  if (!question.multi && custom) return selected;
+  for (const label of askPickedOptions(question, draft)) {
+    if (!askOptionExists(question, label)) continue;
+    selected.push(label);
+    if (!question.multi) break;
+  }
+  return selected;
+}
+
+/** The picks and typed answer shown for review, without revealing a secret. */
 export function askAnswerSummary(question: ExtensionAskQuestion, draft: AskDraft): string | null {
-  const labels = new Set(question.options.map((option) => option.label));
-  const custom = draft.custom[question.id]?.trim();
-  const picked = (draft.selected[question.id] ?? []).filter((label) => labels.has(label));
-  const parts = [...(question.multi || !custom ? picked : []), ...(custom ? [custom] : [])];
+  const custom = askSubmittedText(question, draft);
+  const parts = askSubmittedOptions(question, draft, custom);
+  if (custom) parts.push(question.form?.secret ? "••••••" : custom);
   return parts.length ? parts.join(", ") : null;
 }
 
 /** True once an option is picked or text is typed. */
 export function askQuestionAnswered(question: ExtensionAskQuestion, draft: AskDraft): boolean {
-  return askAnswerSummary(question, draft) !== null;
+  return !!askCustomText(question, draft).trim() || askPickedOptions(question, draft).some((label) => askOptionExists(question, label));
 }
 
-/** Multi-select permits none; single-choice still needs an answer. */
+/** Legacy asks require a single answer; projected controls declare their own rules. */
 export function askQuestionNeedsAnswer(question: ExtensionAskQuestion, draft: AskDraft): boolean {
-  return !question.multi && !askQuestionAnswered(question, draft);
+  return (question.form?.required ?? !question.multi) && !askQuestionAnswered(question, draft);
 }
 
 /** Every question that requires an answer has one. */
@@ -369,10 +436,8 @@ export function askDraftComplete(dialog: ExtensionDialog, draft: AskDraft): bool
 export function askResponse(dialog: ExtensionDialog, draft: AskDraft): ExtensionDialogResponse {
   return {
     answers: (dialog.questions ?? []).map((question) => {
-      const labels = new Set(question.options.map((option) => option.label));
-      const custom = draft.custom[question.id]?.trim();
-      const selected = (draft.selected[question.id] ?? []).filter((label) => labels.has(label));
-      const selectedOptions = question.multi ? selected : custom ? [] : selected.slice(0, 1);
+      const custom = askSubmittedText(question, draft);
+      const selectedOptions = askSubmittedOptions(question, draft, custom);
       return custom ? { id: question.id, selectedOptions, customInput: custom } : { id: question.id, selectedOptions };
     }),
   };

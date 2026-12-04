@@ -61,6 +61,7 @@ import { ChatMessageRow, foldTurnWork, FoldedSteps, longTurnRuns, planStepFolds,
 import { EmptyChatHero } from "./chat/EmptyChatHero";
 import { TurnWorkChip } from "./chat/TurnWorkChip";
 import { TrackStrip } from "./chat/TrackStrip";
+import { ActiveAgentsPill } from "./chat/ActiveAgentsPill";
 import { CompactPill, useCompactOffer, useCompaction } from "./chat/CompactPill";
 import { useLiveTurn } from "./chat/TurnStatus";
 import { Composer, type ComposerDraftActions } from "./composer/Composer";
@@ -92,7 +93,8 @@ import { pendingQuickQuestion, type PendingAsk } from "./parts/run-summary";
 import { selectActiveAgentCount, selectBackgroundWork, selectContextPercent, selectContextTokens, selectSessionAuthority, selectSessionCapability, selectSessionCost, selectSessionTurn } from "../runtime/omp-store";
 import type { OmpStore, OmpStoreApi } from "../runtime/omp-store";
 import { planToggleTarget, type PlanModeState } from "../runtime/plan-state";
-import { ALERT_CANCEL, ALERT_PRIMARY, ConfirmDialog } from "./ui/GroupedList";
+import { BottomSheet, ConfirmSheet, SheetFooter } from "./ui/Sheet";
+import { StatusDot } from "./ui/Status";
 import { useStoreValue } from "./store-hooks";
 import { InNoticeSlot, showErrorToast, showToast } from "./Notices";
 import { UNCERTAIN_SEND_TOAST } from "./send-copy";
@@ -120,7 +122,6 @@ import {
   laptopOpenedText,
   markInterruptionHandled,
   projectLabel,
-  runningAgentsText,
   sessionInterruption,
   sessionTitle,
   sessionStatus,
@@ -697,7 +698,7 @@ export const ChatScreen = memo(function ChatScreen({
   const autoRetry = useStoreValue(store, (state) => state.autoRetry);
   const backgroundWork = useStoreValue(store, selectBackgroundWork);
   const activeAgentCount = useStoreValue(store, (s) => selectActiveAgentCount(s, s.sessionPath ?? ""));
-  const agentsWorkingText = agentWorking ? null : runningAgentsText(activeAgentCount);
+  const openAgentsTab = useCallback(() => openWorkspace("agents"), []);
   const retryCancellable = useStoreValue(store, (state) => canCancelRetry(selectSessionAuthority(state, state.sessionPath ?? "")?.owner.kind));
   const cancelRetry = useCallback(async () => {
     try {
@@ -853,11 +854,7 @@ export const ChatScreen = memo(function ChatScreen({
   const [compactPicker, setCompactPicker] = useState<{ draft: CompactDraft; current: () => boolean } | null>(null);
   const activeCompactPicker = compactPicker?.current() ? compactPicker : null;
   const [hasExtensionDialog, setHasExtensionDialog] = useState(false);
-  // This session's in-chat question surface (ExtensionDialogSheet); it
-  // supersedes the answer sheet.
-  // The daemon's own child asks through ExtensionDialogSheet (its dialogs are
-  // replayed on attach); the answer sheet is for questions asked on a laptop.
-  const childOwned = useStoreValue(store, (s) => s.sessionPath !== null && selectSessionAuthority(s, s.sessionPath)?.owner.kind === "child");
+  const hasNativeRequest = useStoreValue(store, (s) => s.extensionDialogs.pending.length > 0);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [openingOnLaptop, setOpeningOnLaptop] = useState(false);
   const [dismissedBackgroundWork, setDismissedBackgroundWork] = useState<string | null>(null);
@@ -992,6 +989,13 @@ export const ChatScreen = memo(function ChatScreen({
     null,
   );
   const [answerOpen, setAnswerOpen] = useState(false);
+  const [elsewhereAnswerPath, setElsewhereAnswerPath] = useState<string | null>(null);
+  const [dismissedElsewhereAsk, setDismissedElsewhereAsk] = useState<string | null>(null);
+  const elsewhereAsk = useStoreValue(store, (s) =>
+    s.sessions.find((row) => row.path !== sessionPath && Boolean(row.pendingAsk)) ?? null);
+  const elsewhereAnswerSession = useStoreValue(store, (s) =>
+    elsewhereAnswerPath ? (s.sessions.find((row) => row.path === elsewhereAnswerPath) ?? null) : null);
+  const elsewhereAskKey = elsewhereAsk?.pendingAsk ? `${elsewhereAsk.path}:${elsewhereAsk.pendingAsk.id}` : null;
   // A slash command that prints (omp runs it locally) opens a sheet. It is NOT
   // sent as a chat message: through /api/prompt `/usage` was echoed into the
   // conversation as if the user had typed it, and its output went nowhere.
@@ -1323,18 +1327,25 @@ export const ChatScreen = memo(function ChatScreen({
     };
   }, [summary, agentWorking]);
 
+  // The exact request is the only in-chat surface for routed questions.
+  // A listing can still say Waiting after the desktop accepts an answer.
+  const questionOwner = ownerKind ?? summary?.sessionState?.owner.kind;
+  const nativeQuestionRoute = hasNativeRequest || questionOwner === "child" || questionOwner === "bridge"
+    || (questionOwner === undefined && summary?.bridge === true);
+  const filePendingAsk = nativeQuestionRoute ? undefined : summary?.pendingAsk;
+
   // A single-select question is answered by the quick-reply chips in the chat
   // flow itself; opening the modal sheet on top would hide them.
-  const quickAskVisible = pendingQuickQuestion(messages, summary?.pendingAsk) !== null;
+  const quickAskVisible = pendingQuickQuestion(messages, filePendingAsk) !== null;
 
-  // Auto-open answer sheet when arriving via a needs_input notification tap with pendingAsk present.
-  // A phone-driven session's question opens its own dialog sheet instead.
+  // A needs-input notification reopens a routed question in its own sheet,
+  // or the listing's fallback if only the file question is available.
   useEffect(() => {
     if (typeof window === "undefined") return;
     const state = window.history.state as Record<string, unknown> | null;
     const isNeedsInputTap = state?.notificationKind === "needs_input";
-    if (isNeedsInputTap && (childOwned || summary?.pendingAsk)) {
-      if (childOwned) window.dispatchEvent(new CustomEvent("extension-dialog:show"));
+    if (isNeedsInputTap && (nativeQuestionRoute || filePendingAsk)) {
+      if (nativeQuestionRoute) window.dispatchEvent(new CustomEvent("extension-dialog:show"));
       else if (!quickAskVisible) setAnswerOpen(true);
       // Clear notificationKind so back/forth nav does not re-trigger
       try {
@@ -1343,18 +1354,15 @@ export const ChatScreen = memo(function ChatScreen({
         window.history.replaceState(nextState, "", window.location.href);
       } catch { }
     }
-  }, [summary, quickAskVisible, childOwned]);
+  }, [filePendingAsk, quickAskVisible, nativeQuestionRoute]);
 
-  // A question asked on the LAPTOP (the desktop omp's `ask`, seen by the
-  // daemon as a blocked pane) has no in-chat dialog: ExtensionDialogSheet only
-  // renders a daemon child's or a desktop-linked session's request. The list said "Answer" and
-  // the chat then showed nothing at all. The answer sheet is the one surface
-  // that can reply to a laptop pane, so the track strip's question pill opens it, and it
-  // opens by itself once per question when the chat is entered.
-  const laptopAsk = !hasExtensionDialog && !childOwned && summary !== null && sessionStatus(summary) === "waiting";
-  const laptopAskKey = laptopAsk && summary.pendingAsk
-    ? `${summary.path}\u0000${summary.pendingAsk?.id ?? summary.pendingAsk?.question ?? ""}\u0000${summary.pendingAsk?.index ?? 0}`
+  // Without a routed request, keep the listing fallback for file-only questions.
+  const laptopAsk = !nativeQuestionRoute && summary !== null && sessionStatus(summary) === "waiting";
+  const laptopAskKey = laptopAsk && filePendingAsk
+    ? `${summary.path}\u0000${filePendingAsk.id ?? filePendingAsk.question ?? ""}\u0000${filePendingAsk.index ?? 0}`
     : null;
+  const localAnswerOpen = laptopAsk && answerOpen;
+  const answerSheetOpen = localAnswerOpen || elsewhereAnswerPath !== null;
   const shownLaptopAskRef = useRef<string | null>(null);
   useEffect(() => {
     if (!laptopAsk) {
@@ -1367,13 +1375,13 @@ export const ChatScreen = memo(function ChatScreen({
   }, [laptopAsk, laptopAskKey, quickAskVisible]);
 
   useEffect(() => {
-    if (!answerOpen && !laptopAsk && !summary?.bridge) return;
+    if (!laptopAsk && !summary?.bridge) return;
     // Laptop Ask progress lives in the listing, not the chat stream. A single
     // post-answer fetch can hit the SWR cache before the next question lands.
     controller.startSessionsPolling();
     void controller.loadSessions().catch(() => undefined);
     return () => controller.stopSessionsPolling();
-  }, [answerOpen, laptopAsk, summary?.bridge, controller]);
+  }, [laptopAsk, summary?.bridge, controller]);
 
   // INVARIANT: arrivingIds tracks ids that ARRIVED at the live tail, never
   // during render. The previous implementation mutated a ref inside useMemo,
@@ -2093,13 +2101,13 @@ export const ChatScreen = memo(function ChatScreen({
         timeline,
         turnSummaries,
         foldLive,
-        !hasExtensionDialog ? summary?.pendingAsk : undefined,
+        filePendingAsk,
         previousFoldRef.current,
       );
       previousFoldRef.current = next;
       return next;
     },
-    [timeline, turnSummaries, foldLive, hasExtensionDialog, summary?.pendingAsk],
+    [timeline, turnSummaries, foldLive, filePendingAsk],
   );
   const longRuns = useMemo(() => longTurnRuns(timeline, SECTION_CALLS), [timeline]);
   // The newest turn's footer: inline after its last item, unless that turn
@@ -2167,7 +2175,6 @@ export const ChatScreen = memo(function ChatScreen({
   };
 
   // grouped: a run still in the flow (not folded into a settled group) draws as its own work group.
-  const pendingAskForRun = !hasExtensionDialog ? summary?.pendingAsk : undefined;
   const renderRun = useCallback(
     (item: Pick<Extract<WorkItem, { kind: "run" }>, "messages" | "continued" | "reply">, expanded = false, sectioned = false, grouped = false) => (
       <WorkRun
@@ -2179,14 +2186,14 @@ export const ChatScreen = memo(function ChatScreen({
         continued={item.continued}
         reply={item.reply}
         liveMessageId={lastAssistantId}
-        pendingAsk={pendingAskForRun}
+        pendingAsk={filePendingAsk}
         onOtherQuestion={openQuestionSheet}
         onAnswerSent={refreshQuestions}
         defaultExpanded={expanded}
         sectioned={sectioned}
       />
     ),
-    [liveEdge, lastAssistantId, sessionPath, latestThoughtId, pendingAskForRun, openQuestionSheet, refreshQuestions],
+    [liveEdge, lastAssistantId, sessionPath, latestThoughtId, filePendingAsk, openQuestionSheet, refreshQuestions],
   );
   // The turn-work sheet: every run open, edits as in the flow. Stable identity keeps `memo(TurnWorkChip)` effective.
   const renderWork = useCallback(
@@ -2549,7 +2556,7 @@ export const ChatScreen = memo(function ChatScreen({
                                 messages={item.messages}
                                 sessionPath={sessionPath}
                                 liveMessageId={lastAssistantId}
-                                pendingAsk={!hasExtensionDialog ? summary?.pendingAsk : undefined}
+                                pendingAsk={filePendingAsk}
                                 onOtherQuestion={openQuestionSheet}
                                 onAnswerSent={refreshQuestions}
                                 sectioned={longRuns.has(item.key)}
@@ -2614,7 +2621,7 @@ export const ChatScreen = memo(function ChatScreen({
                         runHosted={liveRunKey !== null}
                         opensTurn={tailOpen}
                         previousModel={tailModel}
-                        pendingAsk={!hasExtensionDialog ? summary?.pendingAsk : undefined}
+                        pendingAsk={filePendingAsk}
                         onOtherQuestion={openQuestionSheet}
                         onAnswerSent={refreshQuestions}
                       />
@@ -2673,7 +2680,7 @@ export const ChatScreen = memo(function ChatScreen({
                 !revealed ||
                 messages.length === 0 ||
                 hasExtensionDialog ||
-                answerOpen ||
+                localAnswerOpen ||
                 paletteOpen ||
                 inputOpen ||
                 commandResult !== null ||
@@ -2735,16 +2742,17 @@ export const ChatScreen = memo(function ChatScreen({
                   onDismiss={dismissInterrupted}
                 />
               ) : null}
-              {agentsWorkingText ? (
-                <div role="status" data-testid="active-agents" className="mx-3 mb-1 flex min-h-10 shrink-0 items-center rounded-xl bg-surface-1 px-4 py-1 text-meta text-muted-foreground">
-                  {agentsWorkingText}
-                </div>
-              ) : !agentWorking && backgroundWork && dismissedBackgroundWork !== `${sessionPath ?? ""}:${backgroundWork}` ? (
+              <ActiveAgentsPill
+                store={store}
+                sessionPath={sessionPath}
+                onOpenAgents={openAgentsTab}
+              />
+              {activeAgentCount === 0 && !agentWorking && backgroundWork && dismissedBackgroundWork !== `${sessionPath ?? ""}:${backgroundWork}` ? (
                 <div role="status" data-testid="background-work" data-state={backgroundWork} className="mx-3 mb-1 flex shrink-0 items-center gap-2 rounded-xl bg-surface-1 py-1 pl-4 pr-1 text-meta text-muted-foreground">
-                  <span className="min-w-0 flex-1">
+                  <span className="min-w-0 flex-1 truncate">
                     {backgroundWork === "pending"
-                      ? "Background work is pending. This conversation may resume."
-                      : "Background work was pending. Its current status is unconfirmed."}
+                      ? "Background work pending"
+                      : "Background work unconfirmed"}
                   </span>
                   <button
                     type="button"
@@ -2757,14 +2765,63 @@ export const ChatScreen = memo(function ChatScreen({
                   </button>
                 </div>
               ) : null}
+              {elsewhereAsk && elsewhereAskKey && dismissedElsewhereAsk !== elsewhereAskKey && !summary?.sessionState?.pendingApproval ? (
+                <div
+                  role="status"
+                  data-testid="elsewhere-needs-you-pill"
+                  className="mx-3 mb-1 flex min-h-11 shrink-0 items-center gap-2 rounded-xl border border-hairline bg-surface-2 py-1 pl-3.5 pr-1 text-meta text-foreground shadow-[var(--shadow-card)]"
+                >
+                  <StatusDot tone="warning" size={8} />
+                  <span className="min-w-0 flex-1 truncate">
+                    <span className="font-medium text-warning">Needs you</span> · {sessionTitle(elsewhereAsk)}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    data-testid="elsewhere-answer-open"
+                    onClick={() => setElsewhereAnswerPath(elsewhereAsk.path)}
+                  >
+                    Answer
+                  </Button>
+                  <button
+                    type="button"
+                    aria-label="Dismiss"
+                    onClick={() => setDismissedElsewhereAsk(elsewhereAskKey)}
+                    className="relative flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground after:absolute after:-inset-1.5 after:content-[''] active:bg-surface-3"
+                  >
+                    <XIcon aria-hidden className="size-4" />
+                  </button>
+                </div>
+              ) : null}
+              {summary?.sessionState?.pendingApproval ? (
+                <div
+                  role="status"
+                  data-testid="pending-approval-banner"
+                  className="mx-3 mb-1 flex min-h-11 shrink-0 items-center gap-2 rounded-xl border border-hairline bg-warning-tint px-4 py-1.5 text-meta text-warning"
+                >
+                  <span className="min-w-0 flex-1">
+                    Waiting for approval: <strong className="font-semibold">{summary.sessionState.pendingApproval.toolName}</strong>. Approve on your computer.
+                  </span>
+                  {agentWorking ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={stopping}
+                      onClick={() => void stopTurn().catch(() => undefined)}
+                    >
+                      {stopping ? "Stopping…" : "Stop"}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
               <TrackStrip
                 sessionPath={sessionPath}
                 question={
                   hasExtensionDialog || laptopAsk
                     ? {
                       onOpen: () => {
-                        // A question asked on your computer has no in-chat sheet;
-                        // the answer sheet is the one surface that can reply to it.
                         if (!hasExtensionDialog) setAnswerOpen(true);
                         else window.dispatchEvent(new CustomEvent("extension-dialog:show"));
                       },
@@ -2836,44 +2893,44 @@ export const ChatScreen = memo(function ChatScreen({
         {/* belowEditor widgets live inside Composer's `below` slot so `--composer-height` measures them and they never float beneath the composer card. */}
       </SessionPager>
 
-      <ConfirmDialog
+      <ConfirmSheet
         open={forkConfirm?.visit === runVisit && forkConfirm.current()}
         onOpenChange={(open) => { if (!open) setForkConfirm(null); }}
         title="Stop and fork?"
         description="This stops the current response and opens a copy of the conversation."
-        actions={
-          <>
-            <button type="button" className={ALERT_PRIMARY} data-testid="stop-and-fork-confirm" onClick={() => {
-              const confirm = forkConfirm;
-              setForkConfirm(null);
-              if (confirm?.visit === runVisit && confirm.current()) void forkConversation("stop", "/fork");
-            }}>
-              Stop and fork
-            </button>
-            <button type="button" className={ALERT_CANCEL} onClick={() => setForkConfirm(null)}>Cancel</button>
-          </>
-        }
+        confirmLabel="Stop and fork"
+        tone="primary"
+        confirmTestId="stop-and-fork-confirm"
+        onConfirm={() => {
+          const confirm = forkConfirm;
+          setForkConfirm(null);
+          if (confirm?.visit === runVisit && confirm.current()) void forkConversation("stop", "/fork");
+        }}
       />
 
-      <ConfirmDialog
+      <BottomSheet
         open={planAskPath !== null && planAskPath === sessionPath}
         onOpenChange={(open) => { if (!open) setPlanAskPath(null); }}
         title="Plan mode"
-        description="The phone hasn't read far enough back in this conversation to know whether plan mode is on."
-        actions={
-          <>
-            <button type="button" className={ALERT_PRIMARY} data-testid="plan-ask-on" onClick={() => { setPlanAskPath(null); void togglePlanMode(true); }}>
+        hideClose
+        footer={
+          <SheetFooter>
+            <Button variant="primary" data-testid="plan-ask-on" onClick={() => { setPlanAskPath(null); void togglePlanMode(true); }}>
               Turn plan mode on
-            </button>
-            <button type="button" className={ALERT_CANCEL} data-testid="plan-ask-off" onClick={() => { setPlanAskPath(null); void togglePlanMode(false); }}>
+            </Button>
+            <Button variant="secondary" data-testid="plan-ask-off" onClick={() => { setPlanAskPath(null); void togglePlanMode(false); }}>
               Turn plan mode off
-            </button>
-            <button type="button" className={ALERT_CANCEL} onClick={() => setPlanAskPath(null)}>
+            </Button>
+            <Button variant="ghost" onClick={() => setPlanAskPath(null)}>
               Cancel
-            </button>
-          </>
+            </Button>
+          </SheetFooter>
         }
-      />
+      >
+        <p className="pb-2 text-ui text-muted-foreground">
+          The phone hasn't read far enough back in this conversation to know whether plan mode is on.
+        </p>
+      </BottomSheet>
       <LazyMount open={transcriptViewerOpen} onClose={() => setTranscriptViewerOpen(false)}>
         <LazyFileViewer
           open={transcriptViewerOpen}
@@ -2961,15 +3018,26 @@ export const ChatScreen = memo(function ChatScreen({
           onRetryLimits={commandResult?.command === "/usage" ? () => void showUsageResult(commandResult) : undefined}
         />
       </LazyMount>
-      <LazyMount open={answerOpen} onClose={() => setAnswerOpen(false)}>
+      <LazyMount open={answerSheetOpen} onClose={() => { setAnswerOpen(false); setElsewhereAnswerPath(null); }}>
         <LazyAnswerSheet
-          session={summary}
-          open={answerOpen}
-          onOpenChange={setAnswerOpen}
+          session={elsewhereAnswerPath !== null ? elsewhereAnswerSession : summary}
+          open={answerSheetOpen}
+          onOpenChange={(open) => {
+            if (!open) {
+              setAnswerOpen(false);
+              setElsewhereAnswerPath(null);
+            }
+          }}
           onSent={refreshQuestions}
           onOpenSession={() => {
+            const targetPath = elsewhereAnswerPath;
             setAnswerOpen(false);
-            window.dispatchEvent(new CustomEvent("extension-dialog:show"));
+            setElsewhereAnswerPath(null);
+            if (targetPath) {
+              void controller.openSession(targetPath);
+            } else {
+              window.dispatchEvent(new CustomEvent("extension-dialog:show"));
+            }
           }}
         />
       </LazyMount>

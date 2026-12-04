@@ -31,9 +31,32 @@ const resolveLanguage = (language: string) => {
 // Token trees cost far more than their source; bound by both count and source.
 const TOKENS_MAX_ENTRIES = 64;
 const TOKENS_MAX_SOURCE_CHARS = 256 * 1024;
+const BACKGROUND_CLEAR_MS = 60_000;
 const tokens = new Map<string, { result: TokensResult; chars: number }>();
 let tokenChars = 0;
 const waiting = new Map<string, Set<(result: TokensResult) => void>>();
+
+// When the phone sits backgrounded, free cached detached token trees back to
+// V8; mounted code blocks keep their own state so nothing flickers on return.
+if (typeof document !== "undefined") {
+  let clearTimer: ReturnType<typeof setTimeout> | null = null;
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      if (clearTimer === null && tokens.size > 0) {
+        clearTimer = setTimeout(() => {
+          clearTimer = null;
+          if (document.visibilityState === "hidden") {
+            tokens.clear();
+            tokenChars = 0;
+          }
+        }, BACKGROUND_CLEAR_MS);
+      }
+    } else if (clearTimer !== null) {
+      clearTimeout(clearTimer);
+      clearTimer = null;
+    }
+  });
+}
 
 function cachedTokens(key: string): TokensResult | null {
   const hit = tokens.get(key);

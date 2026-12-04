@@ -5,6 +5,7 @@ import { NEAR_BOTTOM_PX, useTranscriptViewport } from "@/components/ai-elements/
 
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
+import { haptic } from "@/platform/haptic";
 import { isAtBottom as navIsAtBottom } from "./message-navigation";
 import { OmpSessionController } from "../../runtime/omp-session-controller";
 import { useLongPress } from "../hooks/use-long-press";
@@ -49,7 +50,9 @@ export function ThumbNav({ controller, messageCount, hidden }: ThumbNavProps): J
     const el = scrollRef.current;
     if (!el) return;
     const update = () => {
-      const composer = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--composer-height")) || 112;
+      // Composer writes --composer-height directly onto documentElement.style;
+      // reading the inline property avoids forcing style recalc on every scroll/resize tick.
+      const composer = parseFloat(document.documentElement.style.getPropertyValue("--composer-height")) || 112;
       setFar(el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight / 2 + composer);
     };
     update();
@@ -164,7 +167,7 @@ export function ThumbNav({ controller, messageCount, hidden }: ThumbNavProps): J
   // Hidden while following: on open the scroller reads far from the end for a frame before the
   // viewport has placed it there, and the button flashed on every open.
   const shown = (far && !following) || jumping;
-  const round = "pointer-events-none flex items-center justify-center rounded-full bg-surface-2 text-foreground shadow-[var(--shadow-float)] ring-1 ring-inset ring-white/10 outline-none active:bg-surface-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50";
+  const round = "pointer-events-none flex items-center justify-center rounded-full glass-pill text-foreground outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50";
   return (
     <div
       data-testid="jump-nav"
@@ -199,6 +202,7 @@ export function ThumbNav({ controller, messageCount, hidden }: ThumbNavProps): J
               downPress.consumeFired();
               return;
             }
+            haptic("light");
             void handleLatest();
           }}
           className={cn(round, "size-11", shown && "pointer-events-auto")}
@@ -210,7 +214,7 @@ export function ThumbNav({ controller, messageCount, hidden }: ThumbNavProps): J
           <span
             data-testid="latest-messages-count"
             aria-hidden
-            className="absolute right-full top-3 mr-3 flex h-6 items-center whitespace-nowrap rounded-full bg-surface-2 px-2.5 text-meta tabular-nums text-primary-text shadow-[var(--shadow-float)]"
+            className="absolute right-full top-2.5 mr-2.5 flex h-6 items-center whitespace-nowrap rounded-full glass-pill px-2.5 text-meta font-medium tabular-nums text-primary-text"
           >
             {count > 99 ? "99+" : count} new
           </span>

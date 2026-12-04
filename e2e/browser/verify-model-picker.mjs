@@ -109,16 +109,15 @@ try {
   });
   await wait(3500);
 
-  // The model chip sits in the composer toolbar, always visible, and names the
-  // model in use; it opens a lightweight popover with "All models…" for the full
-  // picker. The header sheet's Model row is another way in.
+  // The model chip sits in the composer toolbar, always visible, and opens the
+  // unified ModelPicker sheet directly (same route as the header menu).
   const chipEntry = await page.evaluate(() => document.querySelector("[data-testid='composer-model']")?.textContent ?? null);
   check("the model is always visible on the composer chip", !!chipEntry?.trim(), JSON.stringify(chipEntry));
   await page.click("[data-testid='composer-model']");
-  await page.waitForSelector("[data-testid='composer-model-menu'] [data-testid='composer-model-all']", { timeout: 5000 });
-  check("the chip opens a popover offering All models…", true);
+  const openedFromChip = await page.waitForSelector(activePicker, { visible: true, timeout: 5000 }).then(() => true, () => false);
+  check("the chip opens the unified model picker directly", openedFromChip);
   await page.keyboard.press("Escape");
-  await page.waitForSelector("[data-testid='composer-model-menu']", { hidden: true, timeout: 5000 });
+  await page.waitForSelector("[data-testid='model-picker']", { hidden: true, timeout: 5000 });
   await openModelFromActions();
   const openedFromHeader = await page.waitForSelector(activePicker, { visible: true, timeout: 5000 }).then(() => true, () => false);
   check("the header menu's Model & thinking item opens the picker", openedFromHeader);
@@ -301,15 +300,14 @@ try {
     });
     const { data: state } = await response.json();
     check("the live agent confirms the selected model and High", !!chosen && `${state?.model?.provider}/${state?.model?.id}` === chosen.id && (state?.configuredThinkingLevel ?? state?.thinkingLevel) === "high");
-    // The thinking row lives in the chip's popover (once the model's catalogue entry has loaded).
+    // Reopening from the composer chip lands directly on the unified picker with the chosen level.
     await page.keyboard.press("Escape");
     await wait(900);
     await page.click("[data-testid='composer-model']");
-    const popoverThinking = await page.waitForSelector("[data-testid='composer-model-menu'] [data-testid='composer-thinking']", { timeout: 8000 }).then(() => page.evaluate(() => document.querySelector("[data-testid='composer-thinking']")?.getAttribute("data-level")), () => null);
-    check("the chip popover's thinking row shows the chosen level", popoverThinking === "high", JSON.stringify(popoverThinking));
+    const chipPickerThinking = await page.waitForSelector(`${activePicker} [data-testid='model-thinking']`, { timeout: 8000 }).then(() => page.evaluate(() => document.querySelector("[data-testid='model-thinking']")?.getAttribute("data-level")), () => null);
+    check("reopening from the chip shows the chosen thinking level", chipPickerThinking === "high", JSON.stringify(chipPickerThinking));
   }
   await page.keyboard.press("Escape");
-  await page.waitForSelector("[data-testid='composer-model-menu']", { hidden: true, timeout: 5000 });
   await page.waitForSelector("[data-testid='model-picker']", { hidden: true, timeout: 5000 });
   const modelRow = await openModelFromActions();
   check("the session actions menu offers Model & thinking", modelRow.startsWith("Model & thinking"), modelRow);

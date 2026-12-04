@@ -79,7 +79,8 @@ async function fixture(t, configure = () => { }) {
       } else if (this.waiters.length) this.waiters.shift()(frame);
       else this.frames.push(frame);
     }
-    close() {
+    close(code, reason) {
+      this.closeInfo = { code, reason };
       this.closedByOwner = true;
       this.end();
     }
@@ -273,7 +274,7 @@ async function fixture(t, configure = () => { }) {
     getThinkingLevel: () => effectiveThinking,
     setThinkingLevel: (level) => owner.setThinkingLevel(level),
     appendEntry(customType, data) { entries.push({ type: 'custom', id: `entry-${entries.length}`, timestamp: '2026-10-25T10:00:01Z', customType, data: structuredClone(data) }); },
-    pi: { AgentRegistry: { global: () => ({ get: (id) => id === 'main' ? { session: owner } : undefined }) } },
+    pi: { VERSION: '19.4.1', AgentRegistry: { global: () => ({ get: (id) => id === 'main' ? { session: owner } : undefined }) } },
     sendUserMessage() { throw new Error('bypasses normal prompt processing'); },
   };
   configure({ api, context, owner, commandSubscribers });
@@ -622,7 +623,7 @@ test('desktop Interrupt and send defers the decision to the owner queue and neve
   f.owner.hasInterruptibleInput = true;
   f.queues.steering.push({ text: 'Next question' });
   assert.equal(await deliver(), true);
-  assert.deepEqual(f.ownerCalls, [['abort', { reason: 'Interrupted by user', deliverQueuedMessages: true }]]);
+  assert.deepEqual(f.ownerCalls, [['abort', { reason: 'Interrupted by user', deliverQueuedMessages: true, detachTools: true }]]);
   assert.equal(f.queues.steering[0].text, 'Next question', 'the owner takes the original queue into its continuation');
 });
 
@@ -671,10 +672,22 @@ test('desktop Stop withdraws both queues with original photos before awaiting ow
   });
   assert.deepEqual(f.ownerCalls, [
     ['clearQueue', { forInterrupt: true }],
-    ['abort', { reason: 'Interrupted by user' }],
+    ['abort', { reason: 'Interrupted by user', detachTools: true }],
   ]);
   assert.equal(f.aborts, 0, 'restoring Stop uses authoritative AgentSession abort, not the fire-and-forget context callback');
   assert.equal((await (await f.request('get_state')).json()).data.isStreaming, true, 'owner end alone settles activity');
+});
+
+test('desktop Stop only detaches background-capable tools when user input was recovered', async (t) => {
+  const f = await fixture(t);
+  const killed = [];
+  f.owner.abort = async ({ detachTools }) => { if (!detachTools) killed.push('background-capable bash'); };
+  f.queues.followUp.push({ text: 'Change direction' });
+  const restored = await (await f.request('abort_and_restore_queue')).json();
+  assert.deepEqual(restored.data.followUp, [{ text: 'Change direction' }]);
+  assert.deepEqual(killed, []);
+  await f.request('abort_and_restore_queue');
+  assert.deepEqual(killed, ['background-capable bash']);
 });
 
 test('desktop queued edit selects exact duplicate identity and its own photos, including image-only input', async (t) => {
@@ -798,6 +811,26 @@ test('desktop queues seed owner state and subscribe only to the current session 
   await next.reader.cancel();
   await f.emit('session_shutdown');
   assert.equal(f.queueSubscribers.size, 0);
+});
+
+test('a desktop follow-up loses editing authority when dequeued, even before its chip text changes', { timeout: 1500 }, async (t) => {
+  const message = { role: 'user', content: 'Next prompt' };
+  let held = [message], delivering = [], changed;
+  const f = await fixture(t, ({ owner }) => {
+    owner.agent.peekFollowUpQueue = () => held;
+    owner.agent.peekDeliveringMessages = queue => queue === 'followUp' ? delivering : [];
+    owner.agent.onQueueChange = (listener) => { changed = listener; return () => { changed = undefined; }; };
+  });
+  const stream = await f.connect();
+  const snapshot = (await (await f.request('get_state')).json()).data.queuedMessages;
+  held = [];
+  delivering = [message];
+  changed();
+  const taken = await stream.next();
+  assert.equal(taken.type, 'queue_update');
+  assert.deepEqual(taken.followUp, snapshot.followUp);
+  assert.match(taken.followUpIds[0], /^taken-/);
+  assert.notEqual(taken.followUpIds[0], snapshot.followUpIds[0]);
 });
 
 test('owner navigation and shutdown close streams without inventing terminal completion', async (t) => {
@@ -1033,10 +1066,14 @@ test('desktop plan review reconnect takes the current native choices, then termi
   assert.ok(offered.title.startsWith('Plan ready: Migrate the queue\n\nPlan beginning'));
   assert.ok(!offered.title.includes('Entirely beyond the preview'));
   assert.ok(!offered.options.includes('Keep ~48k tokens'));
+  const [unchanged] = (await f.connect()).hello.dialogRequests;
+  assert.notEqual(unchanged.id, offered.id);
+  assert.equal(unchanged.dialogKey, offered.dialogKey, 'unchanged choices keep the logical dialog identity');
   review.options[1].disabled = false; // The terminal moved to a bigger-context tier.
   const third = await f.connect();
   const [updated] = third.hello.dialogRequests;
   assert.notEqual(updated.id, offered.id);
+  assert.notEqual(updated.dialogKey, offered.dialogKey, 'changed choices retire the original dialog');
   assert.ok(updated.options.includes('Keep ~48k tokens'));
   assert.equal((await answer(f, { id: offered.id, value: 'Approve and execute' })).status, 409);
   f.setPendingReview(undefined);
@@ -1152,6 +1189,30 @@ test('a dialog raised before a daemon is linked is offered in the next hello', a
   assert.deepEqual((await f.connect()).hello.dialogRequests, [], 'a settled dialog is not offered again');
 });
 
+test('a waiting native form keeps its logical identity across rekeys and still resolves with field data', async (t) => {
+  const f = await fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const stream = await f.connect();
+  const html = '<form><input type="hidden" name="ticket" value="42"><input name="replicas" type="number"></form>';
+  const pending = f.ui.formDialog(html, { timeout: 60000 });
+  const opened = await stream.next();
+  t.mock.timers.tick(1500);
+  const resumed = await f.connect();
+  const [replayed] = resumed.hello.dialogRequests;
+  assert.notEqual(replayed.id, opened.id);
+  assert.equal(replayed.dialogKey, opened.id);
+  assert.equal(replayed.method, 'form');
+  assert.equal(replayed.html, html);
+  assert.equal(replayed.timeout, 58500);
+  assert.equal((await answer(f, { id: opened.id, data: { replicas: 3 } })).status, 409);
+  const data = { ticket: '42', replicas: 3 };
+  assert.equal((await answer(f, { id: replayed.id, data })).status, 200);
+  assert.deepEqual(await pending, { data });
+  assert.equal((await resumed.next()).targetId, replayed.id);
+  await f.emit('session_shutdown');
+  assert.deepEqual(resumed.socket.closeInfo, { code: 1000, reason: 'shutdown' });
+});
+
 test('a dialog that cannot be put to a phone runs in the terminal exactly as omp called it', async (t) => {
   const f = await fixture(t);
   const stream = await f.connect();
@@ -1236,6 +1297,9 @@ test('effective metadata follows live switches, required tools and model scope',
   const config = async () => (await (await f.request('get_prompt_config')).json()).data;
   assert.deepEqual((await config()).magicKeywords.map(({ word }) => word), ['ultrathink', 'chillax', 'orchestrate', 'workflowz', 'jevify']);
   f.settings.set('magicKeywords.workflow', false);
+  f.host.VERSION = '18.10.4';
+  assert.deepEqual((await config()).magicKeywords.map(({ word }) => word), ['ultrathink', 'orchestrate', 'jevify']);
+  f.host.VERSION = '18.17.0';
   assert.deepEqual((await config()).magicKeywords.map(({ word }) => word), ['ultrathink', 'chillax', 'orchestrate', 'jevify']);
   f.setTools([]);
   assert.deepEqual((await config()).magicKeywords, [
@@ -1343,6 +1407,70 @@ test('skill commands use owner-built attributed custom prompts with photos in ev
   }
   assert.equal(calls.length, 3);
   assert.equal(f.sent.length, 0, 'skill invocation never falls through to the plain prompt path');
+});
+
+test('desktop skill arguments are authorised by the owner, not the legacy builder', async (t) => {
+  const f = await fixture(t);
+  const invocation = { name: 'review', args: 'changes ^fixture/model', prompt: '/skill:review changes ^fixture/model' };
+  f.owner.skillsSettings = { enableSkillCommands: true };
+  f.owner.skills = [{ name: 'review' }];
+  f.host.SKILL_PROMPT_MESSAGE_TYPE = 'skill-prompt';
+  f.host.parseSkillInvocation = () => invocation;
+  const mentionLog = [];
+  f.host.buildSkillPromptMessage = () => assert.fail('legacy builder cannot authorise mentions');
+  f.owner.buildUserSkillPrompt = async (_skill, parsed) => {
+    mentionLog.push(parsed.args);
+    return { message: 'Review changes using model agent.', details: { skillName: parsed.name } };
+  };
+  let submitted;
+  f.owner.promptCustomMessage = (message, options) => {
+    submitted = { message, text: options.queueChipText };
+    options.onPromptAdmitted();
+  };
+  const response = await f.request('prompt', { text: invocation.prompt, images: [{ data: 'YWJj', mimeType: 'image/png' }] });
+  assert.equal(response.status, 200);
+  assert.deepEqual(mentionLog, [invocation.args]);
+  assert.equal(submitted.text, invocation.prompt);
+  assert.equal(submitted.message.attribution, 'user');
+  assert.deepEqual(submitted.message.content, [
+    { type: 'text', text: 'Review changes using model agent.' }, { type: 'image', data: 'YWJj', mimeType: 'image/png' },
+  ]);
+});
+
+test('a session change while reading a skill cannot authorise its model tags in the new session', async (t) => {
+  const f = await fixture(t);
+  f.owner.skillsSettings = { enableSkillCommands: true };
+  f.owner.skills = [{ name: 'review' }];
+  f.host.SKILL_PROMPT_MESSAGE_TYPE = 'skill-prompt';
+  f.host.parseSkillInvocation = () => ({ name: 'review', args: '^fixture/model', prompt: '/skill:review ^fixture/model' });
+  const reading = Promise.withResolvers();
+  const loaded = Promise.withResolvers();
+  f.host.loadSkillPrompt = (_skill, owner) => {
+    assert.equal(owner, f.owner);
+    reading.resolve();
+    return loaded.promise;
+  };
+  const authorised = [];
+  f.owner.renderUserSkillPrompt = (skill, invocation, body) => {
+    authorised.push({ skill, args: invocation.args, body });
+    return { message: body, details: { skillName: skill.name } };
+  };
+  const delivered = [];
+  f.owner.promptCustomMessage = (message) => { delivered.push(message); };
+  const input = { text: '/skill:review ^fixture/model' };
+  const request = f.request('prompt', input);
+  await reading.promise;
+  const switched = f.switchSession();
+  const skill = { name: 'review', path: 'upgraded' };
+  loaded.resolve({ skill, body: 'Loaded from the new plugin' });
+  assert.equal((await request).status, 502);
+  await switched;
+  assert.deepEqual(authorised, []);
+  assert.deepEqual(delivered, []);
+
+  assert.equal((await f.request('prompt', input)).status, 200);
+  assert.deepEqual(authorised, [{ skill, args: '^fixture/model', body: 'Loaded from the new plugin' }]);
+  assert.equal(delivered[0].content, 'Loaded from the new plugin');
 });
 
 test('image-only prompts and missing skill APIs never fall back to bypass delivery', async (t) => {

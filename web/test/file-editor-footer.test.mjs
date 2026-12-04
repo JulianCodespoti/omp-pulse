@@ -139,7 +139,7 @@ for (const scrollTop of [0, 180]) test(`editor touch-scroll ownership at synthet
   input.scrollTop = scrollTop; f.body().scrollTop = 0;
   const touch = async (target, name, y) => {
     const event = new f.w.Event(name, { bubbles: true, cancelable: true });
-    Object.defineProperty(event, 'touches', { value: name === 'touchend' ? [] : [{ clientY: y }] });
+    Object.defineProperty(event, 'touches', { value: name === 'touchend' ? [] : [{ clientX: 30, clientY: y }] });
     await f.act(async () => target.dispatchEvent(event));
     return event;
   };

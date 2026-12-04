@@ -174,6 +174,10 @@ impl PendingDialog {
         &self.payload
     }
 
+    pub(super) fn payload_mut(&mut self) -> &mut Value {
+        &mut self.payload
+    }
+
     pub(super) fn id(&self) -> &str {
         self.payload["id"].as_str().unwrap_or_default()
     }
@@ -295,6 +299,9 @@ struct AskQuestion<'a> {
     id: &'a str,
     labels: Vec<&'a str>,
     multi: bool,
+    required: bool,
+    allow_custom: bool,
+    preserve_text: bool,
 }
 
 fn ask_questions(request: &Value) -> Result<Vec<AskQuestion<'_>>, String> {
@@ -310,7 +317,7 @@ fn ask_questions(request: &Value) -> Result<Vec<AskQuestion<'_>>, String> {
                 .get("id")
                 .and_then(Value::as_str)
                 .ok_or_else(|| "question has no id".to_string())?;
-            let labels = q
+            let labels: Vec<_> = q
                 .get("options")
                 .and_then(Value::as_array)
                 .map(|opts| {
@@ -320,7 +327,24 @@ fn ask_questions(request: &Value) -> Result<Vec<AskQuestion<'_>>, String> {
                 })
                 .unwrap_or_default();
             let multi = q.get("multi").and_then(Value::as_bool).unwrap_or(false);
-            Ok(AskQuestion { id, labels, multi })
+            let form = q.get("form");
+            let required = form
+                .and_then(|form| form.get("required"))
+                .and_then(Value::as_bool)
+                .unwrap_or(!multi);
+            let allow_custom = form
+                .and_then(|form| form.get("allowCustom"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let preserve_text = form.is_some() && allow_custom && labels.is_empty();
+            Ok(AskQuestion {
+                id,
+                labels,
+                multi,
+                required,
+                allow_custom,
+                preserve_text,
+            })
         })
         .collect()
 }
@@ -343,7 +367,14 @@ fn ask_answer(
         }
         picked.push(label);
     }
-    let custom = custom.map(str::trim).filter(|s| !s.is_empty());
+    let custom = if question.preserve_text {
+        custom.filter(|s| !s.is_empty())
+    } else {
+        custom.map(str::trim).filter(|s| !s.is_empty())
+    };
+    if custom.is_some() && !question.allow_custom {
+        return Err("pick one of the offered options".into());
+    }
     if let Some(custom) = custom
         && custom.len() > MAX_VALUE_BYTES
     {
@@ -352,7 +383,7 @@ fn ask_answer(
     if !question.multi && picked.len() + usize::from(custom.is_some()) > 1 {
         return Err("this question takes one answer".into());
     }
-    if !question.multi && picked.is_empty() && custom.is_none() {
+    if question.required && picked.is_empty() && custom.is_none_or(|s| s.trim().is_empty()) {
         return Err("this question needs an answer".into());
     }
     let mut answer = json!({ "id": question.id, "selectedOptions": picked });

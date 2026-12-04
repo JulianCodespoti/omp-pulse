@@ -83,7 +83,7 @@ export function ModelMentionPicker({
             <CpuIcon aria-hidden className="size-5 shrink-0 text-muted-foreground" />
             <span className="min-w-0 flex-1">
               <span className="block truncate text-ui text-foreground">{entry.selector}</span>
-              {entry.name ? <span className="block truncate text-caption text-muted-foreground">{entry.name}</span> : null}
+              {entry.name ? <span className="block truncate text-meta text-muted-foreground">{entry.name}</span> : null}
             </span>
           </button>
         ))}

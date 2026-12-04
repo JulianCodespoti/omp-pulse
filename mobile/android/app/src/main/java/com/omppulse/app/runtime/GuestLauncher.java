@@ -48,6 +48,7 @@ final class GuestLauncher implements GuestExec {
                 "PATH=" + GUEST_PATH,
                 "LANG=C.UTF-8",
                 "TERM=xterm-256color",
+                "OMP_PULSE_SESSIONS_ROOT=" + RuntimePaths.GUEST_SESSIONS_ROOT,
                 "TMPDIR=/tmp"));
         cmd.addAll(Arrays.asList(argv));
         ProcessBuilder pb = new ProcessBuilder(cmd);

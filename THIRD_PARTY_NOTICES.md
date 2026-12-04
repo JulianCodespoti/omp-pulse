@@ -6,8 +6,9 @@ and assets that omp-pulse redistributes or downloads, with their licences.
 ## Relationship to omp (Oh My Pi)
 
 omp-pulse is an independent, unofficial companion for [omp (Oh My Pi)](https://github.com/can1357/oh-my-pi).
-It is not affiliated with, sponsored by or endorsed by the omp authors. It contains no omp source
-code: it drives the `omp` you install yourself through omp's RPC mode and its extension API, and
+It is not affiliated with, sponsored by or endorsed by the omp authors. Pulse adapts
+parts of omp's form handling under its MIT licence ([text](web/public/licenses/omp-MIT.txt)).
+It drives the `omp` you install yourself through omp's RPC mode and its extension API, and
 the Android app's phone mode downloads the official omp release binary from omp's GitHub releases
 onto your device. omp is MIT-licensed by its authors. "omp", "Oh My Pi" and the other product
 names and logos shown in the app (for example, model providers' logos) are trademarks of their

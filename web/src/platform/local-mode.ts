@@ -92,8 +92,10 @@ export interface OmpLocalBridge {
   openAppSettings?(): void;
   /** Opens connectivity settings without changing the network or VPN. */
   openNetworkSettings?(): void;
-  /** JSON-encoded {@link LocalProvider}[], or `{"error":"…"}` when omp listed none (older shells: `[]`). */
-  providers(): string;
+  /** Starts listing providers on a background thread without blocking the WebView JS thread. */
+  providersStart(): void;
+  /** Polls {@link providersStart}: JSON `{"running":true}` or `{"running":false,"raw":"..."}`. */
+  providersPoll(): string;
   loginStart(providerId: string): void;
   loginInput(input: string): void;
   /** JSON-encoded {@link LocalLoginState}. */

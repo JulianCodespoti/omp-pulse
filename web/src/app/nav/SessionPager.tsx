@@ -5,6 +5,7 @@ import type { LucideIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { haptic } from "@/platform/haptic";
 
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { useSessionTracking, type SessionTracking } from "../chat/session-tracking";
@@ -24,18 +25,17 @@ type PageProps = {
   focused: boolean;
 };
 
-// The workspace pages are their own chunk: the chat opens without them and
-// App fetches them while the phone is idle.
-const tools = () => import("../tools");
+// Each workspace page is its own lazy chunk so opening Agents never pulls
+// Changes/Files/Terminal into memory until those tabs are visited or warmed.
 // Order is reach: Agents and Tasks are the pages people check mid-turn, so
 // they come first; the code pages follow.
 type Page = { value: WorkspaceTab; label: string; Icon: LucideIcon; Content: ComponentType<PageProps> };
 const WORKSPACE: readonly Page[] = [
-  { value: "agents", label: "Agents", Icon: BotIcon, Content: lazy(() => tools().then((m) => ({ default: m.AgentsTab }))) },
-  { value: "tasks", label: "Tasks", Icon: ListChecksIcon, Content: lazy(() => tools().then((m) => ({ default: m.TasksTab }))) },
-  { value: "changes", label: "Changes", Icon: GitCompareArrowsIcon, Content: lazy(() => tools().then((m) => ({ default: m.ChangesTab }))) },
-  { value: "files", label: "Files", Icon: FolderIcon, Content: lazy(() => tools().then((m) => ({ default: m.FilesTab }))) },
-  { value: "terminal", label: "Terminal", Icon: SquareTerminalIcon, Content: lazy(() => tools().then((m) => ({ default: m.TerminalTab }))) },
+  { value: "agents", label: "Agents", Icon: BotIcon, Content: lazy(() => import("../tools/AgentsTab").then((m) => ({ default: m.AgentsTab }))) },
+  { value: "tasks", label: "Tasks", Icon: ListChecksIcon, Content: lazy(() => import("../tools/TasksTab").then((m) => ({ default: m.TasksTab }))) },
+  { value: "changes", label: "Changes", Icon: GitCompareArrowsIcon, Content: lazy(() => import("../tools/ChangesTab").then((m) => ({ default: m.ChangesTab }))) },
+  { value: "files", label: "Files", Icon: FolderIcon, Content: lazy(() => import("../tools/FilesTab").then((m) => ({ default: m.FilesTab }))) },
+  { value: "terminal", label: "Terminal", Icon: SquareTerminalIcon, Content: lazy(() => import("../tools/TerminalTab").then((m) => ({ default: m.TerminalTab }))) },
 ];
 // Plugins (the `workspace` slot) share one page, last, so the built-in pages
 // keep their places as it comes and goes. One page rather than one per
@@ -49,20 +49,22 @@ const PLUGINS_PAGE: Page = {
 };
 const WITH_PLUGINS: readonly Page[] = [...WORKSPACE, PLUGINS_PAGE];
 
-// Wide, but a strip of the chat (~15%) stays visible behind the scrim, as
-// ChatGPT's drawer leaves its chat in view.
-const DRAWER_SIZE: PanelSize = { vw: 0.86, max: 520 };
+// Full phone width so diffs, file trees, agent summaries and terminal lines
+// keep every horizontal pixel (leaving a 14% chat sliver wasted ~55px and
+// scaled background chat controls below the 44px touch floor). Still capped at
+// 520px on wider viewports.
+const DRAWER_SIZE: PanelSize = { vw: 1, max: 520 };
 
 // Past the pager's settle, so neighbour reads start after the motion.
 const WARM_MS = 260;
-// A chat's cheap pages (not Changes, which runs a git diff on the computer, nor
-// the Terminal, which has nothing to read) are read once while the drawer is
-// closed, so the first swipe lands on rows instead of a skeleton. The window
-// is long enough for those reads to finish and short enough that Agents'
-// polling, which runs only while a page is active, never settles in.
-const PREFETCH_PAGES: readonly WorkspaceTab[] = ["agents", "tasks", "files"];
+// A chat's cheap agentic pages (Agents and Tasks) are read once while the
+// drawer is closed, so the first swipe lands on rows instead of a skeleton.
+// Files/Changes/Terminal stay unmounted until visited to keep mobile RAM low.
+const PREFETCH_PAGES: readonly WorkspaceTab[] = ["agents", "tasks"];
 const PREFETCH_AFTER_MS = 2500;
 const PREFETCH_WINDOW_MS = 4000;
+/** After closing the workspace, drop inactive tabs past this grace period to free DOM/heap. */
+const IDLE_TRIM_MS = 5000;
 // The dock's indicator can ride the pager's scroll timeline (styles.css .ws-pill).
 const SCROLL_TIMELINE = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("animation-timeline: scroll()");
 
@@ -205,36 +207,19 @@ export function SessionPager({
     };
   }, [open, sessionPath, mount]);
 
-  // One quiet read per chat, once it has settled. Opening the drawer, a hidden
-  // tab or a chat switch ends the window; the open drawer's own live set takes
-  // over, and the pages keep what they read (see their retained rows).
+  // While open, pre-mount only the current tab and its swipe neighbours so
+  // swipes never stutter without holding all 5 tabs in mobile memory. Once
+  // closed for IDLE_TRIM_MS, release inactive tabs while keeping `shown` hot.
   useEffect(() => {
-    if (open || !sessionPath || prefetchedFor.current === sessionPath) {
-      setPrefetching((prev) => (prev.size === 0 ? prev : new Set()));
-      return;
+    if (open) {
+      const timer = window.setTimeout(() => mount(neighbours(pages, shown)), WARM_MS);
+      return () => window.clearTimeout(timer);
     }
-    let stop: number | undefined;
-    const start = window.setTimeout(() => {
-      if (document.visibilityState === "hidden") return;
-      prefetchedFor.current = sessionPath;
-      mount(PREFETCH_PAGES);
-      setPrefetching(new Set(PREFETCH_PAGES));
-      stop = window.setTimeout(() => setPrefetching(new Set()), PREFETCH_WINDOW_MS);
-    }, PREFETCH_AFTER_MS);
-    return () => {
-      window.clearTimeout(start);
-      window.clearTimeout(stop);
-      setPrefetching((prev) => (prev.size === 0 ? prev : new Set()));
-    };
-  }, [open, sessionPath, mount]);
-
-  // Once the drawer has opened and settled, build every page (idle, without
-  // data), so swiping or tapping to a far page never mounts it mid-motion.
-  useEffect(() => {
-    if (!open) return;
-    const timer = window.setTimeout(() => mount(pages.map((w) => w.value)), WARM_MS * 2);
+    const timer = window.setTimeout(() => {
+      setMounted((prev) => (prev.size <= 1 && prev.has(shown) ? prev : prev.has(shown) ? new Set([shown]) : new Set()));
+    }, IDLE_TRIM_MS);
     return () => window.clearTimeout(timer);
-  }, [open, mount, pages]);
+  }, [open, shown, mount, pages]);
 
   // The dock's indicator follows the pager: at 1.4 pages it sits 40% of the
   // way from the second cell to the third. Cells are equal, so this is one
@@ -400,7 +385,7 @@ export function SessionPager({
         push={screenRef}
       >
         <div className="ws-scope group/ws flex min-h-0 flex-1 flex-col">
-        <div className="flex h-14 shrink-0 items-center gap-2 pl-5 pr-2">
+        <div className="flex h-14 shrink-0 items-center gap-2 border-b border-hairline pl-4 pr-2">
           <h2 data-testid="workspace-title" className="min-w-0 flex-1 truncate text-title font-semibold">
             {title}
           </h2>
@@ -522,16 +507,16 @@ function WorkspaceTabs({
       onKeyDown={onKeyDown}
       style={{ "--ws-count": pages.length, "--ws-inset": crowded ? "0.25rem" : "0.5rem" } as CSSProperties}
       // Hidden while a field in the drawer has focus: the keyboard is up.
-      className="relative grid shrink-0 grid-cols-[repeat(var(--ws-count),minmax(0,1fr))] px-[var(--ws-inset)] pb-1.5 pt-1 group-has-[:is(input,textarea):focus]/ws:hidden"
+      className="relative grid shrink-0 grid-cols-[repeat(var(--ws-count),minmax(0,1fr))] border-t border-border-subtle bg-background/85 px-[var(--ws-inset)] pb-1.5 pt-1.5 backdrop-blur-md group-has-[:is(input,textarea):focus]/ws:hidden"
     >
       <span
         aria-hidden
         data-testid="workspace-tab-bar"
         ref={pillRef}
-        className="ws-pill pointer-events-none absolute left-[var(--ws-inset)] top-1 flex h-8 w-[calc((100%-2*var(--ws-inset))/var(--ws-count))] justify-center"
+        className="ws-pill pointer-events-none absolute left-[var(--ws-inset)] top-1.5 flex h-8 w-[calc((100%-2*var(--ws-inset))/var(--ws-count))] justify-center"
       >
         {/* A cell can be under 56px (six on a narrow phone): the pill shrinks rather than overlap its neighbours. */}
-        <span className="h-full w-14 max-w-full rounded-full bg-surface-2" />
+        <span className="h-full w-14 max-w-full rounded-full bg-surface-2/90 ring-1 ring-inset ring-border-subtle shadow-[inset_0_1px_0_oklch(1_0_0/0.08)]" />
       </span>
       {pages.map((t) => {
         const selected = t.value === value;
@@ -547,7 +532,10 @@ function WorkspaceTabs({
             aria-label={`${t.label}${badge ? `, ${badge.words}` : ""}`}
             data-value={t.value}
             tabIndex={selected ? 0 : -1}
-            onClick={() => selectSessionTab(t.value)}
+            onClick={() => {
+              if (!selected) haptic("selection");
+              selectSessionTab(t.value);
+            }}
             className={cn(
               "press-bounce relative flex min-w-0 flex-col items-center gap-0.5 rounded-xl pb-1 text-meta font-medium outline-none transition-colors duration-[var(--dur-fast)] [-webkit-tap-highlight-color:transparent] focus-visible:outline-2 focus-visible:outline-ring",
               // The pager marks the cell nearest the finger (data-near) as it
@@ -563,7 +551,7 @@ function WorkspaceTabs({
                   data-testid={`tab-badge-${t.value}`}
                   data-tone={badge.tone}
                   className={cn(
-                    "absolute -top-0.5 left-[calc(50%+0.375rem)] flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.6875rem] font-semibold leading-none tabular-nums",
+                    "absolute -top-0.5 left-[calc(50%+0.375rem)] flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.6875rem] font-semibold leading-none tabular-nums ring-2 ring-background",
                     BADGE_TONE[badge.tone],
                   )}
                 >

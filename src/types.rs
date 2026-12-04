@@ -280,10 +280,22 @@ impl Config {
         // equivalent but breaks the omp children: their native addon
         // (`pi_natives`) resolves under that path and fails to load, so a
         // child exits immediately.
-        let sessions_root = env2("OMP_PULSE_SESSIONS_ROOT", "OMP_REMOTE_SESSIONS_ROOT")
+        let sessions_root = match env2("OMP_PULSE_SESSIONS_ROOT", "OMP_REMOTE_SESSIONS_ROOT")
             .map(PathBuf::from)
             .or(file.sessions_root)
-            .unwrap_or_else(|| paths.sessions_root.clone());
+        {
+            Some(explicit) => explicit,
+            // An explicit root doesn't depend on omp's layout. Without one,
+            // guessing after a bad profile could write to someone else's store.
+            None => {
+                paths.omp_sessions_root.as_ref().map_err(|e| {
+                    format!(
+                        "cannot find omp's sessions: {e} (fix OMP_PROFILE or set OMP_PULSE_SESSIONS_ROOT or sessions_root)"
+                    )
+                })?;
+                paths.sessions_root.clone()
+            }
+        };
         let omp_bin = cli
             .omp_bin
             .clone()
@@ -472,9 +484,10 @@ pub fn default_config_toml() -> &'static str {
 # HTTP port for the PWA and API.
 # port = 7681
 
-# Where omp keeps its sessions. Auto-detected with omp's own rule
-# ($XDG_DATA_HOME else ~/.local/share, then omp/sessions) on every platform;
-# only set this to point at a different omp install.
+# Where omp keeps its sessions (normally ~/.omp/agent/sessions). Pulse
+# follows your omp profile and agent directory. If the legacy Pulse folder
+# already holds chats and you have not chosen a store, Pulse keeps reading
+# it. Set this to override discovery without moving any chats.
 # sessions_root = ""
 
 # The omp executable. Auto-detected: $OMP_BIN, then PATH, then
@@ -550,6 +563,11 @@ mod tests {
             ("USERPROFILE", None),
             ("XDG_DATA_HOME", None),
             ("XDG_STATE_HOME", None),
+            ("XDG_CONFIG_HOME", None),
+            ("PI_CODING_AGENT_DIR", None),
+            ("PI_CONFIG_DIR", None),
+            ("OMP_PROFILE", None),
+            ("PI_PROFILE", None),
             ("OMP_PULSE_STATE_DIR", None),
             ("OMP_REMOTE_STATE_DIR", None),
             ("OMP_PULSE_CONFIG", None),
@@ -633,6 +651,38 @@ mod tests {
     }
 
     #[test]
+    fn explicit_sessions_roots_override_even_an_invalid_omp_profile() {
+        let home = testenv::scratch("explicit-sessions-root");
+        let file_root = home.join("from-config");
+        let env_root = home.join("from-environment");
+        let legacy_root = home.join("from-legacy-environment");
+        let config = write_config(
+            &home,
+            &format!("sessions_root = {:?}\n", file_root.to_string_lossy()),
+        );
+        let mut guard =
+            testenv::set_env_owned(&full_env(&home, &[("OMP_PROFILE", Some("../bad"))]));
+        let error = Config::from_env().unwrap_err();
+        assert!(error.contains("invalid omp profile"), "{error}");
+
+        let cli = CliOverrides {
+            config: Some(config),
+            ..Default::default()
+        };
+        assert_eq!(Config::from_layers(&cli).unwrap().sessions_root, file_root);
+        guard.set(
+            "OMP_REMOTE_SESSIONS_ROOT",
+            Some(legacy_root.to_str().unwrap()),
+        );
+        assert_eq!(
+            Config::from_layers(&cli).unwrap().sessions_root,
+            legacy_root
+        );
+        guard.set("OMP_PULSE_SESSIONS_ROOT", Some(env_root.to_str().unwrap()));
+        assert_eq!(Config::from_layers(&cli).unwrap().sessions_root, env_root);
+    }
+
+    #[test]
     fn defaults_are_loopback_and_embedded() {
         let tmp = testenv::scratch("defaults");
         let home = tmp.join("home");
@@ -648,7 +698,10 @@ mod tests {
         assert_eq!(cfg.child_idle_secs, 900);
         assert_eq!(cfg.child_unwatched_secs, 60);
         assert!(cfg.child_lean_js);
-        assert_eq!(cfg.sessions_root, home.join(".local/share/omp/sessions"));
+        assert_eq!(
+            cfg.sessions_root,
+            home.join(".omp").join("agent").join("sessions")
+        );
         // Our state follows platform convention (paths::platform_state_dir).
         #[cfg(target_os = "linux")]
         let state_dir = home.join(".local/state/omp-pulse");

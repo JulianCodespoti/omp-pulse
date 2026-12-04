@@ -3,12 +3,15 @@
 
 use super::*;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Tail bytes examined by `last_snippet` for the newest chat message.
 const SNIPPET_WINDOW: u64 = 64 * 1024;
+/// Cap the single record that a pending ask's tail window can cut.
+const PENDING_ASK_MAX_RECORD: u64 = 16 * 1024 * 1024;
 /// Max snippet text length before the ellipsis is appended.
 const SNIPPET_MAX: usize = 160;
 /// Newest entry satisfying `accept`, paging backward through `read_backward`
@@ -294,6 +297,8 @@ pub struct PendingAsk {
     /// Index into `options` the agent marked as its recommendation.
     pub recommended: Option<usize>,
     pub questions: Vec<AskQuestion>,
+    /// HTML metadata can name a waiting form, but isn't proof of a live dialog.
+    pub form: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -304,94 +309,106 @@ pub struct AskQuestion {
     pub multi: bool,
 }
 
-/// Newest unanswered `ask` tool call in a session file: reverse-scan the last
-/// 64 KiB (the `last_model` window) for a `toolCall` named `ask`; a later
-/// `toolResult` with the same call id means answered. The first (newest) ask
-/// decides: its result always immediately follows it, so a missing result
-/// inside the window means genuinely pending — a result can only fall outside
-/// the window if megabytes were written after the answer, and callers only
-/// consult this for sessions already in `waiting`, where the tail IS the
-/// pending state. Torn/empty lines skipped; unreadable files yield None.
-/// Mirrors the extension's own question choice: the FIRST question's text
-/// (`askBlockedMessage` uses `questions[0]` too).
-///
-/// omp writes the call as a `toolCall` block INSIDE the assistant message's
-/// `content[]`. This used to match only a top-level `{"type":"toolCall"}`
-/// line, a shape omp never writes, so every real blocked session listed as
-/// "Needs reply" with no question: the answer sheet read "Waiting for input"
-/// and offered no options.
+/// Sniff the newest `ask` within the last 64 KiB of a session. A later
+/// `toolResult` with the same call id means it was answered. Only the record
+/// intersecting the far edge of the window may be completed: a large form can
+/// outgrow the window, but asking on an earlier turn does not make it pending.
 pub fn pending_ask(path: &Path) -> Option<PendingAsk> {
     let mut f = fs::File::open(path).ok()?;
     let size = f.metadata().ok()?.len();
     let start = size.saturating_sub(SNIPPET_WINDOW);
-    if f.seek(SeekFrom::Start(start)).is_err() {
-        return None;
-    }
-    let mut buf = Vec::new();
-    if f.read_to_end(&mut buf).is_err() {
-        return None;
-    }
-    let segments: Vec<&[u8]> = buf.split(|&b| b == b'\n').collect();
-    let mut answered: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let lo = if start > 0 { 1 } else { 0 };
-    for line in segments[lo..].iter().rev() {
-        if line.is_empty() {
-            continue;
-        }
-        let Ok(v) = serde_json::from_slice::<Value>(line) else {
-            continue;
-        };
-        let Some(obj) = v.as_object() else { continue };
-        match obj.get("type").and_then(|t| t.as_str()) {
-            // Legacy/flattened shape, kept for older transcripts.
-            Some("toolCall") => {
-                if let Some(found) = ask_from_call(obj, &answered) {
-                    return found;
-                }
-            }
-            Some("message") => {
-                let Some(msg) = obj.get("message").and_then(|m| m.as_object()) else {
-                    continue;
-                };
-                match msg.get("role").and_then(|r| r.as_str()) {
-                    Some("toolResult") => {
-                        if let Some(id) = msg.get("toolCallId").and_then(|i| i.as_str()) {
-                            answered.insert(id.to_string());
-                        }
-                    }
-                    Some("assistant") => {
-                        let blocks = msg.get("content").and_then(|c| c.as_array());
-                        for block in blocks.into_iter().flatten().rev() {
-                            let Some(call) = block.as_object() else {
-                                continue;
-                            };
-                            if call.get("type").and_then(|t| t.as_str()) != Some("toolCall") {
-                                continue;
-                            }
-                            if let Some(found) = ask_from_call(call, &answered) {
-                                return found;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::with_capacity((size - start) as usize);
+    f.by_ref().take(size - start).read_to_end(&mut buf).ok()?;
+    let (complete, head) = if start == 0 {
+        (buf.as_slice(), None)
+    } else {
+        let cut = buf.iter().position(|&b| b == b'\n').unwrap_or(buf.len());
+        (buf.get(cut + 1..).unwrap_or_default(), Some(&buf[..cut]))
+    };
+    let mut answered = HashSet::new();
+    for line in complete.rsplit(|&b| b == b'\n') {
+        if let Some(found) = scan_ask_line(line, &mut answered) {
+            return found;
         }
     }
-    None
+    let head = head?;
+    let line = read_cut_record(&mut f, start, head)?;
+    scan_ask_line(line.window(), &mut answered).flatten()
 }
 
-const MAX_QUESTION: usize = 500;
+fn read_cut_record(f: &mut fs::File, mut at: u64, tail: &[u8]) -> Option<WinBuf> {
+    let mut record = WinBuf::new();
+    record.prepend(tail);
+    let mut chunk = vec![0; at.min(SNIPPET_WINDOW) as usize];
+    while at > 0 {
+        // One extra byte may be the separator of an exactly maximal record.
+        let remaining = PENDING_ASK_MAX_RECORD + 1 - record.window().len() as u64;
+        let n = at.min(remaining).min(chunk.len() as u64);
+        at -= n;
+        let bytes = &mut chunk[..n as usize];
+        f.seek(SeekFrom::Start(at)).ok()?;
+        f.read_exact(bytes).ok()?;
+        if let Some(newline) = bytes.iter().rposition(|&b| b == b'\n') {
+            record.prepend(&bytes[newline + 1..]);
+            return Some(record);
+        }
+        record.prepend(bytes);
+        if record.window().len() as u64 > PENDING_ASK_MAX_RECORD {
+            return None;
+        }
+    }
+    Some(record)
+}
+
+/// A result cancels the matching call; the newest ask, even an answered or
+/// unreadable one, decides whether there is anything pending.
+fn scan_ask_line(line: &[u8], answered: &mut HashSet<String>) -> Option<Option<PendingAsk>> {
+    let v = serde_json::from_slice::<Value>(line).ok()?;
+    let obj = v.as_object()?;
+    match obj.get("type").and_then(Value::as_str) {
+        Some("toolCall") => ask_from_call(obj, answered),
+        Some("message") => {
+            let msg = obj.get("message").and_then(Value::as_object)?;
+            match msg.get("role").and_then(Value::as_str) {
+                Some("toolResult") => {
+                    if let Some(id) = msg.get("toolCallId").and_then(Value::as_str) {
+                        answered.insert(id.to_owned());
+                    }
+                    None
+                }
+                Some("assistant") => msg
+                    .get("content")?
+                    .as_array()?
+                    .iter()
+                    .rev()
+                    .filter_map(Value::as_object)
+                    .filter(|call| call.get("type").and_then(Value::as_str) == Some("toolCall"))
+                    .find_map(|call| ask_from_call(call, answered)),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(super) const MAX_QUESTION: usize = 500;
+pub(super) const FORM_FALLBACK_QUESTION: &str = "A form needs your answers";
 const MAX_OPTION: usize = 200;
 const MAX_OPTIONS: usize = 6;
+
+pub(super) fn ask_html(arguments: &Value) -> Option<&str> {
+    arguments
+        .as_str()
+        .or_else(|| arguments.get("html").and_then(Value::as_str))
+}
 
 /// One question as the phone shows it: trimmed, bounded, the recommendation
 /// kept only while it still points at a listed option. `None` for a question
 /// with no text. Shared by the `questions` array and the `html` form.
-fn ask_question(
+fn ask_question<'a>(
     question: &str,
-    options: &[&str],
+    options: impl IntoIterator<Item = &'a str>,
     recommended: Option<usize>,
     multi: bool,
 ) -> Option<AskQuestion> {
@@ -400,7 +417,7 @@ fn ask_question(
         return None;
     }
     let options: Vec<String> = options
-        .iter()
+        .into_iter()
         .map(|option| option.trim())
         .filter(|option| !option.is_empty())
         .take(MAX_OPTIONS)
@@ -419,7 +436,7 @@ fn ask_question(
 /// is the newest ask, which decides: answered or unreadable yields `Some(None)`.
 fn ask_from_call(
     call: &serde_json::Map<String, Value>,
-    answered: &std::collections::HashSet<String>,
+    answered: &HashSet<String>,
 ) -> Option<Option<PendingAsk>> {
     if call.get("name").and_then(|n| n.as_str()) != Some("ask") {
         return None;
@@ -429,48 +446,59 @@ fn ask_from_call(
         return Some(None);
     }
     let arguments = call.get("arguments");
-    let mut questions: Vec<AskQuestion> = arguments
-        .and_then(|a| a.get("questions"))
-        .and_then(|q| q.as_array())
-        .map(|qs| {
-            qs.iter()
-                .filter_map(|q| {
-                    let q = q.as_object()?;
-                    let options: Vec<&str> = q
-                        .get("options")
-                        .and_then(|o| o.as_array())
-                        .map(|opts| {
-                            opts.iter()
-                                .filter_map(|o| o.get("label").and_then(|l| l.as_str()))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    ask_question(
-                        q.get("question").and_then(|q| q.as_str())?,
-                        &options,
-                        q.get("recommended")
-                            .and_then(Value::as_u64)
-                            .map(|i| i as usize),
-                        q.get("multi").and_then(Value::as_bool).unwrap_or(false),
-                    )
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    // omp 18.18 sends the questions as an `html` form instead.
-    if questions.is_empty()
-        && let Some(html) = arguments
-            .and_then(|a| a.get("html"))
-            .and_then(Value::as_str)
-    {
-        questions = super::ask_form::questions(html)
+    let html = arguments.and_then(ask_html);
+    let questions: Vec<AskQuestion> = if let Some(html) = html {
+        let form = super::ask_form::parse(html);
+        let mut fields = form
+            .questions
             .iter()
-            .filter_map(|form| {
-                let options: Vec<&str> = form.options.iter().map(String::as_str).collect();
-                ask_question(&form.question, &options, form.recommended, form.multi)
+            .filter_map(|field| {
+                ask_question(
+                    &field.question,
+                    field.options.iter().map(String::as_str),
+                    field.recommended,
+                    field.multi,
+                )
             })
-            .collect();
-    }
+            .collect::<Vec<_>>();
+        if fields.is_empty() {
+            fields.push(AskQuestion {
+                question: truncate_chars(
+                    form.fallback_question
+                        .as_deref()
+                        .unwrap_or(FORM_FALLBACK_QUESTION),
+                    MAX_QUESTION,
+                ),
+                options: Vec::new(),
+                recommended: None,
+                multi: false,
+            });
+        }
+        fields
+    } else {
+        arguments
+            .and_then(|a| a.get("questions"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|q| {
+                let options = q
+                    .get("options")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|o| o.get("label").and_then(Value::as_str));
+                ask_question(
+                    q.get("question").and_then(Value::as_str)?,
+                    options,
+                    q.get("recommended")
+                        .and_then(Value::as_u64)
+                        .map(|i| i as usize),
+                    q.get("multi").and_then(Value::as_bool).unwrap_or(false),
+                )
+            })
+            .collect()
+    };
     let Some(first) = questions.first().cloned() else {
         return Some(None);
     };
@@ -480,16 +508,17 @@ fn ask_from_call(
         options: first.options,
         recommended: first.recommended,
         questions,
+        form: html.is_some(),
     }))
 }
 
 /// Truncate to `max` chars (not bytes — notification bodies and sheet rows
 /// must never split a boundary).
 fn truncate_chars(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
-        return s.to_string();
-    }
-    s.chars().take(max).collect()
+    s.char_indices()
+        .nth(max)
+        .map_or(s, |(at, _)| &s[..at])
+        .to_owned()
 }
 
 /// Concatenate text from a message `content` value: for each block take its
@@ -541,6 +570,7 @@ mod tests {
         );
         let p = scratch("ask-pending", content);
         let ask = pending_ask(&p).expect("pending ask");
+        assert!(!ask.form);
         assert_eq!(ask.question, "Mock or live?");
         assert_eq!(ask.options, vec!["Mock", "Live"]);
     }
@@ -621,6 +651,7 @@ mod tests {
         );
         let p = scratch("ask-html", call);
         let ask = pending_ask(&p).expect("html ask pending");
+        assert!(ask.form);
         assert_eq!(ask.call_id, "call_h");
         assert_eq!(ask.question, "Pick a letter?");
         assert_eq!(ask.options, vec!["A", "B"]);
@@ -634,6 +665,74 @@ mod tests {
         );
         let p = scratch("ask-html-answered", &answered);
         assert!(pending_ask(&p).is_none());
+    }
+
+    #[test]
+    fn a_cut_form_is_completed_but_not_a_buried_whole_record() {
+        let form = |id: &str, html: &str| {
+            serde_json::json!({"type":"message","message":{"role":"assistant","content":[
+                {"type":"toolCall","name":"ask","id":id,"arguments":html}
+            ]}})
+        };
+        let html = format!(
+            "<form><p>Setup</p><label>Name <input name=n></label><!--{}--></form>",
+            "x".repeat(200 * 1024)
+        );
+        let large = form("large", &html);
+        let p = scratch("ask-cut-form", &format!("{large}\n"));
+        let ask = pending_ask(&p).expect("pending raw HTML form");
+        assert_eq!(ask.call_id, "large");
+        assert_eq!(ask.question, "Name");
+        assert!(ask.form);
+
+        let result = serde_json::json!({"type":"message","message":{"role":"toolResult","toolCallId":"large"}});
+        let p = scratch("ask-cut-answered", &format!("{large}\n{result}\n"));
+        assert!(pending_ask(&p).is_none());
+
+        let small = form("old", "<form><label>Earlier <input name=x></label></form>");
+        let suffix = r#"{"type":"custom"}"#;
+        let p = scratch(
+            "ask-cut-at-newline",
+            &format!(
+                "{small}\n{suffix:width$}",
+                width = SNIPPET_WINDOW as usize - 1
+            ),
+        );
+        assert_eq!(pending_ask(&p).unwrap().call_id, "old");
+
+        let filler = serde_json::json!({"type":"custom","data":"y".repeat(1024)});
+        let p = scratch(
+            "ask-buried",
+            &format!("{small}\n{}", format!("{filler}\n").repeat(80)),
+        );
+        assert!(pending_ask(&p).is_none());
+    }
+
+    #[test]
+    fn an_unnamed_form_uses_a_readable_caption_for_metadata_only() {
+        for (name, html, question) in [
+            (
+                "legend",
+                "<p>Intro</p><fieldset><legend> Which <b>DB</b>? </legend><input></fieldset>",
+                "Which DB?",
+            ),
+            (
+                "paragraph",
+                "<p>Intro</p><pre>code</pre><p>Ready?</p><input><p>Later</p>",
+                "Ready?",
+            ),
+            ("escaped", "<p>&lt;b&gt;x&lt;/b&gt;</p>", "<b>x</b>"),
+            ("empty", "<form><input></form>", FORM_FALLBACK_QUESTION),
+        ] {
+            let call =
+                serde_json::json!({"type":"toolCall","name":"ask","id":"f","arguments":html});
+            let p = scratch(name, &format!("{call}\n"));
+            let ask = pending_ask(&p).unwrap();
+            assert!(ask.form);
+            assert_eq!(ask.question, question);
+            assert!(ask.options.is_empty());
+            fs::remove_file(p).unwrap();
+        }
     }
 
     #[test]

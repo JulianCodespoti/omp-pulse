@@ -30,7 +30,8 @@ import { RunGroup } from "../chat/TurnWorkChip";
 const RAIL_SEGMENT = "after:absolute after:bottom-0 after:left-[7.5px] after:top-6 after:w-px after:bg-hairline last:after:hidden";
 const CHIP_MAX = 3;
 
-type Category = "read" | "edit" | "search" | "bash" | "task" | "todo" | "tool";
+export type WorkCategory = "read" | "edit" | "search" | "bash" | "task" | "todo" | "tool";
+type Category = WorkCategory;
 const VERB: Record<Category, [string, string]> = {
   read: ["Reading", "Read"],
   edit: ["Editing", "Edited"],
@@ -134,9 +135,10 @@ export function liveStepLabel(part: ToolUiPart): string {
   }
   const doing = VERB[category][0];
   const target = chipText(part, category);
-  // Before a command's arguments have streamed, its face has no target and its label is already the
-  // whole phrase ("Running a command"): gluing the verb on front said "Running Running a command…".
-  if (target.startsWith(`${doing} a `)) return target;
+  // An intent that already opens with a present participle ("Building with tsc",
+  // "Checking git status") or the verb phrase itself ("Running a command") is
+  // already a complete live title — prepending `doing` produced "Running Building with tsc…".
+  if (target.startsWith(`${doing} `) || /^[A-Z][a-z]+ing\b/.test(target)) return target;
   return target && target !== doing ? `${doing} ${target}` : doing;
 }
 
@@ -161,7 +163,7 @@ const ThoughtRow = memo(function ThoughtRow({ text, redacted, initiallyOpen, nes
   );
 });
 
-const ICON: Record<Category, LucideIcon> = {
+export const WORK_CATEGORY_ICON: Record<Category, LucideIcon> = {
   read: FileTextIcon,
   edit: FilePenLineIcon,
   search: SearchIcon,
@@ -170,8 +172,27 @@ const ICON: Record<Category, LucideIcon> = {
   todo: ListChecksIcon,
   tool: WrenchIcon,
 };
+const ICON = WORK_CATEGORY_ICON;
 
-function ActRow({ item, live, liveMessageId, sessionPath, toolResultUnknown, newestThought }: { item: ActItem } & RowsContext) {
+/** Up to `max` distinct tool categories in order of appearance (ChatGPT 1.2026.328 `MAX_TOOL_ICONS`). */
+export function workCategories(messages: readonly UiMessage[], max = 4): WorkCategory[] {
+  const out: WorkCategory[] = [];
+  const seen = new Set<WorkCategory>();
+  for (const message of messages) {
+    if (message.role !== "assistant") continue;
+    for (const part of message.parts) {
+      if (part.kind !== "tool") continue;
+      const category = categoryOf(part);
+      if (seen.has(category)) continue;
+      seen.add(category);
+      out.push(category);
+      if (out.length >= max) return out;
+    }
+  }
+  return out;
+}
+
+const ActRow = memo(function ActRow({ item, live, liveMessageId, sessionPath, toolResultUnknown, newestThought }: { item: ActItem } & RowsContext) {
   const [all, setAll] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [showThoughts, setShowThoughts] = useState(false);
@@ -251,7 +272,7 @@ function ActRow({ item, live, liveMessageId, sessionPath, toolResultUnknown, new
       ) : null}
     </li>
   );
-}
+});
 
 type Section = { key: string; items: Item[]; calls: ActCall[] };
 
@@ -438,11 +459,10 @@ export const WorkRail = memo(function WorkRail({ messages, toolsLive, liveMessag
   const earlierCalls = older.flatMap((section) => section.calls);
   const earlierOpen = opened.has("earlier");
   const steps = newest ? mergeRuns(newest.items) : [];
-  // Same inversion as RunSummary: the model keeps appending to its thinking part while the calls that
-  // part issued run and report, so the live thought would sit above work that came after it. Draw it
-  // last while the run is live; a settled run keeps the true order.
-  const liveThought = toolsLive ? steps.findLast((item) => item.kind === "thought") : undefined;
-  const drawn = liveThought && steps.at(-1) !== liveThought ? [...steps.filter((item) => item !== liveThought), liveThought] : steps;
+  // Keep strict chronological order (thought, then the calls it led to) while
+  // live as well as settled, so incoming tool calls append below the thought
+  // instead of inserting above it and teleporting when the step settles.
+  const drawn = steps;
   return (
     <div className="flex min-w-0 flex-col gap-3" data-testid="work-rail" data-live={toolsLive ? "true" : undefined} data-entry-id={messages[0]?.sourceEntryId}>
       {/* The work group's title is the one live voice; a second shimmer here would be a second spinner. */}

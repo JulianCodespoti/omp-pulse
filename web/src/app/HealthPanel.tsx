@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { streamSmoothness } from "@/domain/stream-pacing";
 import type { OmpSessionSummary } from "@/domain/protocol";
 import { readPairingToken } from "@/platform/browser-storage";
+import { saveBlob } from "@/platform/native-shell";
 import { DaemonApi } from "@/runtime/rpc-client";
 import type { CommandReceiptState } from "@/runtime/api-types";
 import { deliveryFailed } from "@/runtime/receipt-outcome";
@@ -173,7 +174,7 @@ export function HealthPanel({
   );
   const releaseId = import.meta.env.VITE_RELEASE_ID || "dev";
 
-  function downloadSnapshot() {
+  async function downloadSnapshot() {
     const snapshot = {
       schemaVersion: 1,
       exportedAt: new Date().toISOString(),
@@ -181,19 +182,16 @@ export function HealthPanel({
       client,
       server,
     };
-    const url = URL.createObjectURL(
-      new Blob([JSON.stringify(snapshot, null, 2)], {
-        type: "application/json",
-      }),
-    );
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = `pulse-diagnostics-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
-    document.body.append(anchor);
-    anchor.click();
-    anchor.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast("Diagnostics downloaded", "success");
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
+      type: "application/json",
+    });
+    const name = `pulse-diagnostics-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
+    try {
+      const saved = await saveBlob(blob, name);
+      if (saved) showToast("Diagnostics downloaded", "success");
+    } catch {
+      showToast("Couldn’t save diagnostics.", "error");
+    }
   }
 
   return (

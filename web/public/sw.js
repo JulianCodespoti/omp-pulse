@@ -107,12 +107,30 @@ self.addEventListener("fetch", (event) => {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE_NAME);
       const shell = await cache.match(BASE);
-      if (!shell) throw new Error("offline release unavailable");
-      // Pin navigation to the activated release. Previously a response arriving
-      // after the 1.5 s deadline replaced old HTML without fetching its new
-      // chunks, making the next offline launch unusable. Only a fully installed,
-      // explicitly activated worker may promote a different shell now.
-      return shell;
+      if (shell) {
+        // Pin navigation to the activated release. Previously a response arriving
+        // after the 1.5 s deadline replaced old HTML without fetching its new
+        // chunks, making the next offline launch unusable. Only a fully installed,
+        // explicitly activated worker may promote a different shell now.
+        return shell;
+      }
+      // If the active release's cache was evicted by Android storage pressure or
+      // cleared during an APK upgrade reset, throwing here bricks every future
+      // WebView load with net::ERR_FAILED (the upside-down Android error page,
+      // which has no navigator.serviceWorker to recover). Fall back to the
+      // network without mutating CACHE_NAME (preserving the atomic-commit
+      // invariant), and if offline fall back to a committed previous release.
+      const state = await releaseState();
+      try {
+        return await fetch(request);
+      } catch (networkError) {
+        if (state.previous && state.previous !== CACHE_NAME && state.previous.startsWith("omp-pulse-release-")) {
+          const previous = await caches.open(state.previous);
+          const fallback = await previous.match(BASE);
+          if (fallback) return fallback;
+        }
+        throw networkError;
+      }
     })());
     return;
   }
@@ -144,7 +162,11 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (SHELL_URLS.includes(path)) {
-    event.respondWith(caches.open(CACHE_NAME).then((cache) => cache.match(path)));
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE_NAME);
+      const cached = await cache.match(path);
+      return cached || fetch(request);
+    })());
   }
 });
 

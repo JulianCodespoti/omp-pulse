@@ -1,20 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { JSX } from "react";
+import type { JSX, UIEvent } from "react";
 import {
   ArrowLeftIcon,
   ChevronDownIcon,
   CloudOffIcon,
   FolderIcon,
+  LayoutGridIcon,
   MessageSquarePlusIcon,
   MessageSquareTextIcon,
   SearchIcon,
   SettingsIcon,
   SquarePenIcon,
-  XIcon,
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
@@ -48,6 +47,7 @@ import { LinkBanner } from "../ui/LinkBanner";
 import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { retryableLazy as lazy } from "../ui/retryable-lazy";
+import { SearchField } from "../ui/SearchField";
 import { DrawerComputerRow } from "./DrawerComputerRow";
 import { DrawerRowActions, type RowActionsTarget } from "./DrawerRowActions";
 import { DrawerSessionRow, markMatches } from "./DrawerSessionRow";
@@ -64,6 +64,10 @@ const LazyAnswerSheet = lazy(async () => {
 const RECENT_LIMIT = 12;
 const NO_SESSIONS: OmpSessionSummary[] = [];
 const NO_AWAITING: ReadonlySet<string> = new Set();
+// Matches normalizeSessionListingScope({}) in omp-session-controller.ts; empty
+// string is the IndexedDB cache hydration scope (omp-store.ts setSessions).
+const DEFAULT_UNSCOPED_SCOPE = '["",[],true,null]';
+const NOOP_SUBSCRIBE = () => () => {};
 
 interface MessageHitRow {
   path: string;
@@ -72,24 +76,31 @@ interface MessageHitRow {
   entryId?: string;
 }
 
-const navRow =
-  "pressable mx-3 my-0.5 flex min-h-12 w-[calc(100%-1.5rem)] items-center gap-4 rounded-xl px-4 text-left text-body outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring active:bg-surface-2 [&>svg]:size-5 [&>svg]:shrink-0 [&>svg]:text-muted-foreground";
+const computerRow =
+  "pressable mx-3.5 flex min-h-[52px] w-[calc(100%-1.75rem)] items-center gap-4 rounded-[14px] px-3.5 py-2 text-left outline-none transition-colors duration-[var(--dur-fast)] active:bg-foreground/[0.07] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
+
+const featureNavRow =
+  "pressable mx-3.5 flex min-h-[52px] w-[calc(100%-1.75rem)] items-center gap-4 rounded-[14px] px-3.5 py-2 text-left text-[1.25rem] font-medium tracking-[-0.015em] text-foreground outline-none transition-colors duration-[var(--dur-fast)] active:bg-foreground/[0.07] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring";
 
 /**
- * The app's left drawer, the sole session list and search surface:
- * computer status, Settings, recent projects, inline search (titles + messages),
- * project scoping, older-session pagination, Needs you, Pinned, and Recent.
+ * The app's left drawer, ported directly from ChatGPT 1.2026.328's NovaSidebar
+ * (j7m1.java + b4q + ne6 + qj3 + s1s + t571 + uu60):
+ * clean open top canvas with scroll-reactive top/bottom elevatedContentGradient,
+ * spacious borderless rows floating on full-screen frosted glass (with deep-purple
+ * glow behind working sessions), and bottom-anchored SidebarActions ([New] + Search + Settings).
  */
 export function SessionSwitcher({
   controller,
   active,
   currentPath,
   onSwitch,
+  onSearchOpenChange,
 }: {
   controller: OmpSessionController;
   active: boolean;
   currentPath: string | null;
   onSwitch: (path: string, entryId?: string) => void;
+  onSearchOpenChange?: (open: boolean) => void;
 }): JSX.Element {
   const panels = usePanels();
   const project = panels.switcherProject;
@@ -99,6 +110,20 @@ export function SessionSwitcher({
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const topFadeRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    onSearchOpenChange?.(searchOpen);
+  }, [searchOpen, onSearchOpenChange]);
+
+  const handleListScroll = useCallback((event: UIEvent<HTMLDivElement>) => {
+    // ChatGPT uu60.java: top elevatedContentGradient fades in over the first 22dp of scroll
+    // (fP = clamp(scrollTop * 2 / 44, 0, 1)), staying completely transparent at scrollTop === 0.
+    const el = topFadeRef.current;
+    if (!el) return;
+    const alpha = Math.min(1, Math.max(0, (event.currentTarget.scrollTop * 2) / 44));
+    el.style.opacity = String(alpha);
+  }, []);
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedQuery(query), 260);
@@ -409,11 +434,28 @@ export function SessionSwitcher({
     return () => observer.disconnect();
   }, [active, moreSentinel, nextCursor, loadingMore, failedCursor, loadMore]);
 
+  const store = typeof controller.getStore === "function" ? controller.getStore() : null;
+  const cachedUnscopedSessions = useSyncExternalStore(
+    store ? store.subscribe : NOOP_SUBSCRIBE,
+    () => {
+      if (!store) return NO_SESSIONS;
+      const state = store.getState();
+      return state.sessionsScope === "" || state.sessionsScope === DEFAULT_UNSCOPED_SCOPE
+        ? state.sessions
+        : NO_SESSIONS;
+    },
+    () => NO_SESSIONS,
+  );
+  const unscopedFallback =
+    scopedGood === null && activeQuery === "" && project === null && cachedUnscopedSessions.length > 0
+      ? cachedUnscopedSessions
+      : null;
+
   const currentResult = result?.request === request ? result : null;
-  const loaded = scopedGood !== null;
+  const loaded = scopedGood !== null || unscopedFallback !== null;
   const error = currentResult?.error ?? null;
   const deleted = useDeletedPaths();
-  const listed = scopedGood?.sessions ?? NO_SESSIONS;
+  const listed = scopedGood?.sessions ?? unscopedFallback ?? NO_SESSIONS;
   const sessions = useMemo(
     () => (deleted.size ? listed.filter((session) => !deleted.has(session.path)) : listed),
     [listed, deleted],
@@ -442,7 +484,8 @@ export function SessionSwitcher({
         index < RECENT_LIMIT ||
         session.path === currentPath ||
         pinnedSet.has(session.path) ||
-        sessionStatus(session, awaiting) === "needs-you",
+        sessionStatus(session, awaiting) === "needs-you" ||
+        sessionStatus(session, awaiting) === "working",
     );
   }, [sessions, searching, trimmedQuery, currentPath, pinnedSet, awaiting, project, hasMoreLoaded]);
 
@@ -453,15 +496,19 @@ export function SessionSwitcher({
       return shown.length > 0 ? [{ label: "Chats", sessions: shown }] : [];
     }
     const needs: OmpSessionSummary[] = [];
+    const working: OmpSessionSummary[] = [];
     const pinned: OmpSessionSummary[] = [];
     const recent: OmpSessionSummary[] = [];
     for (const session of shown) {
-      if (sessionStatus(session, awaiting) === "needs-you") needs.push(session);
+      const status = sessionStatus(session, awaiting);
+      if (status === "needs-you") needs.push(session);
+      else if (status === "working") working.push(session);
       else if (pinnedSet.has(session.path)) pinned.push(session);
       else recent.push(session);
     }
     return [
       { label: "Needs you", sessions: needs },
+      { label: "Working", sessions: working },
       { label: "Pinned", sessions: pinned },
       { label: project ? projectName(project) : "Recent", sessions: recent },
     ].filter((section) => section.sessions.length > 0);
@@ -505,7 +552,7 @@ export function SessionSwitcher({
   });
 
   const projects = useMemo(
-    () => (!searching && project === null ? recentProjects(sessions, 4) : []),
+    () => (!searching && project === null ? recentProjects(sessions, 2) : []),
     [searching, project, sessions],
   );
   const [pinnedOpen, setPinnedOpen] = useState(false);
@@ -517,6 +564,19 @@ export function SessionSwitcher({
     [],
   );
   const closeActions = useCallback(() => setActionTarget(null), []);
+  // Keep row open-handler stable across renders so memo(DrawerSessionRow) skips
+  // unchanged rows during search typing and live 5s roster polls.
+  const openContextRef = useRef({ sessions, awaiting, onSwitch });
+  openContextRef.current = { sessions, awaiting, onSwitch };
+  const handleOpenRow = useCallback((path: string) => {
+    const { sessions: list, awaiting: wait, onSwitch: open } = openContextRef.current;
+    const hit = list.find((s) => s.path === path);
+    if (hit && sessionStatus(hit, wait) === "needs-you" && hit.pendingAsk) {
+      setAnswerSession(hit);
+      return;
+    }
+    open(path);
+  }, []);
   useEffect(() => {
     if (!active) {
       setActionTarget(null);
@@ -544,136 +604,121 @@ export function SessionSwitcher({
   }, [active, loaded, attempt]);
 
   return (
-    <div ref={setRoot} className="relative flex min-h-0 flex-1 flex-col bg-surface-1">
-      <header className="flex h-16 shrink-0 items-center gap-1 pl-7 pr-3">
-        {project !== null && !searchOpen ? (
-          <>
-            <Button
-              aria-label="All chats"
-              data-testid="switcher-clear-project"
-              variant="ghost"
-              className="-ml-3 size-11 rounded-full text-foreground"
-              onClick={() => openSwitcherProject(null)}
-            >
-              <ArrowLeftIcon className="size-5" />
-            </Button>
-            <h2 className="min-w-0 flex-1 truncate text-title font-semibold">{projectName(project)}</h2>
-          </>
-        ) : (
-          <h2 className="min-w-0 flex-1 truncate text-title font-semibold">omp</h2>
-        )}
-        <Button
-          aria-label={searchOpen ? "Close search" : "Search chats"}
-          aria-expanded={searchOpen}
-          data-testid="switcher-search-toggle"
-          variant="ghost"
-          className="size-12 rounded-full text-foreground"
-          onClick={() => {
-            if (searchOpen) {
-              clearSearch();
-            } else {
-              setSearchOpen(true);
-              window.requestAnimationFrame(() => searchInputRef.current?.focus());
-            }
-          }}
-        >
-          {searchOpen ? <XIcon className="size-5" /> : <SearchIcon className="size-5" />}
-        </Button>
-      </header>
+    <div ref={setRoot} className="relative flex min-h-0 flex-1 flex-col">
+      {/* ChatGPT NovaSidebar elevatedContentGradient (uu60.java):
+          top 56dp + status bar fades 90% -> 75% -> 0% ONLY once you scroll away from top. */}
+      <div
+        ref={topFadeRef}
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 top-0 z-10 h-[calc(3.5rem+env(safe-area-inset-top))] opacity-0"
+        style={{
+          background:
+            "linear-gradient(to bottom, color-mix(in oklch, var(--background) 90%, transparent) 0%, color-mix(in oklch, var(--background) 75%, transparent) 40%, transparent 100%)",
+        }}
+      />
 
-      {searchOpen ? (
-        <div className="px-3 pb-2" data-testid="session-search-toolbar">
-          <InputGroup className="h-11 min-w-0 rounded-full border-0 bg-surface-2 px-4 !ring-0">
-            <InputGroupAddon>
-              <SearchIcon className="size-4 text-muted-foreground" />
-            </InputGroupAddon>
-            <InputGroupInput
-              ref={searchInputRef}
-              aria-label="Search chats and messages"
-              autoCapitalize="none"
-              autoCorrect="off"
-              className="h-11 min-w-0 text-body md:text-body placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:appearance-none"
-              data-testid="session-search"
-              onChange={(event) => setQuery(event.target.value)}
-              placeholder={project ? `Search in ${projectName(project)}` : "Search chats and messages"}
-              spellCheck={false}
-              type="search"
-              value={query}
-            />
-            {query ? (
-              <InputGroupAddon align="inline-end">
-                <Button
-                  aria-label="Clear search"
-                  className="text-muted-foreground"
-                  data-testid="clear-search"
-                  onClick={() => {
-                    setQuery("");
-                    setDebouncedQuery("");
-                    searchInputRef.current?.focus();
-                  }}
-                  size="icon-sm"
-                  type="button"
-                  variant="ghost"
-                >
-                  <XIcon className="size-4" />
-                </Button>
-              </InputGroupAddon>
-            ) : null}
-          </InputGroup>
-        </div>
+      {/* Only render a floating top header when actively searching or scoped to a project;
+          default NovaSidebar browsing starts cleanly with open frosted glass at the top. */}
+      {searchOpen || project !== null ? (
+        <header className="pointer-events-none absolute inset-x-0 top-0 z-raised flex shrink-0 items-center gap-2.5 px-5 pb-2 pt-[calc(env(safe-area-inset-top)+0.75rem)]">
+          {searchOpen ? (
+            <>
+              <Button
+                aria-label="Close search"
+                aria-expanded={true}
+                data-testid="switcher-search-toggle"
+                variant="ghost"
+                size="icon"
+                className="pointer-events-auto size-11 shrink-0 rounded-full nova-action-circle text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] motion-reduce:transition-none"
+                onClick={clearSearch}
+              >
+                <ArrowLeftIcon className="size-5" aria-hidden />
+              </Button>
+              <div className="pointer-events-auto min-w-0 flex-1" data-testid="session-search-toolbar">
+                <SearchField
+                  inputRef={searchInputRef}
+                  ariaLabel="Search chats and messages"
+                  testId="session-search"
+                  clearTestId="clear-search"
+                  value={query}
+                  onChange={setQuery}
+                  onClear={() => setDebouncedQuery("")}
+                  placeholder={project ? `Search in ${projectName(project)}` : "Search"}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <Button
+                aria-label="All chats"
+                data-testid="switcher-clear-project"
+                variant="ghost"
+                size="icon"
+                className="pointer-events-auto size-11 shrink-0 rounded-full nova-action-circle text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] motion-reduce:transition-none"
+                onClick={() => openSwitcherProject(null)}
+              >
+                <ArrowLeftIcon className="size-5" aria-hidden />
+              </Button>
+              <h2 className="min-w-0 flex-1 truncate px-1 text-title font-semibold text-foreground">
+                {projectName(project!)}
+              </h2>
+            </>
+          )}
+        </header>
       ) : null}
 
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pb-24">
+      <div
+        onScroll={handleListScroll}
+        className={cn(
+          "min-h-0 flex-1 overflow-y-auto overscroll-contain pb-[calc(6.5rem+env(safe-area-inset-bottom))]",
+          searchOpen || project !== null
+            ? "pt-[calc(env(safe-area-inset-top)+4.5rem)]"
+            : "pt-[calc(env(safe-area-inset-top)+2.75rem)]",
+        )}
+      >
         {!searchOpen && project === null ? (
-          <>
-            <nav aria-label="Shortcuts">
-              <DrawerComputerRow className={navRow} />
-              <button type="button" data-testid="switcher-settings" className={navRow} onClick={openSettings}>
-                <SettingsIcon aria-hidden />
-                Settings
-              </button>
-            </nav>
-            <PluginSlot slot="drawer" active={active} className="mb-1 mt-2 px-7" />
-          </>
+          <nav aria-label="Shortcuts" className="flex flex-col">
+            <DrawerComputerRow className={computerRow} />
+            {projects.length > 0 ? (
+              <section aria-label="Projects" className="flex flex-col">
+                {projects.map((item) => (
+                  <button
+                    key={item.cwd}
+                    type="button"
+                    data-testid="switcher-project"
+                    data-cwd={item.cwd}
+                    className={featureNavRow}
+                    onClick={() => openSwitcherProject(item.cwd)}
+                  >
+                    <FolderIcon aria-hidden className="size-[22px] shrink-0 text-foreground" strokeWidth={1.85} />
+                    <span className="min-w-0 truncate">{item.label}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  data-testid="switcher-projects"
+                  aria-label="All projects"
+                  className={featureNavRow}
+                  onClick={openProjects}
+                >
+                  <LayoutGridIcon aria-hidden className="size-[22px] shrink-0 text-foreground" strokeWidth={1.85} />
+                  <span className="min-w-0 truncate">Projects</span>
+                </button>
+              </section>
+            ) : null}
+          </nav>
         ) : null}
 
-        <LinkBanner onRetry={refresh} className="mx-3 my-2" />
+        {!searchOpen && project === null ? (
+          <PluginSlot slot="drawer" active={active} className="mb-1 px-7" />
+        ) : null}
+
+        <LinkBanner onRetry={refresh} className="mx-6 my-2" />
         {error && shown.length > 0 && link.kind === "live" ? (
-          <Notice tone="warning" className="mx-3 my-2" action={{ label: "Retry", onClick: retry }}>
+          <Notice tone="warning" className="mx-6 my-2" action={{ label: "Retry", onClick: retry }}>
             Couldn’t refresh chats.
           </Notice>
         ) : null}
-        {projects.length > 0 ? (
-          <section aria-label="Projects">
-            <h3 className="m-0 mt-2 flex min-h-11 items-center px-7 text-meta font-semibold text-muted-foreground">
-              Projects
-            </h3>
-            {projects.map((item) => (
-              <button
-                key={item.cwd}
-                type="button"
-                data-testid="switcher-project"
-                data-cwd={item.cwd}
-                className={navRow}
-                onClick={() => openSwitcherProject(item.cwd)}
-              >
-                <FolderIcon aria-hidden />
-                <span className="min-w-0 flex-1 truncate">{item.label}</span>
-              </button>
-            ))}
-            <button
-              type="button"
-              data-testid="switcher-projects"
-              className={cn(navRow, "text-muted-foreground")}
-              onClick={openProjects}
-            >
-              <FolderIcon aria-hidden />
-              All projects…
-            </button>
-          </section>
-        ) : null}
-
-        {!searchOpen && project === null ? <hr className="mx-7 my-3 border-hairline" /> : null}
 
         {!loaded && shown.length === 0 && !error ? (
           link.kind !== "live" || waitedLong ? (
@@ -689,7 +734,7 @@ export function SessionSwitcher({
           ) : (
             <div aria-busy="true" aria-label="Loading sessions" className="flex flex-col gap-1 px-3">
               {Array.from({ length: 5 }, (_, i) => (
-                <div key={i} className="h-12 animate-pulse rounded-lg bg-surface-2/60 motion-reduce:animate-none" />
+                <div key={i} className="h-12 rounded-lg bg-surface-2/60" />
               ))}
             </div>
           )
@@ -725,17 +770,23 @@ export function SessionSwitcher({
         ) : (
           <div data-testid="switcher-sessions" role="group" aria-label="Sessions">
             {searchState.titlesPending ? (
-              <p className="flex min-h-11 items-center gap-2 px-7 text-meta text-muted-foreground" data-testid="search-loading" role="status">
+              <p className="flex min-h-11 items-center gap-2 px-4 text-meta text-muted-foreground" data-testid="search-loading" role="status">
                 <Spinner size={14} label={null} />
                 Searching…
               </p>
             ) : null}
             {sections.map((section) => {
-              const heading = "m-0 mt-2 flex min-h-11 items-center px-7 text-meta font-semibold text-muted-foreground";
+              const heading = "m-0 mt-7 mb-1 flex min-h-8 items-center px-7 text-[0.9375rem] font-semibold tracking-[-0.01em] text-foreground";
+              const displayLabel =
+                section.label === "Needs you" || section.label === "Working"
+                  ? `${section.label} · ${section.sessions.length}`
+                  : section.label === "Recent"
+                    ? "Chats"
+                    : section.label;
               const collapsible = section.label === "Pinned" && section.sessions.length > 10;
               const open = !collapsible || pinnedOpen;
               return (
-                <section key={section.label} aria-label={section.label}>
+                <section key={section.label} aria-label={section.label} data-section={section.label}>
                   {collapsible ? (
                     <button
                       type="button"
@@ -757,7 +808,7 @@ export function SessionSwitcher({
                       />
                     </button>
                   ) : (
-                    <h3 className={heading}>{section.label}</h3>
+                    <h3 className={heading}>{displayLabel}</h3>
                   )}
                   {open
                     ? section.sessions.map((session) => (
@@ -767,16 +818,11 @@ export function SessionSwitcher({
                           awaiting={awaiting}
                           selected={session.path === currentPath}
                           pinned={section.label !== "Pinned" && pinnedSet.has(session.path)}
+                          showProject={false}
                           ambiguousTitle={dupTitles.has(sessionTitle(session))}
                           highlight={searching ? trimmedQuery : undefined}
                           raised={actionTarget?.session.path === session.path}
-                          onOpen={(path) => {
-                            if (sessionStatus(session, awaiting) === "needs-you" && session.pendingAsk) {
-                              setAnswerSession(session);
-                              return;
-                            }
-                            onSwitch(path);
-                          }}
+                          onOpen={handleOpenRow}
                           onActions={openActions}
                         />
                       ))
@@ -787,11 +833,11 @@ export function SessionSwitcher({
 
             {searchState.showMessages ? (
               <section aria-label="Messages" data-testid="message-results">
-                <h3 className="m-0 mt-4 flex min-h-11 items-center px-7 text-meta font-semibold text-muted-foreground">
+                <h3 className="m-0 mt-3 flex min-h-10 items-center px-4 text-meta font-medium text-muted-foreground">
                   Messages
                 </h3>
                 {messageSearchFailed ? (
-                  <div className="px-3 py-2">
+                  <div className="px-4 py-2">
                     <Notice
                       tone="danger"
                       action={
@@ -807,7 +853,7 @@ export function SessionSwitcher({
                   </div>
                 ) : messagesPending && messageRows.length === 0 ? (
                   <p
-                    className="flex min-h-12 items-center gap-2 px-7 text-meta text-muted-foreground"
+                    className="flex min-h-12 items-center gap-2 px-4 text-meta text-muted-foreground"
                     data-testid="message-search-loading"
                     role="status"
                   >
@@ -815,7 +861,7 @@ export function SessionSwitcher({
                     Searching messages…
                   </p>
                 ) : messageRows.length === 0 ? (
-                  <p className="flex min-h-12 items-center px-7 text-meta text-muted-foreground" data-testid="message-search-empty">
+                  <p className="flex min-h-12 items-center px-4 text-meta text-muted-foreground" data-testid="message-search-empty">
                     No messages match
                   </p>
                 ) : (
@@ -826,11 +872,11 @@ export function SessionSwitcher({
                       data-testid="message-hit"
                       data-session-path={hit.path}
                       onClick={() => onSwitch(hit.path, hit.entryId)}
-                      className="pressable mx-3 my-0.5 flex min-h-14 w-[calc(100%-1.5rem)] items-start gap-3 rounded-xl px-4 py-2.5 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring active:bg-surface-2"
+                      className="pressable mx-2 my-0.5 flex min-h-14 w-[calc(100%-1rem)] items-start gap-3 rounded-lg px-2 py-2.5 text-left outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring active:bg-surface-2"
                     >
                       <MessageSquareTextIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-body text-foreground">
+                        <span className="block truncate text-ui text-foreground">
                           {markMatches(hit.title, trimmedQuery)}
                         </span>
                         <span className="line-clamp-2 text-meta text-muted-foreground">
@@ -841,7 +887,7 @@ export function SessionSwitcher({
                   ))
                 )}
                 {transcript?.truncated && !messageSearchFailed && !messagesPending ? (
-                  <p className="px-7 pt-1 text-caption text-muted-foreground" data-testid="message-search-truncated">
+                  <p className="px-4 pt-1 text-meta text-muted-foreground" data-testid="message-search-truncated">
                     Recent messages only
                   </p>
                 ) : null}
@@ -868,15 +914,62 @@ export function SessionSwitcher({
 
       </div>
 
-      <Button
-        type="button"
-        data-testid={project ? "project-new-chat" : "switcher-new-chat"}
-        className="absolute bottom-5 left-6 h-12 rounded-full bg-primary px-5 text-body font-semibold text-primary-foreground shadow-lg"
-        onClick={() => openNewSession(project ?? undefined)}
-      >
-        <SquarePenIcon aria-hidden className="size-5" />
-        New chat
-      </Button>
+      {/* ChatGPT 1.2026.328 NovaSidebar SidebarActions (j7m1.c + ne6 + b4q + qj3 + s1s):
+          Soft bottom elevatedContentGradient (uu60.java) dims scrolled rows cleanly
+          behind the compact accent "New" pill and unified frosted-glass capsule. */}
+      {!searchOpen ? (
+        <>
+          <div
+            aria-hidden
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-[calc(6rem+env(safe-area-inset-bottom))]"
+            style={{
+              background:
+                "linear-gradient(to bottom, transparent 0%, color-mix(in oklch, var(--surface-1) 60%, transparent) 52%, color-mix(in oklch, var(--surface-1) 92%, transparent) 100%)",
+            }}
+          />
+          <footer
+            data-testid="sidebar-actions"
+            className="pointer-events-none absolute inset-x-0 bottom-0 z-raised flex items-center justify-between px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-3"
+          >
+            <button
+              type="button"
+              aria-label="New chat"
+              data-testid={project ? "project-new-chat" : "switcher-new-chat"}
+              onClick={() => openNewSession(project ?? undefined)}
+              className="pressable pointer-events-auto inline-flex h-12 shrink-0 items-center justify-center gap-2.5 rounded-full bg-[var(--nova-new-bg)] px-6 text-[0.96875rem] font-semibold text-[var(--nova-new-fg)] shadow-[0_8px_24px_-8px_oklch(0_0_0/0.5)] outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.96] focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+            >
+              <SquarePenIcon className="size-5 shrink-0" strokeWidth={2.1} aria-hidden />
+              <span>New</span>
+            </button>
+            <div className="nova-action-capsule pointer-events-auto flex h-12 shrink-0 items-center gap-1 rounded-full p-1">
+              <Button
+                aria-label="Search chats"
+                aria-expanded={false}
+                data-testid="switcher-search-toggle"
+                variant="ghost"
+                size="icon"
+                className="size-10 shrink-0 rounded-full text-foreground hover:bg-foreground/[0.08] active:scale-[0.92] transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none"
+                onClick={() => {
+                  setSearchOpen(true);
+                  window.requestAnimationFrame(() => searchInputRef.current?.focus());
+                }}
+              >
+                <SearchIcon className="size-[21px]" strokeWidth={2} aria-hidden />
+              </Button>
+              <Button
+                aria-label="Settings"
+                data-testid="switcher-settings"
+                variant="ghost"
+                size="icon"
+                className="size-10 shrink-0 rounded-full text-foreground hover:bg-foreground/[0.08] active:scale-[0.92] transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none"
+                onClick={openSettings}
+              >
+                <SettingsIcon className="size-[21px]" strokeWidth={1.9} aria-hidden />
+              </Button>
+            </div>
+          </footer>
+        </>
+      ) : null}
 
       <DrawerRowActions
         target={actionTarget}

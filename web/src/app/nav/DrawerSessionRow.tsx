@@ -6,6 +6,7 @@ import { useAppearance } from "@/platform/appearance";
 import { cn } from "@/lib/utils";
 
 import type { OmpSessionSummary } from "../../domain/protocol";
+import { projectName } from "../../domain/recent-projects";
 import { clockTime } from "../clock-time";
 import { ROW_ACTIONS_HINT, useLongPress, useRowActionsTrigger } from "../hooks/use-long-press";
 import { preloadChat } from "../chat-chunk";
@@ -13,11 +14,26 @@ import { warmTail } from "../../runtime/offline-cache";
 import { activeTime, agentsOnlyActivityText, identityHint, markSeen, relativeTime, sessionInterruption, sessionTitle } from "../session-format";
 import { STATUS_LABEL, sessionStatus } from "../session-status";
 import { Chip } from "../ui/Chip";
+import { StatusDot, StatusRing } from "../ui/Status";
 import { PluginNodeView } from "../plugins/NodeView";
 import { toPluginSession } from "../plugins/session-info";
 import { usePluginKey } from "../plugins/use-plugin-host";
-/** A 10px state dot: amber for a question waiting, the accent for unread. */
-const DOT = "size-2.5 shrink-0 rounded-full";
+
+/**
+ * Subtle left-to-right status gradient wash for active rows in the drawer,
+ * grounded in ChatGPT 1.2026.328's deep tint palette (purple for working,
+ * amber for needs-you, Codex blue for active desktop sessions). Idle and
+ * unread rows stay flat so colour on screen always means live activity.
+ */
+function stateWash(state: string): string {
+  if (state === "working") {
+    return "bg-[linear-gradient(90deg,var(--working-wash)_0%,transparent_88%)]";
+  }
+  if (state === "needs-you") {
+    return "bg-[linear-gradient(90deg,var(--needs-wash)_0%,transparent_88%)]";
+  }
+  return "";
+}
 
 /** Marks every case-insensitive occurrence of `query` in `text`. */
 export function markMatches(text: string, query: string | undefined): ReactNode {
@@ -50,6 +66,7 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   awaiting,
   selected,
   pinned,
+  showProject = false,
   ambiguousTitle,
   highlight,
   raised,
@@ -60,6 +77,8 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   awaiting?: ReadonlySet<string>;
   selected: boolean;
   pinned: boolean;
+  /** Show the project folder name under the title (top-level drawer spans projects). */
+  showProject?: boolean;
   /** Another loaded session has the same title: show a short identity hint. */
   ambiguousTitle: boolean;
   /** Active search query to mark inside the title. */
@@ -79,6 +98,17 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   const awaitingApproval = state === "needs-you" && Boolean(session.sessionState?.pendingApproval);
   const agentsWorking = state === "working" ? agentsOnlyActivityText(session) : null;
   const interrupted = state !== "needs-you" && state !== "working" && sessionInterruption(session) !== null;
+  const projectLabel = showProject && session.cwd ? projectName(session.cwd) : null;
+  const statusSubtitle = awaitingApproval
+    ? "Needs approval"
+    : state === "needs-you"
+      ? "Waiting for answer"
+      : agentsWorking
+        ? agentsWorking
+        : interrupted
+          ? "Interrupted"
+          : null;
+  const subtitle = [projectLabel, statusSubtitle].filter(Boolean).join(" · ");
   const at = activeTime(session);
   const showsMeta = state !== "working" && state !== "needs-you";
   const pluginContext = useMemo(() => ({ session: toPluginSession(session) }), [session]);
@@ -116,39 +146,67 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
       }}
       className={
         hasPluginChips
-          ? "min-w-0 flex-1 truncate text-left outline-none after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
+          ? "min-w-0 flex-1 py-2 text-left outline-none after:absolute after:inset-0 after:rounded-[14px] after:content-[''] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-ring"
           : cn(
-              "pressable mx-3 my-0.5 flex min-h-12 w-[calc(100%-1.5rem)] items-center gap-3 rounded-xl px-4 text-left outline-none transition-colors duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
-              selected ? "bg-surface-3" : "active:bg-surface-2",
-              raised && "relative z-20 bg-surface-2",
+              // ChatGPT NovaSidebar (t571.java): 46-48px single-line rows, 28px effective text inset
+              // (mx-3.5 + px-3.5), borderless floating directly on smoked frosted glass.
+              "pressable mx-3.5 flex min-h-[46px] w-[calc(100%-1.75rem)] items-center gap-3 rounded-[14px] px-3.5 py-2 text-left outline-none transition-colors duration-[var(--dur-fast)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+              selected ? "bg-foreground/[0.08]" : "active:bg-foreground/[0.07]",
+              stateWash(state),
+              raised && "relative z-20 bg-surface-2/90",
             )
       }
     >
       <span id={hintId} className="sr-only">{ROW_ACTIONS_HINT}</span>
-      <span data-testid="session-title" className="min-w-0 flex-1 truncate text-body text-foreground">
-        {markMatches(title, highlight)}
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span
+          data-testid="session-title"
+          className={cn(
+            "min-w-0 truncate text-[1rem] leading-[1.35] text-foreground/95",
+            selected && "font-medium text-foreground",
+          )}
+        >
+          {markMatches(title, highlight)}
+        </span>
+        {subtitle ? (
+          <span
+            data-testid="session-subtitle"
+            className={cn(
+              "min-w-0 truncate text-meta",
+              state === "needs-you" ? "text-warning" : interrupted ? "text-danger" : "text-muted-foreground",
+            )}
+          >
+            {subtitle}
+          </span>
+        ) : null}
       </span>
       {!hasPluginChips ? (
         <>
           {ambiguousTitle ? (
-            <span data-testid="session-identity" title={session.path} className="shrink-0 text-caption text-muted-foreground">{identityHint(session)}</span>
+            <span data-testid="session-identity" title={session.path} className="shrink-0 text-meta text-muted-foreground">{identityHint(session)}</span>
           ) : null}
           {sessionTime !== "hidden" && at > 0 ? (
-            <span data-testid="session-time" className="shrink-0 text-caption tabular-nums text-muted-foreground">
+            <span data-testid="session-time" className="shrink-0 text-meta tabular-nums text-muted-foreground">
               {sessionTime === "clock" ? clockTime(at) : relativeTime(at)}
             </span>
           ) : null}
           {pinned ? <PinIcon aria-hidden data-testid="pin-glyph" className="size-3.5 shrink-0 text-muted-foreground" /> : null}
           {state === "working" ? (
-            <span aria-hidden title={agentsWorking ?? undefined} data-testid="running-ring" data-slot="session-status" data-state="working" className="size-4 shrink-0 rounded-full border-2 border-running/25 border-t-running motion-safe:animate-[spin_0.9s_linear_infinite] motion-reduce:border-running" />
+            <span aria-hidden title={agentsWorking ?? undefined} data-testid="running-ring" data-slot="session-status" data-state="working" className="inline-flex shrink-0 items-center justify-center">
+              <StatusRing />
+            </span>
           ) : awaitingApproval ? (
             <Chip tone="warning" testId="session-approval-chip">Approval</Chip>
           ) : unlinkedDesktop ? (
             <Chip tone="warning" testId="session-unlinked-chip">Unlinked</Chip>
           ) : state === "needs-you" ? (
-            <span aria-hidden data-slot="session-status" data-state="needs-you" className={cn(DOT, "bg-dot-warning")} />
+            <span aria-hidden data-slot="session-status" data-state="needs-you" className="inline-flex shrink-0 items-center justify-center">
+              <StatusDot tone="warning" size={8} />
+            </span>
           ) : state === "unread" ? (
-            <span aria-hidden data-slot="session-status" data-state="unread" className={cn(DOT, "bg-primary")} />
+            <span aria-hidden data-slot="session-status" data-state="unread" className="inline-flex shrink-0 items-center justify-center">
+              <StatusDot tone="unread" size={8} />
+            </span>
           ) : state === "idle" ? null : (
             <MonitorIcon aria-hidden data-testid="session-on-computer" data-slot="session-status" data-state="on-computer" className="size-4 shrink-0 text-muted-foreground" />
           )}
@@ -160,9 +218,10 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
   return (
     <div
       className={cn(
-        "pressable relative mx-3 my-0.5 flex min-h-12 w-[calc(100%-1.5rem)] items-center gap-3 rounded-xl px-4 text-left transition-colors duration-[var(--dur-fast)]",
-        selected ? "bg-surface-3" : "active:bg-surface-2",
-        raised && "z-20 bg-surface-2",
+        "pressable relative mx-3.5 flex min-h-[46px] w-[calc(100%-1.75rem)] items-center gap-3 rounded-[14px] px-3.5 text-left transition-colors duration-[var(--dur-fast)]",
+        selected ? "bg-foreground/[0.08]" : "active:bg-foreground/[0.07]",
+        stateWash(state),
+        raised && "z-20 bg-surface-2/90",
       )}
     >
       {rowButton}
@@ -178,16 +237,18 @@ export const DrawerSessionRow = memo(function DrawerSessionRow({
         ))}
       </span>
       {ambiguousTitle ? (
-        <span data-testid="session-identity" title={session.path} className="shrink-0 text-caption text-muted-foreground">{identityHint(session)}</span>
+        <span data-testid="session-identity" title={session.path} className="shrink-0 text-meta text-muted-foreground">{identityHint(session)}</span>
       ) : null}
       {sessionTime !== "hidden" && at > 0 ? (
-        <span data-testid="session-time" className="shrink-0 text-caption tabular-nums text-muted-foreground">
+        <span data-testid="session-time" className="shrink-0 text-meta tabular-nums text-muted-foreground">
           {sessionTime === "clock" ? clockTime(at) : relativeTime(at)}
         </span>
       ) : null}
       {pinned ? <PinIcon aria-hidden data-testid="pin-glyph" className="size-3.5 shrink-0 text-muted-foreground" /> : null}
       {state === "unread" ? (
-        <span aria-hidden data-slot="session-status" data-state="unread" className={cn(DOT, "bg-primary")} />
+        <span aria-hidden data-slot="session-status" data-state="unread" className="inline-flex shrink-0 items-center justify-center">
+          <StatusDot tone="unread" size={8} />
+        </span>
       ) : state === "idle" ? null : (
         <MonitorIcon aria-hidden data-testid="session-on-computer" data-slot="session-status" data-state="on-computer" className="size-4 shrink-0 text-muted-foreground" />
       )}

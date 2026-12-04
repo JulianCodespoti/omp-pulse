@@ -298,11 +298,9 @@ fn fold_line(tally: &mut UsageTally, line: &[u8]) {
             }
         }
     }
-    // Native model_usage may arrive for an abandoned branch. Its explicit
-    // activeLeafId restores the captured active leaf during replay.
-    if branch.kind == Some("model_usage")
-        && let Some(active_leaf) = branch.active_leaf_id
-    {
+    // Off-branch entries, including routed messages, restore the active leaf
+    // they captured without changing the configuration stored for that branch.
+    if let Some(active_leaf) = branch.active_leaf_id {
         configuration = active_leaf
             .and_then(|id| tally.branch_configurations.get(id).cloned())
             .unwrap_or_default();
@@ -695,6 +693,23 @@ mod tests {
                 .reason
                 .as_deref(),
             Some("first capacity failure")
+        );
+    }
+
+    #[test]
+    fn a_routed_message_does_not_select_an_abandoned_thinking_receipt() {
+        let f = fixture(
+            "routed-branch-controls",
+            concat!(
+                "{\"type\":\"thinking_level_change\",\"id\":\"other\",\"parentId\":null,\"thinkingLevel\":\"high\"}\n",
+                "{\"type\":\"thinking_level_change\",\"id\":\"active\",\"parentId\":null,\"thinkingLevel\":\"low\"}\n",
+                "{\"type\":\"message\",\"id\":\"routed\",\"parentId\":\"other\",\"activeLeafId\":\"active\",\"message\":{\"role\":\"bashExecution\"}}\n"
+            ),
+        );
+        let tally = fold(&f.0, &UsageTally::default());
+        assert_eq!(
+            tally.configuration.thinking_entry_id.as_deref(),
+            Some("active")
         );
     }
 

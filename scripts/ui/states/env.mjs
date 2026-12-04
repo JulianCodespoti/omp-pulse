@@ -55,10 +55,10 @@ export function runningState(base, observedAt, { kind = "writing", label } = {})
 // Reads that are either nondeterministic, read the owner's real data, or
 // would spawn a child. Recipe stubs are consulted first and override these.
 const MODELS = [
-  { provider: "anthropic", id: "claude-opus-4-1", name: "Claude Opus 4.1", reasoning: true, thinking: { efforts: ["low", "medium", "high"], defaultLevel: "medium" } },
-  { provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", reasoning: true, thinking: { efforts: ["low", "medium", "high"] } },
-  { provider: "openai", id: "gpt-5", name: "GPT-5", reasoning: true, thinking: { efforts: ["minimal", "low", "medium", "high"] } },
-  { provider: "google", id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", reasoning: false },
+  { provider: "anthropic", id: "claude-opus-4-1", name: "Claude Opus 4.1", contextWindow: 1_000_000, maxTokens: 128_000, cost: { input: 15, output: 75 }, tps: 84, int: 65, input: ["text", "image"], reasoning: true, thinking: { efforts: ["low", "medium", "high"], defaultLevel: "medium" } },
+  { provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", contextWindow: 200_000, maxTokens: 64_000, cost: { input: 3, output: 15 }, tps: 112, int: 58, input: ["text", "image"], reasoning: true, thinking: { efforts: ["low", "medium", "high"] } },
+  { provider: "openai", id: "gpt-5", name: "GPT-5", contextWindow: 400_000, maxTokens: 128_000, cost: { input: 1.25, output: 10 }, tps: 145, int: 62, input: ["text", "image"], serviceTiers: ["priority"], reasoning: true, thinking: { efforts: ["minimal", "low", "medium", "high"] } },
+  { provider: "google", id: "gemini-2.5-pro", name: "Gemini 2.5 Pro", contextWindow: 1_000_000, maxTokens: 65_536, cost: { input: 1.25, output: 10 }, tps: 162, int: 60, input: ["text", "image"], reasoning: false },
 ];
 const COMMANDS = [
   { name: "compact", description: "Summarise the conversation to free context" },
@@ -73,6 +73,7 @@ const COMMANDS = [
 const DEFAULT_STUBS = [
   { method: "GET", path: "/api/model-usage", body: { ok: true, models: ["anthropic/claude-opus-4-1", "openai/gpt-5"] } },
   { method: "GET", path: "/api/commands", body: { ok: true, commands: COMMANDS } },
+  { method: "POST", path: "/api/rpc", rpc: "get_model_picker", status: 400, body: { ok: false, code: "unsupported_rpc", error: "Model picker RPC not stubbed" } },
   { method: "POST", path: "/api/rpc", rpc: "get_available_models", body: { ok: true, data: { models: MODELS } } },
   { method: "POST", path: "/api/rpc", rpc: "get_available_commands", body: { ok: true, data: { commands: COMMANDS } } },
   {

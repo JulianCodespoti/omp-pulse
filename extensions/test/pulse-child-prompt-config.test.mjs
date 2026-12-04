@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import install from '../omp-pulse-child.ts';
 
-function fixture() {
+function fixture(version = '18.10.4') {
   const commands = new Map();
   const settings = new Map();
   let tools = ['task', 'eval'];
@@ -16,7 +16,7 @@ function fixture() {
     prompt() { modelCalls++; throw new Error('metadata must not prompt'); },
   };
   install({
-    pi: { AgentRegistry: { global: () => ({ get: (id) => id === 'child' ? { session } : undefined }) } },
+    pi: { VERSION: version, AgentRegistry: { global: () => ({ get: (id) => id === 'child' ? { session } : undefined }) } },
     on() { },
     registerCommand(name, command) { commands.set(name, command); },
   });
@@ -89,4 +89,14 @@ test('phone speed tier distinguishes ultrafast from fast and stays unavailable o
   assert.equal(await tier(), 'fast');
   f.session.isFastModeEnabled = () => false;
   assert.equal(await tier(), 'off');
+});
+
+test('child metadata only offers chillax on hosts that implement the keyword', async () => {
+  for (const [version, supported] of [['18.16.0', false], ['18.17.0', true], ['19.4.1', true]]) {
+    const f = fixture(version);
+    const enabled = async () => (await f.request('pulse-prompt-config')).magicKeywords.some(({ word }) => word === 'chillax');
+    assert.equal(await enabled(), supported, version);
+    f.settings.set('magicKeywords.chillax', false);
+    assert.equal(await enabled(), false);
+  }
 });

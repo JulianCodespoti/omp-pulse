@@ -19,7 +19,7 @@ import { cn } from "@/lib/utils";
 
 import { readPairingToken, readBrowserPreference as readStorage, writeBrowserPreference as writeStorage } from "../../platform/browser-storage";
 import { haptic } from "../../platform/haptic";
-import { recentProjects, type RecentProject } from "../../domain/recent-projects";
+import { projectName, recentProjects, type RecentProject } from "../../domain/recent-projects";
 import type { OmpSessionSummary } from "../../domain/protocol";
 import type { BrowseResult } from "../../runtime/api-types";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
@@ -28,11 +28,13 @@ import { getAttachmentDraft } from "../../runtime/attachment-draft";
 import { getNewSessionDraft, NEW_SESSION_DRAFT_PATH, readLastSessionChoice, rememberLastSessionChoice } from "../../runtime/new-session-draft";
 import { useBackLayer } from "../back-layer";
 import { AttachmentStrip } from "../composer/AttachmentStrip";
+import { COMPOSER_CARD_CLASS } from "../composer/composer-card";
 import { DictationBar } from "../composer/DictationBar";
 import { VoiceButton } from "../composer/VoiceButton";
 import { useDictation } from "../composer/use-dictation";
 import { intakeFiles, MAX_IMAGES } from "../composer/image-intake";
-import { activeTime, relativeTime, sessionTitle } from "../session-format";
+import { activeTime, relativeTime, sessionTitle, shortModel } from "../session-format";
+import { sessionStatus } from "../session-status";
 import { useStoreValue } from "../store-hooks";
 import { Chip } from "../ui/Chip";
 import { EmptyState } from "../ui/EmptyState";
@@ -42,13 +44,13 @@ import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { errorRecoveryAction } from "../ui/error-recovery";
 import { DictationNotice } from "../composer/DictationNotice";
 import { Row, RowGroup, RowSkeleton, RowTile } from "../ui/Row";
-import { SUGGESTIONS } from "../chat/EmptyChatHero";
+import { StatusDot, StatusRing } from "../ui/Status";
+import { SUGGESTION_CHIP, SUGGESTIONS } from "../chat/EmptyChatHero";
 import { openSwitcher } from "../nav/panels";
 import { NeedsYouDot } from "./NeedsYouDot";
 import { BottomSheet, SheetSearch } from "../ui/Sheet";
 import { ModelPicker, modelKey, rememberRecentModel, useModelCatalogue, type ModelChoice } from "./ModelPicker";
-import { levelAfterModelSwitch, modelChipLabel } from "./thinking-levels";
-import { ProviderLogo } from "../ui/ProviderLogo";
+import { levelAfterModelSwitch, modelChipLabel, thinkingButtonLabel } from "./thinking-levels";
 
 /** The folder the browser last showed (and the one last chosen from it). */
 const DIRP_LAST_KEY = "omp-dirp-last";
@@ -392,8 +394,6 @@ export function ProjectSheet({
   );
 }
 
-const SUGGESTION_CHIP = "min-h-11 rounded-full bg-surface-2 px-4 py-2 text-ui text-foreground outline-none active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring";
-
 /**
  * The app's home: a new chat, ChatGPT-style. Floating ≡ and project pill over
  * a hero with starting points, and the chat composer's card at the bottom. The
@@ -627,7 +627,23 @@ export function NewSessionScreen({
     }
   };
 
+  const liveFleet = useMemo(() => {
+    const active = sessions
+      .filter((s) => {
+        const status = sessionStatus(s);
+        return status === "needs-you" || status === "working";
+      })
+      .sort((a, b) => {
+        const rankA = sessionStatus(a) === "needs-you" ? 0 : 1;
+        const rankB = sessionStatus(b) === "needs-you" ? 0 : 1;
+        return rankA !== rankB ? rankA - rankB : activeTime(b) - activeTime(a);
+      });
+    return active.slice(0, 2);
+  }, [sessions]);
+
   const projectLabel = project !== null ? baseName(project) : "Choose project";
+  const modelName = choice ? shortModel(choice.model.name || choice.model.id) : "";
+  const modelEffort = choice?.thinkingLevel && choice.thinkingLevel !== "inherit" ? thinkingButtonLabel(choice.thinkingLevel) : "";
   const modelLabel = choice ? modelChipLabel(choice.model.name || choice.model.id, choice.thinkingLevel) : "Default";
 
   return (
@@ -640,7 +656,7 @@ export function NewSessionScreen({
           aria-label="Open sessions"
           aria-describedby={needsYouHint}
           data-testid="new-session-menu"
-          className="relative size-12 shrink-0 rounded-full bg-surface-2 text-foreground ring-1 ring-inset ring-white/10 transition-transform duration-[var(--dur-fast)] active:scale-[0.94] motion-reduce:transition-none"
+          className="relative size-11 shrink-0 rounded-full glass-pill text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] motion-reduce:transition-none"
           onClick={openSwitcher}
           size="icon"
           type="button"
@@ -649,29 +665,50 @@ export function NewSessionScreen({
           <MenuIcon className="size-[22px]" strokeWidth={1.9} aria-hidden />
           <NeedsYouDot controller={controller} currentPath={null} hintId={needsYouHint} />
         </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          data-testid="new-session-start-empty"
+          aria-label="Start without a message"
+          className="ml-auto h-11 rounded-full glass-pill px-3.5 text-meta font-medium text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.96] motion-reduce:transition-none"
+          disabled={project === null || !attachmentState.restored || sending || transferredSessionPath !== null || dictating || intakePending}
+          onClick={() => void start(true)}
+        >
+          Empty chat
+        </Button>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-6 overflow-y-auto px-6 text-center">
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-5 overflow-y-auto px-6 text-center">
         {/* In the scrolling part, not above the card: a cold start with the
             computer unreachable said nothing, and a banner beside the composer
             would move it (and the keyboard layout) when the link drops. */}
         <LinkBanner className="w-full shrink-0 text-left" onRetry={() => void controller.loadSessions().catch(() => undefined)} />
-        <div className="flex min-w-0 flex-col items-center gap-1">
-          <h1 className="max-w-[16ch] text-balance text-large-title font-semibold text-foreground">What should we work on?</h1>
-          <Button
-            variant="ghost"
-            size="sm"
-            data-testid="new-session-start-empty"
-            className="text-primary-text"
-            disabled={project === null || !attachmentState.restored || sending || transferredSessionPath !== null || dictating || intakePending}
-            onClick={() => void start(true)}
-          >
-            Start without a message
-          </Button>
-        </div>
+        <h1 className="max-w-[16ch] text-balance text-large-title font-semibold text-foreground">What should we work on?</h1>
+        {prompt === "" && images.length === 0 && liveFleet.length > 0 ? (
+          <RowGroup inset testId="home-live-fleet" className="w-full max-w-sm text-left">
+            {liveFleet.map((session) => {
+              const needs = sessionStatus(session) === "needs-you";
+              const proj = session.cwd ? projectName(session.cwd) : null;
+              return (
+                <Row
+                  key={session.path}
+                  onClick={() => onOpenSession(session.path)}
+                  leading={needs ? <StatusDot tone="warning" size={8} /> : <StatusRing />}
+                  title={<span className="font-medium">{sessionTitle(session)}</span>}
+                  subtitle={
+                    <span className={needs ? "text-warning" : undefined}>
+                      {[proj, needs ? (session.sessionState?.pendingApproval ? "Needs approval" : "Waiting for answer") : "Working"].filter(Boolean).join(" · ")}
+                    </span>
+                  }
+                  chevron
+                />
+              );
+            })}
+          </RowGroup>
+        ) : null}
         {/* Typing replaces the starting points, as in ChatGPT; a chip never
-            has to merge with a draft. */}
-        {prompt === "" && images.length === 0 ? (
+            has to merge with a draft. When live agents are running, keep focus on them. */}
+        {prompt === "" && images.length === 0 && (liveFleet.length === 0 || continueChat) ? (
           <div className="flex flex-wrap justify-center gap-2" role="group" aria-label="Suggestions">
             {continueChat ? (
               <button
@@ -683,12 +720,13 @@ export function NewSessionScreen({
                 Continue: {sessionTitle(continueChat)}
               </button>
             ) : null}
-            {SUGGESTIONS.slice(0, continueChat ? 3 : 4).map((suggestion) => (
+            {liveFleet.length === 0 ? SUGGESTIONS.slice(0, continueChat ? 3 : 4).map((suggestion) => (
               <button
                 key={suggestion}
                 type="button"
                 data-testid="new-session-suggestion"
                 onClick={() => {
+                  haptic("light");
                   textRef.current = suggestion;
                   setText(suggestion);
                   inputRef.current?.focus();
@@ -697,7 +735,7 @@ export function NewSessionScreen({
               >
                 {suggestion}
               </button>
-            ))}
+            )) : null}
           </div>
         ) : null}
       </div>
@@ -765,7 +803,7 @@ export function NewSessionScreen({
         <fieldset
           disabled={sending || transferredSessionPath !== null}
           data-testid="new-session-card"
-          className="@container flex min-w-0 flex-col rounded-[calc(28px*var(--radius-scale,1))] bg-surface-2 shadow-[var(--shadow-float)]"
+          className={COMPOSER_CARD_CLASS}
         >
           {images.length > 0 ? (
             <div className="px-3 pt-3">
@@ -788,7 +826,7 @@ export function NewSessionScreen({
               className="field-sizing-content block max-h-40 min-h-11 w-full resize-none bg-transparent px-2 py-[0.6875rem] text-body caret-primary outline-none placeholder:text-tertiary"
             />
           </div>
-          <div className="flex min-h-12 items-center gap-1 px-1.5 pb-1.5">
+          <div className="flex min-h-12 items-center gap-0.5 px-1.5 pb-1.5">
             {dictating ? (
               <div className="min-w-0 flex-1">
                 <DictationBar
@@ -805,26 +843,30 @@ export function NewSessionScreen({
                 </Button>
                 <Chip
                   testId="new-session-project"
-                  leading={<FolderIcon aria-hidden className="size-3.5 shrink-0" />}
-                  trailing={<ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
+                  leading={<FolderIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
                   aria-label={project !== null ? `Project ${projectLabel}. Change project` : "Choose project"}
                   disabled={createdSessionPath !== null}
                   onClick={() => setProjectOpen(true)}
-                  className="min-w-0 max-w-[9rem] shrink-0 bg-transparent px-1.5 text-foreground"
+                  className="min-w-0 max-w-[7.5rem] shrink-0 bg-surface-3/60 px-2 font-medium text-foreground"
                 >
                   {projectLabel}
                 </Chip>
-                <Chip
-                  testId="new-session-model"
-                  leading={choice ? <ProviderLogo model={choice.model.id} provider={choice.model.provider} className="size-3.5" /> : undefined}
-                  trailing={<ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
+                <button
+                  type="button"
+                  data-testid="new-session-model"
                   aria-label={`Model ${modelLabel}. Change model`}
                   onClick={() => setModelOpen(true)}
-                  className="min-w-0 shrink bg-transparent px-1.5 text-muted-foreground"
+                  className="press-bounce relative inline-flex h-9 min-w-0 shrink items-center rounded-full px-1 text-meta font-medium text-foreground outline-none after:absolute after:-inset-y-1 after:inset-x-0 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                 >
-                  {modelLabel}
-                </Chip>
-                <span className="flex-1" />
+                  <span className="min-w-0 truncate">{modelName || modelEffort || "Default"}</span>
+                  {modelName && modelEffort ? (
+                    <span data-testid="new-session-model-effort" className="shrink-0 whitespace-pre text-muted-foreground">
+                      {` · ${modelEffort}`}
+                    </span>
+                  ) : null}
+                  <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                </button>
+                <span className="min-w-0 flex-1" />
                 <VoiceButton dictation={dictation} />
                 <Button variant={canSend ? "primary" : "secondary"} size="icon" aria-label={intakePending ? "Preparing images" : "Start session"} aria-busy={sending || intakePending} data-testid="new-session-send" disabled={!canSend} onClick={() => void start(false)} className="rounded-full">
                   {sending || intakePending ? <Spinner size={20} label={intakePending ? "Preparing images" : "Starting"} /> : <ArrowUpIcon aria-hidden className="size-5" />}

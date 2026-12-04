@@ -27,19 +27,58 @@ export function PairColumn({ children, testId }: { children: ReactNode; testId?:
   );
 }
 
-/** The mark alone: a load this short needs no words. */
+// Below this a load or hand-off is a blink, and naming it only flashes text.
+const SLOW_HANDOFF_MS = 1200;
+// If the lazy pairing chunk stalls over cellular/Tailscale, offer a reload
+// instead of stranding the user on a bare icon on a black screen.
+const STALLED_SPLASH_MS = 8000;
+
+/** The mark alone on fast loads; slow/stalled mobile loads reveal status and reload. */
 export function PairSplash(): JSX.Element {
+  const [phase, setPhase] = useState<"brief" | "slow" | "stalled">("brief");
+  useEffect(() => {
+    const slowTimer = window.setTimeout(() => setPhase((current) => (current === "brief" ? "slow" : current)), SLOW_HANDOFF_MS);
+    const stallTimer = window.setTimeout(() => setPhase("stalled"), STALLED_SPLASH_MS);
+    return () => {
+      window.clearTimeout(slowTimer);
+      window.clearTimeout(stallTimer);
+    };
+  }, []);
+
   return (
     <PairColumn>
-      <div role="status" aria-label="Loading">
-        <PairHeader />
-      </div>
+      {phase === "brief" ? (
+        <div role="status" aria-label="Loading">
+          <PairHeader />
+        </div>
+      ) : (
+        <>
+          <header className="flex flex-col gap-6 motion-safe:animate-fade-in">
+            <PairHeader />
+            <div className="flex flex-col gap-2">
+              <h1 className="text-large-title font-semibold text-balance">
+                {phase === "stalled" ? "Taking longer than usual" : "Connecting"}
+              </h1>
+              <p className="text-body text-muted-foreground" role="status">
+                {phase === "stalled"
+                  ? "Still loading the pairing screen. Check your connection or reload."
+                  : "Loading pairing screen\u2026"}
+              </p>
+            </div>
+          </header>
+          {phase === "stalled" ? (
+            <Button variant="primary" className="w-full" onClick={() => window.location.reload()}>
+              <RotateCwIcon data-icon="inline-start" />
+              Reload
+            </Button>
+          ) : (
+            <Spinner size={20} className="text-muted-foreground" label="Loading" />
+          )}
+        </>
+      )}
     </PairColumn>
   );
 }
-
-// Below this a hand-off is a blink, and naming it only flashes text.
-const SLOW_HANDOFF_MS = 1200;
 
 /**
  * Paired, but this phone's notification service has not taken the

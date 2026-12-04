@@ -29,11 +29,10 @@ import { AskProgress } from "../ui/AskProgress";
 import { useStoreValue } from "../store-hooks";
 import { askToolRunning } from "../../domain/ask-running";
 import { displayOptionLabel } from "../../runtime/extension-dialogs";
-import { BottomSheet } from "../ui/Sheet";
+import { BottomSheet, ConfirmSheet } from "../ui/Sheet";
 import { ErrorNotice } from "../ui/ErrorNotice";
 import { LinkedText } from "../ui/LinkedText";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
-import { ALERT_CANCEL, ALERT_DESTRUCTIVE, ConfirmDialog } from "../ui/GroupedList";
 
 // Closing hides a question without answering it. Cancelling an `ask` (a
 // whole form or any field of an older RPC ask) ends the turn and discards
@@ -97,10 +96,12 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
     return sendingId === key || entry.delivery === "uncertain" || handoffs[key] === "uncertain"
       || (!!errors[key] && handoffs[key] !== "stale");
   });
-  // Mid-form, omp sends the next field moments after an answer: stay on the
-  // field just answered rather than dropping the sheet and reopening it. Once
-  // the ask ends there is nothing left to show.
-  const justAnswered = askRunning ? pending.findLast(answered) : undefined;
+  // Older RPC hosts send the next field just after a handoff. Keep that field
+  // visible until then, but close a whole ask as soon as it is handed off.
+  const lastAnswered = askRunning ? pending.findLast(answered) : undefined;
+  const justAnswered = lastAnswered && (lastAnswered.method === "select" || lastAnswered.method === "input")
+    && (lastAnswered.delivery === "handoff" || handoffs[questionKey(lastAnswered.id)] === "handoff")
+    ? lastAnswered : undefined;
   const dialog = unanswered[0] ?? troubled ?? justAnswered ?? null;
   const dialogKey = dialog ? questionKey(dialog.id) : null;
   const open = dialogKey !== null && hiddenId !== dialogKey;
@@ -204,9 +205,11 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
     } catch (e: unknown) {
       if (owner.current !== controller || retained.current.get(id) !== ticket) return;
       const status = typeof e === "object" && e !== null && "status" in e ? e.status : undefined;
-      const uncertain = typeof status !== "number" || status >= 500;
-      if (uncertain || status === 409) setHandoffs((all) => ({ ...all, [id]: status === 409 ? "stale" : "uncertain" }));
-      setErrors((all) => ({ ...all, [id]: `${uncertain ? "Delivery is unknown. Your answer is kept. " : ""}${humanizeDaemonError(e)}` }));
+      const code = typeof e === "object" && e !== null && "code" in e ? e.code : undefined;
+      const failure = code === "answer_retryable" ? null : status === 409 ? "stale"
+        : typeof status !== "number" || status >= 500 ? "uncertain" : null;
+      if (failure) setHandoffs((all) => ({ ...all, [id]: failure }));
+      setErrors((all) => ({ ...all, [id]: `${failure === "uncertain" ? "Delivery is unknown. Your answer is kept. " : ""}${humanizeDaemonError(e)}` }));
     } finally {
       if (owner.current === controller && retained.current.get(id) === ticket) {
         inFlight.current.delete(id);
@@ -346,7 +349,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
           {!errors[id] && (sendingId === id || handoffs[id] || dialog.delivery) ? <p role="status" className="text-meta text-muted-foreground">{handoffs[id] === "uncertain" || dialog.delivery === "uncertain" ? "Delivery is unknown. Your answer is kept." : sendingId === id || dialog.delivery === "sending" ? "Sending answer…" : "Answer sent."}</p> : null}
           {stopsTurn ? <p className="text-meta text-muted-foreground">Stop turn ends this turn. Close to answer later.</p> : null}
           {unanswered.length > 1 || secondsLeft !== null ? (
-            <p className="text-caption font-medium tabular-nums text-muted-foreground">
+            <p className="text-meta font-medium tabular-nums text-muted-foreground">
               {[
                 unanswered.length > 1 ? `1 of ${unanswered.length} waiting` : null,
                 secondsLeft !== null ? `${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, "0")} left to answer` : null,
@@ -466,6 +469,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
 
           {dialog.method === "ask" ? (
             <AskPager
+              key={id}
               questions={questions}
               draft={ask}
               page={page}
@@ -488,38 +492,26 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
           ) : null}
         </div>
       </BottomSheet>
-      <ConfirmDialog
+      <ConfirmSheet
         open={confirmStopId === id}
         onOpenChange={(next) => { if (!next) setConfirmStopId(null); }}
         title="Stop the agent's turn?"
         description="Declining this question ends the turn the agent is working on. To answer later, close this sheet instead."
-        actions={
-          <>
-            <button
-              type="button"
-              className={ALERT_DESTRUCTIVE}
-              disabled={busy}
-              data-testid="extension-dialog-stop-confirm"
-              onClick={() => {
-                setConfirmStopId(null);
-                haptic("medium");
-                void send({ cancelled: true });
-              }}
-            >
-              Stop turn
-            </button>
-            <button type="button" className={ALERT_CANCEL} onClick={() => setConfirmStopId(null)}>
-              Keep question
-            </button>
-          </>
-        }
+        confirmLabel="Stop turn"
+        cancelLabel="Keep question"
+        confirmTestId="extension-dialog-stop-confirm"
+        busy={busy}
+        onConfirm={() => {
+          setConfirmStopId(null);
+          void send({ cancelled: true });
+        }}
       />
-      {!open && hasPending ? (
+      {!onPendingChange && !open && hasPending ? (
         <button
           type="button"
           data-testid="extension-dialog-reopen"
           onClick={() => setHiddenId(null)}
-          className="fixed bottom-20 left-1/2 z-40 min-h-12 -translate-x-1/2 rounded-full bg-surface-3 px-5 text-ui font-medium tabular-nums text-foreground shadow-[var(--shadow-float)] press-bounce"
+          className="fixed bottom-[calc(var(--composer-height,7rem)+0.75rem)] left-1/2 z-overlay min-h-12 -translate-x-1/2 rounded-full bg-surface-3 px-5 text-ui font-medium tabular-nums text-foreground shadow-[var(--shadow-float)] press-bounce"
         >
           Question waiting, tap to answer
         </button>

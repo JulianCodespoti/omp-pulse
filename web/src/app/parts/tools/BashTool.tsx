@@ -1,11 +1,11 @@
 "use client";
 
 import { useContext, useEffect, useMemo, useState } from "react";
-import { SquareIcon } from "lucide-react";
+import { SquareIcon, WrenchIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import { ALERT_CANCEL, ALERT_DESTRUCTIVE, ConfirmDialog } from "@/app/ui/GroupedList";
+import { ConfirmSheet } from "@/app/ui/Sheet";
 import { haptic } from "@/platform/haptic";
 
 import { DiffPart, looksLikeDiff } from "../DiffPart";
@@ -45,33 +45,49 @@ function StopCommand({ running }: { running: boolean }) {
         {stopping ? <Spinner size={14} label={null} /> : <SquareIcon aria-hidden className="size-3.5 fill-current" />}
         {stopping ? "Stopping…" : "Stop"}
       </Button>
-      <ConfirmDialog
+      <ConfirmSheet
         open={confirming}
         onOpenChange={setConfirming}
         title="Stop the agent?"
         description="A command can’t be stopped on its own. This stops everything the agent is doing now."
-        actions={
-          <>
-            <button
-              type="button"
-              className={ALERT_DESTRUCTIVE}
-              onClick={() => {
-                setConfirming(false);
-                setStopping(true);
-                haptic("medium");
-                // A failure is reported by the chat's own Stop path.
-                transcriptActions.stopTurn().catch(() => setStopping(false));
-              }}
-            >
-              Stop agent
-            </button>
-            <button type="button" className={ALERT_CANCEL} onClick={() => setConfirming(false)}>
-              Keep running
-            </button>
-          </>
-        }
+        confirmLabel="Stop agent"
+        cancelLabel="Keep running"
+        onConfirm={() => {
+          setConfirming(false);
+          setStopping(true);
+          // A failure is reported by the chat's own Stop path.
+          transcriptActions.stopTurn().catch(() => setStopping(false));
+        }}
       />
     </>
+  );
+}
+
+/** One-tap recovery for a failed command: drafts a concise fix request in the composer. */
+function FixCommand({ command, output }: { command: string; output: string }) {
+  const transcriptActions = useContext(TranscriptActionsContext);
+  if (!transcriptActions) return null;
+  const firstError = output
+    .split("\n")
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  const draft = firstError
+    ? `Fix the failing \`${command}\` command:\n${firstError.slice(0, 240)}`
+    : `Fix the failing \`${command}\` command.`;
+  return (
+    <Button
+      type="button"
+      variant="secondary"
+      size="sm"
+      data-testid="fix-command"
+      onClick={() => {
+        haptic("selection");
+        transcriptActions.editPrompt(draft);
+      }}
+    >
+      <WrenchIcon aria-hidden className="size-3.5" />
+      Ask to fix
+    </Button>
   );
 }
 
@@ -93,6 +109,7 @@ export function BashTool({ part, sessionPath, live }: {
   // Keep ordinary diffs intact; coloured diffs keep raw Copy and the mono reader.
   const isDiff = useMemo(() => !failed && !!output && !parseBashOutput(output).hasControls && looksLikeDiff(output), [failed, output]);
   const canStop = running && toolKind(part.name) === "bash" && !!sessionPath;
+  const canFix = failed && !running && !!sessionPath;
   const status = running ? (
     <span className="flex items-center gap-1.5"><Spinner size={14} label={null} />Running</span>
   ) : part.state !== "running" ? (
@@ -106,7 +123,7 @@ export function BashTool({ part, sessionPath, live }: {
         command={command}
         failed={failed}
         status={status}
-        actions={canStop ? <StopCommand running={running} /> : null}
+        actions={canStop ? <StopCommand running={running} /> : canFix ? <FixCommand command={command} output={output} /> : null}
       />
       {isDiff ? <DiffPart text={output} /> : null}
       {part.pruned ? <DetailNote>Output removed from the transcript to save space.</DetailNote> : null}

@@ -55,7 +55,7 @@ test("floating header: round menu pill, then the title with its folder, then wor
   assert.ok(html.includes("pointer-events-none absolute inset-x-0 top-0"), "absolutely over the transcript; only its pills take taps");
   // A page-colour shade masked to fade out, never a bar with blur or a border.
   assert.ok(html.includes("bg-background") && html.includes("mask-image:linear-gradient") && !html.includes("backdrop-blur") && !html.includes("border-b"), "a fading shade, not a bar");
-  assert.ok(html.includes("ring-white/10"), "pills carry ChatGPT's lighter ring");
+  assert.ok(html.includes("glass-pill"), "pills carry the clear-glass surface and adaptive specular hairline");
   assert.ok(html.includes('aria-label="Open sessions"'));
   assert.ok(html.includes('aria-label="New chat"'));
   // The title and the folder this chat runs in are on screen: two chats with

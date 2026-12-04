@@ -1,6 +1,7 @@
 import type { JSX, KeyboardEvent, ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
+import { haptic } from "@/platform/haptic";
 
 export type SegmentedOption<T extends string> = { value: T; label: ReactNode; disabled?: boolean };
 
@@ -48,7 +49,10 @@ export function Segmented<T extends string>({
     event.preventDefault();
     const at = enabled.findIndex((o) => o.value === value);
     const next = enabled[(at + step + enabled.length) % enabled.length];
-    onChange(next.value);
+    if (next.value !== value) {
+      haptic("selection");
+      onChange(next.value);
+    }
     const group = event.currentTarget;
     requestAnimationFrame(() => {
       group.querySelector<HTMLButtonElement>(`[data-value="${CSS.escape(next.value)}"]`)?.focus();
@@ -63,7 +67,8 @@ export function Segmented<T extends string>({
       onKeyDown={onKeyDown}
       data-size={size}
       className={cn(
-        "relative flex min-w-0 items-stretch gap-0.5 bg-surface-1 p-0.5 ring-1 ring-hairline ring-inset",
+        "relative flex min-w-0 items-stretch gap-0.5 p-0.5 ring-1 ring-inset",
+        variant === "card" ? "bg-surface-2/85 ring-border-subtle" : "bg-surface-1 ring-hairline",
         trackRadius,
         size === "compact" ? "h-8" : "h-9",
         className,
@@ -97,7 +102,12 @@ export function Segmented<T extends string>({
             data-value={option.value}
             tabIndex={checked ? 0 : -1}
             disabled={option.disabled}
-            onClick={() => { if (!checked) onChange(option.value); }}
+            onClick={() => {
+              if (!checked) {
+                haptic("selection");
+                onChange(option.value);
+              }
+            }}
             // The label truncates in its own span: `truncate` (overflow:
             // hidden) on the button clipped the after: hit extension, and an
             // ellipsis cannot apply to a flex container anyway.

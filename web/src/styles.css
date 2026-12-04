@@ -12,7 +12,6 @@
 @custom-variant compact (&:where([data-density="compact"] *));
 
 @plugin "tailwindcss-animate";
-@plugin "@tailwindcss/typography";
 
 /* Design tokens (redesign contract, 2026-10). Everything a component may
    reach for is named here; anything not named here is off-system. Every
@@ -50,9 +49,12 @@
  --color-primary-tint: var(--primary-tint);
  --color-ring: var(--ring);
  --color-scrim: var(--scrim);
- /* Borders: `hairline` is the default (see the base layer); `control` is the
-     3:1 boundary for inputs and toggles only. */
+ /* Borders: `border-subtle` is ChatGPT 1.2026.328's 5% hairline for cards and
+     command blocks; `hairline` is the default divider; `border-strong` is for
+     elevated floating menus; `control` is the 3:1 boundary for inputs/toggles. */
+ --color-border-subtle: var(--border-subtle);
  --color-hairline: var(--hairline);
+ --color-border-strong: var(--border-strong);
  --color-control: var(--control);
 
  /* Status family. `text-*` is the readable colour, `bg-*-tint` the same
@@ -198,10 +200,21 @@
  /* A11Y-06: interactive boundaries (inputs, toggles) keep a 3:1 border. The
      transcript and lists do NOT draw it: rows are identified by their text,
      not their outline, so they use `hairline` dividers and a press fill. */
- /* ChatGPT's system separator (#38383B) is ~9% white over its page; kept
-    translucent so it still shows on raised surfaces. */
+ /* ChatGPT 1.2026.328 3-tier translucent borders: BorderLight 5% (#FFFFFF0D)
+    for cards/command blocks, system separator ~9% for dividers, and stronger
+    18% for elevated interactive edges. */
+ --border-subtle: oklch(1 0 0 / 0.05);
  --hairline: oklch(1 0 0 / 0.09);
+ --border-strong: oklch(1 0 0 / 0.18);
  --control: oklch(0.55 0.01 285);
+ /* Active session row washes in the drawer, grounded in ChatGPT 1.2026.328's
+    deep tint palette (#3F226A purple, #4A2206 amber, #013566 Codex blue). */
+ --working-wash: oklch(0.32 0.125 300 / 0.52);
+ --working-ring: oklch(0.70 0.16 300 / 0.28);
+ --needs-wash: oklch(0.303 0.072 51 / 0.56);
+ --needs-ring: oklch(0.788 0.133 47 / 0.30);
+ --desktop-wash: oklch(0.31 0.085 250 / 0.44);
+ --desktop-ring: oklch(0.718 0.154 248 / 0.24);
  /* Generated status family: one lightness and one relative chroma (60% of
      the sRGB gamut at that hue) for text, so no state shouts louder than
      another. Running is blue at hue 250, 35° clear of brand violet (285):
@@ -233,9 +246,12 @@
   0 0 0 1px oklch(1 0 0 / 0.07), 0 24px 56px -12px oklch(0 0 0 / 0.6),
   0 8px 16px -4px oklch(0 0 0 / 0.35);
  --shadow-composer:
-  0 0 0 1px oklch(1 0 0 / 0.07), 0 2px 8px -4px oklch(0 0 0 / 0.25);
+  0 1px 6px -2px oklch(0 0 0 / 0.32);
  --shadow-composer-focus:
-  0 0 0 1px oklch(1 0 0 / 0.14), 0 2px 8px -4px oklch(0 0 0 / 0.25);
+  0 1px 8px -2px oklch(0 0 0 / 0.36);
+ --shadow-sheet:
+  0 -1px 0 oklch(1 0 0 / 0.07), 0 -24px 48px -24px oklch(0 0 0 / 0.6),
+  0 48px 0 0 var(--surface-1);
  /* ChatGPT's Android type styles use the system font (OAIAndroidTypography:
     systemFont / systemSemiboldFont): Roboto on the phone. */
  --font-sans: system-ui, Roboto, -apple-system, "Segoe UI", sans-serif;
@@ -359,6 +375,126 @@ html[data-background="grey"] .dark {
  --surface-1: oklch(0.295 0 0);
  --surface-2: oklch(0.35 0 0);
  --surface-3: oklch(0.41 0 0);
+}
+/* Daylight Light theme: crisp neutral paper, >= 16:1 primary ink, >= 6:1 muted,
+   >= 4.5:1 tertiary and status text across every surface. */
+html[data-background="light"],
+html[data-background="light"] .dark {
+ color-scheme: light;
+ --background: oklch(0.985 0 0);
+ --surface-1: oklch(0.955 0 0);
+ --surface-2: oklch(0.92 0 0);
+ --surface-3: oklch(0.875 0 0);
+ --user-bubble: var(--surface-2);
+ --foreground: oklch(0.145 0 0);
+ --muted-foreground: oklch(0.43 0 0);
+ --tertiary: oklch(0.52 0 0);
+ --primary: oklch(0.16 0 0);
+ --primary-foreground: oklch(1 0 0);
+ --primary-text: oklch(0.46 0.16 253);
+ --primary-tint: oklch(0.52 0.16 253 / 0.12);
+ --ring: oklch(0.16 0 0);
+ --accent-glow: oklch(0.52 0.16 253);
+ --switch-on: oklch(0.5 0.16 253);
+ --switch-thumb-on: oklch(1 0 0);
+ --scrim: oklch(0 0 0 / 0.36);
+ --border-subtle: oklch(0 0 0 / 0.05);
+ --hairline: oklch(0 0 0 / 0.09);
+ --border-strong: oklch(0 0 0 / 0.16);
+ --control: oklch(0.56 0.01 285);
+ --working-wash: oklch(0.935 0.042 300 / 0.88);
+ --working-ring: oklch(0.55 0.18 300 / 0.22);
+ --needs-wash: oklch(0.94 0.055 72 / 0.88);
+ --needs-ring: oklch(0.55 0.15 55 / 0.24);
+ --desktop-wash: oklch(0.93 0.035 250 / 0.82);
+ --desktop-ring: oklch(0.48 0.14 250 / 0.20);
+ --success: oklch(0.47 0.14 155);
+ --warning: oklch(0.5 0.14 55);
+ --danger: oklch(0.5 0.19 25);
+ --running: oklch(0.48 0.14 250);
+ --success-tint: oklch(0.92 0.05 155);
+ --warning-tint: oklch(0.93 0.06 75);
+ --danger-tint: oklch(0.93 0.05 25);
+ --running-tint: oklch(0.92 0.04 250);
+ --dot-success: oklch(0.54 0.16 155);
+ --dot-warning: oklch(0.6 0.15 70);
+ --dot-danger: oklch(0.54 0.19 25);
+ --dot-running: oklch(0.54 0.15 250);
+ --dot-unread: oklch(0.5 0.16 253);
+ --danger-fill: oklch(0.52 0.2 25);
+ --danger-foreground: oklch(1 0 0);
+ --warning-foreground: oklch(0.2 0.04 75);
+ --shadow-card:
+  inset 0 1px 0 oklch(1 0 0 / 0.65), 0 1px 2px oklch(0 0 0 / 0.06);
+ --shadow-float:
+  0 0 0 1px oklch(0 0 0 / 0.08), 0 20px 44px -12px oklch(0 0 0 / 0.18),
+  0 6px 14px -4px oklch(0 0 0 / 0.1);
+ --shadow-composer:
+  0 0 0 1px oklch(0 0 0 / 0.09), 0 2px 10px -4px oklch(0 0 0 / 0.08);
+ --shadow-composer-focus:
+  0 0 0 1px oklch(0 0 0 / 0.2), 0 2px 10px -4px oklch(0 0 0 / 0.1);
+ --shadow-sheet:
+  0 -1px 0 oklch(0 0 0 / 0.08), 0 -18px 36px -18px oklch(0 0 0 / 0.16),
+  0 48px 0 0 var(--surface-1);
+}
+html[data-background="light"][data-accent="violet"],
+html[data-background="light"][data-accent="violet"] .dark {
+ --primary: oklch(0.51 0.22 299);
+ --primary-foreground: oklch(1 0 0);
+ --primary-text: oklch(0.45 0.2 299);
+ --primary-tint: oklch(0.51 0.22 299 / 0.12);
+ --ring: oklch(0.51 0.22 299);
+ --dot-unread: oklch(0.51 0.22 299);
+ --accent-glow: oklch(0.55 0.22 299);
+ --user-bubble: oklch(0.93 0.045 300);
+ --switch-on: var(--primary);
+ --switch-thumb-on: var(--primary-foreground);
+}
+html[data-background="light"][data-accent="magenta"],
+html[data-background="light"][data-accent="magenta"] .dark {
+ --primary: oklch(0.5 0.2 330);
+ --primary-foreground: oklch(1 0 0);
+ --primary-text: oklch(0.45 0.18 330);
+ --primary-tint: oklch(0.5 0.2 330 / 0.12);
+ --ring: oklch(0.5 0.2 330);
+ --dot-unread: oklch(0.5 0.2 330);
+ --accent-glow: oklch(0.54 0.2 330);
+ --user-bubble: oklch(0.93 0.04 330);
+ --switch-on: var(--primary);
+ --switch-thumb-on: var(--primary-foreground);
+}
+html[data-background="light"][data-accent="cyan"],
+html[data-background="light"][data-accent="cyan"] .dark {
+ --primary: oklch(0.46 0.1 205);
+ --primary-foreground: oklch(1 0 0);
+ --primary-text: oklch(0.42 0.1 205);
+ --primary-tint: oklch(0.46 0.1 205 / 0.12);
+ --ring: oklch(0.46 0.1 205);
+ --dot-unread: oklch(0.46 0.1 205);
+ --accent-glow: oklch(0.5 0.1 205);
+ --user-bubble: oklch(0.93 0.03 205);
+ --switch-on: var(--primary);
+ --switch-thumb-on: var(--primary-foreground);
+}
+html[data-background="light"][data-accent="mono"],
+html[data-background="light"][data-accent="mono"] .dark {
+ --primary: oklch(0.2 0.01 285);
+ --primary-foreground: oklch(1 0 0);
+ --primary-text: oklch(0.2 0.01 285);
+ --primary-tint: oklch(0.2 0.01 285 / 0.09);
+ --ring: oklch(0.2 0.01 285);
+ --dot-unread: oklch(0.2 0.01 285);
+ --accent-glow: oklch(0.3 0.01 285);
+ --user-bubble: var(--surface-2);
+ --switch-on: var(--primary);
+ --switch-thumb-on: var(--primary-foreground);
+}
+html[data-background="light"][data-contrast="high"],
+html[data-background="light"][data-contrast="high"] .dark {
+ --muted-foreground: oklch(0.28 0 0);
+ --tertiary: oklch(0.36 0 0);
+ --hairline: oklch(0 0 0 / 0.2);
+ --control: oklch(0.38 0.01 285);
 }
 
 /* Settings → Appearance → Contrast: secondary text ≥ 7.1:1 and tertiary
@@ -1043,6 +1179,15 @@ html[data-nav="pop"]::view-transition-new(root) {
    scale: 1;
   }
  }
+
+ html[data-motion="reduce"] & {
+  transition: none;
+
+  &:active,
+  &[data-pressed] {
+   scale: 1;
+  }
+ }
 }
 
 /* Content revealed by a disclosure toggle fades in like ChatGPT's
@@ -1057,6 +1202,10 @@ html[data-nav="pop"]::view-transition-new(root) {
  animation: disclosure-in var(--dur-disclosure) ease-in-out both;
 
  @media (prefers-reduced-motion: reduce) {
+  animation: none;
+ }
+
+ html[data-motion="reduce"] & {
   animation: none;
  }
 }
@@ -1279,74 +1428,169 @@ html[data-hidden] *::after {
  animation-play-state: paused !important;
 }
 
-/* Live and attention rings: the one "this is active" language, shared by
-   session rows, the composer and agent rows. A working surface gets a slowly
-   turning accent gradient on its edge plus a faint glow; one that needs the
-   reader gets a still amber edge on a warm wash. Idle surfaces get nothing, so
-   colour on screen always means something is happening.
-   The ring is a ::before masked to a 1.5px border (no layout shift, no
-   border-colour fight with the element's own border) and follows the host's
-   border-radius. Reduced motion freezes the turn; the ring stays. */
-@property --ring-angle {
- syntax: "<angle>";
- inherits: false;
- initial-value: 0deg;
+/* ChatGPT 1.2026.328 clear-glass / translucent chrome (ControlMaterial).
+   Uses frosted backdrop blur with a subtle top specular highlight on dark and
+   clean translucent paper on Daylight Light, falling back to opaque surfaces
+   under prefers-reduced-transparency. */
+.glass-pill {
+ background-color: color-mix(in oklch, var(--surface-2) 74%, transparent);
+ backdrop-filter: blur(20px) saturate(160%);
+ box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.1), 0 0 0 1px oklch(1 0 0 / 0.08), 0 6px 20px -8px oklch(0 0 0 / 0.45);
+}
+.glass-composer {
+ background-color: color-mix(in oklch, var(--surface-2) 84%, transparent);
+ backdrop-filter: blur(20px) saturate(150%);
+ box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.08), 0 0 0 1px oklch(1 0 0 / 0.06), 0 4px 18px -6px oklch(0 0 0 / 0.4);
+}
+.glass-toast {
+ background-color: color-mix(in oklch, var(--surface-2) 86%, transparent);
+ backdrop-filter: blur(22px) saturate(155%);
+ box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.09), 0 0 0 1px oklch(1 0 0 / 0.08), 0 16px 40px -12px oklch(0 0 0 / 0.55);
+}
+.glass-drawer {
+ background-color: color-mix(in oklch, var(--surface-1) 76%, transparent);
+ backdrop-filter: blur(32px) saturate(180%);
+}
+.glass-scrim {
+ background-color: oklch(0 0 0 / 0.34);
+ backdrop-filter: blur(10px);
+}
+/* ChatGPT 1.2026.328 NovaSidebar (c571.f + j7m1.a + ne6 + b4q):
+   Full-screen smoked frosted glass over the 0.95-scaled, blurred screen behind
+   it, letting blurred light glow softly through without ever showing sharp text. */
+:root {
+ --nova-new-bg: #0285ff;
+ --nova-new-fg: #ffffff;
+}
+html[data-accent="violet"] {
+ --nova-new-bg: var(--primary);
+ --nova-new-fg: var(--primary-foreground);
+}
+html[data-accent="magenta"] {
+ --nova-new-bg: var(--primary);
+ --nova-new-fg: var(--primary-foreground);
+}
+html[data-accent="cyan"] {
+ --nova-new-bg: var(--primary);
+ --nova-new-fg: var(--primary-foreground);
+}
+.nova-scrim {
+ background-color: color-mix(in oklch, var(--surface-1) 64%, transparent);
+ backdrop-filter: blur(24px) saturate(145%);
+}
+.nova-scrim::before {
+ content: "";
+ position: absolute;
+ inset: 0;
+ pointer-events: none;
+ background: linear-gradient(90deg, color-mix(in oklch, var(--background) 34%, transparent) 0%, transparent 65%);
+}
+/* ChatGPT 1.2026.328 SidebarActions unified right glass capsule (Search + Settings). */
+.nova-action-capsule {
+ background-color: color-mix(in oklch, var(--surface-2) 66%, transparent);
+ backdrop-filter: blur(24px) saturate(160%);
+ box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.09), 0 0 0 1px oklch(1 0 0 / 0.12), 0 8px 24px -10px oklch(0 0 0 / 0.5);
+}
+.nova-action-circle {
+ background-color: color-mix(in oklch, var(--surface-2) 66%, transparent);
+ backdrop-filter: blur(24px) saturate(160%);
+ box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.09), 0 0 0 1px oklch(1 0 0 / 0.12), 0 8px 24px -10px oklch(0 0 0 / 0.5);
+}
+html[data-background="light"] .glass-pill {
+ background-color: color-mix(in oklch, var(--background) 78%, transparent);
+ box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.8), 0 0 0 1px oklch(0 0 0 / 0.08), 0 6px 18px -8px oklch(0 0 0 / 0.14);
+}
+html[data-background="light"] .glass-composer {
+ background-color: color-mix(in oklch, var(--surface-1) 86%, transparent);
+ box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.75), 0 0 0 1px oklch(0 0 0 / 0.09), 0 4px 14px -6px oklch(0 0 0 / 0.1);
+}
+html[data-background="light"] .glass-toast {
+ background-color: color-mix(in oklch, var(--background) 88%, transparent);
+ box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.85), 0 0 0 1px oklch(0 0 0 / 0.08), 0 12px 32px -10px oklch(0 0 0 / 0.16);
+}
+html[data-background="light"] .glass-drawer {
+ background-color: color-mix(in oklch, var(--surface-1) 82%, transparent);
+}
+html[data-background="light"] .glass-scrim {
+ background-color: oklch(0 0 0 / 0.16);
+}
+html[data-background="light"] .nova-scrim {
+ background-color: color-mix(in oklch, var(--background) 68%, transparent);
+ backdrop-filter: blur(24px) saturate(150%);
+}
+html[data-background="light"] .nova-scrim::before {
+ background: linear-gradient(90deg, color-mix(in oklch, var(--background) 28%, transparent) 0%, transparent 65%);
+}
+html[data-background="light"] .nova-action-capsule,
+html[data-background="light"] .nova-action-circle {
+ background-color: color-mix(in oklch, var(--background) 76%, transparent);
+ box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.85), 0 0 0 1px oklch(0 0 0 / 0.09), 0 6px 18px -8px oklch(0 0 0 / 0.14);
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+ .glass-pill,
+ .glass-composer,
+ .glass-toast,
+ .nova-action-capsule,
+ .nova-action-circle {
+  background-color: var(--surface-2);
+  backdrop-filter: none;
+ }
+ .glass-drawer {
+  background-color: var(--surface-1);
+  backdrop-filter: none;
+ }
+ .glass-scrim {
+  backdrop-filter: none;
+ }
+ .nova-scrim {
+  background-color: var(--background);
+  backdrop-filter: none;
+ }
 }
 
-@keyframes ring-turn {
+/* ChatGPT 1.2026.328 RotatingShimmerText / ReasoningView live step transition:
+   smooth opacity + tiny upward settle when a live step label changes. */
+@keyframes step-crossfade {
+ from {
+  opacity: 0;
+  transform: translateY(3px);
+ }
  to {
-  --ring-angle: 360deg;
+  opacity: 1;
+  transform: translateY(0);
  }
 }
-
-@utility live-ring {
- position: relative;
- isolation: isolate;
- /* The wash is an inset shadow, not a background-color: a host with its own
-    fill (the composer's surface-1) keeps it, and the wash tints over it.
-    No outer glow: one accent, drawn once, by the turning ring. */
- box-shadow: inset 0 0 0 100vmax color-mix(in oklch, var(--accent-glow) 6%, transparent);
-
- &::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  padding: 1.5px;
-  background: conic-gradient(
-   from var(--ring-angle),
-   var(--accent-glow),
-   color-mix(in oklch, var(--accent-glow) 15%, transparent) 45%,
-   color-mix(in oklch, var(--accent-glow) 15%, transparent) 60%,
-   var(--accent-glow)
-  );
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-  animation: ring-turn 3.2s linear infinite;
-  pointer-events: none;
+.step-crossfade {
+ animation: step-crossfade var(--dur-disclosure) var(--ease-control) both;
+}
+/* Subtle upward entrance for freshly appended user message bubbles. */
+@keyframes bubble-in {
+ from {
+  opacity: 0;
+  transform: translateY(8px);
+ }
+ to {
+  opacity: 1;
+  transform: translateY(0);
  }
 }
-
-@utility attention-ring {
- position: relative;
- isolation: isolate;
- box-shadow: inset 0 0 0 100vmax oklch(0.74 0.094 75 / 0.07);
-
- &::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  z-index: -1;
-  border-radius: inherit;
-  padding: 1.5px;
-  background: oklch(0.74 0.12 75 / 0.75);
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
-  pointer-events: none;
+.bubble-in {
+ animation: bubble-in 200ms var(--ease-control) both;
+}
+/* Ambient frosted glass backdrop for bottom sheets (sheets themselves stay opaque). */
+.sheet-scrim {
+ background-color: var(--scrim);
+ backdrop-filter: blur(8px);
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+ .sheet-scrim {
+  backdrop-filter: none;
  }
+}
+/* Subtle ambient glow around a live running WorkGroup header pill. */
+.work-live-pill {
+ background: linear-gradient(90deg, var(--working-wash) 0%, transparent 92%);
+ box-shadow: inset 0 0 0 1px var(--working-ring);
 }
 
 /* Composer scrim: opaque page colour, its top 40px an eased (smoothstep) fade in,
@@ -1378,36 +1622,54 @@ html[data-hidden] *::after {
 }
 
 /* The session header's working edge: an accent highlight sweeping left to
-   right along a faint accent line, so a running turn reads at the top of the
-   chat without another row. Reduced motion keeps only the static line. */
-@keyframes header-shimmer {
- from { background-position: 100% 0; }
- to { background-position: -100% 0; }
+   right along a faint accent line, composited via transform instead of
+   background-position so it never triggers per-frame main-thread repaints. */
+@keyframes edge-sweep {
+ from { transform: translateX(-100%); }
+ to { transform: translateX(200%); }
 }
 
 @utility turn-shimmer {
- background: linear-gradient(
-   90deg,
-   color-mix(in oklch, var(--accent-glow) 25%, transparent) 0%,
-   color-mix(in oklch, var(--accent-glow) 25%, transparent) 30%,
-   oklch(0.74 0.14 225) 45%,
-   var(--accent-glow) 55%,
-   color-mix(in oklch, var(--accent-glow) 25%, transparent) 70%,
-   color-mix(in oklch, var(--accent-glow) 25%, transparent) 100%
-  )
-  0 0 / 200% 100%;
+ position: relative;
+ overflow: hidden;
+ background: color-mix(in oklch, var(--accent-glow) 25%, transparent);
 
- @media (prefers-reduced-motion: no-preference) {
-  animation: header-shimmer 1.6s linear infinite;
+ &::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 50%;
+  background: linear-gradient(
+   90deg,
+   transparent 0%,
+   oklch(0.74 0.14 225) 45%,
+   var(--accent-glow) 65%,
+   transparent 100%
+  );
+  will-change: transform;
+  animation: edge-sweep 1.6s linear infinite;
+  pointer-events: none;
  }
+
  @media (prefers-reduced-motion: reduce) {
   background: color-mix(in oklch, var(--accent-glow) 35%, transparent);
+
+  &::after {
+   display: none;
+  }
+ }
+
+ html[data-motion="reduce"] & {
+  background: color-mix(in oklch, var(--accent-glow) 35%, transparent);
+
+  &::after {
+   display: none;
+  }
  }
 }
 
 /* Compaction (chat/CompactPill.tsx): three lines folding toward one while
-   omp summarizes, and a highlight travelling through the words. The same
-   accent sweep as the header's working edge, so "busy" has one look. */
+   omp summarizes. */
 @keyframes condense {
  0%,
  100% {
@@ -1417,18 +1679,6 @@ html[data-hidden] *::after {
  50% {
   transform: scaleX(0.35);
   opacity: 0.45;
- }
-}
-
-@utility compact-shimmer {
- color: var(--foreground);
-
- @media (prefers-reduced-motion: no-preference) {
-  background: linear-gradient(90deg, var(--foreground) 0%, var(--foreground) 35%, var(--primary-text) 50%, var(--foreground) 65%, var(--foreground) 100%) 0 0 / 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: header-shimmer 1.8s linear infinite;
  }
 }
 
@@ -1446,6 +1696,12 @@ html[data-hidden] *::after {
    --md-yellow: oklch(0.86 0.13 95);
    --md-blue: oklch(0.78 0.11 250);
    --md-green: oklch(0.8 0.14 158);
+  }
+  html[data-background="light"][data-md-colour="on"] {
+   --md-magenta: oklch(0.46 0.18 330);
+   --md-yellow: oklch(0.48 0.13 78);
+   --md-blue: oklch(0.44 0.15 250);
+   --md-green: oklch(0.43 0.14 155);
   }
   html[data-md-colour="on"] .md-body h1 { color: var(--md-magenta); }
   html[data-md-colour="on"] .md-body h2 { color: var(--md-yellow); }

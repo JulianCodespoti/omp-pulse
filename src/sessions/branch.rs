@@ -430,8 +430,9 @@ fn append_branch_path(body: &mut String, parsed: &Parsed<'_>, leaf: Option<&str>
         if !kept.contains(entry.id.as_str()) {
             continue;
         }
-        let strip_marker = entry.value.get("type").and_then(Value::as_str) == Some("model_usage")
-            && entry.value.get("activeLeafId").is_some();
+        // A fork selects its own leaf. Any source-session redirect, even
+        // one attached to a routed message rather than usage, must not survive.
+        let strip_marker = entry.value.get("activeLeafId").is_some();
         // A skipped label may have been an intermediate parent. Never leave
         // dangling links that would make retained messages disappear on resume.
         let reparent = entry.value.get("parentId").is_some() && entry.parent.as_deref() != parent;
@@ -558,7 +559,7 @@ mod tests {
     }
 
     #[test]
-    fn active_leaf_fork_prefix_strips_only_usage_markers_without_writing_a_fork() {
+    fn active_leaf_fork_prefix_strips_leaf_markers_without_writing_a_fork() {
         for marker in [
             json!("a1"),
             Value::Null,
@@ -599,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn active_leaf_fork_prefix_preserves_ordinary_bytes_and_non_usage_marker() {
+    fn active_leaf_fork_prefix_preserves_ordinary_bytes_and_strips_non_usage_marker() {
         let content = concat!(
             "{\"type\":\"session\",\"version\":3,\"id\":\"s\"}\n",
             "{ \"type\": \"model_usage\", \"id\": \"m\", \"parentId\": null, \"future\": 7 }\n",
@@ -611,12 +612,11 @@ mod tests {
         append_branch_path(&mut output, &parsed, Some("label"));
         assert_eq!(
             output,
-            content
-                .lines()
-                .skip(1)
-                .take(2)
-                .map(|line| format!("{line}\n"))
-                .collect::<String>()
+            format!(
+                "{}\n{}\n",
+                content.lines().nth(1).unwrap(),
+                r#"{"id":"c","parentId":"m","type":"custom"}"#
+            )
         );
         let mut empty = String::new();
         append_branch_path(&mut empty, &parsed, None);

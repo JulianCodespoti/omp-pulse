@@ -422,7 +422,7 @@ function turnFacts(stats: TurnStats): string[] {
 type RowMark = "current" | "viewed" | "branch" | "failed" | "plain";
 
 const DOT: Record<RowMark, string> = {
-  current: "size-3 bg-primary ring-4 ring-primary/20",
+  current: "size-2.5 bg-primary",
   viewed: "size-2.5 bg-foreground",
   failed: "size-2.5 bg-danger",
   branch: "size-2.5 border-2 border-tertiary bg-background",

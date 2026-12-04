@@ -7,31 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed (mobile polish)
+## [0.3.0] - 2026-12-04
 
-- Chats open and switch at the newest message with zero scroll travel or multi-page assembly bounce: `TranscriptViewportContent` pins synchronously inside `useLayoutEffect` before paint, visited conversations cache their expanded screenful + cursor in memory (`peekHotTail`) and retain it across `/ws` tail revalidation instead of shrinking back to 20 entries, and `OpenReveal` holds the full-height 4-turn skeleton until tool-heavy pages have filled the viewport and settled across two consecutive frames.
-- Reading earlier messages no longer pulls the view back down or spams `Loading earlier messages…` in tool-heavy conversations: summary-mode folded work groups carry `data-entry-id` anchors, `TranscriptViewportContent` re-anchors free readers synchronously inside `useLayoutEffect` before paint, and `LoadEarlier` stops unattended chaining while following once the viewport has overflowed.
-- Reply-ready notices show the conversation title or a count of finished replies, with Open leading to the newest and a Dismiss button beside it; Android conversation alerts no longer carry foreground-service flags that pin them in OEM shades.
-- Extension and hook notices, status items and widgets can be dismissed individually (and stay dismissed across snapshot catch-up until their text changes), informational hook notices fade after 6 seconds, and `belowEditor` widgets float with the composer instead of sitting underneath it.
-- Floating notifications and banners constrain their CSS Grid tracks with `minmax(0, 1fr)` and `min-w-0` so long conversation titles and actions truncate cleanly inside narrow phone screens instead of overflowing off the right bezel.
-- Multi-line hook and extension notices above the composer render as a single compact 1-line pill that expands on tap, advisory warning hook notices auto-expire after 10 seconds, persisted `custom_message` hook entries fold into a calm inline disclosure instead of full-bleed assistant prose, and identical simultaneous hook notices are deduplicated.
-- Session titles strip leading Nerd Font Private Use Area glyphs that render as missing-glyph tofu boxes on mobile, model chips strip internal fix tags and keep thinking effort visible when names truncate, markdown tables sit inside bordered cards with horizontal scroll-edge shadows, live reasoning previews stay clamped to 3 lines without stranding an orphan loading dot, and draft model selection closes the picker immediately on tap.
-- The answer sheet opened by "Other…" has a Clear button beside the typed answer, so a draft that is kept when the sheet is closed can be emptied and the options chosen instead.
-- Agent questions with several parts page one at a time with a progress bar you can tap or swipe, end on a review of every answer, and show "Other…" as a choice row that reveals the text field instead of an always-open input.
+### Added
+
+- Desktop omp now connects directly to Pulse through the bundled extension. Read live output, send or queue messages, change models, follow subagents and answer supported questions from the phone without starting a collaboration room. The desktop omp remains the only writer.
+- Manage skills, agents, scheduled jobs, plugins and MCP servers from the phone where the selected computer supports it. Session settings expose compaction styles, spending caps and the Advisor switch.
+- Install with Homebrew on macOS or Linux, or subscribe to Android APK updates through Obtainium.
+
+### Changed
+
+- Chats open at the latest message without scrolling through history. Loading older messages preserves your reading position. Streaming sends less data, and full tool output loads when you expand it.
+- The model picker can filter by provider and sort by speed, intelligence or price when the provider supplies those figures. It shows thinking effort, Fast mode availability and warnings when the conversation exceeds the selected model's context window.
+- The session switcher separates conversations that need an answer or are running. The composer keeps the current model, effort and context usage in view. Completed and running tool groups use the same transcript layout and timing.
+- Agent questions page through their fields and offer a review before submission. Reply-ready notifications show the conversation name, and extension notices can be expanded or dismissed without changing the conversation.
+- Pulse follows omp's active profile and agent directory. Existing legacy sessions are kept in place, and `omp-pulse doctor` reports when Pulse and omp use different folders.
 
 ### Fixed
 
-- Session settings is a short index again: model, context, this conversation's switches (now including Advisor), then Messages, Spending caps, Prewalk and Cache warming as rows that show their current value and open their own page, each with that setting's defaults for all conversations underneath.
-- A desktop omp running an older Pulse extension no longer puts an error with a Retry that cannot succeed in the middle of Session settings. The controls it cannot serve are hidden and one note at the end says to restart omp. The daemon also refreshes the extension it installed each time it starts, so after a deploy the next omp start loads the new one; before, it stayed on the old extension until someone ran `omp-pulse desktop-control install`.
-- Daemon-hosted chats on omp 19.1 could not answer the agent's questions: omp now sends an `ask` as one HTML form, which the phone ignored, so the agent waited. The phone shows it as one question sheet you can answer or cancel.
-- Plan mode from the phone failed on omp 19.1, which replaced `xd://` tool devices with tool commands and plan submission with a `propose` command. Leaving plan mode restores the previous tool layout.
-- When omp fails to start (for example an invalid `secrets.yml` rule), the phone shows omp's own reason instead of a generic stopped-agent message.
-- Questions saved in older conversations can be answered again on omp 18.22 and later, which only re-opens HTML forms.
-- Clearing context no longer lets a pending approval or a historical answer revive a discarded turn.
-- Tasks no longer shows "Blocked" for work omp 18.20 restored as pending.
-- Chrome side-panel conversations (omp 19.1) stay out of Pulse's lists and search, and Pulse never opens or writes them.
-- Google Antigravity shows as paused (with how to re-enable it) instead of signed in, and the removed Gemini CLI sign-in is no longer offered.
-- Select dialogs bring omp's suggested choice into view without selecting it.
+- Support question lists, prompted fields and complete ask forms across omp 18 and 19. Desktop questions can survive a link reconnect, and a failed answer remains available to retry.
+- Phone plan mode restores its previous tool layout and model settings. Historical questions can be reopened and an approval cannot revive a turn after its context has been cleared.
+- Background results on another branch no longer move the phone away from the active conversation. Large pending questions use the first field's wording in the session list and notifications.
+- Provider status recognises old and encrypted credential databases. Usage distinguishes Copilot AI credits from dollar costs and marks unavailable charges instead of counting them as zero.
+- A `local://` output link for a single line shows just that line, and a range can include the last line.
+- Startup failures show omp's own error. Chrome side-panel conversations stay out of Pulse's lists and search.
+
+### Upgrading
+
+- Restart idle desktop omp sessions after upgrading so they load the refreshed extension. If a session remains read-only, run `omp-pulse desktop-control install`, then reopen it.
+- The public arm64 Android APK installs over a previous release signed with the same key. It supports both running omp on the phone and pairing to a computer.
 
 ## [0.2.1] - 2026-11-24
 
@@ -1266,7 +1270,8 @@ on the phone itself.
 - Aggressive OEM battery optimisation can still stop background delivery or
   the phone-mode daemon.
 
-[Unreleased]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/JulianCodespoti/omp-pulse/releases/tag/v0.1.0

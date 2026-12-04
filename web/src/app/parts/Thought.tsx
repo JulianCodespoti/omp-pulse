@@ -60,7 +60,7 @@ export function Thought({ thought, live = false, ms, latest = false }: {
   const [folding, setFolding] = useState(false);
   if (wasLive !== liveBlock) {
     setWasLive(liveBlock);
-    setFolding(wasLive && !live && !thought.redacted && !!text && thinking !== "hidden" && !prefersReducedMotion()
+    setFolding(wasLive && !live && !open && !thought.redacted && !!text && thinking !== "hidden" && !prefersReducedMotion()
       && typeof document !== "undefined" && typeof document.documentElement.animate === "function");
   }
   const foldRef = useRef<HTMLDivElement>(null);
@@ -90,8 +90,17 @@ export function Thought({ thought, live = false, ms, latest = false }: {
     if (!text || thinking === "hidden") return <ShimmerText className="flex h-8 items-center text-ui">Thinking…</ShimmerText>;
     return (
       <div ref={foldRef} className="min-w-0 py-1.5" data-testid="thought" data-live="true">
-        {/* Streaming text must not be announced token by token. */}
-        <div aria-live="off" className={THOUGHT_TEXT} data-testid="thought-text">
+        {/* Cap live streaming height to the newest ~6 lines so settling into a
+            collapsed Thought row never drops the transcript by hundreds of pixels.
+            Streaming text must not be announced token by token. */}
+        <div
+          aria-live="off"
+          className={cn(
+            THOUGHT_TEXT,
+            "flex max-h-[8.5rem] flex-col justify-end overflow-hidden",
+          )}
+          data-testid="thought-text"
+        >
           <MessageResponse isAnimating>{text}</MessageResponse>
         </div>
       </div>

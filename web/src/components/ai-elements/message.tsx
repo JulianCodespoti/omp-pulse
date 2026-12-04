@@ -36,7 +36,7 @@ export const MessageContent = ({
       // Neutral: the user's words are content, not an action, so the bubble
       // spends no accent. Right-aligned, at most 85% of the column.
       // Code and paths step up one surface so they stay visible on the bubble.
-      "group-[.is-user]:ml-auto group-[.is-user]:rounded-xl group-[.is-user]:bg-user-bubble group-[.is-user]:px-4 group-[.is-user]:py-2.5 group-[.is-user]:text-body group-[.is-user]:text-foreground group-[.is-user]:[&_code]:!bg-surface-3 group-[.is-user]:[&_[data-testid=path-chip]]:!bg-surface-3",
+      "group-[.is-user]:ml-auto group-[.is-user]:rounded-xl group-[.is-user]:bg-user-bubble group-[.is-user]:px-4 group-[.is-user]:py-2.5 group-[.is-user]:text-body group-[.is-user]:text-foreground group-[.is-user]:ring-1 group-[.is-user]:ring-inset group-[.is-user]:ring-border-subtle group-[.is-user]:[&_code]:!bg-foreground/12 group-[.is-user]:[&_[data-testid=path-chip]]:!bg-foreground/12",
       "group-[.is-assistant]:text-foreground",
       className,
     )}

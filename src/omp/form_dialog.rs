@@ -13,14 +13,11 @@ pub(super) const METHOD: &str = "form";
 /// not offered on the phone.
 pub(super) fn open(frame: &Value, id: &str) -> Option<(Value, Form)> {
     let form = ask_form::parse(frame.get("html").and_then(Value::as_str)?);
-    if form.questions.is_empty() {
-        return None;
-    }
     let questions: Vec<Value> = form
-        .questions
-        .iter()
+        .live_questions()
         .enumerate()
-        .map(|(index, question)| {
+        .map(|(index, live)| {
+            let question = live.question;
             let options: Vec<Value> = question
                 .options
                 .iter()
@@ -29,17 +26,32 @@ pub(super) fn open(frame: &Value, id: &str) -> Option<(Value, Form)> {
             let mut out = json!({
                 "id": format!("q{index}"),
                 "question": question.question,
-                // The phone insists on an answer to a single-choice question;
-                // a text box the form does not require may be left blank.
-                "multi": question.multi || form.optional_text(index),
+                "multi": question.multi,
             });
             out["options"] = Value::Array(options);
+            let mut meta = json!({ "required": live.required, "allowCustom": live.allow_custom });
+            if !live.initial_options.is_empty() {
+                meta["initialOptions"] = json!(live.initial_options);
+            }
+            if let Some(initial) = live.initial_text {
+                meta["initialText"] = json!(initial);
+            }
+            if live.secret {
+                meta["secret"] = json!(true);
+            }
+            if live.multiline {
+                meta["multiline"] = json!(true);
+            }
+            out["form"] = meta;
             if let Some(recommended) = question.recommended {
                 out["recommended"] = json!(recommended);
             }
             out
         })
         .collect();
+    if questions.is_empty() {
+        return None;
+    }
     let mut request = json!({
         "type": "extension_ui_request",
         "id": id,

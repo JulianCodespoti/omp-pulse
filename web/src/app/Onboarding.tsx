@@ -13,7 +13,7 @@ import { ConnectComputer } from "./ConnectComputer";
 import { bridgeSignInTransport, ProviderSignIn } from "./ProviderSignIn";
 import { computerName } from "./session-format";
 import { ErrorNotice } from "./ui/ErrorNotice";
-import { ListRow, ListSection } from "./ui/GroupedList";
+import { Row, RowGroup } from "./ui/Row";
 
 type Step = "welcome" | "laptop" | "preparing" | "model" | "extras";
 
@@ -27,7 +27,6 @@ const PREVIOUS: Record<Exclude<Step, "welcome">, Step> = {
 const PRIMARY = "pressable h-12 w-full rounded-lg text-ui font-medium";
 // Secondary actions are tonal (surface-3), not muted ghost text.
 const SECONDARY = "pressable h-12 w-full rounded-lg bg-surface-3 text-ui font-medium text-foreground hover:bg-surface-3";
-const FIELD = "h-12 rounded-lg border border-border bg-card px-4 text-body md:text-body";
 
 /**
  * Bundled run-location chooser, on first run or after stopping phone mode.
@@ -107,20 +106,28 @@ function Welcome({
   const saved = resuming ? (state?.computers ?? []) : [];
   return (
     <>
-      <Header
-        title={resuming ? "Phone mode is off" : "Your coding agent, on your phone"}
-        lead={
-          resuming
-            ? saved.length > 0
-              ? "omp isn't running on this phone. Your conversations, files and sign-ins are still here. Run on this phone to pick up where you left off, or continue on a computer you've connected."
-              : "omp isn't running on this phone. Your conversations, files and sign-ins are still here. Run on this phone to pick up where you left off, or connect to a computer."
-            : supported
-              ? "Run omp right here, or connect to a computer you already use."
-              : "This phone can't run omp itself, but it can connect to your computer."
-        }
-      />
+      <div className="flex flex-col gap-5">
+        <img
+          src="./icon.svg"
+          alt=""
+          aria-hidden
+          className="size-12 rounded-xl shadow-[var(--shadow-card)]"
+        />
+        <Header
+          title={resuming ? "Phone mode is off" : "Your coding agent, on your phone"}
+          lead={
+            resuming
+              ? saved.length > 0
+                ? "omp isn't running on this phone. Your conversations, files and sign-ins are still here. Run on this phone to pick up where you left off, or continue on a computer you've connected."
+                : "omp isn't running on this phone. Your conversations, files and sign-ins are still here. Run on this phone to pick up where you left off, or connect to a computer."
+              : supported
+                ? "Run omp right here, or connect to a computer you already use."
+                : "This phone can't run omp itself, but it can connect to your computer."
+          }
+        />
+      </div>
       {saved.length > 0 ? <SavedComputers bridge={bridge} urls={saved} /> : null}
-      <div className="mt-auto flex flex-col gap-2">
+      <div className="mt-auto flex flex-col gap-2.5">
         {supported ? (
           <>
             <Button variant="primary" className={PRIMARY} onClick={onPhone} data-testid="onboarding-phone">
@@ -128,7 +135,7 @@ function Welcome({
               Run on this phone
             </Button>
             {download ? (
-              <p className="pb-2 text-center text-caption text-muted-foreground">
+              <p className="pb-1 text-center text-meta text-muted-foreground">
                 One-time {download} download
               </p>
             ) : null}
@@ -191,18 +198,18 @@ function SavedComputers({ bridge, urls }: { bridge: OmpLocalBridge; urls: string
 
   return (
     <div className="flex flex-col gap-2">
-      <ListSection title="Your computers" data-testid="onboarding-computer-list">
+      <RowGroup inset title="Your computers" testId="onboarding-computer-list">
         {urls.map((url, index) => {
           const { host, hostname } = new URL(url);
           const name = computerName(hostname);
           const status = statuses[url] ?? "checking";
           return (
-            <ListRow
+            <Row
               key={url}
-              icon={<MonitorIcon />}
-              label={name}
-              detail={host}
-              value={
+              leading={<MonitorIcon />}
+              title={name}
+              subtitle={host}
+              trailing={
                 <span
                   className={status === "online" ? "text-success" : undefined}
                   data-testid={`onboarding-computer-status-${index}`}
@@ -213,11 +220,11 @@ function SavedComputers({ bridge, urls }: { bridge: OmpLocalBridge; urls: string
               }
               chevron
               onClick={() => choose(url)}
-              data-testid={`onboarding-computer-${index}`}
+              testId={`onboarding-computer-${index}`}
             />
           );
         })}
-      </ListSection>
+      </RowGroup>
       {refusal ? (
         <ErrorNotice
           message={refusal.message}
@@ -335,20 +342,20 @@ function Extras({ bridge, onBack }: { bridge: OmpLocalBridge; onBack: () => void
     <>
       <Header onBack={onBack} title="Ready to start" lead="Two optional extras. You can change them later in Settings." />
       {access ? (
-        <ListSection>
+        <RowGroup inset>
           {EXTRAS.map((row) => (
-            <ListRow
+            <Row
               key={row.kind}
-              icon={row.icon}
-              label={row.label}
-              detail={row.detail}
-              value={access[row.kind] ? "On" : undefined}
+              leading={row.icon}
+              title={row.label}
+              subtitle={row.detail}
+              trailing={access[row.kind] ? "On" : undefined}
               chevron={!access[row.kind]}
               onClick={access[row.kind] ? undefined : () => bridge.grant(row.kind)}
-              data-testid={`onboarding-access-${row.kind}`}
+              testId={`onboarding-access-${row.kind}`}
             />
           ))}
-        </ListSection>
+        </RowGroup>
       ) : null}
       <Button
         className={`${PRIMARY} mt-auto`}

@@ -530,22 +530,82 @@ let flushOnHideInstalled = false;
 const warmedTails = new Map<string, { at: number; read: Promise<CachedTail | null> }>();
 const WARM_TAIL_TTL_MS = 1_500;
 /**
- * In-memory LRU (`MAX_SESSIONS` per runtime) of recently saved or loaded tails
- * so switching back into a visited conversation paints synchronously inside
- * `openSession` before React commits a single empty frame.
+ * In-memory LRU (`MAX_SESSIONS` and `HOT_TAIL_MAX_BYTES`) of recently saved or
+ * loaded tails so switching back into a visited conversation paints
+ * synchronously inside `openSession` without letting giant tool outputs bloat
+ * mobile WebView RAM. Backgrounding for 60s clears the RAM copy (IndexedDB
+ * keeps the durable copy intact).
  */
-const hotTails = new Map<string, CachedTail>();
+const HOT_TAIL_MAX_BYTES = 2 * 1024 * 1024;
+const HOT_TAIL_BACKGROUND_CLEAR_MS = 60_000;
+const hotTails = new Map<string, { tail: CachedTail; bytes: number }>();
+let hotTailBytes = 0;
+
+function estimateTailBytes(tail: CachedTail): number {
+  let bytes = 512;
+  for (const msg of tail.messages) {
+    bytes += 256 + (msg.text?.length ?? 0) * 2;
+    if (msg.parts) {
+      for (const part of msg.parts) {
+        if (part.kind === "text" || part.kind === "thinking") {
+          bytes += (part.text?.length ?? 0) * 2;
+        } else if (part.kind === "tool") {
+          bytes += 256 + (part.output?.length ?? 0) * 2;
+        } else if (part.kind === "image") {
+          bytes += 256 + (part.src?.length ?? 0) * 2;
+        }
+      }
+    }
+  }
+  return bytes;
+}
+
+function deleteHotTail(key: string): void {
+  const existing = hotTails.get(key);
+  if (!existing) return;
+  hotTails.delete(key);
+  hotTailBytes -= existing.bytes;
+}
+
+function clearHotTails(): void {
+  hotTails.clear();
+  hotTailBytes = 0;
+}
+
+if (typeof document !== "undefined") {
+  let bgTimer: ReturnType<typeof setTimeout> | null = null;
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") {
+      if (bgTimer === null && (hotTails.size > 0 || warmedTails.size > 0)) {
+        bgTimer = setTimeout(() => {
+          bgTimer = null;
+          if (document.visibilityState === "hidden") {
+            clearHotTails();
+            warmedTails.clear();
+          }
+        }, HOT_TAIL_BACKGROUND_CLEAR_MS);
+      }
+    } else if (bgTimer !== null) {
+      clearTimeout(bgTimer);
+      bgTimer = null;
+    }
+  });
+}
+
 function rememberHotTail(key: string, tail: CachedTail): void {
   if (tail.messages.length === 0) {
-    hotTails.delete(key);
+    deleteHotTail(key);
     return;
   }
-  hotTails.delete(key);
-  hotTails.set(key, tail);
-  while (hotTails.size > MAX_SESSIONS) {
+  deleteHotTail(key);
+  const bytes = estimateTailBytes(tail);
+  if (bytes > HOT_TAIL_MAX_BYTES) return;
+  hotTails.set(key, { tail, bytes });
+  hotTailBytes += bytes;
+  while (hotTails.size > MAX_SESSIONS || hotTailBytes > HOT_TAIL_MAX_BYTES) {
     const oldest = hotTails.keys().next().value;
     if (oldest === undefined) break;
-    hotTails.delete(oldest);
+    deleteHotTail(oldest);
   }
 }
 export function peekHotTail(sessionPath: string, namespace?: string): CachedTail | null {
@@ -554,11 +614,11 @@ export function peekHotTail(sessionPath: string, namespace?: string): CachedTail
   const key = recordKey(sessionPath, scope);
   const hot = hotTails.get(key);
   if (!hot) return null;
-  if (Date.now() - hot.savedAt > TTL_MS) {
-    hotTails.delete(key);
+  if (Date.now() - hot.tail.savedAt > TTL_MS) {
+    deleteHotTail(key);
     return null;
   }
-  return hot;
+  return hot.tail;
 }
 function cancelIdleTailWriter(writer: TailWriter): void {
   if (writer.idleTimer !== null) clearTimeout(writer.idleTimer);
@@ -883,7 +943,7 @@ export async function clearTail(
   const key = recordKey(sessionPath, scope);
   cancelPendingTail(key);
   warmedTails.delete(key);
-  hotTails.delete(key);
+  deleteHotTail(key);
   await deleteRecord(key);
 }
 export async function clearAllCachedHistory(namespace?: string): Promise<void> {
@@ -892,7 +952,7 @@ export async function clearAllCachedHistory(namespace?: string): Promise<void> {
     if (writer.scope === scope) cancelPendingTail(key);
   const prefix = `${scope}:`;
   for (const key of warmedTails.keys()) if (key.startsWith(prefix)) warmedTails.delete(key);
-  for (const key of hotTails.keys()) if (key.startsWith(prefix)) hotTails.delete(key);
+  for (const key of [...hotTails.keys()]) if (key.startsWith(prefix)) deleteHotTail(key);
   await Promise.all([deleteNamespaceRecords(scope), clearSessionList(scope)]);
 }
 export async function clearOfflineHistory(namespace?: string): Promise<void> {

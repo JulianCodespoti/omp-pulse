@@ -11,7 +11,8 @@ import { useStoreValue } from "@/app/store-hooks";
 import { GOAL_STATUS_LABEL, goalIsOpen, goalTokensLabel } from "@/runtime/goal-state";
 import type { OmpSessionController } from "@/runtime/omp-session-controller";
 
-import { BottomSheet, SheetGroup, SheetRow } from "../ui/Sheet";
+import { Row, RowGroup } from "../ui/Row";
+import { BottomSheet } from "../ui/Sheet";
 import { ErrorNotice } from "../ui/ErrorNotice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 
@@ -108,18 +109,19 @@ export function GoalSheet({
                 {GOAL_STATUS_LABEL[active.status]} · {goalTokensLabel(active)}
               </p>
             </div>
-            <SheetGroup
-              footnote={active.status === "budget-limited" ? "The spending limit is used up. Drop this goal to set a new one." : undefined}
+            <RowGroup
+              inset="sheet"
+              footer={active.status === "budget-limited" ? "The spending limit is used up. Drop this goal to set a new one." : undefined}
             >
               {active.status === "active" ? (
-                <SheetRow icon={<PauseIcon aria-hidden className="size-4" />} title="Pause" meta="The agent stops after this step" disabled={busy !== null} onClick={() => void run("pause")} />
+                <Row leading={<PauseIcon aria-hidden />} title="Pause" subtitle="The agent stops after this step" disabled={busy !== null} onClick={() => void run("pause")} />
               ) : null}
               {active.status === "paused" ? (
-                <SheetRow icon={<PlayIcon aria-hidden className="size-4" />} title="Resume" meta="The agent picks the goal back up" disabled={busy !== null} onClick={() => void run("resume")} />
+                <Row leading={<PlayIcon aria-hidden />} title="Resume" subtitle="The agent picks the goal back up" disabled={busy !== null} onClick={() => void run("resume")} />
               ) : null}
-              <SheetRow icon={<XIcon aria-hidden className="size-4" />} title="Drop goal" meta="Stop working toward it" disabled={busy !== null} onClick={() => void run("drop")} />
-              <SheetRow icon={<RefreshCwIcon aria-hidden className="size-4" />} title="Check status" disabled={busy !== null} onClick={() => void run("get")} />
-            </SheetGroup>
+              <Row leading={<XIcon aria-hidden />} title="Drop goal" subtitle="Stop working toward it" disabled={busy !== null} onClick={() => void run("drop")} />
+              <Row leading={<RefreshCwIcon aria-hidden />} title="Check status" disabled={busy !== null} onClick={() => void run("get")} />
+            </RowGroup>
           </>
         ) : (
           <div className="flex flex-col gap-2">
@@ -137,7 +139,7 @@ export function GoalSheet({
             <label className="flex flex-wrap items-center gap-x-4 gap-y-2 py-1">
               <span className="flex min-w-0 flex-1 basis-40 flex-col">
                 <span className="text-body text-foreground">Spending limit</span>
-                <span className="text-caption text-muted-foreground">In tokens, optional</span>
+                <span className="text-meta text-muted-foreground">In tokens, optional</span>
               </span>
               <Input
                 value={budget}
@@ -149,7 +151,7 @@ export function GoalSheet({
                 className={`h-12 min-w-0 flex-1 basis-32 tabular-nums ${FIELD_CLASS}`}
               />
             </label>
-            <p className="text-caption text-muted-foreground">The agent keeps going until it’s done, hits the limit, or is paused.</p>
+            <p className="text-meta text-muted-foreground">The agent keeps going until it’s done, hits the limit, or is paused.</p>
           </div>
         )}
         {busy === "get" && !active ? <p className="text-meta text-muted-foreground">Checking for a goal…</p> : null}

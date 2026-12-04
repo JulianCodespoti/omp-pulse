@@ -23,8 +23,8 @@ export interface FormatResult {
     tint: "default" | "amber" | "red";
   };
   rawJson?: string;
-  /** `/usage` only: one cost figure plus the dense detail groups (the context meter is `progress`). */
-  usage?: { cost: UsageCost; groups: FormattedSection[] };
+  /** `/usage` only. Provider credits are separate from the dollar cost. */
+  usage?: { cost: UsageCost; aiCredits?: { value: string; scope: string }; groups: FormattedSection[] };
 }
 
 export interface UsageCost {
@@ -52,6 +52,7 @@ export function pickCost(spend: number | undefined, context: number | undefined)
 // Reuse formatters without doing Intl setup until a result actually needs it.
 let numberFormatter: Intl.NumberFormat | undefined;
 let currencyFormatter: Intl.NumberFormat | undefined;
+let creditFormatter: Intl.NumberFormat | undefined;
 function fmtNum(n: number): string {
   return (numberFormatter ??= new Intl.NumberFormat("en-US")).format(n);
 }
@@ -168,7 +169,20 @@ function formatDerivedStats(data: unknown, sessionSpend?: number): FormatResult 
 // session-stats ( /usage /stats → get_session_stats )
 // Shape: SessionStats { sessionFile, sessionId, userMessages, assistantMessages,
 //  toolCalls, toolResults, totalMessages, tokens:{input,output,reasoning,
-//  cacheRead,cacheWrite,total}, premiumRequests, cost, contextUsage? }
+//  cacheRead,cacheWrite,total}, premiumRequests, aiu?, cost, contextUsage? }
+
+function reportedCredits(aiu: unknown) {
+  if (!aiu || typeof aiu !== "object" || !("nano" in aiu) || !("unknownCalls" in aiu)) return undefined;
+  const { nano, unknownCalls } = aiu;
+  if (typeof nano !== "number" || !Number.isFinite(nano) || nano < 0 ||
+      typeof unknownCalls !== "number" || !Number.isSafeInteger(unknownCalls) || unknownCalls < 0) return undefined;
+  const amount = (creditFormatter ??= new Intl.NumberFormat("en-US", { maximumFractionDigits: 9 })).format(nano / 1e9);
+  const missing = unknownCalls === 1 ? "call did" : "calls did";
+  return {
+    value: unknownCalls ? (nano ? `At least ${amount}` : "Not reported") : amount,
+    scope: "Includes subagents." + (unknownCalls ? ` ${fmtNum(unknownCalls)} ${missing} not report a charge.` : ""),
+  };
+}
 
 function formatSessionStats(data: unknown, sessionSpend?: number): FormatResult {
   // Parse at the boundary: data is unknown from the network.
@@ -218,6 +232,7 @@ function formatSessionStats(data: unknown, sessionSpend?: number): FormatResult 
   // Cost: one headline figure; premium requests join the details grid.
   const contextCost = typeof rec.cost === "number" && Number.isFinite(rec.cost) ? rec.cost : undefined;
   const cost = pickCost(sessionSpend, contextCost);
+  const aiCredits = reportedCredits(rec.aiu);
   if (typeof rec.premiumRequests === "number" && Number.isFinite(rec.premiumRequests)) {
     const premium = [{ label: "Premium requests", value: fmtNum(rec.premiumRequests) }];
     sections.push({ title: "Requests", rows: premium });
@@ -247,12 +262,12 @@ function formatSessionStats(data: unknown, sessionSpend?: number): FormatResult 
     }
   }
 
-  if (flat.length === 0 && !progress && cost.value === NO_COST) {
+  if (flat.length === 0 && !progress && cost.value === NO_COST && !aiCredits) {
     // No recognised SessionStats fields — fall back to generic
     return genericFallback(data);
   }
 
-  return { rows: flat, sections, progress, usage: { cost, groups } };
+  return { rows: flat, sections, progress, usage: { cost, groups, aiCredits } };
 }
 
 // ---------------------------------------------------------------------------

@@ -41,10 +41,13 @@ function fixture({
   let compactImpl = async () => { };
   let compactCalls = 0;
   let roleOrder;
+  let planEnabled;
   const session = {
     model: base,
     isStreaming: false,
-    settings: { rawValue: ({ segments }) => segments.join('.') === 'cycleOrder' ? roleOrder : undefined },
+    scopedModels: [],
+    modelRegistry: { getAvailable: () => [base, planner, fast] },
+    settings: { rawValue: ({ segments }) => ({ cycleOrder: roleOrder, 'plan.enabled': planEnabled })[segments.join('.')] },
     configuredThinkingLevel: () => thinking,
     resolveRoleModelWithThinking: (role) => { assert.equal(role, 'plan'); return plan; },
     setThinkingLevel: (level) => { thinking = level; },
@@ -114,7 +117,7 @@ function fixture({
       buildSessionContext: () => context,
       async flush() { },
     },
-    async compact() { compactCalls++; await compactImpl(); },
+    async compact(options) { compactCalls++; await compactImpl(options); },
   };
   let reply;
   install({
@@ -129,6 +132,7 @@ function fixture({
     get thinking() { return thinking; },
     get compactCalls() { return compactCalls; }, get hasProposal() { return typeof proposal === 'function'; },
     setContext(value) { context = value; }, setRoleOrder(value) { roleOrder = value; },
+    setPlanEnabled(value) { planEnabled = value; },
     registerTool(name) { registered.add(name); },
     setCompact(fn) { compactImpl = fn; },
     async toggle(enabled) { await commands.get('pulse-plan').handler(`r1 ${JSON.stringify({ enabled })}`, ctx); return reply; },
@@ -483,7 +487,8 @@ test('failed exit rolls plan state/tools/model back and permits a later successf
 test('compact approval retains planning model for compaction, restores execution, and then dispatches', async () => {
   const f = fixture({ transport: 'direct' });
   await f.toggle(true);
-  f.setCompact(async () => {
+  f.setCompact(async ({ readerModel }) => {
+    assert.equal(readerModel, fast, 'the model that will execute must be able to read the native summary');
     assert.equal(f.session.model.id, 'planning');
     assert.equal(f.thinking, 'high');
   });
@@ -546,6 +551,115 @@ test('resumed plan uses restored journal model without a second role-model assig
   await f.toggle(false);
   assert.equal(f.session.model.id, 'fast');
   assert.equal(f.thinking, 'low');
+});
+
+test('a reopened plan restores the journaled model and reasoning without reapplying the plan role', async () => {
+  for (const [action, reasoning] of [['exit', 'auto'], ['discard', undefined], ['run', 'inherit'], ['compact', 'off']]) {
+    const f = fixture({ transport: 'direct' });
+    f.session.model = planner;
+    f.session.setThinkingLevel('high');
+    f.setContext({
+      mode: 'plan', models: { temporary: 'local/planning' },
+      modeData: { planFilePath: 'local://PLAN.md', prePlanModelIdentity: 'local/execution', prePlanThinkingLevel: reasoning },
+    });
+    await f.event('session_start');
+    assert.equal(f.session.model, planner);
+    assert.equal(f.thinking, 'high');
+    if (action === 'exit') await f.toggle(false);
+    else if (action === 'discard') await f.propose('Discard');
+    else {
+      await f.propose(action === 'run' ? 'Approve and run' : 'Approve and compact context', 'default: Execution');
+      await f.event('agent_end');
+      assert.equal(f.messages.length, 1);
+    }
+    assert.equal(f.session.model, base, action);
+    assert.equal(f.thinking, reasoning, action);
+  }
+});
+
+test('the pre-plan journal preserves a routed model across edits and a child respawn', async () => {
+  const baseRow = { provider: 'openrouter', id: 'org/model', name: 'Provider model', compat: { supportsStrictMode: true } };
+  const routed = { ...baseRow, id: 'org/model:nitro', compat: { ...baseRow.compat, openRouterRouting: { only: ['google-vertex/global/flex'] } } };
+  const plan = { ...routed, compat: { openRouterRouting: { only: ['anthropic'] } } };
+  const original = fixture({ plan: { model: plan }, transport: 'direct' });
+  original.session.model = routed;
+  original.session.setThinkingLevel('auto');
+  await original.toggle(true);
+  assert.equal(original.session.model, plan, 'a change of upstream is a model switch');
+  original.session.preparePlanForReview = async () => ({ details: { planFilePath: 'local://REVISED.md' } });
+  await original.propose('Keep planning');
+  const saved = original.ctx.sessionManager.buildSessionContext();
+  assert.deepEqual(saved.modeData, {
+    planFilePath: 'local://REVISED.md', prePlanModelIdentity: 'openrouter/org/model:nitro@google-vertex/global/flex',
+    prePlanThinkingLevel: 'auto',
+  });
+
+  const reopened = fixture({ transport: 'direct' });
+  reopened.session.model = { ...routed, compat: { openRouterRouting: { only: ['another-route'] } } };
+  reopened.session.modelRegistry.getAvailable = () => [baseRow];
+  reopened.setContext(saved);
+  await reopened.event('session_start');
+  assert.equal(reopened.state.planFilePath, 'local://REVISED.md');
+  await reopened.toggle(false);
+  assert.equal(reopened.session.model.id, routed.id);
+  assert.deepEqual(reopened.session.model.compat, routed.compat);
+  assert.deepEqual(reopened.session.model.compatConfig.openRouterRouting.only, ['google-vertex/global/flex']);
+  assert.equal(reopened.thinking, 'auto');
+  assert.equal(baseRow.compat.openRouterRouting, undefined, 'the registry row must not be mutated');
+});
+
+test('an unavailable native pre-plan identity stays journaled but never switches to another model', async () => {
+  const f = fixture({ transport: 'direct' });
+  const identity = 'openrouter/org/other@upstream';
+  f.session.model = planner;
+  f.session.setThinkingLevel('high');
+  f.setContext({
+    mode: 'plan', models: { temporary: 'local/planning' },
+    modeData: { planFilePath: 'local://PLAN.md', prePlanModelIdentity: identity, prePlanThinkingLevel: 'auto' },
+  });
+  await f.event('session_start');
+  f.session.preparePlanForReview = async () => ({ details: { planFilePath: 'local://REVISED.md' } });
+  await f.propose('Keep planning');
+  assert.deepEqual(f.ctx.sessionManager.buildSessionContext().modeData, {
+    planFilePath: 'local://REVISED.md', prePlanModelIdentity: identity, prePlanThinkingLevel: 'auto',
+  });
+  await f.toggle(false);
+  assert.equal(f.session.model, planner);
+  assert.equal(f.thinking, 'high');
+});
+
+test('streams leaving plan mode hold the queue across tool and model restoration on omp 19', async () => {
+  const f = fixture({ transport: 'direct' });
+  await f.toggle(true);
+  delete f.session.runModeExitTeardown;
+  f.session.isStreaming = true;
+  let queuedRun;
+  let paused = false;
+  f.session.withQueueDrainPaused = async (teardown) => {
+    paused = true;
+    await teardown();
+    paused = false;
+    queuedRun = { model: f.session.model, tools: f.tools };
+  };
+  f.session.abort = async () => {
+    assert.equal(paused, true, 'aborting without holding the queue can run input with planning tools');
+    f.session.isStreaming = false;
+  };
+  await f.toggle(false);
+  assert.deepEqual(queuedRun, { model: base, tools: ['read', 'mcp__lookup'] });
+});
+
+test('plan.enabled blocks new plans and clears a journaled active or paused plan', async () => {
+  for (const mode of ['plan', 'plan_paused']) {
+    const f = fixture();
+    f.setPlanEnabled(false);
+    assert.equal((await f.toggle(true)).ok, false);
+    assert.deepEqual(f.tools, ['read', 'mcp__lookup']);
+    f.setContext({ mode, modeData: { planFilePath: 'local://PLAN.md' }, models: {} });
+    await f.event('session_start');
+    assert.equal(f.state, undefined);
+    assert.equal(f.ctx.sessionManager.buildSessionContext().mode, 'none');
+  }
 });
 
 test('unsupported native model APIs refuse before changing tools or mode', async () => {

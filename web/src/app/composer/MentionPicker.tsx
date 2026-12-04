@@ -122,14 +122,14 @@ export function MentionPicker({
                 {entry.type === "dir" ? "/" : ""}
               </span>
               {slash > 0 ? (
-                <span className="max-w-[40%] shrink truncate text-caption text-muted-foreground">{entry.path.slice(0, slash)}</span>
+                <span className="max-w-[40%] shrink truncate text-meta text-muted-foreground">{entry.path.slice(0, slash)}</span>
               ) : null}
             </button>
           );
         })}
       </div>
       {error ? <div className="px-4 pb-3"><ErrorNotice message={error} action={errorRecoveryAction(error)} /></div> : entries.length === 0 || truncated ? (
-        <p role="status" className="px-4 pb-3 text-caption text-muted-foreground">
+        <p role="status" className="px-4 pb-3 text-meta text-muted-foreground">
           {entries.length === 0 ? "No matching files." : "More matches. Keep typing to narrow them."}
         </p>
       ) : null}

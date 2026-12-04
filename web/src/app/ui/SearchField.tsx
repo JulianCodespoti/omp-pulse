@@ -1,6 +1,7 @@
 import { SearchIcon, XIcon } from "lucide-react";
 import * as React from "react";
 import { cn } from "@/lib/utils";
+import { haptic } from "@/platform/haptic";
 
 /**
  * The one search field: a filled, borderless M3 search bar. Sessions,
@@ -63,7 +64,7 @@ export function SearchField({
     <div
       data-slot="search-field"
       className={cn(
-        "flex min-h-12 min-w-0 items-center gap-3 rounded-full bg-surface-2 pl-4 transition-colors focus-within:bg-surface-3 focus-within:outline-2 focus-within:outline-ring/60",
+        "flex min-h-12 min-w-0 items-center gap-3 rounded-full bg-surface-2 pl-4 ring-1 ring-inset ring-border-subtle transition-[background-color,box-shadow] duration-[var(--dur-fast)] focus-within:bg-surface-3 focus-within:ring-ring/50",
         value ? "pr-1" : "pr-4",
         className,
       )}
@@ -94,8 +95,9 @@ export function SearchField({
           type="button"
           aria-label={clearLabel}
           data-testid={clearTestId}
-          className="pressable flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+          className="pressable flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-[color,transform] duration-[var(--dur-fast)] hover:text-foreground active:scale-[0.92] focus-visible:outline-2 focus-visible:outline-ring"
           onClick={() => {
+            haptic("selection");
             onChange("");
             onClear?.();
             ownRef.current?.focus();

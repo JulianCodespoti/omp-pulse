@@ -34,7 +34,7 @@ export function DrawerComputerRow({ className }: { className: string }): JSX.Ele
           data-testid="switcher-computer"
           data-state={connection}
           aria-label={`${name}, ${LINK_INDICATOR_LABEL[connection]}${down ? ". Troubleshoot" : switchable ? ". Switch computer" : ""}`}
-          className={cn(className, down && "text-destructive [&>svg]:text-destructive")}
+          className={cn(className, down && "text-danger [&>svg]:text-danger")}
           onClick={() => {
             if (down) openSettingsPage("computer");
             // Nothing to switch to: the app shell adds computers in Run on, the browser has only its connection page.
@@ -42,14 +42,15 @@ export function DrawerComputerRow({ className }: { className: string }): JSX.Ele
             // Otherwise the tap opens the computer menu (RunOnSwitcher).
           }}
         >
-          <Icon aria-hidden />
-          <span className="flex min-w-0 flex-1 items-center gap-1.5">
-            <span className="min-w-0 truncate">{name}</span>
-            <span aria-hidden>·</span>
-            <StatusDot tone={connection === "ok" ? "success" : connection === "connecting" ? "warning" : "danger"} />
-            <span className="shrink-0">{LINK_INDICATOR_LABEL[connection]}</span>
+          <Icon className={cn("size-[22px] shrink-0 text-foreground", down && "text-danger")} strokeWidth={1.85} aria-hidden />
+          <span className="flex min-w-0 flex-1 items-baseline gap-2.5 leading-none">
+            <span className="min-w-0 truncate text-[1.25rem] font-medium tracking-[-0.015em] text-foreground">{name}</span>
+            <span className="inline-flex shrink-0 items-center gap-1.5 text-[0.8125rem] font-normal text-muted-foreground/85">
+              <StatusDot tone={connection === "ok" ? "success" : connection === "connecting" ? "warning" : "danger"} size={6} />
+              <span>{LINK_INDICATOR_LABEL[connection]}</span>
+            </span>
           </span>
-          <ChevronDownIcon aria-hidden />
+          <ChevronDownIcon aria-hidden className="size-4 shrink-0 text-muted-foreground/60" />
         </button>
       )}
     />

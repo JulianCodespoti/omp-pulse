@@ -43,11 +43,12 @@ const streamingFrames = (content) => [
   ev({ type: "message_start", message: { role: "assistant", responseId: "cap-r1", content } }),
 ];
 const ASK = (extra) => ev({ type: "extension_ui_request", id: "capture-dialog-7", title: "Which retry budget should the webhook client use?", ...extra });
-// omp >= 18.18.3 asks with one HTML form; over RPC it arrives field by field
-// as plain select/input dialogs while the `ask` tool call is still running.
+// Older RPC hosts walk the form field by field; current hosts send the whole
+// form, which the daemon projects into an ask with plain-text questions.
+const RETRY_FORM = '<form><p>Retry policy for the webhook client.</p><fieldset><legend>Which failures should retry?</legend><label><input type="checkbox" name="retry" value="5xx" checked> Server errors (5xx)</label><label><input type="checkbox" name="retry" value="timeout"> Timeouts</label></fieldset><label>Notes<textarea name="notes"></textarea></label></form>';
 const ASK_FORM_FRAMES = (dialog) => [
   ...streamingFrames([{ type: "text", text: "Two choices before I change the retry policy." }]),
-  ev({ type: "tool_execution_start", toolCallId: "cap-ask", toolName: "ask", args: { html: "<form><p>Retry policy for the webhook client.</p><fieldset><legend>Which failures should retry?</legend><label><input type=\"checkbox\" name=\"retry\" value=\"5xx\" checked> Server errors (5xx)</label></fieldset></form>" } }),
+  ev({ type: "tool_execution_start", toolCallId: "cap-ask", toolName: "ask", args: { html: RETRY_FORM } }),
   ev({ type: "extension_ui_request", id: "cap-ask-field", ...dialog }),
 ];
 
@@ -118,7 +119,15 @@ const PROVIDERS = [
 /** The shim's OmpLocal answers `[]`/`{}` to everything; give the call a recipe cares about a real answer (JSON-encoded, like the native side). */
 const patchBridge = (ui, answers) =>
   ui.page.evaluate((a) => {
-    for (const [k, v] of Object.entries(a)) { const json = JSON.stringify(v); window.OmpLocal[k] = () => json; }
+    for (const [k, v] of Object.entries(a)) {
+      const json = JSON.stringify(v);
+      if (k === "providers") {
+        window.OmpLocal.providersStart = () => {};
+        window.OmpLocal.providersPoll = () => JSON.stringify({ running: false, raw: json });
+      } else {
+        window.OmpLocal[k] = () => json;
+      }
+    }
     window.OmpLocal.setPhoneTools = () => {};
   }, answers);
 /** omp's `/usage` text (slash-commands/builtin-session.ts), three providers, one near its cap. */
@@ -463,6 +472,13 @@ export const RECIPES = [
       await ui.el("[data-slot='session-status'][data-state='working']");
       await ui.el("[data-slot='session-status'][data-state='on-computer']");
     } },
+  { id: "sessions-over-chat", group: "Sessions", title: "NovaSidebar over busy chat", note: "verifies background blur and smoked glass legibility over dense transcript content",
+    setup: (env) => ({ hash: env.chatHash("Capture: very long reply"), stubs: [env.listingStub((r) => r.title?.includes(MAIN) ? { sessionState: undefined, status: "streaming", streaming: true, running: true } : null)] }),
+    run: async (ui) => {
+      await ui.chat();
+      await openDrawer(ui);
+      await ui.el("[data-slot='session-status'][data-state='working']");
+    } },
   { id: "sessions-project-sheet", group: "Sessions", title: "All projects page",
     run: async (ui) => { await openDrawer(ui); await ui.click("[data-testid='switcher-projects']"); await ui.el("[data-testid='projects-list'] [data-testid='project-row']"); } },
   { id: "sessions-project-filter", group: "Sessions", title: "Filtered to one project",
@@ -488,9 +504,9 @@ export const RECIPES = [
   { id: "sessions-pinned", group: "Sessions", title: "Pinned sessions",
     setup: (env) => ({ storage: { "omp-pins": JSON.stringify([env.path("tsconfig"), env.path("CI is red")]) } }),
     run: async (ui) => { await openDrawer(ui); await ui.el("[data-testid='switcher-sessions'] section[aria-label='Pinned'] [data-testid='session-row']"); } },
-  { id: "sessions-grouped", group: "Sessions", title: "Drawer: Pinned and Recent groups",
+  { id: "sessions-grouped", group: "Sessions", title: "Drawer: Pinned and Chats groups",
     setup: (env) => ({ storage: { "omp-pins": JSON.stringify([env.path("CI is red")]) } }),
-    run: async (ui) => { await openDrawer(ui); await ui.text("Pinned"); await ui.text("Recent"); } },
+    run: async (ui) => { await openDrawer(ui); await ui.text("Pinned"); await ui.text("Chats"); } },
   { id: "sessions-search", group: "Sessions", title: "Search: titles and messages",
     // Title (`?q=`) and message (/api/search) results land independently; wait
     // for both so the shot never catches one group alone.
@@ -594,6 +610,12 @@ export const RECIPES = [
   { id: "chat-markdown-coloured", group: "Conversation", title: "Coloured markdown: heading, bold, inline code, table",
     setup: (env) => ({ hash: env.chatHash(MAIN), storage: { "omp-appearance": JSON.stringify({ colourMarkdown: true }) } }),
     run: async (ui) => { await ui.chat(); await ui.scroll(".chat-scroll", 0); await ui.text("What I found"); await ui.revealText("What I found"); } },
+  { id: "chat-daylight-light", group: "Conversation", title: "Daylight Light theme: chat, header pills, bubbles, composer",
+    setup: (env) => ({ hash: env.chatHash("tsconfig"), storage: { "omp-appearance": JSON.stringify({ background: "light" }) } }),
+    run: async (ui) => { await ui.chat(); } },
+  { id: "session-settings-daylight-light", group: "Session sheets", title: "Daylight Light theme: Session settings sheet",
+    setup: (env) => ({ hash: env.chatHash(MAIN), storage: { "omp-appearance": JSON.stringify({ background: "light" }) } }),
+    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.el("[data-testid='session-settings-sheet']"); } },
   { id: "settings-appearance-larger", group: "Settings", title: "Appearance: Larger, compact",
     run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-appearance']"); await ui.clickText("Text", { within: "[data-testid='appearance-tabs']", exact: true }); await ui.clickText("Larger", { within: "[data-testid='appearance-text-size']", exact: true }); await ui.clickText("Compact", { within: "[data-testid='appearance-density']", exact: true }); await ui.text("Reset everything to defaults"); } },
   { id: "settings-computer", group: "Settings", title: "Computer",
@@ -891,6 +913,18 @@ export const RECIPES = [
       await ui.click("[data-testid='extension-dialog'] [data-testid='sheet-close']");
       await ui.el("[data-testid='track-strip'] [data-testid='question-banner']");
       await ui.text("Question");
+    } },
+  { id: "live-ask-form", group: "Live turn", title: "Agent question: complete form",
+    setup: (env) => ({ hash: env.chatHash("tsconfig") }),
+    run: async (ui) => {
+      await ui.chat(); await ui.socket("chat");
+      await ui.frames("chat", ASK_FORM_FRAMES({ method: "ask", questions: [
+        { id: "q0", question: "Which failures should retry?", options: [{ label: "Server errors (5xx)" }, { label: "Timeouts" }], multi: true, form: { required: false, allowCustom: true, initialOptions: [0] } },
+        { id: "q1", question: "Notes", options: [], multi: false, form: { required: false, allowCustom: true, multiline: true } },
+      ] }));
+      await ui.el("[data-testid='extension-dialog'] [role='checkbox'][aria-checked='true']");
+      await ui.text("Which failures should retry?");
+      await ui.el("[data-testid='extension-dialog-next']");
     } },
   { id: "live-ask-checkbox", group: "Live turn", title: "Agent question: checkbox field", note: "a ticked choice, Done selecting as its own button (Nerd Font glyph stripped), and Stop turn because cancelling any field ends the turn",
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),

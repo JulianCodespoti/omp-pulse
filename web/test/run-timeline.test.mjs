@@ -110,16 +110,14 @@ test("a thought is timed only from the end of the call before it to the start of
   assert.deepEqual(Array.from(steps, step => step.thoughtMs ?? null), [null, 12_000, null, null]);
 });
 
-test("while live, the newest thought is the last line, under the calls that thought already issued", async t => {
-  // The owner's screenshot: reasoning streaming ABOVE four running reads. omp keeps appending to the
-  // same thinking part while the calls it issued run and report, so part order cannot be drawn as-is.
+test("live and settled runs keep strict chronological order: thought above the calls it issued", async t => {
   const messages = [assistant("m1", [thought(long(1)), tool("read", "running"), tool("bash", "running")])];
   const order = (f) => f.all('[data-tool], [data-testid="thought"]', f.steps()[0]).map((el) => el.dataset.tool ? "tool" : "thought");
   const live = await mountRun(t, { toolsLive: true, liveMessageId: "m1", messages });
-  assert.deepEqual(order(live), ["tool", "tool", "thought"]);
+  assert.deepEqual(order(live), ["thought", "tool", "tool"], "incoming tool calls append below their thought");
   const settled = await mountRun(t, { toolsLive: false, messages });
   await settled.click(settled.q("run-summary-toggle"));
-  assert.deepEqual(order(settled), ["thought", "tool", "tool"], "a settled run keeps the true order");
+  assert.deepEqual(order(settled), ["thought", "tool", "tool"], "a settled run keeps the same order without jumping");
 });
 
 test("every live step shows, and every settled thought is a collapsed row", async t => {
@@ -303,6 +301,6 @@ test("a thought that settles into its row shrinks by tween, not in one frame", a
   assert.deepEqual(tweens, []);
   sizes[0] = 40;
   await f.render({ toolsLive: true, messages: [assistant("m1", [thought(long(1)), tool("read", "running")])] });
-  // The thought folds into its one-line row (40px to the 2rem row), and the run's own settle tween follows.
-  assert.deepEqual(tweens, [["40px", "32px"], ["200px", "40px"]]);
+  // The thought folds smoothly into its one-line row (40px to the 2rem row) without a competing parent height tween.
+  assert.deepEqual(tweens, [["40px", "32px"]]);
 });

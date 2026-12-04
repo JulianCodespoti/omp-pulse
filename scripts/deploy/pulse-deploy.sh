@@ -120,6 +120,7 @@ if [ -d web ]; then
   # Native and offline fallbacks share the endpoint selected above.
   node_exec node -e '
     const fs = require("fs");
+    const zlib = require("zlib");
     const url = process.env.OMP_PULSE_SERVER_URL;
     const phone = process.env.OMP_PULSE_DEPLOY_PHONE === "1";
     if (!url || !(phone ? url === "http://127.0.0.1:7681/app/" : url.startsWith("https://"))) {
@@ -130,7 +131,20 @@ if [ -d web ]; then
     if (!fs.existsSync(path)) { console.error("offline.html missing from the web build"); process.exit(1); }
     const out = fs.readFileSync(path, "utf8").replace("__OMP_PULSE_SERVER_URL__", url);
     if (out.includes("__OMP_PULSE_SERVER_URL__")) { console.error("offline.html placeholder not substituted"); process.exit(1); }
-    fs.writeFileSync(path, out);
+    const buf = Buffer.from(out, "utf8");
+    fs.writeFileSync(path, buf);
+    // Keep precompressed sidecars aligned with the substituted HTML: vite build
+    // compresses offline.html before this step substitutes the server URL.
+    if (fs.existsSync(`${path}.gz`)) fs.writeFileSync(`${path}.gz`, zlib.gzipSync(buf, { level: 9 }));
+    if (fs.existsSync(`${path}.br`)) {
+      fs.writeFileSync(`${path}.br`, zlib.brotliCompressSync(buf, {
+        params: {
+          [zlib.constants.BROTLI_PARAM_QUALITY]: zlib.constants.BROTLI_MAX_QUALITY,
+          [zlib.constants.BROTLI_PARAM_MODE]: zlib.constants.BROTLI_MODE_TEXT,
+          [zlib.constants.BROTLI_PARAM_SIZE_HINT]: buf.length,
+        },
+      }));
+    }
     console.log("  offline fallback configured");
   '
   # No precompression here: these bytes become part of the binary, and the

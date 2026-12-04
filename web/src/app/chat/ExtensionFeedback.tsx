@@ -41,7 +41,7 @@ function CompactExtensionNotice({
       role={urgent ? "alert" : "status"}
       data-testid="extension-notice"
       data-severity={notice.severity}
-      className="flex min-w-0 max-w-full flex-col rounded-2xl bg-surface-2 px-3 py-1.5 text-muted-foreground shadow-[var(--shadow-float)] ring-1 ring-inset ring-white/10"
+      className="flex min-w-0 max-w-full flex-col rounded-xl bg-surface-2 px-3 py-1.5 text-muted-foreground shadow-[var(--shadow-float)] ring-1 ring-inset ring-hairline"
     >
       <div className="flex min-h-7 min-w-0 items-center gap-2">
         <Icon aria-hidden className={cn("size-3.5 shrink-0", iconTone)} />
@@ -145,7 +145,7 @@ export function ExtensionFeedback({
       {quiet || statuses.length || plugin.views.length ? (
         <div
           data-testid="extension-status"
-          className="flex w-fit min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-0.5 rounded-full bg-surface-2 py-1 pl-3 pr-2 text-muted-foreground shadow-[var(--shadow-float)] ring-1 ring-inset ring-white/10"
+          className="flex w-fit min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-0.5 rounded-full bg-surface-2 py-1 pl-3 pr-2 text-muted-foreground shadow-[var(--shadow-float)] ring-1 ring-inset ring-hairline"
         >
           {quiet ? (
             <div role="status" className="flex min-w-0 max-w-full items-center gap-1.5">
@@ -191,7 +191,7 @@ export function ExtensionFeedback({
       ) : null}
       {older.length ? (
         <details className="text-muted-foreground">
-          <summary className="flex min-h-11 w-fit cursor-pointer items-center gap-2 rounded-full bg-surface-2 px-3 leading-6 ring-1 ring-inset ring-white/10">
+          <summary className="flex min-h-11 w-fit cursor-pointer items-center gap-2 rounded-full bg-surface-2 px-3 leading-6 ring-1 ring-inset ring-hairline">
             <span>Earlier extension notices ({older.length})</span>
             {onDismissAllNotices ? (
               <button

@@ -1,6 +1,6 @@
 //! Read-only SQLite table b-trees for omp's on-disk indexes. No SQL engine,
-//! lock, writes, or FTS decoding. Visitors only see records that fit on their
-//! leaf page; overflowing payloads are outside this reader's scope.
+//! lock, writes, or FTS decoding. Scan only the pages a caller needs; follow
+//! oversized record chains only for callers that opt in with a byte limit.
 
 use std::{
     collections::HashSet,
@@ -9,11 +9,13 @@ use std::{
 
 const MAX_BTREE_DEPTH: usize = 32;
 const MAX_SCHEMA_ROWS: usize = 1_024;
+const MIN_USABLE_PAGE_BYTES: usize = 480;
 
 #[derive(Debug)]
 pub(crate) enum Field<'a> {
     Text(&'a str),
     Integer(i64),
+    Null,
     Other,
 }
 
@@ -22,10 +24,19 @@ pub(crate) struct Database<R> {
     page: Vec<u8>,
     usable: usize,
     remaining_bytes: u64,
+    max_record_bytes: usize,
 }
 
 impl<R: Read + Seek> Database<R> {
-    pub(crate) fn open(mut source: R, max_bytes: u64) -> Option<Self> {
+    pub(crate) fn open(source: R, max_bytes: u64) -> Option<Self> {
+        Self::open_with_overflow(source, max_bytes, 0)
+    }
+
+    pub(super) fn open_with_overflow(
+        mut source: R,
+        max_bytes: u64,
+        max_record_bytes: usize,
+    ) -> Option<Self> {
         let mut header = [0u8; 100];
         let remaining_bytes = max_bytes.checked_sub(header.len() as u64)?;
         source.read_exact(&mut header).ok()?;
@@ -34,11 +45,15 @@ impl<R: Read + Seek> Database<R> {
         }
         let page_size = decode_page_size(usize::from(read_u16(&header, 16)?))?;
         let usable = page_size - usize::from(header[20]);
+        if usable < MIN_USABLE_PAGE_BYTES {
+            return None;
+        }
         Some(Self {
             source,
             page: vec![0; page_size],
             usable,
             remaining_bytes,
+            max_record_bytes,
         })
     }
 
@@ -52,6 +67,31 @@ impl<R: Read + Seek> Database<R> {
         max_rows: usize,
         visit: impl FnMut(u64, &[Field<'_>]) -> bool,
     ) {
+        if let Some(root) = self.table_root(name, |_| {}) {
+            self.walk(root, newest_first, max_rows, visit);
+        }
+    }
+
+    /// Bind column indices from the table's own DDL before looking at rows.
+    pub(super) fn visit_table_with_schema<T>(
+        &mut self,
+        name: &str,
+        mut bind: impl FnMut(&str) -> Option<T>,
+        mut visit: impl FnMut(&T, &[Field<'_>]),
+    ) {
+        let mut columns = None;
+        let root = self.table_root(name, |sql| {
+            columns = sql.and_then(&mut bind);
+        });
+        if let (Some(root), Some(columns)) = (root, columns) {
+            self.walk(root, false, usize::MAX, |_, fields| {
+                visit(&columns, fields);
+                true
+            });
+        }
+    }
+
+    fn table_root(&mut self, name: &str, mut schema: impl FnMut(Option<&str>)) -> Option<u32> {
         let mut root = None;
         self.walk(1, false, MAX_SCHEMA_ROWS, |_, fields| {
             if let [
@@ -66,13 +106,15 @@ impl<R: Read + Seek> Database<R> {
                 && page > 0
             {
                 root = Some(page);
+                schema(match fields.get(4) {
+                    Some(Field::Text(sql)) => Some(*sql),
+                    _ => None,
+                });
                 return false;
             }
             true
         });
-        if let Some(root) = root {
-            self.walk(root, newest_first, max_rows, visit);
-        }
+        root
     }
 
     fn walk(
@@ -84,6 +126,7 @@ impl<R: Read + Seek> Database<R> {
     ) {
         let mut pending = vec![(root, 0)];
         let mut seen = HashSet::new();
+        let mut overflow = Vec::new();
         let page_size = self.page.len() as u64;
         while let Some((number, depth)) = pending.pop() {
             if rows_left == 0 || self.remaining_bytes < page_size {
@@ -126,13 +169,35 @@ impl<R: Read + Seek> Database<R> {
                     for i in 0..count.min(rows_left) {
                         let index = if newest_first { count - i - 1 } else { i };
                         rows_left -= 1;
-                        let Some((rowid, payload)) = read_u16(page, header + 8 + index * 2)
-                            .and_then(|cell| read_leaf_cell(page, usize::from(cell)))
-                        else {
+                        let Some(cell) = read_u16(page, header + 8 + index * 2).and_then(|cell| {
+                            read_leaf_cell(page, usize::from(cell), self.max_record_bytes)
+                        }) else {
                             continue;
                         };
+                        if let Some(first_page) = cell.overflow_page {
+                            let Some(payload) = read_overflow(
+                                &mut self.source,
+                                &mut self.remaining_bytes,
+                                page_size,
+                                self.usable,
+                                first_page,
+                                cell,
+                                &mut overflow,
+                            ) else {
+                                continue;
+                            };
+                            let mut fields = Vec::new();
+                            if decode_record(payload, &mut fields).is_some()
+                                && !visit(cell.rowid, &fields)
+                            {
+                                return;
+                            }
+                            continue;
+                        }
                         fields.clear();
-                        if decode_record(payload, &mut fields).is_some() && !visit(rowid, &fields) {
+                        if decode_record(cell.local, &mut fields).is_some()
+                            && !visit(cell.rowid, &fields)
+                        {
                             return;
                         }
                     }
@@ -143,17 +208,81 @@ impl<R: Read + Seek> Database<R> {
     }
 }
 
-fn read_leaf_cell(page: &[u8], at: usize) -> Option<(u64, &[u8])> {
+#[derive(Clone, Copy)]
+struct LeafCell<'a> {
+    rowid: u64,
+    local: &'a [u8],
+    payload_len: usize,
+    overflow_page: Option<u32>,
+}
+
+fn read_leaf_cell(page: &[u8], at: usize, max_record_bytes: usize) -> Option<LeafCell<'_>> {
     let (payload_len, after_len) = read_varint(page, at)?;
     let (rowid, after_rowid) = read_varint(page, after_len)?;
     let payload_len = usize::try_from(payload_len).ok()?;
-    // Table leaves store a page-dependent prefix of overflowing records. Do
-    // not mistake its overflow pointer or surrounding cells for text.
-    if payload_len > page.len().checked_sub(35)? {
-        return None;
+    let max_local = page.len() - 35;
+    let mut local = payload_len;
+    if payload_len > max_local {
+        if payload_len > max_record_bytes {
+            return None;
+        }
+        // SQLite table leaf payload distribution (usable bytes, not the
+        // physical page size). The rest is a chain with 4-byte page pointers.
+        let min_local = (page.len() - 12) * 32 / 255 - 23;
+        local = min_local + (payload_len - min_local) % (page.len() - 4);
+        if local > max_local {
+            local = min_local;
+        }
     }
-    let payload = page.get(after_rowid..after_rowid.checked_add(payload_len)?)?;
-    Some((rowid, payload))
+    let end = after_rowid.checked_add(local)?;
+    let local_payload = page.get(after_rowid..end)?;
+    Some(LeafCell {
+        rowid,
+        local: local_payload,
+        payload_len,
+        overflow_page: if local < payload_len {
+            Some(read_u32(page, end)?)
+        } else {
+            None
+        },
+    })
+}
+
+/// Reuse a buffer only for records that spilled. A short, corrupt or cyclic
+/// chain is not a record: the last page must have a zero next-page pointer.
+fn read_overflow<'a>(
+    source: &mut (impl Read + Seek),
+    remaining_bytes: &mut u64,
+    page_size: u64,
+    usable: usize,
+    mut next: u32,
+    cell: LeafCell<'_>,
+    out: &'a mut Vec<u8>,
+) -> Option<&'a [u8]> {
+    out.clear();
+    out.extend_from_slice(cell.local);
+    out.resize(cell.payload_len, 0);
+    let mut used = cell.local.len();
+    while used < cell.payload_len {
+        if next <= 1 {
+            return None;
+        }
+        *remaining_bytes = remaining_bytes.checked_sub(page_size)?;
+        let start = u64::from(next - 1) * page_size;
+        source.seek(SeekFrom::Start(start)).ok()?;
+        let mut pointer = [0; 4];
+        source.read_exact(&mut pointer).ok()?;
+        let end = (used + usable - 4).min(cell.payload_len);
+        source.read_exact(&mut out[used..end]).ok()?;
+        if end - used + 4 < page_size as usize {
+            // A usable fragment of a torn overflow page is still not a page.
+            source.seek(SeekFrom::Start(start + page_size - 1)).ok()?;
+            source.read_exact(&mut [0]).ok()?;
+        }
+        used = end;
+        next = u32::from_be_bytes(pointer);
+    }
+    (next == 0).then_some(out.as_slice())
 }
 
 /// Decode one record's columns, borrowing text from the leaf page. The header
@@ -170,7 +299,7 @@ fn decode_record<'a>(payload: &'a [u8], fields: &mut Vec<Field<'a>>) -> Option<(
         let (serial, next) = read_varint(header, pos)?;
         pos = next;
         match serial {
-            0 => fields.push(Field::Other),
+            0 => fields.push(Field::Null),
             1..=6 => {
                 let width = [1, 2, 3, 4, 6, 8][serial as usize - 1];
                 let end = body.checked_add(width)?;
@@ -184,6 +313,11 @@ fn decode_record<'a>(payload: &'a [u8], fields: &mut Vec<Field<'a>>) -> Option<(
                 }
                 fields.push(Field::Integer(value));
                 body = end;
+            }
+            7 => {
+                body = body.checked_add(8)?;
+                payload.get(..body)?;
+                fields.push(Field::Other);
             }
             8 => fields.push(Field::Integer(0)),
             9 => fields.push(Field::Integer(1)),
@@ -243,6 +377,7 @@ pub(crate) mod fixture {
 
     #[derive(Clone)]
     pub(crate) enum Value {
+        Null,
         Text(String),
         Integer(i64),
     }
@@ -264,6 +399,7 @@ pub(crate) mod fixture {
         let serials: Vec<u64> = values
             .iter()
             .map(|value| match value {
+                Value::Null => 0,
                 Value::Text(text) => 13 + 2 * text.len() as u64,
                 Value::Integer(value) if (0..=127).contains(value) => {
                     if *value == 0 {
@@ -287,6 +423,7 @@ pub(crate) mod fixture {
         }
         for value in values {
             match value {
+                Value::Null => {}
                 Value::Text(text) => payload.extend(text.as_bytes()),
                 Value::Integer(value) if value == 0 || value == 1 => {}
                 Value::Integer(value) => payload.push(value as u8),

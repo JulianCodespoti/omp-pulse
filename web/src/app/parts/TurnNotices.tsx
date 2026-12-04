@@ -125,8 +125,8 @@ export function RetryNotice({ messages, recovered, live, onCancel }: {
           </button>
         ) : null}
       </div>
-      {errorOpen ? <p className="min-w-0 text-caption" data-testid="retry-error">{detail}</p> : null}
-      {live && network ? <p className="text-caption">{NETWORK_HINT}</p> : null}
+      {errorOpen ? <p className="min-w-0 text-meta" data-testid="retry-error">{detail}</p> : null}
+      {live && network ? <p className="text-meta">{NETWORK_HINT}</p> : null}
     </div>
   );
 }

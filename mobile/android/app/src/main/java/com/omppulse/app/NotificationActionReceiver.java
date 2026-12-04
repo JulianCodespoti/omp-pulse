@@ -99,7 +99,10 @@ public final class NotificationActionReceiver extends BroadcastReceiver {
             connection.setRequestProperty("Authorization", "Bearer " + token);
             connection.setRequestProperty("Content-Type", "application/json");
             connection.setDoOutput(true);
-            byte[] payload = new JSONObject().put("sessionPath", path).toString().getBytes(StandardCharsets.UTF_8);
+            byte[] payload = new JSONObject()
+                    .put("sessionPath", path)
+                    .put("restoreQueue", true)
+                    .toString().getBytes(StandardCharsets.UTF_8);
             try (OutputStream output = connection.getOutputStream()) {
                 output.write(payload);
             }

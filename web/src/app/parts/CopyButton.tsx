@@ -53,7 +53,7 @@ export function CopyButton({
       return;
     }
     setCopied(true);
-    haptic("light");
+    haptic("success");
     if (timerRef.current !== null) window.clearTimeout(timerRef.current);
     timerRef.current = window.setTimeout(() => {
       setCopied(false);
@@ -66,7 +66,7 @@ export function CopyButton({
       aria-label={copying ? "Copying" : copied ? "Copied" : label}
       aria-busy={copying}
       disabled={copying}
-      className={cn("shrink-0", showLabel && "relative h-8 gap-1.5 px-2 text-meta font-normal after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-['']", className)}
+      className={cn("shrink-0 transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none", showLabel && "relative h-8 gap-1.5 px-2 text-meta font-normal after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-['']", className)}
       size={showLabel ? "sm" : size}
       type="button"
       variant="ghost"

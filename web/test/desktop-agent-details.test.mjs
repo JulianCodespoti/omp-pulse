@@ -583,7 +583,7 @@ test('StrictMode effect replay aborts obsolete reads and only current results be
 });
 
 test('a missing tool result is explicitly unknown without a live clock, shimmer or Stop, then resolves on a later page', async t => {
-  const f = await fixture(t); await f.click();
+  const f = await fixture(t, { rows: [agent({ status: 'idle' })] }); await f.click();
   await f.respond(0, [{
     type: 'message', id: 'unknown-result', timestamp: new Date().toISOString(), message: {
       role: 'assistant', content: [
@@ -1121,7 +1121,7 @@ for (const status of ['running', 'idle', 'parked']) test(`direct desktop follow-
     input.dispatchEvent(new f.w.Event('input', { bubbles: true }));
   });
   await f.act(async () => {
-    const send = f.w.document.querySelector('[data-testid="desktop-agent-reply-send"]');
+    const send = f.w.document.querySelector('[data-testid="desktop-agent-reply"] [data-testid="composer-send-btn"]');
     send.click(); send.click();
   });
   assert.equal(f.replyWrites.length, 1);
@@ -1129,7 +1129,7 @@ for (const status of ['running', 'idle', 'parked']) test(`direct desktop follow-
   assert.equal(f.calls.length, 0, 'no parent prompt, child steering, attach or restart');
   await f.act(async () => f.replyWrites[0].resolve({ delivery: 'handoff' }));
   assert.match(f.text(), /Handed to the desktop connection/);
-  assert.equal(input.value, 'Please review the second patch');
+  assert.equal(input.value, '', 'a delivered follow-up leaves the composer empty for the next one');
 });
 
 for (const change of ['back', 'binding', 'replacement', 'stopped']) test(`direct follow-up ignores stale availability after ${change}`, async t => {
@@ -1142,7 +1142,7 @@ for (const change of ['back', 'binding', 'replacement', 'stopped']) test(`direct
   if (change === 'stopped') await f.setRows([agent({ status: 'aborted' })]);
   assert.equal(read.signal.aborted, true);
   await f.act(async () => read.resolve({ available: true }));
-  assert.equal(f.w.document.querySelector('[data-testid="desktop-agent-reply-send"]'), null);
+  assert.equal(f.w.document.querySelector('[data-testid="desktop-agent-reply"] [data-testid="composer-send-btn"]'), null);
   assert.equal(f.replyWrites.length, 0);
 });
 
@@ -1155,11 +1155,12 @@ for (const status of [409, 504]) test(`desktop follow-up ${status} preserves tex
     Object.getOwnPropertyDescriptor(f.w.HTMLTextAreaElement.prototype, 'value').set.call(input, 'Keep this reply');
     input.dispatchEvent(new f.w.Event('input', { bubbles: true }));
   });
-  await f.clickButton('[data-testid="desktop-agent-reply-send"]');
+  await f.clickButton('[data-testid="desktop-agent-reply"] [data-testid="composer-send-btn"]');
   await f.act(async () => { const error = new f.w.Error('Synthetic refusal'); error.status = status; f.replyWrites[0].reject(error) });
-  assert.equal(input.value, 'Keep this reply'); assert.equal(input.disabled, true);
+  assert.equal(input.value, 'Keep this reply');
+  assert.equal(f.w.document.querySelector('[data-testid="desktop-agent-reply"] [data-testid="composer-send-btn"]').disabled, true, 'a refused or unconfirmed follow-up cannot be sent again');
   if (status === 504) assert.match(f.text(), /Delivery is unconfirmed/);
-  await f.clickButton('[data-testid="desktop-agent-reply-send"]');
+  await f.clickButton('[data-testid="desktop-agent-reply"] [data-testid="composer-send-btn"]');
   assert.equal(f.replyWrites.length, 1);
 });
 
@@ -1172,11 +1173,12 @@ test('late direct follow-up completion cannot publish into a reopened conversati
     Object.getOwnPropertyDescriptor(f.w.HTMLTextAreaElement.prototype, 'value').set.call(input, 'Old visit reply');
     input.dispatchEvent(new f.w.Event('input', { bubbles: true }));
   });
-  await f.clickButton('[data-testid="desktop-agent-reply-send"]');
+  await f.clickButton('[data-testid="desktop-agent-reply"] [data-testid="composer-send-btn"]');
   await f.back(); await f.click();
-  const newInput = f.w.document.querySelector('[data-testid="desktop-agent-reply"] textarea');
-  assert.equal(newInput.value, '');
+  // The draft is the agent's own, so the reopened composer still carries the message that is in flight.
   await f.act(async () => f.replyWrites[0].resolve({ delivery: 'handoff' }));
-  assert.equal(newInput.value, ''); assert.doesNotMatch(f.text(), /Handed to the desktop connection/);
+  const newInput = f.w.document.querySelector('[data-testid="desktop-agent-reply"] textarea');
+  assert.equal(newInput.value, '', 'the delivered message is consumed, not left to be sent twice');
+  assert.doesNotMatch(f.text(), /Handed to the desktop connection/, 'the old visit cannot publish its status into the new one');
   assert.equal(f.replyWrites.length, 1);
 });

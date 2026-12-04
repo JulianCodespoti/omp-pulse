@@ -179,9 +179,10 @@ test('Delete is withheld from a chat open on the computer and disabled while it 
   session(0, { sessionState: { ...authority, owner: { kind: 'bridge' } } }),
   session(1, { sessionState: { ...authority, turn: 'running' } }),
  ]);
- await f.press(f.rows()[0]); assert.equal(f.byId('drawer-action-delete'), null);
- await f.act(async () => f.byId('drawer-actions-scrim').click()); assert.equal(f.byId('drawer-actions'), null);
- await f.press(f.rows()[1]); assert.equal(f.byId('drawer-action-delete').disabled, true);
+ const rowFor = path => f.rows().find(r => r.dataset.sessionPath === path);
+ await f.press(rowFor('/synthetic/s0.jsonl')); assert.equal(f.byId('drawer-action-delete') === null, true);
+ await f.act(async () => f.byId('drawer-actions-scrim').click()); assert.equal(f.byId('drawer-actions') === null, true);
+ await f.press(rowFor('/synthetic/s1.jsonl')); assert.equal(f.byId('drawer-action-delete')?.disabled, true);
 });
 test('closed panels do not fetch and pre-close responses cannot replace a reopened panel', async t => {
  const f = await fixture(t, [], null, { manual: true, active: false }), before = listingSnapshot(f.store);
@@ -245,4 +246,11 @@ test('reopening reuses the drawer ETag without touching the main list scope', as
  assert.equal(f.controllers[0].sessionsPageCache.size, 1);
  assert.equal(Array.from(f.controllers[0].sessionsPageCache.values())[0].etag, '"main"');
  assert.equal(listingSnapshot(f.store), before);
+});
+test('offline drawer falls back to cached unscoped store sessions when its own listing fails', async t => {
+ const f = await fixture(t, [], null, { manual: true });
+ await f.act(async () => f.store.getState().setSessions([session(0), session(1)]));
+ await f.act(async () => f.requests[0].reject(new Error('Synthetic offline')));
+ assert.deepEqual(f.paths(), ['/synthetic/s0.jsonl', '/synthetic/s1.jsonl']);
+ assert.equal(f.byId('switcher-error'), null);
 });

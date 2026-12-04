@@ -12,8 +12,9 @@ import type { JSX, ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { LIST_ROW } from "./card-field";
 
+import { Chip } from "@/app/ui/Chip";
 import { StatusDot, StatusRing } from "@/app/ui/Status";
-import { deriveAgents, type AgentContext, type DerivedAgent } from "@/domain/agents-from-transcript";
+import { deriveAgents, humanizeAgentName, type AgentContext, type DerivedAgent } from "@/domain/agents-from-transcript";
 import { desktopAgentsFromSnapshot, type DesktopAgentStatus } from "@/domain/desktop-agents";
 import type { UiMessage } from "@/domain/messages";
 
@@ -25,15 +26,38 @@ import type { UiMessage } from "@/domain/messages";
  */
 export type AgentState = "working" | "needsYou" | "done" | "failed" | "stopped" | "idle" | "parked" | "recorded" | "unknown";
 
-/** Stable partition: active workers lead; every other row keeps its roster order. */
-export function runningAgentsFirst<T>(agents: readonly T[], stateOf: (agent: T) => AgentState): { agent: T; state: AgentState }[] {
-  const running: { agent: T; state: AgentState }[] = [];
-  const other: { agent: T; state: AgentState }[] = [];
-  for (const agent of agents) {
+/** Stable partition: active workers lead; within each group newest comes first when timestamps exist. */
+export function isActiveAgentState(state: AgentState): boolean {
+  return state === "working" || state === "needsYou";
+}
+
+export function runningAgentsFirst<T>(
+  agents: readonly T[],
+  stateOf: (agent: T) => AgentState,
+  timeOf?: (agent: T) => number | undefined,
+): { agent: T; state: AgentState }[] {
+  const running: { agent: T; state: AgentState; at: number | undefined; index: number }[] = [];
+  const other: { agent: T; state: AgentState; at: number | undefined; index: number }[] = [];
+  agents.forEach((agent, index) => {
     const state = stateOf(agent);
-    (state === "working" ? running : other).push({ agent, state });
+    const rawAt = timeOf?.(agent);
+    const at = typeof rawAt === "number" && Number.isFinite(rawAt) ? rawAt : undefined;
+    (state === "working" ? running : other).push({ agent, state, at, index });
+  });
+  const byNewest = (
+    a: { at: number | undefined; index: number },
+    b: { at: number | undefined; index: number },
+  ): number => {
+    if (a.at !== undefined && b.at !== undefined && a.at !== b.at) return b.at - a.at;
+    if (a.at !== undefined && b.at === undefined) return -1;
+    if (a.at === undefined && b.at !== undefined) return 1;
+    return a.index - b.index;
+  };
+  if (timeOf) {
+    running.sort(byNewest);
+    other.sort(byNewest);
   }
-  return running.concat(other);
+  return running.concat(other).map(({ agent, state }) => ({ agent, state }));
 }
 
 export const AGENT_STATE_LABEL: Record<AgentState, string> = {
@@ -187,6 +211,92 @@ export function agentMeta(state: AgentState, time?: string, snippet?: string): J
       {snippet ? <>{dot}<span className="min-w-0 truncate">{snippet}</span></> : null}
     </span>
   );
+}
+
+/**
+ * Title line for an agent row: humanized display name plus a compact role chip
+ * (e.g. `scout`, `worker`, `reviewer`) when distinct from the name.
+ */
+export function AgentTitle({ name, role }: { name: string; role?: string }): JSX.Element {
+  const shown = humanizeAgentName(agentDisplayName(name));
+  const cleanRole = role?.trim();
+  const showRole = Boolean(
+    cleanRole && cleanRole.toLowerCase() !== shown.trim().toLowerCase() && cleanRole.toLowerCase() !== name.trim().toLowerCase(),
+  );
+  return (
+    <span className="flex min-w-0 items-center gap-1.5">
+      <span title={name} className="min-w-0 truncate font-medium text-foreground">
+        {shown}
+      </span>
+      {showRole ? (
+        <span className="shrink-0 rounded-full bg-surface-2 px-2 py-0.5 text-meta font-normal leading-tight text-muted-foreground">
+          {cleanRole}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * Right-aligned telemetry stack on every agent row: status pill/label on top,
+ * live duration / age and optional token/model figure underneath. Fills the
+ * right side of wide phone screens with glanceable signal instead of dead space.
+ */
+export function AgentTrailing({
+  state,
+  time,
+  detail,
+}: {
+  state: AgentState;
+  time?: string;
+  detail?: string;
+}): JSX.Element {
+  const metaParts = [time, detail].filter(Boolean);
+  return (
+    <span className="flex shrink-0 flex-col items-end justify-center gap-0.5 text-right tabular-nums">
+      {state === "working" ? (
+        <Chip tone="running" leading={<StatusRing />} className="font-medium">
+          {AGENT_STATE_LABEL[state]}
+        </Chip>
+      ) : state === "needsYou" ? (
+        <Chip tone="warning" leading={<CircleAlertIcon aria-hidden />} className="font-medium">
+          {AGENT_STATE_LABEL[state]}
+        </Chip>
+      ) : state === "failed" ? (
+        <Chip tone="danger" className="font-medium">
+          {AGENT_STATE_LABEL[state]}
+        </Chip>
+      ) : state === "done" ? (
+        <span className="inline-flex items-center gap-1.5 text-meta font-medium text-success">
+          <StatusDot tone="success" size={6} />
+          {AGENT_STATE_LABEL[state]}
+        </span>
+      ) : (
+        <span className="text-meta text-muted-foreground">{AGENT_STATE_LABEL[state]}</span>
+      )}
+      {metaParts.length > 0 ? (
+        <span className="max-w-[9.5rem] truncate text-meta leading-tight text-tertiary">
+          {metaParts.join(" · ")}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** Highlighted row styling for running / needs-you agents inside a stable RowGroup (no DOM remount on state change). */
+export function agentRowClass(state: AgentState): string {
+  if (state === "working" || state === "needsYou") {
+    return cn(AGENT_ROW_CLASS, "my-1.5 min-h-16 rounded-lg border border-hairline bg-surface-1 [&_[data-slot=row-body]]:border-transparent");
+  }
+  return AGENT_ROW_CLASS;
+}
+
+/** Card wrapper styling for RPC agent blocks (row + inline Redirect/Stop controls) inside a stable RowGroup. */
+export function activeAgentCardClass(state: AgentState): string {
+  if (state === "working" || state === "needsYou") {
+    return "my-1.5 overflow-hidden rounded-lg border border-hairline bg-surface-1";
+  }
+  return "border-transparent!";
 }
 
 /**

@@ -68,7 +68,6 @@ import {
   usePanels,
 } from "./nav/panels";
 import { PushedScreen, previewBack, resetBackPreview } from "./nav/PushedScreen";
-import { pluginHost } from "../runtime/plugin-host";
 import { openChatSender } from "./plugins/open-chat";
 import { ScreenActivityContext } from "./nav/screen-activity";
 import { SessionSwitcher } from "./nav/SessionSwitcher";
@@ -92,8 +91,8 @@ const importNewSessionScreen = () => import("./sessions/NewSessionScreen");
 const SettingsScreen = lazy(importSettingsScreen);
 const PluginPage = lazy(() => import("./plugins/PluginPage").then((module) => ({ default: module.PluginPage })));
 const NewSessionScreen = lazy(importNewSessionScreen);
-// The chat's workspace pages (SessionPager) are their own chunk.
-const importWorkspacePages = () => import("./tools");
+// Warm the two first-land workspace chunks while the phone is idle.
+const importWorkspacePages = () => Promise.all([import("./tools/AgentsTab"), import("./tools/TasksTab")]);
 const GlobalPalette = lazy(() =>
   import("./commands/GlobalPalette").then((module) => ({ default: module.GlobalPalette })),
 );
@@ -268,37 +267,46 @@ export function App() {
     return () => window.clearTimeout(id);
   }, [nativeReady]);
 
-  // Plugins: wire the host's callbacks once, then keep its catalog current
-  // whenever the app is paired and whenever the page comes back into view.
-  useEffect(() => {
-    pluginHost.configure({
-      openPage: openPluginPage,
-      toast: (message) => showToast(message),
-      compose: async (sessionId, text) => {
-        // False when that conversation is not the open one.
-        if (!controllerRef.current.prepareEditorDraft(sessionId, text)) {
-          throw new Error("Open the conversation to put text in its message box");
-        }
-      },
-      prompt: async (sessionId, text) => {
-        // The open conversation: the composer's own Send path, identical to pressing Send.
-        const send = openChatSender(sessionId);
-        if (send) return send(text);
-        // The same rule as the open conversation's path (domain/composer-route.ts).
-        const refusal = pluginPromptRefusal(text, { kind: "not-open" });
-        if (refusal !== null) throw new Error(refusal);
-        await sendPromptDurably(sessionId, text, [], { token: readPairingToken() ?? "" });
-      },
-    });
-  }, []);
+  // Plugins: load and wire the host lazily after mount so cold boot never
+  // parses the sandbox/worker runtime before first paint.
   useEffect(() => {
     if (!token) return;
-    void pluginHost.refresh();
+    let active = true;
+    let hostModule: typeof import("../runtime/plugin-host") | null = null;
     const onVisible = () => {
-      if (document.visibilityState === "visible") void pluginHost.refresh();
+      if (document.visibilityState === "visible" && hostModule) {
+        void hostModule.pluginHost.refresh();
+      }
     };
+    void import("../runtime/plugin-host").then((mod) => {
+      if (!active) return;
+      hostModule = mod;
+      mod.pluginHost.configure({
+        openPage: openPluginPage,
+        toast: (message) => showToast(message),
+        compose: async (sessionId, text) => {
+          // False when that conversation is not the open one.
+          if (!controllerRef.current.prepareEditorDraft(sessionId, text)) {
+            throw new Error("Open the conversation to put text in its message box");
+          }
+        },
+        prompt: async (sessionId, text) => {
+          // The open conversation: the composer's own Send path, identical to pressing Send.
+          const send = openChatSender(sessionId);
+          if (send) return send(text);
+          // The same rule as the open conversation's path (domain/composer-route.ts).
+          const refusal = pluginPromptRefusal(text, { kind: "not-open" });
+          if (refusal !== null) throw new Error(refusal);
+          await sendPromptDurably(sessionId, text, [], { token: readPairingToken() ?? "" });
+        },
+      });
+      void mod.pluginHost.refresh();
+    }).catch(() => undefined);
     document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [token]);
 
   // Unsaved-work guard: warn on reload/navigate while the agent is working,
@@ -679,8 +687,9 @@ export function App() {
   // as a native screen does; the transform lives only for the gesture. On
   // commit the drawer slides over the chat, so the surface returns to rest.
   const chatSurfaceRef = useRef<HTMLDivElement | null>(null);
-  // The home screen, which the session switcher pushes aside as it does the chat.
+  // The home screen, scaled behind the NovaSidebar frosted overlay as the chat is.
   const homeSurfaceRef = useRef<HTMLDivElement | null>(null);
+  const [switcherSearching, setSwitcherSearching] = useState(false);
   useBackLayer(nativeReady && screen === "chat" && !leftChatByBack, {
     base: true,
     onProgress: (progress, edge) => {
@@ -985,6 +994,10 @@ export function App() {
   // A pushed screen covers everything beneath it; the screen under it keeps
   // its state (scroll, draft) but must not take focus or announce itself.
   const covered = panels.settings || panels.projects || panels.pluginPage !== null;
+  // SidePanel portals above the screen; mark the pushed screen inert while a
+  // drawer is out so hidden/scaled controls never take focus or pointer hits.
+  const chatInert = covered || panels.switcher || panels.workspace !== null;
+  const homeInert = covered || panels.switcher;
   const swipeOpen = !covered && !paletteOpen;
 
   // Every layer above the current screen, in back order (back-layer.ts):
@@ -1049,24 +1062,33 @@ export function App() {
     </>
   );
 
-  // The way to every chat, over home as well as over a chat.
+  // ChatGPT 1.2026.328 NovaSidebar (m571/j7m1/c571): full-screen frosted glass
+  // overlay over the 0.95-scaled screen behind it, with 150dp content glide +
+  // 8dp unblur and a critically-damped k=440 spring.
   const switcher = (
     <SidePanel
       label="Sessions"
       testId="session-switcher"
+      variant="nova"
+      background={inChat ? chatSurfaceRef : homeSurfaceRef}
+      expanded={switcherSearching}
       // Mounted while closed (hidden), so a swipe never builds the list mid-gesture;
       // SessionSwitcher fetches only while `active`, so this adds no requests.
       keepMounted
       open={panels.switcher}
-      onOpenChange={(open) => (open ? openSwitcher() : closePanels())}
+      onOpenChange={(open) => {
+        if (!open) setSwitcherSearching(false);
+        if (open) openSwitcher();
+        else closePanels();
+      }}
       swipeOpen={swipeOpen && panels.workspace === null}
-      push={inChat ? chatSurfaceRef : homeSurfaceRef}
     >
       <SessionSwitcher
         controller={controller}
         active={panels.switcher && !covered && !paletteOpen}
         currentPath={inChat ? openPath : null}
         onSwitch={handleSwitch}
+        onSearchOpenChange={setSwitcherSearching}
       />
     </SidePanel>
   );
@@ -1100,7 +1122,7 @@ export function App() {
               running push/pop already moves the whole screen; fading it too
               would dissolve the page as it slides. */}
           <ScreenActivityContext.Provider value={!covered}>
-          <div key="chat" ref={chatSurfaceRef} data-screen="chat" className={entrance} inert={covered}>
+          <div key="chat" ref={chatSurfaceRef} data-screen="chat" className={entrance} inert={chatInert}>
             <NativeUpgradeBoundary key={`${pairingGeneration}:${openPath}`} token={token} sessionPath={openPath} onBack={handleBack}>
               <ChatScreen controller={controller} onBack={handleBack} />
             </NativeUpgradeBoundary>
@@ -1117,7 +1139,7 @@ export function App() {
     <>
       <Notices />
       <ScreenActivityContext.Provider value={!covered}>
-      <div key="home" ref={homeSurfaceRef} data-screen="home" className={cn("h-dvh", entrance)} inert={covered}>
+      <div key="home" ref={homeSurfaceRef} data-screen="home" className={cn("h-dvh", entrance)} inert={homeInert}>
         <ScreenBoundary title="New chat">
           <NewSessionScreen key={pairingGeneration} controller={controller} onStarted={handleOpen} onOpenSession={handleOpen} />
         </ScreenBoundary>

@@ -81,6 +81,10 @@ configuration must match the **destination APK**, not the source app.
 Never put the archive or `request-state.json` on shared storage: both are private,
 and the latter contains the loopback receipt credential.
 
+The Android app sets `OMP_PULSE_SESSIONS_ROOT` for its own daemon to
+`/root/.local/share/omp/sessions`. This keeps conversations visible after an
+upgrade and gives transfers a stable destination.
+
 From the source guest, prepare an empty private output directory:
 
 ```sh

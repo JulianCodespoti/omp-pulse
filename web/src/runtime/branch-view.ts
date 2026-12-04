@@ -88,29 +88,28 @@ export function filterAbandoned<T extends BranchEntry>(
       continue;
     }
     if (chain === null) {
-      if (entry.type === "model_usage") {
-        // omp `appendModelUsage` records usage on its initiating branch and
-        // keeps the leaf where it was unless the usage hangs off that leaf.
-        // Newer omp records the leaf it left in place as `activeLeafId`; it
-        // counts only when that entry is in this page, so a dangling or
-        // unloaded id cannot hide the whole window. Without the marker
-        // (omp 18.8.6) the usage is the leaf exactly when its parent was the
-        // leaf: the next older tree entry here, or `currentLeaf` (the leaf an
-        // earlier batch resolved) when none is in this page. Same rule as the
-        // daemon's `ActiveLeafSelection` (src/sessions/jsonl.rs).
-        if (present === null) present = new Set(entries.flatMap((e) => (isTreeEntry(e) ? [e.id] : [])));
-        let target: string | null;
-        if (entry.activeLeafId === undefined) {
-          target = usageHangsOffLeaf(entries, i, entry.parentId, currentLeaf) ? entry.id : null;
-        } else {
-          target = typeof entry.activeLeafId === "string" && present.has(entry.activeLeafId) ? entry.activeLeafId : null;
+      const marker = entry.activeLeafId;
+      const usage = entry.type === "model_usage";
+      if (usage || marker === null || typeof marker === "string") {
+        // Off-branch usage and routed results preserve the captured leaf.
+        // An unloaded or dangling id cannot hide the whole window. Pre-marker
+        // omp usage selects itself only if appended under the previous leaf.
+        let target: string | null = null;
+        if (marker === entry.id) {
+          target = entry.id;
+        } else if (typeof marker === "string") {
+          present ??= new Set(entries.flatMap((e) => (isTreeEntry(e) ? [e.id] : [])));
+          if (present.has(marker)) target = marker;
+        } else if (marker !== null && usageHangsOffLeaf(entries, i, entry.parentId, currentLeaf)) {
+          target = entry.id;
         }
         if (target !== entry.id) {
           if (target !== null) {
             leaf = target;
             chain = new Set([target]);
           }
-          kept.push(entry);
+          if (usage) kept.push(entry);
+          else dropped.push(entry.id);
           continue;
         }
       }
@@ -145,14 +144,11 @@ function usageHangsOffLeaf(entries: readonly BranchEntry[], index: number, paren
   for (let j = index - 1; j >= 0; j--) {
     const older = entries[j];
     if (!isTreeEntry(older)) continue;
-    if (older.type === "model_usage") {
-      const selfSelected = older.activeLeafId === undefined
-        ? usageHangsOffLeaf(entries, j, older.parentId, currentLeaf)
-        : older.activeLeafId === older.id;
-      if (!selfSelected) {
-        if (typeof older.activeLeafId === "string") return older.activeLeafId === parentId;
-        continue;
-      }
+    const marker = older.activeLeafId;
+    if (typeof marker === "string") return marker === parentId;
+    if (marker === null) continue;
+    if (older.type === "model_usage" && !usageHangsOffLeaf(entries, j, older.parentId, currentLeaf)) {
+      continue;
     }
     return older.id === parentId;
   }

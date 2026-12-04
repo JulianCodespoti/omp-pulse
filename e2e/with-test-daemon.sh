@@ -6,13 +6,14 @@
 # not be able to reach anything real.
 #
 # This instance gets its own port, token, sessions root and state directory, so:
-#   * `/api/sessions` sees only sessions this run creates (OMP_REMOTE_SESSIONS_ROOT;
+#   * `/api/sessions` sees only sessions this run creates (OMP_PULSE_SESSIONS_ROOT;
 #     XDG_DATA_HOME must stay real or omp's native addon fails to load);
 #   * the desktop link endpoint, push store and VAPID keys are throwaway;
 #   * terminal-identity variables are unset below so spawned processes cannot
 #     inherit the developer's live terminal session.
 # Usage:  e2e/with-test-daemon.sh python3 e2e/daemon/pulse-smoke.py
 #         e2e/with-test-daemon.sh node e2e/browser/verify-sockets.mjs
+#         e2e/with-test-daemon.sh --isolated-agent node e2e/browser/verify-ask-compat.mjs
 #
 # Exports OMP_PULSE_TEST_BASE, OMP_PULSE_TEST_WS, OMP_PULSE_TEST_TOKEN,
 # OMP_PULSE_TEST_STATE_DIR, OMP_PULSE_TEST_SESSIONS, OMP_PULSE_TEST_TMP,
@@ -50,6 +51,19 @@ if curl -sf -o /dev/null -m 1 "http://127.0.0.1:$PORT/" 2>/dev/null; then
 fi
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/omp-pulse-test-XXXXXX")"
+# Compatibility suites supply their own models.yml. A named profile overrides
+# PI_CODING_AGENT_DIR, so clear profile and config overrides before either the
+# daemon or a desktop omp starts. Keep XDG_DATA_HOME for native addons.
+if [[ ${1:-} == --isolated-agent ]]; then
+  shift
+  unset OMP_PROFILE PI_PROFILE PI_CONFIG_DIR PI_CONFIG_FILES OMP_PULSE_CONFIG OMP_PULSE_PUBLIC_DIR
+  export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/config" XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state"
+  export PI_CODING_AGENT_DIR="$TMP/agent"
+  mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$PI_CODING_AGENT_DIR"
+  # A fresh omp home would otherwise ask setup questions and check for updates.
+  printf '%s\n' '{"startup":{"setupWizard":false,"checkUpdate":false},"marketplace":{"autoUpdate":"off"},"ask":{"notify":"off"}}' \
+    >"$PI_CODING_AGENT_DIR/config.yml"
+fi
 TOKEN="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n')"
 mkdir -p "$TMP/data/omp/sessions" "$TMP/state" "$TMP/handoff-bin"
 export HERDR_CONFIG_PATH="$TMP/herdr.toml"
@@ -58,9 +72,8 @@ export OMP_PULSE_STATE_DIR="$TMP/state"
 # them at the scratch tree, or a test daemon would serve the developer's own
 # plugins and run their host commands.
 export OMP_PULSE_PLUGINS_DIR="$TMP/plugins"
-# The agent directory stays real too (omp's sign-ins live there). Without this a
-# test daemon refreshes the developer's installed pulse-plugin skill with this
-# checkout's copy on every start.
+# Outside --isolated-agent, omp's agent directory stays real (its sign-ins live
+# there). Do not let the test daemon refresh the installed pulse-plugin skill.
 export OMP_PULSE_SKIP_SKILL_REFRESH=1
 export PATH="$TMP/handoff-bin:$PATH"
 
@@ -120,11 +133,10 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-OMP_REMOTE_PORT="$PORT" \
-  OMP_REMOTE_HOST="127.0.0.1" \
-  OMP_REMOTE_TOKEN="$TOKEN" \
-  OMP_REMOTE_SESSIONS_ROOT="$TMP/data/omp/sessions" \
-  OMP_REMOTE_STATE_DIR="$TMP/state" \
+OMP_PULSE_PORT="$PORT" \
+  OMP_PULSE_HOST="127.0.0.1" \
+  OMP_PULSE_TOKEN="$TOKEN" \
+  OMP_PULSE_SESSIONS_ROOT="$TMP/data/omp/sessions" \
   RUST_LOG="${RUST_LOG:-warn}" \
   "$BIN" >"$TMP/daemon.log" 2>&1 &
 PID=$!

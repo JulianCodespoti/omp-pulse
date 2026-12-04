@@ -82,12 +82,45 @@ export interface ModelThinkingInfo {
   unverified?: boolean;
 }
 
+export interface ModelCostInfo {
+  /** USD per million input tokens. */
+  input?: number;
+  /** USD per million output tokens. */
+  output?: number;
+  /** USD per million cached-read tokens. */
+  cacheRead?: number;
+  /** USD per million cache-write tokens. */
+  cacheWrite?: number;
+}
+
 export interface ModelInfo {
   provider: string;
   id: string;
   name?: string;
   /** Context window in tokens (omp's model catalogue). */
   contextWindow?: number;
+  /** Maximum expandable context window when supported. */
+  maxContextWindow?: number;
+  /** Maximum output tokens per reply. */
+  maxTokens?: number;
+  /** Per-million-token pricing reported by omp. */
+  cost?: ModelCostInfo;
+  /** Subscription multiplier (e.g. 0.33×, 1×, 3× for Copilot). */
+  premiumMultiplier?: number;
+  /** Measured output throughput in tokens/sec. */
+  tps?: number;
+  /** Benchmark intelligence score. */
+  int?: number;
+  /** Supported input modalities (e.g. ["text", "image"]). */
+  input?: readonly string[];
+  /** Built-in web search provider or flag. */
+  webSearch?: string | boolean;
+  /** Computer-use capability. */
+  supportsComputerUse?: boolean;
+  /** Supported service tiers (e.g. ["priority"] for fast mode). */
+  serviceTiers?: readonly string[];
+  /** Prompt cache TTLs in seconds. */
+  promptCache?: { short?: number; long?: number };
   /** Family and version of the model ("opus", "5.5.0"); the best release-order signal the catalogue has. */
   identity?: { class?: string; family?: string; revision?: string };
   reasoning?: boolean;

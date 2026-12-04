@@ -1,9 +1,13 @@
 package com.omppulse.app;
 
+import android.app.Activity;
 import android.content.Context;
+import android.graphics.Color;
 import android.webkit.JavascriptInterface;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
-/** Non-secret shell facts: a capability marker so a new shell fails closed without its bridge, and the system font scale. */
+/** Non-secret shell facts: capability marker, system font scale, and light/dark system bar appearance. */
 public final class NativeShellMarker {
     private final Context context;
 
@@ -21,5 +25,24 @@ public final class NativeShellMarker {
      */
     @JavascriptInterface public float fontScale() {
         return context.getResources().getConfiguration().fontScale;
+    }
+
+    /** Switch Android status/navigation bar icon ink when the user toggles Light vs Dark backgrounds. */
+    @JavascriptInterface public void setLightSystemBars(boolean light) {
+        if (!(context instanceof Activity)) return;
+        Activity activity = (Activity) context;
+        activity.runOnUiThread(() -> {
+            try {
+                WindowInsetsControllerCompat controller =
+                        WindowCompat.getInsetsController(activity.getWindow(), activity.getWindow().getDecorView());
+                if (controller != null) {
+                    controller.setAppearanceLightStatusBars(light);
+                    controller.setAppearanceLightNavigationBars(light);
+                }
+                if (activity instanceof OmpShellActivity) {
+                    ((OmpShellActivity) activity).setShellBackgroundColor(light ? Color.rgb(250, 250, 250) : Color.BLACK);
+                }
+            } catch (Exception ignored) {}
+        });
     }
 }

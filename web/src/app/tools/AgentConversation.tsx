@@ -181,26 +181,28 @@ function runInfo(snapshot: AgentTranscriptSnapshot, hostTokens: number | undefin
 }
 
 /**
- * Label/value facts above the messages, the value right-aligned like a
- * settings row so a 150% label column never squeezes it; a hairline
- * separates them from the messages. Nothing recorded, nothing shown.
+ * Compact single-line metadata strip above the messages (model, context,
+ * reasoning) so the agent transcript gets maximum vertical space on a phone.
+ * Nothing recorded, nothing shown.
  */
 function RunInfo({ info }: { info: AgentRunInfo }) {
   if (!info.model && !info.reasoning && info.tokens === undefined) return null;
   const percent = contextPercent(info.tokens, info.contextWindow);
-  const row = "flex min-w-0 items-center justify-between gap-4";
   return (
-    <dl data-testid="agent-run-info" className="mb-4 flex flex-col gap-2 border-b border-hairline pb-4 text-meta">
+    <dl
+      data-testid="agent-run-info"
+      className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-hairline pb-2.5 text-meta text-muted-foreground"
+    >
       {info.model ? (
-        <div className={row}>
-          <dt className="shrink-0 text-muted-foreground">Model</dt>
-          <dd className="min-w-0 truncate text-right" title={info.modelId} data-testid="agent-run-model">{info.model}</dd>
+        <div className="flex min-w-0 items-center gap-1">
+          <dt className="sr-only">Model</dt>
+          <dd className="min-w-0 truncate font-medium text-foreground" title={info.modelId} data-testid="agent-run-model">{info.model}</dd>
         </div>
       ) : null}
       {info.tokens !== undefined ? (
-        <div className={row}>
-          <dt className="shrink-0 text-muted-foreground">Context</dt>
-          <dd className="flex min-w-0 justify-end tabular-nums" data-testid="agent-run-context">
+        <div className="flex min-w-0 items-center gap-1">
+          <dt className="sr-only">Context</dt>
+          <dd className="flex min-w-0 items-center tabular-nums" data-testid="agent-run-context">
             {percent !== undefined
               ? <ContextMeter percent={percent} usedTokens={info.tokens} windowTokens={info.contextWindow} tokens />
               : `${formatTokens(info.tokens)} tokens`}
@@ -208,16 +210,23 @@ function RunInfo({ info }: { info: AgentRunInfo }) {
         </div>
       ) : null}
       {info.reasoning ? (
-        <div className={row}>
-          <dt className="shrink-0 text-muted-foreground">Reasoning</dt>
-          <dd className="min-w-0 truncate text-right" data-testid="agent-run-reasoning">{info.reasoning}</dd>
+        <div className="flex min-w-0 items-center gap-1">
+          <dt className="sr-only">Reasoning</dt>
+          <dd className="min-w-0 truncate" data-testid="agent-run-reasoning">{info.reasoning}</dd>
         </div>
       ) : null}
     </dl>
   );
 }
 
-export function AgentConversation({ sessionPath, selection, readerRef, contextTokens, onBackToAgents, onMessages, live = false }: {
+export interface AgentRunReadout {
+  modelId: string | undefined;
+  reasoning: string;
+  /** Context window fill, 0-100, when both the prompt size and the window are known. */
+  percent: number | undefined;
+}
+
+export function AgentConversation({ sessionPath, selection, readerRef, contextTokens, onBackToAgents, onMessages, onRunInfo, live = false }: {
   sessionPath: string;
   /** The agent is still working: its newest turn shows the live footer, not a finished one. */
   live?: boolean;
@@ -228,12 +237,18 @@ export function AgentConversation({ sessionPath, selection, readerRef, contextTo
   contextTokens?: number;
   /** Called whenever the visible transcript messages change. */
   onMessages?: (messages: UiMessage[]) => void;
+  /** The agent's own model, reasoning and context fill, for the reply composer's read-only chips. */
+  onRunInfo?: (readout: AgentRunReadout) => void;
 }) {
   const [snapshot, setSnapshot] = useState(emptyAgentTranscriptSnapshot);
   const contentRef = useRef<HTMLElement | null>(null);
   const viewportRef = useRef<HTMLElement | null>(null);
   const following = useRef(true);
   const info = useMemo(() => runInfo(snapshot, contextTokens), [snapshot, contextTokens]);
+  const readoutPercent = contextPercent(info.tokens, info.contextWindow);
+  useEffect(() => {
+    onRunInfo?.({ modelId: info.modelId, reasoning: info.reasoning, percent: readoutPercent });
+  }, [onRunInfo, info.modelId, info.reasoning, readoutPercent]);
 
   // The Agents tab's scroll area remains the only scroller. Opening lands on recent
   // work; a user's upward scroll wins over both polling and markdown/image

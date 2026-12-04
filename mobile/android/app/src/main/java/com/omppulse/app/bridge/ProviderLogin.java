@@ -58,7 +58,46 @@ final class ProviderLogin {
     private static boolean loginUrlOpened;
     private static final StringBuilder loginOutput = new StringBuilder();
 
+    private static final Object PROVIDERS_LOCK = new Object();
+    private static boolean providersRunning;
+    private static String providersResult;
+
     private ProviderLogin() {}
+
+    /**
+     * Non-blocking provider lookup: spawns {@code omp auth-broker list} on a
+     * background daemon thread instead of blocking the WebView JavaBridge thread.
+     * Coalesces concurrent callers while a run is already in flight.
+     */
+    static void startProviders(LocalRuntime runtime) {
+        synchronized (PROVIDERS_LOCK) {
+            if (providersRunning) return;
+            providersRunning = true;
+            providersResult = null;
+        }
+        Thread t = new Thread(() -> {
+            String result = providers(runtime);
+            synchronized (PROVIDERS_LOCK) {
+                providersResult = result;
+                providersRunning = false;
+            }
+        }, "omp-providers-list");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Current state of {@link #startProviders}: {@code {"running":true}} or {@code {"running":false,"raw":...}}. */
+    static String pollProviders() {
+        synchronized (PROVIDERS_LOCK) {
+            try {
+                JSONObject out = new JSONObject().put("running", providersRunning);
+                if (!providersRunning && providersResult != null) out.put("raw", providersResult);
+                return out.toString();
+            } catch (Exception e) {
+                return "{\"running\":false,\"raw\":\"[]\"}";
+            }
+        }
+    }
 
     /**
      * Providers `omp auth-broker list` offers, as [{id,label,signedIn,paused?}].

@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { JSX } from "react";
+import type { ChangeEvent, JSX } from "react";
 
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 
-import { askAnswerSummary, type AskDraft, type ExtensionAskQuestion } from "../../runtime/extension-dialogs";
+import { askAnswerSummary, askCustomText, askPickedOptions, askQuestionNeedsAnswer, type AskDraft, type ExtensionAskQuestion } from "../../runtime/extension-dialogs";
 import { Chip } from "../ui/Chip";
 import { LinkedText } from "../ui/LinkedText";
 import { ChoiceMark, OptionPreview, fieldClass, rowClass } from "./choice-parts";
@@ -43,11 +44,11 @@ export function AskPager({ questions, draft, page, busy, onPage, onToggle, onCus
   const settleTimer = useRef<number | undefined>(undefined);
   const latest = useRef({ page, onPage, pageCount });
   latest.current = { page, onPage, pageCount };
-  const inputs = useRef(new Map<string, HTMLInputElement>());
+  const inputs = useRef(new Map<string, HTMLInputElement | HTMLTextAreaElement>());
   const focusNext = useRef<string | null>(null);
   const [other, setOther] = useState<Readonly<Record<string, boolean>>>({});
-  const isOther = (question: ExtensionAskQuestion): boolean =>
-    other[question.id] ?? (question.options.length === 0 || Boolean(draft.custom[question.id]?.trim()));
+  const isOther = (question: ExtensionAskQuestion): boolean => question.form?.allowCustom !== false
+    && (question.options.length === 0 || (Object.hasOwn(other, question.id) ? other[question.id] === true : !!askCustomText(question, draft).trim()));
 
   // A page change that did not come from a swipe: bring the track to it.
   useEffect(() => {
@@ -118,8 +119,20 @@ export function AskPager({ questions, draft, page, busy, onPage, onToggle, onCus
         className="-mx-4 flex snap-x snap-mandatory items-start overflow-x-auto overscroll-x-contain touch-pan-x touch-pan-y [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
       >
         {questions.map((question, index) => {
-          const picked = draft.selected[question.id] ?? [];
-          const typing = isOther(question);
+          const picked = askPickedOptions(question, draft);
+          const custom = isOther(question) ? {
+            ref: (node: HTMLInputElement | HTMLTextAreaElement | null) => {
+              if (node) inputs.current.set(question.id, node);
+              else inputs.current.delete(question.id);
+            },
+            value: askCustomText(question, draft),
+            disabled: busy,
+            onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onCustom(question, event.currentTarget.value),
+            placeholder: "Your answer",
+            "aria-label": `Your own answer: ${question.question}`,
+            "aria-required": question.form?.required || undefined,
+            "data-testid": "extension-dialog-ask-custom",
+          } : null;
           return (
             <div
               key={question.id}
@@ -133,12 +146,14 @@ export function AskPager({ questions, draft, page, busy, onPage, onToggle, onCus
               <section className="space-y-3" data-testid="extension-dialog-question">
                 {question.header ? <Chip tone="accent">{question.header}</Chip> : null}
                 <p className="whitespace-pre-wrap text-body font-medium text-foreground break-words [overflow-wrap:anywhere]">
-                  <LinkedText text={question.question} />
+                  {question.form ? question.question : <LinkedText text={question.question} />}
                 </p>
-                {question.multi ? <p className="text-meta text-muted-foreground">Pick any, or submit none</p> : null}
+                {question.multi && (!question.form || question.options.length > 0) ? (
+                  <p className="text-meta text-muted-foreground">{question.form?.required ? "Pick at least one" : "Pick any, or submit none"}</p>
+                ) : null}
                 <div className="flex flex-col gap-2" role={question.multi ? "group" : "radiogroup"} aria-label={question.question}>
                   {question.options.map((option, optionIndex) => {
-                    const checked = picked.includes(option.label) && (question.multi || !typing);
+                    const checked = picked.includes(option.label) && (question.multi || custom === null);
                     return (
                       <div key={`${question.id}-${optionIndex}`}>
                         <button
@@ -154,7 +169,7 @@ export function AskPager({ questions, draft, page, busy, onPage, onToggle, onCus
                           <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
                             <span className="break-words [overflow-wrap:anywhere]">{option.label}</span>
                             {optionIndex === question.recommended ? (
-                              <span className="text-caption font-medium text-primary-text">Recommended</span>
+                              <span className="text-meta font-medium text-primary-text">Recommended</span>
                             ) : null}
                             {option.description ? (
                               <span className="text-meta text-muted-foreground break-words [overflow-wrap:anywhere]">{option.description}</span>
@@ -165,44 +180,40 @@ export function AskPager({ questions, draft, page, busy, onPage, onToggle, onCus
                       </div>
                     );
                   })}
-                  {question.options.length > 0 ? (
+                  {question.options.length > 0 && question.form?.allowCustom !== false ? (
                   <button
                     type="button"
                     role={question.multi ? "checkbox" : "radio"}
-                    aria-checked={typing}
+                    aria-checked={custom !== null}
                     disabled={busy}
                     className={rowClass}
                     data-testid="extension-dialog-ask-other"
                     onClick={() => toggleOther(question)}
                   >
-                    <ChoiceMark multi={question.multi} checked={typing} />
+                    <ChoiceMark multi={question.multi} checked={custom !== null} />
                     <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
                       <span>Other…</span>
                       <span className="text-meta text-muted-foreground">Type your own answer</span>
                     </span>
                   </button>
                   ) : null}
-                  {typing ? (
+                  {custom && (question.form?.multiline ? (
+                    <Textarea {...custom} rows={3} className={cn("min-h-24 resize-none py-3", fieldClass)} />
+                  ) : (
                     <Input
-                      ref={(node: HTMLInputElement | null) => {
-                        if (node) inputs.current.set(question.id, node);
-                        else inputs.current.delete(question.id);
-                      }}
-                      value={draft.custom[question.id] ?? ""}
-                      disabled={busy}
-                      onChange={(e) => onCustom(question, e.currentTarget.value)}
+                      {...custom}
+                      type={question.form?.secret ? "password" : undefined}
+                      autoComplete={question.form?.secret ? "off" : undefined}
                       onKeyDown={(e) => {
                         if (e.key !== "Enter" || e.repeat || e.nativeEvent.isComposing || !e.currentTarget.value.trim()) return;
+                        if (question.form && !review) return;
                         e.preventDefault();
                         onEnter(question);
                       }}
-                      placeholder="Your answer"
-                      aria-label={`Your own answer: ${question.question}`}
                       enterKeyHint={review ? "next" : "done"}
                       className={cn("h-12", fieldClass)}
-                      data-testid="extension-dialog-ask-custom"
                     />
-                  ) : null}
+                  ))}
                 </div>
               </section>
             </div>
@@ -222,7 +233,7 @@ export function AskPager({ questions, draft, page, busy, onPage, onToggle, onCus
               <div className="flex flex-col gap-2">
                 {questions.map((question, index) => {
                   const summary = askAnswerSummary(question, draft);
-                  const missing = !question.multi && summary === null;
+                  const missing = askQuestionNeedsAnswer(question, draft);
                   return (
                     <button
                       key={question.id}
@@ -232,10 +243,10 @@ export function AskPager({ questions, draft, page, busy, onPage, onToggle, onCus
                       data-testid="extension-dialog-review-item"
                       onClick={() => onPage(index)}
                     >
-                      <span className="text-caption text-muted-foreground">{question.header ?? `Question ${index + 1}`}</span>
+                      <span className="text-meta text-muted-foreground">{question.header ?? `Question ${index + 1}`}</span>
                       <span className="line-clamp-2 text-body break-words [overflow-wrap:anywhere]">{question.question}</span>
-                      <span className={cn("text-body font-medium break-words [overflow-wrap:anywhere]", missing ? "text-danger" : "text-primary-text")}>
-                        {summary ?? (missing ? "Needs an answer" : "No selection")}
+                      <span className={cn("text-body font-medium break-words [overflow-wrap:anywhere]", question.form?.multiline && "whitespace-pre-wrap", missing ? "text-danger" : "text-primary-text")}>
+                        {missing ? "Needs an answer" : summary ?? "No selection"}
                       </span>
                     </button>
                   );

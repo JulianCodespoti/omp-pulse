@@ -70,7 +70,21 @@ test('one cost figure: the whole conversation, with the current context only as 
   assert.match(f.q('usage-cost').textContent, /Cost/);
   assert.match(f.q('usage-cost').textContent, /\$12\.00/);
   assert.ok(!/Session spend|Current context cost/.test(f.text()), 'the old two-figure jargon is gone');
+  assert.equal(f.q('usage-ai-credits'), null, 'older providers report no AI credits');
   assert.equal(f.q('usage-context').getAttribute('aria-valuenow'), '34');
+});
+
+test('AI credits stay separate from money and disclose missing charges', async (t) => {
+  const f = await open(t, { stats: { ...STATS, aiu: { nano: 1_250_000_000, unknownCalls: 1 } } });
+  assert.match(f.q('usage-ai-credits').textContent, /AI credits.*Includes subagents\. 1 call did not report a charge\..*At least 1\.25/);
+  assert.match(f.q('usage-cost').textContent, /\$12\.00/);
+  const credits = (nano, unknownCalls) => f.w.fixture.formatCommandResult('/usage', { cost: 0, aiu: { nano, unknownCalls } }).usage.aiCredits;
+  assert.equal(credits(1, 0).value, '0.000000001');
+  assert.equal(credits(0, 0).value, '0');
+  assert.equal(credits(0, 2).value, 'Not reported');
+  assert.match(credits(0, 2).scope, /2 calls did not report/);
+  assert.equal(credits(-1, 0), undefined);
+  assert.equal(credits(1, -1), undefined);
 });
 
 test('limits are grouped per provider: the account is named once and each window is a meter', async (t) => {

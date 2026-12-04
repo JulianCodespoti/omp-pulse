@@ -682,7 +682,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
             onKeyDown={onMenuKeyDown}
             data-testid="message-menu"
             className={cn(
-              "fixed z-sheet w-64 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-xl bg-surface-1 text-foreground shadow-[var(--shadow-float)] transition-[opacity,transform] duration-150 motion-reduce:transition-none",
+              "fixed z-sheet w-64 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain rounded-xl border border-border-subtle bg-surface-1 text-foreground shadow-[var(--shadow-float)] transition-[opacity,transform] duration-150 motion-reduce:transition-none",
               lifted ? "scale-100 opacity-100" : "scale-95 opacity-0",
             )}
             style={{
@@ -693,7 +693,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
             }}
           >
             {description ? (
-              <p data-testid="sheet-description" className="px-4 pb-1 pt-3 text-caption text-muted-foreground">{description}</p>
+              <p data-testid="sheet-description" className="px-4 pb-1 pt-3 text-meta text-muted-foreground">{description}</p>
             ) : null}
             <div role="menu" aria-label="Message actions" className="py-1">
               {items.map((item) => (
@@ -702,8 +702,11 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
                   type="button"
                   role="menuitem"
                   disabled={item.disabled}
-                  onClick={item.onClick}
-                  className="flex h-12 w-full items-center gap-3 px-4 text-left text-body outline-none active:bg-surface-3 focus-visible:bg-surface-3 disabled:opacity-50 [&_svg]:size-5 [&_svg]:shrink-0 [&_svg]:text-muted-foreground"
+                  onClick={() => {
+                    haptic("light");
+                    item.onClick();
+                  }}
+                  className="flex h-12 w-full items-center gap-3 px-4 text-left text-body outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.98] active:bg-surface-3 focus-visible:bg-surface-3 disabled:opacity-50 motion-reduce:transition-none [&_svg]:size-5 [&_svg]:shrink-0 [&_svg]:text-muted-foreground"
                 >
                   {item.icon}
                   <span className="min-w-0 truncate">{item.label}</span>

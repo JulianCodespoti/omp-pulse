@@ -190,11 +190,14 @@ type QueuedMessage = { text: string; images?: QueuedImage[] };
 type OwnerQueue = { steering: QueuedMessage[]; followUp: QueuedMessage[]; imagesDropped?: boolean; truncated?: boolean };
 type QueueState = { steering: readonly string[]; followUp: readonly string[]; liveSteered?: number; steeringIds?: readonly string[]; followUpIds?: readonly string[] };
 
+type SkillInvocation = { name: string; args: string; prompt: string };
+type SkillPrompt = { message: string; details: unknown };
+
 type OwnerSession = QueueOwner & {
   prompt?: (text: string, options: Record<string, unknown>) => Promise<boolean>;
   promptCustomMessage?: (message: Record<string, unknown>, options: Record<string, unknown>) => Promise<boolean>;
   clearQueue?: (options: { forInterrupt: true }) => OwnerQueue;
-  abort?: (options: { reason: string; deliverQueuedMessages?: boolean }) => Promise<void>;
+  abort?: (options: { reason: string; deliverQueuedMessages?: boolean; detachTools?: boolean }) => Promise<void>;
   resume?: (options: { onAdmitted: () => void }) => Promise<void>;
   readonly isStreaming?: boolean;
   readonly isCompacting?: boolean;
@@ -240,15 +243,19 @@ type OwnerSession = QueueOwner & {
   resolveModelMention?: (selector: string) => { selector: string; name: string } | undefined;
   findMentionableModel?: (selector: string) => unknown;
   skillsSettings?: { enableSkillCommands?: boolean };
-  skills?: Array<{ name: string }>;
+  skills?: ReadonlyArray<{ name: string }>;
+  buildUserSkillPrompt?: (skill: unknown, invocation: SkillInvocation) => Promise<SkillPrompt>;
+  renderUserSkillPrompt?: (skill: unknown, invocation: SkillInvocation, body: string) => SkillPrompt;
 };
 type OwnerHost = {
   AgentRegistry?: { global?: () => AgentRegistryLike };
   MAIN_AGENT_ID?: string;
   USER_INTERRUPT_LABEL?: string;
   isUserAuthoredMessage?: (message: { role: string }) => boolean;
-  parseSkillInvocation?: (text: string) => { name: string; args: string; prompt: string } | undefined;
-  buildSkillPromptMessage?: (skill: unknown, invocation: unknown, attribution: "user") => Promise<{ message: string; details: unknown }>;
+  VERSION?: string;
+  parseSkillInvocation?: (text: string) => SkillInvocation | undefined;
+  buildSkillPromptMessage?: (skill: unknown, invocation: SkillInvocation, attribution: "user") => Promise<SkillPrompt>;
+  loadSkillPrompt?: (skill: unknown, source: OwnerSession) => Promise<{ skill: unknown; body: string }>;
   SKILL_PROMPT_MESSAGE_TYPE?: string;
 };
 /** One entry of omp's process-wide agent registry, as far as Pulse reads it. */
@@ -293,7 +300,7 @@ function ownerSession(state: BridgeState): OwnerSession {
   return session;
 }
 
-function promptConfig(session: OwnerSession) {
+function promptConfig(session: OwnerSession, hostVersion: string | undefined) {
   const settings = session.settings;
   if (typeof settings?.rawValue !== "function" || typeof session.getEnabledToolNames !== "function") {
     throw new BridgeError("The desktop prompt configuration is unavailable in this omp version.", {
@@ -309,9 +316,11 @@ function promptConfig(session: OwnerSession) {
   };
   if (!enabled("enabled")) return { magicKeywords: [] };
   const tools = session.getEnabledToolNames();
+  const [, major, minor] = /^(\d+)\.(\d+)/.exec(hostVersion ?? "") ?? [];
+  const chillax = Number(major) > 18 || (Number(major) === 18 && Number(minor) >= 17);
   const definitions = [
     { id: "ultrathink", word: "ultrathink", hue: [0, 330], requires: [] },
-    { id: "chillax", word: "chillax", hue: [180, 235], requires: [] },
+    ...(chillax ? [{ id: "chillax", word: "chillax", hue: [180, 235], requires: [] }] : []),
     { id: "orchestrate", word: "orchestrate", hue: [150, 280], requires: ["task"] },
     { id: "workflow", word: "workflowz", hue: [30, 150], requires: ["task", "eval"] },
     { id: "jevify", word: "jevify", hue: [300, 420], requires: ["eval"] },
@@ -543,7 +552,7 @@ interface BridgeState {
   restoreFeedbackUI: (() => void) | undefined;
   /** Dialogs the terminal is showing that a phone may answer, by request id. */
   dialogs: Map<string, PendingDialog>;
-  planReview: { reviewId: string; dialog: PendingDialog } | undefined;
+  planReview: { reviewId: string; dialog: PendingDialog; choices: readonly PlanReviewOption[] } | undefined;
   dialogSequence: number;
   dialogUI: DialogUI | undefined;
   restoreDialogUI: (() => void) | undefined;
@@ -1231,12 +1240,25 @@ async function promptSession(
       }
       const invocation = host.parseSkillInvocation(text);
       const skill = invocation && session.skills?.find((entry) => entry.name === invocation.name);
-      if (skill) {
-        if (typeof host.buildSkillPromptMessage !== "function" ||
-          typeof session.promptCustomMessage !== "function" || typeof host.SKILL_PROMPT_MESSAGE_TYPE !== "string") {
+      if (invocation && skill) {
+        if (typeof session.promptCustomMessage !== "function" || typeof host.SKILL_PROMPT_MESSAGE_TYPE !== "string") {
           throw new Error("This omp version cannot process skill prompts.");
         }
-        const built = await host.buildSkillPromptMessage(skill, invocation, "user");
+        let built: SkillPrompt;
+        if (typeof host.loadSkillPrompt === "function" && typeof session.renderUserSkillPrompt === "function") {
+          // Rendering authorizes model mentions on the active branch. Like
+          // native RPC, check that the request is still bound after file I/O.
+          const loaded = await host.loadSkillPrompt(skill, session);
+          assertBoundSession(state, boundPath ?? "");
+          built = session.renderUserSkillPrompt(loaded.skill, invocation, loaded.body);
+        } else if (typeof session.buildUserSkillPrompt === "function") {
+          built = await session.buildUserSkillPrompt(skill, invocation);
+        } else if (typeof host.buildSkillPromptMessage === "function") {
+          // omp 18.10.4 has no authorization step for skill arguments.
+          built = await host.buildSkillPromptMessage(skill, invocation, "user");
+        } else {
+          throw new Error("This omp version cannot process skill prompts.");
+        }
         custom = {
           customType: host.SKILL_PROMPT_MESSAGE_TYPE,
           content: images.length ? [{ type: "text", text: built.message }, ...images] : built.message,
@@ -1429,7 +1451,7 @@ async function dispatch(
     return { status: 200, json: `{"ok":true,"data":{"commands":${commands}}}` };
   }
   if (request.method === "get_prompt_config") {
-    return jsonResponse({ ok: true, data: promptConfig(ownerSession(state)) });
+    return jsonResponse({ ok: true, data: promptConfig(ownerSession(state), ownerHost(state)?.VERSION) });
   }
   if (request.method === "get_model_mention_choices") {
     return jsonResponse({ ok: true, data: { choices: modelMentionChoices(ownerSession(state)) } });
@@ -1475,7 +1497,7 @@ async function dispatch(
       return jsonResponse({ ok: true, data: { aborted: false } });
     }
     const reason = ownerHost(state)?.USER_INTERRUPT_LABEL ?? "Interrupted by user";
-    await session.abort({ reason, deliverQueuedMessages: true });
+    await session.abort({ reason, deliverQueuedMessages: true, detachTools: true });
     return jsonResponse({ ok: true, data: { aborted: true } });
   }
   if (request.method === "abort_and_restore_queue") {
@@ -1488,10 +1510,16 @@ async function dispatch(
     const queue = session.clearQueue({ forInterrupt: true });
     // Persist before awaiting abort or replying: losing either connection
     // must not make the withdrawal disappear with its caller.
-    const response = queue.steering.length || queue.followUp.length
+    const recovered = queue.steering.length + queue.followUp.length > 0;
+    const response = recovered
       ? await retainWithdrawal(request.sessionPath, "queue", { ...queue })
       : jsonResponse({ ok: true, data: queue });
-    await session.abort({ reason: "Interrupted by user" });
+    // A redirect with recovered input lets Bash/eval background eligible
+    // work. A plain Stop with nothing to recover stops the tools too.
+    await session.abort({
+      reason: ownerHost(state)?.USER_INTERRUPT_LABEL ?? "Interrupted by user",
+      detachTools: recovered,
+    });
     return response;
   }
   if (request.method === "remove_queued_message") {
@@ -2112,8 +2140,9 @@ interface DialogPlan {
 }
 
 interface PendingDialog {
-  /** The request as the daemon and phone see it; repeated in every hello. */
+  /** The current private wire request, re-keyed on each hello. */
   frame: FeedbackFrame;
+  expiresAt?: number;
   /** Apply a phone's `extension_ui_response`; throws when it does not fit. */
   settle(response: Record<string, unknown>): void;
 }
@@ -2378,13 +2407,15 @@ function offerPlanReview(
   delivery: "live" | "hello" = "live",
 ): void {
   if (state.closed) return;
-  if (state.planReview) withdrawPlanReview(state, state.planReview.reviewId);
-  if (state.dialogs.size >= MAX_PENDING_DIALOGS) return;
+  const previous = state.planReview;
   const { reviewId } = review;
   const choices: PlanReviewOption[] = stage === "choice" ? review.options.filter((option: PlanReviewOption) => !option.disabled) : [];
   let request: DialogPlan["request"];
   if (stage === "choice") {
-    if (choices.length === 0) return;
+    if (choices.length === 0) {
+      if (previous) withdrawPlanReview(state, previous.reviewId);
+      return;
+    }
     // The select wire has no body; the sheet renders the title with line breaks.
     const content = review.planContent.trim();
     const preview = content.length > MAX_PLAN_PREVIEW_CHARS
@@ -2398,6 +2429,12 @@ function offerPlanReview(
   } else {
     request = { method: "input", title: `Feedback on ${review.title}`, placeholder: "What should change?" };
   }
+  if (delivery === "hello" && previous?.reviewId === reviewId &&
+    previous.dialog.frame.method === request.method && previous.dialog.frame.title === request.title &&
+    previous.choices.length === choices.length &&
+    previous.choices.every((choice, index) => choice.id === choices[index].id && choice.label === choices[index].label)) return;
+  if (previous) withdrawPlanReview(state, previous.reviewId);
+  if (state.dialogs.size >= MAX_PENDING_DIALOGS) return;
   const frame = newDialogFrame(state, request);
   if (!frame) return;
   const dialog: PendingDialog = {
@@ -2425,22 +2462,26 @@ function offerPlanReview(
       }
     },
   };
-  state.planReview = { reviewId, dialog };
+  state.planReview = { reviewId, dialog, choices };
   state.dialogs.set(frame.id, dialog);
   if (delivery === "live") broadcastEvent(state, frame);
 }
 
 /**
- * The open dialogs for a hello, each under a new id. The daemon closes a
- * link's dialogs on the phone when the link drops, and a phone ignores a
- * request whose id it has seen close, so a dialog that outlives a connection
- * must come back as a new request.
+ * Re-key private wire IDs for a new hello. The daemon can recognise a dialog
+ * that stayed open through a brief disconnect by its original id.
  */
 function reofferDialogs(state: BridgeState): FeedbackFrame[] {
   const open = [...state.dialogs.values()];
+  const now = Date.now();
   state.dialogs.clear();
   return open.map((dialog) => {
-    dialog.frame = { ...dialog.frame, id: nextDialogId(state) };
+    dialog.frame = {
+      ...dialog.frame,
+      dialogKey: dialog.frame.dialogKey ?? dialog.frame.id,
+      id: nextDialogId(state),
+      ...(dialog.expiresAt !== undefined ? { timeout: Math.max(0, dialog.expiresAt - now) } : {}),
+    };
     state.dialogs.set(dialog.frame.id, dialog);
     return dialog.frame;
   });
@@ -2465,7 +2506,9 @@ function raceDialog(
   if (!plan) return original.apply(ui, args);
   const optionsIndex = DIALOG_OPTIONS_INDEX[method];
   const given = isRecord(args[optionsIndex]) ? args[optionsIndex] : {};
-  const timeout = typeof given.timeout === "number" && given.timeout > 0 ? given.timeout : undefined;
+  const timeout = typeof given.timeout === "number" && Number.isFinite(given.timeout) && given.timeout > 0
+    ? given.timeout : undefined;
+  const expiresAt = timeout === undefined ? undefined : Date.now() + timeout;
   const frame = newDialogFrame(state, { ...plan.request, ...(timeout !== undefined ? { timeout } : {}) });
   if (!frame) return original.apply(ui, args);
 
@@ -2483,6 +2526,7 @@ function raceDialog(
   const phone = Promise.withResolvers<unknown>();
   const dialog: PendingDialog = {
     frame,
+    expiresAt,
     settle: (response) => {
       const value = response.cancelled === true ? plan.cancelled : plan.answered(response);
       withdrawDialog(state, dialog);
@@ -2858,10 +2902,14 @@ async function openLink(state: BridgeState): Promise<void> {
 function subscribeOwner(state: BridgeState, session: OwnerSession, binding: string): () => void {
   let active = true;
   const isCurrent = () => active && !state.closed && state.boundSessionPath === binding;
+  const queueEvents = state.queueAccess.observeDeliveries(session,
+    queue => broadcastEvent(state, { type: "queue_update", ...queue }),
+    () => isCurrent() && state.linkedAt !== undefined);
   const events = session.subscribe?.((event) => {
     if (!isCurrent() || state.linkedAt === undefined || !isRecord(event)) return;
     switch (event.type) {
       case "queue_update": {
+        if (queueEvents) break;
         const queue = state.queueAccess.snapshot(session);
         broadcastEvent(state, queue ? { ...event, ...queue } : event);
         break;
@@ -2888,6 +2936,7 @@ function subscribeOwner(state: BridgeState, session: OwnerSession, binding: stri
   });
   return () => {
     active = false;
+    queueEvents?.();
     events?.();
     commands?.();
   };

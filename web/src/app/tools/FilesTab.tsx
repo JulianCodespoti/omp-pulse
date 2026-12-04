@@ -204,19 +204,31 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
       ) : null}
       <p data-testid="files-summary" className="pb-1 text-meta font-medium text-muted-foreground">{counts}</p>
       <RowGroup>
-        {entries.map((e) => {
+        {[...entries]
+          .sort((a, b) => {
+            if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
+            return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+          })
+          .map((e) => {
           const isDir = e.type === "dir";
           // A bare "30m" under a folder name reads as a size; say it is an age.
           const ago = e.mtime ? relativeTime(e.mtime) : "";
           const age = ago && ago !== "now" ? `${ago} ago` : ago;
-          const meta = isDir ? age : [formatBytes(e.size), age].filter(Boolean).join(" · ");
+          const size = !isDir ? formatBytes(e.size) : "";
           return (
             <Row
               key={e.path}
               className={LIST_ROW}
               leading={isDir ? <FolderIcon /> : <FileIcon />}
               title={<span className="block min-w-0 truncate font-medium">{e.name}</span>}
-              subtitle={meta ? <span className="tabular-nums">{meta}</span> : undefined}
+              trailing={
+                size || age ? (
+                  <span className="flex shrink-0 flex-col items-end justify-center text-right tabular-nums">
+                    {size ? <span className="text-meta text-muted-foreground">{size}</span> : null}
+                    {age ? <span className="text-meta leading-tight text-tertiary">{age}</span> : null}
+                  </span>
+                ) : undefined
+              }
               chevron={isDir}
               onClick={() => {
                 if (isDir) {
@@ -247,7 +259,7 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
             <span key={`${c.rel}-${i}`} className="inline-flex min-w-0 max-w-full items-center gap-1">
               {i > 0 ? <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" /> : null}
               {i === crumbs.length - 1 ? (
-                <span aria-current="location" title={c.name} className="min-w-0 max-w-full rounded-full bg-surface-3 px-3 py-1 font-medium text-foreground [overflow-wrap:anywhere]">
+                <span aria-current="location" title={c.name} className="min-w-0 max-w-full rounded-full bg-surface-2 px-3 py-1 font-medium text-foreground [overflow-wrap:anywhere]">
                   {c.name}
                 </span>
               ) : (

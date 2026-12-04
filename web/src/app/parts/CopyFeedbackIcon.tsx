@@ -8,11 +8,11 @@ import { cn } from "@/lib/utils";
  * mounted in one grid cell so the swap never shifts the button.
  */
 export function CopyFeedbackIcon({ copied }: { copied: boolean }) {
-  const swap = "col-start-1 row-start-1 size-4 transition-[opacity,scale] duration-100 motion-reduce:transition-none";
+  const swap = "col-start-1 row-start-1 size-4 transition-[opacity,scale] duration-[220ms] ease-[var(--ease-spring)] motion-reduce:transition-none";
   return (
     <span aria-hidden className="inline-grid size-4 place-items-center">
-      <CopyIcon className={cn(swap, copied && "scale-80 opacity-0")} />
-      <CheckIcon className={cn(swap, "text-success", !copied && "scale-80 opacity-0")} />
+      <CopyIcon className={cn(swap, copied && "scale-70 opacity-0")} />
+      <CheckIcon className={cn(swap, "text-success", !copied && "scale-70 opacity-0")} />
     </span>
   );
 }

@@ -4,6 +4,7 @@ import { BellIcon, BellOffIcon, TriangleAlertIcon } from "lucide-react";
 
 import { Switch } from "@/components/ui/switch";
 
+import { isPhoneMode } from "../../platform/local-mode";
 import {
   hasNativeNotificationControls,
   openNativeSettings,
@@ -46,10 +47,21 @@ export function summarizeNativeNotifications({ prefs, status }: NativeState): Su
   if (status.batteryUnrestricted === false) {
     return { reaching: false, text: "Android may delay them to save battery.", fix: { label: "Change battery usage", run: "battery" } };
   }
+  const phoneMode = isPhoneMode();
   if (status.listener !== "connected") {
-    return { reaching: false, text: "Can\u2019t reach your computer right now. Alerts resume when it\u2019s back." };
+    return {
+      reaching: false,
+      text: phoneMode
+        ? "Can\u2019t reach the local service right now. Alerts resume when it\u2019s back."
+        : "Can\u2019t reach your computer right now. Alerts resume when it\u2019s back.",
+    };
   }
-  return { reaching: true, text: "Reaching this phone. Connected to your computer." };
+  return {
+    reaching: true,
+    text: phoneMode
+      ? "Reaching this phone. Connected to phone mode."
+      : "Reaching this phone. Connected to your computer.",
+  };
 }
 
 /** The Android shell's switches and health, re-read whenever the app returns from Android settings. */
@@ -300,7 +312,11 @@ function AndroidNotifications(): JSX.Element {
       <RowGroup
         title="Delivery"
         inset
-        footer="Alerts come straight from your computer, so this phone needs to reach it. If you force-stop the app, open it again to get alerts."
+        footer={
+          isPhoneMode()
+            ? "Alerts come from the local service running on this phone. If you force-stop the app, open it again to get alerts."
+            : "Alerts come straight from your computer, so this phone needs to reach it. If you force-stop the app, open it again to get alerts."
+        }
       >
         <SwitchRow
           title="Background delivery"

@@ -17,11 +17,13 @@ import {ChatScreen} from ${JSON.stringify(resolve(root, 'web/src/app/ChatScreen.
 import {Notices} from ${JSON.stringify(resolve(root, 'web/src/app/Notices.tsx'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
+import {reduceExtensionUiRequest} from ${JSON.stringify(resolve(root, 'web/src/runtime/extension-dialogs.ts'))};
 import {openSwitcher} from ${JSON.stringify(resolve(root, 'web/src/app/nav/panels.ts'))};
-const requests=[], answers=[], controllers=[];
+const requests=[], answers=[], nativeAnswers=[], controllers=[];
 const originalGetStore=OmpSessionController.prototype.getStore;
 OmpSessionController.prototype.getStore=function(){if(!controllers.includes(this))controllers.push(this);return originalGetStore.call(this)};
 OmpSessionController.prototype.fetchAuthed=function(url,init){
+ if(url==='/api/panes/answer')return new Promise(resolve=>nativeAnswers.push({body:JSON.parse(init.body),resolve}));
  if(!url.startsWith('/api/sessions?'))throw Error('Unexpected controller request '+url);
  return new Promise((resolve,reject)=>requests.push({url,init,resolve,reject}));
 };
@@ -29,14 +31,23 @@ OmpSessionController.prototype.fetchAuthed=function(url,init){
 OmpSessionController.prototype.connectSessionsSocket=function(){};
 OmpSessionController.prototype.loadCommands=async()=>[];
 OmpSessionController.prototype.prewarm=async()=>{};
-OmpSessionController.prototype.openSession=async function(path){this.store.setState({sessionPath:path,connection:'open'})};
-window.fixture={act,requests,answers,controllers,openSwitcher,mount({chat=false,strict=false}={}){
+OmpSessionController.prototype.openSession=async function(path){this.activeSession=path;this.store.setState({sessionPath:path,connection:'open'})};
+window.fixture={act,requests,answers,nativeAnswers,controllers,openSwitcher,mount({chat=false,strict=false,formOwner}={}){
  const r=createRoot(document.getElementById('root'));
  let controller;
  if(chat){const store=createOmpStore();controller=new OmpSessionController(store,'synthetic-token');
- const pendingAsk={id:'q1',total:1,index:0,question:'Choose a direction?',options:['First','Second']};
- store.setState({sessionPath:'/synthetic/a',connection:'open',sessionsUpdatedAt:Date.now(),sessions:[{path:'/synthetic/a',title:'Synthetic A',status:'waiting',pendingAsk}],
- messages:[{id:'ask-message',sourceEntryId:'ask-message',role:'assistant',text:'',parts:[{kind:'tool',callId:'q1',name:'ask',state:'running',args:{questions:[{question:pendingAsk.question,options:[{label:'First'},{label:'Second'}]}]}}]}]});window.fixture.rows=store.getState().sessions;}
+ const path='/synthetic/a', bridge=formOwner==='bridge';
+ if(formOwner)store.getState().setSessionScope(controller.sessionsListingScope.key);
+ const pendingAsk=formOwner?{id:'q1',total:1,index:0,question:'Which environment?',form:true}:{id:'q1',total:1,index:0,question:'Choose a direction?',options:['First','Second']};
+ const args=formOwner?{html:'<form><fieldset><legend>Which environment?</legend><label><input type="radio" name="env" checked> Staging</label></fieldset></form>'}:{questions:[{question:pendingAsk.question,options:[{label:'First'},{label:'Second'}]}]};
+ store.setState({sessionPath:path,connection:'open',sessionsUpdatedAt:Date.now(),sessions:[{path,title:'Synthetic A',status:'waiting',pendingAsk,...(bridge?{bridge:true}:{})}],
+ messages:[{id:'ask-message',sourceEntryId:'ask-message',role:'assistant',text:'',parts:[{kind:'tool',callId:'q1',name:'ask',state:'running',args}]}]});
+ if(bridge){
+   void controller.openSession(path);
+   store.getState().setExtensionDialogs(state=>reduceExtensionUiRequest(state,{id:'native-q1',method:'ask',questions:[{id:'q0',question:'Which environment?',options:['Staging'],form:{required:true,allowCustom:false,initialOptions:[0]}}]},Date.now()));
+   window.fixture.cancelNative=()=>store.getState().setExtensionDialogs(state=>reduceExtensionUiRequest(state,{method:'cancel',targetId:'native-q1'},Date.now()));
+ }
+ window.fixture.rows=store.getState().sessions;}
  // App mounts <Notices/> beside the chat; the chat's error portals into it.
  const child=chat?h(Fragment,null,h(Notices),h(ChatScreen,{controller,onBack(){}})):h(App);
  r.render(strict?h(StrictMode,null,child):child);
@@ -185,6 +196,35 @@ test('startup rejection after unmount has no stale UI write or retry',async t=>{
   const f=await fixture(t),c=f.controller();await f.unmount();await f.reply(0);
   assert.equal(c.getStore().getState().error === null, true);
   assert.equal(f.f.requests.length,1);
+});
+
+test('a linked desktop form has one waiting entry point and does not reopen from a stale listing after handoff',async t=>{
+  const f=await fixture(t,{chat:true,formOwner:'bridge'});
+  await f.reply(0,200,{sessions:f.f.rows,nextCursor:null});
+  const dialog='[data-testid="extension-dialog"]', banner='[data-testid="question-banner"]';
+  const fallback='[data-testid="answer-sheet"]';
+  await f.click(dialog+' [data-testid="sheet-close"]');
+  assert.equal(f.get(dialog)===null,true);
+  assert.equal(f.get('[data-testid="extension-dialog-reopen"]')===null,true);
+  assert.equal(f.get(fallback)===null,true);
+  await f.click(banner);
+  await f.click(dialog+' [data-testid="extension-dialog-submit"]');
+  assert.equal(f.f.nativeAnswers.length,1);
+  const [sent]=f.f.nativeAnswers;
+  assert.deepEqual(JSON.parse(JSON.stringify(sent.body)),{sessionPath:'/synthetic/a',requestId:'native-q1',response:{answers:[{id:'q0',selectedOptions:['Staging']}]}});
+  await f.act(()=>sent.resolve(new Response(JSON.stringify({ok:true,delivery:'handoff'}),{headers:{'Content-Type':'application/json'}})));
+  await f.act(f.f.cancelNative);
+  assert.equal(f.controller().getStore().getState().sessions[0].status,'waiting','the listing has not refreshed');
+  for(const selector of [dialog,banner,fallback,'[data-testid="quick-reply-other"]'])assert.equal(f.get(selector)===null,true,selector);
+  assert.equal(f.f.answers.length,0);
+});
+
+test('a file-only waiting form still opens its read-only fallback',async t=>{
+  const f=await fixture(t,{chat:true,formOwner:'file'});
+  await f.reply(0,200,{sessions:f.f.rows,nextCursor:null});
+  assert.match(f.get('[data-testid="answer-form"]').textContent,/Answer it on the computer/);
+  assert.equal(f.get('[data-testid="extension-dialog"]')===null,true);
+  assert.equal(f.get('[data-testid="answer-send-button"]')===null,true);
 });
 
 async function answered(t, sheet=false) {

@@ -2,8 +2,8 @@ import { TerminalIcon } from "lucide-react";
 import { useCallback, useState } from "react";
 
 import { EmptyState } from "@/app/ui/EmptyState";
-import { ListRow, ListSection } from "@/app/ui/GroupedList";
 import { Notice } from "@/app/ui/Notice";
+import { Row, RowGroup } from "@/app/ui/Row";
 import { SheetLoading } from "@/app/ui/Sheet";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -33,12 +33,14 @@ function JobScope({ cwd }: { cwd: string }) {
   const [all, setAll] = useState(false);
   const [busy, setBusy] = useState(false);
   return (
-    <div className="min-w-0">
-      <ListRow
-        label="All projects"
-        detail="Include jobs from other projects and chats"
-        trailing={<Switch aria-label="All projects" checked={all} disabled={busy} onCheckedChange={setAll} />}
-      />
+    <div className="min-w-0 space-y-3">
+      <RowGroup inset="sheet">
+        <Row
+          title="All projects"
+          subtitle="Include jobs from other projects and chats"
+          trailing={<Switch aria-label="All projects" checked={all} disabled={busy} onCheckedChange={setAll} />}
+        />
+      </RowGroup>
       <JobList key={all ? "all" : "project"} api={api} cwd={cwd} all={all} setBusy={setBusy} />
     </div>
   );
@@ -47,6 +49,19 @@ function JobScope({ cwd }: { cwd: string }) {
 type JobListProps = { api: DaemonApi; cwd: string; all: boolean; setBusy: (busy: boolean) => void };
 type JobOperation = { job: OmpJob; action: OmpJobWrite["action"] };
 type KillTarget = Pick<OmpJob, "id" | "startedAt">;
+
+function jobRank(state: string): number {
+  const low = state.toLowerCase();
+  if (low === "running" || low === "starting") return 0;
+  if (low === "stopping") return 1;
+  if (low === "failed") return 2;
+  return 3;
+}
+
+function formatJobState(state: string): string {
+  const trimmed = state.trim();
+  return trimmed ? trimmed.charAt(0).toUpperCase() + trimmed.slice(1) : "";
+}
 
 function JobList({ api, cwd, all, setBusy }: JobListProps) {
   const [logsId, setLogsId] = useState<string | null>(null);
@@ -92,25 +107,44 @@ function JobList({ api, cwd, all, setBusy }: JobListProps) {
         ) : rows.value.length === 0 ? (
           <EmptyState icon={<TerminalIcon />} title="No background jobs or services" description={all ? undefined : "None are listed for this project."} />
         ) : (
-          <ListSection aria-label="Jobs and services">
-            {rows.value.map((job) => {
+          <RowGroup inset="sheet" aria-label="Jobs and services">
+            {[...rows.value]
+              .sort((a, b) => {
+                const rank = jobRank(a.state) - jobRank(b.state);
+                if (rank !== 0) return rank;
+                const at = typeof a.startedAt === "number" && Number.isFinite(a.startedAt) ? a.startedAt : -1;
+                const bt = typeof b.startedAt === "number" && Number.isFinite(b.startedAt) ? b.startedAt : -1;
+                return bt - at;
+              })
+              .map((job) => {
               const terminal = job.state === "exited" || job.state === "failed";
               const mayStop = !terminal && job.state !== "stopping";
+              const lowState = job.state.toLowerCase();
               // A refresh can show another launch of this unit before the user confirms.
               const confirmKill = mayStop && kill !== null && kill.id === job.id && kill.startedAt === job.startedAt;
               const showLogs = logsId === job.id;
               return (
                 <div key={job.id}>
-                  <ListRow
-                    label={job.label}
-                    detail={[
+                  <Row
+                    title={job.label}
+                    subtitle={[
                       job.kind,
                       job.startedAt !== undefined && Number.isFinite(job.startedAt) ? formatAgo(job.startedAt) : undefined,
                       all ? job.scope : undefined,
                     ].filter(Boolean).join(" · ")}
-                    value={job.state}
+                    trailing={
+                      <span className={
+                        lowState === "running" || lowState === "starting"
+                          ? "font-medium text-running"
+                          : lowState === "failed"
+                            ? "font-medium text-danger"
+                            : undefined
+                      }>
+                        {formatJobState(job.state)}
+                      </span>
+                    }
                   />
-                  <div role="group" aria-label={`${job.label} actions`} className="flex flex-wrap items-center gap-x-3 gap-y-2 pb-3">
+                  <div role="group" aria-label={`${job.label} actions`} className="flex flex-wrap items-center gap-x-2 gap-y-2 px-4 pb-3">
                     <Button type="button" size="sm" variant="ghost" aria-expanded={showLogs} onClick={() => setLogsId(showLogs ? null : job.id)}>
                       {showLogs ? "Hide logs" : "Logs"}
                     </Button>
@@ -119,7 +153,7 @@ function JobList({ api, cwd, all, setBusy }: JobListProps) {
                     <Button type="button" size="sm" variant="ghost" disabled={locked} onClick={() => void run(job, "restart")}>Restart</Button>
                   </div>
                   {confirmKill ? (
-                    <div role="group" aria-label="Confirm kill" className="space-y-2 pb-3">
+                    <div role="group" aria-label="Confirm kill" className="space-y-2 px-4 pb-3">
                       <p className="text-ui font-medium [overflow-wrap:anywhere]">Kill {job.label}?</p>
                       <p className="text-meta text-muted-foreground">This forcibly stops the process. Work in progress may be lost.</p>
                       <div className="flex flex-wrap gap-2">
@@ -128,12 +162,12 @@ function JobList({ api, cwd, all, setBusy }: JobListProps) {
                       </div>
                     </div>
                   ) : null}
-                  {job.id === feedbackId ? <div className="pb-3">{feedback}</div> : null}
-                  {showLogs ? <JobLogs target={{ api, cwd, id: job.id }} label={job.label} /> : null}
+                  {job.id === feedbackId ? <div className="px-4 pb-3">{feedback}</div> : null}
+                  {showLogs ? <div className="px-4 pb-3"><JobLogs target={{ api, cwd, id: job.id }} label={job.label} /></div> : null}
                 </div>
               );
             })}
-          </ListSection>
+          </RowGroup>
         )}
     </>
   );

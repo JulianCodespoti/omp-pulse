@@ -19,8 +19,10 @@ pub(super) struct Resource {
 enum Selector {
     #[default]
     All,
-    Lines(Vec<(u64, u64)>),
-    Tail(u64),
+    Lines {
+        ranges: Vec<(u64, u64)>,
+        tail: u64,
+    },
 }
 
 pub(super) fn is_internal(uri: &str) -> bool {
@@ -46,21 +48,24 @@ fn positive(value: &str) -> Result<u64, String> {
         .ok_or_else(|| "invalid resource line selector".into())
 }
 
-fn selector(raw: &str) -> Result<Selector, String> {
-    let parts: Vec<_> = raw.split(':').collect();
-    let range = match parts.as_slice() {
-        [one] if one.eq_ignore_ascii_case("raw") => return Ok(Selector::All),
-        [one] => *one,
-        [raw, range] if raw.eq_ignore_ascii_case("raw") => *range,
-        [range, raw] if raw.eq_ignore_ascii_case("raw") => *range,
+fn selector(raw: &str, legacy_artifact: bool) -> Result<Selector, String> {
+    let range = match raw.split_once(':') {
+        None if raw.eq_ignore_ascii_case("raw") => return Ok(Selector::All),
+        None => raw,
+        Some((mode, range)) if mode.eq_ignore_ascii_case("raw") => range,
+        Some((range, mode)) if mode.eq_ignore_ascii_case("raw") => range,
         _ => return Err("invalid resource line selector".into()),
     };
-    if let Some(count) = range.strip_prefix('-') {
-        return Ok(Selector::Tail(positive(count)?));
-    }
     let mut ranges = Vec::new();
-    let multiple = range.contains(',');
+    let mut tail = 0;
+    // Archived artifact links used :N to mean onward. Native local links
+    // select line N alone; both use :N- for an open-ended range.
+    let onward = legacy_artifact && !range.contains(',');
     for item in range.split(',') {
+        if let Some(count) = item.strip_prefix('-') {
+            tail = tail.max(positive(count)?);
+            continue;
+        }
         let (start, end) = if let Some((start, count)) = item.split_once('+') {
             let start = positive(start)?;
             (
@@ -79,16 +84,15 @@ fn selector(raw: &str) -> Result<Selector, String> {
                 },
             )
         } else {
-            // Native :N starts at N; :N-N selects just that line.
             let start = positive(item)?;
-            (start, if multiple { start } else { u64::MAX })
+            (start, if onward { u64::MAX } else { start })
         };
         if end < start {
             return Err("invalid resource line selector".into());
         }
         ranges.push((start, end));
     }
-    Ok(Selector::Lines(ranges))
+    Ok(Selector::Lines { ranges, tail })
 }
 
 fn decode_path(raw: &str) -> Result<String, String> {
@@ -132,7 +136,10 @@ pub(super) fn resolve(session: &Path, uri: &str) -> Result<Resource, String> {
     }
     let (scheme, rest) = uri.split_once("://").ok_or("invalid resource URI")?;
     let (name, selection) = if let Some((name, sel)) = rest.split_once(':') {
-        (name, selector(sel)?)
+        (
+            name,
+            selector(sel, scheme.eq_ignore_ascii_case("artifact"))?,
+        )
     } else {
         (rest, Selector::All)
     };
@@ -191,40 +198,38 @@ pub(super) fn resolve(session: &Path, uri: &str) -> Result<Resource, String> {
 
 impl Resource {
     pub fn read_preview(&self, mut file: File) -> io::Result<(Vec<u8>, bool)> {
-        if matches!(self.selector, Selector::All) {
+        let Selector::Lines { ranges, tail } = &self.selector else {
             return super::read_file_preview(file);
-        }
+        };
         // Snapshot length bounds scanning even if an agent is appending. Skip
         // unselected bytes in-place; never allocate an arbitrarily long line.
         let length = file.metadata()?.len();
-        let mut ranges = match &self.selector {
-            Selector::Lines(ranges) => ranges.clone(),
-            Selector::Tail(count) => {
-                let mut reader = BufReader::new((&mut file).take(length));
-                let mut lines = 0u64;
-                let mut last = None;
-                loop {
-                    let chunk = reader.fill_buf()?;
-                    if chunk.is_empty() {
-                        break;
-                    }
-                    lines += chunk.iter().filter(|b| **b == b'\n').count() as u64;
-                    last = chunk.last().copied();
-                    let n = chunk.len();
-                    reader.consume(n);
+        let tail_start = if *tail > 0 {
+            let mut reader = BufReader::new((&mut file).take(length));
+            let mut lines = 0u64;
+            let mut last = None;
+            loop {
+                let chunk = reader.fill_buf()?;
+                if chunk.is_empty() {
+                    break;
                 }
-                if last.is_some_and(|b| b != b'\n') {
-                    lines += 1;
-                }
-                file.rewind()?;
-                vec![(
-                    lines.saturating_sub(*count).saturating_add(1).max(1),
-                    u64::MAX,
-                )]
+                lines += chunk.iter().filter(|b| **b == b'\n').count() as u64;
+                last = chunk.last().copied();
+                let n = chunk.len();
+                reader.consume(n);
             }
-            Selector::All => unreachable!(),
+            if last.is_some_and(|b| b != b'\n') {
+                lines += 1;
+            }
+            file.rewind()?;
+            Some(lines.saturating_sub(*tail).saturating_add(1))
+        } else {
+            None
         };
-        ranges.sort_unstable();
+        let last_selected = tail_start
+            .map(|_| u64::MAX)
+            .or_else(|| ranges.iter().map(|&(_, end)| end).max())
+            .unwrap_or(0);
         let mut reader = BufReader::new(file.take(length));
         let mut line = 1u64;
         let mut out = Vec::new();
@@ -234,9 +239,10 @@ impl Resource {
                 break;
             }
             for segment in chunk.split_inclusive(|b| *b == b'\n') {
-                if ranges
-                    .iter()
-                    .any(|(start, end)| line >= *start && line <= *end)
+                if tail_start.is_some_and(|start| line >= start)
+                    || ranges
+                        .iter()
+                        .any(|&(start, end)| line >= start && line <= end)
                 {
                     let available = MAX_FILE_READ as usize + 1 - out.len();
                     out.extend_from_slice(&segment[..segment.len().min(available)]);
@@ -251,7 +257,7 @@ impl Resource {
             }
             let n = chunk.len();
             reader.consume(n);
-            if ranges.iter().all(|(_, end)| line > *end) {
+            if line > last_selected {
                 break;
             }
         }

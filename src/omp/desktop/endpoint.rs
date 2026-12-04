@@ -16,7 +16,7 @@ use axum::{
     Router,
     extract::{
         State,
-        ws::{Message, WebSocket, WebSocketUpgrade},
+        ws::{Message, WebSocket, WebSocketUpgrade, close_code},
     },
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
@@ -190,23 +190,31 @@ async fn connection(state: Arc<AppState>, socket: WebSocket) {
         let _ = sink.close().await;
     });
 
-    let reason = loop {
-        match stream.next().await {
-            None => break "end of stream".to_string(),
-            Some(Err(error)) => break format!("read: {error}"),
-            Some(Ok(Message::Close(_))) => break "closed by the owner".to_string(),
+    let (reason, exited) = loop {
+        let reason = match stream.next().await {
+            None => "end of stream".to_string(),
+            Some(Err(error)) => format!("read: {error}"),
+            Some(Ok(Message::Close(frame))) => {
+                let exited = frame.is_some_and(|frame| {
+                    frame.code == close_code::NORMAL
+                        && matches!(frame.reason.as_str(), "shutdown" | "no session file")
+                });
+                break ("closed by the owner".to_string(), exited);
+            }
             Some(Ok(Message::Text(text))) => {
                 let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
                     continue;
                 };
                 if let Err(why) = receive(&state, &mut binding, frame, text.len()) {
-                    break why;
+                    break (why, false);
                 }
+                continue;
             }
             // Pings are answered by the socket layer; owners send no binary.
-            Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => {}
-        }
+            Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => continue,
+        };
+        break (reason, false);
     };
     writer.abort();
-    unbind(&state, &binding, &reason);
+    unbind(&state, &binding, &reason, exited);
 }

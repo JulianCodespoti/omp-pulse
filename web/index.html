@@ -39,13 +39,15 @@
       .boot .r { padding: 12px; }
       .boot .r i:first-child { width: 60%; height: 14px; margin-bottom: 8px; }
       .boot .r i:last-child { width: 80%; height: 12px; }
-      /* Dim and Grey lift the page; without these the skeleton flashed black
-         before the app's grey page painted. data-background is set by the
+      /* Dim, Grey and Light lift the page; without these the skeleton flashed black
+         before the app's chosen page painted. data-background is set by the
          script below from the stored appearance. */
       html[data-background="dim"] { background: #0f0f0f; background: oklch(0.17 0 0); }
       html[data-background="dim"] .boot i { background: oklch(0.235 0 0); }
       html[data-background="grey"] { background: #212121; background: oklch(0.248 0 0); }
       html[data-background="grey"] .boot i { background: oklch(0.295 0 0); }
+      html[data-background="light"] { background: #fafafa; background: oklch(0.985 0 0); color-scheme: light; }
+      html[data-background="light"] .boot i { background: oklch(0.955 0 0); }
     </style>
     <!-- Synchronous and tiny: applies the stored Background to the skeleton and
          the status bar colour before first paint. Key and field mirror
@@ -54,9 +56,9 @@
     <script>
       try {
         var b = JSON.parse(localStorage.getItem("omp-appearance")).background;
-        if (b === "dim" || b === "grey") {
+        if (b === "dim" || b === "grey" || b === "light") {
           document.documentElement.setAttribute("data-background", b);
-          document.querySelector('meta[name="theme-color"]').setAttribute("content", b === "dim" ? "#0f0f0f" : "#212121");
+          document.querySelector('meta[name="theme-color"]').setAttribute("content", b === "dim" ? "#0f0f0f" : b === "grey" ? "#212121" : "#fafafa");
         }
       } catch (e) {}
     </script>

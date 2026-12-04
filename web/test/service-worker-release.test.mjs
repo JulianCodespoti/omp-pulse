@@ -284,3 +284,31 @@ test('precompressed workers contain the same final release manifest as the ident
     assert.deepEqual(await launch(active), { screen: 'Sessions compressed', chat: 'Chat compressed' });
   }
 });
+
+test('evicted active release cache falls back to network online and previous release offline', async t => {
+  const prev = release(t, 'prev'), curr = release(t, 'curr');
+  const env = environment();
+  env.deploy(prev);
+  const first = env.worker(prev.source);
+  await first.install(); await first.activate();
+  env.deploy(curr);
+  const active = env.worker(curr.source);
+  await active.install(); await active.activate();
+
+  // Simulate OS cache eviction or a shell reset deleting the active release cache.
+  const currentHash = curr.source.match(/SHELL_HASH = "([a-f0-9]{64})"/)[1];
+  const currentCacheName = `omp-pulse-release-${currentHash}`;
+  await env.caches.delete(currentCacheName);
+
+  // Online navigation recovers from the network without writing back into the evicted cache.
+  const onlineNav = await active.request('/app/', 'navigate');
+  assert.equal(onlineNav.ok, true);
+  assert.match(await onlineNav.text(), /entry-curr\.js/);
+  assert.equal(await (await env.caches.open(currentCacheName)).match('/app/'), undefined);
+
+  // Offline navigation falls back to the committed previous release instead of bricking with ERR_FAILED.
+  env.offline();
+  const offlineNav = await active.request('/app/', 'navigate');
+  assert.equal(offlineNav.ok, true);
+  assert.match(await offlineNav.text(), /entry-prev\.js/);
+});

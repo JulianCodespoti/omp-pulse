@@ -131,6 +131,18 @@ test("omp 18.8.6 usage hung off the leaf is the leaf, across batches too", () =>
   assert.equal(second.leaf, "t");
 });
 
+test("a routed message preserves the active branch without leaking its result", () => {
+  const routed = { ...entry("r", "x"), activeLeafId: "b", message: { role: "bashExecution" } };
+  const rows = [entry("a", null), entry("x", "a"), entry("b", "a"), routed];
+  const active = filterAbandoned(rows, null);
+  assert.equal(active.leaf, "b");
+  assert.deepEqual(ids(active), ["a", "b"]);
+  assert.deepEqual(active.dropped, ["r", "x"]);
+  assert.equal(filterAbandoned([...rows, usage("u", "b")], null).leaf, "u");
+  assert.deepEqual(ids(filterAbandoned([...rows, entry("t", "r")], null)), ["a", "x", "r", "t"]);
+  assert.equal(branchMoved(filterAbandoned([routed], null, "b"), "b", new Set(["a", "b"])), false);
+});
+
 test("usage with activeLeafId follows the captured leaf, not its parent", () => {
   const result = filterAbandoned([entry("a", null), entry("b", "a"), usage("u", "b", "b"), entry("t", "b")], null);
   assert.equal(result.leaf, "t");

@@ -29,6 +29,9 @@ type CapacitorWindow = Window & {
 // Serialise replacement and revocation: an in-flight old clear must finish
 // before a fresh credential is handed to native storage.
 let credentialMutation: Promise<void> = Promise.resolve();
+// Bound a hung Capacitor bridge call so NativeHandoff surfaces Retry instead
+// of wedging on a splash/spinner and deadlocking credentialMutation forever.
+const NATIVE_SYNC_TIMEOUT_MS = 10_000;
 
 function nativeNotify(): NativeNotifyPlugin | undefined {
   if (typeof window === "undefined") return undefined;
@@ -65,7 +68,10 @@ export async function clearNativeNotifications(sessionPath: string): Promise<voi
  * can hold back the paired UI instead of claiming readiness. Browser builds
  * have no native side to acknowledge and resolve immediately.
  */
-export async function syncNativeNotificationToken(token: string): Promise<void> {
+export async function syncNativeNotificationToken(
+  token: string,
+  timeoutMs: number = NATIVE_SYNC_TIMEOUT_MS,
+): Promise<void> {
   if (!token) {
     throw new Error("No device credential to hand to the native app.");
   }
@@ -76,8 +82,21 @@ export async function syncNativeNotificationToken(token: string): Promise<void> 
   }
   const operation = credentialMutation.then(async () => {
     if (readPairingToken() !== token) throw new Error("Pairing changed before the phone acknowledged it.");
-    const result = await plugin.setToken!({ token });
-    if (result?.ok === false) throw new Error("The app did not accept this device credential.");
+    let timer: number | undefined;
+    try {
+      const result = await Promise.race([
+        plugin.setToken!({ token }),
+        new Promise<never>((_, reject) => {
+          timer = window.setTimeout(
+            () => reject(new Error("The phone notification service did not respond in time.")),
+            timeoutMs,
+          );
+        }),
+      ]);
+      if (result?.ok === false) throw new Error("The app did not accept this device credential.");
+    } finally {
+      if (timer !== undefined) window.clearTimeout(timer);
+    }
   });
   credentialMutation = operation.catch(() => undefined);
   await operation;

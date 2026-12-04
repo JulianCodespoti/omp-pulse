@@ -668,7 +668,7 @@ export const ChatMessageRow = memo(
 export function SenderLine({ model }: { model?: string }) {
   return (
     // Indented to the bubbles: the avatar sits beside each bubble, the name above the first.
-    <div className="mb-0.5 min-w-0 truncate pl-8 text-caption text-muted-foreground" data-testid="sender-line">
+    <div className="mb-0.5 min-w-0 truncate pl-8 text-meta text-muted-foreground" data-testid="sender-line">
       {model ? `omp · ${shortModel(model)}` : "omp"}
     </div>
   );

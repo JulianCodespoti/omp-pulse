@@ -23,7 +23,8 @@ import {
   type BtwTurn,
 } from "@/runtime/btw";
 
-import { BottomSheet, SheetEmpty, SheetGroup, SheetRow, SheetLoading } from "../ui/Sheet";
+import { Row, RowGroup } from "../ui/Row";
+import { BottomSheet, SheetEmpty, SheetLoading } from "../ui/Sheet";
 import { ErrorNotice } from "../ui/ErrorNotice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { relativeTime } from "../session-format";
@@ -283,20 +284,20 @@ export function BtwSheet({
         {placeholder}
         {/* No "Recent" label: the sheet title already names the list. */}
         {records.length > 0 ? (
-          <SheetGroup testId="btw-history">
+          <RowGroup inset="sheet" testId="btw-history">
             {records.map((record) => {
               const latest = latestBtwTurn(record);
               return (
-                <SheetRow
+                <Row
                   key={record.id}
                   title={record.question}
-                  meta={statusText(latest)}
-                  trailing={<span className="text-caption tabular-nums">{relativeTime(latest.updatedAt || undefined)}</span>}
+                  subtitle={statusText(latest)}
+                  trailing={<span className="text-meta tabular-nums">{relativeTime(latest.updatedAt || undefined)}</span>}
                   onClick={() => patchView(sessionPath, { selectedId: record.id })}
                 />
               );
             })}
-          </SheetGroup>
+          </RowGroup>
         ) : loading ? (
           <SheetLoading />
         ) : pending === null ? (

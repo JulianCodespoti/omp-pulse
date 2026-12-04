@@ -54,7 +54,7 @@ export function useBubbleInfo(): { open: boolean; onClick: (event: MouseEvent) =
 export function BubbleInfo({ text, open, className }: { text: string; open: boolean; className?: string }) {
   if (!text) return null;
   return (
-    <span data-testid="bubble-info" data-open={open ? "true" : undefined} className={cn(open ? "disclosure text-caption tabular-nums text-muted-foreground" : "sr-only", className)}>
+    <span data-testid="bubble-info" data-open={open ? "true" : undefined} className={cn(open ? "disclosure text-meta tabular-nums text-muted-foreground" : "sr-only", className)}>
       {text}
     </span>
   );

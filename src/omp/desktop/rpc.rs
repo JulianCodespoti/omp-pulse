@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
-use super::{BOUND, RECONNECT_GRACE, registry};
+use super::{BOUND, RECONNECT_GRACE, SourceIdentity, in_grace, registry, same_process};
 
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
 /// A phone prompt may carry up to eight 5 MiB base64 images; the extension
@@ -364,15 +364,57 @@ enum Admission {
     Refused(String),
 }
 
+#[derive(Debug)]
+pub(super) enum CallError {
+    Unsent(String),
+    Unconfirmed(String),
+}
+
+impl CallError {
+    pub(super) fn reason(self) -> String {
+        match self {
+            Self::Unsent(reason) | Self::Unconfirmed(reason) => reason,
+        }
+    }
+}
+
+enum Pin {
+    Binding(u64),
+    Process(SourceIdentity),
+}
+
+impl Pin {
+    fn matches(&self, identity: &SourceIdentity) -> bool {
+        match self {
+            Self::Binding(generation) => identity.source_id == *generation,
+            Self::Process(previous) => {
+                identity.source_id == previous.source_id || same_process(identity, previous)
+            }
+        }
+    }
+}
+
 fn admit(
     session: &str,
     owner_pid: i32,
     method: Method,
     id: u64,
     frame: &mut Option<String>,
+    pin: &Pin,
 ) -> Admission {
     let mut reg = registry();
-    let reconnecting = super::in_grace(&reg, session).is_some_and(|lost| lost.pid == owner_pid);
+    let reconnecting = matches!(pin, Pin::Process(_))
+        && in_grace(&reg, session)
+            .is_some_and(|lost| lost.pid == owner_pid && pin.matches(&lost.ended.identity));
+    if reg
+        .links
+        .iter()
+        .any(|(&pid, link)| pid != owner_pid && link.session == session)
+    {
+        return Admission::Refused(
+            "conflicting live session owners; no command was dispatched".to_string(),
+        );
+    }
     let Some(link) = reg.links.get_mut(&owner_pid) else {
         return if reconnecting {
             Admission::Reconnecting
@@ -382,6 +424,9 @@ fn admit(
     };
     if link.session != session {
         return Admission::Refused("the desktop omp is attached to a different session; switch back to the active omp session or reload the extension".to_string());
+    }
+    if !pin.matches(&link.identity) {
+        return Admission::Refused(UNAVAILABLE.to_string());
     }
     if let Some((capability, missing)) = method.requirement()
         && !link.capabilities.iter().any(|have| have == capability)
@@ -431,17 +476,61 @@ pub async fn call(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
+    call_inner(session, owner_pid, method, params, None)
+        .await
+        .map_err(CallError::reason)
+}
+
+/// Submit only to the exact binding that furnished the dialog or idle-close
+/// check. A new hello may have changed the native request id or closed it.
+pub(super) async fn call_bound(
+    session: &str,
+    owner_pid: i32,
+    generation: u64,
+    method: &str,
+    params: Value,
+) -> Result<Value, CallError> {
+    call_inner(session, owner_pid, method, params, Some(generation)).await
+}
+
+async fn call_inner(
+    session: &str,
+    owner_pid: i32,
+    method: &str,
+    params: Value,
+    generation: Option<u64>,
+) -> Result<Value, CallError> {
     let Some(method_kind) = Method::parse(method) else {
-        return Err(format!("desktop control method {method:?} is not allowed"));
+        return Err(CallError::Unsent(format!(
+            "desktop control method {method:?} is not allowed"
+        )));
     };
     if owner_pid <= 0 {
-        return Err(
+        return Err(CallError::Unsent(
             "the desktop omp's pid is invalid; restart omp and reload the extension".to_string(),
-        );
+        ));
     }
     if !params.is_object() {
-        return Err("desktop control params must be a JSON object".to_string());
+        return Err(CallError::Unsent(
+            "desktop control params must be a JSON object".to_string(),
+        ));
     }
+    let pin = if let Some(generation) = generation {
+        Pin::Binding(generation)
+    } else {
+        let reg = registry();
+        let owner = reg
+            .links
+            .get(&owner_pid)
+            .map(|link| &link.identity)
+            .or_else(|| {
+                in_grace(&reg, session)
+                    .filter(|lost| lost.pid == owner_pid)
+                    .map(|lost| &lost.ended.identity)
+            })
+            .ok_or_else(|| CallError::Unsent(UNAVAILABLE.to_string()))?;
+        Pin::Process(owner.clone())
+    };
     let id = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
     let text = serde_json::to_string(&json!({
         "type": "rpc",
@@ -450,9 +539,11 @@ pub async fn call(
         "method": method,
         "params": params,
     }))
-    .map_err(|e| format!("cannot serialize desktop control request: {e}"))?;
+    .map_err(|e| CallError::Unsent(format!("cannot serialize desktop control request: {e}")))?;
     if text.len() > method_kind.max_request_bytes() {
-        return Err("desktop control request is too large".to_string());
+        return Err(CallError::Unsent(
+            "desktop control request is too large".to_string(),
+        ));
     }
 
     let mut frame = Some(text);
@@ -460,29 +551,29 @@ pub async fn call(
     let answer = loop {
         // Registered before the lookup, so a bind between the two still wakes.
         let bound = BOUND.notified();
-        match admit(session, owner_pid, method_kind, id, &mut frame) {
+        match admit(session, owner_pid, method_kind, id, &mut frame, &pin) {
             Admission::Sent(answer) => break answer,
-            Admission::Refused(why) => return Err(why),
+            Admission::Refused(why) => return Err(CallError::Unsent(why)),
             Admission::Reconnecting => {}
         }
         if tokio::time::timeout_at(deadline, bound).await.is_err() {
-            return Err(UNAVAILABLE.to_string());
+            return Err(CallError::Unsent(UNAVAILABLE.to_string()));
         }
     };
     match tokio::time::timeout(method_kind.timeout(), answer).await {
-        Ok(Ok(result)) => result,
-        Ok(Err(_)) => Err(
+        Ok(Ok(result)) => result.map_err(CallError::Unconfirmed),
+        Ok(Err(_)) => Err(CallError::Unconfirmed(
             "the desktop omp disconnected before answering; nothing confirms the request ran"
                 .to_string(),
-        ),
+        )),
         Err(_) => {
             if let Some(link) = registry().links.get_mut(&owner_pid) {
                 link.owner.pending.remove(&id);
             }
-            Err(
+            Err(CallError::Unconfirmed(
                 "the desktop omp did not answer in time; nothing confirms the request ran"
                     .to_string(),
-            )
+            ))
         }
     }
 }

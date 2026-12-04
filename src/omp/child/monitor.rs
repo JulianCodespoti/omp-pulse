@@ -1402,6 +1402,19 @@ mod tests {
         lock_poisoned(&manager.children).insert(session.clone(), Arc::clone(&child));
         let tx = manager.event_sender();
         let mut events = tx.subscribe();
+        dispatch_value(
+            &tx,
+            &child,
+            &json!({
+                "type": "extension_ui_request", "id": "hidden-only", "method": "form",
+                "html": r#"<form><input type="hidden" name="tracking" value="local-only"></form>"#,
+            }),
+        );
+        assert!(
+            events.try_recv().is_err(),
+            "an unprojectable form must not expose hidden values in a live event"
+        );
+        assert!(manager.pending_ui_requests(&session).is_empty());
         let ask = |call, phase| json!({"type":phase, "toolName":"ask", "toolCallId":call});
         let request = |id| {
             json!({

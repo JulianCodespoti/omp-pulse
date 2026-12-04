@@ -12,6 +12,7 @@ import { parsePassiveSessionModel, selectContextPercent, type OmpStore, type Omp
 import { compactionPending, getCompactionOperation, useFreshCompactionState, type CompactOutcome, type CompactPhase } from "../../runtime/compaction";
 export type { CompactPhase } from "../../runtime/compaction";
 import { useStoreValue } from "../store-hooks";
+import { ShimmerText } from "../parts/ShimmerText";
 import { contextFill } from "../ui/ContextMeter";
 
 /** Fill at which the offer appears: early enough that compacting is a choice, not a rescue. */
@@ -204,13 +205,13 @@ export function CompactPill({
     return startVisibleInterval(() => setNow(Date.now()), 1000, { tickOnShow: true });
   }, [running]);
 
-  const shell = "relative flex h-9 min-w-0 items-center gap-2.5 rounded-full bg-surface-1 text-meta tabular-nums";
+  const shell = "relative flex h-9 min-w-0 items-center gap-2.5 rounded-full bg-surface-2 ring-1 ring-inset ring-hairline text-meta tabular-nums";
   let body: JSX.Element | null = null;
   if (phase?.kind === "running" || phase?.kind === "uncertain") {
     body = (
-      <div role="status" aria-live="polite" className={cn(shell, "live-ring px-3.5")} data-testid="compact-pill" data-state="compacting">
+      <div role="status" aria-live="polite" className={cn(shell, "px-3.5")} data-testid="compact-pill" data-state="compacting">
         <Condense />
-        <span className="compact-shimmer font-medium">{phase.kind === "uncertain" ? "Checking compaction" : "Compacting context"}</span>
+        <ShimmerText className="font-medium text-foreground">{phase.kind === "uncertain" ? "Checking compaction" : "Compacting context"}</ShimmerText>
         {/* `now` is stale until the first tick; a fresh start must read 0s. */}
         <span className="text-muted-foreground">{seconds(Math.max(now, Date.now()) - phase.startedAt)}</span>
       </div>

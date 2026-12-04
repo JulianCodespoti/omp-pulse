@@ -1,0 +1,69 @@
+# Keep the ordinary gate independent of published omp binaries and network model accounts.
+name: Upstream omp compatibility
+
+on:
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  phone-and-desktop:
+    name: Ask and desktop link (Linux x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the embedded client and daemon
+        run: |
+          npm ci --prefix web --no-audit --no-fund
+          (cd web && npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false)
+          cargo build --release --locked
+      - name: Download and verify published omp binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=can1357/oh-my-pi
+          pinned=$(jq -er '.abis["arm64-v8a"].omp.version' mobile/android/app/src/main/assets/runtime/runtime.json)
+          # Keep one known release for each wire even as Android and latest move.
+          for version in tags/v18.10.4 tags/v19.0.0 tags/v19.1.0 "tags/$pinned" latest; do
+            metadata=$(gh api "repos/$repo/releases/$version")
+            tag=$(jq -er .tag_name <<<"$metadata")
+            [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            dir="$RUNNER_TEMP/omp-releases/$tag"
+            if [[ -x "$dir/omp" ]]; then continue; fi
+            digest=$(jq -er '.assets[] | select(.name == "omp-linux-x64") | .digest | select(test("^sha256:[a-f0-9]{64}$")) | ltrimstr("sha256:")' <<<"$metadata")
+            mkdir -p "$dir"
+            gh release download "$tag" --repo "$repo" --pattern omp-linux-x64 --output "$dir/omp"
+            echo "$digest  $dir/omp" | sha256sum -c -
+            chmod +x "$dir/omp"
+          done
+      - name: Check ask replay, form correction and desktop-link controls
+        run: |
+          set -euo pipefail
+          OMP_PULSE_CHROMIUM=$(command -v google-chrome)
+          export OMP_PULSE_CHROMIUM
+          result=0
+          for binary in "$RUNNER_TEMP"/omp-releases/*/omp; do
+            dir=${binary%/omp}
+            case "${dir##*/}" in
+              v18.10.4) wire=questions ;;
+              v19.0.0) wire=fields ;;
+              v19.1.0) wire=form ;;
+              *) wire= ;;
+            esac
+            "$binary" --version
+            OMP_BIN="$binary" OMP_PULSE_TEST_ASK_WIRE="$wire" \
+              e2e/run.sh e2e/browser/verify-ask-compat.mjs e2e/omp/verify-desktop-control.py || result=1
+          done
+          exit "$result"

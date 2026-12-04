@@ -5,6 +5,8 @@ import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
+import { haptic } from "@/platform/haptic";
 import type { UseDictationReturn } from "./use-dictation";
 
 // More bars than any phone row fits: the container clips the oldest on the left.
@@ -14,6 +16,37 @@ const WAVE_TICK_MS = 80;
 function formatElapsed(ms: number): string {
   const sec = Math.max(0, Math.floor(ms / 1000));
   return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+}
+
+/** ChatGPT 1.2026.328's `DictationProgressRing`: compact circular progress around the recording timer. */
+function DictationProgressRing({ progress, nearLimit }: { progress: number; nearLimit: boolean }) {
+  const clamped = Math.max(0, Math.min(1, progress));
+  const r = 7;
+  const circumference = 2 * Math.PI * r;
+  return (
+    <svg
+      width={18}
+      height={18}
+      viewBox="0 0 18 18"
+      fill="none"
+      aria-hidden
+      data-testid="dictation-progress-ring"
+      className={cn("shrink-0 -rotate-90", nearLimit ? "text-warning" : "text-foreground")}
+    >
+      <circle cx="9" cy="9" r={r} stroke="currentColor" strokeOpacity="0.2" strokeWidth="2" />
+      <circle
+        cx="9"
+        cy="9"
+        r={r}
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeDasharray={circumference}
+        strokeDashoffset={circumference * (1 - clamped)}
+        className="transition-[stroke-dashoffset] duration-150 motion-reduce:transition-none"
+      />
+    </svg>
+  );
 }
 
 /**
@@ -58,6 +91,8 @@ export function DictationBar({ dictation, onInsert, onInsertAndSend, sendDisable
   const { status, elapsedMs, remainingMs, level } = dictation;
   const recording = status === "recording";
   const nearLimit = recording && remainingMs > 0 && remainingMs <= 15_000;
+  const totalMs = elapsedMs + remainingMs;
+  const progress = totalMs > 0 ? elapsedMs / totalMs : 0;
   return (
     <div className="flex min-h-11 items-center gap-1" data-testid="dictation-bar">
       <Button
@@ -66,7 +101,10 @@ export function DictationBar({ dictation, onInsert, onInsertAndSend, sendDisable
         // While transcribing the X stops the upload; the recording is kept for Retry.
         aria-label={recording ? "Cancel recording" : "Cancel transcription"}
         data-testid="dictation-cancel"
-        onClick={() => dictation.cancel()}
+        onClick={() => {
+          haptic("selection");
+          dictation.cancel();
+        }}
         className="text-muted-foreground"
       >
         <XIcon aria-hidden />
@@ -80,6 +118,7 @@ export function DictationBar({ dictation, onInsert, onInsertAndSend, sendDisable
         {recording ? (
           <>
             <Waveform level={level} />
+            <DictationProgressRing progress={progress} nearLimit={nearLimit} />
             <span className="shrink-0"><span className="sr-only">Recording </span>{formatElapsed(elapsedMs)}</span>
             {nearLimit ? (
               <span className="shrink-0 text-meta text-warning">{Math.ceil(remainingMs / 1000)}s left</span>
@@ -96,10 +135,29 @@ export function DictationBar({ dictation, onInsert, onInsertAndSend, sendDisable
       </div>
       {recording ? (
         <>
-          <Button variant="secondary" size="icon" aria-label="Insert transcript" data-testid="dictation-insert" onClick={onInsert}>
+          <Button
+            variant="secondary"
+            size="icon"
+            aria-label="Insert transcript"
+            data-testid="dictation-insert"
+            onClick={() => {
+              haptic("light");
+              onInsert();
+            }}
+          >
             <CheckIcon aria-hidden />
           </Button>
-          <Button variant="primary" size="icon" aria-label="Insert and send" data-testid="dictation-send" disabled={sendDisabled} onClick={onInsertAndSend}>
+          <Button
+            variant="primary"
+            size="icon"
+            aria-label="Finish dictation and send"
+            data-testid="dictation-send"
+            disabled={sendDisabled}
+            onClick={() => {
+              haptic("success");
+              onInsertAndSend();
+            }}
+          >
             <ArrowUpIcon aria-hidden />
           </Button>
         </>

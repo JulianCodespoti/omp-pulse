@@ -274,28 +274,42 @@ fn count_sessions(root: &Path) -> Result<usize, String> {
     Ok(n)
 }
 
-fn check_sessions_root(paths: &Paths) -> Check {
-    let root = &paths.sessions_root;
+fn omp_elsewhere_note(paths: &Paths, root: &Path) -> String {
+    let Some(omp) = paths.omp_sessions_other_than(root) else {
+        return String::new();
+    };
+    match count_sessions(omp) {
+        Ok(n) if n > 0 => format!(
+            "; omp saves {n} session file{} in {}, which this daemon does not show. \
+             Set sessions_root in config.toml to follow omp; the chats shown here stay on disk",
+            if n == 1 { "" } else { "s" },
+            omp.display()
+        ),
+        _ => String::new(),
+    }
+}
+
+fn check_sessions_root(cfg: &Config) -> Check {
+    let root = &cfg.sessions_root;
     if !root.is_dir() {
         return fail(
             "sessions-root",
             format!("{} is not a directory", root.display()),
-            "omp creates it on first run; start omp once, or point OMP_PULSE_SESSIONS_ROOT / OMP_REMOTE_SESSIONS_ROOT / XDG_DATA_HOME at the right place"
+            "omp creates its store on first use; start omp once, or point OMP_PULSE_SESSIONS_ROOT \
+             or sessions_root in config.toml at the right folder"
                 .to_string(),
         );
     }
+    let note = omp_elsewhere_note(&cfg.paths, root);
     match count_sessions(root) {
         Ok(0) => pass(
             "sessions-root",
-            format!(
-                "{} readable, no sessions yet; an empty root just means omp has not been used on this machine",
-                root.display()
-            ),
+            format!("{} readable, no sessions yet{note}", root.display()),
         ),
         Ok(n) => pass(
             "sessions-root",
             format!(
-                "{} readable — {n} session file{}",
+                "{} readable — {n} session file{}{note}",
                 root.display(),
                 if n == 1 { "" } else { "s" }
             ),
@@ -314,8 +328,7 @@ fn check_sessions_root(paths: &Paths) -> Check {
 /// each one is a real session invisible to the phone AND to `omp resume`.
 /// 0 = pass. Names the first few so an operator can see what is stranded
 /// from `/api/diagnostics` or the CLI doctor without guessing.
-fn check_stranded_sessions(paths: &Paths) -> Check {
-    let root = &paths.sessions_root;
+fn check_stranded_sessions(root: &Path) -> Check {
     if !root.is_dir() {
         // sessions-root already reports the missing root; do not double-fail.
         return pass(
@@ -970,8 +983,8 @@ pub async fn run_checks(cfg: &Config) -> Vec<Check> {
 
     let (check_omp, _version) = check_omp_binary().await;
     checks.push(check_omp);
-    checks.push(check_sessions_root(&cfg.paths));
-    checks.push(check_stranded_sessions(&cfg.paths));
+    checks.push(check_sessions_root(cfg));
+    checks.push(check_stranded_sessions(&cfg.sessions_root));
     checks.push(check_state_dir(&cfg.paths));
     checks.push(check_bind_exposure_live(&cfg.paths, bind, port).await);
     checks.push(check_daemon(&cfg.paths, bind, port).await);
@@ -1002,6 +1015,26 @@ pub async fn run() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_differing_omp_store_is_named_only_when_it_holds_sessions() {
+        let tmp = crate::paths::testenv::scratch("doctor-omp-note");
+        let pulse = tmp.join("phone");
+        let native = tmp.join("omp");
+        std::fs::create_dir_all(&pulse).unwrap();
+        let paths = Paths {
+            sessions_root: pulse.clone(),
+            omp_sessions_root: Ok(native.clone()),
+            ..Paths::default()
+        };
+        std::fs::create_dir_all(native.join("-project")).unwrap();
+        assert_eq!(omp_elsewhere_note(&paths, &pulse), "");
+        std::fs::write(native.join("-project/a.jsonl"), "{}\n").unwrap();
+        std::fs::write(native.join("-project/b.jsonl"), "{}\n").unwrap();
+        let note = omp_elsewhere_note(&paths, &pulse);
+        assert!(note.contains("2 session files") && note.contains(native.to_str().unwrap()));
+        assert_eq!(omp_elsewhere_note(&paths, &native), "");
+    }
 
     #[test]
     fn secure_context_decisions() {

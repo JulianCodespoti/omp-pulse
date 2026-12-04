@@ -38,11 +38,10 @@ enum Asker {
 
 /// The dialogs `session` is waiting on, as stored by whoever is asking.
 fn open_dialogs(state: &AppState, session: &str) -> (Asker, Vec<Value>) {
-    let desktop = crate::omp::desktop::stored_dialogs(session);
-    if desktop.is_empty() {
-        (Asker::Child, state.children.pending_ui_requests(session))
+    if crate::omp::desktop::live_pid(session).is_some() {
+        (Asker::Desktop, crate::omp::desktop::stored_dialogs(session))
     } else {
-        (Asker::Desktop, desktop)
+        (Asker::Child, state.children.pending_ui_requests(session))
     }
 }
 
@@ -64,9 +63,12 @@ async fn deliver(state: &AppState, session: &str, asker: Asker, reply: &Value) -
         },
         Asker::Desktop => match crate::omp::desktop::answer_dialog(session, reply).await {
             Ok(()) => None,
-            // The terminal answered first, or the form behind the question
-            // does not take this answer: nothing was delivered.
             Err(AnswerError::Refused(error)) => Some(err_status(StatusCode::CONFLICT, &error)),
+            Err(AnswerError::Invalid(error)) => Some(err_status(StatusCode::BAD_REQUEST, &error)),
+            Err(AnswerError::Retryable(error)) => Some(json_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                json!({ "ok": false, "code": "answer_retryable", "error": error }),
+            )),
             Err(AnswerError::Undelivered(error)) => Some(uncertain(error)),
         },
     }

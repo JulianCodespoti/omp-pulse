@@ -1,10 +1,6 @@
-//! Read omp's model usage index without taking a SQLite lock.
-//!
-//! The daemon deliberately does not depend on SQLite: the model picker only
-//! needs two columns from one small table, so it reads the database file and
-//! walks the ordinary SQLite table b-tree. A malformed, changing, missing, or
-//! unsupported database is treated as no history; model browsing must never be
-//! allowed to make omp unavailable.
+//! Read omp's model and provider indexes without taking a SQLite lock.
+//! Unavailable or unrecognizable files are indistinguishable from no history
+//! or no signed-in providers. Credential contents never leave the reader.
 
 use super::sqlite_read::{Database, Field, decode_page_size, read_u32};
 use std::{
@@ -15,48 +11,61 @@ use std::{
 };
 
 const MAX_DATABASE_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_RECORD_BYTES: usize = 1024 * 1024;
 
 /// Return model keys in omp's most-recently-used order.
-///
-/// `sessions_root` is normally `<data root>/omp/sessions`, making its parent
-/// the same `<data root>/omp` directory where omp stores `agent.db`. The file
-/// is opened and read once, then closed before this function returns.
-pub fn recent_model_keys(sessions_root: &Path) -> Vec<String> {
-    load_db(sessions_root).map_or_else(Vec::new, |db| read_usage(&db))
+pub fn recent_model_keys(sessions_root: &Path, native_root: Option<&Path>) -> Vec<String> {
+    load_db(sessions_root, native_root).map_or_else(Vec::new, |db| read_usage(&db))
 }
 
 /// Providers holding a usable stored credential (`auth_credentials` rows that
-/// are not disabled), sorted and de-duplicated. Only the provider and
-/// disabled-cause columns are decoded, never the credential itself.
-pub fn signed_in_providers(sessions_root: &Path) -> Vec<String> {
-    load_db(sessions_root).map_or_else(Vec::new, |db| read_signed_in(&db))
+/// are not disabled), sorted and de-duplicated. Auth layout is determined by
+/// column names, not positions: encrypted credentials add a salt column.
+pub fn signed_in_providers(sessions_root: &Path, native_root: Option<&Path>) -> Vec<String> {
+    load_db(sessions_root, native_root).map_or_else(Vec::new, |db| read_signed_in(&db))
 }
 
-/// `agent.db` with its committed WAL frames merged in; `None` when it is
-/// missing, empty or oversized.
-fn load_db(sessions_root: &Path) -> Option<Vec<u8>> {
-    let db_path = sessions_root.parent().map(|p| p.join("agent.db"))?;
-    let metadata = std::fs::metadata(&db_path).ok()?;
-    if metadata.len() == 0 || metadata.len() > MAX_DATABASE_BYTES {
+/// Read the native profile's database first. A database beside an explicitly
+/// configured or legacy sessions root is only a fallback if the native file
+/// is absent, never a substitute for its credentials when it cannot be read.
+fn load_db(sessions_root: &Path, native_root: Option<&Path>) -> Option<Vec<u8>> {
+    let native = native_root.and_then(Path::parent);
+    let beside = sessions_root.parent().filter(|dir| Some(*dir) != native);
+    let (db_path, size) = native.into_iter().chain(beside).find_map(|dir| {
+        let path = dir.join("agent.db");
+        let meta = path.metadata().ok().filter(|meta| meta.is_file())?;
+        Some((path, meta.len()))
+    })?;
+    let mut bytes = read_capped(&db_path, size)?;
+    if bytes.is_empty() {
         return None;
     }
-    let mut file = File::open(&db_path).ok()?;
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.read_to_end(&mut bytes).ok()?;
-    drop(file);
     // omp uses WAL mode. Merge only complete frames through the last commit;
     // otherwise a raw main-file read can lag behind the terminal's latest
     // model selection while it is writing the usage index.
-    if let Ok(wal_metadata) = std::fs::metadata(db_path.with_file_name("agent.db-wal"))
-        && wal_metadata.len() <= MAX_DATABASE_BYTES
-        && let Ok(mut wal_file) = File::open(db_path.with_file_name("agent.db-wal"))
+    let mut wal_path = db_path.into_os_string();
+    wal_path.push("-wal");
+    let wal_path = Path::new(&wal_path);
+    if let Ok(meta) = wal_path.metadata()
+        && meta.is_file()
+        && let Some(wal) = read_capped(wal_path, meta.len())
     {
-        let mut wal = Vec::with_capacity(wal_metadata.len() as usize);
-        if wal_file.read_to_end(&mut wal).is_ok() {
-            merge_wal(&mut bytes, &wal);
-        }
+        merge_wal(&mut bytes, &wal);
     }
     Some(bytes)
+}
+
+fn read_capped(path: &Path, size: u64) -> Option<Vec<u8>> {
+    if size > MAX_DATABASE_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(size as usize);
+    File::open(path)
+        .ok()?
+        .take(MAX_DATABASE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= MAX_DATABASE_BYTES).then_some(bytes)
 }
 
 fn merge_wal(db: &mut Vec<u8>, wal: &[u8]) {
@@ -108,7 +117,7 @@ fn merge_wal(db: &mut Vec<u8>, wal: &[u8]) {
     let Some(target_len) = db_pages.checked_mul(wal_page_size) else {
         return;
     };
-    if db_pages == 0 || target_len < 100 || db_pages > 16_384 {
+    if db_pages == 0 || target_len < 100 || target_len as u64 > MAX_DATABASE_BYTES {
         return;
     }
     let mut latest: HashMap<u32, usize> = HashMap::new();
@@ -148,7 +157,9 @@ fn merge_wal(db: &mut Vec<u8>, wal: &[u8]) {
 }
 
 fn read_usage(db: &[u8]) -> Vec<String> {
-    let Some(mut db) = Database::open(Cursor::new(db), u64::MAX) else {
+    let Some(mut db) =
+        Database::open_with_overflow(Cursor::new(db), db.len() as u64 + 100, MAX_RECORD_BYTES)
+    else {
         return Vec::new();
     };
     let mut rows = Vec::new();
@@ -166,27 +177,147 @@ fn read_usage(db: &[u8]) -> Vec<String> {
     rows.into_iter().map(|(_, key)| key).collect()
 }
 
-// shortcut: a credential row whose payload overflows its leaf page is skipped
-// by the walker, so a very large stored credential reads as not signed in;
-// upgrade by following overflow chains if that is ever observed.
+enum DisabledColumn {
+    Cause(usize),
+    LegacyFlag(usize),
+}
+
 fn read_signed_in(db: &[u8]) -> Vec<String> {
-    let Some(mut db) = Database::open(Cursor::new(db), u64::MAX) else {
+    let Some(mut db) =
+        Database::open_with_overflow(Cursor::new(db), db.len() as u64 + 100, MAX_RECORD_BYTES)
+    else {
         return Vec::new();
     };
     let mut providers = std::collections::BTreeSet::new();
-    // Columns: id (rowid alias, stored NULL), provider, credential_type, data,
-    // disabled_cause. Rows written before that column existed are shorter and
-    // count as enabled.
-    db.visit_table("auth_credentials", false, usize::MAX, |_, fields| {
-        if let Some(Field::Text(provider)) = fields.get(1)
-            && !provider.is_empty()
-            && !matches!(fields.get(4), Some(Field::Text(_)))
-        {
-            providers.insert((*provider).to_owned());
-        }
-        true
-    });
+    db.visit_table_with_schema(
+        "auth_credentials",
+        credential_columns,
+        |(provider, disabled), fields| {
+            let Some(Field::Text(name)) = fields.get(*provider) else {
+                return;
+            };
+            let down = match *disabled {
+                // ALTER TABLE leaves existing records short; missing trailing
+                // columns are NULL. Any non-NULL cause disables a credential.
+                Some(DisabledColumn::Cause(at)) => {
+                    !matches!(fields.get(at), None | Some(Field::Null))
+                }
+                Some(DisabledColumn::LegacyFlag(at)) => {
+                    matches!(fields.get(at), Some(Field::Integer(1)))
+                }
+                None => false,
+            };
+            if !down && !name.is_empty() && !providers.contains(*name) {
+                providers.insert((*name).to_owned());
+            }
+        },
+    );
     providers.into_iter().collect()
+}
+
+/// Locate only the relevant columns in `CREATE TABLE` text. Quoted identifiers,
+/// comments, default expressions and table constraints do not shift indices.
+fn credential_columns(sql: &str) -> Option<(usize, Option<DisabledColumn>)> {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && bytes[i] != b'(' {
+        i = sql_unit_end(bytes, i);
+    }
+    if i == bytes.len() {
+        return None;
+    }
+    let mut provider = None;
+    let mut cause = None;
+    let mut legacy = None;
+    let mut at = 0;
+    let mut column = |item| {
+        if let Some(name) = column_name(item) {
+            if name.eq_ignore_ascii_case("provider") {
+                provider = Some(at);
+            } else if name.eq_ignore_ascii_case("disabled_cause") {
+                cause = Some(DisabledColumn::Cause(at));
+            } else if name.eq_ignore_ascii_case("disabled") {
+                legacy = Some(DisabledColumn::LegacyFlag(at));
+            }
+            at += 1;
+        }
+    };
+    i += 1;
+    let mut start = i;
+    let mut depth = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' if depth == 0 => {
+                column(&sql[start..i]);
+                return Some((provider?, cause.or(legacy)));
+            }
+            b')' => depth -= 1,
+            b',' if depth == 0 => {
+                column(&sql[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i = sql_unit_end(bytes, i);
+    }
+    None
+}
+
+fn column_name(mut item: &str) -> Option<&str> {
+    loop {
+        item = item.trim_start();
+        if item.starts_with("--") || item.starts_with("/*") {
+            item = &item[sql_unit_end(item.as_bytes(), 0)..];
+        } else {
+            break;
+        }
+    }
+    let first = *item.as_bytes().first()?;
+    if matches!(first, b'"' | b'`' | b'[' | b'\'') {
+        let end = sql_unit_end(item.as_bytes(), 0);
+        return item.get(1..end - 1);
+    }
+    let end = item
+        .find(|ch: char| ch.is_ascii_whitespace() || matches!(ch, '(' | '/' | '-'))
+        .unwrap_or(item.len());
+    let name = &item[..end];
+    (!name.is_empty()
+        && !["constraint", "primary", "unique", "check", "foreign"]
+            .iter()
+            .any(|keyword| name.eq_ignore_ascii_case(keyword)))
+    .then_some(name)
+}
+
+fn sql_unit_end(sql: &[u8], at: usize) -> usize {
+    let end = match sql[at] {
+        close @ (b'\'' | b'"' | b'`') => close,
+        b'[' => b']',
+        b'-' if sql.get(at + 1) == Some(&b'-') => {
+            return sql[at + 2..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(sql.len(), |i| at + 3 + i);
+        }
+        b'/' if sql.get(at + 1) == Some(&b'*') => {
+            return sql[at + 2..]
+                .windows(2)
+                .position(|w| w == b"*/")
+                .map_or(sql.len(), |i| at + 4 + i);
+        }
+        _ => return at + 1,
+    };
+    let mut i = at + 1;
+    while i < sql.len() {
+        if sql[i] == end {
+            if end == b']' || sql.get(i + 1) != Some(&end) {
+                return i + 1;
+            }
+            i += 1;
+        }
+        i += 1;
+    }
+    sql.len()
 }
 
 #[cfg(test)]
@@ -195,29 +326,12 @@ mod tests {
     use crate::sessions::sqlite_read::fixture::*;
 
     fn make_db(rows: &[(u64, &str)]) -> Vec<u8> {
-        let mut db = empty_db(2);
-        let schema = record(vec![
-            Value::Text("table".into()),
-            Value::Text("model_usage".into()),
-            Value::Text("model_usage".into()),
-            Value::Integer(2),
-            Value::Text("x".into()),
-        ]);
-        leaf(&mut db, 1, vec![cell(1, schema)]);
-        let model_rows = rows
-            .iter()
-            .map(|(timestamp, key)| {
-                cell(
-                    *timestamp,
-                    record(vec![
-                        Value::Text((*key).into()),
-                        Value::Integer(*timestamp as i64),
-                    ]),
-                )
-            })
-            .collect();
-        leaf(&mut db, 2, model_rows);
-        db
+        table_db(
+            "model_usage",
+            "CREATE TABLE model_usage (model_key TEXT PRIMARY KEY, last_used_at INTEGER)",
+            rows.iter()
+                .map(|(timestamp, key)| vec![text(key), Value::Integer(*timestamp as i64)]),
+        )
     }
 
     fn wal_for_page(page: usize, image: &[u8]) -> Vec<u8> {
@@ -243,46 +357,177 @@ mod tests {
     }
 
     #[test]
+    fn a_long_model_key_remains_available_from_overflow_pages() {
+        let model = format!("provider/{}", "x".repeat(1200));
+        let db = make_db(&[(1, "provider/old"), (2, &model)]);
+        assert_eq!(read_usage(&db), [model.as_str(), "provider/old"]);
+    }
+
+    #[test]
     fn empty_table_is_empty() {
         assert!(read_usage(&make_db(&[])).is_empty());
     }
 
-    #[test]
-    fn signed_in_providers_skip_disabled_and_deduplicate() {
-        let mut db = empty_db(2);
+    const FRESH: &str = "CREATE TABLE auth_credentials (id INTEGER PRIMARY KEY, provider TEXT NOT NULL, credential_type TEXT NOT NULL, data TEXT NOT NULL, salt TEXT DEFAULT NULL, disabled_cause TEXT DEFAULT NULL, identity_key TEXT, created_at INTEGER DEFAULT (unixepoch()), updated_at INTEGER)";
+    const MIGRATED: &str = "CREATE TABLE auth_credentials (id INTEGER PRIMARY KEY, [provider] TEXT NOT NULL, credential_type TEXT NOT NULL, data TEXT NOT NULL CHECK (length(data) > 0), /* keep nulls, too */ `disabled_cause` TEXT, identity_key TEXT, created_at INTEGER, updated_at INTEGER, salt TEXT, UNIQUE (provider, identity_key))";
+
+    fn auth_db(ddl: &str, rows: Vec<Vec<Value>>) -> Vec<u8> {
+        table_db("auth_credentials", ddl, rows)
+    }
+
+    fn table_db(name: &str, ddl: &str, rows: impl IntoIterator<Item = Vec<Value>>) -> Vec<u8> {
+        let max_local = PAGE_SIZE - 35;
+        let min_local = (PAGE_SIZE - 12) * 32 / 255 - 23;
+        let spill = PAGE_SIZE - 4;
+        let mut overflow = Vec::new();
+        let cells: Vec<_> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(index, values)| {
+                let payload = record(values);
+                let len = payload.len();
+                if len <= max_local {
+                    return cell(index as u64 + 1, payload);
+                }
+                let fit = min_local + (len - min_local) % spill;
+                let local = if fit > max_local { min_local } else { fit };
+                let first = 3 + overflow.len();
+                let last = len.saturating_sub(local).div_ceil(spill) - 1;
+                for (i, chunk) in payload[local..].chunks(spill).enumerate() {
+                    let next = if i == last { 0 } else { first + i + 1 };
+                    let mut data = (next as u32).to_be_bytes().to_vec();
+                    data.extend_from_slice(chunk);
+                    overflow.push(data);
+                }
+                let mut row = cell(index as u64 + 1, payload);
+                row.truncate(row.len() - len + local);
+                row.extend_from_slice(&(first as u32).to_be_bytes());
+                row
+            })
+            .collect();
+        let mut db = empty_db(2 + overflow.len());
         let schema = record(vec![
-            Value::Text("table".into()),
-            Value::Text("auth_credentials".into()),
-            Value::Text("auth_credentials".into()),
+            text("table"),
+            text(name),
+            text(name),
             Value::Integer(2),
-            Value::Text("x".into()),
+            text(ddl),
         ]);
         leaf(&mut db, 1, vec![cell(1, schema)]);
-        // id, provider, type, data, disabled_cause (Integer 0 stands in for NULL).
-        let row = |id: u64, provider: &str, disabled: Value| {
-            cell(
-                id,
-                record(vec![
-                    Value::Integer(0),
-                    Value::Text(provider.into()),
-                    Value::Text("oauth".into()),
-                    Value::Text("{}".into()),
-                    disabled,
-                ]),
-            )
-        };
-        leaf(
-            &mut db,
-            2,
+        leaf(&mut db, 2, cells);
+        for (i, page) in overflow.iter().enumerate() {
+            let at = (i + 2) * PAGE_SIZE;
+            db[at..at + page.len()].copy_from_slice(page);
+        }
+        db
+    }
+
+    fn text(value: &str) -> Value {
+        Value::Text(value.into())
+    }
+
+    fn credential(
+        provider: &str,
+        data: &str,
+        fields: impl IntoIterator<Item = Value>,
+    ) -> Vec<Value> {
+        let mut row = vec![Value::Null, text(provider), text("oauth"), text(data)];
+        row.extend(fields);
+        row
+    }
+
+    #[test]
+    fn fresh_encrypted_credentials_are_not_disabled_by_salt() {
+        let db = auth_db(
+            FRESH,
             vec![
-                row(1, "openrouter", Value::Integer(0)),
-                row(2, "anthropic", Value::Integer(0)),
-                row(3, "anthropic", Value::Integer(0)),
-                row(4, "xai", Value::Text("expired".into())),
+                credential("anthropic", "c2VhbGVk", [text("salt"), Value::Null]),
+                credential("anthropic", "{}", [Value::Null, text("expired")]),
+                credential("openai", "{}", [Value::Null, Value::Null]),
+                credential("old", "{}", [Value::Null, text("expired")]),
+                credential("disabled-integer", "{}", [text("salt"), Value::Integer(0)]),
             ],
         );
-        assert_eq!(read_signed_in(&db), ["anthropic", "openrouter"]);
+        assert_eq!(read_signed_in(&db), ["anthropic", "openai"]);
         assert!(read_signed_in(&make_db(&[(1, "a/b")])).is_empty());
+    }
+
+    #[test]
+    fn migrated_credentials_read_short_rows_and_legacy_disabled_flags() {
+        let db = auth_db(
+            MIGRATED,
+            vec![
+                credential("older", "{}", [Value::Null]),
+                credential("old-off", "{}", [text("expired")]),
+                credential(
+                    "off",
+                    "c2VhbGVk",
+                    [
+                        text("revoked"),
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
+                        text("salt"),
+                    ],
+                ),
+                credential(
+                    "newer",
+                    "c2VhbGVk",
+                    [
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
+                        Value::Null,
+                        text("salt"),
+                    ],
+                ),
+            ],
+        );
+        assert_eq!(read_signed_in(&db), ["newer", "older"]);
+        let db = auth_db(
+            "CREATE TABLE auth_credentials (id INTEGER, provider TEXT, credential_type TEXT, data TEXT, disabled INTEGER DEFAULT 0)",
+            vec![
+                credential("on", "{}", [Value::Integer(0)]),
+                credential("off", "{}", [Value::Integer(1)]),
+                credential("unset", "{}", []),
+            ],
+        );
+        assert_eq!(read_signed_in(&db), ["on", "unset"]);
+    }
+
+    #[test]
+    fn credential_overflow_reaches_a_cause_after_large_sealed_data() {
+        let sealed = "A".repeat(1200);
+        let mut db = auth_db(
+            FRESH,
+            vec![
+                credential("live", &sealed, [text("salt"), Value::Null]),
+                credential("dead", &sealed, [text("salt"), text("revoked")]),
+            ],
+        );
+        assert_eq!(read_signed_in(&db), ["live"]);
+        // Disconnect the first overflow page from the rest of that row.
+        put_u32(&mut db, 2 * PAGE_SIZE, 0);
+        assert!(read_signed_in(&db).is_empty());
+    }
+
+    #[test]
+    fn native_profile_database_precedes_a_custom_sessions_sibling() {
+        let tmp = crate::paths::testenv::scratch("native-agent-db");
+        let native = tmp.join("native");
+        let custom = tmp.join("custom");
+        for (dir, model) in [(&native, "p/native"), (&custom, "p/custom")] {
+            std::fs::create_dir(dir).unwrap();
+            std::fs::write(dir.join("agent.db"), make_db(&[(1, model)])).unwrap();
+        }
+        let root = custom.join("sessions");
+        let native_root = native.join("sessions");
+        assert_eq!(recent_model_keys(&root, Some(&native_root)), ["p/native"]);
+        std::fs::write(native.join("agent.db"), b"unreadable SQLite").unwrap();
+        assert!(recent_model_keys(&root, Some(&native_root)).is_empty());
+        std::fs::remove_file(native.join("agent.db")).unwrap();
+        assert_eq!(recent_model_keys(&root, Some(&native_root)), ["p/custom"]);
+        std::fs::remove_dir_all(tmp).unwrap();
     }
 
     #[test]

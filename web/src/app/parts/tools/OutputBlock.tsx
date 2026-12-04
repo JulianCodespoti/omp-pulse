@@ -48,6 +48,29 @@ function useRightClip(ref: RefObject<HTMLElement | null>, active: boolean): bool
   return clipped;
 }
 
+/** True while `ref` overflows vertically and is not scrolled to its bottom end. */
+function useBottomClip(ref: RefObject<HTMLElement | null>, active: boolean): boolean {
+  const [clipped, setClipped] = useState(false);
+  useEffect(() => {
+    const node = ref.current;
+    if (!node || !active) {
+      setClipped(false);
+      return;
+    }
+    const update = () => setClipped(node.scrollTop + node.clientHeight < node.scrollHeight - 2);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    if (node.firstElementChild) observer.observe(node.firstElementChild);
+    node.addEventListener("scroll", update, { passive: true });
+    return () => {
+      observer.disconnect();
+      node.removeEventListener("scroll", update);
+    };
+  }, [ref, active]);
+  return clipped;
+}
+
 export const SHOW_ALL =
   "relative mt-1 flex min-h-8 items-center self-start text-meta tabular-nums text-primary-text outline-none after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring";
 
@@ -131,8 +154,9 @@ export function OutputBlock({
 }) {
   const [wrap, setWrap] = useState(() => getAppearance().wrapCode);
   const well = useRef<HTMLDivElement>(null);
-  const clipped = useRightClip(well, !wrap && !!(text || command));
   const [showAll, setShowAll] = useState(false);
+  const clipped = useRightClip(well, !wrap && !!(text || command));
+  const bottomClipped = useBottomClip(well, !showAll && !!(text || command));
   const output = useMemo(() => parseBashOutput(text), [text]);
   const links = useMemo(() => sourceLinks ? searchSourceLinks(output.text) : [], [sourceLinks, output]);
   // The sheet is the full reader; only a pathological output is clamped, with "Show all".
@@ -147,7 +171,7 @@ export function OutputBlock({
     <div
       className={cn(
         "flex min-w-0 flex-col overflow-hidden rounded-lg border bg-surface-1",
-        failed ? "border-danger/35" : "border-hairline",
+        failed ? "border-danger/35" : "border-border-subtle",
       )}
       data-testid="tool-output"
     >
@@ -157,8 +181,8 @@ export function OutputBlock({
         copyText={text || command}
         copyLabel={text ? copyLabel : "Copy command"}
         className={cn(
-          "bg-surface-2 px-3 py-1",
-          hasContent && "border-b border-hairline",
+          "bg-surface-2/60 px-3 py-1",
+          hasContent && "border-b border-border-subtle",
         )}
       >
         {status}
@@ -166,34 +190,43 @@ export function OutputBlock({
       </DetailToolbar>
       {/* Nothing to read (an empty output): the toolbar alone carries the status. */}
       {!hasContent ? null : (
-        <div
-          ref={well}
-          role="region"
-          aria-label="Output"
-          tabIndex={0}
-          className={cn(
-            "min-w-0 max-w-full rounded-lg bg-surface-1 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            !wrap && "overflow-x-auto [overscroll-behavior-x:contain]",
-            // A line running past the right edge fades out there, so the clip reads as "scroll for more".
-            clipped && "[mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)]",
-          )}
-        >
-          {command ? (
-            <pre className={cn("m-0 font-mono text-code text-foreground", wrap ? "whitespace-pre-wrap break-all" : "min-w-max whitespace-pre", text && "mb-2.5 border-b border-hairline pb-2.5")} data-testid="tool-command">
-              <span aria-hidden className="select-none text-tertiary">$ </span>
-              {command}
-            </pre>
+        <div className="relative min-w-0">
+          <div
+            ref={well}
+            role="region"
+            aria-label="Output"
+            tabIndex={0}
+            className={cn(
+              "min-w-0 max-w-full rounded-lg bg-surface-1 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              !showAll && "max-h-[26rem] overflow-y-auto overscroll-contain",
+              !wrap && "overflow-x-auto [overscroll-behavior-x:contain]",
+              // A line running past the right edge fades out there, so the clip reads as "scroll for more".
+              clipped && "[mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)]",
+            )}
+          >
+            {command ? (
+              <pre className={cn("m-0 font-mono text-code text-foreground", wrap ? "whitespace-pre-wrap break-all" : "min-w-max whitespace-pre", text && "mb-2.5 border-b border-border-subtle pb-2.5")} data-testid="tool-command">
+                <span aria-hidden className="select-none text-tertiary">$ </span>
+                {command}
+              </pre>
+            ) : null}
+            {!text ? null : chunked ? (
+              <ExpandedChunks output={output} wrap={wrap} links={links} />
+            ) : failed ? (
+              <>
+                <BashOutputText output={output} end={Math.min(errorEnd, shownEnd)} wrap={wrap} className="text-danger" links={links} />
+                {errorEnd < shownEnd ? <BashOutputText output={output} start={errorEnd} end={shownEnd} wrap={wrap} links={links} /> : null}
+              </>
+            ) : (
+              <BashOutputText output={output} end={shownEnd} wrap={wrap} links={links} />
+            )}
+          </div>
+          {bottomClipped ? (
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-surface-1 to-transparent"
+            />
           ) : null}
-          {!text ? null : chunked ? (
-            <ExpandedChunks output={output} wrap={wrap} links={links} />
-          ) : failed ? (
-            <>
-              <BashOutputText output={output} end={Math.min(errorEnd, shownEnd)} wrap={wrap} className="text-danger" links={links} />
-              {errorEnd < shownEnd ? <BashOutputText output={output} start={errorEnd} end={shownEnd} wrap={wrap} links={links} /> : null}
-            </>
-          ) : (
-            <BashOutputText output={output} end={shownEnd} wrap={wrap} links={links} />
-          )}
         </div>
       )}
       {needsClamp ? (

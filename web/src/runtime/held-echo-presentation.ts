@@ -3,6 +3,20 @@ import type { QueuedPrompt } from "./offline-queue";
 import { turnOutcome } from "./receipt-outcome";
 import type { QueuedMessages } from "./omp-store";
 
+export function heldQueueCounts(queued: QueuedMessages): Map<string, number> {
+  const counts = new Map<string, number>();
+  const count = (items: readonly string[], ids: readonly string[] | undefined, start: number) => {
+    for (let index = start; index < items.length; index++) {
+      if (ids?.[index]?.startsWith("taken-")) continue;
+      const text = items[index]!.trim();
+      counts.set(text, (counts.get(text) ?? 0) + 1);
+    }
+  };
+  count(queued.steering, queued.steeringIds, queued.liveSteered ?? queued.steering.length);
+  count(queued.followUp, queued.followUpIds, 0);
+  return counts;
+}
+
 /**
  * Hide the optimistic `local:` echo of a message omp is still holding.
  *
@@ -17,8 +31,8 @@ import type { QueuedMessages } from "./omp-store";
  *
  * Echoes pair one-to-one, oldest first, with held occurrences of the same
  * trimmed text: an identical earlier message omp already delivered keeps its
- * bubble. The live-steered steering prefix omp reports is already with the
- * model, not held. A failed send never reached omp, so its echo (and Retry)
+ * bubble. The live-steered prefix and rows with a taken owner ID have left
+ * the queue. A failed send never reached omp, so its echo (and Retry)
  * stays even when an identical message is queued. Read-only render projection;
  * the store keeps the echo, so delivery still reconciles it as before.
  */
@@ -27,13 +41,8 @@ export function hideHeldEchoes(
   queued: QueuedMessages,
   outbox: readonly QueuedPrompt[],
 ): UiMessage[] {
-  const steering = queued.liveSteered ? queued.steering.slice(queued.liveSteered) : queued.steering;
-  if (steering.length === 0 && queued.followUp.length === 0) return messages;
-  const held = new Map<string, number>();
-  for (const text of [...steering, ...queued.followUp]) {
-    const key = text.trim();
-    if (key) held.set(key, (held.get(key) ?? 0) + 1);
-  }
+  if (queued.steering.length === 0 && queued.followUp.length === 0) return messages;
+  const held = heldQueueCounts(queued);
   if (held.size === 0) return messages;
   let failed: Set<string> | null = null;
   let filtered: UiMessage[] | null = null;

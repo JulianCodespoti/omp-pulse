@@ -98,6 +98,31 @@ test('child queue producer supplies stable exact IDs and removes/promotes only s
   await f.event('session_shutdown'); assert.equal(listener, undefined);
 });
 
+test('a dequeued follow-up loses editing authority before the child records its text', async () => {
+  const message = { role: 'user', content: 'Next prompt' };
+  let held = [message], delivering = [], changed;
+  const f = fixture({
+    agent: {
+      peekSteeringQueue: () => [],
+      peekFollowUpQueue: () => held,
+      peekLiveSteeredMessages: () => [],
+      peekDeliveringMessages: queue => queue === 'followUp' ? delivering : [],
+      replaceQueue(_queue, messages) { held = messages; },
+      onQueueChange(listener) { changed = listener; return () => { changed = undefined; }; },
+    },
+  });
+  await f.event('session_start');
+  const heldId = f.frames.at(-1).data.followUpIds[0];
+  held = [];
+  delivering = [message];
+  changed();
+  const taken = f.frames.at(-1).data;
+  assert.deepEqual(taken.followUp, ['Next prompt']);
+  assert.match(taken.followUpIds[0], /^taken-/);
+  assert.notEqual(taken.followUpIds[0], heldId);
+  assert.equal((await f.call('pulse-queue-remove', { queue: 'followUp', itemId: heldId })).removed, false);
+});
+
 test('removing a queued prompt also drops its model mention and chillax notices, not adjacent input', async () => {
   const earlier = { role: 'user', content: 'First prompt' };
   const later = { role: 'user', content: 'chillax and ask ^local/model' };

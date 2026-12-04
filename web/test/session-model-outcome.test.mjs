@@ -43,12 +43,14 @@ function Held({ children }) {
   const sessionModel = useSyncExternalStore(store.subscribe, () => store.getState().sessionModel);
   return children(sessionModel);
 }
+let pickerOpens = 0;
 const mounts = {
-  chip: () => h(Held, null, () => h(ModelChip, { store, sessionPath: PATH, fallbackModel: 'model-one', onOpenModelPicker() {}, onModelChanged() {} })),
+  chip: () => h(Held, null, () => h(ModelChip, { store, sessionPath: PATH, fallbackModel: 'model-one', onOpenModelPicker() { pickerOpens++; }, onModelChanged() {} })),
   picker: () => h(Held, null, (sessionModel) => h(ModelPicker, { open: true, onOpenChange() {}, sessionPath: PATH, sessionModelHint: sessionModel, onStateChanged })),
   settings: () => h(Held, null, (sessionModel) => h(SessionSettingsSheet, { open: true, onOpenChange() {}, sessionPath: PATH, sessionModelHint: sessionModel, onStateChanged })),
 };
-window.fixture = { act, reads, writes, states, store, mount(kind) {
+window.fixture = { act, reads, writes, states, store, getPickerOpens: () => pickerOpens, mount(kind) {
+  pickerOpens = 0;
   const root = createRoot(document.getElementById('root'));
   root.render(mounts[kind]());
   return { unmount: () => root.unmount() };
@@ -246,41 +248,19 @@ test('settings sheet: a model row without a held model shows what the session re
   assert.ok(row.includes('Model Two') && row.includes('Thinking high'));
 });
 
-test('chip: a model switch settles on the owner’s report and the chip never shows the predicted level', async (t) => {
+test('chip: tapping opens the unified model picker directly and reflects store model/level changes', async (t) => {
   const f = await fixture(t, 'chip', ONE);
-  await f.click('[data-testid="composer-model"]');
-  await f.settle();
-  await f.click('[data-testid="composer-model-option"][data-model="model-two"]');
-  assert.equal(f.writes[0].method, 'setModel');
-  await f.ack(0);
-  assert.equal(f.reads.length, 1, 'the acknowledgement is verified against the owner');
-  // The chip draws the effort as its own span, so the separator spacing is layout, not text.
   const chip = () => f.$('[data-testid="composer-model"]').textContent.replace(/\s*·\s*/, ' · ');
-  assert.equal(chip(), 'Model One · Low', 'nothing is claimed before the owner answers');
-  await f.answerRead(0, owner('model-two', 'low'));
-  assert.equal(chip(), 'Model Two · Low');
-  assert.equal(f.$('[data-testid="composer-model"]').getAttribute('data-level'), 'low');
-});
-
-test('chip: switching to a model without thinking leaves no level from the old model on the chip', async (t) => {
-  const f = await fixture(t, 'chip', { ...ONE, thinkingLevel: 'high', effectiveThinkingLevel: 'high' });
+  assert.equal(chip(), 'Model One · Low');
+  assert.equal(f.w.fixture.getPickerOpens(), 0);
   await f.click('[data-testid="composer-model"]');
-  await f.settle();
-  await f.click('[data-testid="composer-model-option"][data-model="plain"]');
-  await f.ack(0);
-  await f.failRead(0);
-  assert.equal(f.$('[data-testid="composer-model"]').textContent, 'Plain');
-});
-
-test('chip: a clamped thinking level shows the clamped level', async (t) => {
-  const f = await fixture(t, 'chip', ONE);
-  await f.click('[data-testid="composer-model"]');
-  await f.settle();
-  await f.click('[data-testid="composer-thinking-option"][data-value="max"]');
-  assert.equal(f.writes[0].method, 'setThinkingLevel');
-  await f.ack(0);
-  await f.answerRead(0, owner('model-one', 'high'));
+  assert.equal(f.w.fixture.getPickerOpens(), 1, 'composer chip opens the unified ModelPicker sheet directly');
+  assert.equal(f.$('[data-testid="composer-model-menu"]'), null, 'no intermediate 5-model popover');
+  await f.act(async () => { f.store.getState().setSessionModel({ model: 'model-two', provider: 'p', thinkingLevel: 'high' }); });
+  assert.equal(chip(), 'Model Two · High');
   assert.equal(f.$('[data-testid="composer-model"]').getAttribute('data-level'), 'high');
+  await f.act(async () => { f.store.getState().setSessionModel({ model: 'plain', provider: 'p', thinkingLevel: '' }); });
+  assert.equal(f.$('[data-testid="composer-model"]').textContent, 'Plain');
 });
 
 test('store: the previous model’s effective effort does not outlive a model switch', async (t) => {
