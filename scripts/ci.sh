@@ -90,6 +90,9 @@ step() {
     echo "FAIL  $((SECONDS - start))s"
     fail=$((fail + 1))
     failed+=("$name")
+    if [ "$name" = "web unit tests" ]; then
+      printf '%s\n' "$out" | grep -A 24 '^not ok ' || true
+    fi
     echo "$out" | tail -12 | sed 's/^/    /'
   fi
 }
