@@ -19,6 +19,8 @@ import { BottomSheet, SheetLoading } from "@/app/ui/Sheet";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import { isSessionResource } from "@/app/parts/SessionResources";
+import { SvgPreview } from "@/app/parts/SvgPreview";
+import { Segmented } from "@/app/ui/Segmented";
 
 import { formatBytes } from "./format";
 
@@ -54,6 +56,7 @@ const LANGUAGE_NAME: Record<string, string> = {
   yml: "YAML",
   css: "CSS",
   html: "HTML",
+  svg: "SVG",
   kt: "Kotlin",
   java: "Java",
   txt: "Text",
@@ -79,6 +82,7 @@ const EXTENSION_GRAMMAR = new Map<string, BundledLanguage>([
   ["yaml", "yaml"], ["yml", "yaml"],
   ["css", "css"],
   ["html", "html"], ["htm", "html"],
+  ["svg", "html"],
   ["md", "markdown"], ["markdown", "markdown"],
   ["diff", "diff"], ["patch", "diff"],
 ]);
@@ -153,6 +157,48 @@ function FileCode({ content, language }: { content: string; language: BundledLan
         ))}
       </code>
     </pre>
+  );
+}
+
+const SVG_VIEWS = [
+  { value: "preview", label: "Preview" },
+  { value: "source", label: "Source" },
+] as const;
+
+/**
+ * An .svg file: its picture first, the markup one tap away. Always an image
+ * (see SvgPreview), never inline markup. A file that cannot be drawn says why
+ * and shows the text instead; a truncated one is never drawn from its prefix.
+ */
+function SvgFileView({ name, content, truncated }: { name: string; content: string; truncated: boolean }) {
+  const [view, setView] = useState<"preview" | "source">("preview");
+  const source = <FileCode content={content} language={EXTENSION_GRAMMAR.get("svg") ?? null} />;
+  return (
+    <div className="space-y-3">
+      <Segmented
+        size="compact"
+        aria-label="SVG view"
+        options={SVG_VIEWS}
+        value={view}
+        onChange={setView}
+        className="w-48"
+        testId="file-svg-toggle"
+      />
+      {view === "preview" ? (
+        <SvgPreview
+          source={content}
+          alt={name}
+          truncated={truncated}
+          testId="file-svg-preview"
+          fallback={(message) => (
+            <>
+              <Notice tone="warning" testId="file-svg-unavailable">{message}</Notice>
+              {source}
+            </>
+          )}
+        />
+      ) : source}
+    </div>
   );
 }
 
@@ -529,7 +575,9 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
         {/* The file as text, never through markdown: a file that contains a
             ``` fence would otherwise break out and render as prose. Soft-wrapped
             so nothing is cut off at the right edge of a phone. */}
-        <FileCode content={data.content ?? ""} language={EXTENSION_GRAMMAR.get(ext) ?? null} />
+        {ext === "svg"
+          ? <SvgFileView name={fileName} content={data.content ?? ""} truncated={data.truncated} />
+          : <FileCode content={data.content ?? ""} language={EXTENSION_GRAMMAR.get(ext) ?? null} />}
         {data.truncated ? (
           <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-meta text-muted-foreground">
             <span>Showing the first 1 MB</span>

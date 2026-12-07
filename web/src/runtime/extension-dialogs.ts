@@ -58,6 +58,21 @@ export interface ExtensionDialogOption {
   preview?: string;
 }
 
+/**
+ * A picture the question carries. `svg` is document text to draw only as an
+ * image; `label` is literal text, never markup or a link.
+ */
+export interface ExtensionAskSvgBlock {
+  type: "svg";
+  svg: string;
+  label: string;
+}
+
+/** Blocks past these bounds, and block types this client does not know, are ignored. */
+const MAX_ASK_BLOCKS = 4;
+const MAX_ASK_SVG_CHARS = 262_144;
+const MAX_ASK_LABEL_CHARS = 200;
+
 export interface ExtensionAskQuestion {
   id: string;
   question: string;
@@ -66,6 +81,8 @@ export interface ExtensionAskQuestion {
   multi: boolean;
   /** Index into `options` the agent recommends. */
   recommended?: number;
+  /** Typed pictures for the question; absent on older daemons and plain asks. */
+  blocks?: ExtensionAskSvgBlock[];
   /** Native form controls projected by the daemon; absent on older asks. */
   form?: {
     required: boolean;
@@ -182,6 +199,20 @@ function parseFormQuestion(raw: unknown, options: readonly ExtensionDialogOption
   };
 }
 
+function parseBlocks(raw: unknown): ExtensionAskSvgBlock[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: ExtensionAskSvgBlock[] = [];
+  for (const entry of raw) {
+    if (out.length >= MAX_ASK_BLOCKS) break;
+    const block = record(entry);
+    const svg = text(block?.svg);
+    if (block?.type !== "svg" || !svg?.trim() || svg.length > MAX_ASK_SVG_CHARS) continue;
+    const label = (text(block.label) ?? "").replace(/\s+/g, " ").trim().slice(0, MAX_ASK_LABEL_CHARS);
+    out.push({ type: "svg", svg, label });
+  }
+  return out.length ? out : undefined;
+}
+
 function parseQuestions(raw: unknown): ExtensionAskQuestion[] {
   if (!Array.isArray(raw)) return [];
   const out: ExtensionAskQuestion[] = [];
@@ -196,6 +227,7 @@ function parseQuestions(raw: unknown): ExtensionAskQuestion[] {
     const header = text(obj.header)?.trim();
     const multi = obj.multi === true;
     const form = parseFormQuestion(obj.form, options, multi);
+    const blocks = parseBlocks(obj.blocks);
     out.push({
       id,
       question,
@@ -203,6 +235,7 @@ function parseQuestions(raw: unknown): ExtensionAskQuestion[] {
       options,
       multi,
       ...(recommended !== undefined ? { recommended } : {}),
+      ...(blocks ? { blocks } : {}),
       ...(form ? { form } : {}),
     });
   }

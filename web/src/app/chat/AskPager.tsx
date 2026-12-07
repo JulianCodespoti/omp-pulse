@@ -10,6 +10,7 @@ import { cn } from "@/lib/utils";
 import { askAnswerSummary, askCustomText, askPickedOptions, askQuestionNeedsAnswer, type AskDraft, type ExtensionAskQuestion } from "../../runtime/extension-dialogs";
 import { Chip } from "../ui/Chip";
 import { LinkedText } from "../ui/LinkedText";
+import { AskBlocks } from "./AskBlocks";
 import { ChoiceMark, OptionPreview, fieldClass, rowClass } from "./choice-parts";
 
 export interface AskPagerProps {
@@ -148,6 +149,7 @@ export function AskPager({ questions, draft, page, busy, onPage, onToggle, onCus
                 <p className="whitespace-pre-wrap text-body font-medium text-foreground break-words [overflow-wrap:anywhere]">
                   {question.form ? question.question : <LinkedText text={question.question} />}
                 </p>
+                <AskBlocks blocks={question.blocks} />
                 {question.multi && (!question.form || question.options.length > 0) ? (
                   <p className="text-meta text-muted-foreground">{question.form?.required ? "Pick at least one" : "Pick any, or submit none"}</p>
                 ) : null}

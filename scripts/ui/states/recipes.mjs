@@ -28,7 +28,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
-import { CLOCK, gradientPng } from "./fixtures.mjs";
+import { CAPTURE_SVG, CLOCK, gradientPng } from "./fixtures.mjs";
 
 const MAIN = "Fix double retries";
 const PARTS = "Capture: part variants";
@@ -610,6 +610,14 @@ export const RECIPES = [
   { id: "chat-markdown-coloured", group: "Conversation", title: "Coloured markdown: heading, bold, inline code, table",
     setup: (env) => ({ hash: env.chatHash(MAIN), storage: { "omp-appearance": JSON.stringify({ colourMarkdown: true }) } }),
     run: async (ui) => { await ui.chat(); await ui.scroll(".chat-scroll", 0); await ui.text("What I found"); await ui.revealText("What I found"); } },
+  { id: "chat-markdown-svg", group: "Conversation", title: "A closed ```svg fence previews; an open one stays source",
+    setup: (env) => ({ hash: env.chatHash(MAIN) }),
+    run: async (ui) => {
+      await ui.chat(); await ui.socket("chat");
+      await ui.frames("chat", streamingFrames([{ type: "text", text: `The flow:\n\n\`\`\`svg\n${CAPTURE_SVG}\`\`\`\n\nAnd the next one, still arriving:\n\n\`\`\`svg\n<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">` }]));
+      await ui.el("[data-testid='svg-fence-preview'] img");
+      await ui.page.waitForFunction(() => document.querySelector("[data-testid='svg-fence-preview'] img")?.naturalWidth > 0);
+    } },
   { id: "chat-daylight-light", group: "Conversation", title: "Daylight Light theme: chat, header pills, bubbles, composer",
     setup: (env) => ({ hash: env.chatHash("tsconfig"), storage: { "omp-appearance": JSON.stringify({ background: "light" }) } }),
     run: async (ui) => { await ui.chat(); } },
@@ -1059,6 +1067,12 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.clickText("README.md", { within: "[data-testid='files-tab']", exact: true }); await ui.el("[data-testid='file-edit']"); } },
   { id: "file-editor", group: "Session sheets", title: "File editor", setup: (env) => ({ hash: env.chatHash(MAIN) }),
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.clickText("README.md", { within: "[data-testid='files-tab']", exact: true }); await ui.click("[data-testid='file-edit']"); await ui.el("[data-testid='file-editor']"); } },
+  { id: "file-viewer-svg", group: "Session sheets", title: "File viewer: an .svg as a picture", setup: (env) => ({ hash: env.chatHash(MAIN) }),
+    run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.clickText("retry-flow.svg", { within: "[data-testid='files-tab']", exact: true }); await ui.el("[data-testid='file-svg-preview'] img"); await ui.page.waitForFunction(() => document.querySelector("[data-testid='file-svg-preview'] img")?.naturalWidth > 0); } },
+  { id: "file-viewer-svg-source", group: "Session sheets", title: "File viewer: an .svg's source", setup: (env) => ({ hash: env.chatHash(MAIN) }),
+    run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.clickText("retry-flow.svg", { within: "[data-testid='files-tab']", exact: true }); await ui.el("[data-testid='file-svg-toggle']"); await ui.click("[data-testid='file-svg-toggle'] [data-value='source']"); await ui.el("[data-testid='file-content']"); } },
+  { id: "file-viewer-svg-broken", group: "Session sheets", title: "File viewer: a malformed .svg falls back to its text", setup: (env) => ({ hash: env.chatHash(MAIN) }),
+    run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.clickText("broken.svg", { within: "[data-testid='files-tab']", exact: true }); await ui.el("[data-testid='file-svg-unavailable']"); } },
   { id: "agents-sheet", group: "Session sheets", title: "Agents tab", setup: (env) => ({ hash: env.chatHash(MAIN) }),
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "agents"); await ui.el("[data-testid='agents-tab']"); } },
   { id: "timeline-sheet", group: "Session sheets", title: "Tasks tab: timeline", setup: (env) => ({ hash: env.chatHash(MAIN) }),

@@ -92,6 +92,9 @@ const user = (text, mins = 2) => ({ type: "message", timestamp: at(mins), messag
 const assistant = (content, extra = {}, mins = 1) => ({ type: "message", timestamp: at(mins), message: { role: "assistant", content, ...extra } });
 const result = (callId, text, isError = false) => ({ type: "message", timestamp: at(0), message: { role: "toolResult", toolCallId: callId, isError, content: [{ type: "text", text }] } });
 
+/** A small retry-flow diagram: two boxes and an arrow, no text, so no font reaches the baseline. */
+export const CAPTURE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="240" height="96" viewBox="0 0 240 96"><rect x="12" y="24" width="72" height="48" rx="8" fill="#e8eefc" stroke="#3b5bdb" stroke-width="3"/><rect x="156" y="24" width="72" height="48" rx="8" fill="#e6f7ec" stroke="#2b8a3e" stroke-width="3"/><path d="M92 48h56m-12-10 12 10-12 10" fill="none" stroke="#495057" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>\n';
+
 function seedExtras(sessionsRoot) {
   // Files for the Files sheet / viewer / editor, in the main fixture's cwd.
   const payments = `${SANDBOX}/payments`;
@@ -103,6 +106,9 @@ function seedExtras(sessionsRoot) {
     "package.json": '{\n  "name": "payments",\n  "private": true\n}\n',
     "src/payments/pool.ts": 'import { Pool } from "undici";\n\nexport const pool = new Pool(origin, {\n  connections: 32,\n  retry: 0,\n});\n',
     "src/payments/policy.ts": "export function shouldRetry(status: number): boolean {\n  return status === 429 || status >= 500;\n}\n",
+    // The SVG viewer's states: a drawing, and one cut off mid-tag.
+    "retry-flow.svg": CAPTURE_SVG,
+    "broken.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="60"',
   };
   const when = new Date(CLOCK - 30 * 60_000);
   for (const [name, content] of Object.entries(files)) {
