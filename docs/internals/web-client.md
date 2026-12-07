@@ -487,6 +487,11 @@ any image the agent posted itself. Every other screenshot renders with its step 
 the run is expanded, so each photo appears exactly once. Inline and step screenshots
 are capped at `min(66%, 16rem)` wide.
 
+SVG diagrams are images, not part of the app document. A complete `svg` code
+fence or SVG file can be previewed without interpreting raw HTML in a reply.
+Streaming fences and partial file reads stay source-only. Computer-path
+Markdown images still require that exact image path in the session transcript.
+
 Generated-image results are not deduplicated as screenshots: every call retains
 its own ordered image slots, even when two calls return identical bytes. Unavailable
 slots stay visible. Inline retention is bounded to 8 MiB per image and 16 MiB per

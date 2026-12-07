@@ -395,4 +395,28 @@ mod tests {
         assert_eq!(dialogs.open(&nameless, 0), None);
         assert!(dialogs.is_empty());
     }
+
+    #[test]
+    fn a_forms_svg_reaches_the_phone_as_a_typed_block_and_replays_with_it() {
+        let svg = r#"<svg viewBox="0 0 4 4" aria-label="Plan"><rect width="2" height="2"/></svg>"#;
+        let request = json!({
+            "type": "extension_ui_request", "id": "d1", "method": "form",
+            "html": format!(r#"<form>{svg}<label>Region <input name="r"></label>
+                <label>Notes <input name="n"></label></form>"#),
+        });
+        let mut dialogs = Dialogs::default();
+        let shown = dialogs.open(&request, 0).expect("offered");
+        let questions = shown["questions"].as_array().expect("questions");
+        assert_eq!(
+            questions[0]["blocks"],
+            json!([{"type": "svg", "svg": svg, "label": "Plan"}])
+        );
+        assert!(questions[1].get("blocks").is_none());
+        let wire = shown.to_string();
+        assert!(!wire.contains("<form") && !wire.contains("<input"));
+        assert_eq!(
+            dialogs.stored()[0]["questions"][0]["blocks"],
+            questions[0]["blocks"]
+        );
+    }
 }

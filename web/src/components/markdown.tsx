@@ -15,6 +15,7 @@ import { PathChip } from "@/app/parts/PathChip";
 import { ImagePart } from "@/app/parts/ImagePart";
 import { MagicKeywordText, useMagicKeywordSource } from "@/app/parts/MagicKeywordText";
 import { isSessionResource, SessionResourceLink } from "@/app/parts/SessionResources";
+import { isSvgFence, SvgFence } from "@/app/parts/SvgFence";
 import type { CodeHighlighterPlugin as CodePlugin } from "@streamdown/code";
 import type * as MathModule from "./math-plugin";
 import type { Element as HastElement, Root, RootContent } from "hast";
@@ -576,13 +577,11 @@ function PlainFallback({
         if (part.startsWith("```")) {
           const inner = part.slice(3, -3);
           const nl = inner.indexOf("\n");
-          return (
-            <PlainCodeBlock
-              key={idx}
-              code={nl !== -1 ? inner.slice(nl + 1) : inner}
-              language={nl !== -1 ? fenceLanguage(inner.slice(0, nl)) : ""}
-            />
-          );
+          const code = nl !== -1 ? inner.slice(nl + 1) : inner;
+          const language = nl !== -1 ? fenceLanguage(inner.slice(0, nl)) : "";
+          // A closed svg fence shows its picture; the open one is `fence`, below.
+          if (isSvgFence(language)) return <SvgFence key={idx} code={code}><PlainCodeBlock code={code} language={language} /></SvgFence>;
+          return <PlainCodeBlock key={idx} code={code} language={language} />;
         }
         if (!part.trim()) return null;
         // Keep the prose rhythm without a markdown parser.
@@ -833,7 +832,8 @@ async function buildHeavyMarkdown() {
     const { className, children: code } = children.props;
     const language = typeof className === "string" ? (/language-(\S+)/.exec(className)?.[1] ?? "") : "";
     if (typeof code === "string" && isUnifiedDiff(language, code)) return <DiffCodeBlock code={code} />;
-    return React.cloneElement(children as React.ReactElement<Record<string, unknown>>, { "data-block": "true" });
+    const block = React.cloneElement(children as React.ReactElement<Record<string, unknown>>, { "data-block": "true" });
+    return isSvgFence(language) && typeof code === "string" ? <SvgFence code={code}>{block}</SvgFence> : block;
   }
 
   function ProgressiveBlock(props: React.ComponentProps<typeof Block>) {

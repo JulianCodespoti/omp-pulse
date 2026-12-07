@@ -53,12 +53,12 @@ Last verified: 2026-12-07
 | `omp/child/teardown.rs` | 304 | Teardown helpers: killing and gracefully terminating children, submitting signals, and recording how a child exited. |
 | `omp/desktop.rs` | 1408 | Desktop link: every interactive omp on this machine dials the daemon and streams its OWN agent events here. |
 | `omp/desktop/agents.rs` | 404 | A linked desktop omp's subagents, as a phone lists, reads and talks to them. |
-| `omp/desktop/dialogs.rs` | 398 | Dialogs a desktop omp's terminal is showing, as the phone sees and answers them. |
+| `omp/desktop/dialogs.rs` | 422 | Dialogs a desktop omp's terminal is showing, as the phone sees and answers them. |
 | `omp/desktop/endpoint.rs` | 220 | The loopback listener desktop omps dial, and the file that tells them where it is. |
 | `omp/desktop/install.rs` | 349 | Installing the desktop link extension into omp's agent directory, and the private-file helpers the link endpoint shares with it. |
 | `omp/desktop/rpc.rs` | 599 | Requests to a linked desktop omp, answered over its link socket. |
 | `omp/desktop/stream.rs` | 274 | Rebuilding the streaming assistant message from the owner's deltas. |
-| `omp/form_dialog.rs` | 90 | Translate omp's native HTML dialogs to the phone's existing question sheet and map checked answers back to values keyed by form control name. |
+| `omp/form_dialog.rs` | 99 | Translate omp's native HTML dialogs to the phone's existing question sheet and map checked answers back to values keyed by form control name. |
 | `omp/ui_dialog.rs` | 874 | Store blocking omp dialogs and validate phone answers before either an RPC child or a desktop link sees them. |
 | `omp/ui_feedback.rs` | 301 | Nonblocking extension feedback, independent of pending dialogs and turn state. |
 | `paths.rs` | 1179 | Platform-aware paths. |
@@ -81,14 +81,14 @@ Last verified: 2026-12-07
 | `server/http/desktop.rs` | 73 | Desktop handoff endpoints: opening a conversation in a laptop terminal tab or closing an idle desktop owner through its link. |
 | `server/http/dialog.rs` | 209 | Pending dialogs: which sessions wait for an answer, and answering one from the phone. |
 | `server/http/export.rs` | 261 | Session export: omp writes an HTML export into a daemon-named file that is served once and unlinked, and a sweeper removes leftovers. |
-| `server/http/files.rs` | 778 | Confined project-file and read-only session-resource endpoints: listing, search, changes, browsing, previews, raw downloads and project-file saves. |
+| `server/http/files.rs` | 780 | Confined project-file and read-only session-resource endpoints: listing, search, changes, browsing, previews, raw downloads and project-file saves. |
 | `server/http/files/file_io.rs` | 53 | Bounded blocking work for project-file previews and saves. |
 | `server/http/files/file_search.rs` | 304 | Ignore-aware, bounded project-file suggestions for composer `@` mentions. |
 | `server/http/files/file_write.rs` | 187 | Serialised conditional project saves with same-directory staged replacement. |
 | `server/http/files/internal_resource.rs` | 266 | Native OMP resources, deliberately confined to the originating journal. |
 | `server/http/history.rs` | 718 | Read-side session endpoints: the listing, the command catalogue, history pages, turns, subagents, transcripts and the conversation tree. |
 | `server/http/local_direct.rs` | 195 | Loopback-direct requests: a client on this machine talking straight to the daemon gets identity bodies and no raw-deflate socket frames. |
-| `server/http/media.rs` | 189 | Media endpoints: image blobs from omp's blob store and speech-to-text for the dictation button. |
+| `server/http/media.rs` | 209 | Media endpoints: image blobs from omp's blob store and speech-to-text for the dictation button. |
 | `server/http/notify.rs` | 366 | Web-push subscription endpoints and the SSE notify stream. |
 | `server/http/omp_admin.rs` | 465 | Control/Admin HTTP boundary for omp settings, catalogue, jobs and MCP. |
 | `server/http/ownership.rs` | 122 | Per-write ownership routing: the cached terminal-owner verdict and `write_path`. |
@@ -118,7 +118,8 @@ Last verified: 2026-12-07
 | `sessions/index/page.rs` | 1038 | Serving a listing query: catalogue order, cursors, filters, authority projection, page selection and the serialized payload with project summaries. |
 | `sessions/index/scan.rs` | 618 | The full scan behind a refresh: the directory walk, ONE `/proc` ownership sweep, the enrichment of every row and the total-order sort. |
 | `sessions/jsonl.rs` | 445 | Pure synchronous session-file scanning: header parsing, forward/backward history reads, session listing. |
-| `sessions/jsonl/ask_form.rs` | 1603 | Questions out of an `ask` call's `html` form, and the form data an answer to them submits. |
+| `sessions/jsonl/ask_form.rs` | 1828 | Questions out of an `ask` call's `html` form, and the form data an answer to them submits. |
+| `sessions/jsonl/ask_form/svg.rs` | 209 | SVG pictures in an `ask` form, as the typed image blocks a question carries to the phone. |
 | `sessions/jsonl/listing.rs` | 420 | Session listing: walking the sessions root, with a header memo validated by each file's (mtime, length) so a refresh only re-reads changed files. |
 | `sessions/jsonl/page.rs` | 835 | Paged history and bounded transcript-tail reads. |
 | `sessions/jsonl/refile.rs` | 669 | Per-project session directories and the startup refile that moves sessions stranded in the sessions root into their project's directory. |
@@ -136,7 +137,7 @@ Last verified: 2026-12-07
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1012 | Shared types for the omp-pulse daemon. |
 
-Totals: 127 module files, 73588 lines (test-only files excluded).
+Totals: 128 module files, 74077 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

@@ -452,7 +452,7 @@ fn raw_sync(state: &AppState, q: FilesQuery) -> Response {
         axum::http::header::CACHE_CONTROL,
         "private, no-store".parse().unwrap(),
     );
-    res
+    protect_svg(res, mime)
 }
 /// An image the agent embedded by its absolute path on this computer, e.g.
 /// `![After](/tmp/omp-image-15c0.webp)`. The phone cannot fetch a computer
@@ -516,7 +516,7 @@ fn session_image_sync(state: &AppState, q: FilesQuery) -> Response {
         axum::http::header::CACHE_CONTROL,
         axum::http::HeaderValue::from_static("private, no-store"),
     );
-    res
+    protect_svg(res, mime)
 }
 
 fn image_mime(path: &str) -> Option<&'static str> {
@@ -529,6 +529,7 @@ fn image_mime(path: &str) -> Option<&'static str> {
         "jpg" | "jpeg" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
+        "svg" => "image/svg+xml",
         _ => return None,
     })
 }
@@ -561,6 +562,7 @@ mod session_image_tests {
         // A prefix of an embedded path, or a path that is only mentioned, is not embedded.
         assert!(!embeds_image(transcript, "/tmp/omp-image-15c"));
         assert!(!embeds_image(br#"{"text":"see /tmp/x.png"}"#, "/tmp/x.png"));
+        assert_eq!(image_mime("/tmp/drawing.SVG"), Some("image/svg+xml"));
         assert!(image_mime("/tmp/a.WEBP").is_some() && image_mime("/etc/passwd").is_none());
     }
 }
@@ -644,7 +646,7 @@ fn raw_public_sync(state: &AppState, q: RawQuery) -> Response {
         axum::http::header::CACHE_CONTROL,
         "private, no-store".parse().unwrap(),
     );
-    res
+    protect_svg(res, mime)
 }
 
 fn raw_resource(session: &FsPath, uri: &str) -> Response {
