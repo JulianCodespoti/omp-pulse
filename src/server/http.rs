@@ -53,6 +53,7 @@ mod providers;
 mod queue_recovery;
 mod receipts;
 mod rpc;
+mod saved_image;
 mod search;
 mod socket;
 mod status;
@@ -72,6 +73,7 @@ use plugins::*;
 use prompt::*;
 use receipts::*;
 use rpc::*;
+use saved_image::*;
 use search::*;
 use socket::*;
 use status::*;
@@ -142,6 +144,8 @@ pub struct AppState {
     /// needs the real address to offer, and the app used to carry a HARDCODED
     /// tailnet URL that was wrong on every other machine.
     pub https_origin: Option<String>,
+    /// Operator-approved, explicitly saved copies of remote conversation images.
+    pub saved_images: Arc<crate::server::saved_images::SavedImages>,
 }
 
 // Snippets and the listing payload now live in `crate::sessions::index`:
@@ -686,6 +690,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/raw", get(raw))
         .route("/image", get(session_image))
+        .route(
+            "/saved-image",
+            get(saved_image_get)
+                .post(saved_image_import)
+                // {session, url}: a few KiB at most.
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         .route("/open", post(open))
         .route("/prewarm", post(prewarm))
         .route(

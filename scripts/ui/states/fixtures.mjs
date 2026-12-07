@@ -160,6 +160,14 @@ function seedExtras(sessionsRoot) {
       { type: "image", data: gradientPng(), mimeType: "image/png" },
     ]),
   ], 35);
+
+  const review = `${SANDBOX}/design-review`;
+  mkdirSync(`${review}/ui-audit-captures`, { recursive: true });
+  writeFileSync(`${review}/ui-audit-captures/screen-dark.png`, Buffer.from(gradientPng(), "base64"));
+  write(sessionsRoot, "-Capture-review", "Capture: workspace image embed", review, [
+    user("Show me the new colour palette."),
+    assistant([{ type: "text", text: '### Design review\n\n<img src="ui-audit-captures/screen-dark.png" alt="Proposed colour palette" width="340">\n\nThe same image is available in the project.' }]),
+  ], 70);
 }
 
 async function listing(base, token) {
@@ -172,7 +180,7 @@ async function listing(base, token) {
 export async function seedFixtures({ base, token, sessionsRoot }) {
   execFileSync(process.execPath, [resolve(ROOT, "e2e/lib/ux-fixture.mjs"), sessionsRoot], { stdio: "ignore" });
   seedExtras(sessionsRoot);
-  const expected = ["Fix double retries", "Capture: empty conversation", "Capture: part variants", "Capture: very long reply", "Capture: image reply", "scratch"];
+  const expected = ["Fix double retries", "Capture: empty conversation", "Capture: part variants", "Capture: very long reply", "Capture: image reply", "Capture: workspace image embed", "scratch"];
   for (let i = 0; i < 100; i++) {
     const rows = await listing(base, token);
     if (expected.every((t) => rows.some((r) => (r.title ?? "").includes(t)))) return rows;

@@ -11,6 +11,7 @@ import { ClipboardAttempt } from "@/platform/clipboard";
 import { prefersReducedMotion, useAppearance } from "@/platform/appearance";
 import { groupMarkdownBlocks } from "./markdown-blocks";
 import { createLiveMarkdownBuffer, type OpenFence } from "./markdown-stream-buffer";
+import { IMAGE_HINT_RE, isComputerImagePath, isHttpsImage, remarkHtmlImages, plainMayPromoteImages, splitLineImages, type ImageSegment } from "./markdown-images";
 import { PathChip } from "@/app/parts/PathChip";
 import { ImagePart } from "@/app/parts/ImagePart";
 import { MagicKeywordText, useMagicKeywordSource } from "@/app/parts/MagicKeywordText";
@@ -401,9 +402,18 @@ function MarkdownImage(props: {
   node?: unknown;
   [key: string]: unknown;
 }): React.ReactNode {
-  const { src, alt } = props;
+  const { src, alt, width } = props;
   if (typeof src !== "string" || src === "") return null;
-  return <ImagePart src={src} alt={alt} mimeType="" />;
+  // Only an integer the reply's own `<img width>` carried; nothing else is passed on.
+  const columns = Number(width);
+  return (
+    <ImagePart
+      src={src}
+      alt={alt}
+      mimeType=""
+      {...(Number.isInteger(columns) && columns >= 1 && columns <= 4096 ? { width: columns } : {})}
+    />
+  );
 }
 MarkdownImage.displayName = "MarkdownImage";
 function makePathChipComponents(onOpenPath?: (path: string) => void, readableTables = false) {
@@ -552,21 +562,33 @@ function PlainCodeBlock({ code, language, live = false }: { code: string; langua
   );
 }
 
+// A plain paint that the rich layer is about to replace (Suspense, a pending
+// code plugin) must not start a second read of the same picture: the swap
+// remounts it. It names the picture by its alt text instead; a terminal plain
+// paint (the rich layer failed) shows the real image.
+function PlainImage({ image, transient }: { image: Exclude<ImageSegment, string>; transient: boolean }) {
+  if (transient) return image.alt ? <span className="text-muted-foreground">{image.alt}</span> : null;
+  return <MarkdownImage src={image.src} alt={image.alt} width={image.width} />;
+}
+
 function PlainFallback({
   children,
   className,
   onOpenPath,
   fence,
+  transient = false,
 }: {
   children: string;
   className?: string;
   onOpenPath?: (path: string) => void;
   fence?: OpenFence | null;
+  /** The rich layer will replace this paint; see PlainImage. */
+  transient?: boolean;
 }) {
   const keywordSource = useMagicKeywordSource();
   const source = keywordSource ?? children;
   let sourceCursor = Math.max(0, source.indexOf(children));
-  const fenceRe = /(```[\s\S]*?```)/g;
+  const fenceRe = /(```[\s\S]*?```|~~~[\s\S]*?~~~)/g;
   const parts = children.split(fenceRe);
   return (
     <div className={className}>
@@ -574,7 +596,7 @@ function PlainFallback({
         const partStart = source.indexOf(part, sourceCursor);
         sourceCursor = Math.max(sourceCursor, partStart + part.length);
         let lineCursor = partStart;
-        if (part.startsWith("```")) {
+        if (part.startsWith("```") || part.startsWith("~~~")) {
           const inner = part.slice(3, -3);
           const nl = inner.indexOf("\n");
           const code = nl !== -1 ? inner.slice(nl + 1) : inner;
@@ -588,11 +610,30 @@ function PlainFallback({
         return part.split(/\n{2,}/).map((para, j) => {
           if (!para.trim()) return null;
           const lines = para.split("\n");
+          const promote = plainMayPromoteImages(para);
           return (
             <p key={`${idx}-${j}`} className="my-3">
               {lines.map((line, k) => {
                 const offset = source.indexOf(line, Math.max(0, lineCursor));
                 lineCursor = offset + line.length;
+                // Pictures first (cheap gate inside); the text between them still gets chips.
+                const segments = promote ? splitLineImages(line) : null;
+                if (segments) {
+                  let at = 0;
+                  return <React.Fragment key={k}>
+                    {k > 0 && <br />}
+                    {segments.map((segment, n) => {
+                      if (typeof segment !== "string") return <PlainImage key={n} image={segment} transient={transient} />;
+                      const start = line.indexOf(segment, at);
+                      at = start + segment.length;
+                      return <React.Fragment key={n}>
+                        {renderTextWithChips(segment, onOpenPath, keywordSource !== undefined && offset >= 0 && start >= 0 ? offset + start : undefined).map((node, m) => (
+                          <React.Fragment key={m}>{node}</React.Fragment>
+                        ))}
+                      </React.Fragment>;
+                    })}
+                  </React.Fragment>;
+                }
                 return <React.Fragment key={k}>
                   {k > 0 && <br />}
                   {renderTextWithChips(line, onOpenPath, keywordSource !== undefined && offset >= 0 ? offset : undefined).map((node, n) => (
@@ -710,6 +751,8 @@ interface HeavyProps {
   className?: string;
   codePlugin: CodePlugin | null;
   hasFencedCode: boolean;
+  /** The syntax plugin failed to load: plain fenced prose is final, not a stopgap. */
+  codeFailed: boolean;
   mathPlugin: MathSupport | null;
   hasMath: boolean;
   isAnimating?: boolean;
@@ -731,7 +774,7 @@ interface HeavyProps {
 const FADE_IN = { animation: "fadeIn", duration: 300, stagger: 0, easing: "cubic-bezier(0,0,0.2,1)", sep: "word" } as const;
 
 async function buildHeavyMarkdown() {
-  const { Streamdown, Block, CodeBlockContainer, CodeBlockCopyButton, parseMarkdownIntoBlocks, defaultRehypePlugins } =
+  const { Streamdown, Block, CodeBlockContainer, CodeBlockCopyButton, parseMarkdownIntoBlocks, defaultRehypePlugins, defaultRemarkPlugins } =
     await import("streamdown");
   const parseGroups = (text: string) => groupMarkdownBlocks(text, parseMarkdownIntoBlocks);
   // Streamdown's sanitize schema only admits http(s) image sources, so an
@@ -751,6 +794,7 @@ async function buildHeavyMarkdown() {
     const harden = hardenEntry[0](hardenEntry[1]);
     return (tree: Root) => {
       const internalLinks: HastElement[] = [];
+      const internalImages: HastElement[] = [];
       const protect = (node: Root | RootContent | null | undefined) => {
         if (!node) return;
         if (node.type === "element" && node.tagName === "a"
@@ -761,6 +805,14 @@ async function buildHeavyMarkdown() {
           node.tagName = "span";
           internalLinks.push(node);
         }
+        // Harden would resolve a workspace path against a dummy origin, reject
+        // a bare one and rewrite an https address. ImagePart classifies these
+        // itself and the daemon matches them as written: keep them raw.
+        if (node.type === "element" && node.tagName === "img"
+          && typeof node.properties.src === "string" && (isComputerImagePath(node.properties.src) || isHttpsImage(node.properties.src))) {
+          node.tagName = "span";
+          internalImages.push(node);
+        }
         if ("children" in node) node.children.forEach(protect);
       };
       protect(tree);
@@ -770,6 +822,7 @@ async function buildHeavyMarkdown() {
         harden(tree);
       } finally {
         for (const link of internalLinks) link.tagName = "a";
+        for (const image of internalImages) image.tagName = "img";
       }
     };
   }
@@ -784,6 +837,14 @@ async function buildHeavyMarkdown() {
         hardenWebResources,
       ] as React.ComponentProps<typeof Streamdown>["rehypePlugins"])
     : undefined;
+  // Benign `<img>` tags become image nodes before streamdown would turn raw
+  // html into text, and computer/HTTPS image addresses keep the author's text.
+  // Added only for text that holds an image, so every other reply
+  // keeps streamdown's own plugin list and pays nothing. Stable identity: its
+  // processor cache and memo comparison key on the plugin array.
+  let imageRemarkPlugins: React.ComponentProps<typeof Streamdown>["remarkPlugins"];
+  const withImageRemarkPlugins = () =>
+    (imageRemarkPlugins ??= [...Object.values(defaultRemarkPlugins), remarkHtmlImages] as unknown as typeof imageRemarkPlugins);
   type Reveal = (index: number, show: () => void) => () => void;
   const RevealContext = React.createContext<Reveal | null>(null);
 
@@ -894,6 +955,7 @@ async function buildHeavyMarkdown() {
     className,
     codePlugin,
     hasFencedCode,
+    codeFailed,
     mathPlugin,
     hasMath,
     isAnimating,
@@ -930,7 +992,7 @@ async function buildHeavyMarkdown() {
     // streaming responses can reveal an opening fence after prose has rendered.
     if (hasFencedCode && !codePlugin) {
       return (
-        <PlainFallback className={className} onOpenPath={onOpenPath} fence={fence}>
+        <PlainFallback className={className} onOpenPath={onOpenPath} fence={fence} transient={!codeFailed}>
           {children}
         </PlainFallback>
       );
@@ -955,6 +1017,7 @@ async function buildHeavyMarkdown() {
             className={className}
             components={components}
             rehypePlugins={rehypePlugins}
+            remarkPlugins={IMAGE_HINT_RE.test(source) ? withImageRemarkPlugins() : undefined}
             isAnimating={isAnimating}
             animated={animated}
             caret={isAnimating && (streaming === "caret" || streaming === "smooth") ? "block" : undefined}
@@ -1022,6 +1085,7 @@ function MarkdownInner({
   // flashes the prose paragraphs above it back to `PlainFallback`.
   const wantsCodePlugin = FENCED_CODE_RE.test(children);
   const hasFencedCode = FENCED_CODE_RE.test(view.text);
+  const [codeFailed, setCodeFailed] = React.useState(false);
   const [codePlugin, setCodePlugin] = React.useState<CodePlugin | null>(
     () => cachedCodePlugin,
   );
@@ -1034,6 +1098,7 @@ function MarkdownInner({
       })
       .catch((error: unknown) => {
         console.error("Failed to load fenced-code markdown plugin:", error);
+        if (!cancelled) setCodeFailed(true);
       });
     return () => {
       cancelled = true;
@@ -1116,19 +1181,26 @@ function MarkdownInner({
   // Fixed per mount: swapping the lazy wrapper for the loaded component on a
   // later render would remount the rendered reply and lose its local state.
   const [RichMarkdown] = React.useState(() => loadedHeavy ?? HeavyStreamdown);
+  // Terminal when the rich layer failed; transient while it is still loading.
   const fallback = (
     <PlainFallback className={proseFix} onOpenPath={onOpenPath} fence={view.fence}>
+      {view.text}
+    </PlainFallback>
+  );
+  const loadingFallback = (
+    <PlainFallback className={proseFix} onOpenPath={onOpenPath} fence={view.fence} transient>
       {view.text}
     </PlainFallback>
   );
   return (
     <div ref={rootRef} className={proseFix}>
       <MarkdownBoundary fallback={fallback}>
-        <Suspense fallback={fallback}>
+        <Suspense fallback={loadingFallback}>
           <RichMarkdown
             className={proseFix}
             codePlugin={codePlugin}
             hasFencedCode={hasFencedCode}
+            codeFailed={codeFailed}
             mathPlugin={mathPlugin}
             hasMath={hasMath}
             isAnimating={isAnimating}

@@ -47,6 +47,7 @@ impl Fixture {
             asr_model_dir: None,
             asr_threads: 1,
             terminal: crate::types::TerminalPreference::Auto,
+            saved_images: Default::default(),
         };
         Self { root, cfg, session }
     }

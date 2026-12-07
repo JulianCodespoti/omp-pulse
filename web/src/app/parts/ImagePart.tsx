@@ -10,27 +10,24 @@ import { prefersReducedMotion } from "@/platform/appearance";
 import { readPairingToken } from "@/platform/browser-storage";
 import { onDaemonReachable } from "@/runtime/daemon-reachability";
 import { fetchWithDeadline } from "@/runtime/request";
+import {
+  canSaveImages,
+  classifyImageSrc,
+  importSavedImage,
+  localImageUrl,
+  noteImageSaveRefused,
+  SaveImageError,
+  safeImageWidth,
+  savedImageUrl,
+} from "@/runtime/saved-image";
 import { useResourceSession } from "./SessionResources";
-
-/**
- * A picture the agent embedded by its path on the computer
- * (`![After](/tmp/x.webp)`, `file:///…`, `C:\…`). The page cannot load that
- * path from the phone; the daemon serves it for the conversation embedding it.
- */
-function computerPath(src: string): string | null {
-  if (src.startsWith("file://")) {
-    try { return decodeURIComponent(new URL(src).pathname).replace(/^\/([A-Za-z]:)/, "$1"); } catch { return null; }
-  }
-  if (/^[A-Za-z]:[\\/]/.test(src)) return src;
-  // Site paths this app serves itself are not computer files.
-  if (src.startsWith("/") && !src.startsWith("//") && !/^\/(?:api|app|assets)\//.test(src)) return src;
-  return null;
-}
 
 type ImagePartProps = {
   src: string | null;
   alt?: string;
   mimeType: string;
+  /** The author's `<img width>`, already parsed to an integer; used only if 1..4096. */
+  width?: number;
 };
 
 /** Waits before each automatic retry of an unreachable image; the last repeats. */
@@ -40,6 +37,15 @@ const NEAR_VIEWPORT = "150% 0px";
 
 /** `missing`: the daemon has no such blob. `waiting`: it could not be reached. */
 type Failure = "missing" | "waiting" | "decode";
+
+type SaveState = { phase: "idle" } | { phase: "saving" } | { phase: "error"; message: string };
+const IDLE: SaveState = { phase: "idle" };
+
+const BLOCKED_TEXT = {
+  scheme: "This image link type isn't supported",
+  credentials: "This image link contains a login, so it isn't loaded",
+  address: "This image link isn't valid",
+} as const;
 
 /**
  * INVARIANT: a daemon image is read only once it is near the viewport. A run
@@ -51,6 +57,7 @@ export function ImagePart(props: ImagePartProps) {
   const [attempt, setAttempt] = useState(0);
   const [near, setNear] = useState(() => typeof IntersectionObserver === "undefined");
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const session = useResourceSession();
   useEffect(() => {
     if (near || !anchor) return;
     const observer = new IntersectionObserver(
@@ -65,11 +72,13 @@ export function ImagePart(props: ImagePartProps) {
   }, [anchor, near]);
   // Stable: the automatic retry timer must survive parent re-renders.
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
-  // A different source or retry must not inherit the old image, error or viewer.
+  // A different source, conversation or retry must not inherit the old image,
+  // error, save state or viewer.
   return (
     <ImageResource
-      key={JSON.stringify([props.src, attempt])}
+      key={JSON.stringify([props.src, session, attempt])}
       {...props}
+      session={session}
       near={near}
       anchorRef={setAnchor}
       attempt={attempt}
@@ -78,7 +87,8 @@ export function ImagePart(props: ImagePartProps) {
   );
 }
 
-function ImageResource({ src, alt, mimeType, near, anchorRef, attempt, onRetry }: ImagePartProps & {
+function ImageResource({ src, alt, mimeType, width, session, near, anchorRef, attempt, onRetry }: ImagePartProps & {
+  session: string | null;
   near: boolean;
   anchorRef: (element: HTMLElement | null) => void;
   attempt: number;
@@ -88,48 +98,78 @@ function ImageResource({ src, alt, mimeType, near, anchorRef, attempt, onRetry }
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [failure, setFailure] = useState<Failure | null>(null);
   const [settled, setSettled] = useState(false);
+  // A remote image the conversation has no saved copy of: shown from its own host.
+  const [unsaved, setUnsaved] = useState(false);
+  const [canSave, setCanSave] = useState(false);
+  const [save, setSave] = useState<SaveState>(IDLE);
+  // Bumped after a successful import to read the saved copy.
+  const [importRead, setImportRead] = useState(0);
+  const importing = useRef(false);
+  const saveController = useRef<AbortController | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const fromHeight = useRef(0);
-  const session = useResourceSession();
-  // `src` is a `data:` URL (inline), a `blob:sha256:<hash>` reference fetched
-  // from omp's blob dir (`paths::omp_blob_dirs`), a computer path fetched for
-  // this conversation, or null. `hash` is the daemon URL to read, if any.
-  const [isBlobRef, hash, srcOrBlob] = (() => {
-    if (src == null) return [false, "", null] as const;
-    if (src.startsWith("blob:")) {
-      const h = src.slice(5).replace(/^sha256:/, "");
-      if (/^[a-fA-F0-9]{8,128}$/.test(h)) return [true, `/api/blob/${h}`, null] as const;
+  const source = classifyImageSrc(src);
+  const widthPx = safeImageWidth(width);
+  // The daemon URL to read, if any: a `blob:sha256:<hash>` from omp's blob dir,
+  // a file on the computer for this conversation (absolute or relative to its
+  // project), or the conversation's saved copy of a remote image. Remote images
+  // with no conversation are only ever shown directly.
+  const readUrl = (() => {
+    switch (source.kind) {
+      case "blob": return `/api/blob/${source.hash}`;
+      case "computer": return session ? localImageUrl(session, source.path) : "";
+      // Only an address the computer can save has a saved copy to look for.
+      case "remote": return session && source.saveKey ? savedImageUrl(session, source.saveKey) : "";
+      default: return "";
     }
-    const local = computerPath(src);
-    if (local && session) return [true, `/api/image?${new URLSearchParams({ session, path: local })}`, null] as const;
-    return [false, "", src] as const;
   })();
+  const remote = source.kind === "remote" ? source : null;
+  const probesSaved = remote !== null && readUrl !== "";
+  const showsDirect = remote !== null && (!probesSaved || unsaved);
   useEffect(() => {
-    if (!isBlobRef || !hash || !near) return;
+    if (!readUrl || !near) return;
     let cancelled = false;
     const controller = new AbortController();
     let objectUrl: string | null = null;
     const token = readPairingToken();
     // Deadline, not a bare fetch: on a stalled link the "Loading image…" tile
     // spun forever. A timeout lands in the catch below, i.e. "waiting" + retry.
-    fetchWithDeadline(hash, {
+    fetchWithDeadline(readUrl, {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       signal: controller.signal,
     })
       .then(async (res) => {
         if (!res.ok) {
+          if (cancelled) return;
+          // Not saved yet is the ordinary answer for a remote image: show it
+          // from its host, with the Save control.
+          if (probesSaved && (res.status === 400 || res.status === 403 || res.status === 404 || res.status === 410)) {
+            if (importing.current) {
+              importing.current = false;
+              setSave({ phase: "error", message: "The computer saved the image but can't find it. Try saving again." });
+            }
+            setUnsaved(true);
+            return;
+          }
           // The daemon answered that it has no such image: retrying on a
           // timer cannot help. Any other answer (a proxy error) is the link.
-          if (!cancelled) setFailure(res.status === 400 || res.status === 403 || res.status === 404 || res.status === 410 ? "missing" : "waiting");
+          setSave((state) => (state.phase === "saving" ? IDLE : state));
+          setFailure(res.status === 400 || res.status === 403 || res.status === 404 || res.status === 410 ? "missing" : "waiting");
           return;
         }
         const blob = await res.blob();
         if (cancelled) return;
         objectUrl = URL.createObjectURL(blob);
+        importing.current = false;
         setBlobUrl(objectUrl);
+        setUnsaved(false);
+        setFailure(null);
+        setSave(IDLE);
       })
       .catch(() => {
-        if (!cancelled) setFailure("waiting");
+        if (cancelled) return;
+        setSave((state) => (state.phase === "saving" ? IDLE : state));
+        setFailure("waiting");
       });
     return () => {
       cancelled = true;
@@ -137,7 +177,18 @@ function ImageResource({ src, alt, mimeType, near, anchorRef, attempt, onRetry }
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [isBlobRef, hash, near]);
+  }, [readUrl, near, probesSaved, importRead]);
+  // Whether this device may save is asked only when there is something to save.
+  useEffect(() => {
+    if (!unsaved) return;
+    let cancelled = false;
+    void canSaveImages().then((allowed) => {
+      if (!cancelled) setCanSave(allowed);
+    });
+    return () => { cancelled = true; };
+  }, [unsaved]);
+  // Leaving the image abandons its import; a late answer changes nothing.
+  useEffect(() => () => saveController.current?.abort(), []);
   useEffect(() => {
     if (failure !== "missing" && failure !== "waiting") return;
     // The daemon is back, possibly restarted with the blob it lacked before.
@@ -178,30 +229,93 @@ function ImageResource({ src, alt, mimeType, near, anchorRef, attempt, onRetry }
       clear();
     };
   }, [settled]);
-  if (src == null) {
+
+  const saveImage = () => {
+    if (!remote?.saveKey || !session || importing.current || save.phase === "saving") return;
+    const controller = new AbortController();
+    saveController.current = controller;
+    setSave({ phase: "saving" });
+    importSavedImage(session, remote.saveKey, remote.host, controller.signal).then(
+      () => {
+        if (controller.signal.aborted) return;
+        importing.current = true;
+        setImportRead((n) => n + 1);
+      },
+      (error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (error instanceof SaveImageError && error.deviceReadOnly) {
+          noteImageSaveRefused();
+          setCanSave(false);
+        }
+        setSave({ phase: "error", message: error instanceof Error ? error.message : "Couldn't save the image. Try again." });
+      },
+    );
+  };
+  const saveControl = remote && unsaved && canSave ? (
+    <button
+      type="button"
+      data-testid="image-save"
+      disabled={save.phase === "saving"}
+      aria-busy={save.phase === "saving"}
+      aria-label={save.phase === "saving" ? undefined : `Save image from ${remote.host} to conversation`}
+      onClick={saveImage}
+      className="relative font-medium text-primary-text outline-none after:absolute after:-inset-x-2 after:-inset-y-3 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+    >
+      {save.phase === "saving" ? "Saving…" : save.phase === "error" ? "Try saving again" : "Save image to conversation"}
+    </button>
+  ) : null;
+  const saveError = save.phase === "error" ? (
+    <span role="alert" data-testid="image-save-error" className="basis-full text-danger">{save.message}</span>
+  ) : null;
+
+  if (source.kind === "none") {
     // Accurate in both modes: on the phone runtime omp's host IS this device,
     // so "on your computer" would be wrong there.
-    return <ImageTile icon={<ImageOffIcon aria-hidden className="size-5" />}>Image not on this device</ImageTile>;
+    return <ImageTile state="absent" icon={<ImageOffIcon aria-hidden className="size-5" />}>Image not on this device</ImageTile>;
+  }
+  if (source.kind === "blocked") {
+    return <ImageTile state="blocked" icon={<ImageOffIcon aria-hidden className="size-5" />}>{BLOCKED_TEXT[source.reason]}</ImageTile>;
+  }
+  if (source.kind === "computer" && !session) {
+    return <ImageTile state="absent" icon={<ImageOffIcon aria-hidden className="size-5" />}>This image can only be shown inside its conversation</ImageTile>;
   }
   if (failure === "missing") {
-    return <ImageTile icon={<ImageOffIcon aria-hidden className="size-5" />} role="status" onRetry={onRetry}>Image is no longer available</ImageTile>;
+    return <ImageTile state="missing" icon={<ImageOffIcon aria-hidden className="size-5" />} role="status" onRetry={onRetry}>Image is no longer available</ImageTile>;
   }
   if (failure === "waiting") {
-    return <ImageTile icon={<Spinner size={20} label={null} />} role="status" onRetry={onRetry}>Waiting for the connection…</ImageTile>;
+    return <ImageTile state="waiting" icon={<Spinner size={20} label={null} />} role="status" onRetry={onRetry}>Waiting for the connection…</ImageTile>;
   }
   if (failure === "decode") {
-    return <ImageTile icon={<ImageOffIcon aria-hidden className="size-5" />} role="alert" onRetry={onRetry}>Couldn't load image</ImageTile>;
+    const fromHost = showsDirect && !blobUrl && remote;
+    return (
+      <ImageTile
+        state={fromHost ? "remote-failed" : "failed"}
+        icon={<ImageOffIcon aria-hidden className="size-5" />}
+        role="alert"
+        onRetry={onRetry}
+        action={fromHost ? <>{saveControl}{saveError}</> : undefined}
+      >
+        {fromHost ? `Couldn't load image from ${fromHost.host}` : "Couldn't load image"}
+      </ImageTile>
+    );
   }
-  if (isBlobRef && !blobUrl) {
-    return <ImageTile anchorRef={anchorRef} icon={<Spinner size={20} label={null} />} role="status">Loading image…</ImageTile>;
+  if (readUrl && !showsDirect && !blobUrl) {
+    return <ImageTile anchorRef={anchorRef} state="loading" icon={<Spinner size={20} label={null} />} role="status">Loading image…</ImageTile>;
   }
-  const imageSrc = isBlobRef ? blobUrl! : srcOrBlob!;
+  const imageSrc = blobUrl ?? (remote ? remote.url : source.kind === "inline" ? source.src : "");
+  const rowState = !remote ? null
+    : blobUrl ? "saved"
+    : save.phase === "saving" ? "saving"
+    : save.phase === "error" ? "save-failed"
+    : "unsaved";
   return (
     <>
       <button
         type="button"
+        data-testid="image-open"
         aria-label={alt ? `Open image: ${alt}` : "Open image"}
         onClick={() => setOpen(true)}
+        style={!settled && widthPx ? { maxWidth: `${widthPx}px` } : undefined}
         className={cn(
           "not-prose my-2 block cursor-zoom-in rounded-lg focus-visible:outline-2 focus-visible:outline-ring",
           // Same box as ImageTile until the bytes are decoded.
@@ -218,18 +332,37 @@ function ImageResource({ src, alt, mimeType, near, anchorRef, attempt, onRetry }
           src={imageSrc}
           alt={alt ?? ""}
           loading="lazy"
+          // Another host's picture learns nothing about this app's address.
+          referrerPolicy={remote && !blobUrl ? "no-referrer" : undefined}
+          style={settled && widthPx ? { width: `min(${widthPx}px, 100%)` } : undefined}
           onLoad={(event) => {
             if (settled) return;
             fromHeight.current = event.currentTarget.offsetHeight;
             setSettled(true);
           }}
-          onError={() => setFailure("decode")}
+          onError={() => setFailure(remote && !blobUrl && typeof navigator !== "undefined" && navigator.onLine === false ? "waiting" : "decode")}
           className={cn(
             "rounded-lg border border-hairline",
             settled ? "max-h-[60dvh] max-w-full" : "aspect-[4/3] w-full object-contain opacity-0",
           )}
         />
       </button>
+      {remote ? (
+        <div
+          data-testid="image-source"
+          data-image-state={rowState}
+          data-can-save={canSave && unsaved ? "true" : "false"}
+          className="not-prose -mt-1 mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-muted-foreground"
+        >
+          <span data-testid="image-host">
+            {blobUrl ? "Saved to conversation · " : ""}From {remote.host}
+            {!blobUrl && !remote.saveKey ? (remote.url.startsWith("http:") ? " · not secure, can't be saved" : " · can't be saved from this link") : ""}
+          </span>
+          {saveControl}
+          {save.phase === "saving" ? <span role="status" className="sr-only">Saving image to conversation</span> : null}
+          {saveError}
+        </div>
+      ) : null}
       <ImageViewer src={imageSrc} alt={alt} mimeType={mimeType} open={open} onOpenChange={setOpen} />
     </>
   );
@@ -240,23 +373,29 @@ function ImageResource({ src, alt, mimeType, near, anchorRef, attempt, onRetry }
  * tile, one short line, nothing that looks like an error card. Retry stays
  * for the impatient; the automatic retry runs regardless.
  */
-function ImageTile({ icon, children, role, onRetry, anchorRef }: {
+function ImageTile({ icon, children, role, onRetry, anchorRef, state, action }: {
   icon: ReactNode;
   children: ReactNode;
   role?: "status" | "alert";
   onRetry?: () => void;
   /** The near-viewport observer's target while the read is deferred. */
   anchorRef?: (element: HTMLElement | null) => void;
+  /** Why there is no picture; for tests and screenshots. */
+  state: string;
+  /** What else the reader can do here, e.g. Save image to conversation. */
+  action?: ReactNode;
 }) {
   return (
     <div
       ref={anchorRef}
       role={role}
       data-testid="image-tile"
+      data-image-state={state}
       className="not-prose my-2 flex aspect-[4/3] w-full max-w-[20rem] flex-col items-center justify-center gap-2 rounded-lg bg-surface-1 px-3 text-center text-meta text-muted-foreground"
     >
       {icon}
       {children}
+      {action}
       {onRetry ? (
         <button
           type="button"
