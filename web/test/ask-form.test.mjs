@@ -34,8 +34,9 @@ const next = 'extension-dialog-next';
 const submit = 'extension-dialog-submit';
 const plain = value => JSON.parse(JSON.stringify(value));
 
-async function fixture(t, request) {
+async function fixture(t, request, prepare) {
   const dom = createDomFixture(code), w = dom.window, f = w.fixture;
+  prepare?.(w);
   const act = fn => f.act(async () => { await fn(); });
   w.Element.prototype.getAnimations = () => [];
   w.HTMLElement.prototype.scrollIntoView = () => { };
@@ -163,4 +164,65 @@ test('an uncertain form answer is kept and cannot be dispatched again on reconne
   assert.equal(f.el(submit).disabled, true);
   await f.click(submit);
   assert.equal(f.requests.length, 1);
+});
+
+const SVG = '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>';
+
+/** Blob URLs made and still live: what the picture needed, and what it left behind. */
+function blobs(w) {
+  const made = [], live = new Set();
+  w.URL.createObjectURL = blob => { const url = `blob:synthetic/${made.length}`; made.push({ url, blob }); live.add(url); return url; };
+  w.URL.revokeObjectURL = url => { live.delete(url); };
+  return { made, live };
+}
+
+test('a question picture is drawn only as an inert image and its label stays literal text', async t => {
+  const label = 'Chart <b>bold</b> see https://example.invalid/a';
+  let seen;
+  const f = await fixture(t, form(
+    question('q0', 'Which region?', ['East', 'West'], { required: true }, { blocks: [
+      { type: 'svg', svg: SVG, label },
+      { type: 'html', html: '<img src=x onerror=alert(1)>' },
+      { type: 'svg', svg: '', label: 'empty' },
+    ] }),
+  ), w => { seen = blobs(w); });
+  const blocks = f.el('ask-blocks');
+  assert.equal(blocks.querySelectorAll('figure').length, 1, 'unknown and empty blocks are ignored');
+  const image = blocks.querySelector('img');
+  await f.act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+  assert.equal(image.getAttribute('alt'), label);
+  assert.match(image.getAttribute('src'), /^blob:synthetic\//);
+  assert.equal(seen.made[0].blob.type, 'image/svg+xml');
+  assert.match(await seen.made[0].blob.text(), /^<svg [^>]*xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+  assert.equal(blocks.querySelector('svg, circle, b, a, script') === null, true, 'the SVG never becomes page markup');
+  assert.equal(f.el('ask-block-label').textContent, label);
+  assert.equal(f.el('ask-block-label').children.length, 0, 'a label is text, not markup or a link');
+  // A picture is context: answering works as before and carries nothing of it.
+  await f.act(() => f.active('extension-dialog-ask-option').click());
+  await f.click(submit);
+  assert.deepEqual(plain(f.requests[0].response), { answers: [{ id: 'q0', selectedOptions: ['East'] }] });
+});
+
+test('a picture the browser cannot parse falls back to its label, and plain asks have no picture area', async t => {
+  const f = await fixture(t, form(
+    question('q0', 'Broken?', ['Yes', 'No'], {}, { blocks: [{ type: 'svg', svg: '<svg><g></svg>', label: 'Plan <i>A</i>' }] }),
+    question('q1', 'Plain?', ['Yes', 'No'], {}),
+  ), blobs);
+  assert.equal(f.el('ask-blocks').querySelector('img') === null, true);
+  assert.match(f.el('ask-svg-unavailable').textContent, /can.t be previewed/);
+  assert.equal(f.el('ask-block-label').textContent, 'Plan <i>A</i>');
+  assert.equal(f.el('ask-block-label').querySelector('i') === null, true);
+  assert.equal(f.w.document.querySelectorAll('[data-testid="ask-blocks"]').length, 1, 'only the question with a picture has one');
+});
+
+test('a picture follows its question across a replay and is bounded to four', async t => {
+  const six = Array.from({ length: 6 }, (_, index) => ({ type: 'svg', svg: SVG, label: `Picture ${index}` }));
+  const request = form(question('q0', 'Which?', ['A', 'B'], {}, { blocks: six }));
+  let seen;
+  const f = await fixture(t, request, w => { seen = blobs(w); });
+  assert.equal(f.el('ask-blocks').querySelectorAll('figure').length, 4);
+  await f.disconnect();
+  await f.replay([request]);
+  assert.equal(f.el('ask-blocks').querySelectorAll('figure').length, 4);
+  assert.equal(seen.live.size <= 4, true, 'blob URLs are released when the pictures go');
 });

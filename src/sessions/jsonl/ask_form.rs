@@ -8,12 +8,17 @@
 //! omp and 19.1+ RPC children also send the form's HTML, which is read here
 //! and answered with [`Form::data`]. This is not an HTML parser: it
 //! understands the controls the phone can project: named choices, text boxes,
-//! hidden values and boolean deck cards.
+//! hidden values, boolean deck cards, and the SVG pictures drawn beside them
+//! (see [`svg`]).
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 use std::{borrow::Cow, collections::HashMap};
+
+mod svg;
+pub(crate) use svg::SvgBlock;
+use svg::append_images;
 
 /// One question the form asks. `recommended` is the pre-checked radio.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -49,6 +54,8 @@ pub(crate) struct LiveQuestion<'a> {
     pub initial_text: Option<&'a str>,
     pub secret: bool,
     pub multiline: bool,
+    /// Pictures drawn for this question, bounded; shown as images only.
+    pub images: &'a [SvgBlock],
 }
 
 /// An answer to one question: the option labels picked and any typed text.
@@ -64,6 +71,7 @@ struct Control {
     options: Vec<(usize, String)>,
     text: Option<TextField>,
     initial_options: Vec<usize>,
+    images: Vec<SvgBlock>,
 }
 
 impl Control {
@@ -187,6 +195,7 @@ impl Form {
                         .map(|field| field.initial.as_str()),
                     secret: text.is_some_and(|field| field.kind == "password"),
                     multiline: text.is_some_and(|field| field.kind == "textarea"),
+                    images: &control.images,
                 }
             })
             .chain(self.cards.iter().map(|card| LiveQuestion {
@@ -197,6 +206,7 @@ impl Form {
                 initial_text: None,
                 secret: false,
                 multiline: false,
+                images: &card.images,
             }))
     }
 
@@ -323,6 +333,8 @@ pub(crate) fn parse(html: &str) -> Form {
     let mut builder = Builder::default();
     let mut in_form = false;
     let mut skipped: Option<(String, usize)> = None;
+    // Where the `<svg>` being skipped began, to capture its source.
+    let mut svg_start = 0;
     for token in TOKEN.captures_iter(html) {
         if builder.textarea.is_some()
             && !(token
@@ -342,6 +354,11 @@ pub(crate) fn parse(html: &str) -> Form {
                         *depth -= 1;
                         if *depth == 0 {
                             skipped = None;
+                            if name == "svg"
+                                && let Some(end) = token.get(0).map(|whole| whole.end())
+                            {
+                                builder.svg(&html[svg_start..end]);
+                            }
                         }
                     } else {
                         *depth += 1;
@@ -358,6 +375,15 @@ pub(crate) fn parse(html: &str) -> Form {
                         builder.flush_caption();
                         builder.loose.clear();
                     }
+                    // `<svg/>` has no closing tag and nothing in it.
+                    if name == "svg"
+                        && token
+                            .get(3)
+                            .is_some_and(|attrs| attrs.as_str().ends_with('/'))
+                    {
+                        continue;
+                    }
+                    svg_start = token.get(0).map_or(0, |whole| whole.start());
                     skipped = Some((name, 1));
                 }
                 continue;
@@ -389,6 +415,15 @@ pub(crate) fn parse(html: &str) -> Form {
                 Vec::new()
             };
             builder.tag(&name, closing, &attrs);
+            if name == "img" && !closing {
+                let alt = attrs
+                    .iter()
+                    .find(|(key, _)| key == "alt")
+                    .map_or("", |(_, value)| value.as_str());
+                if let Some(block) = svg::from_img(token.get(3).map_or("", |m| m.as_str()), alt) {
+                    builder.picture(block);
+                }
+            }
         } else if skipped.is_none()
             && let Some(text) = token.get(4)
         {
@@ -552,6 +587,7 @@ struct Textarea {
 struct Card {
     name: String,
     question: FormQuestion,
+    images: Vec<SvgBlock>,
 }
 
 struct DeckLabels {
@@ -590,6 +626,7 @@ struct CardHeading {
     text: String,
     first_text: Option<String>,
     alt: Option<String>,
+    images: Vec<SvgBlock>,
 }
 
 impl CardHeading {
@@ -680,6 +717,10 @@ struct Builder {
     deck: Option<DeckLabels>,
     card: Option<CardHeading>,
     cards: Vec<Card>,
+    /// Pictures seen since the last question opened: they belong to the next.
+    pending_images: Vec<SvgBlock>,
+    svg_count: usize,
+    svg_bytes: usize,
 }
 
 impl Builder {
@@ -711,6 +752,7 @@ impl Builder {
                             text: String::new(),
                             first_text: None,
                             alt: None,
+                            images: Vec::new(),
                         });
                     }
                 }
@@ -907,6 +949,38 @@ impl Builder {
         }
     }
 
+    /// An inline `<svg>` the form drew, as its source text.
+    fn svg(&mut self, source: &str) {
+        if let Some(block) = svg::block(source, "") {
+            self.picture(block);
+        }
+    }
+
+    /// Keep a picture for the question it belongs to: the open deck card, else
+    /// the next question. A form's pictures are bounded in count and bytes;
+    /// the rest are dropped rather than the form.
+    fn picture(&mut self, block: SvgBlock) {
+        if self.svg_count >= svg::MAX_PER_FORM
+            || self.svg_bytes + block.svg.len() > svg::MAX_FORM_BYTES
+        {
+            return;
+        }
+        let images = if self.deck.is_some() {
+            match &mut self.card {
+                Some(card) => &mut card.images,
+                None => return,
+            }
+        } else {
+            &mut self.pending_images
+        };
+        if images.len() >= svg::MAX_PER_QUESTION {
+            return;
+        }
+        self.svg_count += 1;
+        self.svg_bytes += block.svg.len();
+        images.push(block);
+    }
+
     fn flush_caption(&mut self) {
         let text = clean(&self.inline);
         self.inline.clear();
@@ -928,6 +1002,7 @@ impl Builder {
                     options: card.labels.options(),
                     ..FormQuestion::default()
                 },
+                images: card.images,
             });
         }
     }
@@ -949,6 +1024,7 @@ impl Builder {
                 self.out[index].question.clone_from(label);
             }
         }
+        let trailing = std::mem::take(&mut self.pending_images);
         let mut form = Form {
             groups: self.groups,
             fallback_question: self
@@ -979,10 +1055,20 @@ impl Builder {
             form.questions.push(question);
             form.controls.push(control);
         }
+        // Pictures after the last control still belong to something.
+        if let Some(card) = form.cards.last_mut() {
+            append_images(&mut card.images, trailing);
+        } else if let Some(control) = form.controls.last_mut() {
+            append_images(&mut control.images, trailing);
+        }
         form
     }
 
-    fn open(&mut self, question: FormQuestion, control: Control) -> usize {
+    fn open(&mut self, question: FormQuestion, mut control: Control) -> usize {
+        append_images(
+            &mut control.images,
+            std::mem::take(&mut self.pending_images),
+        );
         self.out.push(question);
         self.controls.push(control);
         self.out.len() - 1
@@ -1141,6 +1227,7 @@ impl Builder {
             options: Vec::new(),
             text: field.text,
             initial_options: field.initial_options,
+            images: Vec::new(),
         };
         if control.text.is_none() {
             self.groups.push(Group {
@@ -1236,6 +1323,8 @@ impl Builder {
         }
         question.options.push(text);
         self.controls[index].options.push((group, choice.submit));
+        let seen = std::mem::take(&mut self.pending_images);
+        append_images(&mut self.controls[index].images, seen);
     }
 }
 
@@ -1599,5 +1688,141 @@ mod tests {
             json!(["linux"]),
             "typing the value of a disabled option cannot bypass the disabled state",
         );
+    }
+
+    const CHART: &str = r##"<svg viewBox="0 0 10 10" aria-label="Latency by region"><title>ignored</title><rect width="4" height="4"/></svg>"##;
+
+    fn pictures(html: &str) -> Vec<Vec<(String, String)>> {
+        parse(html)
+            .live_questions()
+            .map(|live| {
+                live.images
+                    .iter()
+                    .map(|block| (block.svg.clone(), block.label.clone()))
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_inline_svg_is_a_block_of_the_question_it_precedes() {
+        let html = format!(
+            r#"<form><p>Intro</p>{CHART}<fieldset><legend>Which?</legend>
+            <label><input type="radio" name="a" value="x"> X</label>
+            <label><input type="radio" name="a" value="y"> Y</label></fieldset>
+            <label>Why <input name="why"></label><svg><title>Closing &amp; notes</title></svg></form>"#
+        );
+        let got = pictures(&html);
+        assert_eq!(got.len(), 2);
+        assert_eq!(
+            got[0],
+            vec![(CHART.to_owned(), "Latency by region".to_owned())]
+        );
+        // After the last control it still belongs to the last question; its
+        // label is the literal title with entities decoded.
+        assert_eq!(got[1].len(), 1);
+        assert_eq!(got[1][0].1, "Closing & notes");
+        assert_eq!(questions(&html).len(), 2, "pictures are not questions");
+    }
+
+    #[test]
+    fn an_svg_data_url_image_is_a_block_and_any_other_src_is_not() {
+        let svg =
+            r#"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"><circle r="2"/></svg>"#;
+        use base64::Engine as _;
+        let b64 = base64::engine::general_purpose::STANDARD.encode(svg);
+        let pct = "data:image/svg+xml;charset=utf-8,%3Csvg%20viewBox%3D%220%200%202%202%22%3E%3C%2Fsvg%3E";
+        let html = format!(
+            r#"<form><img src="data:image/svg+xml;base64,{b64}" alt="Block &lt;diagram&gt;">
+            <label>One <input name="one"></label>
+            <img src='{pct}'><img src="https://example.test/a.svg" alt="remote">
+            <img src="data:image/png;base64,AAAA" alt="png"><img src="/local/a.svg" alt="local">
+            <label>Two <input name="two"></label></form>"#
+        );
+        let got = pictures(&html);
+        assert_eq!(got[0].len(), 1);
+        assert_eq!(
+            got[0][0].0, svg,
+            "the declaration is kept; the phone reads past it"
+        );
+        assert_eq!(got[0][0].1, "Block <diagram>", "labels stay literal text");
+        assert_eq!(got[1].len(), 1);
+        assert!(got[1][0].0.starts_with("<svg viewBox=\"0 0 2 2\">"));
+    }
+
+    #[test]
+    fn markup_that_does_not_belong_in_a_picture_drops_the_picture_not_the_form() {
+        for hostile in [
+            r#"<svg><script>alert(1)</script></svg>"#,
+            r#"<svg onload="x()"></svg>"#,
+            r#"<svg><rect onclick='x()'/></svg>"#,
+            r#"<svg><foreignObject><div>hi</div></foreignObject></svg>"#,
+            r#"<svg><image href="https://example.test/p.png"/></svg>"#,
+            r#"<svg><use xlink:href="https://example.test/s.svg#a"/></svg>"#,
+            r#"<svg><rect style="fill:url(https://example.test/p)"/></svg>"#,
+            r#"<svg><style>@import url(x.css);</style></svg>"#,
+            r#"<svg><a href="javascript:x()"><text>t</text></a></svg>"#,
+            r#"<svg><!DOCTYPE svg [<!ENTITY a "b">]></svg>"#,
+            r#"<svg><?xml-stylesheet href="x"?></svg>"#,
+        ] {
+            let html = format!(r#"<form>{hostile}<label>Name <input name="n"></label></form>"#);
+            assert_eq!(
+                pictures(&html),
+                vec![Vec::<(String, String)>::new()],
+                "{hostile}"
+            );
+            assert_eq!(questions(&html).len(), 1, "{hostile}");
+        }
+        // The safe forms of the same constructs are kept.
+        let safe = r##"<svg><defs><linearGradient id="g"/></defs><use href="#g"/><rect fill="url(#g)"/></svg>"##;
+        let html = format!(r#"<form>{safe}<input name="n"></form>"#);
+        assert_eq!(pictures(&html)[0].len(), 1);
+    }
+
+    #[test]
+    fn a_self_closing_svg_does_not_swallow_the_rest_of_the_form() {
+        let html = r#"<form><svg width="1"/><label>Name <input name="n"></label></form>"#;
+        assert_eq!(questions(html).len(), 1);
+        assert_eq!(pictures(html), vec![Vec::<(String, String)>::new()]);
+    }
+
+    #[test]
+    fn pictures_are_bounded_by_size_per_question_and_per_form() {
+        let big = format!("<svg><desc>{}</desc></svg>", "x".repeat(svg::MAX_SVG_BYTES));
+        let html = format!(r#"<form>{big}<label>Name <input name="n"></label></form>"#);
+        assert!(pictures(&html)[0].is_empty());
+
+        let many = "<svg><rect/></svg>".repeat(svg::MAX_PER_QUESTION + 3);
+        let html = format!(r#"<form>{many}<label>Name <input name="n"></label></form>"#);
+        assert_eq!(pictures(&html)[0].len(), svg::MAX_PER_QUESTION);
+
+        let mut html = String::from("<form>");
+        for index in 0..svg::MAX_PER_FORM {
+            html.push_str(&format!(
+                r#"<svg><rect/></svg><svg><rect/></svg><label>Q{index} <input name="q{index}"></label>"#
+            ));
+        }
+        html.push_str("</form>");
+        let total: usize = pictures(&html).iter().map(Vec::len).sum();
+        assert_eq!(total, svg::MAX_PER_FORM);
+
+        let bulky = format!(
+            "<svg><desc>{}</desc></svg>",
+            "x".repeat(svg::MAX_SVG_BYTES - 64)
+        );
+        let html =
+            format!(r#"<form>{bulky}{bulky}{bulky}<label>Name <input name="n"></label></form>"#);
+        assert_eq!(pictures(&html)[0].len(), 2, "the form's byte budget holds");
+    }
+
+    #[test]
+    fn a_picture_inside_a_deck_card_belongs_to_that_card() {
+        let html = r#"<form><booldeck><card name="c1"><svg aria-label="Logo"><rect/></svg>Ship it?</card>
+            <card name="c2">Skip it?</card></booldeck></form>"#;
+        let got = pictures(html);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].len(), 1);
+        assert_eq!(got[0][0].1, "Logo");
+        assert!(got[1].is_empty());
     }
 }

@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use crate::sessions::jsonl::ask_form::{self, Form, FormAnswer};
+use crate::sessions::jsonl::ask_form::{self, Form, FormAnswer, SvgBlock};
 
 pub(super) const METHOD: &str = "form";
 
@@ -43,6 +43,9 @@ pub(super) fn open(frame: &Value, id: &str) -> Option<(Value, Form)> {
                 meta["multiline"] = json!(true);
             }
             out["form"] = meta;
+            if !live.images.is_empty() {
+                out["blocks"] = live.images.iter().map(block).collect();
+            }
             if let Some(recommended) = question.recommended {
                 out["recommended"] = json!(recommended);
             }
@@ -62,6 +65,12 @@ pub(super) fn open(frame: &Value, id: &str) -> Option<(Value, Form)> {
         request["timeout"] = timeout.clone();
     }
     Some((request, form))
+}
+
+/// A typed picture block. The phone draws `svg` only as an `<img>` and shows
+/// `label` as literal text.
+fn block(image: &SvgBlock) -> Value {
+    json!({ "type": "svg", "svg": image.svg, "label": image.label })
 }
 
 /// Translate an `answers` reply already checked against the phone's questions.

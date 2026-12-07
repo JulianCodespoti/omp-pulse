@@ -122,6 +122,21 @@ the terminal.
 The native terminal can attach images to option notes, but omp 19.1's RPC
 form result only reads `data`; it does not accept notes or image attachments.
 
+A form's SVG pictures (inline `<svg>`, or an `<img>` whose `src` is an
+`image/svg+xml` data URL) reach the phone as typed blocks on the question they
+precede, `blocks: [{type: "svg", svg, label}]`; one after the last control joins
+the last question, and one inside a deck card joins that card. The daemon keeps
+at most 4 per question, 8 and 128 KiB per form, and 48 KiB each, and leaves out
+any with script, foreign content, event handlers, entity or processing
+instructions, or a reference leaving the document. A picture left out never
+refuses the form; any other `<img>` `src` is neither fetched nor sent. The
+client ignores block types it does not know, so older daemons and clients
+simply show no picture. It draws a block only through the shared inert
+`SvgPreview` `<img>`, and shows the label as literal text, also when the
+picture cannot be drawn. Pictures are context: they never change what an
+answer submits. The saved-session fallback (`pendingAsk`) carries none, to keep
+the ETag-validated session list small.
+
 RPC gives no receipt for an answer, so an answered dialog stays pending (marked
 `pulseDelivery`) until something proves it settled. For a form, that proof is the
 matching ask call's `tool_execution_end`: the daemon associates dialogs

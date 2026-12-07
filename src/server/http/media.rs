@@ -59,6 +59,25 @@ pub(super) async fn transcribe_warm(State(state): State<Arc<AppState>>) -> Respo
     ok(json!({ "ok": true, "ready": state.asr.warm() }))
 }
 
+/// Images are displayed in an `<img>`, but a raw file or blob can also be
+/// opened as a document. An SVG must not gain the daemon origin's privileges.
+pub(super) fn protect_svg(mut response: Response, mime: &str) -> Response {
+    if mime == "image/svg+xml" {
+        let headers = response.headers_mut();
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            header::HeaderValue::from_static(
+                "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+            ),
+        );
+        headers.insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            header::HeaderValue::from_static("nosniff"),
+        );
+    }
+    response
+}
+
 pub(super) async fn blob(State(state): State<Arc<AppState>>, Path(hash): Path<String>) -> Response {
     // `blob:sha256:<hex>` or `blob:<hex>` or plain `<hex>` — all map to
     // `<omp blob dir>/<hex>[.<ext>]` (see `paths::omp_blob_dirs`). The bytes
@@ -152,9 +171,10 @@ pub(super) async fn blob(State(state): State<Arc<AppState>>, Path(hash): Path<St
                     }
                     // Borrowed pattern from the static-asset path: a builder
                     // failure falls back to an empty 200 rather than panicking.
-                    return resp
+                    let response = resp
                         .body(Body::from(bytes))
                         .unwrap_or_else(|_| Response::new(Body::empty()));
+                    return protect_svg(response, mime);
                 }
                 Err(_) => continue,
             }
