@@ -49,6 +49,7 @@ import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { retryableLazy as lazy } from "../ui/retryable-lazy";
 import { SearchField } from "../ui/SearchField";
 import { DrawerComputerRow } from "./DrawerComputerRow";
+import { DrawerInboxRow } from "./DrawerInboxRow";
 import { DrawerRowActions, type RowActionsTarget } from "./DrawerRowActions";
 import { DrawerSessionRow, markMatches } from "./DrawerSessionRow";
 import { warmTail } from "../../runtime/offline-cache";
@@ -679,6 +680,7 @@ export function SessionSwitcher({
         {!searchOpen && project === null ? (
           <nav aria-label="Shortcuts" className="flex flex-col">
             <DrawerComputerRow className={computerRow} />
+            <DrawerInboxRow controller={controller} className={featureNavRow} />
             {projects.length > 0 ? (
               <section aria-label="Projects" className="flex flex-col">
                 {projects.map((item) => (

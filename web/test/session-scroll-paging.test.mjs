@@ -18,8 +18,10 @@ const code = await bundleDomFixture(`
   window.IntersectionObserver = class { constructor(cb) { this.cb = cb; } observe() { observers.add(this); } disconnect() { observers.delete(this); } };
   const store = createOmpStore(), calls = { more: 0 };
   let fail = false;
+const emptyInbox = { phase: 'ready', daemonId: null, items: [], pending: new Map(), canMutate: false };
   const controller = {
     getStore: () => store,
+    notificationInbox: { subscribe: () => () => {}, getSnapshot: () => emptyInbox, view: () => ({ visible: [], unread: 0 }), start() {}, stop() {}, invalidate() {}, noteTap() {} },
     loadSessions: async () => {},
     querySwitcherSessionsPage: async ({ cursor }) => {
       if (!cursor) {

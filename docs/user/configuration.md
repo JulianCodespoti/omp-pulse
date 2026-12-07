@@ -89,6 +89,7 @@ The state directory holds:
 | `token` | the owner credential (a live secret: protect the directory) |
 | `devices.json` | the device registry (digests only, see [SECURITY.md](../../SECURITY.md)) |
 | `vapid.json`, `push.json` | Web Push keys and subscriptions |
+| `notifications.json` | the notification inbox (owner-only): this computer's identity and its latest 100 notifications with their read and dismissed state |
 | `link.json` | published while the daemon runs (`0600`): loopback port and Bearer token the desktop extension dials |
 | `daemon.json` | written while the daemon runs, so `doctor` and `pair` can find it whatever flags it was started with |
 | `commands.json`, `command-receipts/` | the command ledger and archived delivery receipts |

@@ -59,7 +59,12 @@ pub(super) async fn push_subscribe(
         return err_status(StatusCode::BAD_REQUEST, "invalid subscription keys");
     }
     let principal = context.push_principal();
-    match state.push.subscribe(sub, &principal) {
+    // Capability metadata only (see `Push::subscribe`): older clients omit it.
+    let inbox_version = body
+        .get("inboxVersion")
+        .and_then(Value::as_u64)
+        .filter(|version| *version >= 1);
+    match state.push.subscribe(sub, &principal, inbox_version) {
         Ok(()) => ok(json!({ "ok": true, "scope": "device" })),
         Err(e) if e == crate::server::push::SUBSCRIPTION_OWNERSHIP_CONFLICT => {
             err_status(StatusCode::CONFLICT, &e)
@@ -88,18 +93,22 @@ pub(super) async fn push_unsubscribe(
 #[derive(Deserialize)]
 pub(super) struct NotifyQuery {
     token: Option<String>,
+    inbox: Option<String>,
 }
 
 fn progress_sse(payload: &Value) -> String {
     format!("event: progress\ndata: {payload}\n\n")
 }
 
-/// `GET /api/notify/stream` — Server-Sent Events for native Android.
-/// notification (id: <monotonic>) and `event: ping` every 25s. The stream is a
-/// [`push::NotifySubscription`]: retained history first, then live, with the
-/// gap between the two closed and duplicates dropped (see `push`). Bounded by
-/// the retention ring — nothing outside it is promised. Compression is
-/// disabled for this response — a buffered SSE stream would silently hang.
+/// `GET /api/notify/stream` — Server-Sent Events for native Android: `event:
+/// notify` per new notification and `event: ping` every 25s, plus `progress`
+/// ticks. With `?inbox=1` it also sends `snapshot` (a new or unhonourable
+/// cursor; silent) and `state` (a read/dismissed change; silent), and every
+/// `id:` is a cursor naming the inbox at that event. Without it the stream is
+/// the pre-inbox contract: numeric ids and only `notify`. Either way the stream
+/// is a [`push::Subscription`]: backlog first, then live, nothing alerted for
+/// an item already read or dismissed. Compression is disabled for this
+/// response — a buffered SSE stream would silently hang.
 pub(super) async fn notify_stream(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -118,13 +127,17 @@ pub(super) async fn notify_stream(
     };
     let device_id = context.device_id().map(str::to_string);
     let devices = Arc::clone(&state.devices);
-    // Last-Event-ID is case-insensitive per HTTP; HeaderMap handles that.
-    let last_id = headers
-        .get("last-event-id")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.trim().parse::<u64>().ok());
+    // Last-Event-ID is case-insensitive per HTTP; HeaderMap handles that. Its
+    // meaning depends on the mode: a cursor for `?inbox=1`, the old numeric id
+    // otherwise. The inbox decides what a cursor it cannot honour is owed.
+    let last_id = headers.get("last-event-id").and_then(|v| v.to_str().ok());
+    let mode = if q.inbox.as_deref() == Some("1") {
+        crate::server::push::Mode::Inbox
+    } else {
+        crate::server::push::Mode::Legacy
+    };
 
-    let mut notifications = state.push.subscribe_notifications(last_id);
+    let mut notifications = state.push.inbox().subscribe(mode, last_id);
     // Live status ticks ride the same stream as their own event name, with no
     // SSE id (see `push::progress`): a client that predates them ignores the
     // unknown event instead of buzzing, and `Last-Event-ID` stays a pure
@@ -169,11 +182,13 @@ pub(super) async fn notify_stream(
                     }
                 }
                 result = notifications.next() => {
-                    let Some(env) = result else {
+                    let Some(delivery) = result else {
                         break;
                     };
-                    let data = serde_json::to_string(&env.payload).unwrap_or_else(|_| "{}".to_string());
-                    let sse = format!("id: {}\nevent: notify\ndata: {}\n\n", env.id, data);
+                    let sse = format!(
+                        "id: {}\nevent: {}\ndata: {}\n\n",
+                        delivery.id, delivery.event, delivery.data
+                    );
                     if body_tx.send(Ok(sse)).await.is_err() {
                         break;
                     }
@@ -253,6 +268,9 @@ pub(super) async fn debug_notify(
         .and_then(|v| v.as_str())
         .unwrap_or("/tmp/debug.jsonl")
         .to_string();
+    if session.len() > crate::server::push::MAX_SESSION_PATH_BYTES {
+        return err_status(StatusCode::BAD_REQUEST, "session path too long");
+    }
     let title = body
         .get("title")
         .and_then(|v| v.as_str())
@@ -269,4 +287,80 @@ pub(super) async fn debug_notify(
             .await;
     });
     ok(json!({ "ok": true }))
+}
+
+/// `GET /api/notifications`: the daemon's inbox as it stands, with the cursor
+/// that names that moment. The stream's `snapshot` event carries the same body.
+pub(super) async fn notifications_snapshot(State(state): State<Arc<AppState>>) -> Response {
+    ok(state.push.inbox().snapshot())
+}
+
+/// `POST /api/notifications/ack` `{daemonId, ids, state: "read"|"dismissed"}`.
+/// Moves the shared flags of exactly those ids; unknown ids and repeats are
+/// no-ops. It never resolves a question: a dismissed `needs_input` notification
+/// leaves the dialog waiting. Control role (see `required_role`).
+pub(super) async fn notifications_ack(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<Value>>,
+) -> Response {
+    use crate::server::push::{AckError, AckState, INBOX_CAPACITY, MAX_ID_LEN};
+    let body = body_value(body);
+    let Some(daemon_id) = body
+        .get("daemonId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+    else {
+        return err_status(StatusCode::BAD_REQUEST, "daemonId required");
+    };
+    let Some(to) = body
+        .get("state")
+        .and_then(Value::as_str)
+        .and_then(AckState::parse)
+    else {
+        return err_status(StatusCode::BAD_REQUEST, "state must be read or dismissed");
+    };
+    let Some(raw_ids) = body.get("ids").and_then(Value::as_array) else {
+        return err_status(StatusCode::BAD_REQUEST, "ids required");
+    };
+    if raw_ids.len() > INBOX_CAPACITY {
+        return err_status(StatusCode::BAD_REQUEST, "too many ids");
+    }
+    let mut ids = Vec::with_capacity(raw_ids.len());
+    for id in raw_ids {
+        match id
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= MAX_ID_LEN)
+        {
+            Some(id) => ids.push(id.to_string()),
+            None => return err_status(StatusCode::BAD_REQUEST, "invalid notification id"),
+        }
+    }
+    match state.push.inbox().acknowledge(daemon_id, &ids, to).await {
+        Ok(ack) => {
+            if !ack.updated.is_empty() {
+                // Silent, after the change is durable: capable service workers
+                // close the notification instead of leaving a read one up.
+                let push = Arc::clone(&state.push);
+                let views = ack.updated.clone();
+                tokio::spawn(async move { push.push_state(&views).await });
+            }
+            ok(json!({
+                "ok": true,
+                "daemonId": daemon_id,
+                "cursor": ack.cursor,
+                "updated": ack.updated,
+            }))
+        }
+        Err(AckError::DaemonMismatch) => err_status(
+            StatusCode::CONFLICT,
+            "notification inbox belongs to a different daemon",
+        ),
+        Err(AckError::Persist(e)) => {
+            tracing::warn!(error = %e, "notification state not saved");
+            err_status(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "cannot save notification state",
+            )
+        }
+    }
 }

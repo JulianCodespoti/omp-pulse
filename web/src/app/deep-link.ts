@@ -11,6 +11,8 @@ export interface DeepLink {
   sessionPath: string;
   reqId?: string;
   kind?: string;
+  /** `n`: the exact notification that was tapped. */
+  notificationId?: string;
 }
 
 /**
@@ -26,7 +28,9 @@ export function readDeepLink(): DeepLink | null {
   const reqId = params.get("q");
   const kind = params.get("k");
   if (reqId) link.reqId = reqId;
+  const notificationId = params.get("n");
   if (kind) link.kind = kind;
+  if (notificationId) link.notificationId = notificationId;
   return link;
 }
 

@@ -42,7 +42,8 @@ const chatCode = await bundleDomFixture(`
   DaemonApi.prototype.sessionRow = async () => null;
   const store = createOmpStore();
   store.setState({sessionPath:'/synthetic/run', connection:'open'});
-  const controller = {noteUserActivity(){},getReceiptScope:()=>"", getStore:()=>store, loadCommands:async()=>[],
+const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};
+  const controller = {noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},getReceiptScope:()=>"", getStore:()=>store, loadCommands:async()=>[],
     setAtBottom(){}, loadSessions:async()=>{}, startSessionsPolling(){}, stopSessionsPolling(){}, prewarm(){}};
   window.fixture = {act, store, mount(){const r=createRoot(document.getElementById('root'));r.render(h(ChatScreen,{controller,onBack(){}}));return r;}};
 `, [{name:"test-import-meta",options(options){return {...options,transform:{...options.transform,define:{...options.transform?.define,"import.meta":"{}"}}}}}]);

@@ -220,6 +220,9 @@ public final class NativeConfig {
             TokenStore.clearScope(context, TokenStore.SCOPE_LAPTOP);
         }
         edit.commit();
+        // What the phone kept for that computer's notification inbox (positions and
+        // acknowledgements still owed) goes with it; the pairing may be made again from scratch.
+        NotifyInbox.forgetOrigin(context, originOf(url));
         return active;
     }
 

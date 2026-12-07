@@ -124,7 +124,7 @@ async fn cmd_push_test(args: cli::PushTestArgs) -> Result<(), String> {
     init_tracing();
     let cfg: SharedConfig = Arc::new(Config::from_layers(&CliOverrides::default())?);
     let devices = Arc::new(DeviceRegistry::open(&cfg.state_dir)?);
-    let push = Push::load(Arc::clone(&cfg), devices)?;
+    let push = Push::load_cli(Arc::clone(&cfg), devices)?;
     let sessions = match args.session {
         Some(s) => vec![s],
         None => push.subscribed_sessions(),
@@ -348,7 +348,7 @@ fn cmd_setup(args: cli::SetupArgs) -> Result<(), String> {
         }
     };
 
-    let _push = Push::load(Arc::clone(&cfg), Arc::clone(&devices))?;
+    let _push = Push::load_cli(Arc::clone(&cfg), Arc::clone(&devices))?;
 
     // Config file: written once with commented defaults; never clobbers an
     // existing one (re-running setup must be safe).
