@@ -61,10 +61,14 @@ try {
   assert.deepEqual(wrongPaths, [], 'relative workspace path resolved against the browser origin');
   assert.equal(await page.$('img[alt="Not a preview"]'), null);
   assert.deepEqual(imports, [], 'opening the message must not import an external image');
-  const button = await page.waitForSelector('[data-testid="image-save"]', { visible: true });
-  const denied = page.waitForResponse(res => res.url().includes('/api/saved-image') && res.request().method() === 'POST');
-  await button.click();
-  assert.equal((await denied).status(), 403, 'unapproved HTTPS origin must be denied');
+  // The host becomes unreachable asynchronously: its preview is replaced by
+  // a failure tile. Click the action on that tile, not the outgoing preview.
+  const save = page.locator('[data-image-state="remote-failed"] [data-testid="image-save"]');
+  const [denied] = await Promise.all([
+    page.waitForResponse(res => res.url().includes('/api/saved-image') && res.request().method() === 'POST'),
+    save.click(),
+  ]);
+  assert.equal(denied.status(), 403, 'unapproved HTTPS origin must be denied');
   assert.equal(imports.length, 1);
   assert(remoteAuth.every(value => value == null), 'Pulse credentials went to an external host');
   await page.waitForFunction(() => document.querySelector('[data-testid="image-save-error"]')?.textContent.includes("design-review.invalid"));
