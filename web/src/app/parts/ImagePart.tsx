@@ -117,7 +117,8 @@ function ImageResource({ src, alt, mimeType, width, session, near, anchorRef, at
   const readUrl = (() => {
     switch (source.kind) {
       case "blob": return `/api/blob/${source.hash}`;
-      case "computer": return session ? localImageUrl(session, source.path) : "";
+      case "computer":
+      case "sandbox": return session ? localImageUrl(session, source.path) : "";
       // Only an address the computer can save has a saved copy to look for.
       case "remote": return session && source.saveKey ? savedImageUrl(session, source.saveKey) : "";
       default: return "";
@@ -276,11 +277,13 @@ function ImageResource({ src, alt, mimeType, width, session, near, anchorRef, at
   if (source.kind === "blocked") {
     return <ImageTile state="blocked" icon={<ImageOffIcon aria-hidden className="size-5" />}>{BLOCKED_TEXT[source.reason]}</ImageTile>;
   }
-  if (source.kind === "computer" && !session) {
+  if ((source.kind === "computer" || source.kind === "sandbox") && !session) {
     return <ImageTile state="absent" icon={<ImageOffIcon aria-hidden className="size-5" />}>This image can only be shown inside its conversation</ImageTile>;
   }
   if (failure === "missing") {
-    return <ImageTile state="missing" icon={<ImageOffIcon aria-hidden className="size-5" />} role="status" onRetry={onRetry}>Image is no longer available</ImageTile>;
+    return <ImageTile state="missing" icon={<ImageOffIcon aria-hidden className="size-5" />} role="status" onRetry={onRetry}>
+      {source.kind === "sandbox" ? "Sandbox image isn't available" : "Image is no longer available"}
+    </ImageTile>;
   }
   if (failure === "waiting") {
     return <ImageTile state="waiting" icon={<Spinner size={20} label={null} />} role="status" onRetry={onRetry}>Waiting for the connection…</ImageTile>;

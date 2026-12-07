@@ -81,12 +81,13 @@ Last verified: 2026-12-07
 | `server/http/desktop.rs` | 73 | Desktop handoff endpoints: opening a conversation in a laptop terminal tab or closing an idle desktop owner through its link. |
 | `server/http/dialog.rs` | 209 | Pending dialogs: which sessions wait for an answer, and answering one from the phone. |
 | `server/http/export.rs` | 261 | Session export: omp writes an HTML export into a daemon-named file that is served once and unlinked, and a sweeper removes leftovers. |
-| `server/http/files.rs` | 852 | Confined project-file and read-only session-resource endpoints: listing, search, changes, browsing, previews, raw downloads and project-file saves. |
+| `server/http/files.rs` | 907 | Confined project-file and read-only session-resource endpoints: listing, search, changes, browsing, previews, raw downloads and project-file saves. |
 | `server/http/files/file_io.rs` | 53 | Bounded blocking work for project-file previews and saves. |
 | `server/http/files/file_search.rs` | 304 | Ignore-aware, bounded project-file suggestions for composer `@` mentions. |
 | `server/http/files/file_write.rs` | 187 | Serialised conditional project saves with same-directory staged replacement. |
-| `server/http/files/image_embeds.rs` | 305 | Recognition of images a conversation really embeds. |
-| `server/http/files/image_embeds/html_img.rs` | 339 | The benign HTML `<img>` rules, ported from the web client's `web/src/components/markdown-images.ts` so the daemon grants an image read only for a tag the phone actually renders as a picture: * the tag |
+| `server/http/files/image_embeds.rs` | 342 | Recognition of images a conversation really embeds. |
+| `server/http/files/image_embeds/html_img.rs` | 342 | The benign HTML `<img>` rules, ported from the web client's `web/src/components/markdown-images.ts` so the daemon grants an image read only for a tag the phone actually renders as a picture: * the tag |
+| `server/http/files/image_embeds/sandbox.rs` | 205 | `sandbox:` images: the references a hosted assistant writes for a file in its own sandbox, such as `![Mockup](sandbox:/mnt/data/rooms/phone.png)`. |
 | `server/http/files/internal_resource.rs` | 266 | Native OMP resources, deliberately confined to the originating journal. |
 | `server/http/history.rs` | 718 | Read-side session endpoints: the listing, the command catalogue, history pages, turns, subagents, transcripts and the conversation tree. |
 | `server/http/local_direct.rs` | 195 | Loopback-direct requests: a client on this machine talking straight to the daemon gets identity bodies and no raw-deflate socket frames. |
@@ -142,7 +143,7 @@ Last verified: 2026-12-07
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1349 | Shared types for the omp-pulse daemon. |
 
-Totals: 133 module files, 76161 lines (test-only files excluded).
+Totals: 134 module files, 76461 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

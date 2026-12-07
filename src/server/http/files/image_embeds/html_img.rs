@@ -266,7 +266,10 @@ fn read_img_tag(text: &str, index: usize) -> Option<(String, usize)> {
     let end = tag_end(text, pos)?;
     let decoded = decode_entities(src?);
     let decoded = decoded.trim_matches(is_space);
-    (is_computer_image_path(decoded) || is_https_image(decoded)).then(|| (decoded.to_string(), end))
+    (is_computer_image_path(decoded)
+        || is_https_image(decoded)
+        || super::sandbox::parse(decoded).is_some())
+    .then(|| (decoded.to_string(), end))
 }
 
 /// A tidy wrapper tag at `index` as `(name, closing, end)`.

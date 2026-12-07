@@ -325,3 +325,120 @@ fn oversized_entries_are_skipped_without_hiding_later_ones() {
     assert!(!scan_transcript(&transcript[..], |e| local_matches(e, "big.png")).unwrap());
     assert!(scan_transcript(&transcript[..], |e| local_matches(e, "small.png")).unwrap());
 }
+
+fn sandbox_ref(text: &str, wanted: &str) -> bool {
+    let wanted = sandbox::parse(wanted).expect("wanted reference is valid");
+    scan_transcript(&entry("assistant", text)[..], |e| {
+        sandbox_matches(e, &wanted)
+    })
+    .unwrap()
+}
+
+#[test]
+fn sandbox_images_and_links_are_evidence_for_the_same_file() {
+    let text = "![Revised phone mockup](sandbox:/mnt/data/overview-rooms/overview-phone-first-screen.png) \
+                and [Full scrolling phone mockup](sandbox:/mnt/data/overview-rooms/overview-phone-full.png) \
+                · [Desktop mockup](<sandbox:/mnt/data/overview rooms/desktop.png> \"t\")\n\n\
+                <sandbox:/mnt/data/auto.png>\n\n[ref][r]\n\n[r]: sandbox:/mnt/data/ref.webp";
+    for wanted in [
+        "sandbox:/mnt/data/overview-rooms/overview-phone-first-screen.png",
+        "sandbox:/mnt/data/overview-rooms/overview-phone-full.png",
+        "sandbox:/mnt/data/overview%20rooms/desktop.png",
+        "sandbox:/mnt/data/overview rooms/desktop.png",
+        "sandbox:/mnt/data/auto.png",
+        "sandbox:/mnt/data/ref.webp",
+    ] {
+        assert!(sandbox_ref(text, wanted), "{wanted}");
+    }
+    for wanted in [
+        "sandbox:/mnt/data/overview-rooms/overview-phone-first-screen.PNG",
+        "sandbox:/mnt/data/overview-phone-full.png",
+        "sandbox:/mnt/data/overview-rooms/overview-phone.png",
+        "sandbox:/mnt/data/ref.png",
+    ] {
+        assert!(!sandbox_ref(text, wanted), "{wanted}");
+    }
+    assert!(sandbox_ref(
+        r#"<img src="sandbox:/mnt/data/a.png" alt="Preview">"#,
+        "sandbox:/mnt/data/a.png"
+    ));
+    // Nested and escaped spellings of one file are one file.
+    assert!(sandbox_ref(
+        "[![a](sandbox:/mnt/data/in.png)](sandbox:/mnt/data/out.png)",
+        "sandbox:/mnt/data/in.png"
+    ));
+    assert!(sandbox_ref(
+        "![a](sandbox:/mnt/data/a%20b.png)",
+        "sandbox:/mnt/data/a b.png"
+    ));
+}
+
+#[test]
+fn only_the_exact_sandbox_shape_is_evidence_for_a_sandbox_read() {
+    // Whatever else the conversation embeds, the wanted file must be named by
+    // a valid reference, not by a near miss.
+    for text in [
+        "![x](sandbox:/mnt/data/../data/a.png)",
+        "![x](sandbox://mnt/data/a.png)",
+        "![x](SANDBOX:/mnt/data/a.png)",
+        "![x](sandbox:/mnt/database/a.png)",
+        "![x](sandbox:/mnt/data/a.png?x=1)",
+        "[x](sandbox:/mnt/data/a.png#top)",
+        "![x](sandbox:/mnt/data/a.png.svg)",
+        "![x](/mnt/data/a.png)",
+        "![x](a.png)",
+        // Mentioned, shown as code, or in markup that is not a picture or link.
+        "see sandbox:/mnt/data/a.png",
+        "`![x](sandbox:/mnt/data/a.png)` `[x](sandbox:/mnt/data/a.png)`",
+        "```\n![x](sandbox:/mnt/data/a.png)\n[x](sandbox:/mnt/data/a.png)\n```",
+        "    [x](sandbox:/mnt/data/a.png)",
+        "<!-- ![x](sandbox:/mnt/data/a.png) -->",
+        "<a href=\"sandbox:/mnt/data/a.png\">x</a>",
+        "<img src=\"sandbox:/mnt/data/a.png\" onerror=\"x\">",
+        "\\![x]\\(sandbox:/mnt/data/a.png)",
+    ] {
+        assert!(!sandbox_ref(text, "sandbox:/mnt/data/a.png"), "{text}");
+    }
+}
+
+#[test]
+fn sandbox_references_come_only_from_displayed_message_text() {
+    let a = sandbox::parse("sandbox:/mnt/data/a.png").unwrap();
+    let wanted = |e: Embed<'_>| sandbox_matches(e, &a);
+    let tool = json!({"type":"message","message":{"role":"toolResult","content":[{"type":"text","text":"[x](sandbox:/mnt/data/a.png)"}]}});
+    let meta = json!({"type":"session","cwd":"[x](sandbox:/mnt/data/a.png)","title":"![x](sandbox:/mnt/data/a.png)"});
+    let transcript = format!("{meta}\n{tool}\n");
+    assert!(!scan_transcript(transcript.as_bytes(), wanted).unwrap());
+    let transcript = format!(
+        "{meta}\n{tool}\n{}\n",
+        String::from_utf8(entry("user", "[x](sandbox:/mnt/data/a.png)")).unwrap()
+    );
+    assert!(scan_transcript(transcript.as_bytes(), wanted).unwrap());
+}
+
+#[test]
+fn sandbox_links_grant_nothing_to_other_readers() {
+    // A link is evidence only for a sandbox image; project paths and remote
+    // URLs still need a real image embed.
+    assert!(!local("[x](shots/a.png)", "shots/a.png"));
+    assert!(!local("[x](/tmp/a.png)", "/tmp/a.png"));
+    assert!(!local("[x](file:///tmp/a.png)", "/tmp/a.png"));
+    assert!(!local(
+        "[x](sandbox:/mnt/data/a.png)",
+        "sandbox:/mnt/data/a.png"
+    ));
+    assert!(!local(
+        "![x](sandbox:/mnt/data/a.png)",
+        "sandbox:/mnt/data/a.png"
+    ));
+    assert!(!local("![x](sandbox:/mnt/data/a.png)", "/mnt/data/a.png"));
+    assert!(!remote(
+        "[x](https://example.test/a.png)",
+        "https://example.test/a.png"
+    ));
+    assert!(remote(
+        "![x](https://example.test/a.png)",
+        "https://example.test/a.png"
+    ));
+    assert!(local("![x](shots/a.png)", "shots/a.png"));
+}

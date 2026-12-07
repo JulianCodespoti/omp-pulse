@@ -10,12 +10,16 @@
 //!
 //! Markdown is read by `pulldown-cmark` (CommonMark, as the phone's parser
 //! is); the HTML rules are ported from the phone in [`html_img`].
+//!
+//! `sandbox:` references are the one kind a Markdown *link* also grants, as the
+//! phone opens a linked sandbox image as the picture itself (see [`sandbox`]).
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
 use std::io::{self, BufRead};
 
 mod html_img;
+pub(super) mod sandbox;
 
 /// An entry longer than this is skipped unread: no message the phone shows
 /// as text is that large, and a tool result or pasted blob must not be parsed
@@ -30,7 +34,10 @@ const MAX_PARSED_BYTES: usize = 128 * 1024 * 1024;
 enum Embed<'a> {
     /// A Markdown image destination: any URL the Markdown parser admits.
     Markdown(&'a str),
-    /// A benign `<img>` source: already a computer path or an `https` URL.
+    /// An ordinary Markdown link destination, `[text](dest)`. Only a
+    /// `sandbox:` image reference accepts it.
+    Link(&'a str),
+    /// A benign `<img>` source accepted by the phone's image renderer.
     Html(&'a str),
 }
 
@@ -60,11 +67,29 @@ fn reader(session: &std::path::Path) -> io::Result<io::BufReader<std::fs::File>>
     ))
 }
 
+/// True when the transcript embeds the sandbox image `wanted` as a Markdown
+/// image or links to it as a Markdown link. Spellings of one file match: the
+/// reference is compared after validation and per-segment percent-decoding.
+///
+/// Streamed with bounded memory.
+pub(super) fn file_references_sandbox_image(
+    session: &std::path::Path,
+    wanted: &sandbox::SandboxImage,
+) -> io::Result<bool> {
+    scan_transcript(reader(session)?, |embed| sandbox_matches(embed, wanted))
+}
+
 fn remote_matches(embed: Embed<'_>, url: &str) -> bool {
     (url.starts_with("https://") || url.starts_with("http://"))
         && match embed {
             Embed::Markdown(found) | Embed::Html(found) => found == url,
+            Embed::Link(_) => false,
         }
+}
+
+fn sandbox_matches(embed: Embed<'_>, wanted: &sandbox::SandboxImage) -> bool {
+    let (Embed::Markdown(found) | Embed::Link(found) | Embed::Html(found)) = embed;
+    sandbox::parse(found).is_some_and(|image| image == *wanted)
 }
 
 fn drive_path(path: &str) -> bool {
@@ -87,6 +112,7 @@ fn local_matches(embed: Embed<'_>, wanted: &str) -> bool {
     let found = match embed {
         Embed::Html(src) => src,
         Embed::Markdown(dest) => file_url_path(dest).unwrap_or(dest),
+        Embed::Link(_) => return false,
     };
     let legacy_file =
         matches!(embed, Embed::Markdown(dest) if file_url_path(dest).is_some() || drive_path(dest));
@@ -146,7 +172,7 @@ fn scan_transcript(
     let mut parsed = 0usize;
     while read_entry(&mut reader, &mut line)? {
         // Cheap filter before paying for a JSON parse.
-        if line.is_empty() || !(contains(&line, b"![") || contains_ignore_case(&line, b"img")) {
+        if line.is_empty() || !mentions_embed(&line) {
             continue;
         }
         parsed += line.len();
@@ -241,10 +267,16 @@ fn contains_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
+/// Cheap filter: could this text hold an image, an `<img>` tag or a
+/// `sandbox:` link?
+fn mentions_embed(text: &[u8]) -> bool {
+    contains(text, b"![") || contains_ignore_case(text, b"img") || contains(text, b"sandbox:")
+}
+
 /// Parse `text` as Markdown and call `accept` with each image it renders,
 /// until it returns true.
 fn scan_text(text: &str, accept: &mut impl FnMut(Embed<'_>) -> bool) -> bool {
-    if !(contains(text.as_bytes(), b"![") || contains_ignore_case(text.as_bytes(), b"<img")) {
+    if !mentions_embed(text.as_bytes()) {
         return false;
     }
     let options =
@@ -256,6 +288,11 @@ fn scan_text(text: &str, accept: &mut impl FnMut(Embed<'_>) -> bool) -> bool {
         match event {
             Event::Start(Tag::Image { dest_url, .. }) => {
                 if accept(Embed::Markdown(&dest_url)) {
+                    return true;
+                }
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                if accept(Embed::Link(&dest_url)) {
                     return true;
                 }
             }

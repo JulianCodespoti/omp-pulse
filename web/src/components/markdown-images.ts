@@ -8,9 +8,12 @@
  * `width` are taken from it. Presentational attributes (`height`, `title`, …)
  * are tolerated and dropped; a tag carrying anything else (`onerror`, `style`,
  * `srcset`, …) is not an embed and stays literal text.
+ * Historical `sandbox:/mnt/data/…` image references are embeddable too, as images
+ * and as labelled links (`isSandboxImagePath` is the only gate).
  * Nothing here fetches or resolves a URL: `ImagePart` classifies the source.
  */
-import type { Html, Image, Paragraph, Root } from "mdast";
+import type { Html, Image, Link, Paragraph, Root } from "mdast";
+import { isSandboxImagePath } from "@/domain/sandbox-image";
 
 export interface EmbeddedImage {
   src: string;
@@ -24,8 +27,11 @@ const MAX_SRC_LENGTH = 2048;
 
 /** Cheap gate: text without this can hold no HTML image. */
 export const HTML_IMG_HINT_RE = /<img/i;
-/** Cheap gate for the parsed engine's image plugin: an html tag or Markdown image. */
-export const IMAGE_HINT_RE = /<img|!\[/i;
+/**
+ * Cheap gate for the parsed engine's image plugin: an html tag, a Markdown
+ * image, or a link to a sandbox image.
+ */
+export const IMAGE_HINT_RE = /<img|!\[|\]\(\s*<?sandbox:|<sandbox:/i;
 
 const SCHEME_RE = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 // eslint-disable-next-line no-control-regex
@@ -60,7 +66,7 @@ export function isHttpsImage(src: string): boolean {
 
 /** Sources a `<img>` tag may name. Markdown images keep their existing wider rules. */
 export function isEmbeddableHtmlImageSrc(src: string): boolean {
-  return isComputerImagePath(src) || isHttpsImage(src);
+  return isComputerImagePath(src) || isHttpsImage(src) || isSandboxImagePath(src);
 }
 
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0" };
@@ -155,7 +161,18 @@ function readWrapperTag(text: string, index: number): { end: number; name: strin
   return close.test(text) ? { end: close.lastIndex, name: open[2]!.toLowerCase(), closing } : null;
 }
 
-export type ImageSegment = string | EmbeddedImage;
+/** A `[label](sandbox:/mnt/data/…)` link, for the engine that has no parser. */
+export interface SandboxLinkSegment {
+  href: string;
+  label: string;
+}
+
+export type ImageSegment = string | EmbeddedImage | SandboxLinkSegment;
+
+/** Whether a segment of `splitLineImages` is a picture rather than a link. */
+export function isImageSegment(segment: Exclude<ImageSegment, string>): segment is EmbeddedImage {
+  return "src" in segment;
+}
 
 /**
  * Reads an html node's whole value as pictures. Null unless the value is
@@ -200,13 +217,20 @@ function toNode(image: EmbeddedImage): Image {
 /**
  * The renderer percent-encodes and resolves every image address
  * (`my shot.png` → `my%20shot.png`, `https://host` → `https://host/`). The
- * daemon matches an embedded address as the author wrote it, so computer paths
- * and HTTPS addresses keep that exact text; `ImagePart` classifies it, and the
- * daemon (not the page) is the one place a path is percent-decoded.
+ * daemon matches an embedded address as the author wrote it, so computer paths,
+ * sandbox references and HTTPS addresses keep that exact text; `ImagePart`
+ * classifies it, and the daemon (not the page) is the one place a path is
+ * percent-decoded.
  */
 function keepAuthorSource(image: Image): void {
-  if (!isComputerImagePath(image.url) && !isHttpsImage(image.url)) return;
+  if (!isComputerImagePath(image.url) && !isHttpsImage(image.url) && !isSandboxImagePath(image.url)) return;
   image.data = { ...image.data, hProperties: { ...image.data?.hProperties, src: image.url } };
+}
+
+/** A link to a sandbox image keeps its author text for the same reason. */
+function keepAuthorLink(link: Link): void {
+  if (!isSandboxImagePath(link.url)) return;
+  link.data = { ...link.data, hProperties: { ...link.data?.hProperties, href: link.url } };
 }
 
 /** Inline tags whose content is literal example text, not markup to promote from. */
@@ -237,6 +261,7 @@ export function remarkHtmlImages() {
           keepAuthorSource(child as unknown as Image);
           continue;
         }
+        if (child.type === "link") keepAuthorLink(child as unknown as Link);
         if (child.type !== "html") {
           if (Array.isArray(child.children)) walk(child as Parent);
           continue;
@@ -267,11 +292,13 @@ export function remarkHtmlImages() {
 
 /** Cheap gate for the plain engine: a line without these holds no image. */
 export function mayHoldImage(line: string): boolean {
-  return line.includes("![") || HTML_IMG_HINT_RE.test(line);
+  return line.includes("![") || HTML_IMG_HINT_RE.test(line) || line.includes("](sandbox:") || line.includes("](<sandbox:");
 }
 
 // `![alt](dest)` or `![alt](dest "title")`, with a `<…>` destination for spaces.
 const MARKDOWN_IMAGE_RE = /!\[((?:[^\][\\]|\\.)*)\]\(\s*(?:<([^<>\n]*)>|((?:[^\s()\\]|\\.|\([^\s()]*\))+))(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?\s*\)/y;
+// The same shape without the `!`: a link.
+const MARKDOWN_LINK_RE = new RegExp(MARKDOWN_IMAGE_RE.source.slice(1), "y");
 
 /** A backtick run's length at `index`. */
 function runLength(text: string, index: number): number {
@@ -345,12 +372,24 @@ export function splitLineImages(line: string): ImageSegment[] | null {
       if (match) {
         const src = (match[2] ?? match[3] ?? "").replace(/\\([!-/:-@[-`{-~])/g, "$1");
         const alt = match[1]!.replace(/\\([!-/:-@[-`{-~])/g, "$1");
-        if (src && (isComputerImagePath(src) || /^(?:https?:\/\/|blob:sha256:)/i.test(src))) {
+        if (src && (isComputerImagePath(src) || isSandboxImagePath(src) || /^(?:https?:\/\/|blob:sha256:)/i.test(src))) {
           image = { src, alt, end: MARKDOWN_IMAGE_RE.lastIndex };
         }
       }
     } else if (ch === "<") {
       image = readImgTag(line, i);
+    } else if (ch === "[") {
+      MARKDOWN_LINK_RE.lastIndex = i;
+      const match = MARKDOWN_LINK_RE.exec(line);
+      const href = match ? (match[2] ?? match[3] ?? "").replace(/\\([!-/:-@[-`{-~])/g, "$1") : "";
+      if (match && isSandboxImagePath(href)) {
+        if (text) out.push(text);
+        text = "";
+        out.push({ href, label: match[1]!.replace(/\\([!-/:-@[-`{-~])/g, "$1") });
+        found = true;
+        i = MARKDOWN_LINK_RE.lastIndex;
+        continue;
+      }
     }
     if (image) {
       if (text) out.push(text);

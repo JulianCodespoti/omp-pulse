@@ -488,7 +488,17 @@ fn session_image_sync(state: &AppState, q: FilesQuery) -> Response {
 /// `..` is refused and a symlink leaving the folder is refused. The path is
 /// read as given first and, only when no such file exists, percent-decoded
 /// (`my%20shot.png` as authored may name `my shot.png`).
+///
+/// A `sandbox:/mnt/data/...` reference is a different contract and never
+/// reaches those rules: see [`sandbox_image_response`].
 fn session_image_response(session: &FsPath, requested: &str) -> Response {
+    if image_embeds::sandbox::is_uri(requested) {
+        return sandbox_image_response(
+            session,
+            requested,
+            image_embeds::sandbox::configured_root().as_deref(),
+        );
+    }
     let reference = image_embeds::file_url_path(requested).unwrap_or(requested);
     if reference.is_empty() || reference.contains('\0') || image_embeds::network_path(reference) {
         return err_status(StatusCode::BAD_REQUEST, "invalid image path");
@@ -556,7 +566,52 @@ fn serve_embedded_image(session: &FsPath, path: &str) -> Response {
     } else {
         PathBuf::from(path)
     };
-    let data = match read_session_image(&target) {
+    image_file_response(&target, mime)
+}
+
+/// Serve the sandbox image `requested` (a whole `sandbox:/mnt/data/...`
+/// reference) if the conversation at `session` embeds or links to it. `root`
+/// is the directory `/mnt/data` maps to; `None` is a misconfigured one.
+///
+/// Raster images only, confined to `root` with symlinks resolved, and always
+/// served under the type the reference names: a link that renames a file to
+/// another type, or points outside `root`, is refused.
+fn sandbox_image_response(session: &FsPath, requested: &str, root: Option<&FsPath>) -> Response {
+    let Some(image) = image_embeds::sandbox::parse(requested) else {
+        return err_status(StatusCode::BAD_REQUEST, "invalid sandbox image path");
+    };
+    match image_embeds::file_references_sandbox_image(session, &image) {
+        Ok(true) => {}
+        Ok(false) => {
+            return err_status(
+                StatusCode::FORBIDDEN,
+                "image not embedded in this conversation",
+            );
+        }
+        Err(error) => return download_error(&error),
+    }
+    let Some(root) = root else {
+        return err_status(StatusCode::NOT_FOUND, "image is unavailable");
+    };
+    match image_embeds::sandbox::resolve(root, &image) {
+        Ok(target) => image_file_response(&target, image.mime),
+        Err(image_embeds::sandbox::ResolveError::Missing) => {
+            err_status(StatusCode::NOT_FOUND, "image is unavailable")
+        }
+        Err(image_embeds::sandbox::ResolveError::Escapes) => {
+            err_status(StatusCode::FORBIDDEN, "image is outside the sandbox folder")
+        }
+        Err(image_embeds::sandbox::ResolveError::NotImage) => {
+            err_status(StatusCode::BAD_REQUEST, "not an image")
+        }
+        Err(image_embeds::sandbox::ResolveError::Io(error)) => download_error(&error),
+    }
+}
+
+/// Read the already-authorised image file `target` and answer with it as
+/// `mime`.
+fn image_file_response(target: &FsPath, mime: &'static str) -> Response {
+    let data = match read_session_image(target) {
         Ok(data) => data,
         Err(error) => return error.into_response(),
     };

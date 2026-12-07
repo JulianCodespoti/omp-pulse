@@ -228,3 +228,130 @@ async fn metadata_and_non_message_entries_do_not_grant_reads() {
         StatusCode::FORBIDDEN
     );
 }
+
+/// `sandbox:` images resolve under an explicit root, so no test touches the
+/// process environment or the real `/mnt/data`.
+mod sandbox {
+    use super::*;
+
+    const TEXT: &str = "![a](sandbox:/mnt/data/rooms/a%20b.png) \
+        [full](sandbox:/mnt/data/full.PNG) [vec](sandbox:/mnt/data/v.svg) \
+        [link](sandbox:/mnt/data/rooms/../full.png) ![j](sandbox:/mnt/data/j.jpg) \
+        [t](sandbox:/mnt/data/t.png) ![s](sandbox:/mnt/data/s.png) `[c](sandbox:/mnt/data/c.png)`";
+
+    fn mount(f: &Fixture) -> PathBuf {
+        let mount = f.root.join("mount");
+        std::fs::create_dir_all(mount.join("rooms")).unwrap();
+        mount
+    }
+
+    fn get(f: &Fixture, mount: &FsPath, path: &str) -> Response {
+        sandbox_image_response(&f.session, path, Some(mount))
+    }
+
+    #[tokio::test]
+    async fn embedded_and_linked_images_are_served_from_the_root_with_their_own_type() {
+        let f = Fixture::new(TEXT);
+        let mount = mount(&f);
+        std::fs::write(mount.join("rooms/a b.png"), b"AAA").unwrap();
+        std::fs::write(mount.join("full.PNG"), b"FULL").unwrap();
+        std::fs::write(mount.join("j.jpg"), b"JJJ").unwrap();
+        for (path, mime, bytes) in [
+            ("sandbox:/mnt/data/rooms/a%20b.png", "image/png", "AAA"),
+            ("sandbox:/mnt/data/rooms/a b.png", "image/png", "AAA"),
+            ("sandbox:/mnt/data/full.PNG", "image/png", "FULL"),
+            ("sandbox:/mnt/data/j.jpg", "image/jpeg", "JJJ"),
+        ] {
+            let response = sandbox_image_response(&f.session, path, Some(&mount));
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert_eq!(response.headers()["content-type"], mime);
+            assert_eq!(response.headers()["cache-control"], "private, no-store");
+            assert_eq!(body(response).await, bytes.as_bytes());
+        }
+        // Through the public entry point a sandbox URI is never a project path.
+        std::fs::write(f.project.join("full.PNG"), b"PROJECT").unwrap();
+        assert_ne!(f.get("sandbox:/mnt/data/full.PNG").status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn nothing_is_served_without_an_embed_or_with_a_near_miss() {
+        let f = Fixture::new(TEXT);
+        let mount = mount(&f);
+        for name in [
+            "rooms/a b.png",
+            "full.PNG",
+            "v.svg",
+            "c.png",
+            "other.png",
+            "full.png",
+        ] {
+            std::fs::write(mount.join(name), b"X").unwrap();
+        }
+        for (path, status) in [
+            // Present on disk but never embedded or linked.
+            ("sandbox:/mnt/data/other.png", StatusCode::FORBIDDEN),
+            ("sandbox:/mnt/data/c.png", StatusCode::FORBIDDEN),
+            ("sandbox:/mnt/data/full.png", StatusCode::FORBIDDEN),
+            // Embedded but missing on disk.
+            ("sandbox:/mnt/data/j.jpg", StatusCode::NOT_FOUND),
+            // Refused before any lookup: SVG, traversal, prefixes, queries.
+            ("sandbox:/mnt/data/v.svg", StatusCode::BAD_REQUEST),
+            (
+                "sandbox:/mnt/data/rooms/../full.png",
+                StatusCode::BAD_REQUEST,
+            ),
+            ("sandbox:/mnt/data/full.PNG?x=1", StatusCode::BAD_REQUEST),
+            ("sandbox:/mnt/data/full.PNG#x", StatusCode::BAD_REQUEST),
+            ("sandbox:/mnt/database/full.PNG", StatusCode::BAD_REQUEST),
+            ("sandbox://mnt/data/full.PNG", StatusCode::BAD_REQUEST),
+            ("Sandbox:/mnt/data/full.PNG", StatusCode::BAD_REQUEST),
+            (
+                "sandbox:/mnt/data/rooms%2Fa%20b.png",
+                StatusCode::BAD_REQUEST,
+            ),
+        ] {
+            assert_eq!(get(&f, &mount, path).status(), status, "{path}");
+        }
+        // A deployment with an unusable root has no images, not other ones.
+        let none = sandbox_image_response(&f.session, "sandbox:/mnt/data/full.PNG", None);
+        assert_eq!(none.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_in_the_root_cannot_leave_it_or_change_the_type() {
+        use std::os::unix::fs::symlink;
+        let f = Fixture::new(
+            "![t](sandbox:/mnt/data/t.png) ![s](sandbox:/mnt/data/s.png) ![j](sandbox:/mnt/data/j.png)",
+        );
+        let mount = mount(&f);
+        std::fs::write(f.root.join("secret.png"), b"SECRET").unwrap();
+        std::fs::write(mount.join("real.jpg"), b"JPG").unwrap();
+        symlink(f.root.join("secret.png"), mount.join("s.png")).unwrap();
+        symlink(f.root.join("session.jsonl"), mount.join("t.png")).unwrap();
+        symlink("real.jpg", mount.join("j.png")).unwrap();
+        assert_eq!(
+            get(&f, &mount, "sandbox:/mnt/data/s.png").status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            get(&f, &mount, "sandbox:/mnt/data/t.png").status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            get(&f, &mount, "sandbox:/mnt/data/j.png").status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[test]
+    fn a_directory_is_not_an_image() {
+        let f = Fixture::new("![d](sandbox:/mnt/data/dir.png)");
+        let mount = mount(&f);
+        std::fs::create_dir(mount.join("dir.png")).unwrap();
+        assert_eq!(
+            get(&f, &mount, "sandbox:/mnt/data/dir.png").status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+}

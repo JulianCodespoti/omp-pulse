@@ -11,9 +11,11 @@ import { ClipboardAttempt } from "@/platform/clipboard";
 import { prefersReducedMotion, useAppearance } from "@/platform/appearance";
 import { groupMarkdownBlocks } from "./markdown-blocks";
 import { createLiveMarkdownBuffer, type OpenFence } from "./markdown-stream-buffer";
-import { IMAGE_HINT_RE, isComputerImagePath, isHttpsImage, remarkHtmlImages, plainMayPromoteImages, splitLineImages, type ImageSegment } from "./markdown-images";
+import { IMAGE_HINT_RE, isComputerImagePath, isHttpsImage, isImageSegment, remarkHtmlImages, plainMayPromoteImages, splitLineImages, type ImageSegment } from "./markdown-images";
+import { isSandboxImagePath } from "@/domain/sandbox-image";
 import { PathChip } from "@/app/parts/PathChip";
 import { ImagePart } from "@/app/parts/ImagePart";
+import { SandboxImageLink } from "@/app/parts/SandboxImageLink";
 import { MagicKeywordText, useMagicKeywordSource } from "@/app/parts/MagicKeywordText";
 import { isSessionResource, SessionResourceLink } from "@/app/parts/SessionResources";
 import { isSvgFence, SvgFence } from "@/app/parts/SvgFence";
@@ -378,6 +380,8 @@ function LinkWrapper(props: {
   if (href && isSessionResource(href)) {
     return <SessionResourceLink uri={href}>{children}</SessionResourceLink>;
   }
+  // A historical sandbox image: a button that opens the image viewer, never an anchor.
+  if (href && isSandboxImagePath(href)) return <SandboxImageLink path={href}>{children}</SandboxImageLink>;
   const external = !!href && !href.startsWith("#");
   return (
     <a
@@ -567,6 +571,12 @@ function PlainCodeBlock({ code, language, live = false }: { code: string; langua
 // remounts it. It names the picture by its alt text instead; a terminal plain
 // paint (the rich layer failed) shows the real image.
 function PlainImage({ image, transient }: { image: Exclude<ImageSegment, string>; transient: boolean }) {
+  if (!isImageSegment(image)) {
+    // A link to a sandbox image: its label is already the right placeholder.
+    return transient
+      ? <span className="text-muted-foreground">{image.label}</span>
+      : <SandboxImageLink path={image.href}>{image.label}</SandboxImageLink>;
+  }
   if (transient) return image.alt ? <span className="text-muted-foreground">{image.alt}</span> : null;
   return <MarkdownImage src={image.src} alt={image.alt} width={image.width} />;
 }
@@ -798,18 +808,31 @@ async function buildHeavyMarkdown() {
       const protect = (node: Root | RootContent | null | undefined) => {
         if (!node) return;
         if (node.type === "element" && node.tagName === "a"
-          && typeof node.properties.href === "string" && isSessionResource(node.properties.href)) {
+          && typeof node.properties.href === "string"
+          && (isSessionResource(node.properties.href) || isSandboxImagePath(node.properties.href))) {
           // Native selectors use colons in the authority (artifact://0:2-3).
           // WHATWG URL rejects them as invalid ports. These sanitized links
-          // never navigate: keep their URI bytes for our in-app reader.
+          // never navigate: keep their URI bytes for our in-app reader. A
+          // sandbox image link is the same: its renderer reads the picture
+          // from the computer, and only a reference that passes the strict
+          // gate is kept (any other `sandbox:` link loses its address, below).
           node.tagName = "span";
           internalLinks.push(node);
+        }
+        // Sanitize admits the `sandbox` protocol for the references above, so
+        // any other `sandbox:` link must lose its address here: harden would
+        // let it through as a navigable anchor.
+        if (node.type === "element" && node.tagName === "a"
+          && typeof node.properties.href === "string" && /^sandbox:/i.test(node.properties.href)
+          && !isSandboxImagePath(node.properties.href)) {
+          delete node.properties.href;
         }
         // Harden would resolve a workspace path against a dummy origin, reject
         // a bare one and rewrite an https address. ImagePart classifies these
         // itself and the daemon matches them as written: keep them raw.
         if (node.type === "element" && node.tagName === "img"
-          && typeof node.properties.src === "string" && (isComputerImagePath(node.properties.src) || isHttpsImage(node.properties.src))) {
+          && typeof node.properties.src === "string"
+          && (isComputerImagePath(node.properties.src) || isHttpsImage(node.properties.src) || isSandboxImagePath(node.properties.src))) {
           node.tagName = "span";
           internalImages.push(node);
         }
@@ -830,9 +853,9 @@ async function buildHeavyMarkdown() {
     ? ([
         [sanitizeEntry[0], { ...sanitizeEntry[1], protocols: {
           ...sanitizeEntry[1].protocols,
-          src: [...(sanitizeEntry[1].protocols?.src ?? []), "blob"],
+          src: [...(sanitizeEntry[1].protocols?.src ?? []), "blob", "sandbox"],
           // Only our non-navigating link renderer consumes these protocols.
-          href: [...(sanitizeEntry[1].protocols?.href ?? []), "local", "artifact"],
+          href: [...(sanitizeEntry[1].protocols?.href ?? []), "local", "artifact", "sandbox"],
         } }],
         hardenWebResources,
       ] as React.ComponentProps<typeof Streamdown>["rehypePlugins"])

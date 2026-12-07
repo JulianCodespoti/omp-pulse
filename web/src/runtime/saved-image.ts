@@ -1,3 +1,4 @@
+import { isSandboxImagePath } from "@/domain/sandbox-image";
 import { readPairingToken } from "@/platform/browser-storage";
 import { fetchWithDeadline, readJsonResponse, readRequestSignal } from "./request";
 
@@ -8,6 +9,9 @@ import { fetchWithDeadline, readJsonResponse, readRequestSignal } from "./reques
  * - `blob`: omp's `blob:sha256:<hash>`, read from the daemon.
  * - `computer`: a file on the computer (absolute, `file://`, drive letter, or
  *   relative to the conversation's project), read from the daemon.
+ * - `sandbox`: a historical `sandbox:/mnt/data/…` reference, read from the
+ *   daemon with the whole reference as written; it only serves one that
+ *   matches an image on the computer for the conversation embedding it.
  * - `remote`: an `http(s)` address on another host. The page may show it
  *   directly; only an explicit import stores a copy with the conversation.
  *   `saveKey` is the author's own string, byte for byte: the computer matches
@@ -21,6 +25,7 @@ export type ImageSource =
   | { kind: "inline"; src: string }
   | { kind: "blob"; hash: string }
   | { kind: "computer"; path: string }
+  | { kind: "sandbox"; path: string }
   | { kind: "remote"; url: string; host: string; saveKey: string | null }
   | { kind: "blocked"; reason: "scheme" | "credentials" | "address" };
 
@@ -36,6 +41,8 @@ export function classifyImageSrc(src: string | null | undefined): ImageSource {
     return /^[a-fA-F0-9]{8,128}$/.test(hash) ? { kind: "blob", hash } : { kind: "inline", src: text };
   }
   if (/^data:image\//i.test(text)) return { kind: "inline", src: text };
+  // Checked before the generic scheme refusal; any other `sandbox:` stays blocked by it.
+  if (isSandboxImagePath(text)) return { kind: "sandbox", path: text };
   if (/^[A-Za-z]:[\\/]/.test(text)) return { kind: "computer", path: text };
   if (/^file:/i.test(text)) {
     try {

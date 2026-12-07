@@ -124,6 +124,17 @@ defaults. A config file you name explicitly (`--config FILE` or
 `OMP_PULSE_CONFIG`) that does not exist is an error, and so is one that does not
 parse.
 
+### Images generated in a sandbox
+
+If a reply embeds an image under `sandbox:/mnt/data/`, Pulse displays the
+picture inline. A labelled link to one of these images opens the full-size
+viewer. This also works for existing replies while the file is still present.
+The phone does not need access to the folder; the session's computer does.
+
+If your generator mounts `/mnt/data` elsewhere on that computer, set
+`OMP_PULSE_SANDBOX_IMAGE_ROOT` to the absolute path of that mount for the
+daemon. Point it at the image output folder, not your home directory.
+
 ### Save images from another host
 
 Project-relative images need no configuration. To keep a copy of a remote

@@ -186,6 +186,7 @@ says what it proves and why; exit code is the number of failures.
 | `verify-composer-parity.mjs` | browser | composer parity with the omp TUI editor against a real child: two tiers, Send disabled when empty, `!cmd` in the Terminal tab | no |
 | `verify-composer.mjs` | browser | drafts survive quick session switches, and two related composer faults | no |
 | `verify-conversation-images.mjs` | browser | project-relative PNGs in Markdown and HTML render from the session workspace; code examples stay literal and importing a remote image requires an approved host | no |
+| `verify-sandbox-images.mjs` | browser | a phone-sized chat paints the sandbox mockup's actual pixels; both labelled image links open the matching full-size picture | no |
 | `verify-double-send.mjs` | browser | a double tap sends once | no |
 | `verify-draft-race.mjs` | browser | Send inside the autosave window leaves no stale draft | yes |
 | `verify-edge-feel.mjs` | browser | visible opening frames stay pinned, delayed history never pulls back, and dead-link waiting and indicator identity remain clear (link checks require embedded mode) | no |
