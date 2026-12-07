@@ -19,6 +19,7 @@ use std::{
 mod file_io;
 mod file_search;
 mod file_write;
+mod image_embeds;
 mod internal_resource;
 
 const MAX_FILE_READ: u64 = 1024 * 1024;
@@ -478,34 +479,141 @@ fn session_image_sync(state: &AppState, q: FilesQuery) -> Response {
     else {
         return err_status(StatusCode::BAD_REQUEST, "invalid session path");
     };
-    let Some(image) = q.path.as_deref().filter(|p| FsPath::new(p).is_absolute()) else {
-        return err_status(StatusCode::BAD_REQUEST, "invalid image path");
-    };
-    let Some(mime) = image_mime(image) else {
-        return err_status(StatusCode::BAD_REQUEST, "not an image");
-    };
-    // shortcut: rescans the transcript per image (~50 ms for a 40 MB file);
-    // cache per (file, len) if replies with many images make that visible.
-    let transcript = match std::fs::read(&session) {
-        Ok(bytes) => bytes,
-        Err(error) => return download_error(&error),
-    };
-    if !embeds_image(&transcript, image) {
-        return err_status(
-            StatusCode::FORBIDDEN,
-            "image not embedded in this conversation",
+    session_image_response(&session, q.path.as_deref().unwrap_or_default())
+}
+
+/// Serve the image `requested` if the conversation at `session` embeds it.
+/// Absolute paths and `file://` URLs are served as embedded. A relative path
+/// resolves against the session's project folder and must stay inside it:
+/// `..` is refused and a symlink leaving the folder is refused. The path is
+/// read as given first and, only when no such file exists, percent-decoded
+/// (`my%20shot.png` as authored may name `my shot.png`).
+///
+/// A `sandbox:/mnt/data/...` reference is a different contract and never
+/// reaches those rules: see [`sandbox_image_response`].
+fn session_image_response(session: &FsPath, requested: &str) -> Response {
+    if image_embeds::sandbox::is_uri(requested) {
+        return sandbox_image_response(
+            session,
+            requested,
+            image_embeds::sandbox::configured_root().as_deref(),
         );
     }
-    let meta = match std::fs::metadata(image) {
-        Ok(meta) => meta,
-        Err(error) => return download_error(&error),
-    };
-    if !meta.is_file() || meta.len() > MAX_SESSION_IMAGE {
-        return err_status(StatusCode::BAD_REQUEST, "not a readable image file");
+    let reference = image_embeds::file_url_path(requested).unwrap_or(requested);
+    if reference.is_empty() || reference.contains('\0') || image_embeds::network_path(reference) {
+        return err_status(StatusCode::BAD_REQUEST, "invalid image path");
     }
-    let data = match std::fs::read(image) {
-        Ok(d) => d,
+    if image_mime(reference).is_none() {
+        return err_status(StatusCode::BAD_REQUEST, "not an image");
+    }
+    match image_embeds::file_embeds_local_image(session, reference) {
+        Ok(true) => {}
+        Ok(false) => {
+            return err_status(
+                StatusCode::FORBIDDEN,
+                "image not embedded in this conversation",
+            );
+        }
         Err(error) => return download_error(&error),
+    }
+    // A decoded spelling never changes whether the path is workspace-relative
+    // (`%2Fetc%2Fx.png` must not become an unconfined absolute path).
+    let decoded = image_embeds::percent_decode(reference).filter(|decoded| {
+        let decoded = FsPath::new(decoded);
+        let original = FsPath::new(reference);
+        decoded.has_root() == original.has_root() && decoded.is_absolute() == original.is_absolute()
+    });
+    let mut response = None;
+    for candidate in std::iter::once(reference).chain(decoded.as_deref()) {
+        let attempt = serve_embedded_image(session, candidate);
+        if attempt.status() != StatusCode::NOT_FOUND {
+            return attempt;
+        }
+        response.get_or_insert(attempt);
+    }
+    response.unwrap_or_else(|| err_status(StatusCode::NOT_FOUND, "image is unavailable"))
+}
+
+/// Read and serve one spelling of an image path already known to be embedded.
+fn serve_embedded_image(session: &FsPath, path: &str) -> Response {
+    if path.contains('\0') || image_embeds::network_path(path) {
+        return err_status(StatusCode::BAD_REQUEST, "invalid image path");
+    }
+    let Some(mime) = image_mime(path) else {
+        return err_status(StatusCode::BAD_REQUEST, "not an image");
+    };
+    let relative = !FsPath::new(path).is_absolute();
+    if relative
+        && FsPath::new(path)
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return err_status(StatusCode::FORBIDDEN, "path escapes session cwd");
+    }
+    let target = if relative {
+        let cwd = match project_cwd(session) {
+            Ok(cwd) => cwd,
+            Err(response) => return *response,
+        };
+        let Some(target) = resolve_under_cwd(&cwd, path) else {
+            return err_status(StatusCode::FORBIDDEN, "path escapes session cwd");
+        };
+        // A symlink inside the folder must not relabel a non-image as one.
+        if image_mime(&target.to_string_lossy()).is_none() {
+            return err_status(StatusCode::BAD_REQUEST, "not an image");
+        }
+        target
+    } else {
+        PathBuf::from(path)
+    };
+    image_file_response(&target, mime)
+}
+
+/// Serve the sandbox image `requested` (a whole `sandbox:/mnt/data/...`
+/// reference) if the conversation at `session` embeds or links to it. `root`
+/// is the directory `/mnt/data` maps to; `None` is a misconfigured one.
+///
+/// Raster images only, confined to `root` with symlinks resolved, and always
+/// served under the type the reference names: a link that renames a file to
+/// another type, or points outside `root`, is refused.
+fn sandbox_image_response(session: &FsPath, requested: &str, root: Option<&FsPath>) -> Response {
+    let Some(image) = image_embeds::sandbox::parse(requested) else {
+        return err_status(StatusCode::BAD_REQUEST, "invalid sandbox image path");
+    };
+    match image_embeds::file_references_sandbox_image(session, &image) {
+        Ok(true) => {}
+        Ok(false) => {
+            return err_status(
+                StatusCode::FORBIDDEN,
+                "image not embedded in this conversation",
+            );
+        }
+        Err(error) => return download_error(&error),
+    }
+    let Some(root) = root else {
+        return err_status(StatusCode::NOT_FOUND, "image is unavailable");
+    };
+    match image_embeds::sandbox::resolve(root, &image) {
+        Ok(target) => image_file_response(&target, image.mime),
+        Err(image_embeds::sandbox::ResolveError::Missing) => {
+            err_status(StatusCode::NOT_FOUND, "image is unavailable")
+        }
+        Err(image_embeds::sandbox::ResolveError::Escapes) => {
+            err_status(StatusCode::FORBIDDEN, "image is outside the sandbox folder")
+        }
+        Err(image_embeds::sandbox::ResolveError::NotImage) => {
+            err_status(StatusCode::BAD_REQUEST, "not an image")
+        }
+        Err(image_embeds::sandbox::ResolveError::Io(error)) => download_error(&error),
+    }
+}
+
+/// Read the already-authorised image file `target` and answer with it as
+/// `mime`.
+fn image_file_response(target: &FsPath, mime: &'static str) -> Response {
+    let data = match read_session_image(target) {
+        Ok(data) => data,
+        Err(error) => return error.into_response(),
     };
     let mut res = axum::response::Response::new(axum::body::Body::from(data));
     res.headers_mut().insert(
@@ -517,6 +625,51 @@ fn session_image_sync(state: &AppState, q: FilesQuery) -> Response {
         axum::http::HeaderValue::from_static("private, no-store"),
     );
     protect_svg(res, mime)
+}
+
+/// Why a session image could not be read; small, unlike a built `Response`.
+#[derive(Debug)]
+enum ImageReadError {
+    NotImage,
+    TooLarge,
+    Io(std::io::Error),
+}
+
+impl ImageReadError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::NotImage => err_status(StatusCode::BAD_REQUEST, "not a readable image file"),
+            Self::TooLarge => err_status(StatusCode::PAYLOAD_TOO_LARGE, "image is too large"),
+            Self::Io(error) => download_error(&error),
+        }
+    }
+}
+
+/// Read a regular file of at most `MAX_SESSION_IMAGE` bytes. The cap is
+/// enforced on the bytes actually read, so a file growing after the metadata
+/// check cannot exceed it.
+fn read_session_image(path: &FsPath) -> Result<Vec<u8>, ImageReadError> {
+    // Checked before opening so a FIFO cannot block the open.
+    let meta = std::fs::metadata(path).map_err(ImageReadError::Io)?;
+    if !meta.is_file() {
+        return Err(ImageReadError::NotImage);
+    }
+    if meta.len() > MAX_SESSION_IMAGE {
+        return Err(ImageReadError::TooLarge);
+    }
+    let file = std::fs::File::open(path).map_err(ImageReadError::Io)?;
+    let opened = file.metadata().map_err(ImageReadError::Io)?;
+    if !opened.is_file() {
+        return Err(ImageReadError::NotImage);
+    }
+    let mut data = Vec::with_capacity(opened.len().min(MAX_SESSION_IMAGE) as usize);
+    file.take(MAX_SESSION_IMAGE + 1)
+        .read_to_end(&mut data)
+        .map_err(ImageReadError::Io)?;
+    if data.len() as u64 > MAX_SESSION_IMAGE {
+        return Err(ImageReadError::TooLarge);
+    }
+    Ok(data)
 }
 
 fn image_mime(path: &str) -> Option<&'static str> {
@@ -534,37 +687,11 @@ fn image_mime(path: &str) -> Option<&'static str> {
     })
 }
 
-/// The transcript (JSONL, so the Markdown sits inside JSON strings) contains
-/// `](<path>)`, `](<path> "title")` or the same behind `file://`.
-fn embeds_image(transcript: &[u8], path: &str) -> bool {
-    let escaped = serde_json::to_string(path).unwrap_or_default();
-    let escaped = escaped.trim_matches('"');
-    [format!("]({escaped}"), format!("](file://{escaped}")]
-        .iter()
-        .any(|needle| {
-            let needle = needle.as_bytes();
-            transcript
-                .windows(needle.len() + 1)
-                .any(|w| w.starts_with(needle) && matches!(w[needle.len()], b')' | b' '))
-        })
-}
-
-#[cfg(test)]
-mod session_image_tests {
-    use super::*;
-
-    #[test]
-    fn only_paths_the_transcript_embeds_as_images_are_served() {
-        let transcript = br#"{"text":"![After](/tmp/omp-image-15c0.webp)
-![B](file:///tmp/before.png "t")"}"#;
-        assert!(embeds_image(transcript, "/tmp/omp-image-15c0.webp"));
-        assert!(embeds_image(transcript, "/tmp/before.png"));
-        // A prefix of an embedded path, or a path that is only mentioned, is not embedded.
-        assert!(!embeds_image(transcript, "/tmp/omp-image-15c"));
-        assert!(!embeds_image(br#"{"text":"see /tmp/x.png"}"#, "/tmp/x.png"));
-        assert_eq!(image_mime("/tmp/drawing.SVG"), Some("image/svg+xml"));
-        assert!(image_mime("/tmp/a.WEBP").is_some() && image_mime("/etc/passwd").is_none());
-    }
+/// The conversation at `session` embeds exactly this `http(s)` URL as a
+/// Markdown image or an HTML `<img src>`; text that only mentions it, shows
+/// it in code, or keeps it in metadata does not count. Streams the file.
+pub(super) fn session_embeds_remote_image(session: &FsPath, url: &str) -> std::io::Result<bool> {
+    image_embeds::file_embeds_remote_image(session, url)
 }
 
 pub(super) async fn raw_public(

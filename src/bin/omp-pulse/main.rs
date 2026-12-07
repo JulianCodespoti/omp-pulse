@@ -693,6 +693,10 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         // that gains a front door later is one restart from advertising it —
         // the same lifetime as the bind address it is published beside.
         https_origin: cli::detect_front_door(&cfg.host, cfg.port),
+        saved_images: omp_pulse::server::saved_images::SavedImages::new(
+            &cfg.state_dir,
+            cfg.saved_images.clone(),
+        ),
     });
     omp_pulse::sessions::index::start_session_discovery(&state);
     let app = omp_pulse::server::http::router(Arc::clone(&state));

@@ -653,6 +653,20 @@ export const RECIPES = [
   { id: "chat-markdown-coloured", group: "Conversation", title: "Coloured markdown: heading, bold, inline code, table",
     setup: (env) => ({ hash: env.chatHash(MAIN), storage: { "omp-appearance": JSON.stringify({ colourMarkdown: true }) } }),
     run: async (ui) => { await ui.chat(); await ui.scroll(".chat-scroll", 0); await ui.text("What I found"); await ui.revealText("What I found"); } },
+  { id: "chat-workspace-image", group: "Conversation", title: "A project-relative image tag renders in the reply",
+    setup: (env) => ({ hash: env.chatHash("Capture: workspace image embed") }),
+    run: async (ui) => {
+      await ui.chat();
+      await ui.page.waitForFunction(() => document.querySelector('img[alt="Proposed colour palette"]')?.naturalWidth === 480);
+    } },
+  { id: "chat-workspace-image-remote", group: "Conversation", title: "An unreachable remote image can be saved from its host",
+    setup: (env) => ({ hash: env.chatHash(MAIN) }),
+    run: async (ui) => {
+      await ui.chat(); await ui.socket("chat");
+      await ui.frames("chat", streamingFrames([{ type: "text", text: "The companion mockup is on the design computer:\n\n![Light mockup](https://design-review.invalid/light.png)" }]));
+      await ui.el("[data-testid='image-save']");
+      await ui.el("[data-image-state='remote-failed']");
+    } },
   { id: "chat-markdown-svg", group: "Conversation", title: "A closed ```svg fence previews; an open one stays source",
     setup: (env) => ({ hash: env.chatHash(MAIN) }),
     run: async (ui) => {

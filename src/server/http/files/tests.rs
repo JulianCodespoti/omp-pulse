@@ -4,6 +4,7 @@ mod file_read;
 mod file_write;
 mod internal_resources;
 mod path_containment;
+mod session_images;
 
 #[test]
 fn failed_downloads_have_error_status_not_successful_file_bytes() {

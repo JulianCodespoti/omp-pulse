@@ -45,6 +45,125 @@ impl TerminalPreference {
     }
 }
 
+/// Hard ceiling on [`SavedImageConfig::max_bytes`]: the largest saved image the
+/// daemon will also serve back, so a save the phone cannot read is impossible.
+pub const SAVED_IMAGE_MAX_BYTES_CEILING: u64 = 128 * 1024 * 1024;
+
+/// Ceiling on [`SavedImageConfig::max_concurrent`]: each import holds a blocking
+/// thread, and tokio's semaphore panics on an absurd permit count.
+pub const SAVED_IMAGE_MAX_CONCURRENT_CEILING: usize = 64;
+
+/// Limits and the operator allow-list behind "Save image" (`/api/saved-image`).
+///
+/// Saving a remote image makes this computer fetch a URL that came out of a
+/// conversation, so it is OFF until the operator names the exact HTTPS origins
+/// it may contact (`https://host[:port]`, no path). A conversation cannot widen
+/// the list, and no redirect, credential, cookie or proxy is ever used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedImageConfig {
+    /// Normalised exact origins (`https://host` or `https://host:port`,
+    /// lower-case, default port dropped). Empty = importing disabled.
+    pub origins: Vec<String>,
+    /// Largest single image accepted, in bytes.
+    pub max_bytes: u64,
+    /// Whole-request deadline for one import, in seconds.
+    pub timeout_secs: u64,
+    /// Imports allowed to run at once; further requests get 429.
+    pub max_concurrent: usize,
+    /// Quota for all saved images together, in bytes; past it imports get 507.
+    pub store_max_bytes: u64,
+}
+
+impl Default for SavedImageConfig {
+    fn default() -> Self {
+        Self {
+            origins: Vec::new(),
+            max_bytes: 16 * 1024 * 1024,
+            timeout_secs: 15,
+            max_concurrent: 2,
+            store_max_bytes: 256 * 1024 * 1024,
+        }
+    }
+}
+
+/// `https://Host[:443]/` -> `https://host`. Accepts only a bare HTTPS origin:
+/// no userinfo, path, query or fragment, so an allow-list entry can never
+/// widen into "anything on that host".
+pub fn normalize_https_origin(raw: &str) -> Result<String, String> {
+    // Never echo the input: a mistakenly pasted signed URL or `user:pass@`
+    // origin would otherwise land in startup logs.
+    let invalid = || {
+        "invalid saved image origin: expected https://host or https://host:port (no path, credentials or query)"
+            .to_string()
+    };
+
+    let trimmed = raw.trim();
+    let rest = trimmed
+        .get(..8)
+        .filter(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        .map(|_| &trimmed[8..])
+        .ok_or_else(invalid)?;
+    let authority = rest.strip_suffix('/').unwrap_or(rest).to_ascii_lowercase();
+    if authority.is_empty()
+        || authority
+            .bytes()
+            .any(|b| b.is_ascii_whitespace() || b.is_ascii_control() || b"/@?#\\%".contains(&b))
+    {
+        return Err(invalid());
+    }
+    let (host, port): (String, Option<&str>) = if let Some(v6) = authority.strip_prefix('[') {
+        let (inner, tail) = v6.split_once(']').ok_or_else(invalid)?;
+        if inner.is_empty() || !inner.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
+            return Err(invalid());
+        }
+        let port = match tail {
+            "" => None,
+            tail => Some(tail.strip_prefix(':').ok_or_else(invalid)?),
+        };
+        (format!("[{inner}]"), port)
+    } else {
+        let (host, port) = match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority.as_str(), None),
+        };
+        if host.is_empty()
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+        {
+            return Err(invalid());
+        }
+        (host.to_string(), port)
+    };
+    let port = match port {
+        None => 443,
+        Some(p) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => p
+            .parse::<u16>()
+            .ok()
+            .filter(|n| *n != 0)
+            .ok_or_else(invalid)?,
+        Some(_) => return Err(invalid()),
+    };
+    Ok(if port == 443 {
+        format!("https://{host}")
+    } else {
+        format!("https://{host}:{port}")
+    })
+}
+
+fn parse_saved_image_origins(
+    raw: impl IntoIterator<Item = impl AsRef<str>>,
+) -> Result<Vec<String>, String> {
+    let mut origins = Vec::new();
+    for entry in raw {
+        let origin = normalize_https_origin(entry.as_ref())?;
+        if !origins.contains(&origin) {
+            origins.push(origin);
+        }
+    }
+    Ok(origins)
+}
+
 /// Daemon configuration, loaded once at startup from layered sources:
 /// built-in defaults, then `config.toml`, then `OMP_PULSE_*` environment
 /// variables (legacy `OMP_REMOTE_*` names still honoured as a fallback), then
@@ -139,6 +258,8 @@ pub struct Config {
     pub asr_threads: usize,
     /// Which laptop terminal `POST /api/desktop/open` targets (`auto`, `herdr`, or `tern`).
     pub terminal: TerminalPreference,
+    /// Remote-image saving: operator allow-list and limits (see [`SavedImageConfig`]).
+    pub saved_images: SavedImageConfig,
 }
 
 /// Optional view of `config.toml`. Every key is optional; unknown keys are
@@ -166,6 +287,11 @@ struct FileConfig {
     asr_model_dir: Option<PathBuf>,
     asr_threads: Option<usize>,
     terminal: Option<TerminalPreference>,
+    saved_image_origins: Option<Vec<String>>,
+    saved_image_max_bytes: Option<u64>,
+    saved_image_timeout_secs: Option<u64>,
+    saved_image_max_concurrent: Option<usize>,
+    saved_image_store_max_bytes: Option<u64>,
 }
 
 /// A single env var holding a path; empty means unset.
@@ -407,6 +533,55 @@ impl Config {
                 Some(raw) => TerminalPreference::parse(&raw)?,
                 None => file.terminal.unwrap_or_default(),
             },
+            saved_images: {
+                let defaults = SavedImageConfig::default();
+                let number =
+                    |key: &str| env_nonempty(key).and_then(|v| v.trim().parse::<u64>().ok());
+                SavedImageConfig {
+                    origins: match env_nonempty("OMP_PULSE_SAVED_IMAGE_ORIGINS") {
+                        Some(raw) => parse_saved_image_origins(
+                            raw.split(|c: char| c == ',' || c.is_whitespace())
+                                .filter(|entry| !entry.is_empty()),
+                        )?,
+                        None => {
+                            parse_saved_image_origins(file.saved_image_origins.unwrap_or_default())?
+                        }
+                    },
+                    max_bytes: {
+                        let max = number("OMP_PULSE_SAVED_IMAGE_MAX_BYTES")
+                            .or(file.saved_image_max_bytes)
+                            .filter(|n| *n >= 1)
+                            .unwrap_or(defaults.max_bytes);
+                        if max > SAVED_IMAGE_MAX_BYTES_CEILING {
+                            return Err(format!(
+                                "saved_image_max_bytes {max} is over the {SAVED_IMAGE_MAX_BYTES_CEILING}-byte ceiling"
+                            ));
+                        }
+                        max
+                    },
+                    timeout_secs: number("OMP_PULSE_SAVED_IMAGE_TIMEOUT_SECS")
+                        .or(file.saved_image_timeout_secs)
+                        .filter(|n| *n >= 1)
+                        .unwrap_or(defaults.timeout_secs),
+                    max_concurrent: {
+                        let n = number("OMP_PULSE_SAVED_IMAGE_MAX_CONCURRENT")
+                            .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+                            .or(file.saved_image_max_concurrent)
+                            .filter(|n| *n >= 1)
+                            .unwrap_or(defaults.max_concurrent);
+                        if n > SAVED_IMAGE_MAX_CONCURRENT_CEILING {
+                            return Err(format!(
+                                "saved_image_max_concurrent {n} is over the {SAVED_IMAGE_MAX_CONCURRENT_CEILING} ceiling"
+                            ));
+                        }
+                        n
+                    },
+                    store_max_bytes: number("OMP_PULSE_SAVED_IMAGE_STORE_MAX_BYTES")
+                        .or(file.saved_image_store_max_bytes)
+                        .filter(|n| *n >= 1)
+                        .unwrap_or(defaults.store_max_bytes),
+                }
+            },
             paths: Arc::new(paths),
         })
     }
@@ -537,6 +712,19 @@ pub fn default_config_toml() -> &'static str {
 
 # Which laptop terminal `Open on computer` targets: "auto", "herdr", or "tern".
 # terminal = "auto"
+
+# Remote images the phone may save to this computer. Saving fetches a URL from
+# a conversation, so it is off until you list the exact HTTPS origins allowed
+# (no path). A private tailnet host with a trusted certificate works. Env:
+# OMP_PULSE_SAVED_IMAGE_ORIGINS (comma or space separated). Never follows
+# redirects and never sends credentials, cookies or proxies.
+# saved_image_origins = ["https://images.example.ts.net"]
+# Largest image (bytes), per-import deadline (seconds), imports running at
+# once, and the quota for everything saved (bytes).
+# saved_image_max_bytes = 16777216   # at most 134217728 (128 MiB)
+# saved_image_timeout_secs = 15
+# saved_image_max_concurrent = 2
+# saved_image_store_max_bytes = 268435456
 "#
 }
 
@@ -896,6 +1084,155 @@ mod tests {
 
         let _g = testenv::set_env_owned(&full_env(&home, &[("OMP_PULSE_TERMINAL", Some("kitty"))]));
         assert!(Config::from_layers(&cli).is_err());
+    }
+
+    #[test]
+    fn saved_image_origins_are_exact_https_origins() {
+        for (raw, expected) in [
+            (
+                "https://images.example.ts.net",
+                "https://images.example.ts.net",
+            ),
+            (
+                "HTTPS://Images.Example.TS.net/",
+                "https://images.example.ts.net",
+            ),
+            ("https://host:443", "https://host"),
+            ("https://host:8443/", "https://host:8443"),
+            ("https://[::1]:8443", "https://[::1]:8443"),
+            ("  https://127.0.0.1:9  ", "https://127.0.0.1:9"),
+        ] {
+            assert_eq!(
+                normalize_https_origin(raw).as_deref(),
+                Ok(expected),
+                "{raw}"
+            );
+        }
+        for bad in [
+            "",
+            "host",
+            "http://host",
+            "https://",
+            "https://host/images",
+            "https://host/?q=1",
+            "https://user@host",
+            "https://host:0",
+            "https://host:99999",
+            "https://host:",
+            "https://host:+80",
+            "https://host name",
+            "https://[::1]x",
+            "https://*.example.com",
+            "ftp://host",
+        ] {
+            assert!(normalize_https_origin(bad).is_err(), "{bad:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn saved_images_are_off_by_default_and_layer_env_over_file() {
+        let tmp = testenv::scratch("saved-image-config");
+        let home = tmp.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let cfg_file = tmp.join("config.toml");
+        std::fs::write(
+            &cfg_file,
+            "saved_image_origins = [\"https://a.example\", \"https://A.example:443/\"]\nsaved_image_max_bytes = 1000\nsaved_image_timeout_secs = 0\n",
+        )
+        .unwrap();
+        let cli = CliOverrides {
+            config: Some(cfg_file),
+            ..Default::default()
+        };
+
+        let defaults = {
+            let _g = testenv::set_env_owned(&full_env(&home, &[]));
+            Config::from_layers(&CliOverrides::default())
+                .unwrap()
+                .saved_images
+        };
+        assert_eq!(defaults, SavedImageConfig::default());
+        assert!(defaults.origins.is_empty());
+
+        let _g = testenv::set_env_owned(&full_env(&home, &[]));
+        let from_file = Config::from_layers(&cli).unwrap().saved_images;
+        assert_eq!(from_file.origins, ["https://a.example"]);
+        assert_eq!(from_file.max_bytes, 1000);
+        // A zero limit means "use the default", never "unlimited".
+        assert_eq!(
+            from_file.timeout_secs,
+            SavedImageConfig::default().timeout_secs
+        );
+        drop(_g);
+
+        let _g = testenv::set_env_owned(&full_env(
+            &home,
+            &[
+                (
+                    "OMP_PULSE_SAVED_IMAGE_ORIGINS",
+                    Some("https://b.example, https://c.example:8443"),
+                ),
+                ("OMP_PULSE_SAVED_IMAGE_MAX_BYTES", Some("2000")),
+                ("OMP_PULSE_SAVED_IMAGE_MAX_CONCURRENT", Some("5")),
+                ("OMP_PULSE_SAVED_IMAGE_STORE_MAX_BYTES", Some("123456")),
+            ],
+        ));
+        let layered = Config::from_layers(&cli).unwrap().saved_images;
+        assert_eq!(
+            layered.origins,
+            ["https://b.example", "https://c.example:8443"]
+        );
+        assert_eq!(layered.max_bytes, 2000);
+        assert_eq!(layered.max_concurrent, 5);
+        assert_eq!(layered.store_max_bytes, 123456);
+        drop(_g);
+
+        // A signed URL pasted as an origin is refused without being echoed.
+        let _g = testenv::set_env_owned(&full_env(
+            &home,
+            &[(
+                "OMP_PULSE_SAVED_IMAGE_ORIGINS",
+                Some("https://user:hunter2@host/a.png?sig=SECRET"),
+            )],
+        ));
+        let error = Config::from_layers(&cli).unwrap_err();
+        assert!(error.contains("invalid saved image origin"), "{error}");
+        assert!(
+            !error.contains("hunter2") && !error.contains("SECRET"),
+            "{error}"
+        );
+        drop(_g);
+
+        // Concurrency past the ceiling is a startup error, not a runtime panic.
+        let _g = testenv::set_env_owned(&full_env(
+            &home,
+            &[(
+                "OMP_PULSE_SAVED_IMAGE_MAX_CONCURRENT",
+                Some("18446744073709551615"),
+            )],
+        ));
+        assert!(Config::from_layers(&cli).unwrap_err().contains("ceiling"));
+        drop(_g);
+
+        // An import cap the store could not serve back is a startup error.
+        let _g = testenv::set_env_owned(&full_env(
+            &home,
+            &[("OMP_PULSE_SAVED_IMAGE_MAX_BYTES", Some("134217729"))],
+        ));
+        let error = Config::from_layers(&cli).unwrap_err();
+        assert!(error.contains("ceiling"), "{error}");
+        drop(_g);
+
+        // A bad origin fails loudly instead of silently widening or dropping.
+        let _g = testenv::set_env_owned(&full_env(
+            &home,
+            &[(
+                "OMP_PULSE_SAVED_IMAGE_ORIGINS",
+                Some("https://b.example/images"),
+            )],
+        ));
+        let error = Config::from_layers(&cli).unwrap_err();
+        assert!(error.contains("invalid saved image origin"), "{error}");
     }
 
     #[test]
