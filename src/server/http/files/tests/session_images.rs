@@ -23,7 +23,9 @@ impl Fixture {
         std::fs::write(&session, format!("{header}\n{message}\n")).unwrap();
         Self {
             root: root.canonicalize().unwrap(),
-            project: project.canonicalize().unwrap(),
+            // Use the cwd as written in the chat; canonicalize() on Windows
+            // introduces a verbatim device prefix that /api/image rejects.
+            project,
             session,
         }
     }
