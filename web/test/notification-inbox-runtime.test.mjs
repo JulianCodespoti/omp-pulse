@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { importBundled } from './support/bundle-module.mjs';
+
+const { NotificationInbox } = await importBundled('web/src/runtime/notification-inbox.ts');
+const { INBOX_ACK_BATCH } = await importBundled('web/src/domain/notification-inbox.ts');
+
+const wire = (n, extra = {}) => ({
+  daemonId: 'd1', notificationId: `d1-${n}`, kind: 'agent_end', title: 'omp', body: `reply ${n}`,
+  sessionPath: '/a', tag: 't', read: false, dismissed: false, ...extra,
+});
+const snapshot = (notifications, daemonId = 'd1') => ({ daemonId, cursor: 'c', notifications });
+const failure = (name, status) => Object.assign(new Error(name), { name, ...(status ? { status } : {}) });
+
+function memoryStorage(initial = null) {
+  let saved = initial;
+  return { load: () => saved, save: (value) => { saved = value; }, get saved() { return saved; } };
+}
+
+function harness({ role = 'control', list, storage, now = () => 1000 } = {}) {
+  const calls = { ack: [], list: 0 };
+  const state = { list: list ?? snapshot([wire(1), wire(2), wire(3, { sessionPath: '/b' })]), ackError: null, listError: null, role };
+  const api = {
+    async list() { calls.list++; if (state.listError) throw state.listError; return state.list; },
+    async ack(body) { if (state.ackError) throw state.ackError; calls.ack.push(body); },
+    async role() { return state.role; },
+  };
+  const inbox = new NotificationInbox({ api, storage, now, pollMs: 0 });
+  return { inbox, calls, state, ids: () => inbox.view().visible.map((n) => n.notificationId), unread: () => inbox.view().unread };
+}
+
+test('acknowledgements name exactly the ids asked for, never the session', async () => {
+  const h = harness();
+  await h.inbox.refresh();
+  assert.equal(h.unread(), 3);
+  assert.equal(h.inbox.markRead(['d1-1']), true);
+  await h.inbox.flush();
+  assert.deepEqual(h.calls.ack, [{ daemonId: 'd1', ids: ['d1-1'], state: 'read' }]);
+  // d1-2 shares the conversation and stays unread, locally and on the daemon.
+  assert.equal(h.unread(), 2);
+  assert.deepEqual(h.inbox.view().visible.filter((n) => !n.read).map((n) => n.notificationId), ['d1-3', 'd1-2']);
+});
+
+test('an unknown id, a repeat and an already-read id send nothing', async () => {
+  const h = harness({ list: snapshot([wire(1, { read: true }), wire(2)]) });
+  await h.inbox.refresh();
+  h.inbox.markRead(['nope', 'd1-1']);
+  h.inbox.markRead(['d1-2']);
+  h.inbox.markRead(['d1-2']);
+  await h.inbox.flush();
+  assert.deepEqual(h.calls.ack.map((c) => c.ids), [['d1-2']]);
+});
+
+test('a read-only device lists the inbox and never mutates it', async () => {
+  const h = harness({ role: 'read' });
+  await h.inbox.refresh();
+  assert.equal(h.inbox.markRead(['d1-1']), false);
+  assert.equal(h.inbox.dismiss(['d1-1']), false);
+  assert.equal(h.calls.ack.length, 0);
+  assert.equal(h.unread(), 3);
+  assert.equal(h.inbox.getSnapshot().canMutate, false);
+});
+
+test('nothing is sent before the device role is known', async () => {
+  const h = harness();
+  h.state.role = null;
+  await h.inbox.refresh();
+  assert.equal(h.inbox.markRead(['d1-1']), false);
+  assert.equal(h.calls.ack.length, 0);
+});
+
+test('a refusal as read-only reverts what was applied locally', async () => {
+  const h = harness();
+  await h.inbox.refresh();
+  h.state.ackError = failure('ForbiddenError', 403);
+  h.inbox.markRead(['d1-1']);
+  await h.inbox.flush();
+  await h.inbox.refresh();
+  assert.equal(h.inbox.getSnapshot().canMutate, false);
+  assert.equal(h.inbox.getSnapshot().pending.size, 0);
+  assert.equal(h.unread(), 3);
+});
+
+test('offline acknowledgements are kept, survive a reload, and go out when the daemon is back', async () => {
+  const storage = memoryStorage();
+  const h = harness({ storage });
+  await h.inbox.refresh();
+  h.state.ackError = new TypeError('Failed to fetch');
+  h.inbox.markRead(['d1-1']);
+  h.inbox.dismiss(['d1-2']);
+  await h.inbox.flush();
+  assert.equal(h.inbox.getSnapshot().phase, 'offline');
+  assert.deepEqual(h.ids(), ['d1-3', 'd1-1']);
+  assert.equal(storage.saved.pending.length, 2);
+  // The page reloads while still offline: owed changes come back from storage.
+  const reloaded = harness({ storage });
+  reloaded.state.ackError = h.state.ackError;
+  await reloaded.inbox.refresh();
+  assert.deepEqual(reloaded.ids(), ['d1-3', 'd1-1']);
+  // Reconnected: the next refresh sends them, dismissed and read as their own exact sets.
+  reloaded.state.ackError = null;
+  await reloaded.inbox.refresh();
+  await reloaded.inbox.flush();
+  assert.deepEqual(reloaded.calls.ack, [
+    { daemonId: 'd1', ids: ['d1-2'], state: 'dismissed' },
+    { daemonId: 'd1', ids: ['d1-1'], state: 'read' },
+  ]);
+  assert.equal(reloaded.inbox.getSnapshot().pending.size, 0);
+  assert.equal(storage.saved, null);
+});
+
+test('a read never downgrades a dismissal owed for the same id', async () => {
+  const h = harness();
+  await h.inbox.refresh();
+  h.state.ackError = new TypeError('offline');
+  h.inbox.dismiss(['d1-1']);
+  h.inbox.markRead(['d1-1']);
+  await h.inbox.flush();
+  assert.equal(h.inbox.getSnapshot().pending.get('d1-1'), 'dismissed');
+});
+
+test('owed acknowledgements belong to the daemon that was asked', async () => {
+  const storage = memoryStorage({ daemonId: 'old', pending: [['old-1', 'read']] });
+  const h = harness({ storage, list: snapshot([wire(1)], 'd1') });
+  await h.inbox.refresh();
+  assert.equal(h.calls.ack.length, 0);
+  assert.equal(h.inbox.getSnapshot().pending.size, 0);
+  assert.equal(storage.saved, null);
+  assert.equal(h.inbox.getSnapshot().daemonId, 'd1');
+});
+
+test('a revoked credential drops the list and everything owed', async () => {
+  const storage = memoryStorage();
+  const h = harness({ storage });
+  await h.inbox.refresh();
+  h.state.ackError = new TypeError('offline');
+  h.inbox.markRead(['d1-1']);
+  await h.inbox.flush();
+  h.state.listError = failure('AuthError', 401);
+  await h.inbox.refresh();
+  assert.equal(h.inbox.getSnapshot().phase, 'unauthorized');
+  assert.deepEqual(h.ids(), []);
+  assert.equal(storage.saved, null);
+  h.state.listError = null;
+  h.inbox.invalidate();
+  assert.equal(h.calls.list, 2, 'no further reads after revocation');
+});
+
+test('acknowledgements are bounded per request and a refused batch cannot block the rest', async () => {
+  const many = Array.from({ length: INBOX_ACK_BATCH * 2 + 5 }, (_, i) => wire(i + 1));
+  const h = harness({ list: snapshot(many) });
+  await h.inbox.refresh();
+  h.inbox.markRead(many.map((n) => n.notificationId));
+  await h.inbox.flush();
+  assert.deepEqual(h.calls.ack.map((c) => c.ids.length), [INBOX_ACK_BATCH, INBOX_ACK_BATCH, 5]);
+
+  const refused = harness({ list: snapshot([wire(1), wire(2)]) });
+  await refused.inbox.refresh();
+  refused.state.ackError = failure('Error', 400);
+  refused.inbox.markRead(['d1-1']);
+  await refused.inbox.flush();
+  assert.equal(refused.inbox.getSnapshot().pending.size, 0);
+});
+
+test('a tap before its row arrived reads that row alone once it does', async () => {
+  const h = harness({ list: snapshot([wire(1)]) });
+  await h.inbox.refresh();
+  h.inbox.noteTap('d1-2');
+  h.state.list = snapshot([wire(1), wire(2), wire(3)]);
+  await h.inbox.refresh();
+  await h.inbox.flush();
+  assert.deepEqual(h.calls.ack, [{ daemonId: 'd1', ids: ['d1-2'], state: 'read' }]);
+});
+
+test('concurrent invalidations coalesce into one follow-up read', async () => {
+  const h = harness();
+  const first = h.inbox.refresh();
+  h.inbox.invalidate();
+  h.inbox.invalidate();
+  await first;
+  assert.equal(h.calls.list, 2);
+});
+
+test('clearing local state forgets the list and its owed changes', async () => {
+  const storage = memoryStorage();
+  const h = harness({ storage });
+  await h.inbox.refresh();
+  h.state.ackError = new TypeError('offline');
+  h.inbox.markRead(['d1-1']);
+  await h.inbox.flush();
+  h.inbox.clearLocal();
+  assert.deepEqual(h.ids(), []);
+  assert.equal(storage.saved, null);
+});

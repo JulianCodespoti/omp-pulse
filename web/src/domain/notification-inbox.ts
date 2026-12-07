@@ -1,0 +1,180 @@
+/**
+ * The notification inbox as the client sees it: one bounded list per daemon,
+ * shared by every device paired with that daemon. Framework-free; the I/O is
+ * in `runtime/notification-inbox.ts`.
+ *
+ * Three different things are kept apart on purpose:
+ *   - delivered: a device was told (an OS notification, a toast). Local only.
+ *   - read / dismissed: the shared inbox state, acknowledged by exact id.
+ *   - resolved: the question behind a `needs_input` notification was answered.
+ *     That is the conversation's own state (the session listing), never the
+ *     notification's, so a dismissed question stays answerable.
+ */
+
+/** Newest entries listed. The daemon bounds its own inbox; this bounds the screen. */
+export const INBOX_VISIBLE_LIMIT = 100;
+/** Entries accepted from one snapshot, whatever the daemon sends. */
+export const INBOX_SNAPSHOT_LIMIT = 200;
+/** Ids per acknowledgement request. */
+export const INBOX_ACK_BATCH = 50;
+/** Unread rows the open chat shows at once; the rest wait in the inbox. */
+export const INBOX_CHAT_ROWS = 3;
+/**
+ * How long a row must stay on screen, in a visible app, before it counts as
+ * seen. The evidence is the row itself: nothing is inferred from the
+ * transcript, the session path or the notification text.
+ */
+export const INBOX_SEEN_MS = 1200;
+
+export type InboxAckState = "read" | "dismissed";
+
+/** A daemon notification (src/server/push) plus its inbox identity and shared state. */
+export interface InboxNotification {
+  daemonId: string;
+  notificationId: string;
+  kind: string;
+  title: string;
+  body: string;
+  sessionPath: string;
+  tag: string;
+  reqId?: number | string;
+  read: boolean;
+  dismissed: boolean;
+}
+
+/** A notification as held locally: when this device first learned of it, for read evidence. */
+export interface InboxItem extends InboxNotification {
+  arrivedAt: number;
+}
+
+export interface InboxSnapshot {
+  daemonId: string;
+  cursor: string;
+  notifications: InboxNotification[];
+}
+
+function text(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+/** One notification, or null when it is not a complete, well-typed entry. */
+export function parseInboxNotification(raw: unknown): InboxNotification | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const value = raw as Record<string, unknown>;
+  const daemonId = text(value.daemonId);
+  const notificationId = text(value.notificationId);
+  const sessionPath = text(value.sessionPath);
+  if (!daemonId || !notificationId || sessionPath === null) return null;
+  const parsed: InboxNotification = {
+    daemonId,
+    notificationId,
+    kind: text(value.kind) ?? "",
+    title: text(value.title) ?? "",
+    body: text(value.body) ?? "",
+    sessionPath,
+    tag: text(value.tag) ?? "",
+    read: value.read === true,
+    dismissed: value.dismissed === true,
+  };
+  if (typeof value.reqId === "number" && Number.isFinite(value.reqId)) parsed.reqId = value.reqId;
+  else if (typeof value.reqId === "string" && value.reqId) parsed.reqId = value.reqId;
+  return parsed;
+}
+
+/**
+ * The daemon's snapshot, or null when it is not one. An entry from another
+ * daemon (or a repeated id) is dropped rather than shown: a list is only ever
+ * one daemon's, and ids are only meaningful inside it.
+ */
+export function parseInboxSnapshot(raw: unknown): InboxSnapshot | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const value = raw as Record<string, unknown>;
+  const daemonId = text(value.daemonId);
+  const cursor = text(value.cursor);
+  if (!daemonId || cursor === null || !Array.isArray(value.notifications)) return null;
+  const seen = new Set<string>();
+  const notifications: InboxNotification[] = [];
+  for (const entry of value.notifications) {
+    if (notifications.length >= INBOX_SNAPSHOT_LIMIT) break;
+    const parsed = parseInboxNotification(entry);
+    if (!parsed || parsed.daemonId !== daemonId || seen.has(parsed.notificationId)) continue;
+    seen.add(parsed.notificationId);
+    notifications.push(parsed);
+  }
+  return { daemonId, cursor, notifications };
+}
+
+/** The daemon's counter inside `<daemonId>-<n>`; NaN for an id of another shape. */
+export function inboxOrdinal(notificationId: string): number {
+  const match = /-(\d+)$/.exec(notificationId);
+  return match ? Number(match[1]) : Number.NaN;
+}
+
+/** Read and dismissed only ever advance: nothing becomes unread or comes back. */
+export function withAckState<T extends InboxNotification>(item: T, state: InboxAckState | undefined): T {
+  if (state === undefined) return item;
+  if (state === "read") return item.read ? item : { ...item, read: true };
+  return item.dismissed && item.read ? item : { ...item, dismissed: true, read: true };
+}
+
+/** `a` is older than `b`: lower daemon counter, else arrived earlier. */
+function olderThan(a: InboxItem, b: InboxItem): boolean {
+  const left = inboxOrdinal(a.notificationId);
+  const right = inboxOrdinal(b.notificationId);
+  if (Number.isFinite(left) && Number.isFinite(right) && left !== right) return left < right;
+  return a.arrivedAt < b.arrivedAt;
+}
+
+/** What the inbox lists: undismissed, newest first, bounded. Pending local acknowledgements count as done. */
+export function visibleInbox(
+  items: readonly InboxItem[],
+  pending: ReadonlyMap<string, InboxAckState>,
+  limit = INBOX_VISIBLE_LIMIT,
+): InboxItem[] {
+  return items
+    .map((item) => withAckState(item, pending.get(item.notificationId)))
+    .filter((item) => !item.dismissed)
+    .sort((a, b) => (olderThan(a, b) ? 1 : olderThan(b, a) ? -1 : 0))
+    .slice(0, limit);
+}
+
+export function unreadCount(visible: readonly InboxNotification[]): number {
+  let count = 0;
+  for (const item of visible) if (!item.read) count++;
+  return count;
+}
+
+export function kindLabel(kind: string): string {
+  if (kind === "needs_input") return "Needs you";
+  if (kind === "agent_end") return "Finished";
+  return "Update";
+}
+
+/**
+ * The rows in `shownIds` that have now been on screen long enough to count as
+ * read. `shownSince` maps an id to when it first appeared; the caller clears it
+ * while the app is hidden, so a backgrounded chat reads nothing.
+ */
+export function dueSeenRows(
+  shownIds: readonly string[],
+  shownSince: ReadonlyMap<string, number>,
+  now: number,
+  seenMs = INBOX_SEEN_MS,
+): { ids: string[]; waitMs: number | null } {
+  const ids: string[] = [];
+  let waitMs: number | null = null;
+  for (const id of shownIds) {
+    const since = shownSince.get(id);
+    if (since === undefined) continue;
+    const remaining = since + seenMs - now;
+    if (remaining <= 0) ids.push(id);
+    else waitMs = waitMs === null ? remaining : Math.min(waitMs, remaining);
+  }
+  return { ids, waitMs };
+}
+
+/** The unread, undismissed rows of one conversation, newest first: what its chat renders. */
+export function unreadForChat(visible: readonly InboxItem[], sessionPath: string | null, limit = INBOX_CHAT_ROWS): InboxItem[] {
+  if (!sessionPath) return [];
+  return visible.filter((item) => !item.read && item.sessionPath === sessionPath).slice(0, limit);
+}

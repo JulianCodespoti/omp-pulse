@@ -16,12 +16,12 @@
 //! `aes-gcm`, `base64`, with `hmac` re-exported by `hkdf`) and the HTTP POST
 //! goes through `ureq` (rustls), so `openssl-sys` stays out of the tree.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use tracing::{debug, info, warn};
@@ -30,11 +30,17 @@ use crate::server::device_auth::DeviceRegistry;
 use crate::types::SharedConfig;
 
 mod alerts;
+mod inbox;
 pub mod progress;
 mod turns;
 mod webpush;
 
 use webpush::*;
+
+pub use inbox::{
+    AckError, AckState, BODY_MAX_BYTES, Delivery, INBOX_CAPACITY, Inbox, MAX_ID_LEN,
+    MAX_SESSION_PATH_BYTES, Mode, Subscription, TITLE_MAX_BYTES, clip,
+};
 
 pub use alerts::{
     KIND_AGENT_END, KIND_CHILD_DIED, KIND_LINK_LOST, KIND_NEEDS_INPUT, KIND_PROMPT_FAILED,
@@ -51,20 +57,6 @@ pub use turns::{
 /// Push message lifetime on the push service, in seconds (the old web-push
 /// client used the same TTL).
 const PUSH_TTL: &str = "60";
-/// Broadcast channel capacity for the SSE notify fan-out. 32 is enough to
-/// absorb a burst of notifications (debounce already limits to ~1 per 30s
-/// per kind per session) while keeping memory bounded; a lagged receiver
-/// simply gets a `Lagged` error and resyncs from the ring buffer.
-const NOTIFY_CHANNEL_CAPACITY: usize = 32;
-/// Bounded ring of recent notifications kept for replay when a phone
-/// reconnects after Doze/sleep. 20 entries covers the case that matters
-/// most — the single notification that fired while the phone was
-/// locked — plus headroom for a burst (e.g. several sessions finishing close
-/// together). Each payload is <1 KB JSON, so 20 entries is <20 KB total and
-/// retains minutes to hours of history at the observed rate (a few buzzes
-/// per hour). Bounded to prevent unbounded growth if the phone stays
-/// disconnected for days.
-const NOTIFY_RING_CAPACITY: usize = 20;
 
 /// Current on-disk format. The previous versions had no authenticated
 /// subscription owner, so they are treated as legacy and rewritten empty.
@@ -76,6 +68,11 @@ const DEVICE_SCOPE: &str = "__device__";
 /// the current authenticated principal is injected.
 const SUBSCRIPTION_DEVICE_ID: &str = "deviceId";
 const SUBSCRIPTION_OWNER_HASH: &str = "ownerHash";
+/// Capability marker the HTTP layer passes alongside a subscription: the
+/// highest notification-inbox protocol the browser's service worker speaks.
+const SUBSCRIPTION_INBOX_VERSION: &str = "inboxVersion";
+/// The notification inbox beside the push store, in the same state directory.
+const INBOX_FILE: &str = "notifications.json";
 /// Stable client-facing marker for an endpoint conflict with another active
 /// principal. The HTTP layer maps this to a conflict response.
 pub const SUBSCRIPTION_OWNERSHIP_CONFLICT: &str =
@@ -109,18 +106,19 @@ fn owner_binding_from_hash(hash: &[u8; 32]) -> String {
     out
 }
 
-/// A notification with a monotonic id for SSE `Last-Event-ID` replay.
-/// The payload is the exact JSON `push_payload` builds.
-#[derive(Clone, Debug)]
-pub struct NotifyEnvelope {
-    pub id: u64,
-    pub payload: Value,
-}
-
 /// VAPID signing keypair, both halves base64url (raw P-256).
 struct VapidKeys {
     public_key: String,
     private_key: String,
+}
+
+/// Whether a stored subscription declared inbox support, which is what makes
+/// it eligible for silent `notification_state` pushes.
+fn subscription_inbox_capable(subscription: &Value) -> bool {
+    subscription
+        .get(SUBSCRIPTION_INBOX_VERSION)
+        .and_then(Value::as_u64)
+        .is_some_and(|version| version >= 1)
 }
 
 /// Decode the server-owned subscription binding. A record must contain
@@ -214,14 +212,9 @@ pub struct Push {
     owner_binding: Option<String>,
     /// Reused across sends (clone is cheap; shares the connection pool).
     agent: ureq::Agent,
-    notify_tx: tokio::sync::broadcast::Sender<NotifyEnvelope>,
-    /// Retained log + id counter behind one lock. See [`NotifyLog`].
-    notify_log: Arc<Mutex<NotifyLog>>,
-    /// Test-only rendezvous that lets a publisher run at exactly the point a
-    /// subscription sits between its live subscribe and its history
-    /// snapshot. Compiled out of releases, where the field does not exist.
-    #[cfg(test)]
-    publish_race_hook: Mutex<Option<Arc<std::sync::Barrier>>>,
+    /// Every notification raised here lives in this inbox first; Web Push and
+    /// the SSE streams only announce what it holds. See [`inbox`].
+    inbox: Arc<Inbox>,
 }
 
 impl Push {
@@ -346,6 +339,23 @@ impl Push {
     /// store file is logged and treated as empty — the store is recoverable,
     /// unlike the keys.
     pub fn load(config: SharedConfig, devices: Arc<DeviceRegistry>) -> Result<Arc<Self>, String> {
+        Self::load_with(config, devices, true)
+    }
+
+    /// [`load`](Self::load) for one-shot CLI commands (`push-test`, `setup`),
+    /// which must not touch the running daemon's notification inbox.
+    pub fn load_cli(
+        config: SharedConfig,
+        devices: Arc<DeviceRegistry>,
+    ) -> Result<Arc<Self>, String> {
+        Self::load_with(config, devices, false)
+    }
+
+    fn load_with(
+        config: SharedConfig,
+        devices: Arc<DeviceRegistry>,
+        persistent_inbox: bool,
+    ) -> Result<Arc<Self>, String> {
         let owner_binding = config.token_hash.as_ref().map(owner_binding_from_hash);
         // A missing key file is a FIRST RUN, not a fault: aborting startup here
         // meant a fresh state directory could not boot at all (hit immediately by
@@ -419,15 +429,13 @@ impl Push {
             .build()
             .new_agent();
 
-        // INVARIANT: the notify broadcast is the SSE fan-out for native
-        // Android. It must never block the sender (Web Push) and must
-        // tolerate zero subscribers — the phone is usually disconnected.
-        // tokio::sync::broadcast is the same primitive the daemon already
-        // uses for ChildEvent/WatchEvent and gives exactly those semantics:
-        // send() is non-blocking, returns Err only when there are no
-        // receivers (ignored), and a lagged receiver gets Lagged rather
-        // than wedging the sender.
-        let (notify_tx, _) = tokio::sync::broadcast::channel(NOTIFY_CHANNEL_CAPACITY);
+        // Daemons keep the notification inbox on disk. One-shot CLI commands use
+        // a volatile one, so they never write over (or race) the daemon's file.
+        let inbox = if persistent_inbox {
+            Inbox::open(config.push_store_path.with_file_name(INBOX_FILE))
+        } else {
+            Inbox::memory()
+        };
         let push = Arc::new(Self {
             vapid: VapidKeys {
                 public_key,
@@ -438,21 +446,7 @@ impl Push {
             devices,
             owner_binding,
             agent,
-            notify_tx,
-            notify_log: Arc::new(Mutex::new(NotifyLog {
-                ring: VecDeque::with_capacity(NOTIFY_RING_CAPACITY),
-                // SSE ids MUST survive restarts monotonically: the phone persists
-                // Last-Event-ID forever and replay filters `id > after_id`, so a
-                // counter restarting at 1 suppresses the whole replay AND drops
-                // every new notification numbered below the stale value — exactly
-                // the Doze-plus-restart case the ring exists for. Wall-clock
-                // millis always grows across restarts, and the id is handed out
-                // under the ring lock so it also orders the retained window.
-                // Observed live via the invariant, fixed before it bit.
-                next_id: now_millis(),
-            })),
-            #[cfg(test)]
-            publish_race_hook: Mutex::new(None),
+            inbox,
         });
         if migrated {
             let guard = push
@@ -481,12 +475,23 @@ impl Push {
         self.vapid.public_key.clone()
     }
 
+    /// The notification inbox: the one place read/dismissed state, the
+    /// snapshot and the streams come from.
+    pub fn inbox(&self) -> &Arc<Inbox> {
+        &self.inbox
+    }
+
     /// Upsert a browser `PushSubscription` into the device-wide store,
     /// keyed by its endpoint. The binding is injected from the authenticated
     /// principal; any browser-supplied `deviceId`/`ownerHash` is discarded.
     /// A conflicting active device is rejected. A revoked/unknown previous
     /// device may be deliberately replaced for same-browser re-enrollment.
-    pub fn subscribe(&self, subscription: &Value, principal: &PushPrincipal) -> Result<(), String> {
+    pub fn subscribe(
+        &self,
+        subscription: &Value,
+        principal: &PushPrincipal,
+        inbox_version: Option<u64>,
+    ) -> Result<(), String> {
         let binding = self.principal_binding(principal)?;
         let endpoint = subscription
             .get("endpoint")
@@ -503,6 +508,13 @@ impl Push {
             .ok_or_else(|| "invalid subscription".to_string())?;
         object.remove(SUBSCRIPTION_DEVICE_ID);
         object.remove(SUBSCRIPTION_OWNER_HASH);
+        // Capability metadata only: it selects which pushes a browser gets and
+        // never grants anything. Re-sent on every subscribe, so a browser that
+        // downgrades loses it.
+        object.remove(SUBSCRIPTION_INBOX_VERSION);
+        if let Some(version) = inbox_version {
+            object.insert(SUBSCRIPTION_INBOX_VERSION.to_string(), json!(version));
+        }
         match principal {
             PushPrincipal::Device(_) => {
                 object.insert(
@@ -598,19 +610,43 @@ impl Push {
         kind: &str,
         req_id: Option<u64>,
     ) {
-        // INVARIANT: the SSE fan-out is fed from this ONE place — the payload
-        // built by `push_payload`. Every kind (`agent_end`, `needs_input`,
-        // `prompt_failed`, `link_lost`, `child_died`) eventually calls this
-        // function (or `notify` which delegates here), so the debounce the
-        // callers apply automatically covers both Web Push and SSE without
-        // duplication. Adding a future kind requires no new fan-out call.
-        let payload_value = push_payload(title, body, session_path, kind, req_id);
-        // Publish to the in-process SSE hub BEFORE any Web-Push-specific
-        // early return (empty subs, bad VAPID, etc.) — SSE delivery must not
-        // depend on having a Web Push subscription. The debounce already
-        // happened in the caller, so both transports share exactly one gate.
-        self.publish_notify(payload_value.clone());
-        let payload = match serde_json::to_vec(&payload_value) {
+        // INVARIANT: every transport is fed from this ONE place — the payload
+        // built by `push_payload` is recorded in the inbox (made durable)
+        // and only then sent to Web Push and the SSE streams. Every kind
+        // (`agent_end`, `needs_input`, `prompt_failed`, `link_lost`,
+        // `child_died`) eventually calls this function (or `notify` which
+        // delegates here), so the debounce the callers apply covers every
+        // transport without duplication, and a Web Push can never name a
+        // notification a restart would forget. SSE delivery must not depend
+        // on having a Web Push subscription, so the inbox record comes before
+        // any Web-Push-specific early return (empty subs, bad VAPID, etc.).
+        let payload = push_payload(
+            clip(title, TITLE_MAX_BYTES),
+            clip(body, BODY_MAX_BYTES),
+            session_path,
+            kind,
+            req_id,
+        );
+        match self.inbox.record(payload.clone()).await {
+            Ok(notification) => self.deliver(session_path, &notification, false).await,
+            Err(e) => {
+                // Fail closed: nothing was recorded, so no stream event and no
+                // inbox id exists. The Web Push alert still goes out in its
+                // plain pre-inbox shape (no `notificationId`), because a
+                // missed completion buzz is worse than an alert that cannot
+                // be marked read.
+                crate::metrics::inc("notify_unrecorded");
+                warn!(error = %e, "notification not recorded; sending an unrecorded push");
+                self.deliver(session_path, &payload, false).await;
+            }
+        }
+    }
+
+    /// Encrypt and POST `payload_value` to every eligible subscription.
+    /// `state_only` restricts it to subscriptions that declared inbox support
+    /// and marks the push very-low urgency (silent state, not an alert).
+    async fn deliver(&self, session_path: &str, payload_value: &Value, state_only: bool) {
+        let payload = match serde_json::to_vec(payload_value) {
             Ok(p) => p,
             Err(e) => {
                 warn!(session_path, error = %e, "failed to serialize push payload");
@@ -642,6 +678,9 @@ impl Push {
                     session_path,
                     "skipping push for inactive subscription binding"
                 );
+                continue;
+            }
+            if state_only && !subscription_inbox_capable(&sub) {
                 continue;
             }
             // Browser `PushSubscription.toJSON()` yields {endpoint, keys:
@@ -685,10 +724,12 @@ impl Push {
             // No locks are held across the await.
             let agent = self.agent.clone();
             let send_endpoint = endpoint.clone();
+            let urgency = if state_only { "very-low" } else { "normal" };
             let send_result = tokio::task::spawn_blocking(move || {
                 agent
                     .post(send_endpoint.as_str())
                     .header("TTL", PUSH_TTL)
+                    .header("Urgency", urgency)
                     .header("Content-Encoding", "aes128gcm")
                     .header("Content-Type", "application/octet-stream")
                     .header("Authorization", auth_header.as_str())
@@ -720,6 +761,18 @@ impl Push {
                     warn!(session_path, error = %e, "push send failed");
                 }
             }
+        }
+    }
+
+    /// Tell capable service workers that notifications changed state, silently:
+    /// each view goes out as `{type: "notification_state", ...Notification}`
+    /// so the worker can close the matching notification. Legacy workers are
+    /// never sent one, because they show every push they receive.
+    pub async fn push_state(&self, views: &[Value]) {
+        for view in views {
+            let mut payload = view.clone();
+            payload["type"] = json!("notification_state");
+            self.deliver("notification_state", &payload, true).await;
         }
     }
     /// Return true and prune when a provider says an endpoint is gone. Kept
@@ -758,130 +811,12 @@ impl Push {
             warn!(error = %e, "failed to persist push store after prune");
         }
     }
-    /// Atomically write the versioned device store: serialize to a tmp file in
-    /// the same directory, fsync, then rename over the real path. Callers hold
-    /// the store lock, so a fixed tmp name cannot collide.
+    /// Atomically write the versioned device store. Callers hold the store
+    /// lock, so a fixed tmp name cannot collide.
     fn persist(&self, store: &HashMap<String, Vec<Value>>) -> Result<(), String> {
-        let tmp_path = tmp_path_for(&self.store_path);
-        if let Some(parent) = self.store_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-        }
         let json = serde_json::to_string_pretty(&serialise_store(store))
             .map_err(|e| format!("cannot serialize push store: {e}"))?;
-        let mut f = fs::File::create(&tmp_path)
-            .map_err(|e| format!("cannot create {}: {e}", tmp_path.display()))?;
-        f.write_all(json.as_bytes())
-            .map_err(|e| format!("cannot write {}: {e}", tmp_path.display()))?;
-        f.sync_all()
-            .map_err(|e| format!("cannot sync {}: {e}", tmp_path.display()))?;
-        fs::rename(&tmp_path, &self.store_path).map_err(|e| {
-            format!(
-                "cannot rename {} -> {}: {e}",
-                tmp_path.display(),
-                self.store_path.display()
-            )
-        })?;
-        Ok(())
-    }
-
-    /// The retained notifications newer than `after_id`, oldest first. Only
-    /// what the bounded ring still holds: a phone that was away longer than
-    /// [`NOTIFY_RING_CAPACITY`] notifications is told about the window it
-    /// can have, never promised the ones it cannot.
-    fn notify_history(&self, after_id: Option<u64>) -> Vec<NotifyEnvelope> {
-        let log = match self.notify_log.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        log.retained_after(after_id)
-    }
-
-    /// Number a notification, retain it and hand it to the live fan-out —
-    /// one indivisible step. Called from exactly ONE place
-    /// (`notify_with_req_id`) so the debounce the callers apply covers both
-    /// transports. Returns the id assigned.
-    fn publish_notify(&self, payload: Value) -> u64 {
-        // Bounded ring: keep only the last NOTIFY_RING_CAPACITY entries.
-        // Each entry is <1 KB, so 20 entries is ~20 KB — trivial memory
-        // cost for recovery after Doze.
-        //
-        // The broadcast happens under the same lock as the id assignment and
-        // the retention, which is what makes replay and live agree: a
-        // subscriber reads the ring either strictly before this block (and
-        // receives the broadcast) or strictly after it (and already has the
-        // entry). Send never blocks or errors visibly, so holding the lock
-        // across it costs nothing.
-        let mut log = match self.notify_log.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        let id = log.next_id;
-        log.next_id += 1;
-        let envelope = NotifyEnvelope { id, payload };
-        log.ring.push_back(envelope.clone());
-        while log.ring.len() > NOTIFY_RING_CAPACITY {
-            log.ring.pop_front();
-        }
-        let _ = self.notify_tx.send(envelope);
-        id
-    }
-
-    /// Open a notification subscription that owns the replay/live boundary:
-    /// `after_id` is the reconnecting client's `Last-Event-ID`.
-    pub fn subscribe_notifications(&self, after_id: Option<u64>) -> NotifySubscription {
-        // Subscribe BEFORE snapshotting the ring. A publication racing this
-        // pair therefore reaches the client either way: one before the
-        // snapshot is already retained, one after it is on the live receiver.
-        // Reading first (the order this replaced) dropped exactly the
-        // publications landing in the gap — a lost buzz, with no error
-        // anywhere to show for it.
-        let live = self.notify_tx.subscribe();
-        #[cfg(test)]
-        if let Some(rendezvous) = self.take_publish_race() {
-            // Run a real publication through the seam this ordering protects:
-            // both sides rendezvous, so the publish lands strictly between the
-            // subscribe above and the snapshot below, every run.
-            rendezvous.wait();
-            rendezvous.wait();
-        }
-        NotifySubscription {
-            log: Arc::clone(&self.notify_log),
-            live,
-            replay: self.notify_history(after_id).into(),
-            delivered_through: None,
-        }
-    }
-
-    #[cfg(test)]
-    /// Test helper: inject a payload directly into the notify hub without
-    /// touching Web Push state. Returns the monotonic id assigned.
-    pub fn test_publish(&self, payload: Value) -> u64 {
-        // The production publish path, so ids, retention and fan-out in a
-        // test are the ones a phone actually sees.
-        self.publish_notify(payload)
-    }
-
-    #[cfg(test)]
-    /// Test helper: arm a two-party rendezvous. The next
-    /// `subscribe_notifications` call releases a publisher thread between its
-    /// live subscribe and its history snapshot — the exact seam that used to
-    /// lose a notification — and waits for that publication to land.
-    pub fn arm_publish_race(&self) -> Arc<std::sync::Barrier> {
-        let rendezvous = Arc::new(std::sync::Barrier::new(2));
-        *self
-            .publish_race_hook
-            .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&rendezvous));
-        rendezvous
-    }
-
-    #[cfg(test)]
-    fn take_publish_race(&self) -> Option<Arc<std::sync::Barrier>> {
-        self.publish_race_hook
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take()
+        write_atomic(&self.store_path, &json)
     }
 
     #[cfg(test)]
@@ -906,7 +841,6 @@ impl Push {
             .timeout_global(Some(Duration::from_secs(20)))
             .build()
             .new_agent();
-        let (notify_tx, _) = tokio::sync::broadcast::channel(NOTIFY_CHANNEL_CAPACITY);
         Arc::new(Self {
             vapid: VapidKeys {
                 public_key,
@@ -919,143 +853,40 @@ impl Push {
             ),
             owner_binding: Some("test-owner".to_string()),
             agent,
-            notify_tx,
-            notify_log: Arc::new(Mutex::new(NotifyLog {
-                ring: VecDeque::with_capacity(NOTIFY_RING_CAPACITY),
-                next_id: 1,
-            })),
-            #[cfg(test)]
-            publish_race_hook: Mutex::new(None),
+            inbox: Inbox::open(dir.join(INBOX_FILE)),
         })
     }
 }
 
-/// The retained notification window and its id counter, behind ONE lock.
-///
-/// Both halves belong together: a subscriber snapshots `ring` while a
-/// publisher numbers an entry and sends it on the live fan-out, and the only
-/// thing that makes replay and live agree is that those steps cannot
-/// interleave. Ids ascend in ring order, so the ring doubles as the delivery
-/// order and `retained_after` is a contiguous suffix.
-struct NotifyLog {
-    ring: VecDeque<NotifyEnvelope>,
-    next_id: u64,
-}
-
-impl NotifyLog {
-    /// Retained entries newer than `after_id`, oldest first.
-    fn retained_after(&self, after_id: Option<u64>) -> Vec<NotifyEnvelope> {
-        match after_id {
-            // Stale epoch: the phone persisted an id from before a restart
-            // whose seed landed below it (clock stepped back across the
-            // restart — NTP correction, RTC drift on resume). Filtering
-            // `id > last` would suppress the replay AND every new id below
-            // the stale value, forever. A last-id above the ring's max means
-            // the phone is from the future: replay everything, not nothing.
-            Some(last) => match self.ring.iter().map(|e| e.id).max() {
-                Some(max) if last > max => self.ring.iter().cloned().collect(),
-                _ => self.ring.iter().filter(|e| e.id > last).cloned().collect(),
-            },
-            None => self.ring.iter().cloned().collect(),
-        }
+/// Write `contents` to `path` atomically: a tmp file in the same directory,
+/// fsync, then rename over the real path, so a crash leaves the old file or
+/// the new one and never a torn one. Callers serialise writers to one path.
+fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
+    let tmp_path = tmp_path_for(path);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
+    // Owner-only: the state files hold push endpoints and session paths.
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut f = options
+        .open(&tmp_path)
+        .map_err(|e| format!("cannot create {}: {e}", tmp_path.display()))?;
+    f.write_all(contents.as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", tmp_path.display()))?;
+    f.sync_all()
+        .map_err(|e| format!("cannot sync {}: {e}", tmp_path.display()))?;
+    fs::rename(&tmp_path, path).map_err(|e| {
+        format!(
+            "cannot rename {} -> {}: {e}",
+            tmp_path.display(),
+            path.display()
+        )
+    })
 }
-
-/// One subscriber's view of the notify stream: the replay it has not
-/// delivered yet, then the live broadcast behind it.
-///
-/// This is the whole replay/live boundary. Replay first, live second, and
-/// every id handed out at most once — a publication racing the subscription
-/// appears in both sources and is delivered from the earlier one, because
-/// `delivered_through` is the deduplication key rather than a payload
-/// comparison. A subscriber that fell behind the broadcast is not silently
-/// truncated either: the ring still holds the missed window (bounded — see
-/// [`NOTIFY_RING_CAPACITY`]) and it is replayed before the stream resumes.
-pub struct NotifySubscription {
-    log: Arc<Mutex<NotifyLog>>,
-    live: tokio::sync::broadcast::Receiver<NotifyEnvelope>,
-    /// Retained history this subscriber has not delivered yet, oldest first.
-    replay: VecDeque<NotifyEnvelope>,
-    /// Highest id delivered so far, across replay and live alike. `None`
-    /// until the first one, so a subscriber that starts behind the ring is
-    /// deduplicated the same way as one that catches up.
-    delivered_through: Option<u64>,
-}
-
-impl NotifySubscription {
-    /// The next notification for this subscriber, replay before live. `None`
-    /// once the fan-out is gone (shutdown).
-    pub async fn next(&mut self) -> Option<NotifyEnvelope> {
-        loop {
-            if let Some(envelope) = self.replay.pop_front() {
-                self.deliver(envelope.id);
-                return Some(envelope);
-            }
-            match self.live.recv().await {
-                Ok(envelope) => {
-                    // Already covered by the replay snapshot (or by an earlier
-                    // lag replay): drop it rather than buzz twice.
-                    if self.seen(&envelope) {
-                        continue;
-                    }
-                    self.deliver(envelope.id);
-                    return Some(envelope);
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
-                    self.reconcile(missed);
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-            }
-        }
-    }
-
-    /// Recover the window the broadcast dropped. Everything it hands back is
-    /// newer than what this subscriber already delivered, so the client sees
-    /// the missed buzzes instead of a silent hole.
-    fn reconcile(&mut self, missed: u64) {
-        let recovered = {
-            let log = match self.log.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            log.retained_after(self.delivered_through)
-        };
-        if let (Some(first), Some(delivered)) = (recovered.first(), self.delivered_through)
-            && first.id > delivered.saturating_add(1)
-        {
-            // Retention, not lag, ended the window: report it rather than
-            // let a bounded ring masquerade as a complete history.
-            warn!(
-                missed,
-                delivered,
-                retained_from = first.id,
-                "notification subscriber lagged past the retained window"
-            );
-        }
-        self.replay = recovered.into();
-    }
-
-    fn seen(&self, envelope: &NotifyEnvelope) -> bool {
-        self.delivered_through
-            .is_some_and(|delivered| envelope.id <= delivered)
-    }
-
-    fn deliver(&mut self, id: u64) {
-        self.delivered_through = Some(self.delivered_through.map_or(id, |d| d.max(id)));
-    }
-}
-
-/// Wall-clock millis for SSE id seeding (see `notify_next_id`): 0 on clock
-/// failure (falls back to the old from-1 behavior rather than refusing to
-/// start the push subsystem over a clock quirk).
-fn now_millis() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
-        .max(1)
-}
-
 /// `<store>.tmp` alongside the store, guaranteeing same-filesystem rename.
 fn tmp_path_for(store_path: &Path) -> PathBuf {
     let mut os = store_path.as_os_str().to_os_string();

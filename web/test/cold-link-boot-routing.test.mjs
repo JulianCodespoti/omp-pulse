@@ -157,6 +157,8 @@ async function runColdBoot(strict, options={}) {
     if(method==='GET'&&url.pathname==='/api/sessions')body={sessions:options.listing??[],nextCursor:null,total:0};
     else if(method==='GET'&&url.pathname==='/api/version')body={releaseId:'synthetic-cold-link',protocolVersion:3,minClientProtocolVersion:3};
     else if(method==='GET'&&url.pathname==='/api/awaiting')body={sessions:[]};
+    // The notification inbox reads this daemon's list once the app is paired and ready.
+    else if(method==='GET'&&url.pathname==='/api/notifications')body={daemonId:'synthetic',cursor:'c',notifications:[]};
     // The new-chat home lists folders for its project picker and reads the model catalogue for its chip.
     else if(method==='GET'&&url.pathname==='/api/browse')body={ok:true,path:'/synthetic',parent:null,dirs:[]};
     else if(method==='GET'&&url.pathname==='/api/model-usage')body={ok:true,usage:[]};

@@ -75,8 +75,8 @@ Last verified: 2026-12-07
 | `server/delta.rs` | 1402 | Prefix-delta encoding for the assistant message stream. |
 | `server/device_auth.rs` | 699 | Independent device credentials and one-time enrollment codes. |
 | `server/git_changes.rs` | 1479 | Git working-tree changes of a session's cwd against HEAD, for the phone's Workspace → Changes panel. |
-| `server/http.rs` | 794 | Axum HTTP router: REST API (wire-identical to omp-remote/server.ts), static UI serving, and the /ws endpoint. |
-| `server/http/auth.rs` | 458 | Bearer-token authentication and per-route roles, plus the device pairing, listing and revocation endpoints. |
+| `server/http.rs` | 796 | Axum HTTP router: REST API (wire-identical to omp-remote/server.ts), static UI serving, and the /ws endpoint. |
+| `server/http/auth.rs` | 483 | Bearer-token authentication and per-route roles, plus the device pairing, listing and revocation endpoints. |
 | `server/http/control.rs` | 975 | Session control endpoints: shell, slash commands, compaction, deletion, abort and creation. |
 | `server/http/desktop.rs` | 73 | Desktop handoff endpoints: opening a conversation in a laptop terminal tab or closing an idle desktop owner through its link. |
 | `server/http/dialog.rs` | 209 | Pending dialogs: which sessions wait for an answer, and answering one from the phone. |
@@ -89,7 +89,7 @@ Last verified: 2026-12-07
 | `server/http/history.rs` | 718 | Read-side session endpoints: the listing, the command catalogue, history pages, turns, subagents, transcripts and the conversation tree. |
 | `server/http/local_direct.rs` | 195 | Loopback-direct requests: a client on this machine talking straight to the daemon gets identity bodies and no raw-deflate socket frames. |
 | `server/http/media.rs` | 209 | Media endpoints: image blobs from omp's blob store and speech-to-text for the dictation button. |
-| `server/http/notify.rs` | 272 | Web-push subscription endpoints and the SSE notify stream. |
+| `server/http/notify.rs` | 366 | Web-push subscription endpoints and the SSE notify stream. |
 | `server/http/omp_admin.rs` | 465 | Control/Admin HTTP boundary for omp settings, catalogue, jobs and MCP. |
 | `server/http/ownership.rs` | 122 | Per-write ownership routing: the cached terminal-owner verdict and `write_path`. |
 | `server/http/plugins.rs` | 189 | Plugin endpoints for paired devices: the catalogue, a plugin's client script, the on/off decision, option values, the latest reading of a declared host source and the run of a declared host action. |
@@ -99,11 +99,12 @@ Last verified: 2026-12-07
 | `server/http/receipts.rs` | 689 | Command receipts: the receipt endpoints, prompt admission responses and the watcher that settles a prompt's receipt from its child's events. |
 | `server/http/rpc.rs` | 1139 | Phone-callable omp RPCs: command/ownership gates, live settings and run controls, and file/managed-child branch and fork. |
 | `server/http/search.rs` | 719 | `/api/search`: bounded, byte-addressable full-text search over session files. |
-| `server/http/socket.rs` | 722 | The WebSocket endpoints: the per-session `/ws` stream and the sessions-list socket. |
+| `server/http/socket.rs` | 744 | The WebSocket endpoints: the per-session `/ws` stream and the sessions-list socket. |
 | `server/http/status.rs` | 239 | Daemon status endpoints: version, health, model usage, status, the busy long-poll and diagnostics. |
-| `server/push.rs` | 1067 | Web-push notifications with a persisted device-scoped subscription store. |
+| `server/push.rs` | 898 | Web-push notifications with a persisted device-scoped subscription store. |
 | `server/push/alerts.rs` | 196 | Debounced needs-input and alert notifications, gated per session and kind. |
-| `server/push/progress.rs` | 249 | Live "a turn is running" events for the native notification stream. |
+| `server/push/inbox.rs` | 692 | The daemon's shared notification inbox: one bounded, durable list of recent notifications with shared read/dismissed state, and the cursor-addressed stream clients resume from. |
+| `server/push/progress.rs` | 250 | Live "a turn is running" events for the native notification stream. |
 | `server/push/turns.rs` | 456 | Per-session turn bookkeeping for the agent-finished notification: the last assistant text, and whether the turn was aborted or failed. |
 | `server/push/webpush.rs` | 696 | Web Push implemented in-house: RFC 8291 payload encryption in RFC 8188 records, VAPID (RFC 8292) authorization and the notification payload. |
 | `server/ws.rs` | 2226 | WS client registry / fan-out hub. |
@@ -136,7 +137,7 @@ Last verified: 2026-12-07
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1012 | Shared types for the omp-pulse daemon. |
 
-Totals: 127 module files, 73410 lines (test-only files excluded).
+Totals: 128 module files, 74077 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

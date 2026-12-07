@@ -175,6 +175,42 @@ const KIND_AGENT_END = "agent_end";
 const KIND_NEEDS_INPUT = "needs_input";
 const AUTO_CLOSE_MS = 4000;
 
+// Notification inbox contract (src/server/push). A capable worker is told, by a
+// silent {type:"notification_state"} push, that a notification was read or
+// dismissed on some device. The worker never holds a credential and never calls
+// the daemon: it only closes what it showed and remembers ids so a delayed push
+// cannot bring a cleared notification back. The open page owns every request.
+const INBOX_VERSION = 1;
+const NOTIFICATION_STATE = "notification_state";
+const NOTIFY_STATE_URL = BASE + "__worker_notification_state__";
+const LEDGER_LIMIT = 128;
+const QUIET_TAG = "omp-pulse-quiet";
+
+// Ids this worker has shown (delivered) or been told are cleared. Ids only, no
+// content, bounded, and in the release-state cache so activation keeps it.
+let ledgerQueue = Promise.resolve();
+function withLedger(update) {
+  const run = ledgerQueue.then(async () => {
+    const cache = await caches.open(STATE_CACHE);
+    const stored = await cache.match(NOTIFY_STATE_URL);
+    let ledger = {};
+    try {
+      ledger = stored ? await stored.json() : {};
+    } catch (_err) {
+      ledger = {};
+    }
+    const ids = (value) => (Array.isArray(value) ? value.filter((id) => typeof id === "string") : []);
+    ledger = { cleared: ids(ledger.cleared), delivered: ids(ledger.delivered) };
+    const result = update(ledger);
+    ledger.cleared = ledger.cleared.slice(-LEDGER_LIMIT);
+    ledger.delivered = ledger.delivered.slice(-LEDGER_LIMIT);
+    await cache.put(NOTIFY_STATE_URL, new Response(JSON.stringify(ledger)));
+    return result;
+  });
+  ledgerQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
 // True when a visible window of this app is showing exactly this conversation
 // (App.tsx writes `#s=<encoded path>` and keeps it on the open chat).
 async function conversationIsVisible(sessionPath) {
@@ -185,6 +221,45 @@ async function conversationIsVisible(sessionPath) {
     const hash = new URL(client.url).hash;
     return hash === target || hash.startsWith(target + "&");
   });
+}
+
+// Tell open pages the inbox changed so one without a live socket reads it again.
+async function tellPages(notificationId) {
+  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  for (const client of windows) client.postMessage({ type: "omp-inbox-changed", notificationId: notificationId });
+}
+
+// A push must end in a visible notification unless a page of this app is in
+// front, or the browser posts its own "updated in the background" one. A
+// push that has nothing to show (a clear, a duplicate, a cleared late arrival)
+// shows a silent placeholder and withdraws it at once: no sound, no vibration.
+async function stayQuiet() {
+  const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+  if (windows.some((client) => client.visibilityState === "visible")) return;
+  await self.registration.showNotification("omp", { tag: QUIET_TAG, silent: true, icon: BASE + "icon-192.png", badge: BASE + "badge-96.png" });
+  for (const notification of await self.registration.getNotifications({ tag: QUIET_TAG })) notification.close();
+}
+
+async function closeShown(notificationId) {
+  for (const notification of await self.registration.getNotifications()) {
+    if (notification.data && notification.data.notificationId === notificationId) notification.close();
+  }
+}
+
+async function applyNotificationState(payload) {
+  const id = typeof payload.notificationId === "string" && payload.notificationId ? payload.notificationId : null;
+  if (id && (payload.read === true || payload.dismissed === true)) {
+    await withLedger((ledger) => {
+      if (!ledger.cleared.includes(id)) ledger.cleared.push(id);
+    });
+    await closeShown(id);
+  }
+  if (id) await tellPages(id);
+  await stayQuiet();
+}
+
+function textOr(value, fallback) {
+  return typeof value === "string" && value ? value : fallback;
 }
 
 self.addEventListener("push", (event) => {
@@ -201,16 +276,15 @@ self.addEventListener("push", (event) => {
       if (!payload || typeof payload !== "object") {
         payload = {};
       }
-      const title =
-        typeof payload.title === "string" && payload.title ? payload.title : "omp";
-      const body =
-        typeof payload.body === "string" && payload.body ? payload.body : "Agent finished";
-      const tag =
-        typeof payload.tag === "string" && payload.tag ? payload.tag : "omp-pulse";
-      const sessionPath =
-        typeof payload.sessionPath === "string" && payload.sessionPath
-          ? payload.sessionPath
-          : null;
+      // A typed push is not an alert. State is applied; a type this worker does
+      // not know (a newer daemon) is ignored rather than shown as "Agent finished".
+      if (payload.type === NOTIFICATION_STATE) return applyNotificationState(payload);
+      if (typeof payload.type === "string") return stayQuiet();
+      const title = textOr(payload.title, "omp");
+      const body = textOr(payload.body, "Agent finished");
+      const tag = textOr(payload.tag, "omp-pulse");
+      const sessionPath = textOr(payload.sessionPath, null);
+      const notificationId = textOr(payload.notificationId, null);
       const reqId =
         typeof payload.reqId === "number" && Number.isFinite(payload.reqId)
           ? payload.reqId
@@ -239,7 +313,35 @@ self.addEventListener("push", (event) => {
       // A second question from the same conversation shares the first one's
       // tag; without renotify it replaced the first silently, with no buzz.
       if (payload.kind === KIND_NEEDS_INPUT && payload.tag) options.renotify = true;
+      if (notificationId) {
+        // A delayed push can arrive after the notification was read or
+        // dismissed elsewhere, and a provider may deliver one twice. Neither
+        // may alert again. The ledger holds ids this worker showed or was told
+        // were cleared; it works with no credential and no network.
+        const alreadyClear = payload.read === true || payload.dismissed === true;
+        const outcome = await withLedger((ledger) => {
+          if (alreadyClear || ledger.cleared.includes(notificationId)) return "cleared";
+          if (ledger.delivered.includes(notificationId)) return "duplicate";
+          ledger.delivered.push(notificationId);
+          return "new";
+        });
+        if (outcome === "cleared") {
+          await tellPages(notificationId);
+          return stayQuiet();
+        }
+        if (outcome === "duplicate") {
+          const shown = (await self.registration.getNotifications({ tag: tag })).some(
+            (notification) => notification.data && notification.data.notificationId === notificationId,
+          );
+          if (!shown) return stayQuiet();
+          // Still on screen: refresh it in place without sound.
+          options.silent = true;
+          options.renotify = false;
+          return self.registration.showNotification(title, options);
+        }
+      }
       await self.registration.showNotification(title, options);
+      if (notificationId) await tellPages(notificationId);
       // The daemon notifies every finished turn even while the app is open
       // (it must, or the buzz is unreliable), so the entry for the
       // conversation the user is looking at is withdrawn after a moment
@@ -264,6 +366,11 @@ self.addEventListener("notificationclick", (event) => {
           : null;
       const reqId =
         data && data.reqId != null ? data.reqId : null;
+      // The tap names exactly this notification; the page marks only it read.
+      const notificationId =
+        data && typeof data.notificationId === "string" && data.notificationId
+          ? data.notificationId
+          : null;
       const windows = await self.clients.matchAll({
         type: "window",
         includeUncontrolled: true,
@@ -274,6 +381,7 @@ self.addEventListener("notificationclick", (event) => {
           if (sessionPath) {
             const msg = { type: "omp-open", sessionPath: sessionPath };
             if (reqId !== null) msg.reqId = reqId;
+            if (notificationId !== null) msg.notificationId = notificationId;
             if (data && typeof data.kind === "string" && data.kind) msg.kind = data.kind;
             client.postMessage(msg);
           }
@@ -285,6 +393,7 @@ self.addEventListener("notificationclick", (event) => {
         url = BASE + "#s=" + encodeURIComponent(sessionPath);
         if (reqId !== null) url += "&q=" + encodeURIComponent(String(reqId));
         if (data && typeof data.kind === "string" && data.kind) url += "&k=" + encodeURIComponent(data.kind);
+        if (notificationId !== null) url += "&n=" + encodeURIComponent(notificationId);
       }
       return self.clients.openWindow(url);
     })().catch(() => {})
@@ -299,6 +408,12 @@ self.addEventListener("message", (event) => {
     }
     if (data && typeof data.type === "string" && data.type === "ping") {
       event.source.postMessage({ type: "pong" });
+      return;
+    }
+    // Pages ask the ACTIVE worker, never a waiting one, before telling the
+    // daemon this device can take silent state pushes.
+    if (data && data.type === "inbox-capability" && event.ports && event.ports[0]) {
+      event.ports[0].postMessage({ inboxVersion: INBOX_VERSION });
     }
   } catch (_err) {
     // Ignore — never throw out of a handler.

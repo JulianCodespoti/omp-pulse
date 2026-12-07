@@ -1683,11 +1683,24 @@ export class DaemonApi {
 
   // POST /api/push/subscribe  src/server/http.rs:2781 .route("/push/subscribe", post(push_subscribe))
   //                       handler expects { subscription:{ endpoint, keys:{p256dh,auth} } }
-  async pushSubscribe(subscription: unknown): Promise<void> {
+  //                `inboxVersion` is sent only when this device's ACTIVE service worker
+  //                understands silent notification_state pushes (platform/push.ts); a
+  //                daemon never sends them to a subscription that did not say so.
+  async pushSubscribe(subscription: unknown, inboxVersion?: number): Promise<void> {
     await this.fetchJson("/api/push/subscribe", {
       method: "POST",
-      body: JSON.stringify({ subscription }),
+      body: JSON.stringify(inboxVersion === undefined ? { subscription } : { subscription, inboxVersion }),
     });
+  }
+
+  // GET /api/notifications: this daemon's bounded notification inbox (any role).
+  async notifications(): Promise<unknown> {
+    return this.fetchJson("/api/notifications");
+  }
+
+  // POST /api/notifications/ack: exact ids, idempotent; control or admin only.
+  async ackNotifications(body: { daemonId: string; ids: string[]; state: "read" | "dismissed" }): Promise<void> {
+    await this.fetchJson("/api/notifications/ack", { method: "POST", body: JSON.stringify(body) });
   }
 
   // POST /api/push/unsubscribe  src/server/http.rs:2782 .route("/push/unsubscribe", post(push_unsubscribe))

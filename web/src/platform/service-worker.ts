@@ -7,10 +7,13 @@ export type OpenMessage = {
   sessionPath: string;
   reqId?: number | string;
   kind?: string;
+  /** The exact notification the user tapped, when the worker knew it. */
+  notificationId?: string;
 };
 export type OpenHandler = (msg: OpenMessage) => void;
 
 const openHandlers = new Set<OpenHandler>();
+const inboxHandlers = new Set<() => void>();
 const pendingOpenMessages: OpenMessage[] = [];
 
 function dispatchOpen(msg: OpenMessage): void {
@@ -107,6 +110,11 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
       "message",
       (event: MessageEvent) => {
         const data = event.data as unknown;
+        if (data !== null && typeof data === "object" && (data as Record<string, unknown>).type === "omp-inbox-changed") {
+          // The worker showed, cleared or ignored a notification: read the inbox again.
+          for (const handler of inboxHandlers) handler();
+          return;
+        }
         if (
           data === null ||
           typeof data !== "object" ||
@@ -122,6 +130,7 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
         const msg: OpenMessage = { sessionPath };
         if (rec.reqId != null) msg.reqId = rec.reqId as number | string;
         if (typeof rec.kind === "string" && rec.kind) msg.kind = rec.kind;
+        if (typeof rec.notificationId === "string" && rec.notificationId) msg.notificationId = rec.notificationId;
         dispatchOpen(msg);
       },
     );
@@ -131,6 +140,39 @@ export async function registerServiceWorker(): Promise<ServiceWorkerRegistration
     registered = false;
     return null;
   }
+}
+
+/** The worker says the inbox may have changed (a push arrived or was cleared). */
+export function onInboxMessage(handler: () => void): () => void {
+  inboxHandlers.add(handler);
+  return () => {
+    inboxHandlers.delete(handler);
+  };
+}
+
+/** The silent-state version the ACTIVE worker speaks, 0 for a worker that predates it or does not answer. */
+export const INBOX_VERSION = 1;
+export async function activeWorkerInboxVersion(timeoutMs = 1500): Promise<number> {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return 0;
+  // `active` of the registration, not `controller` and never `waiting`: a
+  // downloaded update that has not taken over cannot yet close a notification.
+  const registration = await navigator.serviceWorker.getRegistration();
+  const worker = registration?.active;
+  if (!worker) return 0;
+  return new Promise<number>((resolve) => {
+    const channel = new MessageChannel();
+    const timer = window.setTimeout(() => {
+      channel.port1.close();
+      resolve(0);
+    }, timeoutMs);
+    channel.port1.onmessage = (event: MessageEvent) => {
+      window.clearTimeout(timer);
+      channel.port1.close();
+      const version = (event.data as { inboxVersion?: unknown } | null)?.inboxVersion;
+      resolve(version === INBOX_VERSION ? INBOX_VERSION : 0);
+    };
+    worker.postMessage({ type: "inbox-capability" }, [channel.port2]);
+  });
 }
 
 export function onOpenMessage(handler: OpenHandler): () => void {

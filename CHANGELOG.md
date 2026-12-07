@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Preview SVG diagrams in replies, files and agent questions. SVG source stays available in code blocks and the file viewer.
 
+### Changed
+
+- The notification inbox keeps recent alerts on each computer and shares read and dismissed state with its paired devices. Switching back to a computer no longer treats its recent notifications as new.
+
 ## [0.3.1] - 2026-12-04
 
 ### Added

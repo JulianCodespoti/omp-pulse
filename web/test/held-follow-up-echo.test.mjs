@@ -23,7 +23,8 @@ const chatCode = await bundleDomFixture(`
   DaemonApi.prototype.getChangesSummary = async () => ({notRepo:true, totals:{files:0, added:0, removed:0}, files:[]});
   const store = createOmpStore();
   store.setState({sessionPath:'/synthetic/held', connection:'open',sessionAuthorities:{'/synthetic/held':{daemonInstanceId:'held-fixture',revision:1,bindingEpoch:1,observedAt:1,owner:{kind:'child'},turn:'running',confidence:'confirmed',connection:'connected',activity:null,capabilities:{control:true,queue:true}}}});
-  const controller = {noteUserActivity(){},getReceiptScope:()=>"", getStore:()=>store, loadCommands:async()=>[],
+const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};
+  const controller = {noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},getReceiptScope:()=>"", getStore:()=>store, loadCommands:async()=>[],
     setAtBottom(){}, loadSessions:async()=>{}, startSessionsPolling(){}, stopSessionsPolling(){}, prewarm(){}};
   window.fixture = {act, store, parseQueuedMessages, hideHeldEchoes,
     mount(){const r=createRoot(document.getElementById('root'));r.render(h(ChatScreen,{controller,onBack(){}}));return r;}};

@@ -1,4 +1,6 @@
 import { readPairingToken } from "../platform/browser-storage";
+import { DaemonApi } from "./rpc-client";
+import { NotificationInbox, browserInboxStorage } from "./notification-inbox";
 import { capturePairingRecovery, clearPairingRecovery } from "./offline-queue";
 import { withLocalSendOwner } from "../domain/local-send-provenance";
 import { withResponseItem } from "../domain/response-item-provenance";
@@ -536,6 +538,8 @@ export class OmpSessionController {
   private readonly token: string;
   private readonly queueNamespace: string;
   private readonly cacheNamespace: string;
+  /** This computer's notification inbox for this credential; started by the app, stopped on dispose. */
+  readonly notificationInbox: NotificationInbox;
   private socket: WebSocket | null = null;
   private activeSession: string | null = null;
   /** Sessions whose journal replay is running; one loop per namespace and session. */
@@ -792,6 +796,15 @@ export class OmpSessionController {
     this.runningAgentCount.start();
     this.queueNamespace = offlineQueueNamespaceForCredential(token);
     this.cacheNamespace = this.queueNamespace;
+    const inboxApi = new DaemonApi(token, this.baseUrl);
+    this.notificationInbox = new NotificationInbox({
+      api: {
+        list: () => inboxApi.notifications(),
+        ack: (body) => inboxApi.ackNotifications(body),
+        role: () => inboxApi.deviceRole(),
+      },
+      storage: browserInboxStorage(this.queueNamespace),
+    });
     setOfflineQueueNamespace(this.queueNamespace);
     setOfflineCacheNamespace(this.cacheNamespace);
     this.bindVisibility();
@@ -936,6 +949,7 @@ export class OmpSessionController {
     clearReviewNotes(this.queueNamespace);
     clearFileDraftMemory(this.queueNamespace);
     clearPromptHistory(this.queueNamespace);
+    this.notificationInbox.clearLocal();
     await Promise.all([
       clearOfflineHistory(this.cacheNamespace),
       clearOutboxAsync(undefined, this.queueNamespace),
@@ -1747,6 +1761,10 @@ export class OmpSessionController {
             void this.refreshSessions();
             this.closeSessionsSocket();
             this.connectSessionsSocket();
+          } else if (obj && obj.type === "notification_inbox_changed") {
+            // The daemon's inbox changed on this or another device; the
+            // snapshot, not the frame, is what the inbox believes.
+            this.notificationInbox.invalidate();
           } else if (obj && obj.type === "sessions") {
             void this.refreshSessions();
           } else if (data.includes('"sessions"')) {
@@ -3427,6 +3445,7 @@ export class OmpSessionController {
     this.sessionsCacheHydrated = false;
     this.runningAgentCount.stop();
     this.stopSessionsPolling();
+    this.notificationInbox.stop();
     this.stopOfflineTicker();
     this.stopLivenessProbe();
     this.stopWatchdog();

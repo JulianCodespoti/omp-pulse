@@ -109,6 +109,8 @@ final class ScopeFixture {
 
         // Settings > Stop: setMode('unset') then NotifyService.stop; later the app is reopened or the phone reboots.
         mode = LocalRuntime.Mode.UNSET;
+        // A stream position saved before positions were kept per computer: not for a stopped phone to read or consume.
+        PREFS.put("last_event_id", "42");
         Map<String, String> before = new HashMap<>(PREFS);
         NotifyService.startIfPaired(ctx);   // OmpShellActivity open, BootReceiver, notification settings
         NotifyService.startWithToken(ctx, "stale-page"); // a stale WebView calling NotifyBridge.setToken
@@ -116,11 +118,11 @@ final class ScopeFixture {
         check(TokenStore.getToken(ctx) == null, "no credential is readable without a daemon");
         TokenStore.saveToken(ctx, "stale-page");
         TokenStore.clearToken(ctx);
-        TokenStore.saveLastEventId(ctx, "42");
-        check(TokenStore.getLastEventId(ctx) == null, "no stream position without a daemon");
+        check(TokenStore.takeLastEventId(ctx) == null, "no saved stream position is handed out without a daemon");
         check(PREFS.equals(before), "a stopped phone neither stores nor drops any credential: " + PREFS);
         check("phone-secret".equals(TokenStore.getTokenFor(ctx, TokenStore.SCOPE_PHONE)), "phone token kept");
         check("laptop-secret".equals(TokenStore.getTokenFor(ctx, TokenStore.SCOPE_LAPTOP)), "computer token kept");
+        PREFS.remove("last_event_id");
 
         // Run on this phone: the saved phone credential is back and the listener starts again.
         mode = LocalRuntime.Mode.PHONE;

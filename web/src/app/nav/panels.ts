@@ -46,6 +46,8 @@ export interface PanelsState {
   settingsRequest: SettingsRequest | null;
   /** The pushed project list; false while closed. */
   projects: boolean;
+  /** The pushed notification inbox; false while closed. */
+  inbox: boolean;
   /** The pushed plugin page (a plugin id); null while closed. */
   pluginPage: string | null;
 }
@@ -57,6 +59,7 @@ const CLOSED: PanelsState = {
   settings: false,
   settingsRequest: null,
   projects: false,
+  inbox: false,
   pluginPage: null,
 };
 
@@ -74,6 +77,7 @@ function set(patch: Partial<PanelsState>): void {
     next.settings === state.settings &&
     next.settingsRequest === state.settingsRequest &&
     next.projects === state.projects &&
+    next.inbox === state.inbox &&
     next.pluginPage === state.pluginPage
   ) {
     return;
@@ -134,6 +138,12 @@ export function openProjects(): void {
   navigate("push", () => set({ switcher: false, workspace: null, projects: true }));
 }
 
+/** The notification inbox, pushed over the chat or home; the drawer closes behind it. */
+export function openInbox(): void {
+  if (state.inbox) return;
+  navigate("push", () => set({ switcher: false, workspace: null, inbox: true }));
+}
+
 /** A plugin's own page, pushed over whatever is open (Settings included); the drawers close behind it. */
 export function openPluginPage(pluginId: string): void {
   if (state.pluginPage === pluginId) return;
@@ -160,6 +170,11 @@ export function closeSettings(): void {
 export function closeProjects(): void {
   if (!state.projects) return;
   navigate("pop", () => set({ projects: false, switcher: true }));
+}
+
+export function closeInbox(): void {
+  if (!state.inbox) return;
+  navigate("pop", () => set({ inbox: false, switcher: true }));
 }
 
 export function closePluginPage(): void {

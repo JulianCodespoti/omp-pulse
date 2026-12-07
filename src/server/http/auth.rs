@@ -199,6 +199,7 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
         || path == "/api/desktop/close"
         || path == "/api/push/subscribe"
         || path == "/api/push/unsubscribe"
+        || path == "/api/notifications/ack"
     {
         return RequiredRole::Control;
     }
@@ -366,6 +367,30 @@ mod tests {
         for path in ["/api/export", "/api/session/delete"] {
             assert!(matches!(required_role(path, &post), RequiredRole::Control));
         }
+    }
+
+    /// The inbox is shared by every paired device, so a read-only pairing may
+    /// look at it but not change what the others see.
+    #[test]
+    fn the_notification_inbox_is_readable_but_only_a_controller_can_acknowledge() {
+        let get = axum::http::Method::GET;
+        let post = axum::http::Method::POST;
+        assert!(matches!(
+            required_role("/api/notifications", &get),
+            RequiredRole::Read
+        ));
+        assert!(matches!(
+            required_role("/api/notifications/ack", &post),
+            RequiredRole::Control
+        ));
+        let read_only = AuthContext::device(AuthenticatedDevice {
+            id: "d1".to_owned(),
+            role: DeviceRole::Read,
+        });
+        assert!(!allows(
+            &read_only,
+            required_role("/api/notifications/ack", &post)
+        ));
     }
 
     #[test]

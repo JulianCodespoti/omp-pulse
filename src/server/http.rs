@@ -748,6 +748,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/push/vapid-public-key", get(vapid_public_key))
         .route("/push/subscribe", post(push_subscribe))
         .route("/push/unsubscribe", post(push_unsubscribe))
+        .route("/notifications", get(notifications_snapshot))
+        .route("/notifications/ack", post(notifications_ack))
         .route("/blob/{hash}", get(blob))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
         // Compress every /api/* response (measured: session listing 0.128x,

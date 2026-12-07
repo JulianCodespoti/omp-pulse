@@ -173,10 +173,12 @@ public final class NotificationHelper {
     }
 
     /**
-     * Build and post a notification from a daemon push_payload JSON.
-     * Payload shape: { title, body, sessionPath, kind, tag, reqId? }
+     * Build and post a notification from a daemon push_payload JSON received on {@code scope}.
+     * Payload shape: { title, body, sessionPath, kind, tag, reqId?, daemonId?, notificationId? }
+     * (the last two from a computer with the shared inbox). The scope travels with the notification
+     * so its actions and its clearing address the computer that sent it, not whichever is current.
      */
-    public static void postFromPayload(Context ctx, JSONObject payload) {
+    public static void postFromPayload(Context ctx, JSONObject payload, NotifyScope scope) {
         try {
             String title = payload.optString("title", "omp-pulse");
             String body = payload.optString("body", "");
@@ -194,7 +196,8 @@ public final class NotificationHelper {
             }
             if ("agent_end".equals(kind)) cancelLive(ctx, sessionPath);
             if (!NotificationPreferences.isEventEnabled(ctx, sessionPath, preferenceEvent(kind))) return;
-            post(ctx, kind, title, body, sessionPath, tag, reqId);
+            post(ctx, kind, title, body, sessionPath, tag, reqId, null, false,
+                    NotificationOrigin.of(scope, payload));
         } catch (Throwable e) {
             Log.w(TAG, "postFromPayload failed", e);
         }
@@ -202,17 +205,17 @@ public final class NotificationHelper {
 
     public static void post(Context ctx, String kind, String title, String body,
                             String sessionPath, String tag, Long reqId) {
-        post(ctx, kind, title, body, sessionPath, tag, reqId, null, false);
+        post(ctx, kind, title, body, sessionPath, tag, reqId, null, false, null);
     }
 
     private static void post(Context ctx, String kind, String title, String body,
                              String sessionPath, String tag, Long reqId,
-                             String replyHistory, boolean actionUpdate) {
+                             String replyHistory, boolean actionUpdate, NotificationOrigin origin) {
         String channelId = channelForKind(kind);
         // Deep-link intents
         PendingIntent contentPi = buildContentPendingIntent(ctx, sessionPath, reqId,
-                kind, tag, title, body);
-        PendingIntent bubblePi = buildBubblePendingIntent(ctx, sessionPath, reqId, kind);
+                kind, tag, title, body, origin);
+        PendingIntent bubblePi = buildBubblePendingIntent(ctx, sessionPath, reqId, kind, origin);
 
         String shortcutId = shortcutIdFor(sessionPath);
 
@@ -242,8 +245,11 @@ public final class NotificationHelper {
             b.setTimeoutAfter(FOREGROUND_TIMEOUT_MS);
         }
         if (replyHistory != null) b.setRemoteInputHistory(new CharSequence[]{replyHistory});
+        // Swiping it away tells the computer it was dismissed; Android does not fire this when the
+        // notification is cancelled by the app, so clearing one for a state change cannot echo back.
+        if (origin != null && origin.hasEntry()) b.setDeleteIntent(dismissIntent(ctx, origin));
         if ("agent_end".equals(kind) && sessionPath != null && !sessionPath.isEmpty()) {
-            b.addAction(replyAction(ctx, sessionPath, title, body, kind, tag));
+            b.addAction(replyAction(ctx, sessionPath, title, body, kind, tag, origin));
         } else if ("needs_input".equals(kind) && sessionPath != null && !sessionPath.isEmpty()) {
             b.addAction(new NotificationCompat.Action.Builder(android.R.drawable.ic_menu_view,
                     "Answer", contentPi).build());
@@ -320,6 +326,9 @@ public final class NotificationHelper {
         if (sessionPath != null && !sessionPath.isEmpty()) {
             n.extras.putString(EXTRA_SESSION_PATH, sessionPath);
         }
+        // What lets a state change from the computer clear exactly this notification, and nothing
+        // that merely replaced it under the same tag.
+        if (origin != null) origin.put(n.extras);
         // Use tag as notification tag so same tag replaces previous.
         NotificationManagerCompat nmc = NotificationManagerCompat.from(ctx);
         try {
@@ -400,7 +409,7 @@ public final class NotificationHelper {
      * "Agent finished" switches also gate it: someone who muted that chat does
      * not want its status either.
      */
-    public static void postProgress(Context ctx, JSONObject payload) {
+    public static void postProgress(Context ctx, JSONObject payload, NotifyScope scope) {
         try {
             String path = payload.optString("sessionPath", "");
             String tag = payload.optString("tag", "");
@@ -416,7 +425,8 @@ public final class NotificationHelper {
             // The daemon's clock differs from the phone's: place the chronometer
             // by how long the turn has run, not by its absolute start.
             long elapsed = Math.max(0L, payload.optLong("at") - payload.optLong("startedAt"));
-            PendingIntent contentPi = buildContentPendingIntent(ctx, path, null, "progress", tag, title, body);
+            NotificationOrigin origin = scope == null ? null : new NotificationOrigin(scope.key(), null, null);
+            PendingIntent contentPi = buildContentPendingIntent(ctx, path, null, "progress", tag, title, body, origin);
             NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CH_PROGRESS)
                     .setSmallIcon(smallIconRes())
                     .setContentTitle(title)
@@ -434,7 +444,7 @@ public final class NotificationHelper {
                     .setTimeoutAfter(PROGRESS_TIMEOUT_MS)
                     .addAction(new NotificationCompat.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel,
                             "Stop", actionPendingIntent(ctx, NotificationActionReceiver.ACTION_STOP, path,
-                                    title, body, "progress", tag)).build());
+                                    title, body, "progress", tag, origin)).build());
             notifications.notify(tag, 0, b.build());
         } catch (SecurityException se) {
             Log.w(TAG, "progress notify blocked (POST_NOTIFICATIONS not granted)", se);
@@ -487,17 +497,55 @@ public final class NotificationHelper {
         }
         Set<String> knownTags = knownTags(path);
         Set<String> cancelledTags = new HashSet<>();
+        NotifyScope current = NotifyInbox.currentScope(ctx);
         for (StatusBarNotification active : manager.getActiveNotifications()) {
             android.app.Notification notification = active.getNotification();
             Bundle extras = notification.extras;
+            NotificationOrigin origin = NotificationOrigin.from(extras);
+            // Another computer's notification is not this conversation, whatever its path says.
+            if (origin != null && !NotifyScope.permits(origin.scopeKey, current)) continue;
             if (shouldClear(active.getId(), notification.flags, active.getTag(),
                     extras == null ? null : extras.getString(EXTRA_SESSION_PATH),
                     Build.VERSION.SDK_INT, path, knownTags)) {
                 notifications.cancel(active.getTag(), active.getId());
                 if (active.getTag() != null) cancelledTags.add(active.getTag());
+                // Looking at the conversation is reading what it notified.
+                if (origin != null && origin.hasEntry()) {
+                    NotifyInbox.ack(ctx, origin.scopeKey, origin.daemonId, origin.notificationId,
+                            NotifyInboxStore.STATE_READ);
+                }
             }
         }
         if (!cancelledTags.isEmpty()) updateConversationSummary(ctx, null, false, cancelledTags);
+    }
+
+    /**
+     * Remove the delivered notification with exactly this inbox ID. Another device read or dismissed
+     * it. Matching the ID, not the tag, keeps a newer notification that replaced it under the same
+     * tag, and never touches another computer's notifications. Without a way to list what is posted
+     * (below Android 6) nothing can be matched exactly, so nothing is cleared.
+     */
+    public static void cancelInboxNotification(Context ctx, String scopeKey, String notificationId) {
+        if (scopeKey == null || notificationId == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        try {
+            NotificationManager manager = ctx.getSystemService(NotificationManager.class);
+            if (manager == null) return;
+            Set<String> cancelledTags = new HashSet<>();
+            for (StatusBarNotification active : manager.getActiveNotifications()) {
+                android.app.Notification notification = active.getNotification();
+                NotificationOrigin origin = NotificationOrigin.from(notification.extras);
+                if (origin == null || !origin.hasEntry() || !scopeKey.equals(origin.scopeKey)
+                        || !notificationId.equals(origin.notificationId)) continue;
+                // The notification backing a live bubble stays, as when a conversation is viewed.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                        && (notification.flags & Notification.FLAG_BUBBLE) != 0) continue;
+                manager.cancel(active.getTag(), active.getId());
+                if (active.getTag() != null) cancelledTags.add(active.getTag());
+            }
+            if (!cancelledTags.isEmpty()) updateConversationSummary(ctx, null, false, cancelledTags);
+        } catch (Throwable e) {
+            Log.d(TAG, "cancelInboxNotification failed", e);
+        }
     }
 
     /**
@@ -531,7 +579,7 @@ public final class NotificationHelper {
     public static Notification buildForegroundNotification(Context ctx) {
         ensureChannels(ctx);
         PendingIntent pi = buildContentPendingIntent(ctx, "", null, "foreground", "fg",
-                "omp-pulse", "");
+                "omp-pulse", "", null);
         // A silent, minimal ongoing notice is required while the foreground listener runs.
         // Android enforces LOW channel importance for foreground services.
         NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CH_FG)
@@ -558,16 +606,27 @@ public final class NotificationHelper {
     }
 
 
-    /** Explicit action results remain visible even when event delivery is muted. */
+    /**
+     * Explicit action results remain visible even when event delivery is muted. A result that
+     * replaces a notification (same tag) carries that notification's origin forward, so its actions
+     * and its clearing still address the computer it came from.
+     */
     public static void actionResult(Context ctx, String path, String title, String body,
                                     String kind, String tag, String reply, String error) {
+        actionResult(ctx, path, title, body, kind, tag, reply, error, null);
+    }
+
+    public static void actionResult(Context ctx, String path, String title, String body,
+                                    String kind, String tag, String reply, String error,
+                                    NotificationOrigin origin) {
         if ("agent_end".equals(kind)) {
             if (tag != null && (reply != null || error != null)) {
                 String text = error != null
                         ? (reply == null ? error : "Your reply: " + reply + "\n" + error
                                 + "\nOpen the chat to copy or retry it.")
                         : "You: " + reply;
-                post(ctx, kind, title, text, path, tag, null, reply, true);
+                post(ctx, kind, title, text, path, tag, null, reply, true,
+                        origin != null ? origin : activeOrigin(ctx, tag));
             }
             return;
         }
@@ -576,22 +635,40 @@ public final class NotificationHelper {
                 : (reply == null ? error : "Your reply: " + reply + "\n" + error
                         + "\nOpen the chat to copy or retry it.");
         String feedbackTag = tag == null || tag.isEmpty() ? liveTag(path) : tag;
-        post(ctx, "agent_end", title, text, path, feedbackTag, null, reply, true);
+        post(ctx, "agent_end", title, text, path, feedbackTag, null, reply, true,
+                origin != null ? origin : activeOrigin(ctx, feedbackTag));
+    }
+
+    /** The origin of the notification currently shown under {@code tag}, if it has one. */
+    private static NotificationOrigin activeOrigin(Context ctx, String tag) {
+        if (tag == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null;
+        try {
+            NotificationManager manager = ctx.getSystemService(NotificationManager.class);
+            if (manager == null) return null;
+            for (StatusBarNotification active : manager.getActiveNotifications()) {
+                if (tag.equals(active.getTag())) return NotificationOrigin.from(active.getNotification().extras);
+            }
+        } catch (Throwable e) {
+            Log.d(TAG, "activeOrigin failed", e);
+        }
+        return null;
     }
 
     private static String liveTag(String path) { return "omp-live-" + String.format(Locale.ROOT, "%016x", fnv1a(path)); }
 
     private static NotificationCompat.Action replyAction(Context ctx, String path,
-                                                          String title, String body, String kind, String tag) {
+                                                          String title, String body, String kind, String tag,
+                                                          NotificationOrigin origin) {
         RemoteInput input = new RemoteInput.Builder(NotificationActionReceiver.EXTRA_REPLY_TEXT)
                 .setLabel("Reply").build();
         return new NotificationCompat.Action.Builder(android.R.drawable.ic_menu_send, "Reply",
                 actionPendingIntent(ctx, NotificationActionReceiver.ACTION_REPLY, path,
-                        title, body, kind, tag)).addRemoteInput(input).build();
+                        title, body, kind, tag, origin)).addRemoteInput(input).build();
     }
 
     private static PendingIntent actionPendingIntent(Context ctx, String action, String path,
-                                                     String title, String body, String kind, String tag) {
+                                                     String title, String body, String kind, String tag,
+                                                     NotificationOrigin origin) {
         Intent intent = new Intent(ctx, NotificationActionReceiver.class);
         intent.setAction(action);
         intent.setData(Uri.parse("omppulse://notification/" + Uri.encode(path) + "/" + Uri.encode(action)));
@@ -600,12 +677,25 @@ public final class NotificationHelper {
         intent.putExtra(NotificationActionReceiver.EXTRA_BODY, body);
         intent.putExtra(NotificationActionReceiver.EXTRA_KIND, kind);
         intent.putExtra(NotificationActionReceiver.EXTRA_TAG, tag);
+        if (origin != null) origin.put(intent);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             flags |= NotificationActionReceiver.ACTION_REPLY.equals(action)
                     ? PendingIntent.FLAG_MUTABLE : PendingIntent.FLAG_IMMUTABLE;
         }
         return PendingIntent.getBroadcast(ctx, (path + action).hashCode(), intent, flags);
+    }
+
+    /** Broadcast when the user swipes the notification away; one per inbox entry. */
+    private static PendingIntent dismissIntent(Context ctx, NotificationOrigin origin) {
+        Intent intent = new Intent(ctx, NotificationActionReceiver.class);
+        intent.setAction(NotificationActionReceiver.ACTION_DISMISS);
+        intent.setData(Uri.parse("omppulse://notification/dismiss/" + Uri.encode(origin.scopeKey)
+                + "/" + Uri.encode(origin.notificationId)));
+        origin.put(intent);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getBroadcast(ctx, 0, intent, flags);
     }
 
 
@@ -672,7 +762,8 @@ public final class NotificationHelper {
 
     private static PendingIntent buildContentPendingIntent(Context ctx, String sessionPath,
                                                            Long reqId, String kind, String tag,
-                                                           String title, String body) {
+                                                           String title, String body,
+                                                           NotificationOrigin origin) {
         Intent i = new Intent(ctx, MainActivity.class);
         i.setAction(Intent.ACTION_VIEW);
         i.putExtra("sessionPath", sessionPath != null ? sessionPath : "");
@@ -682,6 +773,7 @@ public final class NotificationHelper {
         i.putExtra("body", body != null ? body : "");
         i.putExtra("title", title != null ? title : "omp-pulse");
         i.putExtra("action", "needs_input".equals(kind) ? "question" : "open");
+        if (origin != null) origin.put(i);
         i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
@@ -691,6 +783,11 @@ public final class NotificationHelper {
 
     static PendingIntent buildBubblePendingIntent(Context ctx, String sessionPath,
                                                           Long reqId, String kind) {
+        return buildBubblePendingIntent(ctx, sessionPath, reqId, kind, null);
+    }
+
+    private static PendingIntent buildBubblePendingIntent(Context ctx, String sessionPath,
+                                                          Long reqId, String kind, NotificationOrigin origin) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null;
         try {
             Intent i = new Intent(ctx, BubbleActivity.class);
@@ -699,6 +796,7 @@ public final class NotificationHelper {
             if (reqId != null) i.putExtra("reqId", reqId.longValue());
             if (kind != null) i.putExtra("kind", kind);
             i.putExtra("action", "needs_input".equals(kind) ? "question" : "open");
+            if (origin != null) origin.put(i);
             // PendingIntent identity ignores extras. Include the complete chat
             // target and event identity so a second kind/request for this same
             // session cannot retarget an already-posted bubble.

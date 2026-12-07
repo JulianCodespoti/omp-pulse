@@ -2,9 +2,10 @@
 //!
 //! The phone shows one silent, updating notification per running turn. These
 //! events are NOT notifications in the `notify` sense and deliberately bypass
-//! it: they are never retained in the replay ring (twenty status ticks would
+//! it: they are never recorded in the notification inbox (status ticks would
 //! evict the one `agent_end` a dozing phone must still receive), carry no SSE
-//! id (a replay cursor that advanced on a status tick could out-run the ring),
+//! id (an inbox cursor that advanced on a status tick would name a change no
+//! client can resume from),
 //! and never reach Web Push. A phone that connects mid-turn is told by
 //! [`snapshot`]; one that missed the end clears its stale notification when
 //! it reconnects.

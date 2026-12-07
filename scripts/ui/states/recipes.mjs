@@ -90,6 +90,24 @@ async function openDrawer(ui) {
   await ui.click("[data-testid='new-session-menu'], [data-testid='session-back']");
   await ui.el("[data-testid='switcher-settings']");
 }
+/** This computer's notification inbox: two replies and a question in the open chat, one in another, one already read. */
+const INBOX_STUB = (env) => ({
+  method: "GET", path: "/api/notifications",
+  body: {
+    daemonId: "daemon-capture", cursor: "c9",
+    notifications: [
+      { daemonId: "daemon-capture", notificationId: "daemon-capture-1", kind: "agent_end", title: "Fix double retries", body: "Retries are capped at five and the webhook test passes.", sessionPath: env.path(MAIN), tag: "t1", read: true, dismissed: false },
+      { daemonId: "daemon-capture", notificationId: "daemon-capture-2", kind: "agent_end", title: "Capture: part variants", body: "Done. Every part type renders.", sessionPath: env.path(PARTS), tag: "t2", read: false, dismissed: false },
+      { daemonId: "daemon-capture", notificationId: "daemon-capture-3", kind: "needs_input", title: "Capture: part variants", body: "Mirror the pool fix into the webhook client?", sessionPath: env.path(PARTS), tag: "t3", reqId: 3, read: false, dismissed: false },
+      { daemonId: "daemon-capture", notificationId: "daemon-capture-4", kind: "agent_end", title: "Fix double retries", body: "Added a regression test for the double retry.", sessionPath: env.path(MAIN), tag: "t4", read: false, dismissed: false },
+    ],
+  },
+});
+async function openInbox(ui) {
+  await openDrawer(ui);
+  await ui.click("[data-testid='switcher-inbox']");
+  await ui.el("[data-testid='inbox-screen']");
+}
 async function openSettings(ui) {
   await openDrawer(ui);
   await ui.click("[data-testid='switcher-settings']");
@@ -447,6 +465,31 @@ export const RECIPES = [
   { id: "pair-lazy-splash", group: "Pairing", title: "Pairing chunk loading", note: "Suspense fallback while the PairScreen chunk is in flight",
     setup: { unpaired: true, hold: [/PairScreen/] },
     run: (ui) => ui.el("main svg") },
+
+  // ── Notification inbox ────────────────────────────────────────────────────
+  { id: "inbox-drawer-entry", group: "Notifications", title: "Drawer: Inbox with unread count", note: "the drawer shortcut carries the number of unread notifications",
+    setup: (env) => ({ stubs: [INBOX_STUB(env)] }),
+    run: async (ui) => { await openDrawer(ui); await ui.el("[data-testid='switcher-inbox-count']"); } },
+  { id: "inbox-list", group: "Notifications", title: "Inbox: finished, question still waiting, read",
+    note: "newest first; the open question says it is still waiting, the closed one does not; read rows lose their dot",
+    setup: (env) => ({ stubs: [
+      INBOX_STUB(env),
+      env.listingStub((r) => r.title?.includes(PARTS) ? { pendingAsk: { question: "Mirror the pool fix into the webhook client?", options: ["Yes", "No"] } } : null),
+    ] }),
+    run: async (ui) => { await openInbox(ui); await ui.el("[data-testid='inbox-question'][data-state='open']"); } },
+  { id: "inbox-empty", group: "Notifications", title: "Inbox: nothing yet",
+    setup: { stubs: [{ method: "GET", path: "/api/notifications", body: { daemonId: "daemon-capture", cursor: "c0", notifications: [] } }] },
+    run: async (ui) => { await openInbox(ui); await ui.el("[data-testid='inbox-empty']"); } },
+  { id: "inbox-unreachable", group: "Notifications", title: "Inbox: computer unreachable on first load",
+    setup: { stubs: [{ method: "GET", path: "/api/notifications", fail: true }] },
+    run: async (ui) => { await openInbox(ui); await ui.el("[data-testid='inbox-offline']"); } },
+  { id: "inbox-read-only", group: "Notifications", title: "Inbox: read-only device", note: "the list is readable; nothing clears or marks it, and the page says why",
+    setup: (env) => ({ stubs: [INBOX_STUB(env), { method: "GET", path: "/api/device", body: { device: { id: "phone-2", name: "Work iPad", role: "read" } } }] }),
+    run: async (ui) => { await openInbox(ui); await ui.el("[data-testid='inbox-readonly']"); } },
+  { id: "chat-inbox-strip", group: "Notifications", title: "Chat: its own unread notifications",
+    note: "only this conversation's rows, shown in the chat; each is read once seen, and stays until dismissed",
+    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [INBOX_STUB(env)] }),
+    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='chat-inbox-row']"); } },
 
   // ── Sessions list ─────────────────────────────────────────────────────────
   { id: "sessions-loading", group: "Sessions", title: "Loading skeletons",
