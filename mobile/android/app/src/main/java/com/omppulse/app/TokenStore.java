@@ -7,7 +7,8 @@ import android.util.Log;
 import com.omppulse.app.runtime.LocalRuntime;
 
 /**
- * Persists the pairing token and last SSE event ID.
+ * Persists the pairing token. (The notification stream's position is not kept here: it is per
+ * computer and pairing, in {@link NotifyInboxStore}.)
  *
  * INVARIANT: the token is the sole credential for /api/notify/stream — it must
  * survive reboot and process death. We try EncryptedSharedPreferences via
@@ -60,9 +61,11 @@ public final class TokenStore {
     }
 
     /**
-     * Forget a scope's pairing and stream position. Used when the laptop URL
-     * changes: the old token belongs to a different server and must not be
-     * presented to the new one, and its event IDs mean nothing there.
+     * Forget a scope's pairing. Used when the laptop URL changes: the old token belongs to a
+     * different server and must not be presented to the new one. The stream position is
+     * not touched: it is keyed by computer and pairing, so it waits for that pairing to return.
+     * A last event ID from before positions were keyed that way is dropped here, so it can
+     * never be adopted for a different computer.
      */
     public static void clearScope(Context ctx, String scope) {
         prefs(ctx).edit()
@@ -71,15 +74,17 @@ public final class TokenStore {
                 .commit();
     }
 
-    public static void saveLastEventId(Context ctx, String id) {
+    /**
+     * Takes the last event ID saved before positions were kept per computer and pairing, for the
+     * current mode's scope, once: it is removed as it is read. Null when there is none.
+     */
+    public static String takeLastEventId(Context ctx) {
         String scope = currentScope(ctx);
-        if (id == null || scope == null) return;
-        prefs(ctx).edit().putString(key(scope, KEY_LAST_EVENT_ID), id).apply();
-    }
-
-    public static String getLastEventId(Context ctx) {
-        String scope = currentScope(ctx);
-        return scope == null ? null : prefs(ctx).getString(key(scope, KEY_LAST_EVENT_ID), null);
+        if (scope == null) return null;
+        SharedPreferences prefs = prefs(ctx);
+        String id = prefs.getString(key(scope, KEY_LAST_EVENT_ID), null);
+        if (id != null) prefs.edit().remove(key(scope, KEY_LAST_EVENT_ID)).apply();
+        return id;
     }
 
     /**
@@ -104,7 +109,14 @@ public final class TokenStore {
     // is absent or API shape changes — every failure falls through to plain prefs.
     // When the dep is present we reflectively build MasterKey and call the modern
     // EncryptedSharedPreferences.create(Context, String, MasterKey, Scheme, Scheme).
+    // The encrypted preferences are built once per process: opening them is a keystore round trip,
+    // and the notification stream asks for the credential on every event it fences. Only a
+    // successful encrypted open is kept, so a failed one is retried rather than pinned to plain prefs.
+    private static volatile SharedPreferences encrypted;
+
     private static SharedPreferences prefs(Context ctx) {
+        SharedPreferences cached = encrypted;
+        if (cached != null) return cached;
         try {
             Class<?> espClass = Class.forName("androidx.security.crypto.EncryptedSharedPreferences");
             // MasterKey.Builder path
@@ -128,7 +140,10 @@ public final class TokenStore {
             java.lang.reflect.Method create = espClass.getMethod(
                     "create", Context.class, String.class, masterKeyClass, keyScheme, valScheme);
             Object esp = create.invoke(null, ctx, PREFS_NAME, masterKey, ks, vs);
-            if (esp instanceof SharedPreferences) return (SharedPreferences) esp;
+            if (esp instanceof SharedPreferences) {
+                encrypted = (SharedPreferences) esp;
+                return encrypted;
+            }
         } catch (Throwable e) {
             Log.d(TAG, "EncryptedSharedPreferences unavailable, using plain prefs: " + e.getMessage());
         }

@@ -1917,6 +1917,7 @@ mod tests {
             // Test-only Default: temp-dir based, never touches the real state.
             paths: Arc::new(crate::paths::Paths::default()),
             terminal: crate::types::TerminalPreference::Auto,
+            saved_images: Default::default(),
         }
     }
 

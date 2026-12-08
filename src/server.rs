@@ -9,4 +9,5 @@ pub mod device_auth;
 pub mod git_changes;
 pub mod http;
 pub mod push;
+pub mod saved_images;
 pub mod ws;

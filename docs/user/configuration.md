@@ -104,6 +104,8 @@ The state directory holds:
 | `token` | the owner credential (a live secret: protect the directory) |
 | `devices.json` | the device registry (digests only, see [SECURITY.md](../../SECURITY.md)) |
 | `vapid.json`, `push.json` | Web Push keys and subscriptions |
+| `notifications.json` | the notification inbox (owner-only): this computer's identity and its latest 100 notifications with their read and dismissed state |
+| `saved-images/` | imported conversation pictures and their lookup keys; back up this directory with the conversation if you need its saved copies |
 | `link.json` | published while the daemon runs (`0600`): loopback port and Bearer token the desktop extension dials |
 | `daemon.json` | written while the daemon runs, so `doctor` and `pair` can find it whatever flags it was started with |
 | `commands.json`, `command-receipts/` | the command ledger and archived delivery receipts |
@@ -123,7 +125,7 @@ are ignored: `host`, `port`, `sessions_root`, `omp_bin`, `public_dir`,
 `max_children`, `watch_interval_ms`, `ws_queue_cap`, `ws_queue_bytes`,
 `child_idle_secs`, `child_unwatched_secs`, `child_rss_mb`, `child_lean_js`,
 `prewarm_on_attach`, `owner_cache_ms`, `ws_deflate_min`, `asr_python`,
-`asr_model_dir`, `asr_threads`, `terminal`.
+`asr_model_dir`, `asr_threads`, `terminal`, and the `saved_image_*` settings below.
 
 ```toml
 host = "127.0.0.1"
@@ -136,6 +138,35 @@ the binary; leave it unset normally. A missing default config file means
 defaults. A config file you name explicitly (`--config FILE` or
 `OMP_PULSE_CONFIG`) that does not exist is an error, and so is one that does not
 parse.
+
+### Images generated in a sandbox
+
+If a reply embeds an image under `sandbox:/mnt/data/`, Pulse displays the
+picture inline. A labelled link to one of these images opens the full-size
+viewer. This also works for existing replies while the file is still present.
+The phone does not need access to the folder; the session's computer does.
+
+If your generator mounts `/mnt/data` elsewhere on that computer, set
+`OMP_PULSE_SANDBOX_IMAGE_ROOT` to the absolute path of that mount for the
+daemon. Point it at the image output folder, not your home directory.
+
+### Save images from another host
+
+Project-relative images need no configuration. To keep a copy of a remote
+image, approve its HTTPS origin on the computer that owns the conversation:
+
+```toml
+saved_image_origins = ["https://design.example.ts.net"]
+```
+
+Use the exact scheme, host and port. Choose an image host you trust control
+devices to read from; approval covers the whole origin, not a single folder.
+Restart the daemon normally when convenient. In the conversation, choose
+**Save image to conversation**. The daemon must be able to reach the host and
+verify its certificate. It won't follow redirects or send your Pulse token,
+browser cookies or sign-in credentials. No hosts are approved by default.
+Saving accepts PNG, JPEG, GIF, WebP and AVIF, not HTML or remote SVG.
+Existing saved copies remain readable if you subsequently remove the origin.
 
 ### Where sessions are found
 
@@ -200,6 +231,11 @@ honoured. `OMP_BIN` names an external binary. omp's own variables also affect
 | `OMP_PULSE_ASR_THREADS` (`OMP_REMOTE_ASR_THREADS`) | `6` | decoder threads; more stop helping well before the core count |
 | `OMP_PULSE_FFMPEG` | `ffmpeg` on PATH | ffmpeg used to convert recordings to 16 kHz mono WAV for dictation |
 | `OMP_PULSE_TERMINAL` | `auto` | terminal for new tabs opened by Pulse: `auto` (open Tern window, running herdr, headless Tern, then start herdr), `herdr`, or `tern` |
+| `OMP_PULSE_SAVED_IMAGE_ORIGINS` | none | exact HTTPS origins, separated by commas or whitespace (`saved_image_origins` in TOML is a list) |
+| `OMP_PULSE_SAVED_IMAGE_MAX_BYTES` | `16777216` | maximum bytes per import, up to 128 MiB (`saved_image_max_bytes`) |
+| `OMP_PULSE_SAVED_IMAGE_TIMEOUT_SECS` | `15` | deadline for an upstream request (`saved_image_timeout_secs`) |
+| `OMP_PULSE_SAVED_IMAGE_MAX_CONCURRENT` | `2` | simultaneous imports, up to 64 (`saved_image_max_concurrent`) |
+| `OMP_PULSE_SAVED_IMAGE_STORE_MAX_BYTES` | `268435456` | total storage budget for saved images (`saved_image_store_max_bytes`) |
 
 Dictation is available only when both an interpreter and a model directory
 resolve; `omp-pulse asr install` puts both under the state directory and

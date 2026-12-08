@@ -16,8 +16,10 @@ const code = await bundleDomFixture(`
   DaemonApi.prototype.searchMessages = (q) => new Promise((resolve, reject) => pending.push({ q, resolve, reject }));
   const store = createOmpStore();
   let allSessions = [];
+const emptyInbox = { phase: 'ready', daemonId: null, items: [], pending: new Map(), canMutate: false };
   const controller = {
     getStore: () => store,
+    notificationInbox: { subscribe: () => () => {}, getSnapshot: () => emptyInbox, view: () => ({ visible: [], unread: 0 }), start() {}, stop() {}, invalidate() {}, noteTap() {} },
     loadSessions: async () => {},
     querySwitcherSessionsPage: async ({ query }) => {
       const q = (query ?? "").trim().toLowerCase();

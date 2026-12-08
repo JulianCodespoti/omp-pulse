@@ -12,11 +12,11 @@ const sourcePath = path => JSON.stringify(resolve(root, 'web/src', path));
 // Transport/module downloads and the browser document-reload boundary are synthetic.
 const stubs = {
   '../runtime/omp-session-controller': `export class OmpSessionController {
-    constructor(store) { this.store = store; } getStore() { return this.store; }
+    constructor(store) { this.store = store; this.notificationInbox = { start() {}, stop() {}, invalidate() {}, noteTap() {} }; } getStore() { return this.store; }
     resume() {} dispose() {} async loadSessions() {} closeSession() {} fencePairingReplacement() {}
     async openSession(path) { this.store.setState({sessionPath:path}); }
   }`,
-  '../platform/service-worker': `export const registerServiceWorker=async()=>{},onOpenMessage=()=>()=>{};`,
+  '../platform/service-worker': `export const registerServiceWorker=async()=>{},onOpenMessage=()=>()=>{},onInboxMessage=()=>()=>{};`,
   // The launch decision reads which chats are waiting on the user.
   '../runtime/rpc-client': `export class DaemonApi { async awaiting() { return []; } }
     export const sendPromptDurably=async()=>{ throw Error('synthetic: no durable sends in this fixture'); };`,

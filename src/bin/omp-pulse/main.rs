@@ -124,7 +124,7 @@ async fn cmd_push_test(args: cli::PushTestArgs) -> Result<(), String> {
     init_tracing();
     let cfg: SharedConfig = Arc::new(Config::from_layers(&CliOverrides::default())?);
     let devices = Arc::new(DeviceRegistry::open(&cfg.state_dir)?);
-    let push = Push::load(Arc::clone(&cfg), devices)?;
+    let push = Push::load_cli(Arc::clone(&cfg), devices)?;
     let sessions = match args.session {
         Some(s) => vec![s],
         None => push.subscribed_sessions(),
@@ -348,7 +348,7 @@ fn cmd_setup(args: cli::SetupArgs) -> Result<(), String> {
         }
     };
 
-    let _push = Push::load(Arc::clone(&cfg), Arc::clone(&devices))?;
+    let _push = Push::load_cli(Arc::clone(&cfg), Arc::clone(&devices))?;
 
     // Config file: written once with commented defaults; never clobbers an
     // existing one (re-running setup must be safe).
@@ -694,6 +694,10 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         // that gains a front door later is one restart from advertising it —
         // the same lifetime as the bind address it is published beside.
         https_origin: cli::detect_front_door(&cfg.host, cfg.port),
+        saved_images: omp_pulse::server::saved_images::SavedImages::new(
+            &cfg.state_dir,
+            cfg.saved_images.clone(),
+        ),
     });
     omp_pulse::sessions::index::start_session_discovery(&state);
     let app = omp_pulse::server::http::router(Arc::clone(&state));

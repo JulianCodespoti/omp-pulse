@@ -19,7 +19,9 @@ import {
   readPairingCode,
   readPairingToken,
 } from "../platform/browser-storage";
+import { syncPushInboxCapability } from "../platform/push";
 import {
+  onInboxMessage,
   onOpenMessage,
   registerServiceWorker,
 } from "../platform/service-worker";
@@ -56,6 +58,7 @@ import { closePalette, usePaletteOpen, type CommandSelection } from "./commands/
 import { navigate } from "./nav/navigate";
 import { setOpenConversation } from "./nav/open-conversation";
 import {
+  closeInbox,
   closePanels,
   closePluginPage,
   closeProjects,
@@ -69,6 +72,7 @@ import {
   setPanelsSession,
   usePanels,
 } from "./nav/panels";
+import { InboxScreen } from "./inbox/InboxScreen";
 import { PushedScreen, previewBack, resetBackPreview } from "./nav/PushedScreen";
 import { openChatSender } from "./plugins/open-chat";
 import { ScreenActivityContext } from "./nav/screen-activity";
@@ -473,8 +477,10 @@ export function App() {
   // that chat with nothing left over it: a pushed screen or the palette from
   // before would otherwise sit on top of the chat, and Back would close it
   // before ever reaching the chat (see back-layer.ts).
-  const landOnChat = useCallback((sessionPath: string, notificationKind?: string) => {
+  const landOnChat = useCallback((sessionPath: string, notificationKind?: string, notificationId?: string) => {
     screenRef.current = "chat";
+    // A tap speaks for exactly the notification it was; never the whole chat.
+    if (notificationId) controller.notificationInbox.noteTap(notificationId);
     // Arriving here skips the launch decision, so its idle preload never ran.
     repairRestore.current = null;
     pendingSwitch.current = null;
@@ -503,7 +509,7 @@ export function App() {
     }
   }, [controller]);
 
-  const receiveDeepLink = useCallback((link: { sessionPath: string; kind?: string } | null) => {
+  const receiveDeepLink = useCallback((link: { sessionPath: string; kind?: string; notificationId?: string } | null) => {
     if (!link?.sessionPath) return;
     repairRestore.current = null;
     pendingSwitch.current = null;
@@ -514,16 +520,32 @@ export function App() {
     if (!nativeReady) return;
     deepLinkHandledRef.current = true;
     pendingDeepLink.current = null;
-    landOnChat(link.sessionPath, link.kind);
+    landOnChat(link.sessionPath, link.kind, link.notificationId);
   }, [landOnChat, nativeReady]);
 
   // Service worker: register once (no-ops in dev) and wire notification taps.
   useEffect(() => {
     void registerServiceWorker();
     return onOpenMessage((msg) => {
-      if (msg.sessionPath) receiveDeepLink({ sessionPath: msg.sessionPath, kind: msg.kind });
+      if (msg.sessionPath) receiveDeepLink({ sessionPath: msg.sessionPath, kind: msg.kind, notificationId: msg.notificationId });
     });
   }, [receiveDeepLink]);
+
+  // The notification inbox reads this computer's list while the app is open.
+  // The worker has no credential: it tells the page, and the page asks.
+  useEffect(() => {
+    if (!nativeReady) return undefined;
+    const inbox = controller.notificationInbox;
+    inbox.start();
+    const stopMessages = onInboxMessage(() => inbox.invalidate());
+    // Once per launch, so a worker that has just learned silent clears starts
+    // getting them and one that has not never does.
+    void syncPushInboxCapability().catch(() => undefined);
+    return () => {
+      stopMessages();
+      inbox.stop();
+    };
+  }, [controller, nativeReady]);
 
   // Deep-link boot: `#s=<path>` means a notification tap, so jump straight into
   // that conversation instead of home.
@@ -549,7 +571,7 @@ export function App() {
       const link = pendingDeepLink.current;
       deepLinkHandledRef.current = true;
       pendingDeepLink.current = null;
-      if (link) landOnChat(link.sessionPath, link.kind);
+      if (link) landOnChat(link.sessionPath, link.kind, link.notificationId);
     });
     return () => {
       cancelled = true;
@@ -1037,7 +1059,7 @@ export function App() {
   const inChat = screen === "chat";
   // A pushed screen covers everything beneath it; the screen under it keeps
   // its state (scroll, draft) but must not take focus or announce itself.
-  const covered = panels.settings || panels.projects || panels.pluginPage !== null;
+  const covered = panels.settings || panels.projects || panels.inbox || panels.pluginPage !== null;
   // SidePanel portals above the screen; mark the pushed screen inert while a
   // drawer is out so hidden/scaled controls never take focus or pointer hits.
   const chatInert = covered || panels.switcher || panels.workspace !== null;
@@ -1056,6 +1078,18 @@ export function App() {
         testId="projects-layer"
       >
         <ProjectsScreen controller={controller} onOpen={openSwitcherProject} onClose={closeProjects} />
+      </PushedScreen>
+      <PushedScreen open={panels.inbox} covered={panels.settings || panels.pluginPage !== null} onClose={closeInbox} title="Inbox" testId="inbox-layer">
+        <InboxScreen
+          controller={controller}
+          onClose={closeInbox}
+          onOpen={(item) => {
+            // Opening a row reads only that row: the tap names it exactly.
+            controller.notificationInbox.noteTap(item.notificationId);
+            resetPanels();
+            handlePaletteSession(item.sessionPath);
+          }}
+        />
       </PushedScreen>
       <PushedScreen open={panels.settings} covered={panels.pluginPage !== null} onClose={closeSettings} title="Settings" testId="settings-layer">
         <SettingsScreen

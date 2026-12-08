@@ -28,7 +28,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
-import { CLOCK, gradientPng } from "./fixtures.mjs";
+import { CAPTURE_SVG, CLOCK, gradientPng } from "./fixtures.mjs";
 
 const MAIN = "Fix double retries";
 const PARTS = "Capture: part variants";
@@ -89,6 +89,24 @@ async function openWorkspaceTab(ui, tab) {
 async function openDrawer(ui) {
   await ui.click("[data-testid='new-session-menu'], [data-testid='session-back']");
   await ui.el("[data-testid='switcher-settings']");
+}
+/** This computer's notification inbox: two replies and a question in the open chat, one in another, one already read. */
+const INBOX_STUB = (env) => ({
+  method: "GET", path: "/api/notifications",
+  body: {
+    daemonId: "daemon-capture", cursor: "c9",
+    notifications: [
+      { daemonId: "daemon-capture", notificationId: "daemon-capture-1", kind: "agent_end", title: "Fix double retries", body: "Retries are capped at five and the webhook test passes.", sessionPath: env.path(MAIN), tag: "t1", read: true, dismissed: false },
+      { daemonId: "daemon-capture", notificationId: "daemon-capture-2", kind: "agent_end", title: "Capture: part variants", body: "Done. Every part type renders.", sessionPath: env.path(PARTS), tag: "t2", read: false, dismissed: false },
+      { daemonId: "daemon-capture", notificationId: "daemon-capture-3", kind: "needs_input", title: "Capture: part variants", body: "Mirror the pool fix into the webhook client?", sessionPath: env.path(PARTS), tag: "t3", reqId: 3, read: false, dismissed: false },
+      { daemonId: "daemon-capture", notificationId: "daemon-capture-4", kind: "agent_end", title: "Fix double retries", body: "Added a regression test for the double retry.", sessionPath: env.path(MAIN), tag: "t4", read: false, dismissed: false },
+    ],
+  },
+});
+async function openInbox(ui) {
+  await openDrawer(ui);
+  await ui.click("[data-testid='switcher-inbox']");
+  await ui.el("[data-testid='inbox-screen']");
 }
 async function openSettings(ui) {
   await openDrawer(ui);
@@ -513,6 +531,31 @@ export const RECIPES = [
     setup: { unpaired: true, hold: [/PairScreen/] },
     run: (ui) => ui.el("main svg") },
 
+  // ── Notification inbox ────────────────────────────────────────────────────
+  { id: "inbox-drawer-entry", group: "Notifications", title: "Drawer: Inbox with unread count", note: "the drawer shortcut carries the number of unread notifications",
+    setup: (env) => ({ stubs: [INBOX_STUB(env)] }),
+    run: async (ui) => { await openDrawer(ui); await ui.el("[data-testid='switcher-inbox-count']"); } },
+  { id: "inbox-list", group: "Notifications", title: "Inbox: finished, question still waiting, read",
+    note: "newest first; the open question says it is still waiting, the closed one does not; read rows lose their dot",
+    setup: (env) => ({ stubs: [
+      INBOX_STUB(env),
+      env.listingStub((r) => r.title?.includes(PARTS) ? { pendingAsk: { question: "Mirror the pool fix into the webhook client?", options: ["Yes", "No"] } } : null),
+    ] }),
+    run: async (ui) => { await openInbox(ui); await ui.el("[data-testid='inbox-question'][data-state='open']"); } },
+  { id: "inbox-empty", group: "Notifications", title: "Inbox: nothing yet",
+    setup: { stubs: [{ method: "GET", path: "/api/notifications", body: { daemonId: "daemon-capture", cursor: "c0", notifications: [] } }] },
+    run: async (ui) => { await openInbox(ui); await ui.el("[data-testid='inbox-empty']"); } },
+  { id: "inbox-unreachable", group: "Notifications", title: "Inbox: computer unreachable on first load",
+    setup: { stubs: [{ method: "GET", path: "/api/notifications", fail: true }] },
+    run: async (ui) => { await openInbox(ui); await ui.el("[data-testid='inbox-offline']"); } },
+  { id: "inbox-read-only", group: "Notifications", title: "Inbox: read-only device", note: "the list is readable; nothing clears or marks it, and the page says why",
+    setup: (env) => ({ stubs: [INBOX_STUB(env), { method: "GET", path: "/api/device", body: { device: { id: "phone-2", name: "Work iPad", role: "read" } } }] }),
+    run: async (ui) => { await openInbox(ui); await ui.el("[data-testid='inbox-readonly']"); } },
+  { id: "chat-inbox-strip", group: "Notifications", title: "Chat: its own unread notifications",
+    note: "only this conversation's rows, shown in the chat; each is read once seen, and stays until dismissed",
+    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [INBOX_STUB(env)] }),
+    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='chat-inbox-row']"); } },
+
   // ── Sessions list ─────────────────────────────────────────────────────────
   { id: "sessions-loading", group: "Sessions", title: "Loading skeletons",
     setup: { stubs: [{ method: "GET", path: "/api/sessions", hang: true }] },
@@ -711,6 +754,28 @@ export const RECIPES = [
   { id: "chat-markdown-coloured", group: "Conversation", title: "Coloured markdown: heading, bold, inline code, table",
     setup: (env) => ({ hash: env.chatHash(MAIN), storage: { "omp-appearance": JSON.stringify({ colourMarkdown: true }) } }),
     run: async (ui) => { await ui.chat(); await ui.scroll(".chat-scroll", 0); await ui.text("What I found"); await ui.revealText("What I found"); } },
+  { id: "chat-workspace-image", group: "Conversation", title: "A project-relative image tag renders in the reply",
+    setup: (env) => ({ hash: env.chatHash("Capture: workspace image embed") }),
+    run: async (ui) => {
+      await ui.chat();
+      await ui.page.waitForFunction(() => document.querySelector('img[alt="Proposed colour palette"]')?.naturalWidth === 480);
+    } },
+  { id: "chat-workspace-image-remote", group: "Conversation", title: "An unreachable remote image can be saved from its host",
+    setup: (env) => ({ hash: env.chatHash(MAIN) }),
+    run: async (ui) => {
+      await ui.chat(); await ui.socket("chat");
+      await ui.frames("chat", streamingFrames([{ type: "text", text: "The companion mockup is on the design computer:\n\n![Light mockup](https://design-review.invalid/light.png)" }]));
+      await ui.el("[data-testid='image-save']");
+      await ui.el("[data-image-state='remote-failed']");
+    } },
+  { id: "chat-markdown-svg", group: "Conversation", title: "A closed ```svg fence previews; an open one stays source",
+    setup: (env) => ({ hash: env.chatHash(MAIN) }),
+    run: async (ui) => {
+      await ui.chat(); await ui.socket("chat");
+      await ui.frames("chat", streamingFrames([{ type: "text", text: `The flow:\n\n\`\`\`svg\n${CAPTURE_SVG}\`\`\`\n\nAnd the next one, still arriving:\n\n\`\`\`svg\n<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">` }]));
+      await ui.el("[data-testid='svg-fence-preview'] img");
+      await ui.page.waitForFunction(() => document.querySelector("[data-testid='svg-fence-preview'] img")?.naturalWidth > 0);
+    } },
   { id: "chat-daylight-light", group: "Conversation", title: "Daylight Light theme: chat, header pills, bubbles, composer",
     setup: (env) => ({ hash: env.chatHash("tsconfig"), storage: { "omp-appearance": JSON.stringify({ background: "light" }) } }),
     run: async (ui) => { await ui.chat(); } },
@@ -1176,6 +1241,12 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.clickText("README.md", { within: "[data-testid='files-tab']", exact: true }); await ui.el("[data-testid='file-edit']"); } },
   { id: "file-editor", group: "Session sheets", title: "File editor", setup: (env) => ({ hash: env.chatHash(MAIN) }),
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.clickText("README.md", { within: "[data-testid='files-tab']", exact: true }); await ui.click("[data-testid='file-edit']"); await ui.el("[data-testid='file-editor']"); } },
+  { id: "file-viewer-svg", group: "Session sheets", title: "File viewer: an .svg as a picture", setup: (env) => ({ hash: env.chatHash(MAIN) }),
+    run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.clickText("retry-flow.svg", { within: "[data-testid='files-tab']", exact: true }); await ui.el("[data-testid='file-svg-preview'] img"); await ui.page.waitForFunction(() => document.querySelector("[data-testid='file-svg-preview'] img")?.naturalWidth > 0); } },
+  { id: "file-viewer-svg-source", group: "Session sheets", title: "File viewer: an .svg's source", setup: (env) => ({ hash: env.chatHash(MAIN) }),
+    run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.clickText("retry-flow.svg", { within: "[data-testid='files-tab']", exact: true }); await ui.el("[data-testid='file-svg-toggle']"); await ui.click("[data-testid='file-svg-toggle'] [data-value='source']"); await ui.el("[data-testid='file-content']"); } },
+  { id: "file-viewer-svg-broken", group: "Session sheets", title: "File viewer: a malformed .svg falls back to its text", setup: (env) => ({ hash: env.chatHash(MAIN) }),
+    run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.clickText("broken.svg", { within: "[data-testid='files-tab']", exact: true }); await ui.el("[data-testid='file-svg-unavailable']"); } },
   { id: "agents-sheet", group: "Session sheets", title: "Agents tab", setup: (env) => ({ hash: env.chatHash(MAIN) }),
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "agents"); await ui.el("[data-testid='agents-tab']"); } },
   { id: "timeline-sheet", group: "Session sheets", title: "Tasks tab: timeline", setup: (env) => ({ hash: env.chatHash(MAIN) }),

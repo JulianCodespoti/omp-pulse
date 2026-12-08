@@ -62,6 +62,7 @@ fn test_config() -> SharedConfig {
         owner_cache_ms: 3000,
         ws_deflate_min: 4096,
         terminal: crate::types::TerminalPreference::Auto,
+        saved_images: Default::default(),
     })
 }
 

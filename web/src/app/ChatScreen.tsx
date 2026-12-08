@@ -9,6 +9,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { ChatInboxStrip } from "./inbox/ChatInboxStrip";
 import { MoreHorizontalIcon, XIcon } from "lucide-react";
 import { Notice } from "./ui/Notice";
 import {
@@ -2754,6 +2755,7 @@ export const ChatScreen = memo(function ChatScreen({
                   onDismiss={dismissInterrupted}
                 />
               ) : null}
+              <ChatInboxStrip controller={controller} sessionPath={sessionPath} />
               <ActiveAgentsPill
                 store={store}
                 sessionPath={sessionPath}

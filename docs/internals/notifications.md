@@ -8,9 +8,9 @@ user docs ([configuration](../user/configuration.md)).
 
 ## One payload, two transports
 
-`push_payload` in `src/server/push.rs` builds one shape,
-`{title, body, sessionPath, kind, tag, reqId?}`, and fans it out to two transports
-that must never duplicate on one handset:
+`push_payload` in `src/server/push.rs` builds the title, body, session path, kind,
+replacement tag and optional question ID. Each new notification has its own ID
+within its daemon's inbox. Both transports refer to that same notification:
 
 - **Web Push** (browser): `PushManager` and the service worker. The RFC 8291
   `aes128gcm` encryption and RFC 8292 VAPID signing are implemented in `push.rs`
@@ -30,6 +30,63 @@ The Android app loads the same React interface and chat runtime in a Capacitor
 WebView. `OmpNotify` connects pairing and settings to the native service,
 notification channels, event switches and quiet hours.
 
+## Catch-up is not a new alert
+
+Each daemon owns its bounded notification inbox. The laptop and Pi do not exchange
+credentials or histories. Paired devices see the same read and dismissed state
+for a given daemon; receiving an alert on one device does not mark it read on any
+device. Dismissing a question's notification is not an answer to the question.
+
+`GET /api/notifications` returns a snapshot and a change cursor. A new client or a
+client whose cursor is no longer retained reconciles that snapshot silently.
+The inbox-aware native stream (`/api/notify/stream?inbox=1`) separates snapshots
+and state updates from new notifications. The phone remembers its position for
+each computer rather than applying one computer's cursor to another.
+`POST /api/notifications/ack` names exact notification IDs, not a session tag:
+reading the earlier of two replies must not clear the later one. A read-only
+pairing can inspect the inbox but cannot change its shared state.
+
+## The inbox on the daemon
+
+`src/server/push/inbox.rs` owns the inbox. `Push::notify_with_req_id` records each
+notification there, durably, before Web Push or any stream announces it, so no
+transport names a notification a restart would forget. A change is made on a copy,
+written to disk off the async workers (one at a time) and only then becomes live and
+is announced, so a failed write issues no id and sends no event, and memory never
+runs ahead of the file. The completion alert is not lost, though: it goes out as a
+Web Push in its pre-inbox shape, without a `notificationId` (counted as
+`notify_unrecorded`), because a missed buzz is worse than an alert that cannot be
+marked read. Native streams only carry recorded notifications.
+
+- **Identity and storage.** `notifications.json` in the state directory holds a
+  random `daemonId`, the latest 100 notifications and one revision counter. The
+  counter never decreases across restarts; a new file seeds it from the clock, so
+  numeric `Last-Event-ID`s held by older phones stay below it. An unreadable file is
+  moved aside and replaced by a new identity. The file is owner-only (`0600`), and
+  each record is bounded: titles and bodies are clipped (256 and 1024 bytes) and a
+  payload over 8 KB is refused. One-shot CLI commands (`push-test`,
+  `setup`) use a volatile inbox so they cannot write over the daemon's file.
+- **Cursors.** `v1.<daemonId>.<revision>`, opaque to clients. Every new
+  notification, read and dismissal takes a revision. A cursor from another daemon,
+  an unknown version, the future, or older than what eviction forgot gets a silent
+  `snapshot` rather than a guess.
+- **Stream (`?inbox=1`).** Resuming sends `notify` only for what is new to the
+  client and still unread, and `state` for changes to what it already had. Whether
+  an item is still unread is checked when its event is sent, so an acknowledgement
+  that lands mid-backlog wins. A subscriber that falls behind the live fan-out
+  recomputes what it is owed instead of skipping the gap. Without `inbox=1` the
+  stream keeps the older contract: numeric ids and only unread `notify` events.
+- **Acknowledgement.** `POST /api/notifications/ack` needs the control role.
+  `read` sets read; `dismissed` sets both flags. Unknown ids and repeats are
+  no-ops that create no revision, and a change that cannot be saved is rolled back
+  and reported.
+- **Other channels.** Every change sends `{"type":"notification_inbox_changed",
+  daemonId, cursor}` on `/ws/sessions`; the web client refetches. A Web Push
+  subscription that sent `inboxVersion: 1` with its subscribe request also gets a
+  silent, very-low-urgency `{"type":"notification_state", ...}` push when a
+  notification changes state. Subscriptions without it are never sent one, because
+  they would show it as an alert.
+
 ## Running-turn progress (native only)
 
 While a turn runs, the phone shows one silent ongoing notification (channel
@@ -39,8 +96,8 @@ plus a Stop action that posts `/api/abort`. `authority::activity::emit` (the one
 every turn start, tool change and end passes, for daemon children and bridged
 desktop sessions alike) feeds `server/push/progress.rs`, which throttles to one
 update per session per 2.5 s and sends them as `event: progress` on the same stream.
-They are not notifications in the table above: no SSE `id` (so `Last-Event-ID` stays a
-replay cursor), never in the replay ring (status ticks would evict the `agent_end` a
+They are not notifications in the table above: no SSE `id` (so `Last-Event-ID` stays an
+inbox cursor), never in the notification inbox (status ticks would evict the `agent_end` a
 dozing phone needs), never Web Push. A connecting stream is sent the running turns,
 and `NotifyService` first drops every progress notification still up, so a turn whose
 end the phone missed cannot tick forever (a 15-minute timeout is the last resort).

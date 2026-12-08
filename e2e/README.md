@@ -185,6 +185,8 @@ says what it proves and why; exit code is the number of failures.
 | `verify-composer-input.mjs` | browser | held keys do not outrun the composer | no |
 | `verify-composer-parity.mjs` | browser | composer parity with the omp TUI editor against a real child: two tiers, Send disabled when empty, `!cmd` in the Terminal tab | no |
 | `verify-composer.mjs` | browser | drafts survive quick session switches, and two related composer faults | no |
+| `verify-conversation-images.mjs` | browser | project-relative PNGs in Markdown and HTML render from the session workspace; code examples stay literal and importing a remote image requires an approved host | no |
+| `verify-sandbox-images.mjs` | browser | a phone-sized chat paints the sandbox mockup's actual pixels; both labelled image links open the matching full-size picture | no |
 | `verify-double-send.mjs` | browser | a double tap sends once | no |
 | `verify-draft-race.mjs` | browser | Send inside the autosave window leaves no stale draft | yes |
 | `verify-edge-feel.mjs` | browser | visible opening frames stay pinned, delayed history never pulls back, and dead-link waiting and indicator identity remain clear (link checks require embedded mode) | no |
@@ -216,6 +218,7 @@ says what it proves and why; exit code is the number of failures.
 | `verify-small-parity.mjs` | browser | `/context`, `/todo`, slow mode and other small parity surfaces | yes |
 | `verify-sockets.mjs` | browser | both live sockets, `/ws` and `/ws/sessions`, connect and speak | no |
 | `verify-surfaces.mjs` | browser | session search, the Files tab and the timeline in the Tasks tab | no |
+| `verify-svg-preview.mjs` | browser | an `.svg` in the Files sheet and a ```` ```svg ```` fence preview as pictures; an absolute-path SVG loads through `/api/image` (sandbox headers, 403 when not embedded) | no |
 | `verify-switch-landing.mjs` | browser | in-chat session switches land at the bottom; the switcher lists the open chat first, then the list order | no |
 | `verify-sync.mjs` | browser | sync fundamentals: paging, polling budget, optimistic echo | no |
 | `verify-tool-images.mjs` | browser | `blob:sha256:` images resolve through the authenticated fetch | no |

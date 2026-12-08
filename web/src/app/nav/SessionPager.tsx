@@ -359,7 +359,7 @@ export function SessionPager({
   }, [pagerEl, jumpTo, placePill, mount, goLive]);
 
   // A pushed screen over the chat owns every touch; so does the switcher.
-  const swipeOpen = sessionPath !== null && !panels.switcher && !panels.settings && !panels.projects;
+  const swipeOpen = sessionPath !== null && !panels.switcher && !panels.settings && !panels.projects && !panels.inbox;
   // The whole screen the drawer pushes aside, header included: the same surface the switcher pushes.
   const screenRef = useRef<HTMLElement | null>(null);
   const setBody = useCallback((el: HTMLDivElement | null) => {

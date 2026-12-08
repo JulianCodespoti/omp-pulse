@@ -584,6 +584,10 @@ public class OmpShellActivity extends BridgeActivity {
             }
             return;
         }
+        // A tap on another computer's notification must not point this computer's page at a
+        // conversation it does not have; opening the app is all it may do. A tap on this
+        // computer's notification marks it read there.
+        if (!NotifyInbox.acceptTap(this, intent)) return;
         String reqId = NativeConfig.stringExtra(intent, "reqId");
         String kind = intent.getStringExtra("kind");
         try {

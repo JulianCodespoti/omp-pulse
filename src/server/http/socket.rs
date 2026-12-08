@@ -286,6 +286,11 @@ async fn handle_sessions_ws(
             return;
         }
     }
+    // Notification inbox invalidation rides this socket: the web client
+    // refetches `/api/notifications` on every frame. Subscribed before the
+    // loop so a change during setup is not missed; a lagged receiver still
+    // owes one frame, because the refetch reads the whole inbox anyway.
+    let mut inbox_changes = state.push.inbox().subscribe_changes();
     let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await;
@@ -300,6 +305,23 @@ async fn handle_sessions_ws(
                 }
                 let frame = heartbeat_frame();
                 if !send_bounded(&mut sink, Message::Text(frame), Duration::from_secs(5)).await {
+                    break;
+                }
+            }
+            changed = inbox_changes.recv() => {
+                if matches!(changed, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+                    break;
+                }
+                let inbox = state.push.inbox();
+                let frame: Arc<str> = json!({
+                    "type": "notification_inbox_changed",
+                    "daemonId": inbox.daemon_id(),
+                    "cursor": inbox.cursor(),
+                })
+                .to_string()
+                .into();
+                if context.device_id().is_some_and(|id| state.devices.is_revoked(id))
+                    || !send_frame(&mut sink, caps, &state.cfg, frame).await {
                     break;
                 }
             }

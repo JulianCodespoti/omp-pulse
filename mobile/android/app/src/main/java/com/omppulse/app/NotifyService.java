@@ -38,8 +38,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * backoff and treats ~60s without a byte (server pings every 25s) as dead,
  * via the socket read timeout. Stops itself while unpaired; pairing starts it.
  *
- * INVARIANT: event IDs and replay are handled once here; per-event and per-chat
- * preferences are applied at the notification boundary after the server gate.
+ * INVARIANT: event IDs and replay are handled once, by {@link NotifyStreamSession}, against the
+ * position kept for this connection's own computer and pairing ({@link NotifyScope}); per-event and
+ * per-chat preferences are applied at the notification boundary after the server gate. The scope is
+ * captured when a connection opens and every effect is fenced against it, so a computer switch
+ * cannot let this stream act for the next computer, or the next computer's stream for this one.
  *
  * The shared endpoint is configured as a Tailscale address. Android routes that
  * address through its configured network stack; this service uses no alternate
@@ -57,7 +60,9 @@ public class NotifyService extends Service {
     public static final String ACTION_STOP = "com.omppulse.app.action.STOP";
     public static final String EXTRA_TOKEN = "extra_token";
 
-    private static final String STREAM_PATH = "/api/notify/stream";
+    // ?inbox=1 asks a computer that has the shared notification inbox for its versioned events
+    // (snapshot / notify / state); one that does not ignores it and streams as it always did.
+    private static final String STREAM_PATH = "/api/notify/stream?inbox=1";
 
     // A read that sees no byte for this long throws SocketTimeoutException into
     // the ordinary failure-and-backoff path. It replaced a 15 s Handler watchdog
@@ -83,7 +88,9 @@ public class NotifyService extends Service {
     private volatile HttpURLConnection currentConn;
     private final AtomicBoolean shouldRun = new AtomicBoolean(true);
     private volatile long lastEventMillis = 0L;
-    private volatile String lastEventId = null;
+    // The computer and pairing the stream last connected for. The loop writes it; onStartCommand
+    // reads it to notice a switch that did not come with a new token.
+    private volatile NotifyScope activeScope;
     // Sessions whose turn this stream has announced and not yet ended.
     private final Set<String> runningTurns = ConcurrentHashMap.newKeySet();
     // Newest onStartCommand id; a start that arrives after it keeps the
@@ -101,7 +108,7 @@ public class NotifyService extends Service {
         super.onCreate();
         sAlive = true;
         NotificationHelper.ensureChannels(this);
-        lastEventId = TokenStore.getLastEventId(this);
+        // The stream position is loaded per connection, for the scope it connects to.
         lastEventMillis = SystemClock.elapsedRealtime();
         sLastEventAt = 0L;
         registerNetworkAndScreenListeners();
@@ -126,6 +133,9 @@ public class NotifyService extends Service {
             startSseThread();
         } else if (tokenExtra != null) {
             reconnectNow("token-changed");
+        } else if (activeScope != null && !activeScope.equals(currentScope())) {
+            // A start with no new token still means a different computer or pairing now.
+            reconnectNow("scope-changed");
         }
         return START_STICKY;
     }
@@ -140,6 +150,9 @@ public class NotifyService extends Service {
             sseThread.interrupt();
             sseThread = null;
         }
+        // A turn announced by a stream that is gone has no one left to end it.
+        runningTurns.clear();
+        NotificationHelper.cancelAllProgress(this);
         super.onDestroy();
     }
 
@@ -209,14 +222,16 @@ public class NotifyService extends Service {
             PulseWidget.refresh(getApplicationContext());
         }
         NotificationHelper.cancelAllProgress(this);
+        // Reaching the computer is the moment to tell it what was read or dismissed while away.
+        NotifyInbox.flushAsync(this);
     }
 
     /**
      * Show or clear a running turn's notification and, when a turn starts or
      * ends, nudge the home-screen widget so its running state follows.
      */
-    private void onProgressEvent(JSONObject payload) {
-        NotificationHelper.postProgress(this, payload);
+    private void onProgressEvent(NotifyScope scope, JSONObject payload) {
+        NotificationHelper.postProgress(this, payload, scope);
         String path = payload.optString("sessionPath", "");
         boolean ended = "progress_end".equals(payload.optString("kind"));
         if (ended ? runningTurns.remove(path) : runningTurns.add(path)) {
@@ -226,17 +241,58 @@ public class NotifyService extends Service {
 
     // ---- SSE loop ----
 
-    private String apiBaseUrl() throws Exception {
-        URL appUrl = new URL(NativeConfig.appUrl(this));
-        return appUrl.getProtocol() + "://" + appUrl.getAuthority();
+    /**
+     * The computer and pairing to stream for, or null when there is none to serve (unpaired, or
+     * stopped). Address and credential are read as one pair.
+     */
+    private NotifyScope currentScope() {
+        return NotifyInbox.currentScope(this);
+    }
+
+    /** The connection's view of its computer, resuming from its own stored position. */
+    private NotifyStreamSession newSession(NotifyScope scope) {
+        NotifyStreamSession session = new NotifyStreamSession(scope, NotifyInbox.store(this), new InboxHost());
+        // A position saved before positions were kept per computer belongs to the computer the
+        // phone served then, which is the one it serves now only if the scope has not moved on.
+        if (session.cursor() == null && NotifyScope.permits(scope.key(), currentScope())) {
+            session.adoptLegacyCursor(TokenStore.takeLastEventId(this));
+        }
+        return session;
+    }
+
+    /**
+     * The session's hands. Every call is fenced by the session first; a connection that outlives
+     * its scope acts on nothing.
+     */
+    private final class InboxHost implements NotifyStreamSession.Host {
+        @Override public boolean current(NotifyScope scope) {
+            return shouldRun.get() && scope.equals(currentScope());
+        }
+
+        @Override public void post(NotifyScope scope, JSONObject payload) {
+            NotificationHelper.postFromPayload(NotifyService.this, payload, scope);
+        }
+
+        @Override public void cancel(NotifyScope scope, String daemonId, String notificationId) {
+            NotificationHelper.cancelInboxNotification(NotifyService.this, scope.key(), notificationId);
+        }
+
+        @Override public void progress(NotifyScope scope, JSONObject payload) {
+            onProgressEvent(scope, payload);
+        }
+
+        @Override public void rejected(String event, Throwable error) {
+            // Never log the payload: it carries conversation content.
+            Log.w(TAG, "notify event failed: " + event, error);
+        }
     }
 
     private void sseLoop() {
         NotifyReconnectBackoff backoff = new NotifyReconnectBackoff();
         while (shouldRun.get()) {
             Thread.interrupted();
-            String token = TokenStore.getToken(this);
-            if (token == null || token.isEmpty()) {
+            NotifyScope scope = currentScope();
+            if (scope == null) {
                 // Unpaired, or the pairing was cleared under a running service.
                 // This used to sleep 5 s and poll forever, waking an unpaired
                 // phone for nothing. Every way a token arrives (setToken, and
@@ -250,16 +306,19 @@ public class NotifyService extends Service {
 
             HttpURLConnection conn = null;
             try {
-                URL url = new URL(apiBaseUrl() + STREAM_PATH);
+                activeScope = scope;
+                NotifyStreamSession session = newSession(scope);
+                URL url = new URL(scope.apiBase() + STREAM_PATH);
                 conn = (HttpURLConnection) url.openConnection();
                 currentConn = conn;
                 conn.setRequestMethod("GET");
                 conn.setRequestProperty("Accept", "text/event-stream");
                 conn.setRequestProperty("Cache-Control", "no-cache");
                 conn.setInstanceFollowRedirects(false);
-                conn.setRequestProperty("Authorization", "Bearer " + token);
-                if (lastEventId != null && !lastEventId.isEmpty()) {
-                    conn.setRequestProperty("Last-Event-ID", lastEventId);
+                conn.setRequestProperty("Authorization", "Bearer " + scope.token());
+                String cursor = session.cursor();
+                if (cursor != null && !cursor.isEmpty()) {
+                    conn.setRequestProperty("Last-Event-ID", cursor);
                 }
                 conn.setConnectTimeout(15_000);
                 conn.setReadTimeout(PING_TIMEOUT_MS);
@@ -295,7 +354,7 @@ public class NotifyService extends Service {
                 onStreamOpened();
                 try (InputStream is = conn.getInputStream();
                      BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
-                    parseSse(br, backoff);
+                    parseSse(br, backoff, session);
                 }
 
                 // parseSse returned (EOF / server closed) — reconnect with backoff
@@ -338,8 +397,7 @@ public class NotifyService extends Service {
      */
     private void stopWithoutToken(Thread exited) {
         if (!shouldRun.get() || sseThread != exited) return;
-        String token = TokenStore.getToken(this);
-        if (token != null && !token.isEmpty()) {
+        if (currentScope() != null) {
             startSseThread();
             return;
         }
@@ -353,7 +411,7 @@ public class NotifyService extends Service {
      * ignored (we use our own backoff). Every completed envelope refreshes
      * liveness; only data-bearing envelopes dispatch.
      */
-    private void parseSse(BufferedReader br, NotifyReconnectBackoff backoff) throws Exception {
+    private void parseSse(BufferedReader br, NotifyReconnectBackoff backoff, NotifyStreamSession session) throws Exception {
         String line;
         String curId = null;
         String curEvent = null;
@@ -370,14 +428,12 @@ public class NotifyService extends Service {
                     String data = curData.toString();
                     // Strip trailing newline added during accumulation
                     if (data.endsWith("\n")) data = data.substring(0, data.length() - 1);
-                    if (dispatchEvent(curEvent, data)) {
+                    if (dispatchEvent(session, curId, curEvent, data)) {
                         backoff.observedLiveness(lastEventMillis);
                     }
-                    // Persist id for replay on reconnect
-                    if (curId != null && !curId.isEmpty()) {
-                        lastEventId = curId;
-                        TokenStore.saveLastEventId(this, curId);
-                    }
+                    // The computer changed under this stream: whatever it still sends is for a
+                    // scope the phone no longer serves. Reconnect for the current one.
+                    if (session.stale()) throw new InterruptedException("notification scope changed");
                 }
                 curId = null; curEvent = null; curData.setLength(0);
                 continue;
@@ -409,31 +465,13 @@ public class NotifyService extends Service {
         }
     }
 
-    private boolean dispatchEvent(String event, String data) {
+    private boolean dispatchEvent(NotifyStreamSession session, String id, String event, String data) {
         lastEventMillis = SystemClock.elapsedRealtime();
         sLastEventAt = lastEventMillis;
-        // "notify", and the SSE default event name for a bare data frame, carry
-        // a notification payload. "ping" is transport-only; any other named event
-        // is not a delivery this client is responsible for.
-        boolean validEvent = false;
-        boolean notification = event == null || "notify".equals(event);
-        // Live turn status: a named event so a client that predates it ignores
-        // it; the daemon sends it without an id, so it never moves replay.
-        boolean progress = "progress".equals(event);
-        if (notification || progress || "ping".equals(event)) {
-            try {
-                JSONObject payload = new JSONObject(data);
-                validEvent = true;
-                if (notification) NotificationHelper.postFromPayload(this, payload);
-                if (progress) onProgressEvent(payload);
-            } catch (Throwable e) {
-                // Never log the payload: it carries conversation content.
-                if (notification || progress) Log.w(TAG, "notify parse failed", e);
-            }
-        }
-        // Parsing proves transport health even if local posting is suppressed
-        // or fails. It does not claim that Android delivered a notification.
-        return validEvent;
+        // Which events mean what, and the stream position they move, is the session's business.
+        // Parsing proves transport health even if local posting is suppressed or fails; it does not
+        // claim that Android delivered a notification.
+        return session.accept(id, event, data);
     }
 
     /**

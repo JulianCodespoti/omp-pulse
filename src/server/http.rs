@@ -54,6 +54,7 @@ mod providers;
 mod queue_recovery;
 mod receipts;
 mod rpc;
+mod saved_image;
 mod search;
 mod socket;
 mod status;
@@ -73,6 +74,7 @@ use plugins::*;
 use prompt::*;
 use receipts::*;
 use rpc::*;
+use saved_image::*;
 use search::*;
 use socket::*;
 use status::*;
@@ -145,6 +147,8 @@ pub struct AppState {
     /// needs the real address to offer, and the app used to carry a HARDCODED
     /// tailnet URL that was wrong on every other machine.
     pub https_origin: Option<String>,
+    /// Operator-approved, explicitly saved copies of remote conversation images.
+    pub saved_images: Arc<crate::server::saved_images::SavedImages>,
 }
 
 // Snippets and the listing payload now live in `crate::sessions::index`:
@@ -690,6 +694,13 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/raw", get(raw))
         .route("/image", get(session_image))
+        .route(
+            "/saved-image",
+            get(saved_image_get)
+                .post(saved_image_import)
+                // {session, url}: a few KiB at most.
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
         .route("/open", post(open))
         .route("/prewarm", post(prewarm))
         .route(
@@ -755,6 +766,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/push/vapid-public-key", get(vapid_public_key))
         .route("/push/subscribe", post(push_subscribe))
         .route("/push/unsubscribe", post(push_unsubscribe))
+        .route("/notifications", get(notifications_snapshot))
+        .route("/notifications/ack", post(notifications_ack))
         .route("/blob/{hash}", get(blob))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
         // Compress every /api/* response (measured: session listing 0.128x,

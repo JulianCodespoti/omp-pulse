@@ -487,6 +487,20 @@ any image the agent posted itself. Every other screenshot renders with its step 
 the run is expanded, so each photo appears exactly once. Inline and step screenshots
 are capped at `min(66%, 16rem)` wide.
 
+SVG diagrams are images, not part of the app document. A complete `svg` code
+fence or SVG file can be previewed without interpreting raw HTML in a reply.
+Streaming fences and partial file reads stay source-only. A Markdown image or
+a simple `<img src="…" alt="…">` in prose uses the same image viewer. A path like
+`ui-audit-captures/screen-dark.png` is relative to the session's project folder
+on its computer, not the phone's browser URL. Local images must be embedded in
+the session transcript. Other HTML and code examples remain text.
+
+For a picture hosted on a different computer, **Save image to conversation**
+asks the session's daemon to keep a private copy. The host must be explicitly
+approved on that daemon. Reading a saved copy does not contact the source
+host; the original URL can expire or the phone can leave its tailnet.
+The copy lives on the daemon, so the phone still needs access to Pulse.
+
 Generated-image results are not deduplicated as screenshots: every call retains
 its own ordered image slots, even when two calls return identical bytes. Unavailable
 slots stay visible. Inline retention is bounded to 8 MiB per image and 16 MiB per

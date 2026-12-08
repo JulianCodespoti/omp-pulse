@@ -134,6 +134,16 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
     {
         return RequiredRole::Control;
     }
+    // Saving an image makes this computer fetch a URL from a conversation, so
+    // the import (every non-read method) needs Control. Reading saved bytes is
+    // a local read like `/api/image`. Explicit so no other arm changes either.
+    if path == "/api/saved-image" {
+        return if read_method {
+            RequiredRole::Read
+        } else {
+            RequiredRole::Control
+        };
+    }
     if path == "/api/devices/pairing-codes" || (path == "/api/devices" && read_method) {
         return RequiredRole::Admin;
     }
@@ -199,6 +209,7 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
         || path == "/api/desktop/close"
         || path == "/api/push/subscribe"
         || path == "/api/push/unsubscribe"
+        || path == "/api/notifications/ack"
     {
         return RequiredRole::Control;
     }
@@ -376,6 +387,69 @@ mod tests {
         for path in ["/api/export", "/api/session/delete"] {
             assert!(matches!(required_role(path, &post), RequiredRole::Control));
         }
+    }
+
+    /// The inbox is shared by every paired device, so a read-only pairing may
+    /// look at it but not change what the others see.
+    #[test]
+    fn the_notification_inbox_is_readable_but_only_a_controller_can_acknowledge() {
+        let get = axum::http::Method::GET;
+        let post = axum::http::Method::POST;
+        assert!(matches!(
+            required_role("/api/notifications", &get),
+            RequiredRole::Read
+        ));
+        assert!(matches!(
+            required_role("/api/notifications/ack", &post),
+            RequiredRole::Control
+        ));
+        let read_only = AuthContext::device(AuthenticatedDevice {
+            id: "d1".to_owned(),
+            role: DeviceRole::Read,
+        });
+        assert!(!allows(
+            &read_only,
+            required_role("/api/notifications/ack", &post)
+        ));
+    }
+
+    /// Saving an image makes this computer fetch a URL from a conversation: a
+    /// read-only device may open an image already saved, never start a save.
+    #[test]
+    fn saved_images_read_with_get_and_import_with_control() {
+        let path = "/api/saved-image";
+        assert!(matches!(
+            required_role(path, &axum::http::Method::GET),
+            RequiredRole::Read
+        ));
+        let read_only = AuthContext::device(AuthenticatedDevice {
+            id: "d1".to_owned(),
+            role: DeviceRole::Read,
+        });
+        let controller = AuthContext::device(AuthenticatedDevice {
+            id: "d2".to_owned(),
+            role: DeviceRole::Control,
+        });
+        for method in [
+            axum::http::Method::POST,
+            axum::http::Method::PUT,
+            axum::http::Method::DELETE,
+        ] {
+            assert!(matches!(
+                required_role(path, &method),
+                RequiredRole::Control
+            ));
+            assert!(!allows(&read_only, required_role(path, &method)));
+            assert!(allows(&controller, required_role(path, &method)));
+        }
+        assert!(allows(
+            &read_only,
+            required_role(path, &axum::http::Method::GET)
+        ));
+        assert!(allows(
+            &AuthContext::owner(),
+            required_role(path, &axum::http::Method::POST)
+        ));
     }
 
     #[test]

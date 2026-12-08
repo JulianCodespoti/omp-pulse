@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Preview SVG diagrams in replies, files and agent questions. SVG source stays available in code blocks and the file viewer.
+- Replies can show project-relative images, including a simple `<img>` tag, without the phone needing direct access to the project. Save an image from an approved HTTPS host to keep it in the conversation after the original goes offline.
+- Mockups embedded as `sandbox:/mnt/data/…` images appear in the conversation. Tap a labelled link to a full-size image to open the viewer without leaving the chat.
+
+### Changed
+
+- The notification inbox keeps recent alerts on each computer and shares read and dismissed state with its paired devices. Switching back to a computer no longer treats its recent notifications as new.
+
 ## [0.3.1] - 2026-12-04
 
 ### Added

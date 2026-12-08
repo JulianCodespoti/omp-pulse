@@ -39,7 +39,8 @@ const originalFetch=window.fetch;
 window.fetch=(url,...args)=>String(url).startsWith('/api/files?')
  ? Promise.resolve({ok:true,status:200,json:async()=>({ok:true,cwd:'/synthetic',entries:[]})})
  : originalFetch(url,...args);
-const controller = {noteUserActivity(){},getReceiptScope:()=>'',getStore:()=>store,loadCommands:async()=>[{name:'fork',source:'builtin'},{name:'branch',source:'builtin'},{name:'compact',source:'builtin'},{name:'handoff',source:'builtin'}],
+const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};
+const controller = {noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},getReceiptScope:()=>'',getStore:()=>store,loadCommands:async()=>[{name:'fork',source:'builtin'},{name:'branch',source:'builtin'},{name:'compact',source:'builtin'},{name:'handoff',source:'builtin'}],
 setAtBottom(){},loadSessions:async()=>{discoveries.push(true)},startSessionsPolling(){},stopSessionsPolling(){},prewarm(){},
 openSession:async path=>{navigations.push(path);store.setState({sessionPath:path})}};
 let r, sink, startedCommand;

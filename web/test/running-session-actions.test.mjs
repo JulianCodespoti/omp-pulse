@@ -14,8 +14,10 @@ const code = await bundleDomFixture(`
   import { DaemonApi } from ${JSON.stringify(resolve(root, "web/src/runtime/rpc-client.ts"))};
   DaemonApi.prototype.awaiting = async () => [];
   const store = createOmpStore(), calls = { loads: 0, opened: [], stops: [] };
+const emptyInbox = { phase: 'ready', daemonId: null, items: [], pending: new Map(), canMutate: false };
   const controller = {
     getStore: () => store,
+    notificationInbox: { subscribe: () => () => {}, getSnapshot: () => emptyInbox, view: () => ({ visible: [], unread: 0 }), start() {}, stop() {}, invalidate() {}, noteTap() {} },
     querySwitcherSessionsPage: async () => ({ sessions: store.getState().sessions, nextCursor: null }),
     loadSessions: async () => { calls.loads++; },
     abortTurn: async (path) => { calls.stops.push(path); },
