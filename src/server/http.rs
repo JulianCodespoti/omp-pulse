@@ -36,6 +36,7 @@ use std::{
 use tower_http::compression::CompressionLayer;
 
 mod auth;
+mod bootstrap;
 mod control;
 mod desktop;
 mod dialog;
@@ -76,6 +77,7 @@ use search::*;
 use socket::*;
 use status::*;
 
+pub use bootstrap::spawn_admin_warmup;
 pub use export::spawn_export_sweeper;
 
 const MAX_PROMPT_IMAGES: usize = 8;
@@ -121,6 +123,7 @@ async fn json_payload_limit(request: axum::extract::Request, next: middleware::N
 pub struct AppState {
     pub cfg: SharedConfig,
     pub children: Arc<ChildManager>,
+    pub desktop_handoffs: crate::terminal::handoff::DesktopHandoffs,
     pub session_states: Arc<crate::authority::session_state::SessionStateRegistry>,
     /// Durable command-ID ledger. Every prompt is inserted here before
     /// touching either the desktop link or an RPC child.
@@ -652,6 +655,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/sessions", get(sessions))
         .route("/awaiting", get(awaiting))
         .route("/version", get(version))
+        .route("/bootstrap", get(bootstrap::bootstrap))
         .route("/status", get(status))
         .route("/busy", get(busy))
         .route("/health", get(health))
@@ -673,7 +677,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/agents/roster", get(agent_roster))
         .route("/agents/file", get(agent_file))
         .route("/tree", get(tree))
-        .route("/desktop/open", post(desktop_open))
+        .route("/desktop/open", post(desktop_open).get(desktop_open_status))
         .route("/desktop/close", post(desktop_close))
         .route("/files", get(files))
         .route("/changes", get(changes))
@@ -725,8 +729,11 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route(
             "/omp/skills",
-            get(omp_admin::skills).post(omp_admin::write_skill),
+            get(omp_admin::skills)
+                .post(omp_admin::write_skill)
+                .delete(omp_admin::delete_skill),
         )
+        .route("/omp/skills/content", get(omp_admin::skill_content))
         .route("/omp/jobs", get(omp_admin::jobs).post(omp_admin::write_job))
         .route("/omp/jobs/logs", get(omp_admin::job_logs))
         .route("/omp/mcp", get(omp_admin::mcp).post(omp_admin::write_mcp))

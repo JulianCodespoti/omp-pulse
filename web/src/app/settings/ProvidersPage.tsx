@@ -4,6 +4,7 @@ import type { JSX } from "react";
 import { getOmpLocal, isPhoneMode } from "../../platform/local-mode";
 import { readPairingToken } from "../../platform/browser-storage";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
+import { peekResource, resourceKeys, type ResourceDevice } from "../../runtime/resource-cache";
 import { DaemonApi } from "../../runtime/rpc-client";
 import { ScreenActivityContext } from "../nav/screen-activity";
 import { bridgeSignInTransport, daemonSignInTransport, ProviderSignIn } from "../ProviderSignIn";
@@ -20,12 +21,27 @@ import { RowGroup, RowSkeleton } from "../ui/Row";
  */
 export function ProvidersPage({ controller }: { controller: OmpSessionController }): JSX.Element {
   const active = useContext(ScreenActivityContext);
-  const bridge = isPhoneMode() ? getOmpLocal() : undefined;
+  const shell = getOmpLocal();
+  const bridge = isPhoneMode() ? shell : undefined;
   const api = useMemo(() => new DaemonApi(readPairingToken()), []);
-  const transport = useMemo(() => (bridge ? bridgeSignInTransport(bridge) : daemonSignInTransport(api)), [bridge, api]);
+  const transport = useMemo(() => {
+    if (bridge) return bridgeSignInTransport(bridge);
+    const computer = daemonSignInTransport(api);
+    return {
+      ...computer,
+      cancel: () => {
+        shell?.closeProviderLoopback();
+        return computer.cancel();
+      },
+    };
+  }, [bridge, api, shell]);
 
   // The phone owns its own omp. A computer's accounts are the administrator's.
-  const [canManage, setCanManage] = useState<boolean | null>(bridge ? true : null);
+  const [canManage, setCanManage] = useState<boolean | null>(() => {
+    if (bridge) return true;
+    const cached = peekResource<ResourceDevice>(readPairingToken(), resourceKeys.device())?.data;
+    return cached?.role ? cached.role === "admin" : null;
+  });
   const [roleError, setRoleError] = useState<string | null>(null);
   const [roleAttempt, setRoleAttempt] = useState(0);
   useEffect(() => {
@@ -78,6 +94,7 @@ export function ProvidersPage({ controller }: { controller: OmpSessionController
         catalogueProviders={catalogueProviders}
         onSignedIn={retry}
         onChooseModel={sessionPath ? () => setChoosing(true) : undefined}
+        openLoopback={shell && !bridge ? (url) => shell.openProviderLoopback(url, readPairingToken()) : undefined}
       />
       {sessionPath ? <ModelPicker open={choosing} onOpenChange={setChoosing} sessionPath={sessionPath} /> : null}
     </>

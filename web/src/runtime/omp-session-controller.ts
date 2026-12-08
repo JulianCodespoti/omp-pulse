@@ -9,6 +9,7 @@ import { getLinkState, probeLink, reportChatSocket, reportLinkOk, setLinkOrigin,
 import { clearAttachmentDrafts } from "./attachment-draft";
 import { clearFileDraftMemory } from "./file-draft";
 import { clearNewSessionDraftMemory } from "./new-session-draft";
+import { clearResourceCache, invalidateResourceScopes } from "./resource-cache";
 import { prepareForReload } from "./prepare-for-reload";
 import { mergeStreamText, mergeStreamThinking, streamedThinking } from "../domain/stream-text";
 import { appendStreamDisplay, replaceStreamDisplay, streamDisplaySnapshot, type StreamDisplay } from "../domain/stream-display";
@@ -938,6 +939,7 @@ export class OmpSessionController {
     clearPromptHistory(this.queueNamespace);
     await Promise.all([
       clearOfflineHistory(this.cacheNamespace),
+      clearResourceCache(this.cacheNamespace),
       clearOutboxAsync(undefined, this.queueNamespace),
       clearAttachmentDrafts(this.queueNamespace),
       clearPairingRecovery(this.queueNamespace),
@@ -1747,6 +1749,9 @@ export class OmpSessionController {
             void this.refreshSessions();
             this.closeSessionsSocket();
             this.connectSessionsSocket();
+          } else if (obj && obj.type === "invalidate" && Array.isArray(obj.scopes)) {
+            const scopes = obj.scopes.filter((s): s is string => typeof s === "string");
+            if (scopes.length > 0) invalidateResourceScopes(this.token, scopes);
           } else if (obj && obj.type === "sessions") {
             void this.refreshSessions();
           } else if (data.includes('"sessions"')) {

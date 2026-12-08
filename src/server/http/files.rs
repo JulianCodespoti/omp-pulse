@@ -187,6 +187,7 @@ fn files_sync(state: &AppState, q: FilesQuery) -> Response {
 pub(super) async fn changes(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ChangesQuery>,
+    headers: HeaderMap,
 ) -> Response {
     let mode = if matches!(q.summary.as_deref(), Some("1" | "true")) {
         crate::server::git_changes::Mode::Summary
@@ -223,7 +224,7 @@ pub(super) async fn changes(
         Ok(Ok(changes)) => match serde_json::to_value(changes) {
             Ok(Value::Object(mut body)) => {
                 body.insert("ok".into(), Value::Bool(true));
-                ok(Value::Object(body))
+                super::bootstrap::etag_json_response(&headers, &Value::Object(body))
             }
             _ => err_status(StatusCode::INTERNAL_SERVER_ERROR, "couldn't encode changes"),
         },

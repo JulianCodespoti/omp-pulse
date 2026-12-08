@@ -8,7 +8,7 @@ use super::{
 use serde_json::{Map, Value, json};
 use std::{
     ffi::OsString,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
@@ -481,23 +481,59 @@ async fn skills_stay_visible_after_native_loader_filters_them_out() {
                     "disabledExtensions":setting(json!(["skill:masked","skill:plugin/excluded","extension"]))
                 }))
             }
+            [
+                "config",
+                "set",
+                "--json",
+                "disabledExtensions",
+                "[\"skill:plugin/excluded\",\"extension\"]",
+            ] => bytes(json!({})),
             other => panic!("unrecognised skills command {other:?}"),
         },
     );
-    let skills = json!(
-        skills::list(&runner, root.path(), &agent, None)
-            .await
-            .expect("skills")
-    );
+    let (skills, watched) = skills::list_watched(&runner, root.path(), &agent, None)
+        .await
+        .expect("skills");
+    // The cache watches what omp reported: each skill's file and its root.
+    let masked_file = agent.join("skills").join("masked").join("SKILL.md");
+    assert!(watched.contains(&masked_file), "{watched:?}");
+    assert!(watched.contains(&agent.join("skills")), "{watched:?}");
+    assert!(watched.contains(&PathBuf::from("/fixture/SKILL.md")), "{watched:?}");
+    let skills = json!(skills);
     assert_eq!(
         skills[0],
         json!({"name":"loaded","description":"Active","source":"native:user","enabled":true})
     );
     assert_eq!(
         skills[1],
-        json!({"name":"masked","description":"Disabled skill","source":"native:user","enabled":false})
+        json!({"name":"masked","description":"Disabled skill","source":"native:user","enabled":false,"removable":true})
     );
     assert_eq!(skills[2]["enabled"], false);
+
+    let detail = skills::read(&runner, root.path(), &agent, None, "masked")
+        .await
+        .expect("read masked skill");
+    let detail_json = json!(detail);
+    assert_eq!(detail_json["name"], "masked");
+    assert_eq!(detail_json["removable"], true);
+    assert!(
+        detail_json["content"]
+            .as_str()
+            .unwrap()
+            .contains("Disabled skill")
+    );
+
+    // An external/non-managed skill cannot be deleted.
+    assert!(
+        skills::remove(&runner, root.path(), &agent, None, "loaded")
+            .await
+            .is_err()
+    );
+    // A user skill directory under agent/skills can be deleted cleanly.
+    skills::remove(&runner, root.path(), &agent, None, "masked")
+        .await
+        .expect("remove user skill");
+    assert!(!agent.join("skills").join("masked").exists());
 }
 
 #[test]

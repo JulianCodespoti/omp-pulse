@@ -106,7 +106,8 @@ if [ "$up" = 1 ]; then
   BODY=$(curl -s -m 5 "http://127.0.0.1:$PORT/app/")
   SIZE=$(printf '%s' "$BODY" | wc -c)
   echo "$BODY" | grep -q "<html" && [ "$SIZE" -gt 500 ] && ok "embedded web app served ($SIZE bytes)" || no "embedded web app served" "only $SIZE bytes"
-  curl -s -m 5 "http://127.0.0.1:$PORT/app/sw.js" | grep -q "addEventListener" && ok "service worker served from the binary" || no "service worker served from the binary"
+  SW=$(curl -s -m 5 "http://127.0.0.1:$PORT/app/sw.js")
+  grep -q "addEventListener" <<< "$SW" && ok "service worker served from the binary" || no "service worker served from the binary"
   curl -s -m 5 "http://127.0.0.1:$PORT/app/manifest.webmanifest" | grep -q '"name"' && ok "manifest served from the binary" || no "manifest served from the binary"
   loc=$(curl -s -o /dev/null -D - -m 5 "http://127.0.0.1:$PORT/" | grep -i "^location:" | tr -d '\r')
   echo "$loc" | grep -q "/app/" && ok "root redirects to the app" || no "root redirects to the app" "$loc"

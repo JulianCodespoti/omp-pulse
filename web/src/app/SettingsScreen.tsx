@@ -36,6 +36,20 @@ import { Button } from "@/components/ui/button";
 import { bindPairingRecovery, readPairingRecovery, readPairingRecoveryEntries, readPairingRecoveryEntry, readPairingRecoveryText, readPairingRecoveryImage, savePairingRecoveryAttachment, type PairingRecoveryArchive, type PairingRecoveryEntry } from "../runtime/offline-queue";
 import { CopyButton } from "./parts/CopyButton";
 import { clearPairingToken, readPairingToken } from "../platform/browser-storage";
+import { getPerformance } from "../platform/performance";
+import {
+  fetchOmpAgentsConditional,
+  fetchOmpConfigConditional,
+  fetchOmpPluginsConditional,
+  fetchOmpSkillsConditional,
+} from "../runtime/omp-admin";
+import {
+  peekResource,
+  resourceKeys,
+  revalidateResource,
+  seedResource,
+  type ResourceDevice,
+} from "../runtime/resource-cache";
 import { ClipboardAttempt } from "../platform/clipboard";
 import { clearNativeNotificationToken, hasNativeNotificationControls } from "../platform/native-notifications";
 import { unsubscribePush } from "../platform/push";
@@ -108,7 +122,7 @@ const TITLE: Record<Page, string> = {
   notifications: "Notifications",
   diagnostics: "Diagnostics",
   technical: "Technical details",
-  plugins: "Plugins",
+  plugins: "Pulse plugins",
   about: "About",
 };
 
@@ -124,8 +138,75 @@ const MOTION: Record<Exclude<Motion, null>, string> = {
   "out-left": "nav-out-to-left",
   "out-right": "nav-out-to-right",
 };
-// Matches the screen transition in styles.css (::view-transition-*).
-const NAV_MS = 380;
+// Snappy push/pop stack transition (fast native deceleration without sluggish lag).
+const NAV_MS = 250;
+
+// Settings' own slide must finish before any sub-page chunk is fetched and
+// parsed: "no main-thread work starts inside a gesture"
+// (docs/internals/performance.md). Wait out the push, then load one chunk
+// per idle slice so no single long task lands while the user scrolls.
+const SUBPAGE_PRELOAD_DELAY_MS = 600;
+
+function preloadSettingsSubpages(): () => void {
+  const chunks = [
+    AppearanceSettings,
+    PerformanceSettings,
+    OmpSettingsPage,
+    AgentsPage,
+    ProvidersPage,
+    SkillsPage,
+    PluginsPage,
+    DeviceAccess,
+    HealthPanel,
+    PluginsSettings,
+    CompactionDefaults,
+  ];
+  let cancelled = false;
+  let timer: number | undefined;
+  let idle: number | undefined;
+  const next = (index: number) => {
+    if (cancelled || index >= chunks.length) return;
+    const run = () => {
+      idle = undefined;
+      if (cancelled) return;
+      void chunks[index].preload().catch(() => undefined).finally(() => next(index + 1));
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      idle = window.requestIdleCallback(run, { timeout: 2000 });
+    } else {
+      timer = window.setTimeout(run, 50);
+    }
+  };
+  timer = window.setTimeout(() => next(0), SUBPAGE_PRELOAD_DELAY_MS);
+  return () => {
+    cancelled = true;
+    if (timer !== undefined) window.clearTimeout(timer);
+    if (idle !== undefined && typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(idle);
+  };
+}
+
+function preloadPageChunk(page: Page): void {
+  switch (page) {
+    case "appearance": void AppearanceSettings.preload().catch(() => undefined); break;
+    case "performance": void PerformanceSettings.preload().catch(() => undefined); break;
+    case "computer": void DeviceAccess.preload().catch(() => undefined); break;
+    case "pair": void PairAnotherDevice.preload().catch(() => undefined); break;
+    case "providers": void ProvidersPage.preload().catch(() => undefined); break;
+    case "omp-settings":
+      void OmpSettingsPage.preload().catch(() => undefined);
+      void CompactionDefaults.preload().catch(() => undefined);
+      break;
+    case "agents-and-roles": void AgentsPage.preload().catch(() => undefined); break;
+    case "omp-plugins": void PluginsPage.preload().catch(() => undefined); break;
+    case "skills": void SkillsPage.preload().catch(() => undefined); break;
+    case "plugins": void PluginsSettings.preload().catch(() => undefined); break;
+    case "diagnostics": void HealthPanel.preload().catch(() => undefined); break;
+    case "technical": void HealthDetails.preload().catch(() => undefined); break;
+    case "connect-computer": void ConnectComputer.preload().catch(() => undefined); break;
+    case "repair-pairing": void PairScreen.preload().catch(() => undefined); break;
+    default: break;
+  }
+}
 
 type Entry = { id: number; page: Page; motion: Motion; leaving: boolean };
 
@@ -196,9 +277,13 @@ export function SettingsScreen({
   onConnected,
   onOpenSession,
   onRepairStart,
+  activeCwd,
 }: {
   onClose: () => void;
   controller: OmpSessionController;
+  /** Project of the open chat, used to warm project-scoped omp reads. App
+   * owns the store; Settings must not read the controller during render. */
+  activeCwd?: string;
   request?: SettingsRequest | null;
   onConnected: (credential: string, activeRepair?: boolean) => void;
   onOpenSession: (path: string) => void;
@@ -264,21 +349,39 @@ export function SettingsScreen({
   useBackLayer(active && depth > 1, { onBack: pop });
 
   // ── Shared state the root and detail pages both read ────────────────────
+  const credential = readPairingToken();
+  const ompApi = useMemo(() => new DaemonApi(credential), [credential]);
   const local = useLocalMode(() => push("connect-computer"));
-  const [daemonVersion, setDaemonVersion] = useState<string | null>(null);
-  const [connection, setConnection] = useState<Connection>("checking");
+  const initialVersion = peekResource<{ releaseId: string }>(credential, resourceKeys.version())?.data?.releaseId ?? null;
+  const [daemonVersion, setDaemonVersion] = useState<string | null>(initialVersion);
+  const [connection, setConnection] = useState<Connection>(initialVersion ? "connected" : "checking");
   const [unpaired, setUnpaired] = useState(false);
   const buildId = import.meta.env.VITE_RELEASE_ID || "dev";
   const isStale = daemonVersion !== null && buildId !== "dev" && daemonVersion !== buildId;
 
+  // Preload every Settings sub-page JS chunk after Settings has opened so
+  // tapping any row slides in a rendered screen rather than a Suspense
+  // skeleton. The row's pointerdown still warms its own page at once.
+  useEffect(() => {
+    if (!active || !getPerformance().profile.preloadChunks) return;
+    return preloadSettingsSubpages();
+  }, [active]);
+
   const refreshVersion = useCallback(async () => {
-    setConnection("checking");
+    if (!peekResource<{ releaseId: string }>(readPairingToken(), resourceKeys.version())?.data) {
+      setConnection("checking");
+    }
     try {
-      const body = await new DaemonApi(readPairingToken()).fetchJson<{ releaseId: string }>(
+      const tok = readPairingToken();
+      const body = await new DaemonApi(tok).fetchJson<{ releaseId: string }>(
         "/api/version",
         { signal: AbortSignal.timeout(10_000) },
       );
-      setDaemonVersion(typeof body.releaseId === "string" ? body.releaseId : null);
+      const releaseId = typeof body.releaseId === "string" ? body.releaseId : null;
+      if (releaseId) {
+        seedResource(tok, resourceKeys.version(), { releaseId }, { persist: true });
+      }
+      setDaemonVersion(releaseId);
       setConnection("connected");
       setUnpaired(false);
     } catch (cause) {
@@ -305,12 +408,60 @@ export function SettingsScreen({
   const notifications = useNotificationsStatus();
   const apkUpdate = useApkUpdate(!unpaired && connection === "connected" && local?.onPhone !== true);
 
-  const credential = readPairingToken();
-  const ompApi = useMemo(() => new DaemonApi(credential), [credential]);
+  const cachedRole = peekResource<ResourceDevice>(credential, resourceKeys.device())?.data?.role ?? null;
   const readOmpAccess = useCallback(() => ompApi.deviceRole(), [ompApi]);
-  const ompAccess = useOmpSettingsData(readOmpAccess);
-  const ompRole = ompAccess.load.state === "ready" ? ompAccess.load.data : null;
+  const ompAccessRaw = useOmpSettingsData(readOmpAccess);
+  const ompAccess =
+    ompAccessRaw.load.state === "loading" && cachedRole
+      ? { load: { state: "ready" as const, data: cachedRole }, reload: ompAccessRaw.reload }
+      : ompAccessRaw;
+  const ompRole = ompAccess.load.state === "ready" ? ompAccess.load.data : cachedRole;
   const canBrowseOmp = ompRole === "admin" || ompRole === "control";
+
+
+  // Speculative pointerdown warmup: fetch both JS chunk and SWR data ~80-150ms
+  // before click fires, so even uncached project-scoped pages open instantly.
+  const warmPage = useCallback((page: Page) => {
+    preloadPageChunk(page);
+    if (getPerformance().level === "saver") return;
+    const tok = readPairingToken();
+    switch (page) {
+      case "omp-settings":
+        void revalidateResource(
+          tok,
+          resourceKeys.ompConfig(activeCwd),
+          (signal, etag) => fetchOmpConfigConditional(ompApi, activeCwd, signal, etag),
+          { persist: !activeCwd },
+        ).catch(() => undefined);
+        break;
+      case "agents-and-roles":
+        void revalidateResource(
+          tok,
+          resourceKeys.ompAgents(activeCwd),
+          (signal, etag) => fetchOmpAgentsConditional(ompApi, activeCwd, signal, etag),
+          { persist: !activeCwd },
+        ).catch(() => undefined);
+        break;
+      case "omp-plugins":
+        void revalidateResource(
+          tok,
+          resourceKeys.ompPlugins(),
+          (signal, etag) => fetchOmpPluginsConditional(ompApi, undefined, signal, etag),
+          { persist: true },
+        ).catch(() => undefined);
+        break;
+      case "skills":
+        void revalidateResource(
+          tok,
+          resourceKeys.ompSkills(activeCwd),
+          (signal, etag) => fetchOmpSkillsConditional(ompApi, activeCwd, signal, etag),
+          { persist: !activeCwd },
+        ).catch(() => undefined);
+        break;
+      default:
+        break;
+    }
+  }, [activeCwd, ompApi]);
 
   /**
    * Unpair: the computer stops honouring this phone's credential, not just
@@ -372,6 +523,7 @@ export function SettingsScreen({
           <RootPage
             controller={controller}
             push={push}
+            warmPage={warmPage}
             notifications={notifications}
             local={local}
             computerName={computerName}
@@ -383,7 +535,7 @@ export function SettingsScreen({
             versionKnown={daemonVersion !== null}
             ompSettings={!unpaired && connection === "connected" ? (
               <OmpSettingsState {...ompAccess} loadingLabel="Checking omp settings access">
-                {(role) => role === "admin" || role === "control" ? <OmpSettingsRows push={push} /> : null}
+                {(role) => role === "admin" || role === "control" ? <OmpSettingsRows push={push} warmPage={warmPage} /> : null}
               </OmpSettingsState>
             ) : null}
             onForget={forgetLocalPairing}
@@ -718,6 +870,7 @@ export default SettingsScreen;
 function RootPage({
   controller,
   push,
+  warmPage,
   notifications,
   local,
   computerName,
@@ -732,6 +885,7 @@ function RootPage({
 }: {
   controller: OmpSessionController;
   push: (page: Page) => void;
+  warmPage: (page: Page) => void;
   /** The Notifications row's value ("On", "Off", "Blocked", …). */
   notifications: string;
   local: LocalRuntime | null;
@@ -803,6 +957,7 @@ function RootPage({
       leading={<KeyRoundIcon />}
       title="Model providers"
       chevron
+      onPointerDown={() => warmPage("providers")}
       onClick={() => push("providers")}
       testId="settings-providers"
     />
@@ -920,6 +1075,7 @@ function RootPage({
           leading={<PaletteIcon />}
           title="Appearance"
           chevron
+          onPointerDown={() => warmPage("appearance")}
           onClick={() => push("appearance")}
           testId="settings-appearance"
         />
@@ -927,14 +1083,16 @@ function RootPage({
           leading={<GaugeIcon />}
           title="Performance"
           chevron
+          onPointerDown={() => warmPage("performance")}
           onClick={() => push("performance")}
           testId="settings-performance"
         />
         <Row
           leading={<BlocksIcon />}
-          title="Plugins"
+          title="Pulse plugins"
           subtitle="Custom chips, cards and actions"
           chevron
+          onPointerDown={() => warmPage("plugins")}
           onClick={() => push("plugins")}
           testId="settings-plugins"
         />
@@ -964,6 +1122,7 @@ function RootPage({
           leading={<StethoscopeIcon />}
           title="Diagnostics"
           chevron
+          onPointerDown={() => warmPage("diagnostics")}
           onClick={() => push("diagnostics")}
           testId="settings-diagnostics"
         />
@@ -1000,13 +1159,13 @@ function RootPage({
   );
 }
 
-function OmpSettingsRows({ push }: { push: (page: Page) => void }): JSX.Element {
+function OmpSettingsRows({ push, warmPage }: { push: (page: Page) => void; warmPage: (page: Page) => void }): JSX.Element {
   return (
     <RowGroup title="omp" inset>
-      <Row leading={<SlidersHorizontalIcon />} title={TITLE["omp-settings"]} chevron onClick={() => push("omp-settings")} testId="settings-omp" />
-      <Row leading={<UsersRoundIcon />} title={TITLE["agents-and-roles"]} chevron onClick={() => push("agents-and-roles")} testId="settings-agents-and-roles" />
-      <Row leading={<PuzzleIcon />} title={TITLE["omp-plugins"]} subtitle="Extensions and marketplaces" chevron onClick={() => push("omp-plugins")} testId="settings-omp-plugins" />
-      <Row leading={<LibraryIcon />} title={TITLE.skills} chevron onClick={() => push("skills")} testId="settings-skills" />
+      <Row leading={<SlidersHorizontalIcon />} title={TITLE["omp-settings"]} chevron onPointerDown={() => warmPage("omp-settings")} onClick={() => push("omp-settings")} testId="settings-omp" />
+      <Row leading={<UsersRoundIcon />} title={TITLE["agents-and-roles"]} chevron onPointerDown={() => warmPage("agents-and-roles")} onClick={() => push("agents-and-roles")} testId="settings-agents-and-roles" />
+      <Row leading={<PuzzleIcon />} title={TITLE["omp-plugins"]} subtitle="Extensions and marketplaces" chevron onPointerDown={() => warmPage("omp-plugins")} onClick={() => push("omp-plugins")} testId="settings-omp-plugins" />
+      <Row leading={<LibraryIcon />} title={TITLE.skills} chevron onPointerDown={() => warmPage("skills")} onClick={() => push("skills")} testId="settings-skills" />
     </RowGroup>
   );
 }

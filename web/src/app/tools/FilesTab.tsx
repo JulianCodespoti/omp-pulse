@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { readPairingToken } from "@/platform/browser-storage";
 import type { BrowseDirEntry, FileEntry } from "@/runtime/api-types";
+import { peekResource, resourceKeys, seedResource } from "@/runtime/resource-cache";
 import { DaemonApi } from "@/runtime/rpc-client";
 
 import { FileViewer } from "./FileViewer";
@@ -37,9 +38,13 @@ function parentOf(rel: string): string {
  * resolve, so every request came back "invalid session path".)
  */
 export function FilesTab({ sessionPath, active, focused }: { sessionPath: string; active: boolean; focused: boolean }): JSX.Element {
+  const initialCached = peekResource<{ cwd: string; entries: FileEntry[] }>(
+    readPairingToken(),
+    resourceKeys.files(sessionPath, ""),
+  )?.data;
   const [rel, setRel] = useState("");
-  const [entries, setEntries] = useState<FileEntry[] | null>(null);
-  const [cwdLabel, setCwdLabel] = useState("");
+  const [entries, setEntries] = useState<FileEntry[] | null>(initialCached?.entries ?? null);
+  const [cwdLabel, setCwdLabel] = useState(initialCached?.cwd ?? "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
   // The read that failed, so Retry repeats it rather than the folder on screen.
@@ -88,19 +93,23 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
             res.dirs.map((d: BrowseDirEntry) => ({ name: d.name, path: d.path, type: "dir" as const, size: 0, mtime: 0 })),
           );
         } else {
+          const token = readPairingToken();
           const qs = new URLSearchParams({ session: sessionPath });
           if (nextRel) qs.set("path", nextRel);
           const res = await fetchWithDeadline(`/api/files?${qs}`, {
-            headers: { Authorization: `Bearer ${readPairingToken()}` },
+            headers: { Authorization: `Bearer ${token}` },
           });
           if (res.status === 401 || res.status === 403) throw new Error("Authentication failed");
           const body = (await res.json()) as { ok: boolean; cwd?: string; entries?: FileEntry[]; code?: string; error?: string };
           if (!current()) return;
           if (body.code === "project_folder_unavailable") setMissingProject(true);
           if (!res.ok || body.ok === false) throw new Error(body.error || `HTTP ${res.status}`);
+          const nextCwd = typeof body.cwd === "string" && body.cwd ? body.cwd : cwdLabel;
+          const nextEntries = Array.isArray(body.entries) ? body.entries : [];
           if (typeof body.cwd === "string" && body.cwd) setCwdLabel(body.cwd);
-          setEntries(Array.isArray(body.entries) ? body.entries : []);
+          setEntries(nextEntries);
           setRel(nextRel);
+          seedResource(token, resourceKeys.files(sessionPath, nextRel), { cwd: nextCwd, entries: nextEntries });
         }
       } catch (e) {
         if (current()) {
@@ -114,20 +123,37 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
     [sessionPath],
   );
 
-  const navigate = (nextRel: string) =>
-    load(nextRel, fallbackBrowsePath === null ? null : nextRel || fallbackBrowsePath);
+  const navigate = (nextRel: string) => {
+    if (fallbackBrowsePath === null) {
+      const cached = peekResource<{ cwd: string; entries: FileEntry[] }>(
+        readPairingToken(),
+        resourceKeys.files(sessionPath, nextRel),
+      )?.data;
+      if (cached) {
+        setRel(nextRel);
+        if (cached.cwd) setCwdLabel(cached.cwd);
+        setEntries(cached.entries);
+        return load(nextRel, null, true);
+      }
+    }
+    return load(nextRel, fallbackBrowsePath === null ? null : nextRel || fallbackBrowsePath);
+  };
 
-  // A different chat starts at its own folder root.
+  // A different chat starts at its own folder root (painting cached entries at 0 ms when warm).
   useEffect(() => {
     readGeneration.current++;
     location.current = { rel: "", fallbackBrowsePath: null };
-    listed.current = false;
+    const cached = peekResource<{ cwd: string; entries: FileEntry[] }>(
+      readPairingToken(),
+      resourceKeys.files(sessionPath, ""),
+    )?.data;
+    listed.current = Boolean(cached);
     setRel("");
-    setEntries(null);
+    setEntries(cached?.entries ?? null);
     setError(null);
     setFailed(null);
     setMissingProject(false);
-    setCwdLabel("");
+    setCwdLabel(cached?.cwd ?? "");
     setFallbackBrowsePath(null);
     setViewerOpen(false);
     setViewerPath(null);

@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { readPairingToken } from "@/platform/browser-storage";
 import { copyText } from "@/platform/clipboard";
+import { peekResource, resourceKeys, seedResource, type ResourceDevice } from "@/runtime/resource-cache";
 import { DaemonApi } from "@/runtime/rpc-client";
 import { startVisibleInterval } from "@/runtime/visible-interval";
 import { showToast } from "./Notices";
@@ -52,28 +53,41 @@ function usedLabel(at: number, now: number): string {
  * this phone.
  */
 export function DeviceAccess({ onPairAnother }: { onPairAnother: () => void }): JSX.Element {
-  const api = useMemo(() => new DaemonApi(readPairingToken()), []);
-  const [current, setCurrent] = useState<PairedDevice | null>(null);
-  const [devices, setDevices] = useState<PairedDevice[]>([]);
-  const [loading, setLoading] = useState(true);
+  const token = readPairingToken();
+  const api = useMemo(() => new DaemonApi(token), [token]);
+  const initialDevice = peekResource<ResourceDevice>(token, resourceKeys.device())?.data ?? null;
+  const initialDevices = peekResource<ResourceDevice[]>(token, resourceKeys.devices())?.data ?? null;
+  const [current, setCurrent] = useState<PairedDevice | null>(initialDevice);
+  const [devices, setDevices] = useState<PairedDevice[]>(() => {
+    if (!initialDevice) return [];
+    if (initialDevice.role === "admin" && initialDevices) {
+      return initialDevices.some((d) => d.id === initialDevice.id)
+        ? initialDevices
+        : [initialDevice, ...initialDevices];
+    }
+    return [initialDevice];
+  });
+  const [loading, setLoading] = useState(() => !initialDevice || (initialDevice.role === "admin" && !initialDevices));
   const [error, setError] = useState<unknown>(null);
   const [revokeTarget, setRevokeTarget] = useState<PairedDevice | null>(null);
   const [busy, setBusy] = useState(false);
   const [now] = useState(Date.now);
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
     setError(null);
     try {
       const own = await api.fetchJson<{ device: PairedDevice }>("/api/device", {
         signal: AbortSignal.timeout(10_000),
       });
       setCurrent(own.device);
+      seedResource(token, resourceKeys.device(), own.device, { persist: true });
       if (own.device.role === "admin") {
         const list = await api.fetchJson<{ devices: PairedDevice[] }>(
           "/api/devices",
           { signal: AbortSignal.timeout(10_000) },
         );
+        seedResource(token, resourceKeys.devices(), list.devices, { persist: true });
         // The owner credential is not a registry entry, so the list would
         // otherwise leave out the device you are looking from.
         setDevices(
@@ -89,10 +103,11 @@ export function DeviceAccess({ onPairAnother }: { onPairAnother: () => void }): 
     } finally {
       setLoading(false);
     }
-  }, [api]);
+  }, [api, token]);
 
   useEffect(() => {
-    void load();
+    const hasWarm = Boolean(initialDevice && (initialDevice.role !== "admin" || initialDevices));
+    void load(hasWarm);
   }, [load]);
 
   async function revoke() {
@@ -104,9 +119,11 @@ export function DeviceAccess({ onPairAnother }: { onPairAnother: () => void }): 
         `/api/devices/${encodeURIComponent(revokeTarget.id)}`,
         { method: "DELETE", signal: AbortSignal.timeout(10_000) },
       );
+      const revokedId = revokeTarget.id;
+      setDevices((prev) => prev.map((d) => (d.id === revokedId ? { ...d, revokedAt: Date.now() } : d)));
       setRevokeTarget(null);
       showToast("Removed access", "success");
-      await load();
+      await load(true);
     } catch (cause) {
       setError(cause);
     } finally {

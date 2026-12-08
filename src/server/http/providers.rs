@@ -11,8 +11,18 @@
 //! so neither is ever logged.
 
 use super::*;
-use crate::omp::admin::{kill_tree, omp_command};
-use axum::{extract::State, http::StatusCode, response::Response};
+use crate::omp::admin::{
+    self,
+    cache::{self, CachedPayload, ResourceKind},
+    kill_tree, omp_command,
+};
+use axum::{extract::Query, http::Uri};
+use axum::{
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::Response,
+};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     path::Path as FsPath,
@@ -187,17 +197,30 @@ async fn pump(generation: u64, mut reader: impl AsyncRead + Unpin) {
     }
 }
 
-/// Owns the process until it ends, is cancelled, or times out, and records the
-/// exit code (`-1` when killed or signalled) in the slot.
-async fn supervise(
+struct SuperviseArgs {
     generation: u64,
-    mut child: Child,
-    mut stdin: tokio::process::ChildStdin,
-    mut input: mpsc::UnboundedReceiver<String>,
-    mut cancel: oneshot::Receiver<()>,
+    child: Child,
+    stdin: tokio::process::ChildStdin,
+    input: mpsc::UnboundedReceiver<String>,
+    cancel: oneshot::Receiver<()>,
     outputs: [tokio::task::JoinHandle<()>; 2],
     timeout: Duration,
-) {
+    on_exit: Option<Arc<AppState>>,
+}
+
+/// Owns the process until it ends, is cancelled, or times out, and records the
+/// exit code (`-1` when killed or signalled) in the slot.
+async fn supervise(args: SuperviseArgs) {
+    let SuperviseArgs {
+        generation,
+        mut child,
+        mut stdin,
+        mut input,
+        mut cancel,
+        outputs,
+        timeout,
+        on_exit,
+    } = args;
     let deadline = tokio::time::sleep(timeout);
     tokio::pin!(deadline);
     let mut timed_out = false;
@@ -241,10 +264,32 @@ async fn supervise(
         login.cancel = None;
         tracing::info!(provider = %login.provider, exit, "provider sign-in finished");
     }
+    drop(slot);
+    if let Some(state) = on_exit {
+        cache::invalidate(ResourceKind::Providers);
+        state.children.invalidate_models();
+        bootstrap::broadcast_invalidate(
+            &state.hub,
+            &[
+                ResourceKind::Providers.ws_scope(),
+                ResourceKind::Models.ws_scope(),
+            ],
+        );
+    }
 }
 
 /// Start `<bin> login <provider>`, replacing any sign-in already running.
+#[cfg_attr(not(test), allow(dead_code))]
 fn start_login(bin: &FsPath, provider: &str, timeout: Duration) -> Result<(), String> {
+    start_login_inner(bin, provider, timeout, None)
+}
+
+fn start_login_inner(
+    bin: &FsPath,
+    provider: &str,
+    timeout: Duration,
+    on_exit: Option<Arc<AppState>>,
+) -> Result<(), String> {
     let mut cmd = omp_command(bin);
     cmd.args(["login", provider])
         .stdin(Stdio::piped())
@@ -279,9 +324,16 @@ fn start_login(bin: &FsPath, provider: &str, timeout: Duration) -> Result<(), St
         tokio::spawn(pump(generation, stdout)),
         tokio::spawn(pump(generation, stderr)),
     ];
-    tokio::spawn(supervise(
-        generation, child, stdin, input_rx, cancel_rx, outputs, timeout,
-    ));
+    tokio::spawn(supervise(SuperviseArgs {
+        generation,
+        child,
+        stdin,
+        input: input_rx,
+        cancel: cancel_rx,
+        outputs,
+        timeout,
+        on_exit,
+    }));
     Ok(())
 }
 
@@ -300,62 +352,105 @@ fn state_json(slot: &Option<Login>) -> Value {
     }
 }
 
-pub(super) async fn providers_list(State(state): State<Arc<AppState>>) -> Response {
-    let mut cmd = omp_command(&state.cfg.omp_bin);
-    cmd.args(["auth-broker", "list"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let output = match tokio::time::timeout(SHORT_COMMAND_TIMEOUT, cmd.output()).await {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) => return err(&format!("omp could not be started: {error}")),
-        Err(_) => {
-            return err(&format!(
-                "omp did not answer within {} s.",
-                SHORT_COMMAND_TIMEOUT.as_secs()
-            ));
-        }
-    };
-    let stdout = clean_output(&output.stdout);
-    let listed = parse_provider_list(&stdout);
-    if listed.is_empty() {
-        let mut tail = format!("{stdout}{}", clean_output(&output.stderr));
-        tail = tail.trim().to_owned();
-        if let Some((cut, _)) = tail.char_indices().rev().nth(599) {
-            tail = format!("…{}", &tail[cut..]);
-        }
-        let code = output.status.code().unwrap_or(-1);
-        return err(&if tail.is_empty() {
-            format!("omp exited with code {code}.")
-        } else {
-            format!("omp exited with code {code}: {tail}")
-        });
+async fn load_providers_cached(state: &AppState) -> admin::Result<CachedPayload> {
+    cache::get_or_load(
+        &state.cfg.state_dir,
+        ResourceKind::Providers,
+        &state.cfg.omp_bin,
+        &state.cfg.home,
+        None,
+        || async {
+            let mut cmd = omp_command(&state.cfg.omp_bin);
+            cmd.args(["auth-broker", "list"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            let output = match tokio::time::timeout(SHORT_COMMAND_TIMEOUT, cmd.output()).await {
+                Ok(Ok(output)) => output,
+                Ok(Err(error)) => {
+                    return Err(admin::AdminError::invalid(format!(
+                        "omp could not be started: {error}"
+                    )));
+                }
+                Err(_) => {
+                    return Err(admin::AdminError::invalid(format!(
+                        "omp did not answer within {} s.",
+                        SHORT_COMMAND_TIMEOUT.as_secs()
+                    )));
+                }
+            };
+            let stdout = clean_output(&output.stdout);
+            let listed = parse_provider_list(&stdout);
+            if listed.is_empty() {
+                let mut tail = format!("{stdout}{}", clean_output(&output.stderr));
+                tail = tail.trim().to_owned();
+                if let Some((cut, _)) = tail.char_indices().rev().nth(599) {
+                    tail = format!("…{}", &tail[cut..]);
+                }
+                let code = output.status.code().unwrap_or(-1);
+                return Err(admin::AdminError::invalid(if tail.is_empty() {
+                    format!("omp exited with code {code}.")
+                } else {
+                    format!("omp exited with code {code}: {tail}")
+                }));
+            }
+            let cfg = state.cfg.clone();
+            let signed_in = tokio::task::spawn_blocking(move || {
+                crate::sessions::model_usage::signed_in_providers(
+                    &cfg.sessions_root,
+                    cfg.paths.omp_sessions_root.as_deref().ok(),
+                )
+            });
+            let paused = output.status.success()
+                && !listed.iter().any(|(id, _)| id == ANTIGRAVITY_PROVIDER)
+                && antigravity_paused(&state.cfg.omp_bin).await;
+            let signed_in = signed_in.await.unwrap_or_default();
+            let mut providers: Vec<Value> = listed
+                .into_iter()
+                .map(|(id, label)| {
+                    let signed = signed_in.contains(&id);
+                    json!({ "id": id, "label": label, "signedIn": signed })
+                })
+                .collect();
+            if paused {
+                providers.push(json!({
+                    "id": ANTIGRAVITY_PROVIDER, "label": "Google Antigravity",
+                    "signedIn": false, "paused": true
+                }));
+            }
+            cache::encode_json(
+                &json!({ "ok": true, "providers": providers }),
+                "auth-broker list",
+            )
+        },
+    )
+    .await
+}
+
+/// Warm the provider list cache in the background; returns true if newly populated.
+pub(super) async fn warm_providers(state: &AppState) -> bool {
+    if cache::peek(
+        &state.cfg.state_dir,
+        ResourceKind::Providers,
+        &state.cfg.omp_bin,
+        &state.cfg.home,
+        None,
+    )
+    .is_some()
+    {
+        return false;
     }
-    let cfg = state.cfg.clone();
-    let signed_in = tokio::task::spawn_blocking(move || {
-        crate::sessions::model_usage::signed_in_providers(
-            &cfg.sessions_root,
-            cfg.paths.omp_sessions_root.as_deref().ok(),
-        )
-    });
-    let paused = output.status.success()
-        && !listed.iter().any(|(id, _)| id == ANTIGRAVITY_PROVIDER)
-        && antigravity_paused(&state.cfg.omp_bin).await;
-    let signed_in = signed_in.await.unwrap_or_default();
-    let mut providers: Vec<Value> = listed
-        .into_iter()
-        .map(|(id, label)| {
-            let signed = signed_in.contains(&id);
-            json!({ "id": id, "label": label, "signedIn": signed })
-        })
-        .collect();
-    if paused {
-        providers.push(json!({
-            "id": ANTIGRAVITY_PROVIDER, "label": "Google Antigravity",
-            "signedIn": false, "paused": true
-        }));
+    load_providers_cached(state).await.is_ok()
+}
+
+pub(super) async fn providers_list(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
+    match load_providers_cached(&state).await {
+        Ok(payload) => bootstrap::cached_json_response(&headers, payload),
+        Err(error) => err(&error.message),
     }
-    ok(json!({ "ok": true, "providers": providers }))
 }
 
 pub(super) async fn login_start(
@@ -367,7 +462,12 @@ pub(super) async fn login_start(
     if !valid_provider(provider) {
         return err_status(StatusCode::BAD_REQUEST, "invalid provider");
     }
-    if let Err(message) = start_login(&state.cfg.omp_bin, provider, LOGIN_TIMEOUT) {
+    if let Err(message) = start_login_inner(
+        &state.cfg.omp_bin,
+        provider,
+        LOGIN_TIMEOUT,
+        Some(Arc::clone(&state)),
+    ) {
         return err(&message);
     }
     ok(state_json(&login_slot()))
@@ -375,6 +475,104 @@ pub(super) async fn login_start(
 
 pub(super) async fn login_state() -> Response {
     ok(state_json(&login_slot()))
+}
+
+#[derive(Deserialize)]
+struct AuthorizationRequest {
+    redirect_uri: String,
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct AuthorizationResponse {
+    state: String,
+    code: Option<String>,
+    error: Option<String>,
+}
+
+fn loopback_port(uri: &Uri) -> Option<u16> {
+    let authority = uri.authority()?;
+    let port = authority.port_u16()?;
+    (uri.scheme_str() == Some("http")
+        && matches!(authority.host(), "localhost" | "127.0.0.1" | "[::1]")
+        && !authority.as_str().contains('@')
+        && port >= 1024)
+        .then_some(port)
+}
+
+/// Limit forwarding to the redirect and state from this specific omp login.
+/// A submitted URL alone is not authority to send a request to another port.
+fn callback_target(output: &str, callback: &Uri, port: u16) -> Option<String> {
+    let Query(response) = Query::<AuthorizationResponse>::try_from_uri(callback).ok()?;
+    let has_code = response
+        .code
+        .as_ref()
+        .is_some_and(|value| !value.is_empty());
+    let has_error = response
+        .error
+        .as_ref()
+        .is_some_and(|value| !value.is_empty());
+    if response.state.is_empty() || has_code == has_error {
+        return None;
+    }
+    let Query(request) = output.lines().find_map(|line| {
+        let url: Uri = line.trim().parse().ok()?;
+        (url.scheme_str() == Some("https"))
+            .then(|| Query::<AuthorizationRequest>::try_from_uri(&url).ok())
+            .flatten()
+    })?;
+    let expected: Uri = request.redirect_uri.parse().ok()?;
+    if response.state != request.state
+        || callback.authority() != expected.authority()
+        || loopback_port(&expected) != Some(port)
+        || callback.path() != expected.path()
+        || expected.query().is_some()
+    {
+        return None;
+    }
+    let host = if callback.host() == Some("[::1]") {
+        "[::1]"
+    } else {
+        "127.0.0.1"
+    };
+    Some(format!(
+        "http://{host}:{port}{}",
+        callback.path_and_query()?
+    ))
+}
+
+async fn relay_callback(callback: &Uri, port: u16) -> Response {
+    let target = login_slot()
+        .as_ref()
+        .filter(|login| login.exit.is_none())
+        .and_then(|login| callback_target(&clean_output(&login.output), callback, port));
+    let Some(target) = target else {
+        return err_status(
+            StatusCode::BAD_REQUEST,
+            "This redirect does not match a running sign-in. Start a new sign-in and try again.",
+        );
+    };
+    let delivered = tokio::task::spawn_blocking(move || {
+        let config = ureq::Agent::config_builder()
+            .proxy(None)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(4)))
+            .build();
+        ureq::Agent::new_with_config(config)
+            .get(target)
+            .call()
+            .is_ok_and(|response| response.status().is_success())
+    })
+    .await
+    .unwrap_or(false);
+    if delivered {
+        ok(json!({ "ok": true }))
+    } else {
+        err_status(
+            StatusCode::BAD_GATEWAY,
+            "omp did not accept the browser callback. Start a new sign-in and try again.",
+        )
+    }
 }
 
 pub(super) async fn login_input(body: Option<Json<Value>>) -> Response {
@@ -389,6 +587,14 @@ pub(super) async fn login_input(body: Option<Json<Value>>) -> Response {
     }
     if text.len() > MAX_INPUT_BYTES {
         return err_status(StatusCode::BAD_REQUEST, "input is too long");
+    }
+    // Loopback logins in omp don't read stdin. Deliver the redirect to the
+    // actual callback listener; device codes, API keys and non-loopback
+    // providers continue to use the CLI prompt.
+    if let Ok(callback) = text.parse::<Uri>()
+        && let Some(port) = loopback_port(&callback)
+    {
+        return relay_callback(&callback, port).await;
     }
     let sent = login_slot()
         .as_ref()
@@ -492,6 +698,36 @@ mod tests {
         assert_eq!(state["output"], "");
     }
 
+    #[test]
+    fn relays_only_the_running_oauth_attempt_and_its_exact_loopback_target() {
+        let output = "Open this URL in your browser:\nhttps://example.test/auth?redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=active-state\n";
+        let validate = |url: &str| {
+            let callback: Uri = url.parse().unwrap();
+            callback_target(output, &callback, loopback_port(&callback)?)
+        };
+        let callback =
+            "http://localhost:54545/callback?code=example%23active-state&state=active-state";
+        assert_eq!(
+            validate(callback).as_deref(),
+            Some("http://127.0.0.1:54545/callback?code=example%23active-state&state=active-state")
+        );
+        assert!(
+            validate("http://localhost:54545/callback?error=access_denied&state=active-state")
+                .is_some()
+        );
+        for invalid in [
+            "http://localhost:54545/callback?code=example&state=old-state",
+            "http://localhost:54545/callback?code=example&state=active-state&state=old-state",
+            "http://localhost:54545/callback?state=active-state",
+            "http://localhost:54545/callback?code=example&error=access_denied&state=active-state",
+            "http://localhost:54546/callback?code=example&state=active-state",
+            "http://localhost:54545/launch?code=example&state=active-state",
+            "http://example.test:54545/callback?code=example&state=active-state",
+        ] {
+            assert!(validate(invalid).is_none());
+        }
+    }
+
     /// The one test that touches the process-wide slot: input, success, cancel
     /// and timeout run in sequence so they cannot race each other.
     #[cfg(unix)]
@@ -551,6 +787,48 @@ mod tests {
         let done = finished().await;
         assert_eq!(done["exitCode"], 0);
         assert!(done["output"].as_str().unwrap().contains("got:good"));
+
+        // A browser redirect reaches the listener rather than the child's
+        // readline prompt, including when the complete URL was pasted.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        start_login(&bin, "hang", LOGIN_TIMEOUT).unwrap();
+        output_contains("https://example.test/auth").await;
+        append_capped(
+            &mut login_slot().as_mut().unwrap().output,
+            format!("https://example.test/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A{port}%2Fcallback&state=active\n")
+                .as_bytes(),
+        );
+        let callback = |state| {
+            Some(Json(json!({
+                "text": format!("http://localhost:{port}/callback?code=browser-code&state={state}")
+            })))
+        };
+        assert_eq!(
+            login_input(callback("old")).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        let browser = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            use tokio::io::AsyncBufReadExt;
+            let mut stream = tokio::io::BufReader::new(stream);
+            let mut request = String::new();
+            stream.read_line(&mut request).await.unwrap();
+            assert_eq!(
+                request,
+                "GET /callback?code=browser-code&state=active HTTP/1.1\r\n"
+            );
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .await
+                .unwrap();
+        });
+        assert_eq!(
+            login_input(callback("active")).await.status(),
+            StatusCode::OK
+        );
+        browser.await.unwrap();
+        *login_slot() = None;
 
         // Failure: a nonzero exit is reported, not hidden.
         start_login(&bin, "fake", LOGIN_TIMEOUT).unwrap();

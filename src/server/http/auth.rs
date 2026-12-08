@@ -55,7 +55,7 @@ impl AuthContext {
         self.owner || self.role().can_control()
     }
 
-    fn is_admin(&self) -> bool {
+    pub(super) fn is_admin(&self) -> bool {
         self.owner || self.role().is_admin()
     }
 
@@ -274,7 +274,10 @@ pub(super) async fn pair_device(
         return err_status(StatusCode::UNAUTHORIZED, "invalid pairing code");
     }
     match state.devices.redeem_pairing_code(code, name) {
-        Ok(result) => ok(json!({ "ok": true, "token": result.token, "device": result.device })),
+        Ok(result) => {
+            super::bootstrap::broadcast_invalidate(&state.hub, &["devices"]);
+            ok(json!({ "ok": true, "token": result.token, "device": result.device }))
+        }
         Err(_) => err_status(StatusCode::UNAUTHORIZED, "invalid pairing code"),
     }
 }
@@ -304,27 +307,31 @@ pub(super) async fn issue_pairing_code(
     }
 }
 
+pub(super) fn device_summary(state: &AppState, context: &AuthContext) -> Option<Value> {
+    if let Some(id) = context.device_id() {
+        return state
+            .devices
+            .device(id)
+            .and_then(|device| serde_json::to_value(device).ok());
+    }
+    // Owner credentials are trusted desktop administration, not a paired
+    // phone. Return a redacted synthetic view for settings/health consumers.
+    Some(json!({
+        "id": "owner",
+        "name": "Owner",
+        "role": "admin",
+        "capabilities": DeviceRole::Admin.capabilities(),
+    }))
+}
+
 pub(super) async fn device_me(
     State(state): State<Arc<AppState>>,
     Extension(context): Extension<AuthContext>,
 ) -> Response {
-    if let Some(id) = context.device_id() {
-        return match state.devices.device(id) {
-            Some(device) => ok(json!({ "ok": true, "device": device })),
-            None => err_status(StatusCode::UNAUTHORIZED, "unauthorized"),
-        };
+    match device_summary(&state, &context) {
+        Some(device) => ok(json!({ "ok": true, "device": device })),
+        None => err_status(StatusCode::UNAUTHORIZED, "unauthorized"),
     }
-    // Owner credentials are trusted desktop administration, not a paired
-    // phone. Return a redacted synthetic view for settings/health consumers.
-    ok(json!({
-        "ok": true,
-        "device": {
-            "id": "owner",
-            "name": "Owner",
-            "role": "admin",
-            "capabilities": DeviceRole::Admin.capabilities(),
-        }
-    }))
 }
 
 pub(super) async fn list_devices(
@@ -350,7 +357,10 @@ pub(super) async fn revoke_device(
         return err_status(StatusCode::FORBIDDEN, "forbidden");
     }
     match state.devices.revoke(&device_id) {
-        Ok(true) => ok(json!({ "ok": true })),
+        Ok(true) => {
+            super::bootstrap::broadcast_invalidate(&state.hub, &["devices"]);
+            ok(json!({ "ok": true }))
+        }
         Ok(false) => err_status(StatusCode::NOT_FOUND, "device not found"),
         Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
     }
@@ -436,11 +446,14 @@ mod tests {
                     RequiredRole::Control
                 ));
             }
-            assert!(matches!(
-                required_role(path, &Method::POST),
-                RequiredRole::Admin
-            ));
+            for method in [Method::POST, Method::DELETE] {
+                assert!(matches!(required_role(path, &method), RequiredRole::Admin));
+            }
         }
+        assert!(matches!(
+            required_role("/api/omp/skills/content", &Method::GET),
+            RequiredRole::Control
+        ));
         for path in [
             "/api/omp/jobs",
             "/api/omp/jobs/logs",

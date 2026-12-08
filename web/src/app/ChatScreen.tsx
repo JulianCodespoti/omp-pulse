@@ -57,9 +57,8 @@ import {
 } from "../runtime/extension-feedback";
 import { OpenReveal } from "./chat/OpenReveal";
 import { ThumbNav } from "./chat/ThumbNav";
-import { ChatMessageRow, foldTurnWork, FoldedSteps, longTurnRuns, planStepFolds, SenderLine, summarizeTurns, TIMELINE_NAMES, turnHeads, useLiveWhileSheetOpen, type StepFolds, type TurnSummary, type WorkItem } from "./chat/TranscriptRows";
+import { ChatMessageRow, foldTurnWork, FoldedSteps, planStepFolds, SenderLine, summarizeTurns, TIMELINE_NAMES, turnHeads, useLiveWhileSheetOpen, type StepFolds, type TurnSummary, type WorkItem } from "./chat/TranscriptRows";
 import { EmptyChatHero } from "./chat/EmptyChatHero";
-import { TurnWorkChip } from "./chat/TurnWorkChip";
 import { TrackStrip } from "./chat/TrackStrip";
 import { ActiveAgentsPill } from "./chat/ActiveAgentsPill";
 import { CompactPill, useCompactOffer, useCompaction } from "./chat/CompactPill";
@@ -84,7 +83,7 @@ import { TranscriptMarkers } from "./parts/TranscriptMarkers";
 import { modelFallbackMarker } from "../domain/model-fallback";
 import { MessageParts } from "./parts/MessageParts";
 import { RefusalNote, RetryNotice, TranscriptActionsContext, type TranscriptActions } from "./parts/TurnNotices";
-import { SECTION_CALLS, WorkRun } from "./parts/WorkRail";
+import { TurnWorkFold, WorkFold } from "./parts/WorkFold";
 import { EditSummary } from "./parts/EditSummary";
 import { TurnFooter } from "./parts/TurnFooter";
 import { TurnModel } from "./parts/TurnModel";
@@ -104,11 +103,11 @@ import {
   requiresArgument,
   resolveDrill,
   PLAN_COMMAND,
-  isInternalCommandName,
+  normalizeRawCommands,
   type OmpCommand,
   type RpcAvailableSlashCommand,
 } from "./commands/command-registry";
-import { openPalette, usePaletteOpen, useProvideSlashCommands } from "./commands/palette";
+import { openPalette, usePaletteOpen, useProvideSlashCommands, type CommandSelection } from "./commands/palette";
 import { projectName } from "../domain/recent-projects";
 import type { CommandResult } from "./commands/CommandResultSheet";
 import { parseUsageReport } from "./commands/usage-report";
@@ -120,6 +119,7 @@ import {
   getCtxPercent,
   isOnLaptop,
   laptopOpenedText,
+  LAPTOP_OPEN_QUEUED,
   markInterruptionHandled,
   projectLabel,
   sessionInterruption,
@@ -177,6 +177,11 @@ const LazyGoalSheet = lazy(async () => {
   return { default: module.GoalSheet };
 });
 import { readPairingToken } from "../platform/browser-storage";
+import {
+  peekResource,
+  resourceKeys,
+  seedResource,
+} from "../runtime/resource-cache";
 import { getDraftNamespace, readDraft, restoredDraftText, seedDraft } from "./composer/use-draft";
 import { restoreWithdrawnDraft } from "./composer/withdrawn-draft";
 import { GoalChip } from "./chat/GoalChip";
@@ -197,6 +202,9 @@ import { getPerformance } from "@/platform/performance";
 // failure, terminated…). That is the one signal the child is gone, whatever
 // the turn state still says.
 const CHILD_DIED = "agent process ";
+const HANDOFF_CHILD_EXIT = "agent process terminated (session adopted by a terminal)";
+
+type LaptopOpenAttempt = { poll: AbortController; current: () => boolean };
 
 
 
@@ -252,27 +260,28 @@ interface RunHostProps {
   pendingAsk?: PendingAsk;
   onOtherQuestion: () => void;
   onAnswerSent: () => void;
-  /** The run's turn is long: its rail is sections even when the run alone is short. */
-  sectioned?: boolean;
 }
 
 /**
  * The live run at the transcript tail. The model's in-progress step joins it
- * here, so the thought streams once, in the timeline. Like StreamingMessage it
- * subscribes to the live message, so a streamed frame repaints only this run.
+ * here, so thoughts and tool calls stream once, in the timeline. Like
+ * StreamingMessage it subscribes to the live message, so a streamed frame
+ * repaints only this run.
  */
-const LiveRunSummary = memo(function LiveRunSummary({
+const LiveWorkFold = memo(function LiveWorkFold({
   store,
+  stretchKey,
   messages,
   liveMessageId,
   ...host
 }: RunHostProps & {
   store: OmpStoreApi;
+  stretchKey: string;
   messages: readonly UiMessage[];
   liveMessageId: string | null;
 }) {
   const live = useStoreValue(store, selectLiveRunMessage);
-  // The answer has begun: the group stops previewing and folds into its title (DeepSeek: no longer the latest block).
+  // The answer has begun: the work fold collapses cleanly to its summary row.
   const answering = useStoreValue(store, (s) => !!visibleStreamingMessage(s.messages, s.streamingMessage)?.text.trim());
   const steps = useMemo(() => {
     if (!live) return messages;
@@ -282,11 +291,12 @@ const LiveRunSummary = memo(function LiveRunSummary({
     return echoed ? messages : [...messages, live];
   }, [messages, live]);
   return (
-    <WorkRun
+    <WorkFold
+      stretchKey={stretchKey}
       messages={steps}
+      live={!answering}
       toolsLive
       latestThought
-      group={answering ? "done" : "live"}
       // Calls in the message being written are the ones that can be running.
       liveMessageId={live ? live.id : liveMessageId}
       {...host}
@@ -328,12 +338,21 @@ const StreamingMessage = memo(function StreamingMessage({
     ? (opensTurn ? <SenderLine model={streaming.model ?? previousModel} /> : null)
     : opensTurn && streaming.model && previousModel !== undefined && streaming.model !== previousModel ? <TurnModel model={streaming.model} /> : null;
   if (runMessages) {
-    // A step with nothing before it in this run opens the run's timeline itself.
+    // A step with nothing before it in this run opens the run's fold itself,
+    // using the same `run:<slot>` key the timeline run will receive on commit.
     return runHosted ? null : (
       <div data-testid="chat-message" className="min-w-0">
         {head}
         <div className={bubbles ? AGENT_THREAD : undefined}>
-          <WorkRun messages={runMessages} toolsLive latestThought group="live" liveMessageId={runMessages[0]!.id} {...host} />
+          <WorkFold
+            stretchKey={`run:${slotOf(runMessages[0]!)}`}
+            messages={runMessages}
+            live
+            toolsLive
+            latestThought
+            liveMessageId={runMessages[0]!.id}
+            {...host}
+          />
         </div>
       </div>
     );
@@ -422,115 +441,33 @@ function TranscriptContent({ className, ...props }: ConversationContentProps) {
   return <ConversationContent {...props} className={cn(className, "relative pb-[calc(var(--composer-height,7rem)+1rem)]")} />;
 }
 
-function normalizeRawCommands(list: unknown[]): RpcAvailableSlashCommand[] {
-  const out: RpcAvailableSlashCommand[] = [];
-  let hasSessionPin = false;
-  // First pass to detect if session pin exists for dedup (PARITY-12).
-  for (const entry of list) {
-    if (entry && typeof entry === "object") {
-      const rec = entry as Record<string, unknown>;
-      const n =
-        typeof rec.name === "string"
-          ? rec.name.replace(/^\/+/, "").toLowerCase()
-          : "";
-      if (n === "session") hasSessionPin = true;
-    }
-  }
-  for (const entry of list) {
-    if (typeof entry === "string") {
-      if (isInternalCommandName(entry)) continue;
-      if (entry.replace(/^\/+/, "").toLowerCase() === "pin" && hasSessionPin)
-        continue;
-      out.push({ name: entry, source: "builtin" });
-      continue;
-    }
-    if (entry && typeof entry === "object") {
-      const rec = entry as Record<string, unknown>;
-      const name = typeof rec.name === "string" ? rec.name : "";
-      if (!name || isInternalCommandName(name)) continue;
-      const lower = name.replace(/^\/+/, "").toLowerCase();
-      // PARITY-12: standalone /pin duplicates /session pin — hide the legacy alias.
-      if (lower === "pin" && hasSessionPin) continue;
-      out.push({
-        name,
-        aliases: Array.isArray(rec.aliases)
-          ? (rec.aliases as unknown[]).filter(
-            (a): a is string => typeof a === "string",
-          )
-          : undefined,
-        description:
-          typeof rec.description === "string" ? rec.description : undefined,
-        input:
-          rec.input &&
-            typeof rec.input === "object" &&
-            typeof (rec.input as Record<string, unknown>).hint === "string"
-            ? { hint: (rec.input as Record<string, unknown>).hint as string }
-            : undefined,
-        subcommands: Array.isArray(rec.subcommands)
-          ? (rec.subcommands as unknown[])
-            .map(
-              (
-                s,
-              ): {
-                name: string;
-                description?: string;
-                usage?: string;
-              } | null => {
-                if (!s || typeof s !== "object") return null;
-                const sr = s as Record<string, unknown>;
-                const sn = typeof sr.name === "string" ? sr.name : "";
-                if (!sn) return null;
-                return {
-                  name: sn,
-                  description:
-                    typeof sr.description === "string"
-                      ? sr.description
-                      : undefined,
-                  usage: typeof sr.usage === "string" ? sr.usage : undefined,
-                };
-              },
-            )
-            .filter(
-              (
-                x,
-              ): x is {
-                name: string;
-                description?: string;
-                usage?: string;
-              } => x !== null,
-            )
-          : undefined,
-        source: typeof rec.source === "string" ? rec.source : "builtin",
-      });
-    }
-  }
-  return out;
-}
-
 // Memoized: App re-renders on every drawer state change (opening the sessions
 // drawer by swipe), and re-rendering the whole chat inside that touchmove froze
 // the drag for ~190ms at 4x CPU (measured) before the panel could move.
 export const ChatScreen = memo(function ChatScreen({
   controller,
   onBack,
+  takeStartedCommand,
 }: {
   controller: OmpSessionController;
   onBack: () => void;
+  takeStartedCommand?: (sessionPath: string) => CommandSelection | null;
 }) {
   const store = controller.getStore();
   const chatVisit = useRef(0);
   const navigationRequest = useRef(0);
+  const laptopOpenRequest = useRef<LaptopOpenAttempt | null>(null);
   useLayoutEffect(() => {
-    let path = store.getState().sessionPath;
-    const unsubscribe = store.subscribe(() => {
-      const next = store.getState().sessionPath;
-      if (next !== path) {
-        path = next;
+    const unsubscribe = store.subscribe((state, previous) => {
+      if (state.sessionPath !== previous.sessionPath || state.openGeneration !== previous.openGeneration) {
         chatVisit.current++;
+        laptopOpenRequest.current?.poll.abort();
       }
     });
     return () => {
       chatVisit.current++;
+      laptopOpenRequest.current?.poll.abort();
+      laptopOpenRequest.current = null;
       unsubscribe();
     };
   }, [store]);
@@ -697,7 +634,7 @@ export const ChatScreen = memo(function ChatScreen({
   const compactOffer = useCompactOffer(store, sessionPath, agentWorking || compaction.phase !== null);
   const autoRetry = useStoreValue(store, (state) => state.autoRetry);
   const backgroundWork = useStoreValue(store, selectBackgroundWork);
-  const activeAgentCount = useStoreValue(store, (s) => selectActiveAgentCount(s, s.sessionPath ?? ""));
+  const activeAgentCount = useStoreValue(store, (s) => selectActiveAgentCount(s, s.sessionPath ?? "") ?? 0);
   const openAgentsTab = useCallback(() => openWorkspace("agents"), []);
   const retryCancellable = useStoreValue(store, (state) => canCancelRetry(selectSessionAuthority(state, state.sessionPath ?? "")?.owner.kind));
   const cancelRetry = useCallback(async () => {
@@ -856,18 +793,15 @@ export const ChatScreen = memo(function ChatScreen({
   const [hasExtensionDialog, setHasExtensionDialog] = useState(false);
   const hasNativeRequest = useStoreValue(store, (s) => s.extensionDialogs.pending.length > 0);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
-  const [openingOnLaptop, setOpeningOnLaptop] = useState(false);
+  const [laptopOpenAttempt, setLaptopOpenAttempt] = useState<LaptopOpenAttempt | null>(null);
+  const openingOnLaptop = laptopOpenAttempt?.current() === true;
   const [dismissedBackgroundWork, setDismissedBackgroundWork] = useState<string | null>(null);
   useEffect(() => {
     if (agentWorking || !backgroundWork) setDismissedBackgroundWork(null);
   }, [agentWorking, backgroundWork, sessionPath]);
   const [closeOnLaptopOpen, setCloseOnLaptopOpen] = useState(false);
   const [closedOnLaptop, setClosedOnLaptop] = useState<string | null>(null);
-  // The move is answered once omp is up on your computer, but this screen's
-  // listing is served stale-while-revalidate and nothing nudges it in a chat
-  // (measured: still "not on the laptop" 8 s later), so "Open on computer"
-  // stayed offered for a conversation already there. Trust the move until
-  // the listing agrees.
+  // The session listing can still describe the old owner after a successful move.
   const [movedToLaptop, setMovedToLaptop] = useState<string | null>(null);
   const paletteOpen = usePaletteOpen();
   const [slashOpen, setSlashOpen] = useState(false);
@@ -879,6 +813,70 @@ export const ChatScreen = memo(function ChatScreen({
     usage?: string;
   } | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+
+  // Idle speculative warmup for the active chat: populate root Files, Changes
+  // (in max mode) and the model catalogue into L1 RAM while the user reads, so
+  // tapping Workspace or the model pill paints at 0 ms with zero skeletons.
+  useEffect(() => {
+    if (!sessionPath) return;
+    const perf = getPerformance();
+    if (perf.level === "saver") return;
+    const token = readPairingToken();
+    if (!token) return;
+    const controller = new AbortController();
+    const run = () => {
+      if (controller.signal.aborted) return;
+      const api = new DaemonApi(token);
+      if (!peekResource(token, resourceKeys.files(sessionPath, ""))) {
+        const qs = new URLSearchParams({ session: sessionPath });
+        void api
+          .fetchJson<{ ok: boolean; cwd?: string; entries?: unknown[] }>(`/api/files?${qs}`, {
+            signal: controller.signal,
+          })
+          .then((body) => {
+            if (!controller.signal.aborted && Array.isArray(body.entries)) {
+              seedResource(token, resourceKeys.files(sessionPath, ""), {
+                cwd: typeof body.cwd === "string" ? body.cwd : "",
+                entries: body.entries,
+              });
+            }
+          })
+          .catch(() => undefined);
+      }
+      if (perf.level === "max" && !peekResource(token, resourceKeys.changes(sessionPath))) {
+        void api
+          .getChanges(sessionPath, controller.signal)
+          .then((data) => {
+            if (!controller.signal.aborted) {
+              seedResource(token, resourceKeys.changes(sessionPath), data);
+            }
+          })
+          .catch(() => undefined);
+      }
+      if (!peekResource(token, resourceKeys.models())) {
+        void api
+          .getAvailableModels(sessionPath, controller.signal)
+          .then((models) => {
+            if (!controller.signal.aborted && models.length > 0) {
+              seedResource(token, resourceKeys.models(), models, { persist: true });
+            }
+          })
+          .catch(() => undefined);
+      }
+    };
+    if (typeof window.requestIdleCallback === "function") {
+      const id = window.requestIdleCallback(run, { timeout: 2500 });
+      return () => {
+        window.cancelIdleCallback(id);
+        controller.abort();
+      };
+    }
+    const id = window.setTimeout(run, 800);
+    return () => {
+      window.clearTimeout(id);
+      controller.abort();
+    };
+  }, [sessionPath]);
   // Each conversation's transcript stays hidden until its opening has settled (OpenReveal).
   const revealKey = `${sessionPath ?? "none"}:${openGeneration}`;
   const [revealedState, setRevealedState] = useState<{ key: string; fade: boolean } | null>(null);
@@ -1055,11 +1053,9 @@ export const ChatScreen = memo(function ChatScreen({
   useEffect(() => {
     if (error === null) setDismissedError(null);
   }, [error]);
-  // "Open on computer" stops the phone's own agent for this conversation first,
-  // and its exit notice arrives while omp is still booting on your computer. It
-  // is the move working, so it stays hidden until the move settles: success
-  // clears it, a failed move leaves it (the phone agent really did stop).
-  const handoffNotice = openingOnLaptop && error?.startsWith(CHILD_DIED) === true;
+  // Older daemons report the deliberate retirement as an error. Suppress only
+  // that notice, only during the originating visit; a real child crash still shows.
+  const handoffNotice = openingOnLaptop && error === HANDOFF_CHILD_EXIT;
   // A dead child outranks whatever turn state was last reported: no footer
   // or strip may go on saying the agent is working.
   const childDied = !handoffNotice && error !== null && (error.startsWith(CHILD_DIED) || error.includes(`(${CHILD_DIED}terminated)`));
@@ -1283,37 +1279,45 @@ export const ChatScreen = memo(function ChatScreen({
       showErrorToast(e);
     }
   }, [controller, interruption, sessionPath]);
-  const onLaptop = summary
-    ? closedOnLaptop === summary.path
-      ? false
-      : isOnLaptop(summary) || movedToLaptop === summary.path
-    : true;
+  const reportedOnLaptop = ownerKind === undefined
+    ? summary !== null && isOnLaptop(summary)
+    : ownerKind === "bridge" || ownerKind === "foreign";
+  const onLaptop = sessionPath !== null && closedOnLaptop !== sessionPath &&
+    (reportedOnLaptop || movedToLaptop === sessionPath);
   useEffect(() => {
-    if (summary && movedToLaptop === summary.path && isOnLaptop(summary)) setMovedToLaptop(null);
-  }, [summary, movedToLaptop]);
+    if (movedToLaptop === sessionPath && reportedOnLaptop) setMovedToLaptop(null);
+  }, [sessionPath, movedToLaptop, reportedOnLaptop]);
   useEffect(() => {
-    if (summary && closedOnLaptop === summary.path && !isOnLaptop(summary)) setClosedOnLaptop(null);
-  }, [summary, closedOnLaptop]);
+    if (closedOnLaptop === sessionPath && (summary || ownerKind) && !reportedOnLaptop) setClosedOnLaptop(null);
+  }, [sessionPath, summary, ownerKind, closedOnLaptop, reportedOnLaptop]);
 
   const openOnLaptop = useCallback(async () => {
-    if (!sessionPath) return;
-    setOpeningOnLaptop(true);
+    if (!sessionPath || store.getState().sessionPath !== sessionPath || laptopOpenRequest.current?.current()) return;
+    laptopOpenRequest.current?.poll.abort();
+    const current = captureVisit();
+    const request = { poll: new AbortController(), current };
+    laptopOpenRequest.current = request;
+    setLaptopOpenAttempt(request);
     try {
-      const opened = await new DaemonApi(readPairingToken()).openOnLaptop(sessionPath);
-      // The move stops the phone's own agent for this conversation, and its
-      // exit notice ("agent process terminated (session adopted by a
-      // terminal)") lands in the chat as an error. It is the requested
-      // outcome, not a failure.
-      if (store.getState().error?.startsWith(CHILD_DIED)) store.getState().setError(null);
-      showToast(laptopOpenedText(opened));
+      const opened = await new DaemonApi(readPairingToken()).openOnLaptop(sessionPath, {
+        signal: request.poll.signal,
+        onQueued: () => { if (current()) showToast(LAPTOP_OPEN_QUEUED); },
+      });
+      if (!current()) return;
+      if (store.getState().error === HANDOFF_CHILD_EXIT) store.getState().setError(null);
+      showToast(laptopOpenedText(opened), "success");
+      setClosedOnLaptop(null);
       setMovedToLaptop(sessionPath);
       void controller.loadSessions().catch(() => undefined);
     } catch (e: unknown) {
-      showErrorToast(e);
+      if (current()) showErrorToast(e);
     } finally {
-      setOpeningOnLaptop(false);
+      if (laptopOpenRequest.current === request) {
+        laptopOpenRequest.current = null;
+        setLaptopOpenAttempt(null);
+      }
     }
-  }, [sessionPath, store, controller]);
+  }, [sessionPath, store, controller, captureVisit]);
 
   const live = useMemo(() => {
     const model = summary
@@ -1975,6 +1979,12 @@ export const ChatScreen = memo(function ChatScreen({
       openCompact, agentWorking, sendMode, canQueue, canStopAndFork, requestStopAndFork,
       forkConversation, runPrintingCommand],
   );
+  useEffect(() => {
+    if (!sessionPath) return;
+    const selection = takeStartedCommand?.(sessionPath);
+    if (selection) void handlePaletteRun(selection.command, selection.subcommand);
+  }, [sessionPath, takeStartedCommand, handlePaletteRun]);
+
   // The ⋯ menu and the composer's context ring open the same Usage surface as /usage.
   const openUsage = (): void => void handlePaletteRun(classifyCommand({ name: "usage", source: "builtin" }));
 
@@ -2109,7 +2119,6 @@ export const ChatScreen = memo(function ChatScreen({
     },
     [timeline, turnSummaries, foldLive, filePendingAsk],
   );
-  const longRuns = useMemo(() => longTurnRuns(timeline, SECTION_CALLS), [timeline]);
   // The newest turn's footer: inline after its last item, unless that turn
   // is still open. A user message after it means the open turn is a new one
   // with nothing to show yet.
@@ -2174,31 +2183,27 @@ export const ChatScreen = memo(function ChatScreen({
     );
   };
 
-  // grouped: a run still in the flow (not folded into a settled group) draws as its own work group.
   const renderRun = useCallback(
-    (item: Pick<Extract<WorkItem, { kind: "run" }>, "messages" | "continued" | "reply">, expanded = false, sectioned = false, grouped = false) => (
-      <WorkRun
-        group={grouped ? (liveEdge && item.messages.at(-1)?.id === lastAssistantId ? "live" : "done") : undefined}
-        messages={item.messages}
-        sessionPath={sessionPath}
-        toolsLive={liveEdge && item.messages.at(-1)?.id === lastAssistantId}
-        latestThought={latestThoughtId !== null && item.messages.some((message) => message.id === latestThoughtId)}
-        continued={item.continued}
-        reply={item.reply}
-        liveMessageId={lastAssistantId}
-        pendingAsk={filePendingAsk}
-        onOtherQuestion={openQuestionSheet}
-        onAnswerSent={refreshQuestions}
-        defaultExpanded={expanded}
-        sectioned={sectioned}
-      />
-    ),
+    (item: Pick<Extract<WorkItem, { kind: "run" }>, "key" | "messages" | "continued" | "reply">) => {
+      const isLiveTail = liveEdge && item.messages.at(-1)?.id === lastAssistantId;
+      return (
+        <WorkFold
+          stretchKey={item.key}
+          messages={item.messages}
+          live={isLiveTail}
+          toolsLive={isLiveTail}
+          latestThought={latestThoughtId !== null && item.messages.some((message) => message.id === latestThoughtId)}
+          continued={item.continued}
+          reply={item.reply}
+          liveMessageId={lastAssistantId}
+          sessionPath={sessionPath}
+          pendingAsk={filePendingAsk}
+          onOtherQuestion={openQuestionSheet}
+          onAnswerSent={refreshQuestions}
+        />
+      );
+    },
     [liveEdge, lastAssistantId, sessionPath, latestThoughtId, filePendingAsk, openQuestionSheet, refreshQuestions],
-  );
-  // The turn-work sheet: every run open, edits as in the flow. Stable identity keeps `memo(TurnWorkChip)` effective.
-  const renderWork = useCallback(
-    (item: WorkItem, sectioned: boolean) => (item.kind === "edits" ? <EditSummary messages={item.messages} /> : renderRun(item, true, sectioned)),
-    [renderRun],
   );
 
   // The composer's Send path for this conversation. Extracted so a plugin's
@@ -2313,13 +2318,13 @@ export const ChatScreen = memo(function ChatScreen({
       ref={shellRef}
       tabIndex={-1}
     >
-      {sessionPath && summary ? (
+      {sessionPath ? (
         <CloseOnLaptopDialog
           open={closeOnLaptopOpen}
           onOpenChange={setCloseOnLaptopOpen}
           sessionPath={sessionPath}
-          title={sessionTitle(summary)}
-          project={projectLabel(summary)}
+          title={summary ? sessionTitle(summary) : "Conversation"}
+          project={summary ? projectLabel(summary) : null}
           onClosed={() => {
             setClosedOnLaptop(sessionPath);
             setMovedToLaptop(null);
@@ -2350,10 +2355,10 @@ export const ChatScreen = memo(function ChatScreen({
             onRename={handleRename}
             onOpenModelPicker={() => setModelPickerOpen(true)}
             onOpenSessionSettings={openSessionSettings}
-            onOpenOnComputer={onLaptop || isPhoneMode() ? undefined : () => void openOnLaptop()}
-            openOnComputerDisabled={openingOnLaptop || agentWorking}
-            onCloseOnComputer={onLaptop && summary ? () => setCloseOnLaptopOpen(true) : undefined}
-            closeOnComputerDisabled={agentWorking}
+            onOpenOnComputer={sessionPath && !isPhoneMode() ? () => void openOnLaptop() : undefined}
+            openOnComputerDisabled={openingOnLaptop}
+            onCloseOnComputer={onLaptop ? () => setCloseOnLaptopOpen(true) : undefined}
+            closeOnComputerDisabled={agentWorking || openingOnLaptop}
             onReload={() => void controller.reloadHistory()}
             modelLabel={(() => {
               // The held state names the model first; the listing row covers a cold open.
@@ -2504,14 +2509,22 @@ export const ChatScreen = memo(function ChatScreen({
                     const preStepsHere = preWorkSteps.get(index);
                     const preSteps = preStepsHere ? (
                       <div className={cn("mb-2", bubbles && AGENT_THREAD)}>
-                        <TurnWorkChip work={preStepsHere} render={renderWork} sessionPath={sessionPath} />
+                        <TurnWorkFold
+                          work={preStepsHere}
+                          sessionPath={sessionPath}
+                          latestThought={latestThoughtId !== null && preStepsHere.items.some((w) => w.messages.some((m) => m.id === latestThoughtId))}
+                        />
                       </div>
                     ) : null;
                     const stepsHere = workSteps.get(index);
                     // A group after a message's text sits below it; a run's group stands in the run's place.
                     const steps = stepsHere ? (
                       <div className={cn(item.kind === "message" && "mt-2", bubbles && AGENT_THREAD)}>
-                        <TurnWorkChip work={stepsHere} render={renderWork} sessionPath={sessionPath} />
+                        <TurnWorkFold
+                          work={stepsHere}
+                          sessionPath={sessionPath}
+                          latestThought={latestThoughtId !== null && stepsHere.items.some((w) => w.messages.some((m) => m.id === latestThoughtId))}
+                        />
                       </div>
                     ) : null;
                     const row = item.kind === "message" ? (
@@ -2551,17 +2564,17 @@ export const ChatScreen = memo(function ChatScreen({
                           {head}
                           <div className={bubbles ? AGENT_THREAD : undefined}>
                             {item.key === liveRunKey ? (
-                              <LiveRunSummary
+                              <LiveWorkFold
                                 store={store}
+                                stretchKey={item.key}
                                 messages={item.messages}
                                 sessionPath={sessionPath}
                                 liveMessageId={lastAssistantId}
                                 pendingAsk={filePendingAsk}
                                 onOtherQuestion={openQuestionSheet}
                                 onAnswerSent={refreshQuestions}
-                                sectioned={longRuns.has(item.key)}
                               />
-                            ) : renderRun(item, false, longRuns.has(item.key), true)}
+                            ) : renderRun(item)}
                           </div>
                         </div>
                       )
@@ -2640,17 +2653,16 @@ export const ChatScreen = memo(function ChatScreen({
                     </div>
                   ) : null}
 
-                  {tailLive && liveTurn ? (
-                    // The live turn's footer closes the transcript: the step being
-                    // run and the clock sit where the eye already waits.
+                  {tailLive && liveTurn && (liveRunKey === null || liveTurn.action !== undefined) ? (
+                    // When a live WorkFold is already speaking above, don't duplicate
+                    // a second live timer/status line underneath (unless a retry action
+                    // needs its Cancel button).
                     <div style={{ marginTop: scaledGap(tailIsUser && !streamingVisible && !provisional ? 16 : TURN_FOOTER_GAP) }}>
                       <TurnFooter
                         running
                         startedAt={liveTurn.startedAt}
                         currentStep={liveTurn.currentStep}
-                        // The live work group's title is the one voice for the step (DeepSeek has no
-                        // second status line); a retry's wait and its Cancel still speak here.
-                        stepShown={liveTurn.state === "running"}
+                        stepShown={liveRunKey !== null && liveTurn.state === "running"}
                         action={liveTurn.action}
                         activityAt={liveTurn.activityAt}
                       />

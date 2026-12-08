@@ -6,7 +6,9 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
+import { readPairingToken } from "../platform/browser-storage";
 import { parseProviders, type OmpLocalBridge } from "../platform/local-mode";
+import { peekResource, resourceKeys, seedResource } from "../runtime/resource-cache";
 import type { DaemonApi, ProviderLoginState } from "../runtime/rpc-client";
 import { startVisibleInterval } from "../runtime/visible-interval";
 import { BecomeAdmin } from "./device-roles";
@@ -148,6 +150,18 @@ export function parseSignInPrompt(output: string): { url: string | null; code: s
   return { url, code };
 }
 
+function hasLoopbackCallback(url: string): boolean {
+  const authorization = new URL(url);
+  const redirect = authorization.searchParams.get("redirect_uri");
+  if (!redirect || !authorization.searchParams.get("state")) return false;
+  try {
+    const target = new URL(redirect);
+    return target.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(target.hostname);
+  } catch {
+    return false;
+  }
+}
+
 interface Login {
   id: string;
   state: SignInState;
@@ -194,6 +208,7 @@ export function ProviderSignIn({
   onSignedIn,
   onStatus,
   onChooseModel,
+  openLoopback,
 }: {
   /** Must be referentially stable: a new one lists providers again. */
   transport: SignInTransport;
@@ -213,8 +228,14 @@ export function ProviderSignIn({
   onStatus?: (signedIn: boolean) => void;
   /** Offers "Choose a model" in the success notice. */
   onChooseModel?: () => void;
+  /** The Android shell relays callbacks when omp is running on a paired computer. */
+  openLoopback?: (url: string) => string;
 }): JSX.Element {
-  const [listed, setListed] = useState<{ providers: SignInProvider[]; error: string | null } | null>(null);
+  const [listed, setListed] = useState<{ providers: SignInProvider[]; error: string | null } | null>(() => {
+    if (!canManage) return null;
+    const cached = peekResource<SignInProvider[]>(readPairingToken(), resourceKeys.providers())?.data;
+    return cached && cached.length > 0 ? { providers: cached, error: null } : null;
+  });
   const [attempt, setAttempt] = useState(0);
   const login = useSyncExternalStore(subscribeLogin, getSharedLogin, getSharedLogin);
   const [adding, setAdding] = useState(false);
@@ -234,7 +255,11 @@ export function ProviderSignIn({
     }
     let cancelled = false;
     void transport.list().then((result) => {
-      if (!cancelled) setListed(result);
+      if (cancelled) return;
+      if (result.providers.length > 0 && !result.error) {
+        seedResource(readPairingToken(), resourceKeys.providers(), result.providers, { persist: true });
+      }
+      setListed(result);
     });
     return () => {
       cancelled = true;
@@ -301,7 +326,10 @@ export function ProviderSignIn({
     if (vanished) setSharedLogin(null);
   }, [vanished]);
 
-  const succeeded = login && !login.state.running && login.state.exitCode === 0 ? login : null;
+  const finished = login && !login.state.running && login.state.exitCode !== null ? login : null;
+  // omp can exit with code 0 when its provider returns without storing anything.
+  const succeeded = finished?.state.exitCode === 0 && !/^No credentials were stored\b/m.test(finished.state.output)
+    ? finished : null;
   useEffect(() => {
     if (!succeeded || reported.has(succeeded)) return;
     reported.add(succeeded);
@@ -373,10 +401,11 @@ export function ProviderSignIn({
   if (login && login.state.running) {
     const output = login.state.output.trim();
     const { url, code } = parseSignInPrompt(output);
+    const useRelay = url !== null && openLoopback !== undefined && hasLoopbackCallback(url);
     const label = labelOf(login.id);
     return (
       <div className="flex min-w-0 flex-col gap-6" data-testid="provider-sign-in">
-        <RowGroup inset title={title} footer="Finish in your browser, then paste the code here if it asks.">
+        <RowGroup inset title={title} footer={useRelay ? "Approve the sign-in in your browser, then return to Pulse." : "Finish in your browser, then paste the code here if it asks."}>
           <Row
             leading={login.id ? <ProviderLogo provider={login.id} className="size-5" /> : <KeyRoundIcon aria-hidden />}
             title={label}
@@ -390,15 +419,22 @@ export function ProviderSignIn({
         </RowGroup>
         {error ? <Notice tone="danger" onDismiss={() => setError(null)}>{error}</Notice> : null}
         {url ? (
-          <a
-            href={url}
-            target="_blank"
-            rel="noopener noreferrer"
-            className={cn(buttonVariants({ variant: "primary" }), "pressable h-12 w-full rounded-lg")}
-            data-testid="provider-auth-link"
-          >
-            Open sign-in page
-          </a>
+          useRelay ? (
+            <Button variant="primary" className="pressable h-12 w-full rounded-lg" data-testid="provider-auth-link"
+              onClick={() => setError(openLoopback(url) || null)}>
+              Open sign-in page
+            </Button>
+          ) : (
+            <a
+              href={url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className={cn(buttonVariants({ variant: "primary" }), "pressable h-12 w-full rounded-lg")}
+              data-testid="provider-auth-link"
+            >
+              Open sign-in page
+            </a>
+          )
         ) : null}
         {code ? (
           <div className="flex min-w-0 flex-col items-center gap-1 rounded-lg bg-surface-1 px-4 py-4" data-testid="provider-device-code">
@@ -407,7 +443,7 @@ export function ProviderSignIn({
             <CopyButton text={code} label="Copy code" showLabel />
           </div>
         ) : null}
-        <form
+        {!useRelay ? <form
           className="flex min-w-0 flex-col gap-2"
           onSubmit={(event) => {
             event.preventDefault();
@@ -434,7 +470,7 @@ export function ProviderSignIn({
               Send
             </Button>
           </div>
-        </form>
+        </form> : null}
         {output ? (
           <pre
             className="max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-code text-muted-foreground [overflow-wrap:anywhere]"
@@ -447,7 +483,7 @@ export function ProviderSignIn({
     );
   }
 
-  const failed = login && login.state.exitCode !== null && login.state.exitCode !== 0 ? login : null;
+  const failed = succeeded ? null : finished;
   const addRow = (
     <RowGroup inset>
       <Row

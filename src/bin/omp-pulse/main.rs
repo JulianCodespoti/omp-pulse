@@ -681,6 +681,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     let state = Arc::new(AppState {
         cfg: cfg.clone(),
         children: Arc::clone(&children),
+        desktop_handoffs: Default::default(),
         session_states: Arc::clone(&session_states),
         commands: Arc::clone(&commands),
         devices: Arc::clone(&devices),
@@ -697,6 +698,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     omp_pulse::sessions::index::start_session_discovery(&state);
     let app = omp_pulse::server::http::router(Arc::clone(&state));
     omp_pulse::server::http::spawn_export_sweeper(&cfg.state_dir);
+    omp_pulse::server::http::spawn_admin_warmup(Arc::clone(&state));
 
     tokio::spawn(supervise_router(
         Arc::clone(&children),

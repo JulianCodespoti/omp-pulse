@@ -1,15 +1,16 @@
 //! Control/Admin HTTP boundary for omp settings, catalogue, jobs and MCP.
 //! Configuration changes go through omp's writers, never through session files.
 
-use super::{AppState, child_error, control, json_response, ok};
+use super::{AppState, bootstrap, child_error, control, json_response, ok};
 use crate::omp::admin::{
-    self, AdminError, Cli, Scope, agents as definitions, config as settings, jobs as units,
-    mcp as servers, plugins as installed, skills as discovered,
+    self, AdminError, Cli, Scope, agents as definitions,
+    cache::{self, CachedPayload, ResourceKind},
+    config as settings, jobs as units, mcp as servers, plugins as installed, skills as discovered,
 };
 use axum::{
     Json,
     extract::{FromRequest, FromRequestParts, Query, Request, State},
-    http::{StatusCode, request::Parts},
+    http::{HeaderMap, StatusCode, request::Parts},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
@@ -97,18 +98,122 @@ struct SettingsReply<'a> {
     settings: Vec<settings::Setting<'a>>,
 }
 
+async fn load_config(state: &AppState, cwd: Option<&Path>) -> admin::Result<CachedPayload> {
+    cache::get_or_load(
+        &state.cfg.state_dir,
+        ResourceKind::Config,
+        &state.cfg.omp_bin,
+        &state.cfg.home,
+        cwd,
+        || async {
+            let cli = Cli::new(&state.cfg.omp_bin);
+            let snapshot = settings::snapshot(&cli, cwd).await?;
+            let reply = SettingsReply {
+                ok: true,
+                settings: snapshot.settings().collect(),
+            };
+            cache::encode_json(&reply, "config list")
+        },
+    )
+    .await
+}
+
+async fn load_agents(state: &AppState, cwd: Option<&Path>) -> admin::Result<CachedPayload> {
+    cache::get_or_load(
+        &state.cfg.state_dir,
+        ResourceKind::Agents,
+        &state.cfg.omp_bin,
+        &state.cfg.home,
+        cwd,
+        || async {
+            let cli = Cli::new(&state.cfg.omp_bin);
+            let snapshot = settings::snapshot(&cli, cwd).await?;
+            let agent_dir = omp_agent_dir(state)?;
+            let binary = cli.binary()?;
+            let defs = definitions::definitions(&cli, &binary, &agent_dir, cwd, &snapshot).await?;
+            let reply = json!({
+                "ok": true,
+                "agents": defs.agents(&snapshot),
+                "roles": definitions::roles(&snapshot),
+            });
+            cache::encode_json(&reply, "agents list")
+        },
+    )
+    .await
+}
+
+async fn load_plugins(state: &AppState, cwd: Option<&Path>) -> admin::Result<CachedPayload> {
+    cache::get_or_load(
+        &state.cfg.state_dir,
+        ResourceKind::Plugins,
+        &state.cfg.omp_bin,
+        &state.cfg.home,
+        cwd,
+        || async {
+            let effective = cwd.unwrap_or(&state.cfg.home);
+            let plugins = installed::list(&Cli::new(&state.cfg.omp_bin), effective).await?;
+            let reply = json!({"ok": true, "plugins": plugins});
+            cache::encode_json(&reply, "plugin list")
+        },
+    )
+    .await
+}
+
+async fn load_skills(state: &AppState, cwd: Option<&Path>) -> admin::Result<CachedPayload> {
+    cache::get_or_load_watched(
+        &state.cfg.state_dir,
+        ResourceKind::Skills,
+        &state.cfg.omp_bin,
+        &state.cfg.home,
+        cwd,
+        || async {
+            let agent_dir = omp_agent_dir(state)?;
+            let (skills, watched) = discovered::list_watched(
+                &Cli::new(&state.cfg.omp_bin),
+                &state.cfg.home,
+                &agent_dir,
+                cwd,
+            )
+            .await?;
+            let reply = json!({"ok": true, "skills": skills});
+            Ok((cache::encode_json(&reply, "skill list")?, watched))
+        },
+    )
+    .await
+}
+
+/// Warm one global admin cache slot if not already fresh; returns true when
+/// newly populated so callers can broadcast an invalidation nudge.
+pub(super) async fn warm_global(state: &AppState, kind: ResourceKind) -> bool {
+    if cache::peek(
+        &state.cfg.state_dir,
+        kind,
+        &state.cfg.omp_bin,
+        &state.cfg.home,
+        None,
+    )
+    .is_some()
+    {
+        return false;
+    }
+    let result = match kind {
+        ResourceKind::Config => load_config(state, None).await,
+        ResourceKind::Agents => load_agents(state, None).await,
+        ResourceKind::Skills => load_skills(state, None).await,
+        ResourceKind::Plugins => load_plugins(state, None).await,
+        ResourceKind::Providers | ResourceKind::Models => return false,
+    };
+    result.is_ok()
+}
+
 pub(super) async fn config(
     State(state): State<Arc<AppState>>,
     Params(project): Params<Project>,
+    headers: HeaderMap,
 ) -> Reply {
     let cwd = project.resolve().await?;
-    let cli = Cli::new(&state.cfg.omp_bin);
-    let snapshot = settings::snapshot(&cli, cwd.as_deref()).await?;
-    Ok(Json(SettingsReply {
-        ok: true,
-        settings: snapshot.settings().collect(),
-    })
-    .into_response())
+    let payload = load_config(&state, cwd.as_deref()).await?;
+    Ok(bootstrap::cached_json_response(&headers, payload))
 }
 
 #[derive(Deserialize)]
@@ -142,6 +247,7 @@ pub(super) async fn write_config(
     if matches!(edit.scope, Scope::Project) && !spec.project_scope {
         return Err(AdminError::unsupported_project());
     }
+    let key = edit.change.key.clone();
     let change = edit.change.change()?;
     let cli = Cli::new(&state.cfg.omp_bin);
     let _permit = spec.lock().await?;
@@ -163,23 +269,31 @@ pub(super) async fn write_config(
     let setting = snapshot
         .setting(spec)
         .ok_or_else(|| AdminError::invalid("This version of omp does not expose the setting."))?;
+    cache::invalidate(ResourceKind::Config);
+    let mut scopes = vec![ResourceKind::Config.ws_scope()];
+    if matches!(
+        key.as_str(),
+        "modelRoles" | "task.agentModelOverrides" | "task.disabledAgents"
+    ) {
+        cache::invalidate(ResourceKind::Agents);
+        scopes.push(ResourceKind::Agents.ws_scope());
+    }
+    if key == "enabledModels" || key.starts_with("providers.") || key.starts_with("tier.") {
+        state.children.invalidate_models();
+        scopes.push(ResourceKind::Models.ws_scope());
+    }
+    bootstrap::broadcast_invalidate(&state.hub, &scopes);
     Ok(ok(json!({"ok": true, "setting": setting})))
 }
 
 pub(super) async fn agents(
     State(state): State<Arc<AppState>>,
     Params(project): Params<Project>,
+    headers: HeaderMap,
 ) -> Reply {
     let cwd = project.resolve().await?;
-    let cli = Cli::new(&state.cfg.omp_bin);
-    let snapshot = settings::snapshot(&cli, cwd.as_deref()).await?;
-    let agent_dir = omp_agent_dir(&state)?;
-    let binary = cli.binary()?;
-    let definitions =
-        definitions::definitions(&cli, &binary, &agent_dir, cwd.as_deref(), &snapshot).await?;
-    Ok(ok(
-        json!({"ok": true, "agents": definitions.agents(&snapshot), "roles": definitions::roles(&snapshot)}),
-    ))
+    let payload = load_agents(&state, cwd.as_deref()).await?;
+    Ok(bootstrap::cached_json_response(&headers, payload))
 }
 
 pub(super) async fn write_agent(
@@ -204,6 +318,15 @@ pub(super) async fn write_agent(
         .as_ref()
         .and_then(|defs| defs.selector_for(&edit.change.name));
     definitions::apply(&cli, edit.change, model).await?;
+    cache::invalidate(ResourceKind::Agents);
+    cache::invalidate(ResourceKind::Config);
+    bootstrap::broadcast_invalidate(
+        &state.hub,
+        &[
+            ResourceKind::Agents.ws_scope(),
+            ResourceKind::Config.ws_scope(),
+        ],
+    );
     Ok(saved())
 }
 
@@ -236,6 +359,15 @@ pub(super) async fn write_role(
             }
         }
     }
+    cache::invalidate(ResourceKind::Agents);
+    cache::invalidate(ResourceKind::Config);
+    bootstrap::broadcast_invalidate(
+        &state.hub,
+        &[
+            ResourceKind::Agents.ws_scope(),
+            ResourceKind::Config.ws_scope(),
+        ],
+    );
     Ok(saved())
 }
 
@@ -255,6 +387,7 @@ async fn write_project_roles(
 pub(super) async fn models(
     State(state): State<Arc<AppState>>,
     Params(project): Params<Project>,
+    headers: HeaderMap,
 ) -> Reply {
     let cwd = project.resolve().await?;
     let cwd = utf8_cwd(cwd.as_deref().unwrap_or(&state.cfg.home))?;
@@ -269,7 +402,10 @@ pub(super) async fn models(
         },
         Err(error) => return Ok(child_error(&admin::display_error(&error))),
     };
-    Ok(ok(json!({"ok": true, "models": models})))
+    Ok(bootstrap::etag_json_response(
+        &headers,
+        &json!({"ok": true, "models": models}),
+    ))
 }
 
 fn utf8_cwd(cwd: &Path) -> admin::Result<&str> {
@@ -288,11 +424,11 @@ fn saved() -> Response {
 pub(super) async fn plugins(
     State(state): State<Arc<AppState>>,
     Params(project): Params<Project>,
+    headers: HeaderMap,
 ) -> Reply {
     let cwd = project.resolve().await?;
-    let cwd = cwd.as_deref().unwrap_or(&state.cfg.home);
-    let plugins = installed::list(&Cli::new(&state.cfg.omp_bin), cwd).await?;
-    Ok(ok(json!({"ok": true, "plugins": plugins})))
+    let payload = load_plugins(&state, cwd.as_deref()).await?;
+    Ok(bootstrap::cached_json_response(&headers, payload))
 }
 
 #[derive(Deserialize)]
@@ -314,23 +450,28 @@ pub(super) async fn write_plugin(
         edit.change,
     )
     .await?;
+    cache::invalidate(ResourceKind::Plugins);
+    cache::invalidate(ResourceKind::Agents);
+    cache::invalidate(ResourceKind::Skills);
+    bootstrap::broadcast_invalidate(
+        &state.hub,
+        &[
+            ResourceKind::Plugins.ws_scope(),
+            ResourceKind::Agents.ws_scope(),
+            ResourceKind::Skills.ws_scope(),
+        ],
+    );
     Ok(saved())
 }
 
 pub(super) async fn skills(
     State(state): State<Arc<AppState>>,
     Params(project): Params<Project>,
+    headers: HeaderMap,
 ) -> Reply {
     let cwd = project.resolve().await?;
-    let agent_dir = omp_agent_dir(&state)?;
-    let skills = discovered::list(
-        &Cli::new(&state.cfg.omp_bin),
-        &state.cfg.home,
-        &agent_dir,
-        cwd.as_deref(),
-    )
-    .await?;
-    Ok(ok(json!({"ok": true, "skills": skills})))
+    let payload = load_skills(&state, cwd.as_deref()).await?;
+    Ok(bootstrap::cached_json_response(&headers, payload))
 }
 
 pub(super) async fn write_skill(
@@ -347,6 +488,56 @@ pub(super) async fn write_skill(
         edit.change,
     )
     .await?;
+    cache::invalidate(ResourceKind::Skills);
+    bootstrap::broadcast_invalidate(&state.hub, &[ResourceKind::Skills.ws_scope()]);
+    Ok(saved())
+}
+
+#[derive(Deserialize)]
+pub(super) struct SkillQuery {
+    name: String,
+    cwd: Option<PathBuf>,
+}
+
+pub(super) async fn skill_content(
+    State(state): State<Arc<AppState>>,
+    Params(query): Params<SkillQuery>,
+) -> Reply {
+    let cwd = admin::validated_cwd(query.cwd.as_deref()).await?;
+    let agent_dir = omp_agent_dir(&state)?;
+    let skill = discovered::read(
+        &Cli::new(&state.cfg.omp_bin),
+        &state.cfg.home,
+        &agent_dir,
+        cwd.as_deref(),
+        &query.name,
+    )
+    .await?;
+    Ok(ok(json!({"ok": true, "skill": skill})))
+}
+
+#[derive(Deserialize)]
+pub(super) struct SkillDelete {
+    name: String,
+    cwd: Option<PathBuf>,
+}
+
+pub(super) async fn delete_skill(
+    State(state): State<Arc<AppState>>,
+    Body(edit): Body<SkillDelete>,
+) -> Reply {
+    let cwd = admin::validated_cwd(edit.cwd.as_deref()).await?;
+    let agent_dir = omp_agent_dir(&state)?;
+    discovered::remove(
+        &Cli::new(&state.cfg.omp_bin),
+        &state.cfg.home,
+        &agent_dir,
+        cwd.as_deref(),
+        &edit.name,
+    )
+    .await?;
+    cache::invalidate(ResourceKind::Skills);
+    bootstrap::broadcast_invalidate(&state.hub, &[ResourceKind::Skills.ws_scope()]);
     Ok(saved())
 }
 

@@ -2,6 +2,7 @@
 //! settings, definitions and operational state Pulse's controls need.
 
 pub(crate) mod agents;
+pub(crate) mod cache;
 pub(crate) mod config;
 mod frontmatter;
 pub(crate) mod jobs;

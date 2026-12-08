@@ -10,8 +10,10 @@ import { ReceiptValidationError, RECEIPT_BINDING_CAPABILITY, validateBoundReceip
 import { acknowledgeNativeSave, usesNativeOutbox } from "./native-outbox";
 import { deliveryFailed } from "./receipt-outcome";
 import { CATALOGUE_READ_TIMEOUT_MS, fetchWithDeadline, readJsonResponse, readRequestSignal } from "./request";
+import { startVisibleInterval } from "./visible-interval";
 import { parsePlanModeReply, type PlanModeState } from "./plan-state";
 import { isJsonObject } from "../domain/protocol";
+import { isModelSpeed, readModelSpeedChoices } from "./api-types";
 /**
  * Typed daemon API client — dependency-free, framework-free.
  *
@@ -28,6 +30,9 @@ import type {
   FileEntry,
   FileWriteRequest,
   ModelInfo,
+  ModelSpeed,
+  ModelSpeedChange,
+  ModelSpeedState,
   PromptRequest,
   PromptResponse,
   ReceiptResponse,
@@ -63,6 +68,10 @@ import {
 // literal here to drift out of step with the daemon, Gradle or the deploy
 // manifest. `omp-session-controller.ts` reads the same define.
 const CLIENT_PROTOCOL_VERSION: number = import.meta.env.VITE_PROTOCOL_VERSION;
+
+const LAPTOP_OPEN_POLL_MS = 2_000;
+// The daemon waits up to two hours for idle; allow time to start the terminal.
+const LAPTOP_OPEN_WATCH_MS = 121 * 60_000;
 
 export interface PromptConfig {
   magicKeywords: Array<{ id: string; word: string; hue: [number, number] }>;
@@ -187,6 +196,22 @@ function isStringArray(value: unknown): value is string[] {
 export function reportedThinkingLevels(state: unknown): readonly string[] | undefined {
   if (!isJsonObject(state) || state.source === "file") return undefined;
   return isStringArray(state.thinkingLevels) ? state.thinkingLevels : undefined;
+}
+
+function parseModelSpeed(value: unknown): ModelSpeedState | undefined {
+  if (!isJsonObject(value)) return;
+  const { provider, modelId, configured, active, globalSlow } = value;
+  const choices = readModelSpeedChoices(value.choices);
+  if (typeof provider !== "string" || typeof modelId !== "string" ||
+    !choices ||
+    (configured !== null && !isModelSpeed(configured)) ||
+    (active !== null && (!isModelSpeed(active) || active !== configured || !choices.includes(active))) ||
+    (globalSlow !== undefined && typeof globalSlow !== "boolean")) return;
+  return { provider, modelId, choices, configured, active, globalSlow };
+}
+
+export function reportedModelSpeed(state: SessionState | undefined): ModelSpeedState | undefined {
+  return state?.source === "file" ? undefined : parseModelSpeed(state?.modelSpeed);
 }
 
 function parseModelPickerRow(row: unknown): ModelPickerRow {
@@ -402,6 +427,31 @@ export class DaemonApi {
     const headers = this.authHeaders(init);
     const res = await fetchWithDeadline(this.url(path), { ...init, headers }, readTimeoutMs);
     return this.readDaemonJson<T>(res, path);
+  }
+
+  /**
+   * Conditional GET with `If-None-Match`. Returns `{ status: "not-modified" }`
+   * on HTTP 304 without parsing any body, or `{ status: "ok", data, etag }` on
+   * HTTP 200. Preserves all typed daemon error handling (401, 403, ok:false).
+   */
+  public async fetchConditionalJson<T>(
+    path: string,
+    options: { etag?: string; signal?: AbortSignal | null; readTimeoutMs?: number } = {},
+  ): Promise<{ status: "not-modified"; etag?: string } | { status: "ok"; data: T; etag?: string }> {
+    const initHeaders = new Headers();
+    if (options.etag) initHeaders.set("If-None-Match", options.etag);
+    const headers = this.authHeaders({ headers: initHeaders });
+    const res = await fetchWithDeadline(
+      this.url(path),
+      { headers, signal: options.signal ?? null },
+      options.readTimeoutMs,
+    );
+    const responseEtag = res.headers?.get?.("ETag") ?? undefined;
+    if (res.status === 304) {
+      return { status: "not-modified", etag: responseEtag ?? options.etag };
+    }
+    const data = await this.readDaemonJson<T>(res, path);
+    return { status: "ok", data, etag: responseEtag };
   }
 
   /** The daemon's reply as JSON, with its error conventions turned into typed throws. */
@@ -1189,6 +1239,21 @@ export class DaemonApi {
     await this.rpc(sessionPath, "set_fast_mode", { enabled });
   }
 
+  /** Change speed on the exact model whose live owner supplied the choices. */
+  async setModelSpeed(
+    sessionPath: string,
+    { provider, modelId }: Pick<ModelSpeedState, "provider" | "modelId">,
+    change: ModelSpeedChange,
+  ): Promise<ModelSpeedState> {
+    const reply = await this.rpc<unknown>(sessionPath, "set_model_speed", { provider, modelId, ...change });
+    const actual = isJsonObject(reply) ? parseModelSpeed(reply.modelSpeed) : undefined;
+    if (!actual || actual.provider !== provider || actual.modelId !== modelId ||
+      ("speed" in change ? !actual.choices.includes(change.speed) || actual.configured !== change.speed : actual.globalSlow !== change.globalSlow)) {
+      throw new Error("The agent did not confirm the requested speed option.");
+    }
+    return actual;
+  }
+
   // ── User shell command abort ─────────────────────────────────────────
   /**
    * Cancel the session's running USER shell command (`/api/bash`, `!cmd`).
@@ -1271,6 +1336,17 @@ export class DaemonApi {
       commands?: { name: string; description?: string }[];
     }>(`/api/commands${qs}`);
     return Array.isArray(data.commands) ? data.commands : [];
+  }
+
+  /** Read project commands for a draft without creating or binding a session. */
+  async getProjectCommands(cwd: string, signal: AbortSignal): Promise<unknown[]> {
+    const data = await this.fetchJson<{ commands?: unknown }>(
+      `/api/commands?${new URLSearchParams({ cwd })}`,
+      { signal },
+      CATALOGUE_READ_TIMEOUT_MS,
+    );
+    if (!Array.isArray(data.commands)) throw new Error("The computer didn’t return a command list.");
+    return data.commands;
   }
 
   // ── File browser (session cwd) ───────────────────────────────────────
@@ -1522,15 +1598,46 @@ export class DaemonApi {
   }
 
   // ── Open on laptop (terminal handoff) ─────────────────────────────────
-  // POST /api/desktop/open  src/server/http.rs .route("/desktop/open", post(desktop_open))
-  //                     handler src/terminal/handoff.rs `Opened::to_json`; refusals are
-  //                     {ok:false, error:<sentence>, code} and throw here.
-  // Slow by nature: it waits for omp to boot in the new tab (~3 s measured).
-  async openOnLaptop(sessionPath: string): Promise<LaptopOpened> {
-    return this.fetchJson<LaptopOpened>("/api/desktop/open", {
+  /** Submit once. A queued request belongs to the daemon; the signal stops only status reads. */
+  async openOnLaptop(sessionPath: string, { signal, onQueued }: LaptopOpenWatch): Promise<LaptopOpened> {
+    const reply = await this.fetchJson<LaptopOpenReply>("/api/desktop/open", {
       method: "POST",
-      body: JSON.stringify({ sessionPath }),
+      body: JSON.stringify({ sessionPath, waitForIdle: true }),
     });
+    signal.throwIfAborted();
+    if (!("queued" in reply)) return reply;
+    onQueued();
+    signal.throwIfAborted();
+
+    const path = `/api/desktop/open?session=${encodeURIComponent(sessionPath)}`;
+    const expiresAt = Date.now() + LAPTOP_OPEN_WATCH_MS;
+    const { promise, resolve, reject } = Promise.withResolvers<LaptopOpened>();
+    let reading = false;
+    const finish = () => {
+      stop();
+      signal.removeEventListener("abort", abort);
+    };
+    const fail = (error: unknown) => { finish(); reject(error); };
+    const abort = () => fail(signal.reason);
+    const stop = startVisibleInterval(async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        const status = await this.fetchJson<LaptopOpenReply>(path, { signal, cache: "no-store" });
+        if (!("queued" in status)) {
+          finish();
+          resolve(status);
+        } else if (Date.now() >= expiresAt) {
+          fail(new Error("Could not confirm that this chat opened. Check your computer for the result."));
+        }
+      } catch (error) {
+        fail(error);
+      } finally {
+        reading = false;
+      }
+    }, LAPTOP_OPEN_POLL_MS, { tickOnShow: true });
+    signal.addEventListener("abort", abort, { once: true });
+    return promise;
   }
   // Close only the verified laptop omp owner; refusals stay typed for the
   // confirmation dialog, while HTTP errors are surfaced by fetchJson.
@@ -1837,8 +1944,8 @@ export interface StartSessionOptions {
   cwd: string;
   /** Resume a failed first-message attempt without creating another session. */
   sessionPath?: string;
-  /** Applied before the first prompt; omit to keep the computer's default model. */
-  model?: { provider: string; id: string };
+  /** Omit the model or its speed to inherit that setting from omp. */
+  model?: { provider: string; id: string; speed?: ModelSpeed };
   /** With `model`: applied and verified together. Alone: `set_thinking_level`. */
   thinkingLevel?: string;
   /** First message; omit to only create (and configure) the session. */
@@ -1873,11 +1980,10 @@ export class StartSessionError extends Error {
 }
 
 /**
- * New session from the composer: create in `cwd`, apply model/thinking, then
- * send the first message. Chained over the existing endpoints because the
- * daemon keeps the child that `/api/new` booted registered under the new
- * session path, so `set_model` and the prompt land on that same process —
- * the order the session settings sheet already relies on after "New session".
+ * New session from the composer: create in `cwd`, apply model/thinking and
+ * any deliberate speed, then send the first message. The daemon keeps the
+ * child that `/api/new` booted registered under the new path so these
+ * requests land on the same process.
  * Settings go first so the first turn runs on the chosen model. The prompt
  * goes through the durable outbox like every secondary send surface.
  */
@@ -1887,7 +1993,9 @@ export async function startSession(options: StartSessionOptions): Promise<StartS
   const sessionPath = options.sessionPath ?? (await api.newSession(options.cwd)).sessionPath;
   try {
     if (options.model) {
-      await api.setModel(sessionPath, options.model.provider, options.model.id, options.thinkingLevel);
+      const { provider, id, speed } = options.model;
+      await api.setModel(sessionPath, provider, id, options.thinkingLevel);
+      if (speed !== undefined) await api.setModelSpeed(sessionPath, { provider, modelId: id }, { speed });
     } else if (options.thinkingLevel !== undefined) {
       await api.setThinkingLevel(sessionPath, options.thinkingLevel);
     }
@@ -1920,7 +2028,12 @@ export interface LaptopOpened {
   ready: boolean;
   /** The laptop's extension connected back, so sends go through the laptop. */
   bridged: boolean;
+  /** An existing Tern tab was shown instead of starting omp. */
+  reused?: true;
 }
+
+type LaptopOpenReply = LaptopOpened | { ok: true; queued: true };
+type LaptopOpenWatch = { signal: AbortSignal; onQueued: () => void };
 
 /** Which question of a multi-question `ask` an answer is for. */
 export interface AskPosition {

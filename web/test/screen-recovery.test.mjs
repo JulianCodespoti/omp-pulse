@@ -103,6 +103,16 @@ window.fixture={act,readDraft,getNewSessionDraft,registerDraftAttachmentFlusher,
 async function fixture(t, { paired = true, failed = [], held = [], entry = false, firstRun = false, panel = false, crash = false, preloaded = false, link = false } = {}) {
   const dom = createDomFixture(code), w = dom.window, f = w.fixture;
   const offline = new Set(failed), attempts = [], idle = [], pending = new Map(), reloads = [];
+  // The idle pass also refreshes the resource cache from /api/bootstrap.
+  // Answer that one read (as an older daemon would) so the fixture still
+  // proves the app attempts no other network access.
+  const blockedFetch = w.fetch, bootstraps = [];
+  w.fetch = (input, init) => {
+    const path = new URL(String(input?.url ?? input), 'http://synthetic').pathname;
+    if (path !== '/api/bootstrap') return blockedFetch(input, init);
+    bootstraps.push(path);
+    return Promise.resolve(new Response('{}', { status: 404, headers: { 'Content-Type': 'application/json' } }));
+  };
   w.importScreen = (name, load) => {
     attempts.push(name);
     if (held.includes(name)) return new Promise((resolve, reject) => pending.set(name, { resolve: () => resolve(load()), reject }));

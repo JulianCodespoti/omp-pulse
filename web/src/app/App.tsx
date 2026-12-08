@@ -33,6 +33,8 @@ import {
 import { onSpeechFailure, stopSpeaking } from "../platform/speech";
 import { OmpSessionController } from "../runtime/omp-session-controller";
 import { createOmpStore, selectSessionTurn } from "../runtime/omp-store";
+import { prewarmRecentTails } from "../runtime/offline-cache";
+import { hydrateFromBootstrap, hydrateResourceCacheFromDisk } from "../runtime/resource-cache";
 import { DaemonApi, sendPromptDurably } from "../runtime/rpc-client";
 import { launchTarget } from "../domain/launch-target";
 import { pluginPromptRefusal } from "../domain/composer-route";
@@ -50,7 +52,7 @@ import { activeTime, sessionTitle } from "./session-format";
 import { detectReplyReady, replyPreview, replyRow } from "./reply-ready";
 import type { ReplyWatch } from "./reply-ready";
 import { sessionStatus } from "./session-status";
-import { closePalette, usePaletteOpen } from "./commands/palette";
+import { closePalette, usePaletteOpen, type CommandSelection } from "./commands/palette";
 import { navigate } from "./nav/navigate";
 import { setOpenConversation } from "./nav/open-conversation";
 import {
@@ -167,6 +169,12 @@ export function App() {
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
   const pendingSwitch = useRef<{ controller: OmpSessionController; path: string } | null>(null);
+  const startedCommand = useRef<{ controller: OmpSessionController; path: string; selection: CommandSelection } | null>(null);
+  const takeStartedCommand = useCallback((path: string) => {
+    const pending = startedCommand.current;
+    startedCommand.current = null;
+    return pending?.controller === controller && pending.path === path ? pending.selection : null;
+  }, [controller]);
   const authRejected = useStoreValue(store, (state) => state.authRejected);
   const agentWorking = useStoreValue(store, (state) => state.sessionPath !== null && selectSessionTurn(state, state.sessionPath) !== "idle");
   const isStreaming = useStoreValue(
@@ -248,6 +256,27 @@ export function App() {
     };
   }, [nativeReady, store, token]);
 
+  // Single-RTT bootstrap hydration: restore L1 resource cache from IndexedDB
+  // immediately (zero network), then refresh `/api/bootstrap` once the first
+  // paint is idle (so cold boot bandwidth goes 100% to the active chat/list)
+  // and on app resume (ETag 304 when unchanged).
+  useEffect(() => {
+    if (!nativeReady || !token) return;
+    void hydrateResourceCacheFromDisk(token);
+    let lastResume = Date.now();
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      const now = Date.now();
+      if (now - lastResume < 15_000) return;
+      lastResume = now;
+      if (getPerformance().level !== "saver") {
+        void hydrateFromBootstrap(token).catch(() => undefined);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [nativeReady, token]);
+
   // The pushed screens are their own chunks. Fetch them while the phone is
   // idle so the push slides in a rendered screen, not a blank page that
   // fills in a frame later.
@@ -258,6 +287,13 @@ export function App() {
       void SettingsScreen.preload().catch(() => undefined);
       void NewSessionScreen.preload().catch(() => undefined);
       void importWorkspacePages().catch(() => undefined);
+      if (token && getPerformance().level !== "saver") {
+        void hydrateFromBootstrap(token).catch(() => undefined);
+      }
+      const recentPaths = store.getState().sessions.slice(0, 4).map((s) => s.path);
+      if (recentPaths.length > 0 && getPerformance().level !== "saver") {
+        void prewarmRecentTails(recentPaths).catch(() => undefined);
+      }
     };
     if (typeof window.requestIdleCallback === "function") {
       const id = window.requestIdleCallback(preload, { timeout: 4000 });
@@ -265,7 +301,7 @@ export function App() {
     }
     const id = window.setTimeout(preload, 1500);
     return () => window.clearTimeout(id);
-  }, [nativeReady]);
+  }, [nativeReady, store, token]);
 
   // Plugins: load and wire the host lazily after mount so cold boot never
   // parses the sandbox/worker runtime before first paint.
@@ -636,6 +672,7 @@ export function App() {
   // the drawer leaves the app, until the user opens the drawer themselves or
   // switches chat.
   const backFromChat = useCallback(() => {
+    startedCommand.current = null;
     // A boot link that Back just cancelled leaves a chat screen with nothing
     // open: there is no chat to keep under a drawer, so go home.
     if (store.getState().sessionPath === null) {
@@ -672,7 +709,7 @@ export function App() {
           "",
           window.location.pathname + window.location.search,
         );
-      } catch {}
+      } catch { }
       if (!nativeReady) { setScreen("home"); return; }
       if (screenRef.current !== "chat") return;
       backFromChat();
@@ -708,7 +745,7 @@ export function App() {
   // inside a chat it replaces the open conversation (the URL effect below
   // keeps the hash on it); from home it pushes a chat entry.
   const handleOpen = useCallback(
-    (path: string, entryId?: string) => {
+    (path: string, entryId?: string, selection?: CommandSelection) => {
       repairRestore.current = null;
       pendingSwitch.current = null;
       const fromChat = screenRef.current === "chat";
@@ -718,6 +755,7 @@ export function App() {
       // `beginSession` mutates the covered `ChatScreen` underneath before the
       // old snapshot is taken and renders into the outgoing scroller.
       navigate(fromChat ? "pop" : "push", () => {
+        startedCommand.current = selection ? { controller, path, selection } : null;
         void controller.openSession(path);
         resetPanels();
         setScreen("chat");
@@ -736,6 +774,9 @@ export function App() {
     },
     [controller],
   );
+  const handleStarted = useCallback((path: string, selection?: CommandSelection) => {
+    handleOpen(path, undefined, selection);
+  }, [handleOpen]);
 
   // Keep the URL on the conversation actually open. Switches made INSIDE a
   // chat (rewind/branch, fork, the session switcher) call openSession
@@ -743,6 +784,9 @@ export function App() {
   // (or the Android shell restoring the WebView) reopened the original
   // instead of the branch. replaceState, not push: Back still opens the drawer.
   const openPath = useStoreValue(store, (s) => s.sessionPath);
+  const openCwd = useStoreValue(store, (s) => (
+    s.sessions.find((session) => session.path === s.sessionPath)?.cwd || undefined
+  ));
   // Another chat re-arms Back opening the drawer.
   useEffect(() => {
     setLeftChatByBack(false);
@@ -1017,6 +1061,7 @@ export function App() {
         <SettingsScreen
           onClose={closeSettings}
           controller={controller}
+          activeCwd={openCwd}
           request={panels.settingsRequest}
           onRepairStart={beginRepair}
           onConnected={(credential, activeRepair = true) => {
@@ -1122,11 +1167,11 @@ export function App() {
               running push/pop already moves the whole screen; fading it too
               would dissolve the page as it slides. */}
           <ScreenActivityContext.Provider value={!covered}>
-          <div key="chat" ref={chatSurfaceRef} data-screen="chat" className={entrance} inert={chatInert}>
-            <NativeUpgradeBoundary key={`${pairingGeneration}:${openPath}`} token={token} sessionPath={openPath} onBack={handleBack}>
-              <ChatScreen controller={controller} onBack={handleBack} />
-            </NativeUpgradeBoundary>
-          </div>
+            <div key="chat" ref={chatSurfaceRef} data-screen="chat" className={entrance} inert={chatInert}>
+              <NativeUpgradeBoundary key={`${pairingGeneration}:${openPath}`} token={token} sessionPath={openPath} onBack={handleBack}>
+                <ChatScreen controller={controller} onBack={handleBack} takeStartedCommand={takeStartedCommand} />
+              </NativeUpgradeBoundary>
+            </div>
           </ScreenActivityContext.Provider>
         </ScreenBoundary>
         {switcher}
@@ -1139,11 +1184,11 @@ export function App() {
     <>
       <Notices />
       <ScreenActivityContext.Provider value={!covered}>
-      <div key="home" ref={homeSurfaceRef} data-screen="home" className={cn("h-dvh", entrance)} inert={homeInert}>
-        <ScreenBoundary title="New chat">
-          <NewSessionScreen key={pairingGeneration} controller={controller} onStarted={handleOpen} onOpenSession={handleOpen} />
-        </ScreenBoundary>
-      </div>
+        <div key="home" ref={homeSurfaceRef} data-screen="home" className={cn("h-dvh", entrance)} inert={homeInert}>
+          <ScreenBoundary title="New chat">
+            <NewSessionScreen key={pairingGeneration} controller={controller} onStarted={handleStarted} onOpenSession={handleOpen} />
+          </ScreenBoundary>
+        </div>
       </ScreenActivityContext.Provider>
       {switcher}
       {layers}

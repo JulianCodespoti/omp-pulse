@@ -34,6 +34,7 @@ import { isPhoneMode } from "@/platform/local-mode";
 import type { WorkspaceChangedFile, WorkspaceChangeStatus, WorkspaceChanges, WorkspaceUnmergedStatus } from "@/runtime/api-types";
 import { getOfflineQueueNamespace } from "@/runtime/offline-queue";
 import { readReviewNotes, removeReviewNote, saveReviewNote } from "@/runtime/review-notes";
+import { peekResource, resourceKeys, seedResource } from "@/runtime/resource-cache";
 import { selectSessionTurn } from "@/runtime/omp-store";
 import { DaemonApi, ForbiddenError } from "@/runtime/rpc-client";
 
@@ -175,13 +176,16 @@ function ChangedFile({
 
 export function ChangesTab({ sessionPath, active }: { sessionPath: string; active: boolean }): JSX.Element {
   const host = useWorkspaceHost();
-  const [load, setLoad] = useState<Load>({ state: "loading" });
+  const token = readPairingToken();
+  const [load, setLoad] = useState<Load>(() => {
+    const cached = peekResource<WorkspaceChanges>(token, resourceKeys.changes(sessionPath))?.data;
+    return cached ? { state: "ready", data: cached } : { state: "loading" };
+  });
   const [refreshing, setRefreshing] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [wrap, setWrap] = useState(() => getAppearance().wrapCode);
   const request = useRef<AbortController | null>(null);
   const namespace = getOfflineQueueNamespace();
-  const token = readPairingToken();
   const scopeKey = JSON.stringify([namespace, sessionPath]);
   const [saved, setSaved] = useState<{ key: string; notes: ReviewNote[] }>({ key: scopeKey, notes: [] });
   const notes = saved.key === scopeKey ? saved.notes : [];
@@ -213,6 +217,7 @@ export function ChangesTab({ sessionPath, active }: { sessionPath: string; activ
     try {
       const data = await new DaemonApi(token).getChanges(sessionPath, controller.signal);
       if (request.current !== controller || !current()) return;
+      seedResource(token, resourceKeys.changes(sessionPath), data);
       setLoad({ state: "ready", data });
     } catch (error) {
       if (request.current !== controller || !current()) return;
@@ -235,7 +240,8 @@ export function ChangesTab({ sessionPath, active }: { sessionPath: string; activ
   }, [sessionPath, token, current]);
 
   useEffect(() => {
-    setLoad({ state: "loading" });
+    const cached = peekResource<WorkspaceChanges>(token, resourceKeys.changes(sessionPath))?.data;
+    setLoad(cached ? { state: "ready", data: cached } : { state: "loading" });
     setExpanded(new Set());
     setRefreshing(false);
     setPreparing(false);

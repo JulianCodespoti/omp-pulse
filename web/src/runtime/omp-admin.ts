@@ -1,5 +1,6 @@
 import type { ModelInfo } from "./api-types";
 import { CATALOGUE_READ_TIMEOUT_MS } from "./request";
+import { conditionalFetchJson, type FetchOutcome } from "./resource-cache";
 import type { DaemonApi } from "./rpc-client";
 
 export type OmpScope = "global" | "project";
@@ -87,6 +88,12 @@ export interface OmpSkill {
   description?: string;
   source: string;
   enabled: boolean;
+  removable?: boolean;
+}
+
+export interface OmpSkillDetail extends OmpSkill {
+  content: string;
+  truncated: boolean;
 }
 
 export interface OmpSkillWrite {
@@ -173,8 +180,16 @@ export function listOmpSkills(api: DaemonApi, cwd?: string, signal?: AbortSignal
   return api.fetchJson<OmpOk & { skills: OmpSkill[] }>(endpoint("skills", { cwd }), { signal: signal ?? null });
 }
 
+export function readOmpSkill(api: DaemonApi, name: string, cwd?: string, signal?: AbortSignal) {
+  return api.fetchJson<OmpOk & { skill: OmpSkillDetail }>(endpoint("skills/content", { name, cwd }), { signal: signal ?? null });
+}
+
 export function writeOmpSkill(api: DaemonApi, body: OmpSkillWrite) {
   return write<OmpOk>(api, "skills", body);
+}
+
+export function deleteOmpSkill(api: DaemonApi, body: { name: string; cwd?: string }) {
+  return api.fetchJson<OmpOk>(endpoint("skills"), { method: "DELETE", body: JSON.stringify(body) });
 }
 
 export function listOmpJobs(api: DaemonApi, cwd?: string, all = false, signal?: AbortSignal) {
@@ -199,4 +214,61 @@ export function writeOmpMcp(api: DaemonApi, body: OmpMcpWrite) {
 
 export function listModels(api: DaemonApi, { cwd, signal }: { cwd?: string; signal?: AbortSignal } = {}) {
   return api.fetchJson<OmpOk & { models: ModelInfo[] }>(endpoint("models", { cwd }), { signal: signal ?? null }, CATALOGUE_READ_TIMEOUT_MS);
+}
+
+export function fetchOmpConfigConditional(
+  api: DaemonApi,
+  cwd?: string,
+  signal?: AbortSignal,
+  etag?: string,
+): Promise<FetchOutcome<OmpOk & { settings: OmpSetting[] }>> {
+  return conditionalFetchJson(api, endpoint("config", { cwd }), { signal, etag });
+}
+
+export function fetchOmpAgentsConditional(
+  api: DaemonApi,
+  cwd?: string,
+  signal?: AbortSignal,
+  etag?: string,
+): Promise<FetchOutcome<OmpOk & { agents: OmpAgent[]; roles: OmpRole[] }>> {
+  return conditionalFetchJson(api, endpoint("agents", { cwd }), { signal, etag });
+}
+
+export function fetchOmpPluginsConditional(
+  api: DaemonApi,
+  cwd?: string,
+  signal?: AbortSignal,
+  etag?: string,
+): Promise<FetchOutcome<OmpOk & { plugins: OmpPlugin[] }>> {
+  return conditionalFetchJson(api, endpoint("plugins", { cwd }), { signal, etag });
+}
+
+export function fetchOmpSkillsConditional(
+  api: DaemonApi,
+  cwd?: string,
+  signal?: AbortSignal,
+  etag?: string,
+): Promise<FetchOutcome<OmpOk & { skills: OmpSkill[] }>> {
+  return conditionalFetchJson(api, endpoint("skills", { cwd }), { signal, etag });
+}
+
+export function fetchOmpSkillDetailConditional(
+  api: DaemonApi,
+  name: string,
+  cwd?: string,
+  signal?: AbortSignal,
+  etag?: string,
+): Promise<FetchOutcome<OmpOk & { skill: OmpSkillDetail }>> {
+  return conditionalFetchJson(api, endpoint("skills/content", { name, cwd }), { signal, etag });
+}
+
+export function fetchModelsConditional(
+  api: DaemonApi,
+  { cwd, signal, etag }: { cwd?: string; signal?: AbortSignal; etag?: string } = {},
+): Promise<FetchOutcome<OmpOk & { models: ModelInfo[] }>> {
+  return conditionalFetchJson(api, endpoint("models", { cwd }), {
+    signal,
+    etag,
+    readTimeoutMs: CATALOGUE_READ_TIMEOUT_MS,
+  });
 }

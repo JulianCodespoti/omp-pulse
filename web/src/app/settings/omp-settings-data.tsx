@@ -1,6 +1,8 @@
 import { useCallback, useContext, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 
+import { readPairingToken } from "../../platform/browser-storage";
+import { useCachedResource, type ResourceFetcher } from "../../runtime/resource-cache";
 import { ScreenActivityContext } from "../nav/screen-activity";
 import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
@@ -38,6 +40,31 @@ export function useOmpSettingsData<T>(read: (signal: AbortSignal) => Promise<T>)
     return () => request.abort();
   }, [active, read, attempt]);
 
+  return { load, reload };
+}
+
+/**
+ * SWR-backed variant of `useOmpSettingsData`: paints synchronously from L1
+ * cache on frame 0 (never flashing skeletons on revisit or after toggles) and
+ * silently revalidates with ETag `304 Not Modified` in the background.
+ */
+export function useCachedOmpSettingsData<T>(
+  resourceKey: string,
+  fetcher: ResourceFetcher<T>,
+  options: { persist?: boolean; enabled?: boolean } = {},
+) {
+  const token = readPairingToken();
+  const { data, error, reload } = useCachedResource<T>(token, resourceKey, fetcher, {
+    persist: options.persist ?? true,
+    enabled: options.enabled ?? true,
+    staleMs: 0,
+  });
+  const load: Load<T> =
+    data !== undefined
+      ? { state: "ready", data }
+      : error !== undefined
+        ? { state: "error", message: humanizeDaemonError(error) }
+        : { state: "loading" };
   return { load, reload };
 }
 

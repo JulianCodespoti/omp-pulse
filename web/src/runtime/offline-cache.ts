@@ -959,3 +959,22 @@ export async function clearOfflineHistory(namespace?: string): Promise<void> {
   await clearAllCachedHistory(namespace);
 }
 export const clearCachedHistory = clearAllCachedHistory;
+
+/**
+ * Hydrate the top recent chats from IndexedDB into the bounded in-memory
+ * `hotTails` LRU while the phone is idle, so tapping any recent conversation
+ * paints synchronously on frame 0 without waiting for an IndexedDB read.
+ */
+export async function prewarmRecentTails(
+  sessionPaths: readonly string[],
+  namespace?: string,
+  limit = 4,
+): Promise<void> {
+  const scope = scopeOf(namespace);
+  const targets = sessionPaths.slice(0, Math.min(limit, MAX_SESSIONS));
+  for (const path of targets) {
+    if (!path || peekHotTail(path, scope)) continue;
+    if (hotTailBytes >= HOT_TAIL_MAX_BYTES * 0.8) break;
+    await readTailFromStore(path, scope);
+  }
+}

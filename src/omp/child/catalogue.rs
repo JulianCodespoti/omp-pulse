@@ -41,6 +41,10 @@ fn command_key(cwd: &str) -> String {
     format!("get_available_commands\u{0}templates-v2\u{0}{cwd}")
 }
 
+fn model_key(cwd: &str) -> String {
+    format!("get_available_models\u{0}speeds-v2\u{0}{cwd}")
+}
+
 pub(super) fn invalidate_commands(cwd: &str) {
     let mut cache = lock_poisoned(&CATALOGUE);
     let slot = cache.entry(command_key(cwd)).or_default();
@@ -61,6 +65,11 @@ fn catalogue_file(dir: &Path, key: &str) -> std::path::PathBuf {
     dir.join(format!("{name}.json"))
 }
 
+enum CatalogueAnswer {
+    Complete(Value),
+    ModelsWithoutSpeedReport(Value),
+}
+
 struct Catalogue<'a> {
     dir: &'a Path,
     key: &'a str,
@@ -72,6 +81,18 @@ impl Catalogue<'_> {
         lock_poisoned(&CATALOGUE)
             .get(self.key)
             .map_or(0, |slot| slot.revision)
+    }
+
+    fn accept(&self, revision: u64, answer: CatalogueAnswer) -> Value {
+        match answer {
+            CatalogueAnswer::Complete(data) => {
+                self.store(revision, &data, now_ms());
+                data
+            }
+            // Keep model selection usable, but retry feature discovery on
+            // the next read instead of caching a transient failure.
+            CatalogueAnswer::ModelsWithoutSpeedReport(data) => data,
+        }
     }
 
     /// A full pool can take older commands, but never ones known to predate a
@@ -201,6 +222,25 @@ fn command_inputs(bin: &Path, agent: Option<&Path>, cwd: &Path, data_root: Optio
     fingerprint.finish()
 }
 
+/// Use metadata only: credentials may be committed to the WAL while a live
+/// omp holds the database open, then checkpointed into the DB on close.
+fn model_inputs(db: Option<&Path>) -> u64 {
+    let mut fingerprint = DefaultHasher::new();
+    db.hash(&mut fingerprint);
+    if let Some(db) = db {
+        let wal_path = db.with_extension("db-wal");
+        for (path, wal) in [(db, false), (wal_path.as_path(), true)] {
+            std::fs::metadata(path)
+                .ok()
+                // Opening a reader can create an empty WAL without a write.
+                .filter(|metadata| !wal || metadata.len() != 0)
+                .map(|metadata| (metadata.len(), metadata.modified().ok()))
+                .hash(&mut fingerprint);
+        }
+    }
+    fingerprint.finish()
+}
+
 fn stamp_plugin_inputs(plugins: &Path, add: &mut impl FnMut(&Path)) {
     for name in [
         "package.json",
@@ -250,44 +290,123 @@ fn merge_prompt_templates(data: &mut Value, templates: Value) {
     }
 }
 
+fn model_identity(model: &Value) -> Option<(&str, &str)> {
+    Some((model.get("provider")?.as_str()?, model.get("id")?.as_str()?))
+}
+
+fn merge_model_speeds(data: &mut Value, speeds: &Value) {
+    let (Some(models), Some(speeds)) = (
+        data.get_mut("models").and_then(Value::as_array_mut),
+        speeds.get("models").and_then(Value::as_array),
+    ) else {
+        return;
+    };
+    let by_identity: HashMap<_, _> = speeds
+        .iter()
+        .filter_map(|model| {
+            let choices = model.get("speedChoices")?;
+            choices
+                .is_array()
+                .then_some((model_identity(model)?, choices))
+        })
+        .collect();
+    for model in models {
+        if let Some(choices) = model_identity(model).and_then(|key| by_identity.get(&key)) {
+            model["speedChoices"] = (*choices).clone();
+        }
+    }
+}
+
 impl ChildManager {
-    /// Read-only catalogues belong to the omp BUILD and to the project's own
-    /// files, not to a session: a child answers `get_available_commands` and
-    /// `get_available_models` with NO session bound at all (measured: 130
-    /// commands in about a second). Routing those queries through the session's
-    /// exclusive child left the phone with an empty command palette and an empty
-    /// model picker in the NORMAL case, because the desktop holds the session
-    /// file open and the ownership guard refuses. The answer is cached per cwd
-    /// and command, in memory and on disk.
+    pub(super) fn model_inputs(&self) -> u64 {
+        let mut fingerprint = DefaultHasher::new();
+        model_inputs(crate::paths::omp_agent_db(&self.config.home).as_deref())
+            .hash(&mut fingerprint);
+        // Settings (enabledModels, providers.*, tier.*) and explicit Pulse writes
+        // also change which models are exposed, not only the auth SQLite DB.
+        if let Ok(agent) = crate::paths::omp_agent_dir(&self.config.home) {
+            for name in ["settings.json", "config.yml", "config.yaml", "models.json"] {
+                let path = agent.join(name);
+                path.hash(&mut fingerprint);
+                std::fs::metadata(&path)
+                    .ok()
+                    .map(|metadata| (metadata.len(), metadata.modified().ok()))
+                    .hash(&mut fingerprint);
+            }
+        }
+        crate::omp::admin::cache::write_generation(crate::omp::admin::cache::ResourceKind::Models)
+            .hash(&mut fingerprint);
+        // Persisted tier capabilities must not survive switching omp builds.
+        self.config.omp_bin.hash(&mut fingerprint);
+        std::fs::metadata(&self.config.omp_bin)
+            .ok()
+            .map(|metadata| (metadata.len(), metadata.modified().ok()))
+            .hash(&mut fingerprint);
+        fingerprint.finish()
+    }
+
+    /// Non-spawning lookup of a fresh cached model catalogue for `cwd` (RAM or
+    /// disk). Used by `/api/bootstrap` so initial hydration never boots a child.
+    pub fn peek_cached_models(&self, cwd: &str) -> Option<Value> {
+        let key = model_key(cwd);
+        let dir = self.catalogue_dir();
+        let cache = Catalogue {
+            dir: &dir,
+            key: &key,
+            inputs: Some(self.model_inputs()),
+        };
+        cache.lookup(true, now_ms())
+    }
+
+    /// Drop every cached model catalogue entry in RAM and bump revisions so
+    /// in-flight pre-change RPCs cannot repopulate stale lists.
+    pub fn invalidate_models(&self) {
+        crate::omp::admin::cache::invalidate(crate::omp::admin::cache::ResourceKind::Models);
+        let mut cache = lock_poisoned(&CATALOGUE);
+        for (key, slot) in cache.iter_mut() {
+            if key.starts_with("get_available_models\u{0}") {
+                slot.revision = slot.revision.saturating_add(1);
+                slot.cached = None;
+            }
+        }
+    }
+
+    /// Read-only catalogues are queried without a bound session. Routing those
+    /// queries through the session's exclusive child left the phone with an
+    /// empty command palette and model picker when the desktop owned the file.
+    /// The answer is cached per cwd and command, in memory and on disk.
     ///
-    /// Order on a miss: a live child already in this project (any session,
-    /// even mid-turn: the query is read-only), else a short-lived,
-    /// never-registered child in the cwd if the pool has room. A full pool
-    /// never boots one: it answers from this project's cached catalogue of any
-    /// age, then refuses. Another project's models and commands are not evidence
-    /// of availability here.
+    /// On a miss, reuse a live child in this project (even mid-turn), unless
+    /// its model list could predate an external login. Otherwise boot a
+    /// short-lived child if admitted. A full pool can use this project's older
+    /// commands if their inputs match, but not an expired model catalogue.
     ///
     /// Returns the response's `data` object as-is; callers pick the field they
     /// need. Only pass commands whose answer is independent of WHICH session
     /// asks (see `CATALOGUE_RPC_COMMANDS`).
     pub async fn catalogue_rpc(&self, cwd: &str, command: &str) -> Result<Value, String> {
         let commands = command == "get_available_commands";
+        let models = command == "get_available_models";
         let key = if commands {
             command_key(cwd)
+        } else if models {
+            model_key(cwd)
         } else {
             format!("{command}\u{0}v1\u{0}{cwd}")
         };
         let dir = self.catalogue_dir();
         let inputs = || {
-            commands.then(|| {
+            if commands {
                 let agent = crate::paths::omp_agent_dir(&self.config.home).ok();
-                command_inputs(
+                Some(command_inputs(
                     &self.config.omp_bin,
                     agent.as_deref(),
                     Path::new(cwd),
                     self.config.sessions_root.parent(),
-                )
-            })
+                ))
+            } else {
+                models.then(|| self.model_inputs())
+            }
         };
         let mut cache = Catalogue {
             dir: &dir,
@@ -310,22 +429,21 @@ impl ChildManager {
             return Ok(hit);
         }
         let revision = cache.revision();
-        let normalize = |data: Value| match data {
-            Value::Null => Value::Object(serde_json::Map::new()),
-            other => other,
-        };
-        if let Some(child) = self.live_child(|c| c.cwd == cwd) {
+        // omp's model RPC does not reload the credential pool before listing
+        // models. Do not let a running session overwrite a post-login cache.
+        if let Some(child) = self
+            .live_child(|c| c.cwd == cwd && (!models || c.model_inputs_at_spawn == cache.inputs))
+        {
             let binding = lock_poisoned(&child.session).clone();
             if let Ok(data) = self
                 .rpc_on_bound(&child, &binding, command, Value::Null, RPC_TIMEOUT)
                 .await
             {
-                let data = self
-                    .augment_command_catalogue(&child, &binding, command, normalize(data))
+                let answer = self
+                    .augment_catalogue(&child, &binding, command, data)
                     .await?;
-                cache.store(revision, &data, now_ms());
                 metrics::inc("catalogue_from_live_child");
-                return Ok(data);
+                return Ok(cache.accept(revision, answer));
             }
         }
         let fetched = match self.try_reserve().await {
@@ -342,8 +460,7 @@ impl ChildManager {
                     let data = self
                         .rpc_on(&child, command, Value::Null, RPC_TIMEOUT)
                         .await?;
-                    self.augment_command_catalogue(&child, "", command, data)
-                        .await
+                    self.augment_catalogue(&child, "", command, data).await
                 }
                 .await;
                 // This child exists for exactly one question: it is never
@@ -357,18 +474,16 @@ impl ChildManager {
             None => None,
         };
         let failure = match fetched {
-            Some(Ok(data)) => {
-                let data = normalize(data);
-                cache.store(revision, &data, now_ms());
+            Some(Ok(answer)) => {
                 metrics::inc("catalogue_fetched");
-                return Ok(data);
+                return Ok(cache.accept(revision, answer));
             }
             Some(Err(e)) => e,
             None => self.busy_error(),
         };
         // A historical model list is not confirmed availability: project model
         // configuration and credentials can change while the pool is full.
-        if command == "get_available_models" {
+        if models {
             return Err(failure);
         }
         cache.inputs = inputs();
@@ -414,19 +529,48 @@ impl ChildManager {
         result
     }
 
-    /// Native command discovery omits prompt templates. Only call a metadata
-    /// command whose exact name was advertised by this owner.
-    async fn augment_command_catalogue(
+    /// Add read-only metadata omitted by the native RPCs.
+    async fn augment_catalogue(
         &self,
         child: &Arc<Child>,
         binding: &str,
         command: &str,
         mut data: Value,
-    ) -> Result<Value, String> {
+    ) -> Result<CatalogueAnswer, String> {
+        if data.is_null() {
+            data = json!({});
+        }
+        if command == "get_available_models" {
+            if data
+                .get("models")
+                .and_then(Value::as_array)
+                .is_some_and(|models| !models.is_empty())
+            {
+                match self
+                    .extension_call(
+                        child,
+                        binding,
+                        "pulse-model-speed-catalogue",
+                        json!({}),
+                        RPC_TIMEOUT,
+                    )
+                    .await
+                {
+                    Ok(speeds) => merge_model_speeds(&mut data, &speeds),
+                    Err(error) => {
+                        debug!(%error, "model catalogue has no confirmed speed choices");
+                        return Ok(CatalogueAnswer::ModelsWithoutSpeedReport(data));
+                    }
+                }
+            }
+            return Ok(CatalogueAnswer::Complete(data));
+        }
+        // Native command discovery omits prompt templates. The owner must
+        // advertise the exact metadata command before we can use it.
         if command != "get_available_commands"
             || !extension::catalogue_has_command(&data, "pulse-command-templates")
         {
-            return Ok(data);
+            return Ok(CatalogueAnswer::Complete(data));
         }
         let templates = self
             .extension_call(
@@ -438,7 +582,7 @@ impl ChildManager {
             )
             .await?;
         merge_prompt_templates(&mut data, templates);
-        Ok(data)
+        Ok(CatalogueAnswer::Complete(data))
     }
 
     /// Where catalogues persist across restarts.
@@ -530,13 +674,13 @@ mod tests {
         child.streaming.store(true, Ordering::SeqCst);
         lock_poisoned(&manager.children).insert("/synthetic/other-session".to_string(), child);
         let cwd = root.join("target").to_string_lossy().into_owned();
-        let key = format!("get_available_models\u{0}v1\u{0}{cwd}");
+        let key = model_key(&cwd);
         for stale in [false, true] {
             if stale {
                 Catalogue {
                     dir: &manager.catalogue_dir(),
                     key: &key,
-                    inputs: None,
+                    inputs: Some(manager.model_inputs()),
                 }
                 .store(
                     0,
@@ -552,8 +696,49 @@ mod tests {
             .expect("must refuse without querying another project");
             assert!(result.is_err());
         }
+        let mut stale_child = super::super::tests::stand_in_child();
+        {
+            let child = Arc::get_mut(&mut stale_child).unwrap();
+            child.cwd = cwd.clone();
+            child.model_inputs_at_spawn = Some(manager.model_inputs() ^ 1);
+            child.streaming.store(true, Ordering::SeqCst);
+        }
+        lock_poisoned(&manager.children).clear();
+        lock_poisoned(&manager.children).insert("/synthetic/same-project".into(), stale_child);
+        let result = tokio::time::timeout(
+            Duration::from_millis(250),
+            manager.catalogue_rpc(&cwd, "get_available_models"),
+        )
+        .await
+        .expect("must not query a stale live child");
+        assert_eq!(result.unwrap_err(), manager.busy_error());
         lock_poisoned(&CATALOGUE).remove(&key);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn speed_catalogue_enriches_only_exact_available_models() {
+        let mut data = json!({"models": [
+            {"provider": "relay", "id": "shared", "name": "Relay"},
+            {"provider": "other", "id": "shared"},
+            {"provider": "relay", "id": "broken"}
+        ]});
+        merge_model_speeds(
+            &mut data,
+            &json!({"models": [
+                {"provider": "relay", "id": "shared", "speedChoices": ["std", "slow"]},
+                {"provider": "relay", "id": "absent", "speedChoices": ["std", "fast"]},
+                {"provider": "relay", "id": "broken", "speedChoices": "fast"}
+            ]}),
+        );
+        assert_eq!(
+            data,
+            json!({"models": [
+                {"provider": "relay", "id": "shared", "name": "Relay", "speedChoices": ["std", "slow"]},
+                {"provider": "other", "id": "shared"},
+                {"provider": "relay", "id": "broken"}
+            ]})
+        );
     }
 
     #[test]
@@ -616,6 +801,59 @@ mod tests {
         );
         lock_poisoned(&CATALOGUE).remove(&key);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn model_catalogue_rejects_pre_login_answers_after_a_wal_commit_or_checkpoint() {
+        let dir = crate::paths::testenv::scratch("catalogue-model-auth");
+        let db = dir.join("agent.db");
+        let wal = dir.join("agent.db-wal");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&db, "before login").unwrap();
+        std::fs::write(&wal, "").unwrap();
+        let fingerprint = || Some(model_inputs(Some(&db)));
+        let before = fingerprint();
+        let populated = "get_available_models\u{0}populated";
+        let empty = "get_available_models\u{0}empty";
+        let cache = |key: &'static str, inputs| Catalogue {
+            dir: &dir,
+            key,
+            inputs,
+        };
+        for (key, data) in [
+            (populated, json!({"models": [{"id": "existing"}]})),
+            (empty, json!({"models": []})),
+        ] {
+            cache(key, before).store(0, &data, 1_000);
+            assert_eq!(cache(key, before).lookup(true, 1_001), Some(data));
+        }
+
+        // The login commits while an existing omp connection holds the WAL
+        // open. The DB file itself has not changed.
+        std::fs::write(&wal, "credential commit").unwrap();
+        let after = fingerprint();
+        for key in [populated, empty] {
+            assert_eq!(cache(key, after).lookup(true, 1_002), None);
+            lock_poisoned(&CATALOGUE).remove(key);
+            assert_eq!(cache(key, after).lookup(false, 1_002), None);
+        }
+
+        // A subsequent checkpoint must not restore the pre-login answers.
+        std::fs::write(&db, "after a credential commit").unwrap();
+        std::fs::remove_file(&wal).unwrap();
+        let checkpointed = fingerprint();
+        for key in [populated, empty] {
+            assert_eq!(cache(key, checkpointed).lookup(true, 1_003), None);
+            let refreshed = json!({"models": [{"id": "claude"}]});
+            cache(key, checkpointed).store(0, &refreshed, 1_004);
+            lock_poisoned(&CATALOGUE).remove(key);
+            assert_eq!(
+                cache(key, checkpointed).lookup(true, 1_005),
+                Some(refreshed)
+            );
+            lock_poisoned(&CATALOGUE).remove(key);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

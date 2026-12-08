@@ -2,7 +2,7 @@ import { ArrowUpDownIcon, BoxIcon, CheckIcon, ChevronDownIcon, EyeIcon, PlusIcon
 import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { contextFill, formatTokens } from "../ui/ContextMeter";
 import { ContextRing } from "../ui/ContextRing";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { BottomSheet, SheetSearch } from "../ui/Sheet";
 import { Notice } from "../ui/Notice";
 import { Row, RowGroup, RowSkeleton, RowTile } from "../ui/Row";
@@ -14,11 +14,13 @@ import { ProviderLogo } from "../ui/ProviderLogo";
 import { EffortGaugeSlider } from "../composer/EffortGaugeSlider";
 import { haptic } from "../../platform/haptic";
 import { readPairingToken } from "../../platform/browser-storage";
-import { DaemonApi, isOwnershipError, reportedThinkingLevels, type ModelPickerRow, type NativeModelPicker } from "../../runtime/rpc-client";
+import { peekResource, resourceKeys, seedResource } from "../../runtime/resource-cache";
+import { DaemonApi, isOwnershipError, reportedModelSpeed, reportedThinkingLevels, type ModelPickerRow, type NativeModelPicker } from "../../runtime/rpc-client";
 import { parsePassiveSessionModel, rememberContextWindows, type SessionModel, type SessionModelSource } from "../../runtime/omp-store";
 import { listModels } from "../../runtime/omp-admin";
+import { compatibleDraftSpeed, type DraftModelChoice } from "../../runtime/new-session-draft";
 import { settleSessionChange } from "../../runtime/session-model-change";
-import type { ModelInfo, SessionState } from "../../runtime/api-types";
+import { readModelSpeedChoices, type ModelInfo, type ModelSpeed, type ModelSpeedChange, type ModelSpeedState, type SessionState } from "../../runtime/api-types";
 import { compareByRelease } from "./model-order";
 import {
   availableModelSorts,
@@ -67,12 +69,11 @@ export function formatContextWindow(tokens: number | undefined): string {
   return `${Math.max(1, Math.round(tokens / 1000))}K`;
 }
 
-export type ModelChoice = { model: ModelInfo; thinkingLevel: string };
-
 export type ModelCatalogue = {
   models: ModelInfo[];
   /** `provider/id` keys, most recently used first. */
   recent: string[];
+  loaded: boolean;
   loading: boolean;
   /** Still loading after LOAD_PATIENCE_MS: the sheet stops pretending it is about to answer. */
   stalled: boolean;
@@ -81,7 +82,9 @@ export type ModelCatalogue = {
   retry: () => void;
 };
 
-const EMPTY_CATALOGUE: Omit<ModelCatalogue, "retry"> = { models: [], recent: [], loading: false, stalled: false, error: null };
+type CatalogueRead = Omit<ModelCatalogue, "retry"> & { cwd?: string };
+const EMPTY_CATALOGUE: CatalogueRead = { models: [], recent: [], loaded: false, loading: false, stalled: false, error: null };
+const LOADING_CATALOGUE: CatalogueRead = { ...EMPTY_CATALOGUE, loading: true };
 
 /**
  * Read the catalogue from a session's cwd, or from a settings scope when
@@ -92,42 +95,95 @@ export function useModelCatalogue(sessionPath: string | null, enabled: boolean, 
   const active = useContext(ScreenActivityContext);
   const scoped = settings !== undefined;
   const cwd = settings?.cwd;
-  const [catalogue, setCatalogue] = useState<Omit<ModelCatalogue, "retry">>(EMPTY_CATALOGUE);
+  const cacheKey = resourceKeys.models(scoped ? cwd : undefined);
+  const [catalogue, setCatalogue] = useState<CatalogueRead>(() => {
+    const token = readPairingToken();
+    const cachedModels = peekResource<ModelInfo[]>(token, cacheKey)?.data;
+    if (cachedModels && cachedModels.length > 0) {
+      const cachedRecent = peekResource<string[]>(token, resourceKeys.recentModels())?.data;
+      return {
+        models: cachedModels,
+        recent: cachedRecent?.length ? cachedRecent : recentKeys(),
+        loaded: true,
+        loading: false,
+        stalled: false,
+        error: null,
+        cwd,
+      };
+    }
+    return EMPTY_CATALOGUE;
+  });
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   useEffect(() => {
     if (!enabled || !active) return;
     const request = new AbortController();
-    const api = new DaemonApi(readPairingToken());
+    const token = readPairingToken();
+    const api = new DaemonApi(token);
     const modelsRequest = scoped
       ? listModels(api, { cwd, signal: request.signal }).then((data) => data.models)
       : sessionPath ? api.getAvailableModels(sessionPath) : null;
     if (!modelsRequest) { setCatalogue(EMPTY_CATALOGUE); return; }
-    setCatalogue({ ...EMPTY_CATALOGUE, loading: true });
+    const warmModels = peekResource<ModelInfo[]>(token, cacheKey)?.data;
+    const warmRecent = peekResource<string[]>(token, resourceKeys.recentModels())?.data;
+    if (warmModels && warmModels.length > 0) {
+      setCatalogue({
+        models: warmModels,
+        recent: warmRecent?.length ? warmRecent : recentKeys(),
+        loaded: true,
+        loading: false,
+        stalled: false,
+        error: null,
+        cwd,
+      });
+    } else {
+      setCatalogue({ ...LOADING_CATALOGUE, cwd });
+    }
     void Promise.all([
       modelsRequest.then(
         (models) => {
           // The catalogue knows every model's window: remember them all so the
           // header can show how full ANY conversation is.
           rememberContextWindows(models);
-          return { models, error: null };
+          if (models.length > 0) {
+            seedResource(token, cacheKey, models, { persist: !cwd });
+          }
+          return { models, loaded: true, error: null };
         },
-        (error: unknown) => ({ models: [], error }),
+        (error: unknown) => ({ models: [], loaded: false, error }),
       ),
-      api.getRecentModels().catch(() => [] as string[]),
+      api.getRecentModels().then(
+        (recent) => {
+          if (recent.length > 0) {
+            seedResource(token, resourceKeys.recentModels(), recent, { persist: true });
+          }
+          return recent;
+        },
+        () => [] as string[],
+      ),
     ]).then(([result, recent]) => {
-      if (!request.signal.aborted) setCatalogue({ models: result.models, error: result.error, recent: recent.length ? recent : recentKeys(), loading: false, stalled: false });
+      if (request.signal.aborted) return;
+      // If background revalidation failed while we already have warm models,
+      // keep the warm models usable unless this was an explicit empty cold miss.
+      setCatalogue((prev) => {
+        if (result.error && prev.models.length > 0 && prev.cwd === cwd) {
+          return { ...prev, loading: false, stalled: false };
+        }
+        return { ...result, cwd, recent: recent.length ? recent : recentKeys(), loading: false, stalled: false };
+      });
     });
     return () => { request.abort(); };
     // Returning from connection/provider setup is a new read, not a new draft.
     // Ordinary renders and opening the already-enabled draft picker stay deduped.
-  }, [active, enabled, sessionPath, scoped, cwd, attempt]);
+  }, [active, enabled, sessionPath, scoped, cwd, cacheKey, attempt]);
   useEffect(() => {
     if (!active || !catalogue.loading) return;
     const timer = window.setTimeout(() => setCatalogue((previous) => (previous.loading ? { ...previous, stalled: true } : previous)), LOAD_PATIENCE_MS);
     return () => window.clearTimeout(timer);
   }, [active, catalogue.loading, attempt]);
-  return useMemo(() => ({ ...catalogue, retry }), [catalogue, retry]);
+  // A render after a project switch can precede the new request's effect.
+  const visible = scoped && catalogue.cwd !== cwd ? LOADING_CATALOGUE : catalogue;
+  return useMemo(() => ({ ...visible, retry }), [visible, retry]);
 }
 
 type Group = { key: string; title: string; models: ModelInfo[]; byProvider: boolean };
@@ -227,6 +283,62 @@ function groupModels(
 const STICKY_TITLE = "[&>h2]:sticky [&>h2]:top-0 [&>h2]:z-raised [&>h2]:bg-surface-1 [&>h2]:pt-2";
 
 const FILTER_CHIP = "press-bounce inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-meta font-medium outline-none transition-[background-color,color,transform] duration-[var(--dur-fast)] active:scale-[0.95] focus-visible:ring-2 focus-visible:ring-ring";
+
+const SPEED_LABEL: Record<ModelSpeed, string> = {
+  std: "Standard", fast: "Fast", slow: "Slow", ultrafast: "Ultrafast", default: "Default tier", scale: "Scale",
+};
+
+function ModelSpeedMenu({ state, disabled, pending = false, unsetLabel = "Unavailable", onSelect }: {
+  state: ModelSpeedState;
+  disabled: boolean;
+  pending?: boolean;
+  unsetLabel?: string;
+  onSelect: (change: ModelSpeedChange) => void;
+}) {
+  const choices = state.choices;
+  const hasTiers = choices.length > 1 || choices.length === 1 && state.active !== "std";
+  if (!hasTiers && state.globalSlow === undefined) return null;
+  const label = !hasTiers ? "Speed" : state.active ? SPEED_LABEL[state.active] : unsetLabel;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={<button
+          type="button"
+          data-testid="model-speed"
+          aria-label={label === "Speed" ? label : `Speed: ${label}`}
+          aria-busy={pending || undefined}
+          disabled={disabled}
+          className={`${FILTER_CHIP} !h-7 bg-surface-2/80 px-2.5 text-muted-foreground ring-1 ring-inset ring-border-subtle disabled:opacity-50`}
+        />}
+      >
+        <ZapIcon aria-hidden className="size-3 shrink-0" />
+        {label}
+        <ChevronDownIcon aria-hidden className="size-3 shrink-0 opacity-70" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" side="top" className="w-44">
+        {hasTiers ? (
+          <DropdownMenuRadioGroup aria-label="Model speed" value={state.active ?? ""}>
+            {choices.map((speed) => (
+              <DropdownMenuRadioItem key={speed} value={speed} disabled={pending} data-testid={`model-speed-${speed}`} onClick={() => {
+                if (speed !== state.active) onSelect({ speed });
+              }}>
+                {SPEED_LABEL[speed]}
+              </DropdownMenuRadioItem>
+            ))}
+          </DropdownMenuRadioGroup>
+        ) : null}
+        {state.globalSlow !== undefined ? (
+          <>
+            {hasTiers ? <DropdownMenuSeparator /> : null}
+            <DropdownMenuCheckboxItem checked={state.globalSlow} disabled={pending} onCheckedChange={(globalSlow) => onSelect({ globalSlow })} closeOnClick>
+              <span>Claude slow mode <span className="block text-meta text-muted-foreground">Applies to all chats</span></span>
+            </DropdownMenuCheckboxItem>
+          </>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
 
 function HighlightedText({ text, query }: { text: string; query: string }) {
   const segments = highlightMatch(text, query);
@@ -741,8 +853,9 @@ type DraftProps = {
   /** An unsaved choice (new session): nothing is applied, the choice is returned. */
   draft: {
     catalogue: ModelCatalogue;
-    value: ModelChoice | null;
-    onChange: (choice: ModelChoice) => void;
+    sessionSpeeds?: boolean;
+    value: DraftModelChoice | null;
+    onChange: (choice: DraftModelChoice) => void;
   };
   sessionPath?: undefined;
 };
@@ -783,11 +896,14 @@ function DraftModelPicker({
   open,
   onOpenChange,
   catalogue,
+  sessionSpeeds,
   value,
   onChange,
 }: { open: boolean; onOpenChange: (open: boolean) => void } & DraftProps["draft"]) {
   const selectedKey = value ? modelKey(value.model) : null;
   const selected = useMemo(() => catalogue.models.find((model) => modelKey(model) === selectedKey), [catalogue.models, selectedKey]);
+  const choices = sessionSpeeds ? readModelSpeedChoices(selected?.speedChoices) : undefined;
+  const speed = compatibleDraftSpeed(selected, value?.speed) ?? null;
   return (
     <ModelSheet
       open={open}
@@ -804,10 +920,24 @@ function DraftModelPicker({
         <NoModels onOpenChange={onOpenChange} />
       )}
       onSelectModel={(model) => {
-        onChange({ model, thinkingLevel: levelAfterModelSwitch(model, value?.thinkingLevel) });
-        onOpenChange(false);
+        const speed = sessionSpeeds ? compatibleDraftSpeed(model, value?.speed) : undefined;
+        onChange({ model, thinkingLevel: levelAfterModelSwitch(model, value?.thinkingLevel), speed });
+        if (!sessionSpeeds || !readModelSpeedChoices(model.speedChoices)?.some((choice) => choice !== "std")) onOpenChange(false);
       }}
-      onSelectLevel={(level) => { if (selected) onChange({ model: selected, thinkingLevel: level }); }}
+      onSelectLevel={(level) => { if (selected) onChange({ model: selected, thinkingLevel: level, speed: speed ?? undefined }); }}
+      trailingFooter={selected && value && choices?.some((choice) => choice !== "std") ? (
+        <ModelSpeedMenu
+          state={{ provider: selected.provider, modelId: selected.id, choices, active: speed, configured: speed }}
+          disabled={false}
+          unsetLabel="Speed"
+          onSelect={(change) => {
+            if ("speed" in change) {
+              haptic("selection");
+              onChange({ model: selected, thinkingLevel: value.thinkingLevel, speed: change.speed });
+            }
+          }}
+        />
+      ) : null}
     />
   );
 }
@@ -829,7 +959,7 @@ function useNativePicker(sessionPath: string | null, open: boolean, token: strin
   const [search, setSearch] = useState<{ visit: PickerVisit; value: string }>();
   const [revision, refresh] = useState(0);
   const [read, setRead] = useState<PickerRead>();
-  const catalogue = useRef<{ visit: PickerVisit; byKey: ReadonlyMap<string, ModelInfo> } | null>(null);
+  const catalogue = useRef<{ visit: PickerVisit; models: Promise<ModelInfo[] | null>; byKey?: ReadonlyMap<string, ModelInfo> } | null>(null);
   const current = read?.visit === visit ? read : undefined;
   const query = search?.visit === visit ? search.value : "";
   const requested = query.trim();
@@ -853,16 +983,28 @@ function useNativePicker(sessionPath: string | null, open: boolean, token: strin
       const api = new DaemonApi(visit.token);
       const data = await api.getModelPicker(path, requested, controller.signal);
       if (!data?.rows.length || !currentRequest()) return data;
-      // Native rows know roles and thinking, but not release revisions. Join
-      // the catalogue by full identity once per visit, not for each search.
-      let metadata = catalogue.current;
-      if (metadata?.visit !== visit) {
-        const models = await api.getAvailableModels(path, controller.signal);
-        if (!currentRequest()) return data;
-        metadata = { visit, byKey: new Map(models.map((model) => [modelKey(model), model])) };
-        catalogue.current = metadata;
+      // One catalogue metadata read per visit, shared by every search in it.
+      // It is not tied to this request's signal: a keystroke that supersedes
+      // this read must reuse it, not start another. It starts only after the
+      // native picker answered, so a daemon without one (where
+      // useModelCatalogue reads the catalogue) is not asked twice.
+      if (catalogue.current?.visit !== visit) {
+        const models = api.getAvailableModels(path).then((list) => {
+          if (list.length > 0 && readPairingToken() === visit.token) {
+            rememberContextWindows(list);
+            seedResource(visit.token, resourceKeys.models(), list, { persist: true });
+          }
+          return list;
+        }, () => null);
+        catalogue.current = { visit, models };
       }
-      const { byKey } = metadata;
+      const shared = catalogue.current;
+      if (!shared.byKey) {
+        const models = (await shared.models) ?? (await api.getAvailableModels(path, controller.signal));
+        if (!currentRequest()) return data;
+        shared.byKey ??= new Map(models.map((model) => [modelKey(model), model]));
+      }
+      const { byKey } = shared;
       return {
         ...data, rows: data.rows.map((row) => {
           const model = byKey.get(modelKey(row.model));
@@ -887,6 +1029,7 @@ function useNativePicker(sessionPath: string | null, open: boolean, token: strin
   }, [visit, requested, revision, unsupported]);
 
   return {
+    visit,
     query,
     setQuery: (value: string) => setSearch({ visit, value }),
     data: current?.data ?? undefined,
@@ -912,10 +1055,21 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
   const catalogue = useModelCatalogue(sessionPath, open && native.unsupported);
   const load = native.unsupported ? catalogue : native;
   const nativeModels = useMemo(() => native.data?.rows.map((row) => row.model), [native.data]);
-  const models = nativeModels ?? (native.unsupported ? catalogue.models : EMPTY_CATALOGUE.models);
+  // Frame-0 paint: show the pre-hydrated model catalogue immediately while the
+  // native picker RPC settles in the background (zero skeleton flash).
+  const warmCachedModels = open && !nativeModels && !native.unsupported
+    ? peekResource<ModelInfo[]>(token, resourceKeys.models())?.data
+    : undefined;
+  const warmCachedRecent = open && !native.unsupported
+    ? peekResource<string[]>(token, resourceKeys.recentModels())?.data
+    : undefined;
+  const models = nativeModels ?? (native.unsupported ? catalogue.models : warmCachedModels ?? EMPTY_CATALOGUE.models);
+  const recent = catalogue.recent.length ? catalogue.recent : (warmCachedRecent ?? recentKeys());
+  const sheetLoading = load.loading && models.length === 0;
   const [current, setCurrent] = useState<SessionModel>({});
   const [ownerLevels, setOwnerLevels] = useState<ModelLevels>();
-  const [busy, setBusy] = useState(false);
+  const [ownerSpeed, setOwnerSpeed] = useState<{ visit: PickerVisit; state: ModelSpeedState }>();
+  const [busy, setBusy] = useState<"model" | "speed" | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [ownedByState, setOwnedByState] = useState(false);
   const [errorWhat, setErrorWhat] = useState("model");
@@ -927,12 +1081,12 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
   const cancelMutation = useCallback(() => {
     mutationEpoch.current++;
     mutationPending.current = false;
-    setBusy(false);
+    setBusy(null);
   }, []);
   useLayoutEffect(() => {
     cancelMutation();
     return cancelMutation;
-  }, [open, sessionPath, token, cancelMutation]);
+  }, [open, native.visit, cancelMutation]);
 
   useEffect(() => {
     if (!open || !sessionPath || !native.ready) return;
@@ -941,6 +1095,7 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
     setError(null);
     setOwnedByState(false);
     setOwnerLevels(undefined);
+    setOwnerSpeed(undefined);
     let cancelled = false;
     // A change made from this sheet is newer than a read still in flight.
     const epoch = mutationEpoch.current;
@@ -949,6 +1104,8 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
       if (cancelled || mutationEpoch.current !== epoch || token !== readPairingToken()) return;
       const parsed = parsePassiveSessionModel(state, propsRef.current.sessionModelHint ?? undefined);
       setOwnerLevels(modelLevels(state, parsed));
+      const speed = reportedModelSpeed(state);
+      if (speed) setOwnerSpeed({ visit: native.visit, state: speed });
       setCurrent((previous) => ({ ...previous, ...parsed }));
       // A file snapshot stays file-owned in the store, so it never freezes a
       // value as live that a later file read (or the owner) should still refresh.
@@ -959,7 +1116,7 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
     return () => { cancelled = true; };
     // An explicit native picker request can wake a cold child; wait for that
     // before reading the owner's selectors, so a file peek cannot hide Auto.
-  }, [open, sessionPath, token, native.ready]);
+  }, [open, sessionPath, token, native.ready, native.visit]);
 
   useEffect(() => {
     if (open && sessionModelHint) setCurrent((previous) => ({ ...previous, ...sessionModelHint }));
@@ -1003,12 +1160,15 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
     ? ownerLevels?.levels : undefined;
   const currentRow = native.data?.rows.find((row) => row.current && !row.role);
   const owned = ownedByState || isOwnershipError(load.error);
-  const unavailable = busy || load.loading || owned || !sessionPath || Boolean(native.data && load.error);
+  const unavailable = busy === "model" || sheetLoading || owned || !sessionPath || Boolean(native.data && load.error);
+  const speed = ownerSpeed?.visit === native.visit &&
+    ownerSpeed.state.provider === current.provider && ownerSpeed.state.modelId === current.model
+    ? ownerSpeed.state : undefined;
 
   // `proven` is what the acknowledgement alone establishes. The level omp ended
   // up with (it can clear or clamp the one asked for) is its own to report, so
   // the result written is the owner's answer over `proven` (settleSessionChange).
-  async function mutate(action: (api: DaemonApi, path: string) => Promise<void>, proven: Partial<SessionModel>, what: string): Promise<void> {
+  async function mutate(action: (api: DaemonApi, path: string) => Promise<void | ModelSpeedState>, proven: Partial<SessionModel> | null, what: string): Promise<void> {
     if (!sessionPath || !propsRef.current.open || unavailable || mutationPending.current) return;
     const path = sessionPath;
     mutationPending.current = true;
@@ -1016,12 +1176,20 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
     const isCurrentMutation = () => mutationEpoch.current === epoch && propsRef.current.open &&
       propsRef.current.sessionPath === path && token === readPairingToken();
     const api = new DaemonApi(token);
-    setBusy(true);
+    setBusy(proven ? "model" : "speed");
     setError(null);
     try {
-      await action(api, path);
+      const acknowledgedSpeed = await action(api, path);
       // An old chat or a closed/reopened picker cannot own this completion.
       if (!isCurrentMutation()) return;
+      if (!proven) {
+        // Only the speed RPC (the one mutation without a proven model state)
+        // returns the owner's confirmed state. Reading a new snapshot and
+        // invalidating the catalogue here collapsed the search results even
+        // though neither the model nor its thinking changed.
+        if (acknowledgedSpeed) setOwnerSpeed({ visit: native.visit, state: acknowledgedSpeed });
+        return;
+      }
       let observed: SessionState | undefined;
       const settled = await settleSessionChange({
         getState: async (path, options) => {
@@ -1031,6 +1199,8 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
       }, path, proven, propsRef.current.sessionModelHint);
       if (!isCurrentMutation()) return;
       setOwnerLevels(modelLevels(observed, { ...current, ...settled }));
+      const speed = observed?.source !== "file" ? reportedModelSpeed(observed) : undefined;
+      setOwnerSpeed(speed ? { visit: native.visit, state: speed } : undefined);
       if (native.data) native.retry();
       setCurrent((previous) => ({ ...previous, ...settled }));
       propsRef.current.onStateChanged?.(settled);
@@ -1045,7 +1215,7 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
       setErrorWhat(what);
       setError(e);
     } finally {
-      if (isCurrentMutation()) { mutationPending.current = false; setBusy(false); }
+      if (isCurrentMutation()) { mutationPending.current = false; setBusy(null); }
     }
   }
 
@@ -1074,10 +1244,10 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
         onOpenChange(value);
       }}
       models={models}
-      recent={catalogue.recent}
+      recent={recent}
       native={native.data}
-      search={native}
-      loading={load.loading}
+      search={native.data ? native : undefined}
+      loading={sheetLoading}
       stalled={load.stalled}
       onRetry={load.retry}
       selected={currentModel}
@@ -1103,31 +1273,12 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
       }}
       onSelectLevel={(level) => void mutate((api, path) => api.setThinkingLevel(path, level), provenThinkingLevel(level), "thinking level")}
       usage={current.ctxPercent == null ? undefined : { percent: current.ctxPercent, windowTokens: current.contextWindow }}
-      trailingFooter={current.fastMode === undefined ? null : (
-        <button
-          type="button"
-          role="switch"
-          aria-label="Fast mode"
-          aria-checked={current.fastMode}
-          disabled={unavailable}
-          onClick={() => {
-            haptic("selection");
-            void mutate((api, path) => api.setFastMode(path, !current.fastMode), { fastMode: !current.fastMode }, "fast mode");
-          }}
-          className={
-            current.fastMode
-              ? "press-bounce inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-primary-tint px-2.5 text-[12px] font-medium text-primary-text ring-1 ring-inset ring-primary-text/30 outline-none transition-[background-color,transform] duration-[var(--dur-fast)] active:scale-[0.95] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-              : "press-bounce inline-flex h-7 shrink-0 items-center gap-1 rounded-full bg-surface-2/80 px-2.5 text-[12px] font-medium text-muted-foreground ring-1 ring-inset ring-border-subtle outline-none transition-[background-color,transform] duration-[var(--dur-fast)] active:scale-[0.95] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-          }
-        >
-          <ZapIcon aria-hidden className="size-3 shrink-0" />
-          {current.fastMode && current.fastModeActive === false ? (
-            <span data-testid="fast-mode-inactive">Unavailable</span>
-          ) : (
-            <span>Fast</span>
-          )}
-        </button>
-      )}
+      trailingFooter={speed ? (
+        <ModelSpeedMenu state={speed} disabled={unavailable} pending={busy === "speed"} onSelect={(change) => {
+          haptic("selection");
+          void mutate((api, path) => api.setModelSpeed(path, speed, change), null, "model speed");
+        }} />
+      ) : null}
     />
   );
 }
