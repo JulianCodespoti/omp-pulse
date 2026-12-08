@@ -26,7 +26,7 @@ Last verified: 2026-12-08
 | `omp.rs` | 11 | Driving omp processes and CLI administration: daemon RPC children, the desktop link, and the dialogs, feedback and titles they produce. |
 | `omp/admin.rs` | 114 | Admin-facing omp operations: run bounded CLI calls and expose only the settings, definitions and operational state Pulse's controls need. |
 | `omp/admin/agents.rs` | 681 | Discover omp's agent metadata and project/user model assignments. |
-| `omp/admin/cache.rs` | 836 | Fingerprinted, single-flight, bounded read cache for omp admin and provider endpoints, backed by atomic disk persistence under `state_dir/admin-cache`. |
+| `omp/admin/cache.rs` | 834 | Fingerprinted, single-flight, bounded read cache for omp admin and provider endpoints, backed by atomic disk persistence under `state_dir/admin-cache`. |
 | `omp/admin/config.rs` | 686 | Allowlisted settings read through omp's effective and persisted layers. |
 | `omp/admin/frontmatter.rs` | 48 | Read only bounded Markdown frontmatter; never expose a skill or agent body. |
 | `omp/admin/jobs.rs` | 153 | Project-scoped and global views of omp's supervised units and bounded logs. |
@@ -40,7 +40,7 @@ Last verified: 2026-12-08
 | `omp/child/admission.rs` | 263 | Pool admission: reserving a slot under the cap, retiring the least recently used child for room, and trimming the pool back to the cap. |
 | `omp/child/agents.rs` | 402 | Bounded agent conversation discovery for one native child binding. |
 | `omp/child/busy.rs` | 470 | Versioned CPU-work signal for the phone wake lock: every OMP child (including boots and one-shot scopes), native maintenance and active ASR. |
-| `omp/child/catalogue.rs` | 931 | Read-only command and model catalogues cached per project. |
+| `omp/child/catalogue.rs` | 972 | Read-only command and model catalogues cached per project. |
 | `omp/child/ephemeral.rs` | 146 | Caller-scope cleanup and reap-owned admission for unregistered RPC children. |
 | `omp/child/extension.rs` | 371 | The helper extension every phone-driven omp child loads with `-e`. |
 | `omp/child/gate.rs` | 796 | Per-child admission state: the prompt lifecycle, the phase gate that linearises RPCs against retirement, and the RAII leases and waiters around it. |
@@ -146,7 +146,7 @@ Last verified: 2026-12-08
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1349 | Shared types for the omp-pulse daemon. |
 
-Totals: 137 module files, 79525 lines (test-only files excluded).
+Totals: 137 module files, 79564 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

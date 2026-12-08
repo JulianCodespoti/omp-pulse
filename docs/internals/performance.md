@@ -849,6 +849,62 @@ depending on whether the model catalogue was already in memory, so its first
 open (the one a reader feels) is the slower mode and the median flatters it.
 Splitting "cold" from "warm" in the gate is the next measurement change.
 
+### Tap to content (2026-12-08)
+
+Frame budgets say a screen moves smoothly; they say nothing about how long it
+shows a skeleton. `scripts/measure-ttc.mjs` times a real tap (a CDP touch
+held ~90ms) from its click to the first frame in which the screen it opens is
+up with real content inside and no loading marker (`[data-loading]` on row
+skeletons, `aria-busy` on spinners and screen fallbacks). Each interaction runs
+three ways: `first` (cold start, empty browser storage), `again` (second tap
+in the same session) and `reopen` (after a reload that keeps storage, i.e. the
+app closed and opened again). The default `phone` profile is 4x CPU with 80ms
+added per request: a mid phone reaching the computer over Tailscale.
+
+```sh
+e2e/with-test-daemon.sh node scripts/measure-ttc.mjs                 # phone profile
+e2e/with-test-daemon.sh node scripts/measure-ttc.mjs --profile=local --only=settings
+e2e/with-test-daemon.sh node scripts/measure-ttc.mjs --gate --runs=3 # budgets
+```
+
+First measurement, one run each, phone profile. Before is `origin/main`
+(e28c3954) with only the `data-loading` marker added so its skeletons count as
+waiting; after is the admin cache, the client resource cache and the fixes
+below.
+
+| interaction | before first | before reopen | after first | after reopen |
+| --- | ---: | ---: | ---: | ---: |
+| Settings | 718ms | 544ms | 58ms | 50ms |
+| Settings > Providers | >20s | >20s | 45ms | 46ms |
+| Settings > omp settings | 8861ms | 5857ms | 45ms | 30ms |
+| Settings > Agents and roles | 7817ms | >20s | 30ms | 29ms |
+| Settings > Skills | 1337ms | 5955ms | 45ms | 44ms |
+| Settings > omp plugins | >20s | >20s | 28ms | 28ms |
+| Settings > Appearance | 2427ms | 5390ms | 45ms | 30ms |
+| New chat > model picker | 109ms | 58ms | 65ms | 62ms |
+| Drawer > open chat | 296ms | 198ms | 127ms | 116ms |
+
+Appearance needs no data, yet took seconds before: each Settings page waited
+behind the omp CLI reads the pages before it had started, all on one
+daemon-side queue. Two client bugs found by the first after-run:
+
+- **Preloaded chunks still waited ~300ms.** `retryableLazy` handed React.lazy
+  an already-settled promise, but React cannot read a native promise's state
+  synchronously, so a tap (a sync update) showed the Suspense fallback anyway
+  and React's fallback throttle held the ready screen back about 300ms. Every
+  Settings sub-page measured 308-317ms first and on reopen, 10-16ms again. A
+  loaded chunk now renders its component directly (chosen once per mount).
+- **A speed-less model list was never cached.** `catalogue_rpc` dropped any
+  model answer without the `pulse-model-speed` report so discovery would be
+  retried, which made a persistent report failure one fresh omp child per read
+  (every 2-3s in the throwaway daemon; four in three minutes for one project
+  on a live one). It is now reused for two minutes.
+
+Still open: the chat's model picker on a chat with no running omp (`first`)
+did not open within 20s in either build, the next thing to attribute. The
+in-app half (tap-to-content samples under Settings > Diagnostics, so a phone
+reports its own numbers) is not built yet.
+
 ### Session-page authority ingestion
 
 Actual TypeScript controller/store, Node 24.19.0 with a network-blocked synthetic

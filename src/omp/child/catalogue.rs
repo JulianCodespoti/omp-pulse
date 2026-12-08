@@ -19,6 +19,13 @@ use tracing::debug;
 /// is fetched on every chat open, so 5 minutes spawned one on most opens.
 const CATALOGUE_TTL_MS: u64 = 30 * 60 * 1000;
 
+/// How long a model list without omp's speed report is reused before speed
+/// discovery is tried again. Not caching it at all made a persistent report
+/// failure cost one fresh omp child (~280MB, ~1 s CPU) per catalogue read:
+/// the throwaway test daemon spawned one every 2-3 s while the home screen and
+/// pickers opened, and the live daemon four for one project in three minutes.
+const SPEEDLESS_RETRY_MS: u64 = 2 * 60 * 1000;
+
 /// Process-wide because a catalogue does not belong to any one session.
 /// Each command update invalidates the in-memory and persisted answer for
 /// just that cwd, without doing filesystem I/O on the child stdout path.
@@ -89,9 +96,14 @@ impl Catalogue<'_> {
                 self.store(revision, &data, now_ms());
                 data
             }
-            // Keep model selection usable, but retry feature discovery on
-            // the next read instead of caching a transient failure.
-            CatalogueAnswer::ModelsWithoutSpeedReport(data) => data,
+            // Keep model selection usable and retry feature discovery soon,
+            // not on every read: stored as if fetched long enough ago that it
+            // expires after SPEEDLESS_RETRY_MS.
+            CatalogueAnswer::ModelsWithoutSpeedReport(data) => {
+                let backdated = now_ms().saturating_sub(CATALOGUE_TTL_MS - SPEEDLESS_RETRY_MS);
+                self.store(revision, &data, backdated);
+                data
+            }
         }
     }
 
@@ -802,6 +814,35 @@ mod tests {
         );
         lock_poisoned(&CATALOGUE).remove(&key);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_model_list_without_its_speed_report_is_reused_briefly() {
+        let dir = crate::paths::testenv::scratch("catalogue-speedless");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = Catalogue {
+            dir: &dir,
+            key: "get_available_models\u{0}speedless",
+            inputs: Some(7),
+        };
+        let data = json!({"models": [{"id": "m"}]});
+        let now = now_ms();
+        let answer = cache.accept(
+            cache.revision(),
+            CatalogueAnswer::ModelsWithoutSpeedReport(data.clone()),
+        );
+        assert_eq!(answer, data);
+        assert_eq!(
+            cache.lookup(true, now + 1_000),
+            Some(data),
+            "reused, not one child per read"
+        );
+        assert_eq!(
+            cache.lookup(true, now + SPEEDLESS_RETRY_MS + 1_000),
+            None,
+            "speed discovery is retried after the short window"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

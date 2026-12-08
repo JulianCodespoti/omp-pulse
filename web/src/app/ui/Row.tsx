@@ -352,7 +352,8 @@ export function RowSkeleton({
   subtitle?: boolean;
 }): JSX.Element {
   return (
-    <div data-slot="row" aria-hidden className="flex w-full items-center gap-3 pl-4">
+    // data-loading: what "not loaded yet" means to scripts/measure-ttc.mjs.
+    <div data-slot="row" data-loading="" aria-hidden className="flex w-full items-center gap-3 pl-4">
       {leading === "tile" ? (
         <span className="size-9 shrink-0 rounded-md bg-surface-2" />
       ) : leading ? (
