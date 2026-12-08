@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronDownIcon, WrapTextIcon } from "lucide-react";
+import { ChevronDownIcon, Maximize2Icon, WrapTextIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,7 @@ import { getAppearance } from "@/platform/appearance";
 import { Row, RowGroup } from "@/app/ui/Row";
 import { cn } from "@/lib/utils";
 
+import { CodeReaderPage } from "../CodeReaderPage";
 import { CopyButton } from "../CopyButton";
 import { truncateOnLineBoundary } from "../tool-summary";
 import { BashOutputText } from "./BashOutput";
@@ -72,7 +73,7 @@ function useBottomClip(ref: RefObject<HTMLElement | null>, active: boolean): boo
 }
 
 export const SHOW_ALL =
-  "relative mt-1 flex min-h-8 items-center self-start text-meta tabular-nums text-primary-text outline-none after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring";
+  "relative mt-1 flex min-h-10 w-full items-center justify-center rounded-lg text-meta font-medium tabular-nums text-primary-text outline-none transition-colors hover:bg-surface-2/70 active:bg-surface-2 focus-visible:ring-2 focus-visible:ring-ring";
 
 function ExpandedChunks({ output, wrap, links }: { output: BashOutput; wrap: boolean; links: readonly SearchSourceLink[] }) {
   const chunks = useMemo(() => bashChunks(output.text, EXPANDED_CHUNK), [output]);
@@ -95,9 +96,10 @@ function ExpandedChunks({ output, wrap, links }: { output: BashOutput; wrap: boo
   );
 }
 
-/** A 32px row above a block: state on the left, Wrap and Copy on the right. One per block. */
-export function DetailToolbar({ children, wrap, onWrap, copyText, copyLabel, className }: {
+/** A 32px row above a block: state on the left, Expand, Wrap and Copy on the right. One per block. */
+export function DetailToolbar({ children, onExpand, wrap, onWrap, copyText, copyLabel, className }: {
   children?: ReactNode;
+  onExpand?: () => void;
   wrap?: boolean;
   onWrap?: () => void;
   copyText?: string;
@@ -105,8 +107,21 @@ export function DetailToolbar({ children, wrap, onWrap, copyText, copyLabel, cla
   className?: string;
 }) {
   return (
-    <div className={cn("flex min-h-9 min-w-0 items-center gap-2 text-meta text-muted-foreground", className)}>
+    <div className={cn("flex min-h-9 min-w-0 items-center gap-1.5 text-meta text-muted-foreground", className)}>
       <div className="flex min-w-0 flex-1 items-center gap-2">{children}</div>
+      {onExpand ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          aria-label="Open full screen"
+          data-testid="open-reader"
+          onClick={onExpand}
+          className="text-muted-foreground"
+        >
+          <Maximize2Icon aria-hidden className="size-3.5" />
+        </Button>
+      ) : null}
       {onWrap ? (
         <Button
           type="button"
@@ -155,6 +170,7 @@ export function OutputBlock({
   const [wrap, setWrap] = useState(() => getAppearance().wrapCode);
   const well = useRef<HTMLDivElement>(null);
   const [showAll, setShowAll] = useState(false);
+  const [readerOpen, setReaderOpen] = useState(false);
   const clipped = useRightClip(well, !wrap && !!(text || command));
   const bottomClipped = useBottomClip(well, !showAll && !!(text || command));
   const output = useMemo(() => parseBashOutput(text), [text]);
@@ -167,80 +183,96 @@ export function OutputBlock({
   const errorEnd = failed ? (output.text.indexOf("\n") + 1 || output.text.length) : 0;
   const hiddenLines = needsClamp && !showAll ? output.text.slice(clamped.length).split("\n").length - 1 : 0;
   const hasContent = Boolean(text || command);
+  const readerTitle = command ? `$ ${command}` : "Output";
   return (
-    <div
-      className={cn(
-        "flex min-w-0 flex-col overflow-hidden rounded-lg border bg-surface-1",
-        failed ? "border-danger/35" : "border-border-subtle",
-      )}
-      data-testid="tool-output"
-    >
-      <DetailToolbar
-        wrap={wrap}
-        onWrap={hasContent ? () => setWrap((value) => !value) : undefined}
-        copyText={text || command}
-        copyLabel={text ? copyLabel : "Copy command"}
+    <>
+      <div
         className={cn(
-          "bg-surface-2/60 px-3 py-1",
-          hasContent && "border-b border-border-subtle",
+          "flex min-w-0 flex-col overflow-hidden rounded-lg border bg-surface-1",
+          failed ? "border-danger/35" : "border-border-subtle",
         )}
+        data-testid="tool-output"
       >
-        {status}
-        {actions ? <span className="ml-auto flex items-center gap-1">{actions}</span> : null}
-      </DetailToolbar>
-      {/* Nothing to read (an empty output): the toolbar alone carries the status. */}
-      {!hasContent ? null : (
-        <div className="relative min-w-0">
-          <div
-            ref={well}
-            role="region"
-            aria-label="Output"
-            tabIndex={0}
-            className={cn(
-              "min-w-0 max-w-full rounded-lg bg-surface-1 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              !showAll && "max-h-[26rem] overflow-y-auto overscroll-contain",
-              !wrap && "overflow-x-auto [overscroll-behavior-x:contain]",
-              // A line running past the right edge fades out there, so the clip reads as "scroll for more".
-              clipped && "[mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)]",
-            )}
-          >
-            {command ? (
-              <pre className={cn("m-0 font-mono text-code text-foreground", wrap ? "whitespace-pre-wrap break-all" : "min-w-max whitespace-pre", text && "mb-2.5 border-b border-border-subtle pb-2.5")} data-testid="tool-command">
-                <span aria-hidden className="select-none text-tertiary">$ </span>
-                {command}
-              </pre>
-            ) : null}
-            {!text ? null : chunked ? (
-              <ExpandedChunks output={output} wrap={wrap} links={links} />
-            ) : failed ? (
-              <>
-                <BashOutputText output={output} end={Math.min(errorEnd, shownEnd)} wrap={wrap} className="text-danger" links={links} />
-                {errorEnd < shownEnd ? <BashOutputText output={output} start={errorEnd} end={shownEnd} wrap={wrap} links={links} /> : null}
-              </>
-            ) : (
-              <BashOutputText output={output} end={shownEnd} wrap={wrap} links={links} />
-            )}
-          </div>
-          {bottomClipped ? (
+        <DetailToolbar
+          onExpand={hasContent ? () => setReaderOpen(true) : undefined}
+          wrap={wrap}
+          onWrap={hasContent ? () => setWrap((value) => !value) : undefined}
+          copyText={text || command}
+          copyLabel={text ? copyLabel : "Copy command"}
+          className={cn(
+            "bg-surface-2/60 px-3 py-1",
+            hasContent && "border-b border-border-subtle",
+          )}
+        >
+          {status}
+          {actions ? <span className="ml-auto flex items-center gap-1">{actions}</span> : null}
+        </DetailToolbar>
+        {/* Nothing to read (an empty output): the toolbar alone carries the status. */}
+        {!hasContent ? null : (
+          <div className="relative min-w-0">
             <div
-              aria-hidden
-              className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-surface-1 to-transparent"
-            />
-          ) : null}
-        </div>
-      )}
-      {needsClamp ? (
-        <div className="border-t border-hairline bg-surface-1 px-3 py-1">
-          <button
-            type="button"
-            className={cn(SHOW_ALL, "mt-0")}
-            onClick={() => setShowAll((value) => !value)}
-          >
-            {showAll ? "Show less" : `Show all (${hiddenLines > 0 ? `${hiddenLines.toLocaleString()} more ${hiddenLines === 1 ? "line" : "lines"}` : `${(output.text.length - clamped.length).toLocaleString()} more characters`})`}
-          </button>
-        </div>
+              ref={well}
+              role="region"
+              aria-label="Output"
+              tabIndex={0}
+              className={cn(
+                "min-w-0 max-w-full rounded-lg bg-surface-1 p-3 outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                !showAll && "max-h-[26rem] overflow-y-auto overscroll-contain",
+                !wrap && "overflow-x-auto [overscroll-behavior-x:contain]",
+                // A line running past the right edge fades out there, so the clip reads as "scroll for more".
+                clipped && "[mask-image:linear-gradient(to_right,black_calc(100%-2rem),transparent)]",
+              )}
+            >
+              {command ? (
+                <pre className={cn("m-0 font-mono text-code text-foreground", wrap ? "whitespace-pre-wrap break-all" : "min-w-max whitespace-pre", text && "mb-2.5 border-b border-border-subtle pb-2.5")} data-testid="tool-command">
+                  <span aria-hidden className="select-none text-tertiary">$ </span>
+                  {command}
+                </pre>
+              ) : null}
+              {!text ? null : chunked ? (
+                <ExpandedChunks output={output} wrap={wrap} links={links} />
+              ) : failed ? (
+                <>
+                  <BashOutputText output={output} end={Math.min(errorEnd, shownEnd)} wrap={wrap} className="text-danger" links={links} />
+                  {errorEnd < shownEnd ? <BashOutputText output={output} start={errorEnd} end={shownEnd} wrap={wrap} links={links} /> : null}
+                </>
+              ) : (
+                <BashOutputText output={output} end={shownEnd} wrap={wrap} links={links} />
+              )}
+            </div>
+            {bottomClipped ? (
+              <div
+                aria-hidden
+                className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-surface-1 to-transparent"
+              />
+            ) : null}
+          </div>
+        )}
+        {needsClamp ? (
+          <div className="border-t border-hairline bg-surface-1 px-2 py-1">
+            <button
+              type="button"
+              className={cn(SHOW_ALL, "mt-0")}
+              onClick={() => setShowAll((value) => !value)}
+            >
+              {showAll ? "Show less" : `Show all (${hiddenLines > 0 ? `${hiddenLines.toLocaleString()} more ${hiddenLines === 1 ? "line" : "lines"}` : `${(output.text.length - clamped.length).toLocaleString()} more characters`})`}
+            </button>
+          </div>
+        ) : null}
+      </div>
+      {readerOpen ? (
+        <CodeReaderPage
+          open={readerOpen}
+          onOpenChange={setReaderOpen}
+          mode="text"
+          title={readerTitle}
+          command={command}
+          text={text}
+          initialWrap={wrap}
+          copyLabel={text ? copyLabel : "Copy command"}
+        />
       ) : null}
-    </div>
+    </>
   );
 }
 

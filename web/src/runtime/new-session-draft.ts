@@ -1,15 +1,39 @@
-import type { ModelInfo } from "./api-types";
+import { isModelSpeed, readModelSpeedChoices, type ModelInfo, type ModelSpeed } from "./api-types";
 import { makeCommandId, offlineQueueNamespaceForCredential } from "./offline-queue";
 import { readPairingToken } from "../platform/browser-storage";
 
 // Both text/configuration and photos participate in the existing scoped draft
 // clearing paths. Photo bytes live only in the outbox's IndexedDB draft store.
 export const NEW_SESSION_DRAFT_PATH = "new-session";
+
+export interface DraftModelChoice {
+  model: ModelInfo;
+  thinkingLevel: string;
+  /** A deliberate speed, distinct from inheriting the runtime's default. */
+  speed?: ModelSpeed;
+}
+
+/** Carry an explicit speed only to a model that confirms it as a choice. */
+export function compatibleDraftSpeed(model: ModelInfo | undefined, speed: ModelSpeed | undefined): ModelSpeed | undefined {
+  return speed !== undefined && readModelSpeedChoices(model?.speedChoices)?.includes(speed) ? speed : undefined;
+}
+
+/** Keep an existing choice through an unconfirmed read; the writer revalidates it. */
+export function draftSpeedForCatalogue(choice: DraftModelChoice | null, models: readonly ModelInfo[] | undefined): ModelSpeed | undefined {
+  if (!choice || choice.speed === undefined) return undefined;
+  const { speed, model: { provider, id } } = choice;
+  if (!models) return speed;
+  const selected = models.find((model) => model.provider === provider && model.id === id);
+  if (!selected) return undefined;
+  const speeds = readModelSpeedChoices(selected.speedChoices);
+  return !speeds || speeds.includes(speed) ? speed : undefined;
+}
+
 export interface NewSessionDraftValue {
   revision: string;
   text: string;
   project: string | null;
-  choice: { model: ModelInfo; thinkingLevel: string } | null;
+  choice: DraftModelChoice | null;
   createdSessionPath: string | null;
   transferredSessionPath: string | null;
 }
@@ -39,6 +63,7 @@ export class NewSessionDraft {
           || !(value.choice === null || (typeof value.choice?.model?.provider === "string"
             && typeof value.choice.model.id === "string" && typeof value.choice.thinkingLevel === "string")))
           throw new Error("Invalid saved draft");
+        if (value.choice && !isModelSpeed(value.choice.speed)) delete value.choice.speed;
         this.snapshot = { value, error: null };
       }
     } catch { this.snapshot = { ...this.snapshot, error: failure }; }

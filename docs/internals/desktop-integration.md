@@ -159,19 +159,26 @@ confirmed execution inside the subagent turn.
 
 ## Laptop handoff
 
-`POST /api/desktop/open` (`src/terminal/handoff.rs`) moves a conversation the laptop
-is not running into a terminal tab under a common `Launcher` trait
-(`handoff/herdr.rs` and `handoff/tern.rs`). `terminal_preference` (`auto`, `herdr`,
-`tern`) selects the order: in `auto`, a running herdr server wins, then a running
-Tern daemon, then starting herdr. Both launchers start the user's own
-`omp --resume <file>`, whose extension dials the desktop link and says `hello`,
-which is the readiness signal `handoff.rs` waits on before returning. Herdr tabs go
-into workspaces labelled `Pulse mobile`, `Pulse mobile 2`, … of at most four tabs
-each, read back from `herdr workspace list` on every call; Tern tabs go into a
-`Pulse mobile` session via `tern session-create` / `tern open`, without focusing a
-window or typing into any existing pane. `POST /api/desktop/close` asks the linked
-owner for `close_if_idle`, which works identically in herdr, Tern or any other
-terminal.
+`POST /api/desktop/open` (`src/terminal/handoff.rs`) first checks whether an
+existing Tern pane holds the exact session file and, if so, reveals that
+pane. If Tern cannot reattach a retained window and another window is
+already open, Pulse moves the same tab into the attached window without
+resuming the session. With no existing pane, it moves an idle conversation
+to a new terminal tab.
+The `terminal` setting (`auto`, `herdr`, `tern`) applies to new tabs. Auto
+prefers an attached Tern window, then a running herdr server, then a running
+headless Tern daemon, then starts herdr.
+
+Both launchers run `omp --resume <file>`. The extension links the new owner
+back to Pulse. Herdr groups tabs into `Pulse mobile`, `Pulse mobile 2` and
+so on, without changing focus. Tern creates a tab in `Pulse mobile` and
+shows it. `POST /api/desktop/close` asks the linked owner to exit if idle,
+regardless of which terminal hosts it.
+
+With `waitForIdle: true`, a busy phone-owned chat queues the handoff instead
+of refusing it. `GET /api/desktop/open?session=…` reports the outcome without
+starting another job. Requests for the same chat join the pending handoff.
+Waiting does not block a phone reply, and the queue is cleared on daemon restart.
 
 If herdr is chosen while stopped, handoff starts it and waits for its API before
 releasing the phone owner. Only a structured server-not-running response permits
@@ -187,12 +194,12 @@ Layout and history remain, but only the selected conversation resumes. A running
 server's config is untouched. On systemd Linux, startup uses a separate user scope so
 restarting omp-pulse cannot kill herdr.
 
-**INVARIANT: the TUI starts only after our own child for the session has EXITED.**
-Signalled is not enough, because omp flushes the session on SIGTERM. The handoff
-checks herdr is reachable BEFORE stopping anything, refuses while a phone reply is
-streaming or when anything else holds the file, waits out an in-flight boot
-(mid-boot our child's sidecar reads as a foreign owner), and while it runs
-`ChildManager::do_open` refuses to spawn a child for the path.
+**INVARIANT: the TUI starts only after our own child for the session has exited.**
+Signalling is not enough: omp flushes the session on SIGTERM. The handoff
+reaches the terminal before retiring the phone child. It checks idleness
+under the same gate that admits RPC, so a racing prompt or background job
+cannot be cut off. While that move is in progress, `ChildManager::do_open`
+refuses to spawn a second child for the same path.
 
 `e2e/omp/verify-laptop-handoff.mjs` proves it against a throwaway named herdr
 session; `e2e/with-test-daemon.sh` isolates both `HERDR_SESSION` and

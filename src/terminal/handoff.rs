@@ -17,7 +17,7 @@
 //! `workspace list` on every call rather than remembered, so closing a tab on
 //! the laptop frees its slot, a renamed workspace simply stops being ours, and
 //! nothing here survives a restart that could disagree with herdr. Nothing is
-//! focused: whoever is at the laptop keeps what they are looking at.
+//! focused during herdr placement; Tern shows the requested chat.
 //!
 //! INVARIANT: one writer. The TUI is launched only when no other process owns
 //! the file and our own RPC child for it has EXITED, not merely been signalled
@@ -34,9 +34,13 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tracing::{info, warn};
 
+use crate::omp::child::HandoffRetirement;
 use crate::server::http::AppState;
 
+pub(crate) mod queue;
 mod tern;
+
+pub use queue::DesktopHandoffs;
 
 /// Label of the first handoff workspace; the next ones append ` 2`, ` 3`, ….
 pub const WORKSPACE_LABEL: &str = "Pulse mobile";
@@ -105,7 +109,7 @@ impl Drop for Claim {
 
 /// Why a handoff did not happen: a stable `code` for clients and a sentence
 /// the phone can show as it is.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Refusal {
     pub code: &'static str,
     pub message: String,
@@ -119,7 +123,7 @@ fn refusal(code: &'static str, message: impl Into<String>) -> Refusal {
 }
 
 /// Where the conversation landed.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Opened {
     pub workspace_id: String,
     pub workspace_label: String,
@@ -128,6 +132,8 @@ pub struct Opened {
     pub tab_label: String,
     pub tab_number: Option<u64>,
     pub pane_id: String,
+    /// An existing Tern pane was shown without starting another writer.
+    pub reused: bool,
     /// herdr saw omp reach its interactive prompt. False when omp started but
     /// is still booting or is waiting on a dialog at the laptop.
     pub ready: bool,
@@ -146,6 +152,7 @@ impl Opened {
                 "created": self.created_workspace,
             },
             "tab": { "id": self.tab_id, "label": self.tab_label, "number": self.tab_number },
+            "reused": self.reused,
             "pane": self.pane_id,
             "ready": self.ready,
             "bridged": self.bridged,
@@ -508,21 +515,6 @@ fn held_elsewhere(state: &Arc<AppState>, session: &str) -> bool {
             .is_some()
 }
 
-/// True once `pid` is gone or a zombie (a zombie has closed its files; only
-/// the reap by the child monitor remains).
-fn process_exited(pid: i32) -> bool {
-    use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
-    let pid = Pid::from_u32(pid as u32);
-    let mut sys = System::new();
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::Some(&[pid]),
-        true,
-        ProcessRefreshKind::nothing().without_tasks(),
-    );
-    sys.process(pid)
-        .is_none_or(|p| p.status() == ProcessStatus::Zombie)
-}
-
 /// Poll `done` every `POLL` until it holds or `within` elapses. Returns
 /// whether the predicate became true; each call site keeps its own timeout
 /// so the differing budgets (child exit vs owner exit vs bridge attach) are
@@ -542,48 +534,48 @@ async fn wait_until(within: Duration, done: impl Fn() -> bool) -> bool {
 
 // --- The handoff -------------------------------------------------------------
 
-/// Make `session` ready to hand to a laptop terminal: refuse anything held
-/// elsewhere, reach the terminal FIRST (a phone owner is never shut down for a
-/// laptop that cannot take it), then shut our own RPC child down and wait for
-/// it to exit. Returns what `reach` produced.
+fn already_open() -> Refusal {
+    refusal(
+        "already_on_laptop",
+        "This conversation is already open on the computer. No matching Tern tab was found.",
+    )
+}
+
+fn work_in_progress() -> Refusal {
+    refusal(
+        "turn_running",
+        "This chat is still working. Let it finish before moving it to the computer.",
+    )
+}
+
+/// Verify the destination before retiring the phone child, then wait for the
+/// original writer to exit. Retirement checks idleness atomically with RPC
+/// admission, not just whether a reply happened to be streaming at preflight.
 async fn take_session<T>(
     state: &Arc<AppState>,
     session: &str,
     reach: impl Future<Output = Result<T, Refusal>>,
 ) -> Result<T, Refusal> {
-    let already = || {
-        refusal(
-            "already_on_laptop",
-            "This conversation is already open on the computer.",
-        )
-    };
-    let movable = || {
-        if held_elsewhere(state, session) {
-            return Err(already());
-        }
-        if state.children.is_streaming(session) {
-            return Err(refusal(
-                "turn_running",
-                "A reply is still being written. Let it finish, or stop it, then open it on the computer.",
-            ));
-        }
-        Ok(())
-    };
-    movable()?;
     let reached = reach.await?;
-    movable()?;
-    if let Some(pid) = state.children.pid_for(session) {
-        state.children.close(session).await;
-        if !wait_until(CHILD_EXIT_TIMEOUT, || process_exited(pid)).await {
+    if held_elsewhere(state, session) {
+        return Err(already_open());
+    }
+    match state
+        .children
+        .retire_for_handoff(session, CHILD_EXIT_TIMEOUT)
+        .await
+    {
+        HandoffRetirement::Busy => return Err(work_in_progress()),
+        HandoffRetirement::NotExited => {
             return Err(refusal(
                 "child_busy",
                 "The phone's copy of this conversation did not shut down in time. Try again in a moment.",
             ));
         }
+        HandoffRetirement::Idle => {}
     }
-    // Our child is gone, so anything holding the file now is someone else.
     if held_elsewhere(state, session) {
-        return Err(already());
+        return Err(already_open());
     }
     Ok(reached)
 }
@@ -594,7 +586,7 @@ async fn take_session<T>(
 /// its server (`prepare`, called BEFORE our phone child is stopped so a dead
 /// terminal never strands a conversation) and placing + starting `omp --resume`
 /// in a new tab (`launch`). Serial locking, in-flight claims, child retirement,
-/// link-hello wait, and index refresh live once in [`open_with`].
+/// link-hello wait, and index refresh are shared between the terminals.
 pub(super) trait Launcher {
     /// Verify the terminal is installed and reachable (or start it if safe).
     /// Runs inside [`take_session`] before the phone's RPC child is shut down.
@@ -629,12 +621,6 @@ async fn open_with(
     session: &str,
     cwd: &Path,
 ) -> Result<Opened, Refusal> {
-    let _serial = SERIAL.lock().await;
-    let _claim = Claim::new(session);
-    // An open already in flight (a prewarm the phone fired when the composer
-    // gained focus) must finish first: mid-boot our own child reads as a
-    // foreign owner, and the claim above stops any new one from starting.
-    state.children.settle_open(session).await;
     let prepared = take_session(state, session, launcher.prepare()).await?;
 
     let header = crate::sessions::jsonl::parse_header(Path::new(session));
@@ -664,25 +650,53 @@ async fn open_with(
         tab_label: launched.tab_label,
         tab_number: launched.tab_number,
         pane_id: launched.pane_id,
+        reused: false,
         ready,
         bridged,
     })
 }
 
-/// Open on the laptop terminal chosen by `cfg.terminal`: an explicit `Herdr`
-/// or `Tern` setting goes straight to that launcher; `Auto` picks a running
-/// herdr server first, else a running Tern, else starts herdr.
+/// Show an existing Tern pane or move the session into the preferred terminal.
+/// Auto prefers a Tern window over herdr's server, which can live in the
+/// background long after the user has moved to Tern.
 pub async fn open_on_laptop(
     state: &Arc<AppState>,
     session: &str,
     cwd: &Path,
 ) -> Result<Opened, Refusal> {
+    use crate::types::TerminalPreference;
+
+    let _serial = SERIAL.lock().await;
+    let _claim = Claim::new(session);
+    // An in-flight prewarm has not published its child yet. The claim
+    // prevents a new prewarm from racing the ownership check.
+    state.children.settle_open(session).await;
+    if !Path::new(session).is_file() {
+        return Err(refusal(
+            "session_missing",
+            "This chat has no saved session to open on the computer.",
+        ));
+    }
+    let elsewhere = held_elsewhere(state, session);
+    if !elsewhere && state.children.handoff_busy(session) {
+        return Err(work_in_progress());
+    }
+    if (elsewhere || state.cfg.terminal != TerminalPreference::Herdr)
+        && let Some(opened) = tern::show_existing(session).await?
+    {
+        return Ok(opened);
+    }
+    if elsewhere {
+        return Err(already_open());
+    }
+
     match state.cfg.terminal {
-        crate::types::TerminalPreference::Herdr => open_in_herdr(state, session, cwd).await,
-        crate::types::TerminalPreference::Tern => {
-            open_with(&tern::TernLauncher, state, session, cwd).await
-        }
-        crate::types::TerminalPreference::Auto => {
+        TerminalPreference::Herdr => open_in_herdr(state, session, cwd).await,
+        TerminalPreference::Tern => open_with(&tern::TernLauncher, state, session, cwd).await,
+        TerminalPreference::Auto => {
+            if tern::window_is_open().await {
+                return open_with(&tern::TernLauncher, state, session, cwd).await;
+            }
             let herdr_up = match crate::terminal::herdr_startup::herdr_bin() {
                 Some(bin) => herdr(&bin, &["workspace", "list"], CALL_TIMEOUT)
                     .await
@@ -813,10 +827,8 @@ impl Launcher for HerdrLauncher {
     }
 }
 
-/// Open the owner's omp TUI in herdr, starting a stopped server safely first.
-/// Refuse busy/foreign-owned conversations before startup and never release
-/// our phone child until herdr answers (module INVARIANT).
-pub async fn open_in_herdr(
+/// Start herdr if needed; the caller has already proved the session movable.
+async fn open_in_herdr(
     state: &Arc<AppState>,
     session: &str,
     cwd: &Path,

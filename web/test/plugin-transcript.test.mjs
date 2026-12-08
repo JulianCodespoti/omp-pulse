@@ -12,8 +12,8 @@ import {createElement as h,act} from ${JSON.stringify(require.resolve('react'))}
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {ToolPart} from ${JSON.stringify(resolve(root, 'web/src/app/parts/ToolPart.tsx'))};
 import {MessageParts} from ${JSON.stringify(resolve(root, 'web/src/app/parts/MessageParts.tsx'))};
-import {TurnWorkChip} from ${JSON.stringify(resolve(root, 'web/src/app/chat/TurnWorkChip.tsx'))};
-import {WorkRun} from ${JSON.stringify(resolve(root, 'web/src/app/parts/WorkRail.tsx'))};
+import {TurnWorkFold, WorkFold} from ${JSON.stringify(resolve(root, 'web/src/app/parts/WorkFold.tsx'))};
+import {resetStretchStates} from ${JSON.stringify(resolve(root, 'web/src/app/parts/work-fold.ts'))};
 import {entriesToTranscript} from ${JSON.stringify(resolve(root, 'web/src/domain/messages.ts'))};
 const text=value=>({k:'text',p:{text:value},c:[]});
 const entry=(pluginName,value)=>[{pluginId:'cron',pluginName,view:text(value)}];
@@ -33,22 +33,19 @@ const turn=(id,...parts)=>({id,role:'assistant',text:'',parts});
 const withClaimed=turn('turn-claimed',tool('claimed','schedule_list'),tool('plain','bash'));
 const onlyPlain=turn('turn-plain',tool('plain','bash'));
 const root=()=>createRoot(document.getElementById('root'));
-// A settled turn in Summary mode: the chip folds the work; its body draws the run as the transcript does.
-const settled=message=>{const r=root();
+// A settled turn: the work fold collapses the work; plugin cards sit beside it in the flow.
+const settled=message=>{resetStretchStates();const r=root();
   const item={kind:'run',key:'run-'+message.id,messages:[message],continued:false,reply:''};
-  r.render(h(TurnWorkChip,{work:{items:[item],summary:undefined,failed:false},
-    render:work=>h(WorkRun,{messages:work.messages,toolsLive:false,defaultExpanded:true})}));return r;};
-const live=message=>{const r=root();
-  r.render(h(WorkRun,{messages:[message],toolsLive:true,latestThought:true,group:'live',liveMessageId:message.id}));return r;};
-// A turn that landed edits settles as two groups: its run's, then the edit summary after the
-// reply, whose items span the whole turn and so repeat the run's messages (claimed call included).
-const settledWithEdits=message=>{const r=root();
+  r.render(h(TurnWorkFold,{work:{items:[item],summary:undefined,failed:false}}));return r;};
+const live=message=>{resetStretchStates();const r=root();
+  r.render(h(WorkFold,{stretchKey:'run-'+message.id,messages:[message],live:true,toolsLive:true,latestThought:true,liveMessageId:message.id}));return r;};
+// A turn that landed edits settles as a run plus edits, never duplicating plugin cards.
+const settledWithEdits=message=>{resetStretchStates();const r=root();
   const reply={id:'reply',role:'assistant',text:'Done.',parts:[{kind:'text',text:'Done.'}]};
   const run={kind:'run',key:'run-'+message.id,messages:[message],continued:true,reply:'Done.'};
   const edits={kind:'edits',key:'edits:reply',messages:[message,reply]};
   const group=item=>({items:[item],summary:undefined,failed:false});
-  const body=work=>work.kind==='edits'?h('div',null,'Edited 1 file'):h(WorkRun,{messages:work.messages,toolsLive:false,defaultExpanded:true});
-  r.render(h('div',null,h(TurnWorkChip,{work:group(run),render:body}),h(TurnWorkChip,{work:group(edits),render:body})));return r;};
+  r.render(h('div',null,h(TurnWorkFold,{work:group(run)}),h(TurnWorkFold,{work:group(edits)})));return r;};
 window.fixture={act,
   retained:()=>JSON.stringify(hooks.keyRetains.map(String)),
   details:()=>JSON.stringify(entriesToTranscript([
@@ -144,18 +141,16 @@ test('a settled Summary-mode turn shows one plugin card in the flow, under its c
 
 test("a turn's edit summary repeating a claimed call does not draw its card a second time", async t => {
   const { q, retained } = await fixture(t, 'mountSettledWithEdits');
-  assert.equal(q("[data-testid='turn-work']").length, 2);
+  assert.equal(q("[data-testid='turn-work']").length, 1);
   const cards = q("[data-testid='plugin-tool-card']");
   assert.equal(cards.length, 1);
   assert.equal(cards[0].getAttribute('data-call'), 'claimed');
   assert.equal(retained().length, 1);
 });
 
-test('a live Summary-mode run shows the plugin card in the flow, beside the rail rather than inside it', async t => {
-  const { act, q, retained } = await fixture(t, 'mountLiveClaimed');
-  // A live group opens its body only after a short delay (work-timing.ts); the title alone shows until then.
-  await pastPreviewDelay(act);
-  assert.equal(q("[data-testid='work-rail']").length, 1);
+test('a live folded run shows the plugin card in the flow, beside the fold rather than inside it', async t => {
+  const { q, retained } = await fixture(t, 'mountLiveClaimed');
+  assert.equal(q("[data-testid='turn-work']").length, 1);
   const cards = q("[data-testid='plugin-tool-card']");
   assert.equal(cards.length, 1);
   assert.equal(cards[0].getAttribute('data-call'), 'claimed');

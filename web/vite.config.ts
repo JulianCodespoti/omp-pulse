@@ -283,6 +283,9 @@ export default defineConfig({
     restrictShikiLangs(), restrictShikiThemes(), dropWasmEngine(), dropRehypeRaw(), react(), tailwindcss(),
     thirdPartyLicenses(), precompressOutput(),
   ],
+  // ES workers can split: the shiki worker loads each grammar as its own chunk on
+  // demand. The default (iife) inlined all of them, a single 9.5 MB file.
+  worker: { format: "es" },
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),

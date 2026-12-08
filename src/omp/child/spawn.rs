@@ -591,6 +591,7 @@ impl ChildManager {
         // ~150 MB, and every idle reap added another set.
         #[cfg(unix)]
         cmd.process_group(0);
+        let model_inputs_at_spawn = ephemeral.is_none().then(|| self.model_inputs());
         let mut proc = cmd
             .spawn()
             .map_err(|e| format!("failed to spawn omp rpc child: {e}"))?;
@@ -638,6 +639,7 @@ impl ChildManager {
             process_start: crate::authority::session_state::process_start_time(pid)
                 .unwrap_or_else(crate::authority::session_state::now_ms),
             cwd: cwd.to_string(),
+            model_inputs_at_spawn,
             proc: Mutex::new(proc),
             physical,
             stdin: AsyncMutex::new(stdin),

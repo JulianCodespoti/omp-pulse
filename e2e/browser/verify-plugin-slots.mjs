@@ -556,15 +556,14 @@ try {
     check("the claimed tool call is drawn as the plugin's card with context-only text", cardText.includes("probe-card probe_tool") && cardText.includes("zebra"), cardText.replace(/\s+/g, " ").slice(0, 200));
     const unclaimed = await page.$("[data-testid='plugin-tool-card'][data-call='call_other_1']");
     check("an unclaimed tool call in the same conversation has no plugin card", unclaimed === null);
-    // In the default Tool calls mode the card sits in the chat flow and its
-    // Show original opens the stock detail sheet for the call (contract F).
+    // Show original expands the stock detail inline beneath the plugin card (contract F).
     await tap(`${card} [data-testid='plugin-show-original']`);
-    await page.waitForSelector("[data-testid='tool-sheet'] [data-testid='tool-detail']", { timeout: WAIT });
-    const detail = (await text("[data-testid='tool-sheet']")) ?? "";
-    check("Show original opens the stock detail sheet with the call's output", detail.includes("zebra"), detail.replace(/\s+/g, " ").slice(0, 200));
-    await page.keyboard.press("Escape");
-    await page.waitForFunction(() => !document.querySelector("[data-testid='tool-sheet']"), { timeout: WAIT });
-    check("closing the sheet leaves the plugin card in the flow", (await page.$(card)) !== null);
+    await page.waitForSelector("[data-testid='work-step-detail'] [data-testid='tool-detail']", { timeout: WAIT });
+    const detail = (await text("[data-testid='work-step-detail']")) ?? "";
+    check("Show original opens the stock detail inline with the call's output", detail.includes("zebra"), detail.replace(/\s+/g, " ").slice(0, 200));
+    await tap(`${card} [data-testid='plugin-show-original']`);
+    await page.waitForFunction(() => !document.querySelector("[data-testid='work-step-detail']"), { timeout: WAIT });
+    check("closing the inline detail leaves the plugin card in the flow", (await page.$(card)) !== null);
   } catch (e) {
     check("transcript.tool card and Show original", false, String(e.message ?? e));
   }

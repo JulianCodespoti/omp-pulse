@@ -25,7 +25,7 @@ pub struct CliOverrides {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TerminalPreference {
-    /// Running herdr first, else running Tern, else start herdr.
+    /// An attached Tern window, then running herdr, then headless Tern, then start herdr.
     #[default]
     Auto,
     Herdr,

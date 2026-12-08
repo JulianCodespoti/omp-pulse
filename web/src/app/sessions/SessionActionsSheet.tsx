@@ -27,6 +27,7 @@ import {
   isOnLaptop,
   isPinned,
   laptopOpenedText,
+  LAPTOP_OPEN_QUEUED,
   projectLabel,
   sessionTitle,
   togglePin,
@@ -72,7 +73,7 @@ export function SessionActionsSheet({
 }) {
   const [renaming, setRenaming] = useState(false);
   const [renameValue, setRenameValue] = useState("");
-  const [mutationKind, setMutationKind] = useState<"rename" | "duplicate" | "computer" | "stop" | null>(null);
+  const [mutationKind, setMutationKind] = useState<"rename" | "duplicate" | "computer" | "computer-queued" | "stop" | null>(null);
   const renameSaving = mutationKind === "rename";
   const duplicating = mutationKind === "duplicate";
   const [renameRefusal, setRenameRefusal] = useState<{ name: string; owned: boolean; message: string } | null>(null);
@@ -81,12 +82,15 @@ export function SessionActionsSheet({
   const stopping = mutationKind === "stop";
   const mutationGeneration = useRef(0);
   const mutationPending = useRef(false);
+  const laptopPoll = useRef<AbortController | null>(null);
   const sessionPathRef = useRef(session?.path);
   sessionPathRef.current = session?.path;
   const [stopRequest] = useState(() => new SessionStopRequest());
   const cancelMutation = useCallback(() => {
     mutationGeneration.current++;
     mutationPending.current = false;
+    laptopPoll.current?.abort();
+    laptopPoll.current = null;
     stopRequest.reset();
     setMutationKind(null);
   }, [stopRequest]);
@@ -190,7 +194,11 @@ export function SessionActionsSheet({
         setRenameRefusal({ name: renameAttempt.current, owned, message: owned ? OWNED_RENAME : humanizeDaemonError(e) });
       } else setError(humanizeDaemonError(e));
     } finally {
-      if (current()) { mutationPending.current = false; setMutationKind(null); }
+      if (current()) {
+        if (kind === "computer") laptopPoll.current = null;
+        mutationPending.current = false;
+        setMutationKind(null);
+      }
     }
   }, [session, clearCopy, onChanged, closeSheet]);
 
@@ -224,14 +232,21 @@ export function SessionActionsSheet({
     });
   }, [session, runMutation, onOpenSession]);
 
-  // A phone reply mid-stream cannot move (the daemon refuses `turn_running`),
-  // so the row stays visible but says why it is unavailable.
+  const onLaptop = session !== null && isOnLaptop(session);
   const working = session ? sessionTurn(session) === "running" : false;
 
   const handleOpenOnComputer = useCallback(async () => {
-    if (!session || working) return;
-    await runMutation("computer", async (api) => laptopOpenedText(await api.openOnLaptop(session.path)));
-  }, [session, working, runMutation]);
+    if (!session) return;
+    await runMutation("computer", async (api, current) => {
+      const poll = new AbortController();
+      laptopPoll.current = poll;
+      const opened = await api.openOnLaptop(session.path, {
+        signal: poll.signal,
+        onQueued: () => { if (current()) setMutationKind("computer-queued"); },
+      });
+      return current() ? laptopOpenedText(opened) : null;
+    });
+  }, [session, runMutation]);
 
   const handleStop = useCallback(async () => {
     if (!session || !stop || mutationPending.current) return;
@@ -303,6 +318,12 @@ export function SessionActionsSheet({
         {error ? (
           <div className="pb-3">
             <Notice tone="danger" action={errorRecoveryAction(error)}>{error}</Notice>
+          </div>
+        ) : null}
+
+        {mutationKind === "computer-queued" ? (
+          <div className="pb-3">
+            <Notice tone="info" testId="computer-open-queued">{LAPTOP_OPEN_QUEUED}</Notice>
           </div>
         ) : null}
 
@@ -400,18 +421,17 @@ export function SessionActionsSheet({
                 leading={<RowTile><CopyPlusIcon aria-hidden /></RowTile>}
                 title={duplicating ? "Duplicating…" : "Duplicate"}
               />
-              {session && !isOnLaptop(session) && !isPhoneMode() ? (
+              {session && !isPhoneMode() ? (
                 <Row
                   testId="action-open-on-computer"
                   onClick={() => void handleOpenOnComputer()}
-                  disabled={busy || working}
+                  disabled={busy}
                   leadingSize="sm-tile"
                   leading={<RowTile><MonitorIcon aria-hidden /></RowTile>}
-                  title={openingOnComputer ? "Opening on computer…" : "Open on computer"}
-                  subtitle={working ? "Available when the reply finishes" : undefined}
+                  title={openingOnComputer ? "Opening on computer…" : onLaptop ? "Show on computer" : "Open on computer"}
                 />
               ) : null}
-              {session && isOnLaptop(session) ? (
+              {onLaptop ? (
                 <Row
                   testId="action-close-on-computer"
                   onClick={() => { clearCopy(); setCloseOnComputerOpen(true); }}
@@ -444,7 +464,7 @@ export function SessionActionsSheet({
             </RowGroup>
             <PluginMenuItems variant="sheet" views={pluginMenu.views} onAction={pluginMenu.onAction} onClose={closeSheet} />
             {/* Destructive last; the computer may still refuse, and the row then returns. */}
-            {session && !isOnLaptop(session) ? (
+            {session && !onLaptop ? (
               <RowGroup inset="sheet">
                 <Row
                   testId="action-delete"

@@ -119,6 +119,8 @@ export interface ModelInfo {
   supportsComputerUse?: boolean;
   /** Supported service tiers (e.g. ["priority"] for fast mode). */
   serviceTiers?: readonly string[];
+  /** Confirmed session-local choices; absent when speed discovery was unavailable. */
+  speedChoices?: readonly ModelSpeed[];
   /** Prompt cache TTLs in seconds. */
   promptCache?: { short?: number; long?: number };
   /** Family and version of the model ("opus", "5.5.0"); the best release-order signal the catalogue has. */
@@ -130,6 +132,31 @@ export interface ModelInfo {
 export interface ModelsData {
   models?: ModelInfo[];
 }
+
+export type ModelSpeed = "std" | "fast" | "slow" | "ultrafast" | "default" | "scale";
+
+export function isModelSpeed(value: unknown): value is ModelSpeed {
+  return value === "std" || value === "fast" || value === "slow" || value === "ultrafast" ||
+    value === "default" || value === "scale";
+}
+
+export function readModelSpeedChoices(value: unknown): readonly ModelSpeed[] | undefined {
+  return Array.isArray(value) && value.every(isModelSpeed) ? value : undefined;
+}
+
+/** The owning runtime's speed selection for one model. */
+export interface ModelSpeedState {
+  provider: string;
+  modelId: string;
+  choices: readonly ModelSpeed[];
+  configured: ModelSpeed | null;
+  /** May be absent even while configured, e.g. the account declined Fast. */
+  active: ModelSpeed | null;
+  /** Claude subscription slow mode is a separate global setting. */
+  globalSlow?: boolean;
+}
+
+export type ModelSpeedChange = { speed: ModelSpeed } | { globalSlow: boolean };
 
 // ─── Session state (RPC `get_state`) ───────────────────────────────────
 
@@ -166,6 +193,8 @@ export interface SessionState {
   autoRetryEnabled?: boolean;
   fastModeEnabled?: boolean;
   fastModeActive?: boolean;
+  /** Pulse bridge metadata, not native get_state fields. */
+  modelSpeed?: ModelSpeedState;
   // omp's ContextUsage is {tokens, contextWindow, percent}
   // (extensibility/extensions/types.ts:370). `usedTokens`/`maxTokens` were
   // invented here and are permanently undefined.
@@ -392,7 +421,7 @@ export interface ReceiptsResponse {
   receipts: CommandReceipt[];
 }
 
-export interface ReceiptResponse extends PromptResponse {}
+export interface ReceiptResponse extends PromptResponse { }
 
 // ─── Branch / timeline ─────────────────────────────────────────────────
 

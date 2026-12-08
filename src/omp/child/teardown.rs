@@ -172,7 +172,62 @@ pub(super) fn term_proc(child: &Child) -> bool {
     guard.as_mut().is_some_and(|p| p.start_kill().is_ok())
 }
 
+pub(crate) enum HandoffRetirement {
+    Busy,
+    NotExited,
+    Idle,
+}
+
+fn handoff_working(child: &Child, gate: &ChildGate) -> bool {
+    child_busy_locked(child, gate, now_ms()) || lock_poisoned(&child.retained_agents).running() > 0
+}
+
 impl ChildManager {
+    /// A queued desktop move waits without interrupting a prompt, background
+    /// worker or dialog. Only the final retirement decision reserves the child.
+    pub(crate) fn handoff_busy(&self, session: &str) -> bool {
+        self.child(session).is_some_and(|child| {
+            let gate = lock_poisoned(&child.gate);
+            handoff_working(&child, &gate)
+        })
+    }
+
+    /// Retire the exact registered writer only if idle, with admissions and
+    /// turn events excluded by the same gate as ordinary RPC. The caller
+    /// holds the handoff claim blocking new children until the TUI takes over.
+    pub(crate) async fn retire_for_handoff(
+        &self,
+        session: &str,
+        timeout: Duration,
+    ) -> HandoffRetirement {
+        let child = {
+            let children = lock_poisoned(&self.children);
+            let Some(child) = children.get(session) else {
+                return HandoffRetirement::Idle;
+            };
+            let mut gate = lock_poisoned(&child.gate);
+            if !matches!(gate.phase, ChildPhase::Terminating | ChildPhase::Finished) {
+                if handoff_working(child, &gate) {
+                    return HandoffRetirement::Busy;
+                }
+                gate.phase = ChildPhase::Terminating;
+                gate.intended_exit = Some(Exit::Planned);
+                if !term_proc(child) {
+                    gate.phase = ChildPhase::Active;
+                    gate.intended_exit = None;
+                    return HandoffRetirement::NotExited;
+                }
+                child.busy_may_have_changed();
+            }
+            Arc::clone(child)
+        };
+        if await_reaped(&child, timeout).await {
+            HandoffRetirement::Idle
+        } else {
+            HandoffRetirement::NotExited
+        }
+    }
+
     /// SIGTERM (omp flushes session state on exit) with SIGKILL fallback.
     pub(super) fn kill(&self, child: &Arc<Child>, why: &str, exit: Exit) {
         {
@@ -240,6 +295,28 @@ impl ChildManager {
 mod tests {
     use super::*;
     use crate::omp::child::tests::stand_in_child;
+
+    #[tokio::test]
+    async fn a_handoff_does_not_retire_the_owner_of_background_work() {
+        let manager = crate::omp::child::tests::fixture_manager();
+        let child = stand_in_child();
+        let path = "/synthetic/turn.jsonl";
+        lock_poisoned(&manager.children).insert(path.into(), Arc::clone(&child));
+        child.background_since.store(now_ms(), Ordering::SeqCst);
+        assert!(!manager.is_streaming(path));
+        assert!(matches!(
+            manager.retire_for_handoff(path, Duration::ZERO).await,
+            HandoffRetirement::Busy
+        ));
+        assert!(
+            lock_poisoned(&child.proc)
+                .as_mut()
+                .unwrap()
+                .try_wait()
+                .unwrap()
+                .is_none()
+        );
+    }
 
     /// A planned stop says so on the event stream (no error), an unexpected
     /// one is the "agent process …" notice the router turns into an error.

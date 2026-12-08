@@ -64,7 +64,7 @@ const post = async (route, body) => {
   let json = {};
   try {
     json = JSON.parse(text);
-  } catch {}
+  } catch { }
   return { status: r.status, text, json };
 };
 const listing = async () => {
@@ -86,8 +86,9 @@ writeFileSync(
     JSON.stringify(STATE),
   ),
 );
-// The control extension imports its queue helper as a sibling file.
-writeFileSync(`${TMP}/pulse-queue.ts`, readFileSync(new URL("../../extensions/pulse-queue.ts", import.meta.url), "utf8"));
+for (const helper of ["pulse-queue.ts", "pulse-model-speed.ts"]) {
+  writeFileSync(`${TMP}/${helper}`, readFileSync(new URL(`../../extensions/${helper}`, import.meta.url), "utf8"));
+}
 const desktopEnv = { ...process.env, OMP_PULSE_STATE_DIR: STATE };
 delete desktopEnv.OMP_PULSE_CHILD;
 const want = await testModel();
@@ -100,9 +101,9 @@ const desktopEvents = [];
 createInterface({ input: desktop.stdout }).on("line", (line) => {
   try {
     desktopEvents.push(JSON.parse(line));
-  } catch {}
+  } catch { }
 });
-desktop.stderr.on("data", () => {});
+desktop.stderr.on("data", () => { });
 const typeAtDesktop = (message) =>
   desktop.stdin.write(`${JSON.stringify({ type: "prompt", message })}\n`);
 const desktopEnds = () => desktopEvents.filter((e) => e.type === "agent_end").length;
@@ -135,7 +136,7 @@ try {
   sock.onmessage = (m) => {
     try {
       frames.push(JSON.parse(m.data));
-    } catch {}
+    } catch { }
   };
   const activity = [];
   const list = new WebSocket(`${WS}/ws/sessions?token=${TOKEN}`);
@@ -143,7 +144,7 @@ try {
     try {
       const f = JSON.parse(m.data);
       if (f.type === "activity" && f.path === sessionPath) activity.push(f.now);
-    } catch {}
+    } catch { }
   };
   // The native Android listener receives completion alerts; live activity is on WS.
   const sse = { notify: [] };
@@ -165,10 +166,10 @@ try {
           const payload = JSON.parse(data);
           if (payload.sessionPath !== sessionPath) continue;
           if (event === "notify") sse.notify.push(payload);
-        } catch {}
+        } catch { }
       }
     }
-  })().catch(() => {});
+  })().catch(() => { });
   await until(() => sock.readyState === 1 && list.readyState === 1, 10_000);
   await sleep(500);
   const eventsOf = (type) => frames.filter((f) => f.type === "event" && f.event?.type === type);
@@ -261,7 +262,7 @@ try {
       try {
         const f = JSON.parse(m.data);
         if (f.type === "bundle") { clearTimeout(timer); resolve(f); }
-      } catch {}
+      } catch { }
     };
   });
   rejoin.close();
@@ -307,7 +308,7 @@ try {
   // OS-thread cleanup once panicked here and froze every future list refresh.
   await sleep(4000);
   const laterPath = `${sessionDir}/${new Date().toISOString().replaceAll(":", "-")}_${randomUUID()}.jsonl`;
-  writeFileSync(laterPath, JSON.stringify({type: "session", version: 3, id: randomUUID(), timestamp: new Date().toISOString(), cwd, title: "After desktop disconnect"}) + "\n");
+  writeFileSync(laterPath, JSON.stringify({ type: "session", version: 3, id: randomUUID(), timestamp: new Date().toISOString(), cwd, title: "After desktop disconnect" }) + "\n");
   const laterVisible = await until(async () => (await listing()).some(row => row.path === laterPath), 15_000);
   check("listing keeps refreshing after delayed desktop disconnect cleanup", Boolean(laterVisible));
   list.close();

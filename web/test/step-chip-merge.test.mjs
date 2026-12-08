@@ -8,7 +8,6 @@ import { bundleDomFixture, createDomFixture, root } from "./support/react-dom.mj
 // "Thought" chip, the sentence and a "Worked for" chip: two chips a step, dozens in a long run.
 const require = createRequire(resolve(root, "web/package.json"));
 const STUBS = {
-  "./ToolPart": `export const ToolPart = ({part}) => h('div',{'data-tool':part.callId},part.name);`,
   "./ImagePart": `export const ImagePart = () => null;`,
   "./QuickReplies": `export const QuickReplies = () => null;`,
   "@/components/ai-elements/message": `export const MessageResponse = ({children}) => h('div',{'data-testid':'md'},children);`,
@@ -36,7 +35,7 @@ const message = (parts) => ({ id: "m1", role: "assistant", text: "", parts, crea
 
 async function mount(t, parts) {
   const dom = createDomFixture(code), w = dom.window, { act } = w.fixture;
-  w.fixture.setAppearance({ thinking: "collapsed", toolCalls: "grouped" });
+  w.fixture.setAppearance({ thinking: "collapsed", foldWork: true });
   let r;
   await act(async () => { r = w.fixture.mount({ message: message(parts) }); });
   t.after(async () => { try { await act(async () => r.unmount()); } finally { dom.close(); } });
@@ -52,7 +51,7 @@ test("a thought, a sentence and a call are one sentence and one chip", async (t)
   assert.equal(step.all("thought").length, 0, "the thought is not drawn outside the chip");
   await step.open();
   assert.equal(step.all("thought").length, 1, "it is inside the chip, with the call");
-  assert.equal(step.w.document.querySelectorAll("[data-tool]").length, 1);
+  assert.equal(step.w.document.querySelectorAll('[data-testid="tool-row"]').length, 1);
 });
 
 test("the thought joins the work after the sentence, however many sentences there are", async (t) => {

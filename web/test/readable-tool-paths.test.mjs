@@ -29,9 +29,9 @@ async function fixture(t, part, live = false) {
   await act(async () => { mounted = w.fixture.mount(part, live); });
   t.after(async () => { try { await act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
   const d = w.document;
-  const row = () => d.querySelector('[data-testid="tool-part"] > button[data-testid="tool-row"]');
-  // The detail opens in a portalled sheet.
-  const sheet = () => d.querySelector('[data-testid="tool-sheet"]');
+  const row = () => d.querySelector('[data-testid="tool-part"] button[data-testid="tool-row"]');
+  // The detail opens inline beneath the row.
+  const sheet = () => d.querySelector('[data-testid="work-step-detail"]');
   const settle = () => act(async () => { for (let i = 0; i < 4; i++) await Promise.resolve(); });
   return {
     w, d, act, writes, row, sheet,
@@ -39,11 +39,10 @@ async function fixture(t, part, live = false) {
     description: () => sheet()?.querySelector('[data-testid="tool-path"]') ?? null,
     open: async () => {
       await act(async () => row().click()); await settle();
-      assert.ok(sheet(), 'detail opened in the sheet');
+      assert.ok(sheet(), 'detail opened inline');
     },
     close: async () => {
-      await act(async () => { d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); }); await settle();
-      await act(async () => { await new Promise(r => setTimeout(r, 400)); });
+      await act(async () => row().click()); await settle();
       assert.equal(sheet(), null, 'detail closed');
     },
     button: label => sheet() && [...sheet().querySelectorAll('button')].find(b => b.getAttribute('aria-label') === label),

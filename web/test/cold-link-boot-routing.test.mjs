@@ -167,6 +167,9 @@ async function runColdBoot(strict, options={}) {
     // provider) and the provider list. Both are read-only; sign-in itself stays denied.
     else if(method==='GET'&&url.pathname==='/api/device')body={device:{id:'synthetic-phone',role:'admin'}};
     else if(method==='GET'&&url.pathname==='/api/providers')body={providers:[]};
+    // Home (the new-session composer) reads its project's model catalogue to
+    // show the default model; an empty catalogue keeps the computer default.
+    else if(method==='GET'&&url.pathname==='/api/omp/models')body={ok:true,models:[]};
     // A sign-in already running on the computer is picked back up; reading it starts nothing.
     else if(method==='GET'&&url.pathname==='/api/providers/login')body={running:false,exitCode:null,output:''};
     // TrackStrip reads change counts for the chat on screen. Allowed only for a

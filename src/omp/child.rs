@@ -50,6 +50,7 @@ use gate::*;
 use monitor::*;
 use reap::*;
 use rpc::*;
+pub(crate) use teardown::HandoffRetirement;
 use teardown::*;
 
 use super::ui_dialog::{ChildAnswerError, PendingDialog};
@@ -224,6 +225,8 @@ pub enum PhoneControl {
     SessionControls,
     /// Replace the active conversation's two USD thresholds.
     CostCaps,
+    /// Select a service tier for the owner's current model.
+    ModelSpeed,
 }
 
 /// Out-of-band tree cancellation uses native UI responses, which bypass OMP's
@@ -251,6 +254,8 @@ struct Child {
     /// per project, so any live child here can answer one for a session it
     /// is not bound to.
     cwd: String,
+    /// A child can serve model discovery only for the credential store it booted with.
+    model_inputs_at_spawn: Option<u64>,
     /// Ephemeral lane only: preserves its existing monitor-owned wait.
     proc: Mutex<Option<TokioChild>>,
     /// Registered handle and charge also retained by the manager registry.
@@ -943,10 +948,10 @@ impl ChildManager {
         {
             data["queuedMessages"] = queue;
         }
-        // Native get_state has only a boolean fast flag, which cannot tell the
-        // priority tier from ultrafast; the extension reads both accessors.
+        // The owner extension reports selectable speeds and distinguishes
+        // priority from ultrafast where native get_state has only a boolean.
         if command == "get_state"
-            && let Ok(config) = self
+            && let Ok(Value::Object(mut config)) = self
                 .extension_call(
                     &child,
                     session_path,
@@ -956,9 +961,16 @@ impl ChildManager {
                 )
                 .await
             && data.is_object()
-            && let Some(tier) = config.get("fastModeTier")
         {
-            data["fastModeTier"] = tier.clone();
+            if let Some(tier) = config.remove("fastModeTier") {
+                data["fastModeTier"] = tier;
+            }
+            if let Some(speed) = config.remove("modelSpeed")
+                && speed.get("provider") == data.pointer("/model/provider")
+                && speed.get("modelId") == data.pointer("/model/id")
+            {
+                data["modelSpeed"] = speed;
+            }
         }
         if command == "get_subagent_messages"
             && let Some(file) = data.get("sessionFile").and_then(Value::as_str)
@@ -1128,6 +1140,7 @@ impl ChildManager {
             PhoneControl::ModelMentionChoices => ("pulse-model-mention-choices", EXTENSION_TIMEOUT),
             PhoneControl::SessionControls => ("pulse-session-controls", EXTENSION_TIMEOUT),
             PhoneControl::CostCaps => ("pulse-cost-caps", EXTENSION_TIMEOUT),
+            PhoneControl::ModelSpeed => ("pulse-set-model-speed", EXTENSION_TIMEOUT),
         };
         self.extension_call(&child, session_path, name, payload, timeout)
             .await
@@ -1169,6 +1182,7 @@ impl ChildManager {
                         | "pulse-model-mention-choices"
                         | "pulse-session-controls"
                         | "pulse-command-templates"
+                        | "pulse-model-speed-catalogue"
                         | "pulse-queue-state"
                 )
             {
@@ -1228,9 +1242,11 @@ impl ChildManager {
             "pulse-prompt-config"
                 | "pulse-model-mention-choices"
                 | "pulse-command-templates"
+                | "pulse-model-speed-catalogue"
                 | "pulse-queue-state"
                 | "pulse-queue-remove"
                 | "pulse-queue-promote"
+                | "pulse-set-model-speed"
         );
         if !metadata && child.extension_ready.load(Ordering::SeqCst) {
             return Ok(true);

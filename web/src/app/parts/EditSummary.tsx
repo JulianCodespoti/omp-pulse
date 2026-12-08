@@ -7,8 +7,8 @@ import { Button } from "@/components/ui/button";
 import { getAppearance } from "@/platform/appearance";
 import type { UiMessage } from "@/domain/messages";
 import { cn } from "@/lib/utils";
-import { BottomSheet } from "@/app/ui/Sheet";
 
+import { CodeReaderPage, type CodeReaderDiffFile } from "./CodeReaderPage";
 import { CopyButton } from "./CopyButton";
 import { ChangeCounts, DiffView } from "./DiffPart";
 import { summarizeEdits, type EditedFile } from "./run-summary";
@@ -91,11 +91,23 @@ function EditedFiles({ files, preview, onShowAll }: { files: EditedFile[]; previ
  */
 export const EditSummary = memo(function EditSummary({ messages }: { messages: readonly UiMessage[] }) {
   const [expanded, setExpanded] = useState(false);
-  // null until first opened: the reader sheet costs nothing until asked for.
-  const [reader, setReader] = useState<boolean | null>(null);
+  const [reader, setReader] = useState(false);
   const files = useMemo(() => summarizeEdits(messages), [messages]);
   const added = files.reduce((total, file) => total + file.added, 0);
   const removed = files.reduce((total, file) => total + file.removed, 0);
+  const readerFiles = useMemo<CodeReaderDiffFile[]>(
+    () =>
+      files.map((file) => ({
+        path: file.path,
+        added: file.added,
+        removed: file.removed,
+        patch: file.changes.map((change) => change.diff).filter(Boolean).join("\n"),
+        note: file.changes.some((change) => change.truncated)
+          ? "Diff shortened; the counts cover the whole change."
+          : undefined,
+      })),
+    [files],
+  );
   if (!files.length) return null;
   return (
     <div className="min-w-0" data-testid="edit-summary">
@@ -112,14 +124,22 @@ export const EditSummary = memo(function EditSummary({ messages }: { messages: r
         <ChangeCounts added={added} removed={removed} className="text-meta" />
       </button>
       {expanded ? (
-        <div className="disclosure min-w-0 pl-6 pt-1">
+        <div className="disclosure min-w-0 pt-1">
           <EditedFiles files={files} preview onShowAll={() => setReader(true)} />
         </div>
       ) : null}
-      {reader !== null ? (
-        <BottomSheet open={reader} onOpenChange={setReader} title={`Edited ${plural(files.length)}`} testId="edit-summary-sheet">
-          <EditedFiles files={files} preview={false} />
-        </BottomSheet>
+      {reader ? (
+        <CodeReaderPage
+          open={reader}
+          onOpenChange={setReader}
+          mode="diff"
+          title={`Edited ${plural(files.length)}`}
+          files={readerFiles}
+          added={added}
+          removed={removed}
+          copyLabel="Copy all diffs"
+          testId="edit-summary-sheet"
+        />
       ) : null}
     </div>
   );

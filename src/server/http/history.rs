@@ -76,6 +76,12 @@ pub(super) async fn sessions(
     }
 }
 
+#[derive(serde::Deserialize)]
+pub(super) struct CommandsQuery {
+    session: Option<String>,
+    cwd: Option<PathBuf>,
+}
+
 /// The command catalogue is NOT session state. Asking for it through the
 /// session's exclusive child meant the phone got nothing whenever the desktop
 /// held that session open, which is the normal case for a phone driving a
@@ -89,17 +95,24 @@ pub(super) async fn sessions(
 /// substitute HOME when the saved project directory is unavailable.
 pub(super) async fn commands(
     State(state): State<Arc<AppState>>,
-    Query(q): Query<SessionQuery>,
+    Query(q): Query<CommandsQuery>,
 ) -> Response {
-    let Some(raw) = q.session.as_deref() else {
-        return err("invalid session path");
-    };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
-        return err("invalid session path");
-    };
-    let cwd = match files::project_cwd(&path) {
-        Ok(cwd) => cwd,
-        Err(response) => return *response,
+    let cwd = match (q.session.as_deref(), q.cwd.as_deref()) {
+        (Some(raw), None) => {
+            let Some(path) = resolve_session_path(&state.cfg, raw) else {
+                return err("invalid session path");
+            };
+            match files::project_cwd(&path) {
+                Ok(cwd) => cwd,
+                Err(response) => return *response,
+            }
+        }
+        (None, Some(cwd)) => match crate::omp::admin::validated_cwd(Some(cwd)).await {
+            Ok(Some(cwd)) => cwd,
+            Ok(None) => return err_status(StatusCode::BAD_REQUEST, "invalid cwd"),
+            Err(error) => return error.into_response(),
+        },
+        _ => return err_status(StatusCode::BAD_REQUEST, "expected one of session or cwd"),
     };
 
     match state

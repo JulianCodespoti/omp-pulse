@@ -38,9 +38,10 @@ const row = (title, extra = {}) => ({
   ...extra,
 });
 
-async function fixture(t, initial) {
+async function fixture(t, initial, { phone = false } = {}) {
   const dom = createDomFixture(code), w = dom.window, { act } = w.fixture;
   w.localStorage.setItem("omp-remote-token", "synthetic-fixture");
+  if (phone) w.OmpLocal = { state: () => '{"mode":"phone"}' };
   let mounted;
   await act(async () => { mounted = w.fixture.mount(initial); });
   t.after(async () => {
@@ -60,18 +61,10 @@ async function fixture(t, initial) {
   };
 }
 
-test("an open running-session menu enables the computer handoff after the reply finishes", async (t) => {
-  const f = await fixture(t, row("Running", { running: true }));
-  assert.equal(f.el("action-open-on-computer").disabled, true);
-  await f.update(row("Running", { running: false }));
-  assert.equal(f.el("action-open-on-computer").disabled, false);
-});
-
-test("an open idle menu disables handoff when the same session starts working", async (t) => {
+test("a chat that starts working can still be opened on the computer", async (t) => {
   const f = await fixture(t, row("Idle"));
-  assert.equal(f.el("action-open-on-computer").disabled, false);
   await f.update(row("Idle", { running: true }));
-  assert.equal(f.el("action-open-on-computer").disabled, true);
+  assert.equal(f.el("action-open-on-computer").disabled, false);
 });
 
 test("fresh metadata never erases an in-progress rename draft", async (t) => {
@@ -82,11 +75,16 @@ test("fresh metadata never erases an in-progress rename draft", async (t) => {
   assert.equal(f.el("rename-input")?.value, "My unfinished name");
 });
 
-test("a newly reported computer owner replaces Open with the protected Close action", async (t) => {
+test("a newly reported computer owner offers Show next to Close", async (t) => {
   const f = await fixture(t, row("Idle"));
   await f.update(row("Idle", { live: true }));
-  assert.equal(Boolean(f.el("action-open-on-computer")), false);
+  assert.equal(f.el("action-open-on-computer").textContent, "Show on computer");
   assert.ok(f.el("action-close-on-computer"));
+});
+
+test("phone mode does not offer a move to a computer", async (t) => {
+  const f = await fixture(t, row("On phone"), { phone: true });
+  assert.equal(Boolean(f.el("action-open-on-computer")), false);
 });
 
 test("starting a rename after a title update uses the fresh title", async (t) => {

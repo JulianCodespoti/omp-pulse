@@ -83,7 +83,9 @@ test('multi-file edit details render every exact per-file recorded patch and mis
 test('multi-file call row names the whole batch rather than its first hashline section',async t=>{
   const f=await fixture(t,{mode:'row',args:{input:'*** Begin Patch\n[src/one.ts#1234]\nPUT 1.=1:\n+x\n[src/two.ts#1234]\nPUT 1.=1:\n+y\n*** End Patch'}});
   const row=f.w.document.querySelector('[data-testid="tool-row"]');
-  assert.equal(row.textContent,'Edited 4 files');
+  assert.match(row.textContent, /^Edited 4 files/);
+  assert.match(row.textContent, /\+3/);
+  assert.match(row.textContent, /−2/);
   await f.act(async()=>row.click());
   assert.equal(f.all('[data-testid="diff-part"]').length,3);
   assert.ok(f.w.document.body.textContent.includes('src/moved.ts'));

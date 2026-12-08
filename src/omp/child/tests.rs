@@ -124,6 +124,7 @@ pub(super) fn stand_in_child_process(mut proc: TokioChild) -> Arc<Child> {
         source_sequence: AtomicU64::new(0),
         process_start: 0,
         cwd: "/synthetic".to_string(),
+        model_inputs_at_spawn: None,
         proc: Mutex::new(Some(proc)),
         physical: None,
         stdin: AsyncMutex::new(stdin),

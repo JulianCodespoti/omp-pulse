@@ -7,7 +7,7 @@ import { bundleDomFixture, createDomFixture, root } from './support/react-dom.mj
 // streamed in yet has no command to show; its label is then the whole phrase "Running a command",
 // and the group's title glued its own verb on front: "Running Running a command…".
 const code = await bundleDomFixture(`
-import {liveStepLabel} from ${JSON.stringify(resolve(root, 'web/src/app/parts/WorkRail.tsx'))};
+import {liveStepLabel} from ${JSON.stringify(resolve(root, 'web/src/app/parts/work-fold.ts'))};
 window.fixture = {liveStepLabel};
 `);
 

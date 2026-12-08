@@ -289,20 +289,19 @@ try {
   check("the destination is conversation content rather than metadata or parent task", !/start the fan-out|Session file|Created|Agent ID|View task in conversation/.test(conversation.text));
   check("agent conversation contains no composer or parent controls", conversation.interactiveInputs === 0 && !conversation.forbiddenControls);
   // Settled work folds under a `turn-work` disclosure once `AGENT_FINAL_REPLY`
-  // has arrived; open it, then tap the call chip/row to inspect its detail sheet.
-  const callSel = '[data-testid="agent-transcript"] [data-testid="rail-chip"], [data-testid="agent-transcript"] [data-testid="tool-row"]';
+  // has arrived; open it, then tap the call row to inspect its inline detail.
+  const callSel = '[data-testid="agent-transcript"] [data-testid="tool-row"]';
   if (!await page.$(callSel)) {
     await page.$eval('[data-testid="agent-transcript"] [data-testid="turn-work-title"]', (button) => button.click());
     await page.waitForSelector(callSel, { timeout: 5000 });
   }
   await page.$eval(callSel, (button) => button.click());
-  await page.waitForFunction(() => document.querySelector('[data-testid="tool-sheet"]')?.textContent?.includes("AGENT_TOOL_OUTPUT"), { timeout: 10000 });
-  // The sheet may still be sliding in; a pointer click finds no stable point.
-  await page.$eval('[data-testid="tool-sheet"] [data-testid="tool-args"] button', (button) => button.click());
-  const expandedTool = await page.$eval('[data-testid="tool-sheet"]', (node) => node.textContent || "");
+  await page.waitForFunction(() => document.querySelector('[data-testid="work-step-detail"]')?.textContent?.includes("AGENT_TOOL_OUTPUT"), { timeout: 10000 });
+  await page.$eval('[data-testid="work-step-detail"] [data-testid="tool-args"] button', (button) => button.click());
+  const expandedTool = await page.$eval('[data-testid="work-step-detail"]', (node) => node.textContent || "");
   check("the tool's detail reveals actual arguments and result", expandedTool.includes("/synthetic/payments.ts") && expandedTool.includes("conversation acceptance fixture") && expandedTool.includes("AGENT_TOOL_OUTPUT"));
-  await page.keyboard.press("Escape");
-  await page.waitForFunction(() => !document.querySelector('[data-testid="tool-sheet"]'), { timeout: 5000 });
+  await page.$eval(callSel, (button) => button.click());
+  await page.waitForFunction(() => !document.querySelector('[data-testid="work-step-detail"]'), { timeout: 5000 });
   check("desktop transcript reads use the passive identity-fenced byte contract", transcriptReads.length > 0 && transcriptReads[0].fromByte === "0" && fixtureErrors.length === 0, fixtureErrors.join(" | "));
   await page.waitForFunction(() => {
     const input = document.querySelector('[data-testid="desktop-agent-reply"] textarea');

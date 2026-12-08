@@ -60,9 +60,9 @@ export interface SessionHeaderProps {
   onRename: () => void;
   onOpenModelPicker: () => void;
   onOpenSessionSettings: () => void;
-  /** Present only while your computer does not already have this conversation. */
+  /** Ask the computer to open this session or show its existing tab. */
   onOpenOnComputer?: () => void;
-  /** A handoff is in flight, or a phone reply is still streaming. */
+  /** The open request has not settled in this visit. */
   openOnComputerDisabled?: boolean;
   /** Present only while this session is verified in a pane on your computer. */
   onCloseOnComputer?: () => void;
@@ -374,7 +374,7 @@ export function SessionHeader({
               <DropdownMenuChoice data-testid="session-settings" disabled={!sessionPath} onClick={onOpenSessionSettings} icon={<SlidersHorizontalIcon />} title="Session settings" />
               <DropdownMenuSeparator className="my-1.5" />
               <DropdownMenuChoice data-testid="session-rename" disabled={!sessionPath} onClick={onRename} icon={<PencilIcon />} title="Rename" />
-              {onOpenOnComputer ? <DropdownMenuChoice data-testid="session-open-on-computer" disabled={openOnComputerDisabled} onClick={onOpenOnComputer} icon={<MonitorIcon />} title="Open on computer" /> : null}
+              {onOpenOnComputer ? <DropdownMenuChoice data-testid="session-open-on-computer" disabled={openOnComputerDisabled} onClick={onOpenOnComputer} icon={<MonitorIcon />} title={onCloseOnComputer ? "Show on computer" : "Open on computer"} /> : null}
               {onCloseOnComputer ? <DropdownMenuChoice data-testid="session-close-on-computer" disabled={closeOnComputerDisabled} onClick={onCloseOnComputer} icon={<MonitorOffIcon />} title="Close on computer" /> : null}
               <DropdownMenuChoice data-testid="session-copy-path" disabled={!sessionPath} onClick={copyPath} icon={<CopyIcon />} title="Copy path" />
               <DropdownMenuChoice data-testid="session-share" disabled={!sessionPath} onClick={() => void shareConversation(store.getState().messages, title || "Conversation")} icon={<Share2Icon />} title="Share conversation" />

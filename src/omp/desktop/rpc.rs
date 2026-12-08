@@ -60,6 +60,7 @@ enum Method {
     SetCacheWarming,
     SessionCommand,
     SetModel,
+    SetModelSpeed,
     SetThinkingLevel,
     SetSessionName,
     SetTodos,
@@ -88,6 +89,7 @@ impl Method {
             "set_cache_warming" => Self::SetCacheWarming,
             "session_command" => Self::SessionCommand,
             "set_model" => Self::SetModel,
+            "set_model_speed" => Self::SetModelSpeed,
             "set_thinking_level" => Self::SetThinkingLevel,
             "set_session_name" => Self::SetSessionName,
             "set_todos" => Self::SetTodos,
@@ -120,6 +122,7 @@ impl Method {
             | Self::SetCacheWarming
             | Self::SessionCommand
             | Self::SetModel
+            | Self::SetModelSpeed
             | Self::SetThinkingLevel
             | Self::SetSessionName
             | Self::SetTodos
@@ -146,6 +149,7 @@ impl Method {
             | Self::SetCacheWarming
             | Self::SessionCommand
             | Self::SetModel
+            | Self::SetModelSpeed
             | Self::SetThinkingLevel
             | Self::SetSessionName
             | Self::SetTodos
@@ -177,6 +181,7 @@ impl Method {
             | Self::SetCacheWarming
             | Self::SessionCommand
             | Self::SetModel
+            | Self::SetModelSpeed
             | Self::SetThinkingLevel
             | Self::SetSessionName
             | Self::SetTodos
@@ -218,6 +223,10 @@ impl Method {
             | Self::SessionCommand => Some((
                 "session_controls",
                 "omp on your computer is running an older Pulse extension. Restart omp there to use these controls.",
+            )),
+            Self::SetModelSpeed => Some((
+                "model_speed",
+                "omp on your computer is running an older Pulse extension. Restart omp there to change model speed.",
             )),
             Self::AbortAndRestoreQueue => Some(("abort_and_restore_queue", CANNOT_RECOVER_PHOTOS)),
             Self::RemoveQueuedMessage => Some(("remove_queued_message", CANNOT_RECOVER_PHOTOS)),

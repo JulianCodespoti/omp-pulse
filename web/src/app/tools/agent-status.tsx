@@ -74,6 +74,7 @@ export const AGENT_STATE_LABEL: Record<AgentState, string> = {
 };
 
 const RPC_STATE: Record<string, AgentState> = {
+  started: "working",
   running: "working",
   in_progress: "working",
   working: "working",
@@ -341,17 +342,16 @@ export function agentRing(state: AgentState): "live" | "attention" | undefined {
 export const AGENT_ROW_CLASS = `${LIST_ROW} min-h-15`;
 
 /**
- * Agents working / waiting on the user in a session, from what the chat
- * already holds: the computer's roster plus the transcript's running spawns
- * (see `deriveAgents` for when a background agent still counts). A spawn the
- * roster also lists (same id) is counted once, by the roster's live status.
- * `recheckAt` is when a spawn running on the ghost guard's grace stops
- * counting, so a caller can recompute then. Pure; memoise on its inputs.
+ * A live owner count, including zero, supersedes transcript estimates.
+ * Without one, merge the last-received roster and evidence in the chat,
+ * letting a rostered agent's status override its own transcript spawn.
+ * `recheckAt` is when a spawn on the ghost guard's grace stops counting.
  */
 export function agentCounts(
   liveAgents: readonly unknown[] | undefined,
   messages: readonly UiMessage[],
   context: AgentContext,
+  liveCount: number | null = null,
 ): { working: number; needsYou: number; recheckAt?: number } {
   const roster = desktopAgentsFromSnapshot(liveAgents ?? []);
   const rostered = new Set<string>();
@@ -363,6 +363,7 @@ export function agentCounts(
     if (state === "working") working++;
     else if (state === "needsYou") needsYou++;
   }
+  if (liveCount !== null) return { working: liveCount, needsYou };
   let recheckAt: number | undefined;
   for (const agent of deriveAgents(messages, context)) {
     if (agent.state !== "running" || (agent.agentId !== undefined && rostered.has(agent.agentId))) continue;

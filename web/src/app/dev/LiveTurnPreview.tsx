@@ -7,9 +7,8 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "
 import { appendAgentEntries, emptyAgentTranscript } from "@/domain/agent-transcript";
 import { buildTimeline, type TimelineItem, type TimelineMarkerInput } from "@/domain/timeline";
 import type { UiMessage } from "@/domain/messages";
-import { ChatMessageRow, foldTurnWork, longTurnRuns, summarizeTurns, TIMELINE_NAMES, type WorkItem } from "@/app/chat/TranscriptRows";
-import { TurnWorkChip } from "@/app/chat/TurnWorkChip";
-import { SECTION_CALLS, WorkRun } from "@/app/parts/WorkRail";
+import { ChatMessageRow, foldTurnWork, summarizeTurns, TIMELINE_NAMES, type WorkItem } from "@/app/chat/TranscriptRows";
+import { TurnWorkFold, WorkFold } from "@/app/parts/WorkFold";
 import { EditSummary } from "@/app/parts/EditSummary";
 import { TurnFooter } from "@/app/parts/TurnFooter";
 import { scaledGap, transcriptGap, TURN_FOOTER_GAP } from "@/app/parts/spacing";
@@ -54,22 +53,30 @@ function TodayView({ messages, live }: { messages: UiMessage[]; live: boolean })
   const lastText = messages.findLast((m) => m.role === "assistant" && m.text.trim())?.id ?? null;
   const summaries = useMemo(() => summarizeTurns(timeline), [timeline]);
   const { folded, workHidden, steps, worked } = useMemo(() => foldTurnWork(timeline, summaries, live), [timeline, summaries, live]);
-  const longRuns = useMemo(() => longTurnRuns(timeline, SECTION_CALLS), [timeline]);
-  const run = (item: Pick<Extract<WorkItem, { kind: "run" }>, "messages" | "continued" | "reply">, expanded = false, sectioned = false, grouped = false) => (
-    <WorkRun group={grouped ? (live && item.messages.at(-1)?.id === lastAssistantId ? "live" : "done") : undefined} messages={item.messages} sessionPath={null} toolsLive={live && item.messages.at(-1)?.id === lastAssistantId}
-      latestThought={false} continued={item.continued} reply={item.reply} liveMessageId={live ? lastAssistantId : null} defaultExpanded={expanded} sectioned={sectioned} />
+  const run = (item: Pick<Extract<WorkItem, { kind: "run" }>, "key" | "messages" | "continued" | "reply">) => (
+    <WorkFold
+      stretchKey={item.key}
+      messages={item.messages}
+      sessionPath={null}
+      live={live && item.messages.at(-1)?.id === lastAssistantId}
+      toolsLive={live && item.messages.at(-1)?.id === lastAssistantId}
+      latestThought={false}
+      continued={item.continued}
+      reply={item.reply}
+      liveMessageId={live ? lastAssistantId : null}
+    />
   );
   return (
     <div className="flex flex-col">
       {timeline.map((item, i) => {
         const gap = { marginTop: scaledGap(transcriptGap(i > 0 ? timeline[i - 1]! : null, item)) };
         const work = steps.get(i);
-        const chip = work ? <div className={item.kind === "message" ? "mt-2" : undefined}><TurnWorkChip work={work} render={(w, sectioned) => (w.kind === "edits" ? <EditSummary messages={w.messages} /> : run(w, true, sectioned))} /></div> : null;
+        const chip = work ? <div className={item.kind === "message" ? "mt-2" : undefined}><TurnWorkFold work={work} /></div> : null;
         const summary = summaries.get(i);
         const row = item.kind === "message" ? (
           <div style={gap}><ChatMessageRow animate={false} bindings={NO_ACTIONS} message={item.message} sessionPath={null}
             toolsLive={live && item.message.id === lastAssistantId} finalReply={item.message.id === lastText} latestThought={false} hideWork={workHidden.has(i)} />{chip}</div>
-        ) : item.kind === "run" ? (folded.has(i) ? (chip ? <div style={gap}>{chip}</div> : null) : <div style={gap}>{run(item, false, longRuns.has(item.key), true)}</div>)
+        ) : item.kind === "run" ? (folded.has(i) ? (chip ? <div style={gap}>{chip}</div> : null) : <div style={gap}>{run(item)}</div>)
           : item.kind === "edits" ? (folded.has(i) ? (chip ? <div style={gap}>{chip}</div> : null) : <div style={gap}><EditSummary messages={item.messages} /></div>) : null;
         const footer = summary && !live ? <div style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}><TurnFooter running={false} startedAt={summary.startedAt} endedAt={summary.endedAt}
           durationShown={worked.has(i)} /></div> : null;

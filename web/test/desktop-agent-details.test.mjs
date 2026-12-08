@@ -129,16 +129,15 @@ async function fixture(t, { rows = [agent()], rpc = 'owned', scan = [], messages
     closePanel: () => f.act(async () => w.agentsTab.close()),
     // The in-tab conversation header: Back, then the agent's name over its status.
     title: () => w.document.querySelector('button[aria-label="Back to agents"]')?.nextElementSibling?.firstElementChild?.textContent,
-    // A tool call is one row; a tap opens its ToolSheet (portalled to the document).
-    // A settled turn's work is a collapsed group: open each (as a reader would) before reading its rows.
+    // A settled or live turn's work opens its Activity sheet (portalled to document.body) on tap.
     toolRows: () => {
       for (const title of transcript()?.querySelectorAll('[data-testid="turn-work-title"][aria-expanded="false"]') ?? []) f.act(() => title.click());
-      return [...(transcript()?.querySelectorAll('button[data-testid="tool-row"]') ?? [])];
+      return [...w.document.querySelectorAll('button[data-testid="tool-row"]')];
     },
-    sheet: () => [...w.document.querySelectorAll('[data-testid="tool-sheet"]')].at(-1) ?? null,
+    sheet: () => [...w.document.querySelectorAll('[data-testid="work-step-detail"]')].at(-1) ?? null,
     openTool: row => f.act(async () => { assert.ok(row, 'tool row'); row.click(); }),
-    closeTool: () => f.act(async () => { const b = [...w.document.querySelectorAll('[data-testid="tool-sheet"] [data-testid="sheet-close"]')].at(-1); assert.ok(b, 'open tool sheet'); b.click(); }),
-    showArgs: () => f.act(async () => { const b = [...w.document.querySelectorAll('[data-testid="tool-sheet"] [data-testid="tool-args"] button')].at(-1); assert.ok(b, 'tool args'); b.click(); }),
+    closeTool: () => f.act(async () => { const b = [...w.document.querySelectorAll('[data-testid="tool-row"][aria-expanded="true"]')].at(-1); assert.ok(b, 'open tool row'); b.click(); }),
+    showArgs: () => f.act(async () => { const b = [...w.document.querySelectorAll('[data-testid="work-step-detail"] [data-testid="tool-args"] button')].at(-1); assert.ok(b, 'tool args'); b.click(); }),
     respondRoster: (index, agents) => f.act(async () => f.rosterRequests[index].resolve({ ok: true, agents, connectionId: 'synthetic-passive-connection' })),
     rejectRoster: (index, code = 'host_unavailable') => f.act(async () => { const error = new w.Error('Synthetic passive roster unavailable'); error.code = code; f.rosterRequests[index].reject(error); }),
     resize: target => f.act(async () => { for (const observer of resizeObservers) if (observer.targets.has(target)) observer.callback([{ target }], observer); }),
@@ -331,8 +330,8 @@ test('conversation stays read only with failed parent queue, Bash and ask tool r
     await f.closeTool();
   }
   assert.equal(f.toolRows().length, 2);
-  assert.match(f.transcript().textContent, /child-command/);
-  assert.match(f.transcript().textContent, /Pick one/);
+  assert.match(f.text(), /child-command/);
+  assert.match(f.text(), /Pick one/);
   assert.equal(f.transcript().querySelector('form, textarea, input:not([type="checkbox"]), [contenteditable="true"], [role="textbox"]') === null, true);
   const labels = [...f.transcript().querySelectorAll('button')].map(b => b.getAttribute('aria-label') || b.textContent.trim()).concat(sheetLabels);
   for (const label of labels) assert.doesNotMatch(label, /^(?:Stop|Stop agent|Retry|Send|Submit|Approve|Deny|Answer|Alpha|Beta|Redirect)(?:$|\s)/);
@@ -461,7 +460,7 @@ test('status and name updates retain content, cursor, an open tool sheet and con
   await f.openTool(f.toolRows()[0]); const sheet = f.sheet(); assert.ok(sheet, 'tool sheet');
   const panel = f.transcript(), viewport = f.roster().closest('[data-slot="scroll-area-viewport"]'); viewport.scrollTop = 194;
   await f.setRows([agent({ status: 'idle', displayName: 'Updated worker name', lastActivity: Date.now() })]);
-  assert.equal(f.transcript() === panel, true); assert.equal(f.button('agent-one') === row, true); assert.equal(f.sheet() === sheet, true);
+  assert.equal(f.transcript() === panel, true); assert.equal(f.button('agent-one') === row, true); assert.ok(f.sheet(), 'open inline tool detail survives settle');
   assert.equal(viewport.scrollTop, 194); assert.deepEqual(f.lines(), ['keep this conversation']);
   assert.equal(f.requests.length, 1); assert.match(f.text(), /Idle · Read only/);
   assert.equal(f.title(), 'Updated worker name');
@@ -1087,14 +1086,16 @@ test('normal chat keeps live and completed File, Bash, Search and Generic labels
   await f.act(async () => { mounted = f.mountNormal(message('running'), { toolsLive: true, sessionPath: '/synthetic/normal' }); });
   t.after(async () => { try { await f.act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
   await pastPreviewDelay(f.act);
+  const more = w.document.querySelector('[data-testid="work-more"]');
+  if (more) await f.act(async () => more.click());
   const rows = () => [...w.document.querySelectorAll('button[data-testid="tool-row"]')];
   assert.equal(rows().length, names.length);
   const liveLabels = [/^Reading /, /^Writing /, /^Editing /, /^Editing /, /^Running /, /^Searching /, /^Running code/];
   rows().forEach((row, index) => { assert.match(row.textContent, liveLabels[index]); assert.equal(row.dataset.state, 'running'); });
   await f.act(async () => rows()[4].click());
-  assert.ok(w.document.querySelector('[data-testid="tool-sheet"] [data-testid="stop-command"]'), 'normal live Bash retains its Stop action');
+  assert.ok(w.document.querySelector('[data-testid="work-step-detail"] [data-testid="stop-command"]'), 'normal live Bash retains its Stop action');
   assert.doesNotMatch(w.document.body.textContent, /no result for this call/);
-  await f.act(async () => w.document.querySelector('[data-testid="tool-sheet"] [data-testid="sheet-close"]').click());
+  await f.act(async () => rows()[4].click());
   await f.act(async () => mounted.render(message('ok'), { sessionPath: '/synthetic/normal' }));
   assert.equal(rows().length, 0, 'settled, the work folds into its group');
   await f.act(async () => w.document.querySelector('[data-testid="turn-work-title"]').click());
@@ -1102,7 +1103,7 @@ test('normal chat keeps live and completed File, Bash, Search and Generic labels
   rows().forEach((row, index) => assert.match(row.textContent, completeLabels[index]));
   assert.equal(w.document.querySelector('[data-testid="stop-command"]') === null, true);
   await f.act(async () => rows()[5].click());
-  assert.match([...w.document.querySelectorAll('[data-testid="tool-sheet"]')].at(-1).textContent, /No matches for “needle”/);
+  assert.match([...w.document.querySelectorAll('[data-testid="work-step-detail"]')].at(-1).textContent, /No matches for “needle”/);
   assert.equal(f.calls.length, 0); assert.equal(f.requests.length, 0); assert.equal(f.rosterRequests.length, 0);
 });
 

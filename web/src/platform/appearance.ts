@@ -32,8 +32,6 @@ export type LineSpacing = "tight" | "default" | "relaxed";
 export type UserBubble = "tinted" | "neutral";
 /** How assistant text arrives while streaming. "fade" is ChatGPT's word-by-word arrival; "smooth" types at a steady pace, with a caret, however unevenly the text arrives. */
 export type Streaming = "instant" | "fade" | "caret" | "smooth";
-/** "summary": a settled turn's work folds into one "Worked for 42s ›" line that opens it in a sheet. "grouped": settled runs fold into one summary row each. "expanded": runs stay open, every live step shown. */
-export type ToolCalls = "summary" | "grouped" | "expanded";
 /** "latest": the newest turn's thinking stays open after it settles. */
 export type Thinking = "hidden" | "collapsed" | "latest";
 export type LongReplies = "preview" | "full";
@@ -65,7 +63,8 @@ export interface Appearance {
   readonly lineSpacing: LineSpacing;
   readonly userBubble: UserBubble;
   readonly streaming: Streaming;
-  readonly toolCalls: ToolCalls;
+  /** Fold consecutive tool calls and thoughts under one Tern-style "Worked for …" head (collapsing on settle). */
+  readonly foldWork: boolean;
   readonly thinking: Thinking;
   readonly longReplies: LongReplies;
   readonly wrapCode: boolean;
@@ -139,11 +138,6 @@ export const STREAMING: readonly Choice<Streaming>[] = [
   { value: "caret", label: "Caret" },
   { value: "smooth", label: "Smooth" },
 ];
-export const TOOL_CALLS: readonly Choice<ToolCalls>[] = [
-  { value: "summary", label: "Summary" },
-  { value: "grouped", label: "Grouped" },
-  { value: "expanded", label: "Expanded" },
-];
 export const THINKING: readonly Choice<Thinking>[] = [
   { value: "hidden", label: "Hidden" },
   { value: "collapsed", label: "Collapsed" },
@@ -201,7 +195,7 @@ export const DEFAULT_APPEARANCE: Appearance = {
   lineSpacing: "default",
   userBubble: "tinted",
   streaming: "smooth",
-  toolCalls: "summary",
+  foldWork: true,
   thinking: "collapsed",
   longReplies: "preview",
   wrapCode: false,
@@ -260,7 +254,7 @@ export function parseAppearance(raw: string | null, legacyTextSize: string | nul
     lineSpacing: pick(LINE_SPACING, stored.lineSpacing, d.lineSpacing),
     userBubble: pick(USER_BUBBLES, stored.userBubble, d.userBubble),
     streaming: pick(STREAMING, stored.streaming, d.streaming),
-    toolCalls: pick(TOOL_CALLS, stored.toolCalls, d.toolCalls),
+    foldWork: flag(stored.foldWork, stored.toolCalls === "expanded" ? false : d.foldWork),
     thinking: pick(THINKING, stored.thinking, d.thinking),
     longReplies: pick(LONG_REPLIES, stored.longReplies, d.longReplies),
     wrapCode: flag(stored.wrapCode, d.wrapCode),
@@ -429,7 +423,7 @@ export const PRESETS: readonly { readonly value: string; readonly label: string;
   { value: "daylight", label: "Daylight", patch: { accent: "violet", background: "light", corners: "default", font: "system", messageStyle: "plain", userBubble: "tinted", density: "comfortable", lineSpacing: "default" } },
   { value: "chatgpt", label: "ChatGPT", patch: { accent: "chatgpt", background: "black", corners: "default", font: "system", messageStyle: "plain", userBubble: "tinted", density: "comfortable", lineSpacing: "default" } },
   { value: "deepseek", label: "DeepSeek", patch: { accent: "custom", accentHue: 268, background: "grey", corners: "round", font: "system", messageStyle: "plain", userBubble: "neutral", density: "comfortable", lineSpacing: "relaxed" } },
-  { value: "terminal", label: "Terminal", patch: { accent: "mono", background: "black", corners: "square", font: "mono", messageStyle: "plain", userBubble: "neutral", density: "compact", lineSpacing: "tight", streaming: "caret", toolCalls: "expanded", colourMarkdown: true } },
+  { value: "terminal", label: "Terminal", patch: { accent: "mono", background: "black", corners: "square", font: "mono", messageStyle: "plain", userBubble: "neutral", density: "compact", lineSpacing: "tight", streaming: "caret", foldWork: false, colourMarkdown: true } },
   { value: "messenger", label: "Messenger", patch: { accent: "violet", background: "dim", corners: "round", font: "system", messageStyle: "bubbles", userBubble: "tinted", density: "comfortable", lineSpacing: "default" } },
 ];
 

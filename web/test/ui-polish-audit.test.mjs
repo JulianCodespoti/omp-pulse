@@ -17,7 +17,8 @@ const code = await bundleDomFixture(`
   import { projectName, recentProjects } from ${JSON.stringify(resolve(root, 'web/src/domain/recent-projects.ts'))};
   import { MessageParts } from ${JSON.stringify(resolve(root, 'web/src/app/parts/MessageParts.tsx'))};
   import { TurnFooter } from ${JSON.stringify(resolve(root, 'web/src/app/parts/TurnFooter.tsx'))};
-  import { WorkRail } from ${JSON.stringify(resolve(root, 'web/src/app/parts/WorkRail.tsx'))};
+  import { WorkFold } from ${JSON.stringify(resolve(root, 'web/src/app/parts/WorkFold.tsx'))};
+  import { resetStretchStates } from ${JSON.stringify(resolve(root, 'web/src/app/parts/work-fold.ts'))};
   import { ModelPicker } from ${JSON.stringify(resolve(root, 'web/src/app/sessions/ModelPicker.tsx'))};
   import { ModelChip } from ${JSON.stringify(resolve(root, 'web/src/app/composer/ComposerChips.tsx'))};
   import { createOmpStore } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
@@ -47,7 +48,8 @@ const code = await bundleDomFixture(`
     recentProjects,
     MessageParts,
     TurnFooter,
-    WorkRail,
+    WorkFold,
+    resetStretchStates,
     ModelPicker,
     ModelChip,
     createOmpStore,
@@ -213,17 +215,20 @@ test('4. Live TurnFooter hides orphan loading-dot when a live work group already
   );
   assert.ok(w.document.querySelector('[data-testid="turn-elapsed"]'), 'elapsed clock still renders cleanly');
 
-  // WorkRail rail-more 44px touch target + live thought clamp
-  const calls = Array.from({ length: 5 }, (_, i) => ({
+  // WorkFold live work keeps a 44px touch target on the header and clamps live thought preview height cleanly.
+  f.resetStretchStates();
+  const calls = Array.from({ length: 6 }, (_, i) => ({
     kind: 'tool',
     callId: `c-${i}`,
     name: 'read',
-    state: 'done',
+    state: 'ok',
     args: { path: `src/file-${i}.ts` },
   }));
   const longThought = Array.from({ length: 20 }, (_, i) => `Reasoning sentence number ${i} about the architecture and layout constraints.`).join(' ');
   await act(async () => {
-    reactRoot.render(f.h(f.WorkRail, {
+    reactRoot.render(f.h(f.WorkFold, {
+      stretchKey: 'audit:live',
+      live: true,
       toolsLive: true,
       messages: [{
         id: 'm1',
@@ -236,12 +241,15 @@ test('4. Live TurnFooter hides orphan loading-dot when a live work group already
       }],
     }));
   });
-  const moreBtn = w.document.querySelector('[data-testid="rail-more"]');
-  assert.ok(moreBtn, 'rail-more rendered');
-  assert.match(moreBtn.className, /after:-inset-y-/, 'rail-more expands vertical touch target to >= 44px');
-  const thoughtBtn = w.document.querySelector('[data-testid="rail-thought"] button');
-  assert.ok(thoughtBtn, 'rail-thought button rendered');
-  assert.match(thoughtBtn.className, /line-clamp-/, 'live rail-thought clamps preview height instead of dumping a 20-line wall');
+  const titleBtn = w.document.querySelector('[data-testid="turn-work-title"]');
+  assert.ok(titleBtn, 'turn-work-title rendered');
+  assert.match(titleBtn.className, /after:-inset-y-/, 'turn-work-title expands vertical touch target to >= 44px');
+  const moreBtn = w.document.querySelector('[data-testid="work-more"]');
+  assert.ok(moreBtn, 'work-more rendered');
+  assert.match(moreBtn.className, /after:-inset-y-/, 'work-more expands vertical touch target to >= 44px');
+  const thoughtBox = w.document.querySelector('[data-testid="thought"][data-live="true"] [data-testid="thought-text"]');
+  assert.ok(thoughtBox, 'live thought box rendered');
+  assert.equal(thoughtBox.className.includes('max-h-'), false, 'live thought renders unobstructed in full while streaming');
 });
 
 test('6 & 8. DraftModelPicker closes on model tap, ModelChip keeps thinking effort visible when model name truncates, and foldTurnWork folds pre-prose thinking + tools into one group', async (t) => {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 
 import { readPairingToken } from "../../platform/browser-storage";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
-import { selectActivity, selectSessionTurn } from "../../runtime/omp-store";
+import { selectActiveAgentCount, selectActivity, selectSessionTurn, type OmpStoreApi } from "../../runtime/omp-store";
 import type { WorkspaceChangeTotals } from "../../runtime/api-types";
 import { DaemonApi } from "../../runtime/rpc-client";
 import { useStoreValue } from "../store-hooks";
@@ -21,6 +21,29 @@ export interface SessionTracking {
   changes: WorkspaceChangeTotals | null;
 }
 
+export function useRunningAgents(store: OmpStoreApi, sessionPath: string | null) {
+  const path = sessionPath ?? "";
+  const liveCount = useStoreValue(store, (s) => selectActiveAgentCount(s, path));
+  const messages = useStoreValue(store, (s) => liveCount === null ? s.messages : null);
+  const liveAgents = useStoreValue(store, (s) => s.liveAgents);
+  const settledAgents = useStoreValue(store, (s) => liveCount === null ? s.settledAgents : undefined);
+  const working = useStoreValue(store, (s) => liveCount === null && selectSessionTurn(s, path) === "running");
+  const turnStartedAt = useStoreValue(store, (s) => working ? selectActivity(s, path)?.turnStartedAt : undefined);
+  // A background spawn past the ghost guard's grace stops counting even
+  // when nothing changes in the store.
+  const [clock, setClock] = useState(0);
+  const agents = useMemo(() => path
+    ? agentCounts(liveAgents, messages ?? [], { live: working, turnStartedAt, now: Math.max(Date.now(), clock), settled: settledAgents }, liveCount)
+    : { working: 0, needsYou: 0 },
+    [path, liveCount, liveAgents, messages, working, turnStartedAt, settledAgents, clock]);
+  useEffect(() => {
+    if (agents.recheckAt === undefined) return;
+    const timer = window.setTimeout(() => setClock(Date.now()), Math.max(0, agents.recheckAt - Date.now()) + 1);
+    return () => window.clearTimeout(timer);
+  }, [agents.recheckAt]);
+  return agents;
+}
+
 /**
  * What a session is tracking, for the badges on its tab row (SessionPager):
  * plan progress, subagents and uncommitted changes.
@@ -29,26 +52,9 @@ export function useSessionTracking(controller: OmpSessionController, sessionPath
   const store = controller.getStore();
   const messages = useStoreValue(store, (s) => s.messages);
   const ownerTodos = useStoreValue(store, (s) => s.ownerTodos);
-  const liveAgents = useStoreValue(store, (s) => s.liveAgents);
-  const settledAgents = useStoreValue(store, (s) => s.settledAgents);
   const working = useStoreValue(store, (s) => selectSessionTurn(s, s.sessionPath ?? "") === "running");
-  // The turn's start only matters while it runs.
-  const turnStartedAt = useStoreValue(store, (s) => selectSessionTurn(s, s.sessionPath ?? "") === "running"
-    ? selectActivity(s, s.sessionPath ?? "")?.turnStartedAt : undefined);
   const todo = useMemo(() => todoProgress(ownerTodos ?? latestTodos(messages)), [ownerTodos, messages]);
-  // A background agent past the ghost guard's grace stops counting with no
-  // store change to say so; `recheckAt` schedules that one recomputation by
-  // moving `clock` (the time it fired) forward.
-  const [clock, setClock] = useState(0);
-  const agents = useMemo(
-    () => agentCounts(liveAgents, messages, { live: working, turnStartedAt, now: Math.max(Date.now(), clock), settled: settledAgents }),
-    [liveAgents, messages, working, turnStartedAt, settledAgents, clock],
-  );
-  useEffect(() => {
-    if (agents.recheckAt === undefined) return;
-    const timer = window.setTimeout(() => setClock(Date.now()), Math.max(0, agents.recheckAt - Date.now()) + 1);
-    return () => window.clearTimeout(timer);
-  }, [agents.recheckAt]);
+  const agents = useRunningAgents(store, sessionPath);
 
   // Changes are read on entry and again when a turn ends (the moment edits
   // settle), never per streamed frame, and as a summary: the badge needs

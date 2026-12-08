@@ -3,124 +3,62 @@
  *
  * Providers deliver text in bursts of a few tokens, and some in a single
  * burst of a whole answer after seconds of silence. Painting each burst on
- * arrival reads as lumps, and a pacer that merely drains the backlog quickly
- * turns a burst into a fast fade-in. The pacer decouples arrival from display
- * and sets a speed the eye can follow: text is revealed at the rate that
- * drains the backlog in `REVEAL_TAU_MS`, but never faster than `REVEAL_MAX_CPS`
- * and never slower than `REVEAL_MIN_CPS`. A backlog that would take longer than
- * `REVEAL_LAG_CEIL_MS` at that speed is revealed faster, so a fast model is
- * never shown further behind than that, and a reply that has finished is
- * drained at `REVEAL_FINISH_CPS` or better. Pure and framework-free.
+ * arrival reads as lumps. The pacer is Tern's (its `md` node: "30 steps a
+ * second, each at least three characters and an eighth of what waits, so a
+ * burst catches up within about a second"): every `REVEAL_COMMIT_MS` step
+ * reveals an eighth of the backlog, never fewer than `REVEAL_MIN_STEP`
+ * characters. Display lag therefore follows the arrival rate instead of a
+ * speed cap: a steady model is shown a few hundred milliseconds behind, and
+ * a burst drains geometrically.
+ *
+ * The pacer this replaced capped the speed at 240 characters a second, below
+ * what current models produce, so the backlog climbed to its 1.5 s lag ceiling
+ * on every long reply, and after the reply ended it kept typing the remaining
+ * second at a finishing speed and handed its place to the saved row through a
+ * table of drawings. The reply now shows whole the moment it stops streaming,
+ * as Tern's does, and there is nothing to hand over. Pure and framework-free.
  */
 
-/** Time constant of the ordinary reveal: the speed is the backlog over this. */
-export const REVEAL_TAU_MS = 450;
-/** Slowest reveal while anything is waiting, so a trickle and the tail of a burst still type steadily. */
-export const REVEAL_MIN_CPS = 80;
-/** Fastest ordinary reveal: a stream the eye can still follow letter by letter. */
-export const REVEAL_MAX_CPS = 240;
-/** The most that the display may fall behind the arrival: the pace rises to hold it. */
-export const REVEAL_LAG_CEIL_MS = 1500;
-/** Once the reply has finished, what is left is shown at least this fast. */
-export const REVEAL_FINISH_CPS = 360;
-/** Shortest gap between two reveals: each one re-renders the reply's markdown. */
+/** Shortest gap between two reveals: each one re-renders the reply's markdown. 30 steps a second. */
 export const REVEAL_COMMIT_MS = 33;
+/** Each step reveals at least this many characters while anything waits. */
+export const REVEAL_MIN_STEP = 3;
+/** Each step reveals this share of what waits. */
+export const REVEAL_SHARE = 1 / 8;
 
 /**
- * Characters to reveal after `dtMs`, with `backlog` characters waiting.
- * `carry` is the fraction not yet spent, so a slow rate still advances.
- * `finishing`: the reply has ended and only the backlog is left.
+ * Characters to reveal after `dtMs`, with `backlog` characters waiting: an
+ * eighth of the backlog per `REVEAL_COMMIT_MS`, compounded when a step comes
+ * late (a dropped frame does not slow the reveal), and at least
+ * `REVEAL_MIN_STEP`.
  */
-export function revealBudget(
-  backlog: number,
-  dtMs: number,
-  carry: number,
-  finishing = false,
-): { chars: number; carry: number } {
-  if (backlog <= 0) return { chars: 0, carry: 0 };
-  let cps = Math.min(REVEAL_MAX_CPS, Math.max(REVEAL_MIN_CPS, (backlog * 1000) / REVEAL_TAU_MS));
-  cps = Math.max(cps, (backlog * 1000) / REVEAL_LAG_CEIL_MS);
-  if (finishing) cps = Math.max(cps, REVEAL_FINISH_CPS, (backlog * 1000) / 600);
-  const exact = carry + (cps * dtMs) / 1000;
-  const chars = Math.min(backlog, Math.floor(exact));
-  return { chars, carry: chars === backlog ? 0 : exact - chars };
+export function revealBudget(backlog: number, dtMs: number): number {
+  if (backlog <= 0) return 0;
+  const steps = Math.max(1, dtMs / REVEAL_COMMIT_MS);
+  const share = 1 - (1 - REVEAL_SHARE) ** steps;
+  return Math.min(backlog, Math.max(REVEAL_MIN_STEP, Math.ceil(backlog * share)));
 }
 
-// ---- the live row and the saved row are different components -----------------
-
-/** What a row that is revealing text has drawn so far; `shown` characters of `text`. */
-interface Drawing {
-  text: string;
-  shown: number;
-  at: number;
-}
-
-/** A saved row appearing within this of a live one's last drawing continues its reveal. */
-const HANDOFF_MS = 1500;
-const MAX_DRAWINGS = 4;
-const drawings: Drawing[] = [];
-
-/**
- * A row drew `shown` characters of `text`. Recorded as it draws, not when it
- * goes away: the saved row that replaces a live one renders before the live
- * one's cleanup runs, so a handoff left at unmount was never there to be found,
- * and the saved row showed the whole reply for a frame before restarting.
- * `text` is held by reference; the prefix is only cut when a row asks.
- */
-export function noteDrawing(text: string, shown: number, now: number = performance.now()): void {
-  if (shown <= 0) return;
-  const at = drawings.findIndex((entry) => text.startsWith(entry.text) || entry.text.startsWith(text));
-  if (at >= 0) {
-    drawings[at] = { text, shown, at: now };
-    return;
-  }
-  drawings.push({ text, shown, at: now });
-  if (drawings.length > MAX_DRAWINGS) drawings.shift();
-}
-
-/**
- * A saved row mounting with `text`: how much of it a live row had already
- * drawn, or 0. Only when the saved text really continues what was drawn (the
- * saved copy may be normalised, and then it just shows), and only while
- * something is left to reveal. Not consumed: a row that is remounted
- * mid-reveal finds the same place again.
- */
-export function takeHandoff(text: string, now: number = performance.now()): number {
-  for (let i = drawings.length - 1; i >= 0; i--) {
-    const drawing = drawings[i];
-    if (now - drawing.at > HANDOFF_MS) {
-      drawings.splice(i, 1);
-    } else if (drawing.shown < text.length && text.startsWith(drawing.text.slice(0, drawing.shown))) {
-      return drawing.shown;
-    }
-  }
-  return 0;
-}
-
-export function resetHandoffs(): void {
-  drawings.length = 0;
-  streamedHeads.length = 0;
-}
-
-// ---- a reply that arrives whole ----------------------------------------------
+// ---- the saved row that replaces a live one -----------------------------------
 
 /** How long what streamed on this page is remembered: the saved row follows the live one within moments. */
 const STREAMED_TTL_MS = 15_000;
 /** Enough of a reply's start to tell it from another; also the most a record keeps. */
 const STREAMED_HEAD = 24;
-/** Shorter than this a reply is shown at once: there is nothing to type. */
-export const REVEAL_ARRIVAL_MIN = 8;
+/** Shorter than this a reply's start says too little to recognise it. */
+const STREAMED_MIN = 8;
 const MAX_STREAMED = 6;
 const streamedHeads: { head: string; at: number }[] = [];
 
 /**
  * A reply is streaming with `text` so far. Its start is remembered so the saved
- * row that replaces it is not typed out a second time: both are drawn from an
- * arrival, and only one that never streamed here (a catch-up after a dropped
- * connection, a provider that sends its text in one piece) should be.
+ * row that replaces it (a different component) does not play an entrance: it
+ * continues what was already on screen. Only a reply that never streamed here
+ * (a catch-up after a dropped connection, a provider that sends its text in one
+ * piece) arrives as a new row.
  */
 export function noteStreamed(text: string, now: number = performance.now()): void {
-  if (text.length < REVEAL_ARRIVAL_MIN) return;
+  if (text.length < STREAMED_MIN) return;
   const head = text.slice(0, STREAMED_HEAD);
   const at = streamedHeads.findIndex((entry) => head.startsWith(entry.head) || entry.head.startsWith(head));
   if (at >= 0) {
@@ -134,7 +72,12 @@ export function noteStreamed(text: string, now: number = performance.now()): voi
 
 /** Whether a reply that starts like `text` streamed on this page just now. */
 export function hasStreamed(text: string, now: number = performance.now()): boolean {
+  if (text.length < STREAMED_MIN) return false;
   return streamedHeads.some((entry) => now - entry.at <= STREAMED_TTL_MS && (text.startsWith(entry.head) || entry.head.startsWith(text)));
+}
+
+export function resetStreamed(): void {
+  streamedHeads.length = 0;
 }
 
 const segmenter: Intl.Segmenter | null = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
@@ -150,6 +93,10 @@ const CLUSTER_WINDOW = 32;
  * never shown half-drawn. `from` must itself be a boundary.
  */
 export function advanceTo(text: string, from: number, chars: number): number {
+  return Math.max(from, keepWhole(text, clusterEnd(text, from, chars)));
+}
+
+function clusterEnd(text: string, from: number, chars: number): number {
   const target = Math.min(text.length, from + chars);
   if (target >= text.length) return text.length;
   if (segmenter) {
@@ -162,6 +109,64 @@ export function advanceTo(text: string, from: number, chars: number): number {
   }
   const last = text.charCodeAt(target - 1);
   return last >= 0xd800 && last <= 0xdbff ? target + 1 : target;
+}
+
+/** How far a unit's end is looked for: past this it is drawn as it comes. */
+const UNIT_WINDOW = 2048;
+
+/**
+ * `cut` moved off the inside of a unit that Tern draws whole: a link's
+ * destination, a formula and a table row. Typing them out drew a link that
+ * pointed nowhere, then somewhere half-written; a formula that failed to
+ * parse until its closing `$$`; and a row that the live markdown buffer holds
+ * back anyway, so the pacer spent steps on text nobody saw and then the row
+ * popped in. When the unit has arrived whole the cut moves to its end; when it
+ * has not, the cut moves back to its start and waits for it.
+ */
+function keepWhole(text: string, cut: number): number {
+  if (cut <= 0) return cut;
+  const lineStart = text.lastIndexOf("\n", cut - 1) + 1;
+  const lineEndAt = text.indexOf("\n", cut);
+  const lineEnd = lineEndAt < 0 ? text.length : lineEndAt;
+
+  // A table row: the line opens with a pipe.
+  if (/^ {0,3}\|/.test(text.slice(lineStart, Math.min(lineEnd, lineStart + 4)))) {
+    if (cut === lineStart) return cut;
+    return lineEndAt >= 0 ? lineEndAt + 1 : lineStart;
+  }
+
+  // A formula: `$$`, `\[` or `\(` opened in this block and not yet closed.
+  const blockAt = text.lastIndexOf("\n\n", cut - 1);
+  const blockStart = blockAt < 0 ? 0 : blockAt + 2;
+  const formula = openFormula(text, blockStart, cut);
+  if (formula) {
+    const close = text.indexOf(formula.close, cut);
+    if (close >= 0 && close - cut <= UNIT_WINDOW) return close + formula.close.length;
+    if (close < 0) return formula.start;
+  }
+
+  // A link's destination: `](` before the cut on this line, its `)` not yet passed.
+  const dest = text.lastIndexOf("](", cut - 1);
+  if (dest >= lineStart && dest + 2 <= cut) {
+    const close = text.indexOf(")", dest + 2);
+    if (close >= cut && close <= lineEnd && close - cut <= UNIT_WINDOW) return close + 1;
+    // Not arrived yet: the link text waits at its `]`.
+    if (close < 0 && lineEndAt < 0) return dest;
+  }
+  return cut;
+}
+
+function openFormula(text: string, start: number, cut: number): { start: number; close: string } | null {
+  let open: { start: number; close: string } | null = null;
+  for (let i = start; i < cut - 1; i++) {
+    const pair = text.slice(i, i + 2);
+    if (open) {
+      if (pair === open.close) { open = null; i++; }
+    } else if (pair === "$$") { open = { start: i, close: "$$" }; i++; }
+    else if (pair === "\\[") { open = { start: i, close: "\\]" }; i++; }
+    else if (pair === "\\(") { open = { start: i, close: "\\)" }; i++; }
+  }
+  return open;
 }
 
 // ---- measurement -----------------------------------------------------------

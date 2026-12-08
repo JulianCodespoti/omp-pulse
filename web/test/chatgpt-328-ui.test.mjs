@@ -11,12 +11,12 @@ const code = await bundleDomFixture(`
   import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
   import { EffortGaugeSlider, effortRatio } from ${JSON.stringify(resolve(root, 'web/src/app/composer/EffortGaugeSlider.tsx'))};
   import { DictationBar } from ${JSON.stringify(resolve(root, 'web/src/app/composer/DictationBar.tsx'))};
-  import { WorkGroup } from ${JSON.stringify(resolve(root, 'web/src/app/chat/TurnWorkChip.tsx'))};
-  import { workCategories } from ${JSON.stringify(resolve(root, 'web/src/app/parts/WorkRail.tsx'))};
+  import { WorkFold } from ${JSON.stringify(resolve(root, 'web/src/app/parts/WorkFold.tsx'))};
+  import { resetStretchStates, workCategories } from ${JSON.stringify(resolve(root, 'web/src/app/parts/work-fold.ts'))};
   import { DrawerSessionRow } from ${JSON.stringify(resolve(root, 'web/src/app/nav/DrawerSessionRow.tsx'))};
   import * as drawerMotion from ${JSON.stringify(resolve(root, 'web/src/app/nav/drawer-motion.ts'))};
 
-  window.ui328 = { act, h, createRoot, EffortGaugeSlider, effortRatio, DictationBar, WorkGroup, workCategories, DrawerSessionRow, drawerMotion };
+  window.ui328 = { act, h, createRoot, EffortGaugeSlider, effortRatio, DictationBar, WorkFold, resetStretchStates, workCategories, DrawerSessionRow, drawerMotion };
 `);
 
 function mount(t) {
@@ -50,34 +50,40 @@ test('EffortGaugeSlider renders gauge icon, gliding indicator, and fires onSelec
   assert.deepEqual(picked, ['max']);
 });
 
-test('WorkGroup shows compact deduplicated tool icons and live elapsed timer past preview delay', async (t) => {
+test('WorkFold shows calm live status with elapsed timer and collapses inline on tap', async (t) => {
   const { f, host, r } = mount(t);
+  f.resetStretchStates();
+  const started = Date.now() - 14_000;
   const msgs = [{
     id: 'm1',
     role: 'assistant',
+    text: '',
     parts: [
-      { kind: 'tool', callId: 'c1', name: 'bash', state: 'done', args: { command: 'ls' } },
-      { kind: 'tool', callId: 'c2', name: 'bash', state: 'done', args: { command: 'pwd' } },
-      { kind: 'tool', callId: 'c3', name: 'edit', state: 'done', args: { path: 'a.ts' } },
-      { kind: 'tool', callId: 'c4', name: 'grep', state: 'done', args: { pattern: 'foo' } },
+      { kind: 'tool', callId: 'c1', name: 'bash', state: 'ok', args: { command: 'ls' }, startedAt: started, endedAt: started + 1000 },
+      { kind: 'tool', callId: 'c2', name: 'bash', state: 'running', args: { command: 'tsc' }, startedAt: started + 1000 },
+      { kind: 'tool', callId: 'c3', name: 'edit', state: 'ok', args: { path: 'a.ts' } },
+      { kind: 'tool', callId: 'c4', name: 'grep', state: 'ok', args: { pattern: 'foo' } },
     ],
   }];
   const cats = f.workCategories(msgs);
   assert.deepEqual([...cats], ['bash', 'edit', 'search'], 'deduplicates tool categories in order');
 
   await f.act(async () => {
-    r.render(f.h(f.WorkGroup, {
-      title: 'Worked for 12s',
-      liveTitle: 'Running tsc…',
-      since: Date.now() - 14_000,
-      categories: cats,
-      testId: 'turn-work',
-    }, f.h('div', null, 'body')));
+    r.render(f.h(f.WorkFold, {
+      stretchKey: 'run:ui328',
+      messages: msgs,
+      live: true,
+      toolsLive: true,
+    }));
   });
-  const icons = host.querySelectorAll('[data-testid="work-group-icons"] svg');
-  assert.equal(icons.length, 3, 'renders 3 inline semantic tool icons');
-  assert.equal(host.querySelector('[data-testid="turn-work-title"]').textContent, 'Running tsc…');
+  assert.match(host.querySelector('[data-testid="turn-work-title"]').textContent, /Running command/);
   assert.ok(host.querySelector('[data-testid="work-group-elapsed"]')?.textContent?.includes('14s'), 'live elapsed timer renders beside title');
+  assert.equal(host.querySelector('[data-testid="work-steps"]') !== null, true, 'live steps open fluidly inline');
+
+  await f.act(async () => {
+    host.querySelector('[data-testid="turn-work-title"]').click();
+  });
+  assert.equal(host.querySelector('[data-testid="work-steps"]') === null, true, 'tapping header collapses inline steps');
 });
 
 test('DictationBar renders DictationProgressRing while recording and keeps finish-and-send action', async (t) => {

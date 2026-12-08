@@ -23,6 +23,9 @@ test('the legacy text-size key migrates only when Appearance has no size of its 
   assert.equal(parseAppearance('{"textSize":"small"}', 'larger').textSize, 'small');
   assert.equal(parseAppearance('{"textSize":"huge"}', 'large').textSize, 'large');
   assert.equal(parseAppearance(null, 'huge').textSize, 'default');
+  assert.equal(parseAppearance('{"toolCalls":"expanded"}', null).foldWork, false);
+  assert.equal(parseAppearance('{"toolCalls":"summary"}', null).foldWork, true);
+  assert.equal(parseAppearance('{"toolCalls":"expanded","foldWork":true}', null).foldWork, true);
 });
 
 test('only non-default choices are stored, and they round-trip', () => {

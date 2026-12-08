@@ -15,8 +15,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tracing::warn;
 
+use crate::omp::desktop::CONTROL_HELPERS;
+
 const SOURCE: &str = include_str!("../../../extensions/omp-pulse-child.ts");
-const QUEUE_SOURCE: &str = crate::omp::desktop::QUEUE_HELPER_SOURCE;
 
 /// `setStatus` keys the extension answers on; never shown to the phone.
 const REPLY_KEY_PREFIX: &str = "omp-pulse:";
@@ -33,22 +34,41 @@ pub(super) const RPC_ID_PREFIX: &str = "pulse-ext:";
 
 const DIR_NAME: &str = "child-extension";
 const FILE_PREFIX: &str = "omp-pulse-child-";
-const QUEUE_FILE_PREFIX: &str = "omp-pulse-queue-";
-static QUEUE_FILE_NAME: LazyLock<String> = LazyLock::new(|| {
-    use std::fmt::Write as _;
-    let mut name = String::with_capacity(QUEUE_FILE_PREFIX.len() + 16 + 3);
-    name.push_str(QUEUE_FILE_PREFIX);
-    for byte in Sha256::digest(QUEUE_SOURCE.as_bytes()).iter().take(8) {
-        let _ = write!(name, "{byte:02x}");
-    }
-    name.push_str(".ts");
-    name
+struct Helper {
+    name: &'static str,
+    prefix: String,
+    file_name: String,
+    source: &'static str,
+}
+
+static HELPERS: LazyLock<Vec<Helper>> = LazyLock::new(|| {
+    CONTROL_HELPERS
+        .iter()
+        .map(|&(name, source)| {
+            let prefix = format!("omp-{name}-");
+            let hash: String = Sha256::digest(source.as_bytes())
+                .iter()
+                .take(8)
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let file_name = format!("{prefix}{hash}.ts");
+            Helper {
+                name,
+                prefix,
+                file_name,
+                source,
+            }
+        })
+        .collect()
 });
+
 static RENDERED_SOURCE: LazyLock<String> = LazyLock::new(|| {
-    SOURCE.replace(
-        "./pulse-queue.ts",
-        &format!("./{}", QUEUE_FILE_NAME.as_str()),
-    )
+    HELPERS.iter().fold(SOURCE.to_owned(), |source, helper| {
+        source.replace(
+            &format!("./{}.ts", helper.name),
+            &format!("./{}", helper.file_name),
+        )
+    })
 });
 
 /// Versioned by content: a new daemon writes a new file instead of editing
@@ -57,7 +77,9 @@ static RENDERED_SOURCE: LazyLock<String> = LazyLock::new(|| {
 static FILE_NAME: LazyLock<String> = LazyLock::new(|| {
     let mut hasher = Sha256::new();
     hasher.update(SOURCE.as_bytes());
-    hasher.update(QUEUE_SOURCE.as_bytes());
+    for helper in HELPERS.iter() {
+        hasher.update(helper.source.as_bytes());
+    }
     let digest = hasher.finalize();
     let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
     format!("{FILE_PREFIX}{hex}.ts")
@@ -84,12 +106,12 @@ const PRUNE_AFTER: Duration = Duration::from_secs(60 * 60);
 pub(super) fn materialize(state_dir: &Path) -> Option<PathBuf> {
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let dir = state_dir.join(DIR_NAME);
-    // Publish the dependency first; either entrypoint version always imports
-    // its own immutable helper, including during a daemon rollback overlap.
-    for (name, source) in [
-        (QUEUE_FILE_NAME.as_str(), QUEUE_SOURCE),
-        (FILE_NAME.as_str(), RENDERED_SOURCE.as_str()),
-    ] {
+    // Publish dependencies first so each entrypoint version can always load
+    // its immutable helpers, including during a daemon rollback overlap.
+    let files = HELPERS
+        .iter()
+        .map(|helper| (helper.file_name.as_str(), helper.source));
+    for (name, source) in files.chain([(FILE_NAME.as_str(), RENDERED_SOURCE.as_str())]) {
         let path = dir.join(name);
         if std::fs::read_to_string(&path).is_ok_and(|current| current == source) {
             let _ = std::fs::File::options()
@@ -124,10 +146,13 @@ fn prune_stale(dir: &Path, now: SystemTime) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if (!name.starts_with(FILE_PREFIX) && !name.starts_with(QUEUE_FILE_PREFIX))
+        if (!name.starts_with(FILE_PREFIX)
+            && !HELPERS
+                .iter()
+                .any(|helper| name.starts_with(helper.prefix.as_str())))
             || !name.ends_with(".ts")
             || *name == *FILE_NAME
-            || *name == *QUEUE_FILE_NAME
+            || HELPERS.iter().any(|helper| *name == helper.file_name)
         {
             continue;
         }

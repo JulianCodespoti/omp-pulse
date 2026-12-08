@@ -14,7 +14,7 @@ import { daemonErrorCause, humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import type { QueuedPrompt } from "@/runtime/offline-queue";
 import { isPendingIntent } from "@/runtime/browser-pending-presentation";
-import type { UiMessage } from "@/domain/messages";
+import { slotOf, type UiMessage } from "@/domain/messages";
 import { turnStoppedByUser } from "@/domain/failed-turn";
 import { classifyTurnError, providerErrorSummary, type TurnErrorView } from "@/domain/turn-errors";
 import { localPendingActions, pendingIntentActions } from "@/runtime/browser-pending-actions";
@@ -35,12 +35,11 @@ import { editFailedSend, QueuedMessage, removeSend, type UndoableDiscard } from 
 import { Thought } from "./Thought";
 import { SwitchModelButton, TranscriptActionsContext } from "./TurnNotices";
 import { ToolPart } from "./ToolPart";
-import { WorkRail } from "./WorkRail";
-import { hasShownWork, RunGroup } from "../chat/TurnWorkChip";
+import { WorkFold } from "./WorkFold";
+import { hasShownWork } from "./work-fold";
 import type { PluginRenderContext } from "@/domain/plugins";
 import { PluginBackButton, PluginCard, usePluginClaims } from "../plugins/PluginCard";
 import { usePluginKey } from "../plugins/use-plugin-host";
-import { RunSummary } from "./RunSummary";
 
 
 // Keep the existing 15k markdown budget: truncating at the visual collapse
@@ -70,7 +69,6 @@ function ClampedTextPart({
   userClamp,
   onOpenPath,
   keywords,
-  arrival,
 }: {
   text: string;
   isStreaming?: boolean;
@@ -87,8 +85,6 @@ function ClampedTextPart({
   userClamp?: boolean;
   onOpenPath?: (path: string) => void;
   keywords?: readonly MagicKeyword[] | null;
-  /** An assistant reply that has just reached the live edge: if it never streamed here it is typed out, not dropped in whole. */
-  arrival?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
@@ -113,7 +109,7 @@ function ClampedTextPart({
   // Smooth streaming paces what is drawn, never what is stored, copied or compared:
   // the store holds the full text and only this row shows a prefix of it.
   const smooth = appearance.streaming === "smooth" && !prefersReducedMotion();
-  const paced = useRevealedText(display, !!isStreaming && smooth, !!arrival && smooth);
+  const paced = useRevealedText(display, !!isStreaming, smooth);
   const drawn = paced.text;
 
   // Only a folded user message can be over its eight lines, so unfolding ends
@@ -312,7 +308,6 @@ function MessagePartsContent({
   onRetry,
   retryDisabled,
   hideWork,
-  arriving,
 }: {
   message: UiMessage;
   isStreaming?: boolean;
@@ -341,11 +336,9 @@ function MessagePartsContent({
   retryDisabled?: boolean;
   /** Summary mode: thoughts and tool calls are shown by the turn's "Worked for" chip instead. */
   hideWork?: boolean;
-  /** The row arrived at the live edge just now (not from history): its reply is typed out when it never streamed. */
-  arriving?: boolean;
 }) {
   const transcriptActions = useContext(TranscriptActionsContext);
-  const { thinking, messageStyle, toolCalls } = useAppearance();
+  const { thinking, messageStyle } = useAppearance();
   const bubbles = message.role === "assistant" && messageStyle === "bubbles";
   const workWrap = cn("not-prose", bubbles ? cn(AGENT_THREAD, "py-1") : "my-1");
   const lastThinkingIndex = message.parts.findLastIndex((part) => part.kind === "thinking");
@@ -520,7 +513,6 @@ function MessagePartsContent({
                 finalReply={!!finalReply && message.role === "assistant"}
                 userClamp={message.role === "user"}
                 onOpenPath={onOpenPath}
-                arrival={!!arriving && message.role === "assistant"}
               />
             </BubbleWrap>
           )
@@ -544,15 +536,23 @@ function MessagePartsContent({
           const tail = railGroups.ends.get(idx) === message.parts.length;
           // Settled with nothing to show (only thoughts, Thinking → Hidden): no group and no gap where it would be.
           if (!(working && tail) && !hasShownWork([group], thinking)) return null;
+          const firstText = message.parts.findIndex((p) => p.kind === "text" && p.text.trim() !== "");
+          const stretchKey =
+            firstText >= 0 && idx > firstText
+              ? `work:${slotOf(message)}`
+              : `prework:${slotOf(message)}:${idx}`;
           return (
             <div key={`rail-${idx}`} className={workWrap}>
-              <RunGroup messages={[group]} live={working && tail} toolsLive={working} sessionPath={sessionPath}>
-                {toolCalls === "summary" ? (
-                  <WorkRail messages={[group]} toolsLive={working} liveMessageId={message.id} sessionPath={sessionPath} toolResultUnknown={toolResultUnknown} />
-                ) : (
-                  <RunSummary messages={[group]} toolsLive={working} liveMessageId={message.id} sessionPath={sessionPath} toolResultUnknown={toolResultUnknown} latestThought={latestThought} defaultExpanded rowsOnly />
-                )}
-              </RunGroup>
+              <WorkFold
+                stretchKey={stretchKey}
+                messages={[group]}
+                live={working && tail}
+                toolsLive={working}
+                liveMessageId={message.id}
+                sessionPath={sessionPath}
+                toolResultUnknown={toolResultUnknown}
+                latestThought={latestThought}
+              />
             </div>
           );
         }
@@ -575,7 +575,6 @@ function MessagePartsContent({
                 finalReply={!!finalReply && message.role === "assistant"}
                 userClamp={message.role === "user"}
                 onOpenPath={onOpenPath}
-                arrival={!!arriving && message.role === "assistant"}
               />
             </BubbleWrap>
           );

@@ -489,3 +489,50 @@ test('an upward scroll much larger than a tiny shrink still frees the view',asyn
   });
   assert.equal(f.viewport().isFollowing(),false,'a 300 px upward scroll is not explained by a 2 px shrink');
 });
+
+test('tapping an inline disclosure trigger opens downward without scrolling when it fits, and gently reveals into view when clipped below the composer',async t=>{
+  // Case 1: Fits on screen -> scrollTop stays locked (0px scroll).
+  const f=await open(t,{scrollTop:1400});
+  assert.equal(f.viewport().following,true,'starts following at bottom');
+  const box=f.w.document.createElement('div');
+  box.dataset.testid='turn-work';
+  const trigger=f.w.document.createElement('button');
+  trigger.setAttribute('aria-expanded','false');
+  box.appendChild(trigger);
+  f.content.appendChild(box);
+  trigger.getBoundingClientRect=()=>({top:200-(f.scroller.scrollTop-1400),bottom:236-(f.scroller.scrollTop-1400),left:0,right:200,width:200,height:36});
+  box.getBoundingClientRect=()=>({top:200-(f.scroller.scrollTop-1400),bottom:340-(f.scroller.scrollTop-1400),left:0,right:200,width:200,height:140});
+
+  await f.act(async()=>{
+    trigger.click();
+    f.geometry.scrollHeight=2140;
+    f.ro.fire(f.content,2140);
+    await f.frames(60);
+  });
+  assert.equal(f.viewport().following,false,'follow released so pinEnd never flings the trigger upward');
+  assert.equal(f.scroller.scrollTop,1400,'fits cleanly above bottom edge: 0 px scroll');
+
+  // Case 2: Near the bottom (520px down a 600px viewport) expanding 300px downward -> gently glides to reveal while keeping trigger visible.
+  const f2=await open(t,{scrollTop:1400});
+  const box2=f2.w.document.createElement('div');
+  box2.dataset.testid='turn-work';
+  const trigger2=f2.w.document.createElement('button');
+  trigger2.setAttribute('aria-expanded','false');
+  box2.appendChild(trigger2);
+  f2.content.appendChild(box2);
+  let expanded=false;
+  trigger2.addEventListener('click',()=>{expanded=true;f2.geometry.scrollHeight=2300});
+  trigger2.getBoundingClientRect=()=>({top:520-(f2.scroller.scrollTop-1400),bottom:556-(f2.scroller.scrollTop-1400),left:0,right:200,width:200,height:36});
+  box2.getBoundingClientRect=()=>({top:520-(f2.scroller.scrollTop-1400),bottom:(expanded?856:556)-(f2.scroller.scrollTop-1400),left:0,right:200,width:200,height:expanded?336:36});
+
+  await f2.act(async()=>{
+    trigger2.click();
+    f2.ro.fire(f2.content,2300);
+    await f2.frames(500);
+  });
+  assert.equal(f2.viewport().following,false);
+  assert.ok(f2.scroller.scrollTop>1400,'glides smoothly to reveal opened content instead of leaving it hidden off-screen');
+  assert.ok(f2.scroller.scrollTop<1700,'capped reveal never flings the trigger off the top of the screen');
+  const finalTriggerTop=trigger2.getBoundingClientRect().top;
+  assert.ok(finalTriggerTop>=140&&finalTriggerTop<520,`trigger stays comfortably framed in view (top=${finalTriggerTop})`);
+});

@@ -139,8 +139,8 @@ async function fixture(t,part,props={}){
   let r,unmounted=false;await act(async()=>{r=w.fixture.mount(part,props)});
   const unmount=async()=>{if(!unmounted){unmounted=true;await act(async()=>r.unmount());}};
   t.after(async()=>{try{await unmount();assert.deepEqual(dom.blocked,[]);}finally{dom.close();}});
-  // The row opens the call's ToolSheet (portalled, mounted on first tap).
-  const sheet=()=>w.document.querySelector('[data-testid="tool-sheet"]');
+  // The row expands the call's ToolDetail inline beneath itself on tap.
+  const sheet=()=>w.document.querySelector('[data-testid="work-step-detail"]');
   // The detail under test: the opened sheet, else the directly mounted BashTool.
   const panel=()=>sheet()??w.document.getElementById('root');
   const row=()=>w.document.querySelector('[data-testid="tool-row"]');

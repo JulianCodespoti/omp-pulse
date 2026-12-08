@@ -55,21 +55,25 @@ export function BashOutputText({ output, start = 0, end = output.text.length, wr
 }
 
 /**
- * The newest lines of a call that is still printing, under its row. Not a
- * box and not a scroll area: four clipped lines whose top edge fades, so the
- * transcript keeps one scroll and the full output lives in the detail sheet.
- * It sits past the row's icon.
+ * The newest lines of a call that is still printing, under its row: Tern's
+ * full-width clamped tail surface with a top alpha fade, so the transcript
+ * keeps one scroll and the full output opens inline on tap.
  */
 export function LiveTail({ output }: { output: BashOutput }) {
   if (!output.text.trim()) return null;
   const start = bashTailStart(output.text.replace(/\n+$/, ""), 4);
   return (
     <div
-      data-testid="live-tool-output"
       aria-hidden
-      className="ml-6 flex max-h-[4lh] min-w-0 flex-col justify-end overflow-hidden text-code [mask-image:linear-gradient(to_bottom,transparent,black_1lh)]"
+      className="mt-1.5 min-w-0 rounded-[10px] bg-surface-1 px-3 py-2 ring-1 ring-hairline"
     >
-      <BashOutputText output={output} start={start} wrap className="text-muted-foreground" />
+      <div
+        data-testid="live-tool-output"
+        aria-hidden
+        className="flex max-h-[4lh] min-w-0 flex-col justify-end overflow-hidden text-code [mask-image:linear-gradient(0deg,black_calc(100%-1.8lh),transparent)]"
+      >
+        <BashOutputText output={output} start={start} wrap className="text-muted-foreground" />
+      </div>
     </div>
   );
 }

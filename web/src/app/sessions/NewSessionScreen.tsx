@@ -8,7 +8,6 @@ import {
   FolderIcon,
   FolderOpenIcon,
   MenuIcon,
-  PlusIcon,
   SearchIcon,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
@@ -21,15 +20,24 @@ import { readPairingToken, readBrowserPreference as readStorage, writeBrowserPre
 import { haptic } from "../../platform/haptic";
 import { projectName, recentProjects, type RecentProject } from "../../domain/recent-projects";
 import type { OmpSessionSummary } from "../../domain/protocol";
+import { insertSkill } from "../../domain/skill-insertion";
 import type { BrowseResult } from "../../runtime/api-types";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { DaemonApi, startSession, StartSessionError } from "../../runtime/rpc-client";
 import { getAttachmentDraft } from "../../runtime/attachment-draft";
-import { getNewSessionDraft, NEW_SESSION_DRAFT_PATH, readLastSessionChoice, rememberLastSessionChoice } from "../../runtime/new-session-draft";
+import { draftSpeedForCatalogue, getNewSessionDraft, NEW_SESSION_DRAFT_PATH, readLastSessionChoice, rememberLastSessionChoice, type DraftModelChoice } from "../../runtime/new-session-draft";
 import { useBackLayer } from "../back-layer";
+import { CommandPalette } from "../commands/CommandPalette";
+import { buildComposerCommands, normalizeRawCommands, type OmpCommand } from "../commands/command-registry";
+import type { CommandSelection } from "../commands/palette";
 import { AttachmentStrip } from "../composer/AttachmentStrip";
 import { COMPOSER_CARD_CLASS } from "../composer/composer-card";
+import { ComposerPlusMenu } from "../composer/ComposerPlusMenu";
 import { DictationBar } from "../composer/DictationBar";
+import { HistorySheet } from "../composer/HistorySheet";
+import { recordPromptHistory } from "../composer/prompt-history-store";
+import { SkillPicker } from "../composer/SkillPicker";
+import { getDraftNamespace, restoredDraftText } from "../composer/use-draft";
 import { VoiceButton } from "../composer/VoiceButton";
 import { useDictation } from "../composer/use-dictation";
 import { intakeFiles, MAX_IMAGES } from "../composer/image-intake";
@@ -49,7 +57,7 @@ import { SUGGESTION_CHIP, SUGGESTIONS } from "../chat/EmptyChatHero";
 import { openSwitcher } from "../nav/panels";
 import { NeedsYouDot } from "./NeedsYouDot";
 import { BottomSheet, SheetSearch } from "../ui/Sheet";
-import { ModelPicker, modelKey, rememberRecentModel, useModelCatalogue, type ModelChoice } from "./ModelPicker";
+import { ModelPicker, modelKey, rememberRecentModel, useModelCatalogue } from "./ModelPicker";
 import { levelAfterModelSwitch, modelChipLabel, thinkingButtonLabel } from "./thinking-levels";
 
 /** The folder the browser last showed (and the one last chosen from it). */
@@ -394,6 +402,14 @@ export function ProjectSheet({
   );
 }
 
+const DRAFT_COMMAND_LIVE = { agentWorking: false };
+const NO_COMMANDS: OmpCommand[] = [];
+const OMIT_DRAFT_PICKERS: readonly OmpCommand["picker"][] = ["agents", "export", "new-session", "timeline"];
+const TRANSCRIPT_COMMANDS = ["compact", "snapcompact", "shake", "branch", "fork"];
+
+type DraftPicker = "commands" | "skills";
+type DraftCatalogue = { cwd: string; commands: OmpCommand[] } | { cwd: string; error: unknown };
+
 /**
  * The app's home: a new chat, ChatGPT-style. Floating ≡ and project pill over
  * a hero with starting points, and the chat composer's card at the bottom. The
@@ -406,7 +422,7 @@ export function NewSessionScreen({
   onOpenSession,
 }: {
   controller: OmpSessionController;
-  onStarted: (sessionPath: string) => void;
+  onStarted: (sessionPath: string, selection?: CommandSelection) => void;
   /** An existing chat, from the "Continue" suggestion. */
   onOpenSession: (sessionPath: string) => void;
 }) {
@@ -432,7 +448,7 @@ export function NewSessionScreen({
   const attachmentState = useSyncExternalStore(attachments.subscribe, attachments.getSnapshot);
   const { project: chosenProject, choice, text, createdSessionPath, transferredSessionPath } = draftState.value;
   const setChosenProject = (project: string) => draft.update({ project });
-  const setChoice = (choice: ModelChoice) => draft.update({ choice });
+  const setChoice = (choice: DraftModelChoice) => draft.update({ choice });
   const setText = (text: string) => draft.update({ text });
   const [home, setHome] = useState<string | null>(() => readStorage(DIRP_HOME_KEY));
   const choiceTouched = useRef(choice !== null);
@@ -447,9 +463,17 @@ export function NewSessionScreen({
   const [projectOpen, setProjectOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [picker, setPicker] = useState<DraftPicker | null>(null);
+  const [commandList, setCommandList] = useState<DraftCatalogue | null>(null);
+  const [commandAttempt, setCommandAttempt] = useState(0);
+  const api = useMemo(() => new DaemonApi(readPairingToken() ?? ""), [draft]);
+  const skillCaret = useRef<{ node: HTMLTextAreaElement; text: string; caret: number } | null>(null);
+  const pickerCaret = useRef<{ node: HTMLTextAreaElement; text: string; caret: number } | null>(null);
   const generation = useRef(0);
   const pending = useRef(false);
-  const lastEmpty = useRef(false);
+  const lastStart = useRef<{ empty: boolean; selection?: CommandSelection }>({ empty: false });
 
   const mounted = useRef(false);
   useEffect(() => {
@@ -476,15 +500,81 @@ export function NewSessionScreen({
     return () => { cancelled = true; };
   }, [needHome]);
 
-  // Any listed session can answer the model catalogue; one in the chosen
-  // project also sees that project's own model config.
-  const catalogueSession = (project !== null ? sessions.find((session) => session.cwd === project)?.path : undefined) ?? sessions[0]?.path ?? null;
-  const catalogue = useModelCatalogue(catalogueSession, true);
+  const catalogueOpen = picker !== null;
+  useEffect(() => {
+    if (!catalogueOpen || project === null) return;
+    const abort = new AbortController();
+    setCommandList(null);
+    void api.getProjectCommands(project, abort.signal).then(
+      (raw) => {
+        if (!abort.signal.aborted) setCommandList({
+          cwd: project,
+          commands: buildComposerCommands(normalizeRawCommands(raw), false).filter(command =>
+            command.source !== "builtin" || (!OMIT_DRAFT_PICKERS.includes(command.picker) && !TRANSCRIPT_COMMANDS.includes(command.name.toLowerCase()))),
+        });
+      },
+      (error: unknown) => {
+        if (!abort.signal.aborted) setCommandList({ cwd: project, error });
+      },
+    );
+    return () => abort.abort();
+  }, [api, catalogueOpen, commandAttempt, project]);
+  const projectCommands = commandList?.cwd === project && "commands" in commandList ? commandList.commands : NO_COMMANDS;
+  const commandFailure = commandList?.cwd === project && "error" in commandList ? commandList.error : null;
+
+  useLayoutEffect(() => {
+    const selection = pickerCaret.current;
+    if (!selection) return;
+    pickerCaret.current = null;
+    if (selection.node !== inputRef.current || selection.text !== text) return;
+    selection.node.focus();
+    selection.node.setSelectionRange(selection.caret, selection.caret);
+  }, [text]);
+
+  const insertFromPicker = (node: HTMLTextAreaElement, next: string, caret: number) => {
+    pickerCaret.current = { node, text: next, caret };
+    textRef.current = next;
+    setText(next);
+  };
+  const prepareHistoryInsert = () => {
+    const node = inputRef.current;
+    if (!node) return null;
+    const expected = textRef.current;
+    return (payload: string) => {
+      if (!mounted.current || node !== inputRef.current || draft.namespace !== getDraftNamespace() || textRef.current !== expected) return false;
+      insertFromPicker(node, restoredDraftText(payload, expected), payload.length);
+      return true;
+    };
+  };
+  const openSkills = () => {
+    const node = inputRef.current;
+    if (!node) return;
+    skillCaret.current = { node, text: node.value, caret: node.selectionStart };
+    setPicker("skills");
+  };
+  const pickSkill = (command: OmpCommand) => {
+    const target = skillCaret.current;
+    if (target && target.node === inputRef.current && draft.namespace === getDraftNamespace() && target.text === textRef.current) {
+      const next = insertSkill(target.text, target.caret, command.name);
+      insertFromPicker(target.node, next.text, next.caret);
+    }
+    setPicker(null);
+  };
+
+  // Use the project's own catalogue without creating a conversation to browse.
+  const catalogue = useModelCatalogue(null, project !== null, { cwd: project ?? undefined });
+  const { loaded, models } = catalogue;
+  useEffect(() => {
+    if (!loaded || pending.current || sending) return;
+    const current = draft.getSnapshot().value.choice;
+    if (current?.speed === undefined) return;
+    if (draftSpeedForCatalogue(current, models) === undefined) draft.update({ choice: { ...current, speed: undefined } });
+  }, [draft, loaded, models, sending]);
 
   // Default model: the one the last new session used, else omp's most
   // recently used. Without either the computer's default applies.
   useEffect(() => {
-    if (choiceTouched.current || catalogue.models.length === 0) return;
+    if (choiceTouched.current || pending.current || catalogue.models.length === 0) return;
     const stored = readLastSessionChoice(draft.namespace);
     const find = (key: string) => catalogue.models.find((model) => modelKey(model) === key);
     const model = (stored ? find(stored.key) : undefined) ?? catalogue.recent.map(find).find((match) => match !== undefined);
@@ -533,10 +623,10 @@ export function NewSessionScreen({
   const prompt = text.trim();
   const canSend = project !== null && attachmentState.restored && !sending && !transferredSessionPath && !dictating && !intakePending && (prompt.length > 0 || images.length > 0);
 
-  const start = async (empty: boolean, transcript?: string) => {
+  const start = async (empty: boolean, transcript?: string, selection?: CommandSelection) => {
     if (project === null || !attachmentState.restored || pending.current || intakePending || (dictating && transcript === undefined)) return;
     const current = ++generation.current;
-    const isCurrent = () => current === generation.current && mounted.current;
+    const isCurrent = () => current === generation.current && mounted.current && draft.namespace === getDraftNamespace();
     const submitted = draft.getSnapshot().value;
     if (submitted.transferredSessionPath) {
       pending.current = true;
@@ -558,14 +648,17 @@ export function NewSessionScreen({
     if (!lease) return;
     const message = empty ? "" : (transcript ?? textRef.current).trim();
     pending.current = true;
-    lastEmpty.current = empty;
+    lastStart.current = selection ? { empty, selection } : { empty };
     setError(null);
     dictation.discardRetry();
     haptic("light");
     const transfer = async (path: string) => {
-      if (empty && (submitted.text || lease.images.length)) {
-        // Starting an empty session did not consume the prompt left here.
+      if (selection || (empty && (submitted.text || lease.images.length))) {
+        // Empty chats and commands do not consume the draft left on Home.
         lease.fail("");
+        if (submitted.createdSessionPath && draft.getSnapshot().value.revision === submitted.revision) {
+          draft.update({ createdSessionPath: null });
+        }
       } else {
         draft.markTransferred(submitted.revision, path);
         const committed = lease.commit();
@@ -573,22 +666,25 @@ export function NewSessionScreen({
         // instead, so a storage failure releases the guard for cleanup-only Retry.
         if (!await (attachments.retryCleanup() ?? committed)) return;
       }
-      if (isCurrent()) onStarted(path);
+      if (isCurrent()) onStarted(path, selection);
     };
     try {
       // Only this branch creates/enqueues. A transferred draft retries cleanup
       // above, including after reload, without duplicating its prompt.
+      const selected = submitted.choice;
+      const speed = draftSpeedForCatalogue(selected, loaded ? models : undefined);
       const result = await startSession({
         cwd: project,
-        sessionPath: createdSessionPath ?? undefined,
-        model: choice ? { provider: choice.model.provider, id: choice.model.id } : undefined,
-        thinkingLevel: choice?.thinkingLevel || undefined,
+        sessionPath: submitted.createdSessionPath ?? undefined,
+        model: selected ? { provider: selected.model.provider, id: selected.model.id, speed } : undefined,
+        thinkingLevel: selected?.thinkingLevel || undefined,
         prompt: message,
         attachments: (empty ? [] : lease.images).map(({ data, mimeType }) => ({ data, mimeType })),
       });
-      if (choice) {
-        rememberLastSessionChoice(draft.namespace, modelKey(choice.model), choice.thinkingLevel);
-        rememberRecentModel(modelKey(choice.model));
+      if (result.receipt && draft.namespace === getDraftNamespace()) recordPromptHistory(message, draft.namespace);
+      if (selected) {
+        rememberLastSessionChoice(draft.namespace, modelKey(selected.model), selected.thinkingLevel);
+        rememberRecentModel(modelKey(selected.model));
       }
       await transfer(result.sessionPath);
     } catch (e: unknown) {
@@ -611,6 +707,27 @@ export function NewSessionScreen({
     }
   };
   startRef.current = start;
+
+  const selectCommand = (command: OmpCommand, subcommand?: string) => {
+    if (command.picker === "model") setModelOpen(true);
+    else if (command.picker === "recent") openSwitcher();
+    else void start(true, undefined, { command, subcommand });
+  };
+  const catalogueNotice = !catalogueOpen ? undefined : project === null ? (
+    <Notice testId="draft-command-project" tone="warning" action={{ label: "Choose project", onClick: () => { setPicker(null); setProjectOpen(true); } }}>
+      Choose a project to see its commands.
+    </Notice>
+  ) : commandFailure !== null ? (
+    <Notice testId="draft-command-error" tone="danger" title="Couldn’t load commands." action={{ label: "Try again", onClick: () => setCommandAttempt(attempt => attempt + 1) }}>
+      {humanizeDaemonError(commandFailure)}
+    </Notice>
+  ) : picker === "commands" && (!attachmentState.restored || intakePending) ? (
+    <Notice tone="warning">{attachError ?? "Wait for your draft and photos to finish loading."}</Notice>
+  ) : commandList?.cwd !== project ? (
+    <div role="status" className="flex items-center gap-2 px-4 py-3 text-meta text-muted-foreground">
+      <Spinner size={16} label={null} />Loading project commands…
+    </div>
+  ) : undefined;
 
   const addFiles = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = event.target.files ? Array.from(event.target.files) : [];
@@ -751,7 +868,7 @@ export function NewSessionScreen({
                 tone="danger"
                 title={createdSessionPath ? "Couldn’t finish starting the session." : "Couldn’t start the session."}
                 testId="new-session-error"
-                action={errorRecoveryAction(error, () => setModelOpen(true)) ?? { label: "Try again", onClick: () => void start(lastEmpty.current) }}
+                action={errorRecoveryAction(error, () => setModelOpen(true)) ?? { label: "Try again", onClick: () => void start(lastStart.current.empty, undefined, lastStart.current.selection) }}
                 onDismiss={() => setError(null)}
               >
                 {humanizeDaemonError(error)}
@@ -838,9 +955,17 @@ export function NewSessionScreen({
               </div>
             ) : (
               <>
-                <Button variant="ghost" size="icon" aria-label="Add image" data-testid="new-session-attach" disabled={!attachmentState.restored || images.length >= MAX_IMAGES || intakePending} onClick={() => fileRef.current?.click()} className="shrink-0 rounded-full text-foreground">
-                  <PlusIcon aria-hidden className="size-6" strokeWidth={1.75} />
-                </Button>
+                <ComposerPlusMenu
+                  disabled={sending || transferredSessionPath !== null}
+                  images={{
+                    disabled: !attachmentState.restored || images.length >= MAX_IMAGES || intakePending,
+                    onAdd: () => fileRef.current?.click(),
+                    onTake: () => cameraRef.current?.click(),
+                  }}
+                  onHistory={() => setHistoryOpen(true)}
+                  onInsertSkill={openSkills}
+                  onCommands={() => setPicker("commands")}
+                />
                 <Chip
                   testId="new-session-project"
                   leading={<FolderIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
@@ -878,6 +1003,25 @@ export function NewSessionScreen({
       </div>
 
       <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={(event) => void addFiles(event)} />
+      <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(event) => void addFiles(event)} />
+      <HistorySheet open={historyOpen} onOpenChange={setHistoryOpen} api={api} sessionPath={null} prepareInsert={prepareHistoryInsert} />
+      <SkillPicker
+        open={picker === "skills"}
+        onOpenChange={(open) => { if (!open) setPicker(null); }}
+        commands={projectCommands}
+        onPick={pickSkill}
+        returnFocus={() => inputRef.current ?? false}
+        catalogueNotice={catalogueNotice}
+      />
+      <CommandPalette
+        open={picker === "commands"}
+        onOpenChange={(open) => { if (!open) setPicker(null); }}
+        commands={projectCommands}
+        live={DRAFT_COMMAND_LIVE}
+        onRun={selectCommand}
+        commandsOnly
+        catalogueNotice={catalogueNotice}
+      />
 
       <ProjectSheet
         open={projectOpen}
@@ -891,6 +1035,7 @@ export function NewSessionScreen({
         onOpenChange={setModelOpen}
         draft={{
           catalogue,
+          sessionSpeeds: true,
           value: choice,
           onChange: (next) => {
             choiceTouched.current = true;

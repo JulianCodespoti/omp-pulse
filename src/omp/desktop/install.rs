@@ -14,7 +14,16 @@ use crate::types::Config;
 /// The source is embedded in the daemon so setup/install is reproducible and
 /// cannot accidentally pick up a different user's extension file.
 pub const EXTENSION_SOURCE: &str = include_str!("../../../extensions/omp-pulse-control.ts");
-pub const QUEUE_HELPER_SOURCE: &str = include_str!("../../../extensions/pulse-queue.ts");
+pub(crate) const CONTROL_HELPERS: &[(&str, &str)] = &[
+    (
+        "pulse-queue",
+        include_str!("../../../extensions/pulse-queue.ts"),
+    ),
+    (
+        "pulse-model-speed",
+        include_str!("../../../extensions/pulse-model-speed.ts"),
+    ),
+];
 
 /// Marker used to establish ownership before replacing an existing extension.
 /// Keep this distinctive: an unrelated extension must never be clobbered.
@@ -83,20 +92,28 @@ pub fn extension_status(cfg: &Config) -> Result<String, String> {
 }
 
 /// The extension as installed for `state_dir`, and the hash naming the
-/// content-addressed directory its queue helper import points at.
+/// content-addressed directory its support imports point at.
 fn rendered_source(state_dir: &Path) -> Result<(String, String), String> {
     use sha2::{Digest, Sha256};
     use std::fmt::Write as _;
     let state_literal = serde_json::to_string(&state_dir.to_string_lossy().into_owned())
         .map_err(|e| format!("cannot encode the daemon state directory: {e}"))?;
+    let mut hash = Sha256::new();
+    for (name, source) in CONTROL_HELPERS {
+        hash.update(name.as_bytes());
+        hash.update(source.as_bytes());
+    }
     let mut helper_hash = String::with_capacity(64);
-    for byte in Sha256::digest(QUEUE_HELPER_SOURCE.as_bytes()) {
+    for byte in hash.finalize() {
         let _ = write!(helper_hash, "{byte:02x}");
     }
-    let source = replace_state_dir_placeholder(state_literal.as_str())?.replace(
-        "\"./pulse-queue.ts\"",
-        &format!("\"../pulse-support/{helper_hash}/pulse-queue.ts\""),
-    );
+    let mut source = replace_state_dir_placeholder(state_literal.as_str())?;
+    for (name, _) in CONTROL_HELPERS {
+        source = source.replace(
+            &format!("\"./{name}.ts\""),
+            &format!("\"../pulse-support/{helper_hash}/{name}.ts\""),
+        );
+    }
     Ok((source, helper_hash))
 }
 
@@ -113,7 +130,6 @@ fn install_at(agent_dir: &Path, state_dir: &Path) -> Result<PathBuf, String> {
     // Outside extensions/: OMP must not auto-load this support module as an
     // extension entrypoint. Content-addressed files are never overwritten.
     let helper_dir = agent_dir.join("pulse-support").join(&helper_hash);
-    let helper_path = helper_dir.join("pulse-queue.ts");
     let source_bytes = source.as_bytes();
     let mut unchanged = false;
 
@@ -143,18 +159,21 @@ fn install_at(agent_dir: &Path, state_dir: &Path) -> Result<PathBuf, String> {
     directory
         .create(&helper_dir)
         .map_err(|e| format!("cannot create extension support directory: {e}"))?;
-    if helper_path.exists() {
-        let existing = read_file_bounded(&helper_path, MAX_MANAGED_FILE_BYTES)
-            .map_err(|e| format!("cannot inspect queue helper {}: {e}", helper_path.display()))?;
-        if existing != QUEUE_HELPER_SOURCE.as_bytes() {
-            return Err(format!(
-                "refusing to replace unrelated queue helper {}",
-                helper_path.display()
-            ));
+    for (name, helper) in CONTROL_HELPERS {
+        let helper_path = helper_dir.join(format!("{name}.ts"));
+        if helper_path.exists() {
+            let existing = read_file_bounded(&helper_path, MAX_MANAGED_FILE_BYTES)
+                .map_err(|e| format!("cannot inspect helper {}: {e}", helper_path.display()))?;
+            if existing != helper.as_bytes() {
+                return Err(format!(
+                    "refusing to replace unrelated helper {}",
+                    helper_path.display()
+                ));
+            }
+        } else {
+            write_private_atomic(&helper_path, helper.as_bytes())
+                .map_err(|e| format!("cannot install helper {}: {e}", helper_path.display()))?;
         }
-    } else {
-        write_private_atomic(&helper_path, QUEUE_HELPER_SOURCE.as_bytes())
-            .map_err(|e| format!("cannot install queue helper {}: {e}", helper_path.display()))?;
     }
     if unchanged {
         return Ok(extension_path);

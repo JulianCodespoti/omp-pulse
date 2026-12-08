@@ -182,6 +182,12 @@ pub fn omp_agent_dir(home: &Path) -> Result<PathBuf, String> {
     omp_layout(home).map(|layout| layout.agent_dir)
 }
 
+/// omp login and RPC sessions use the same credential database in omp's
+/// data directory, not necessarily beside Pulse's configured sessions root.
+pub(crate) fn omp_agent_db(home: &Path) -> Option<PathBuf> {
+    Some(omp_layout(home).ok()?.data_dir().join("agent.db"))
+}
+
 /// omp 19.1's `archive.search` index lives in its data directory, which can
 /// differ from both the configured sessions root and the config directory.
 pub(crate) fn omp_transcript_db(home: &Path) -> Option<PathBuf> {

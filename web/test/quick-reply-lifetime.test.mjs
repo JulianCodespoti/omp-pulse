@@ -8,7 +8,7 @@ const require = createRequire(resolve(root, 'web/package.json'));
 const code = await bundleDomFixture(`
 import { createElement as h, act, StrictMode } from ${JSON.stringify(require.resolve('react'))};
 import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
-import { RunSummary } from ${JSON.stringify(resolve(root, 'web/src/app/parts/RunSummary.tsx'))};
+import { WorkFold } from ${JSON.stringify(resolve(root, 'web/src/app/parts/WorkFold.tsx'))};
 import { QuickReplies } from ${JSON.stringify(resolve(root, 'web/src/app/parts/QuickReplies.tsx'))};
 window.requests = []; window.sent = []; window.other = [];
 window.fixture = { act, mount(props, direct, strict) {
@@ -16,7 +16,7 @@ window.fixture = { act, mount(props, direct, strict) {
   const render = p => {
     const sent = () => window.sent.push([p.sessionPath, p.pendingAsk.id]);
     const other = () => window.other.push([p.sessionPath, p.pendingAsk.id]);
-    const child = direct ? h(QuickReplies, { question: {callId:p.pendingAsk.id, question:p.pendingAsk.question, options:p.pendingAsk.options}, sessionPath:p.sessionPath, onOther:other, onSent:sent }) : h(RunSummary, {...p, onOtherQuestion:other, onAnswerSent:sent});
+    const child = direct ? h(QuickReplies, { question: {callId:p.pendingAsk.id, question:p.pendingAsk.question, options:p.pendingAsk.options}, sessionPath:p.sessionPath, onOther:other, onSent:sent }) : h(WorkFold, {live:false, ...p, onOtherQuestion:other, onAnswerSent:sent});
     r.render(strict ? h(StrictMode, null, child) : child);
   };
   render(props); return { render, unmount: () => r.unmount() };
@@ -25,12 +25,11 @@ window.fixture = { act, mount(props, direct, strict) {
   name: 'quick-reply-service-isolation',
   resolveId(id, importer) {
     if (importer?.endsWith('/QuickReplies.tsx') && id === '@/runtime/rpc-client') return '\0rpc';
-    if (importer?.endsWith('/RunSummary.tsx') && ['./ToolPart', './ImagePart'].includes(id)) return '\0' + id.slice(2);
+    if (importer?.endsWith('/WorkFold.tsx') && ['./ImagePart'].includes(id)) return '\0' + id.slice(2);
     return null;
   },
   load(id) {
     if (id === '\0rpc') return `export const answerPane = (...args) => new Promise((resolve, reject) => window.requests.push({args, resolve, reject}));`;
-    if (id === '\0ToolPart') return 'export const ToolPart = () => null;';
     if (id === '\0ImagePart') return 'export const ImagePart = () => null;';
     return null;
   },

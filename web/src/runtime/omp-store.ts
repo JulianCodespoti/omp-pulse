@@ -458,9 +458,14 @@ export function selectSessionAuthority(state: OmpStore, path: string): OmpSessio
   return ownSessionRecord(state.sessionAuthorities, path) ?? null;
 }
 
-/** The accepted owner's running subagents, separate from the parent turn. */
-export function selectActiveAgentCount(state: OmpStore, path: string): number {
-  return selectSessionAuthority(state, path)?.activeAgents ?? 0;
+/** Live owner count. Null lets the chat fall back to the transcript. */
+export function selectActiveAgentCount(state: OmpStore, path: string): number | null {
+  const authority = selectSessionAuthority(state, path);
+  if (state.connection !== "open" || authority?.confidence !== "confirmed" || authority.connection !== "connected") return null;
+  // A child always tracks its own roster; the daemon omits the field for zero.
+  if (authority.owner.kind === "child") return authority.activeAgents ?? 0;
+  if (authority.owner.kind !== "bridge") return null;
+  return (state.sessionPath === path ? state.runningAgentCount : null) ?? authority.activeAgents ?? null;
 }
 
 /** Per-method write capability; null preserves existing-route behavior when unreported. */

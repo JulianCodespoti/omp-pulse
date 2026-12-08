@@ -4,14 +4,14 @@
  * thread: one message row, the Bubbles sender line, and the turn grouping the
  * footer follows.
  */
-import { memo, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { memo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ChevronRightIcon } from "lucide-react";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { cn } from "@/lib/utils";
 import { useAppearance } from "@/platform/appearance";
 import { hasReplyActions } from "@/domain/reply-actions";
 import { messageStartMs, slotOf, type UiMessage } from "@/domain/messages";
-import { REVEAL_ARRIVAL_MIN } from "@/domain/stream-pacing";
+import { hasStreamed } from "@/domain/stream-pacing";
 import type { TimelineItem } from "@/domain/timeline";
 import type { QueuedPrompt } from "@/runtime/offline-queue";
 import type { UserRowStatus } from "@/runtime/user-row-status";
@@ -574,8 +574,10 @@ export const ChatMessageRow = memo(
     const intrinsic = intrinsicSizeForMessage(message);
     const appearance = useAppearance();
     const bubbles = appearance.messageStyle === "bubbles";
-    // Text that is typed in has its entrance already: fading the row up as well was two motions for one arrival.
-    const typedIn = !isUser && appearance.streaming === "smooth" && message.text.trim().length >= REVEAL_ARRIVAL_MIN;
+    // The saved copy of a reply that just streamed here replaces the live row in place: its text is
+    // already on screen, so fading it up again flashed the whole reply. Decided once, at mount: the
+    // record expires, and a class that appeared later would start the entrance then.
+    const [continuesStream] = useState(() => !isUser && hasStreamed(message.text));
     const info = useBubbleInfo();
     const turn = (undoable?: UndoableDiscard) => (
       <Message
@@ -599,7 +601,7 @@ export const ChatMessageRow = memo(
           animate &&
             (isUser
               ? "origin-bottom-right motion-safe:animate-[pop-in_var(--dur-spring)_var(--ease-spring)] motion-reduce:animate-none"
-              : !typedIn && "motion-safe:animate-[fade-up_var(--dur-base)_var(--ease-smooth)] motion-reduce:animate-none"),
+              : !continuesStream && "motion-safe:animate-[fade-up_var(--dur-base)_var(--ease-smooth)] motion-reduce:animate-none"),
         )}
         data-entry-id={message.sourceEntryId ?? undefined}
         data-testid="chat-message"
@@ -631,7 +633,6 @@ export const ChatMessageRow = memo(
             retryDisabled={retryDisabled}
             toolResultUnknown={toolResultUnknown}
             hideWork={hideWork}
-            arriving={animate}
           />
         </MessageContent>
         {bubbles && isUser ? <BubbleInfo text={messageInfo(message)} open={info.open} className="self-end" /> : null}

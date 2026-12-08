@@ -124,7 +124,7 @@ The [phone mode guide](docs/user/phone-mode.md) covers the rest, including letti
 
 Pulse is one small program that runs next to omp on your computer, plus the app on your phone. The program keeps your phone and your terminal in step, makes sure only one of them writes to a session at a time, and does almost nothing while nobody is watching. The Android app contains the same web app, so every client matches the program. For the full picture, read [Architecture](docs/internals/architecture.md) and [Performance](docs/internals/performance.md).
 
-In desktop mode, the daemon starts omp processes for phone-created conversations, links to live desktop omp sessions through its bundled extension (`omp-pulse setup`), and reads session files to show older conversations. The extension links from any terminal, including [Tern](docs/user/configuration.md#tern), and "Open on laptop" launches conversations in herdr or Tern without typing into an open pane. A session has one writer: if a desktop omp holds the file without the extension, or the daemon cannot establish who owns it, it refuses control rather than risk corrupting history.
+In desktop mode, the daemon starts omp processes for phone-created conversations, links to live desktop omp sessions through its bundled extension (`omp-pulse setup`), and reads session files to show older conversations. The extension links from any terminal, including [Tern](docs/user/configuration.md#tern). **Open on computer** brings an existing Tern tab forward or moves the chat into a new terminal tab once the phone's agent is idle. A session has one writer: if Pulse cannot safely take ownership of a file, it refuses rather than starting a second writer.
 
 ---
 

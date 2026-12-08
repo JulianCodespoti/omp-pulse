@@ -49,6 +49,8 @@ const ALLOWED_RPC_COMMANDS: &[&str] = &[
     "desktop_agent_follow_up",
     // Native set_model also accepts a quick `role` and its thinkingLevel.
     "set_model",
+    // Pulse exposes the owner's model speed control; native set_model has no speed field.
+    "set_model_speed",
     "set_thinking_level",
     "set_fast_mode",
     // `/slow`: flex tier (OpenAI/Google) or low priority (Claude
@@ -137,6 +139,7 @@ const ALLOWED_RPC_COMMANDS: &[&str] = &[
 /// phone can still inspect it.
 const MUTATING_RPC_COMMANDS: &[&str] = &[
     "set_model",
+    "set_model_speed",
     "set_thinking_level",
     "set_fast_mode",
     "set_slow_mode",
@@ -278,6 +281,7 @@ async fn phone_control_rpc(
             // The request is validated before selecting either owner.
             json!({ "warnCost": params["warnCost"], "maxCost": params["maxCost"] })
         }
+        PhoneControl::ModelSpeed => params.clone(),
         PhoneControl::Plan => match params.get("enabled").and_then(Value::as_bool) {
             Some(enabled) => json!({ "enabled": enabled }),
             None => return err_status(StatusCode::BAD_REQUEST, "enabled must be true or false"),
@@ -479,6 +483,20 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
             "conflicting live session owners; no command was dispatched",
         );
     }
+    if cmd == "set_model_speed" {
+        return match write_path(&state, &session).await {
+            WritePath::Desktop(pid) => {
+                match crate::omp::desktop::call(&session, pid, cmd, params).await {
+                    Ok(response) => ok(response),
+                    Err(error) => err(&error),
+                }
+            }
+            WritePath::Refused(reason) => refusal_body(&reason),
+            WritePath::Child => {
+                phone_control_rpc(&state, &session, PhoneControl::ModelSpeed, &params).await
+            }
+        };
+    }
     if matches!(cmd, "get_prompt_config" | "get_model_mention_choices")
         && session_authority(&state, &session).owner.kind == "ambiguous"
     {
@@ -679,9 +697,8 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
     // desktop held the session file open, which is the normal case. Worse, the
     // client's picker treated the failure as "fall back to sending the text", so
     // `/model` was written into the conversation as if the user had said it.
-    if CATALOGUE_RPC_COMMANDS.contains(&cmd)
-        && (cmd == "get_available_commands" || !state.children.has_child(&session))
-    {
+    // A live child may also have cached provider credentials from before sign-in.
+    if CATALOGUE_RPC_COMMANDS.contains(&cmd) {
         let cwd = match files::project_cwd(&path) {
             Ok(cwd) => cwd,
             Err(response) => return *response,
@@ -988,6 +1005,7 @@ mod tests {
         assert!(!CATALOGUE_RPC_COMMANDS.contains(&"get_model_picker"));
         for command in [
             "set_model",
+            "set_model_speed",
             "set_thinking_level",
             "resume",
             "abort_and_deliver_queue",

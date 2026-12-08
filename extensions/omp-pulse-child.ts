@@ -4,6 +4,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, Settings } from "@oh-my-pi/pi-coding-agent";
 import type { AnySetting } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { OwnerQueueAccess, type QueueOwner } from "./pulse-queue.ts";
+import { applyModelSpeed, loadModelSpeedApi, modelSpeedState, modelTierCapabilities, type ModelSpeedOwner } from "./pulse-model-speed.ts";
 
 /**
  * Phone-only TUI parity for omp children the omp-pulse daemon drives.
@@ -146,7 +147,7 @@ type TreeResult = {
   askReanswerCommitted?: boolean;
 };
 /** The AgentSession surface this file uses. All of it is internal. */
-type LiveSession = QueueOwner & {
+type LiveSession = QueueOwner & ModelSpeedOwner & {
   isStreaming?: boolean;
   waitForSessionTransition?: () => Promise<void>;
   queuedMessageCount?: number;
@@ -178,6 +179,7 @@ type LiveSession = QueueOwner & {
     flush?: () => Promise<void>;
   };
   scopedModels?: ReadonlyArray<{ model: PlanModel }>;
+  getAvailableModels?: () => PlanModel[];
   modelRegistry?: { getAvailable?: () => PlanModel[] };
   resolveModelMention?: (selector: string) => { selector: string; name: string } | undefined;
   findMentionableModel?: (selector: string) => unknown;
@@ -464,6 +466,7 @@ const READ_ONLY_CONTROLS: Record<string, true> = {
   "pulse-prompt-config": true,
   "pulse-session-controls": true,
   "pulse-model-mention-choices": true,
+  "pulse-model-speed-catalogue": true,
   "pulse-command-templates": true,
   "pulse-queue-state": true,
 };
@@ -482,7 +485,7 @@ function capState(session: LiveSession, settings: Settings, warn: AnySetting | u
   return { spent, warnCost: warn.get(settings) ?? null, maxCost: max.get(settings) ?? null };
 }
 
-export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettingHandles): void {
+export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettingHandles, loadSpeed = loadModelSpeedApi): void {
   pi.on("retry_fallback_applied", (event, ctx) => {
     // Native OMP records the model switch but not the recovery explanation.
     // Keep a non-prompt journal entry so returning readers can explain it.
@@ -1426,6 +1429,32 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
       capOverrides = warnCost !== null || maxCost !== null ? baseline : undefined;
       return { cost: capState(session, settings, warn, max) };
     },
+    "pulse-model-speed-catalogue": async (_args, ctx) => {
+      const api = await loadSpeed();
+      const session = liveSession(ctx);
+      const models = session.getAvailableModels?.() ?? [];
+      return {
+        models: models.map((model) => ({
+          provider: model.provider,
+          id: model.id,
+          speedChoices: modelTierCapabilities(session, model, api)?.choices ?? [],
+        })),
+      };
+    },
+    "pulse-set-model-speed": async (params, ctx) => {
+      const sessionId = ctx.sessionManager.getSessionId();
+      const api = await loadSpeed();
+      if (sessionId !== ctx.sessionManager.getSessionId()) {
+        throw new PhoneError("The conversation changed before the speed could be applied.");
+      }
+      if (!ctx.isIdle()) throw new PhoneError("Stop the agent before changing its speed.");
+      try {
+        return { modelSpeed: applyModelSpeed(liveSession(ctx), ctx.model, api, params) };
+      } catch (error) {
+        if (!(error instanceof Error)) throw error;
+        throw new PhoneError(error.message);
+      }
+    },
     "pulse-prompt-config": async (_args, ctx) => {
       const session = liveSession(ctx);
       requireMethods(session, "getEnabledToolNames");
@@ -1443,7 +1472,8 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
       const fastModeTier = typeof session.isFastModeEnabled === "function" && typeof session.isUltrafastModeEnabled === "function"
         ? session.isUltrafastModeEnabled() ? "ultrafast" : session.isFastModeEnabled() ? "fast" : "off"
         : undefined;
-      if (!enabled("enabled")) return { magicKeywords: [], fastModeTier };
+      const modelSpeed = modelSpeedState(session, ctx.model, await loadSpeed());
+      if (!enabled("enabled")) return { magicKeywords: [], fastModeTier, modelSpeed };
       const tools = session.getEnabledToolNames!();
       const [, major, minor] = /^(\d+)\.(\d+)/.exec(host?.VERSION ?? "") ?? [];
       const chillax = Number(major) > 18 || (Number(major) === 18 && Number(minor) >= 17);
@@ -1455,7 +1485,7 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
         { id: "jevify", word: "jevify", hue: [300, 420], requires: ["eval"] },
       ];
       return {
-        fastModeTier, magicKeywords: definitions
+        fastModeTier, modelSpeed, magicKeywords: definitions
           .filter((keyword) => enabled(keyword.id) && keyword.requires.every((tool) => tools.includes(tool)))
           .map(({ id, word, hue }) => ({ id, word, hue }))
       };

@@ -40,7 +40,7 @@ async function fixture(t,{name='grep',output,details,mode='history'}) {
  await f.act(async()=>{mounted=f.mount(messages)});
  t.after(async()=>{try{await f.act(async()=>mounted.unmount());f.dispose();assert.deepEqual(dom.blocked,[])}finally{dom.close()}});
  const row=()=>w.document.querySelector('[data-testid="tool-row"]');
-const reader=()=>w.document.querySelector('[data-testid="tool-sheet"]');
+const reader=()=>w.document.querySelector('[data-testid="work-step-detail"]');
  const text=panel=>[...panel.querySelectorAll('[data-bash-output]')].map(pre=>pre.textContent).join('');
  const click=async(panel,label)=>f.act(async()=>{const b=[...panel.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===label||b.textContent.startsWith(label));assert.ok(b,label);b.click()});
  return {w,f,messages,copies,row,reader,text,click,async open(){await f.act(async()=>row().click())}};

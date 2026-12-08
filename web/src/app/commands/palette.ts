@@ -2,6 +2,9 @@ import { useEffect, useSyncExternalStore } from "react";
 
 import type { OmpCommand } from "./command-registry";
 
+/** A completed selection, including the chosen subcommand when the command drills in. */
+export type CommandSelection = { command: OmpCommand; subcommand?: string | undefined };
+
 // The global palette is mounted once by App.tsx. It opens from the chat
 // composer, the session switcher and anywhere else that calls `openPalette`.
 // The open chat contributes its slash commands (and how to run them) through

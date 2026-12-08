@@ -16,6 +16,7 @@ import {QueuedMessage} from ${src('app/parts/QueuedMessage.tsx')};
 import {createOmpStore,selectBackgroundWork} from ${src('runtime/omp-store.ts')};
 import {OmpSessionController} from ${src('runtime/omp-session-controller.ts')};
 import {DaemonApi} from ${src('runtime/rpc-client.ts')};
+import {setPanelsSession} from ${src('app/nav/panels.ts')};
 import {seedDraft,readDraft,flushAllDraftWrites} from ${src('app/composer/use-draft.ts')};
 const runCalls=[];
 let ownerState={};
@@ -30,6 +31,8 @@ DaemonApi.prototype.rpc=async(sessionPath,command,params)=>{
 };
 DaemonApi.prototype.getPromptConfig=async()=>({magicKeywords:[]});
 DaemonApi.prototype.getChangesSummary=async()=>({notRepo:true,files:[],totals:{files:0,additions:0,deletions:0}});
+DaemonApi.prototype.getDesktopAgentRoster=async()=>{const e=new Error('No desktop host');e.code='host_unavailable';throw e;};
+DaemonApi.prototype.getSubagents=async()=>({subagents:window.agentRoster ?? []});
 DaemonApi.prototype.sessionRow=async()=>null;
 const path='/synthetic/core-workflow',store=createOmpStore();
 const controller=new OmpSessionController(store,'synthetic-token');
@@ -41,6 +44,7 @@ controller.startSessionsPolling=()=>{};
 controller.stopSessionsPolling=()=>{};
 controller.prewarm=()=>{};
 store.getState().beginSession(path);store.setState({connection:'open',isOpening:false});
+setPanelsSession(path);
 window.fixture={act,path,store,controller,selectBackgroundWork,seedDraft,readDraft,flushAllDraftWrites,closePalette,
  runCalls,setOwnerState(state){ownerState=state;},
  mount(){const r=createRoot(document.getElementById('root'));r.render(h(Fragment,null,h(ChatScreen,{controller,onBack(){}}),h(GlobalPalette,{store,inChat:true,onOpenSession(){}})));return r;},
@@ -104,6 +108,37 @@ test('agents keep the chat indicator running without taking Send or giving the p
  await update(authority(2, false));
  assert.equal(c.q('active-agents'), null);
  assert.equal(c.q('composer-send-btn').disabled, false);
+});
+
+test('the chat and Agents list use the live count instead of four pending transcript spawns', async t => {
+ const c = await fixture(t), now = Date.now();
+ const ids = ['A', 'B', 'C', 'D'];
+ const update = (revision, activeAgents) => c.act(async () => {
+  c.f.store.getState().reconcileSessionState(c.f.path, { sessionState: { ...authority(revision, false), turn: 'running', activeAgents } }, revision);
+ });
+ await c.act(async () => c.f.store.setState({
+  messages: [{
+   id: 'spawn', role: 'assistant', text: '', createdAt: new Date(now), parts: [{
+    kind: 'tool', name: 'task', callId: 'task', state: 'ok', endedAt: now,
+    args: { tasks: ids.map(name => ({ name })) }, agents: ids.map(id => ({ id, status: 'pending' })),
+   }],
+  }]
+ }));
+ assert.equal(c.q('active-agents')?.textContent.trim(), '4 agents running', 'the transcript is useful before a live count arrives');
+ c.w.agentRoster = ids.map((id, index) => ({ id, name: id, status: index < 2 ? 'running' : 'completed' }));
+ await update(1, 2);
+ assert.equal(c.q('active-agents')?.textContent.trim(), '2 agents running');
+ assert.equal(c.q('tab-badge-agents')?.textContent, '2');
+ await c.click(c.q('active-agents'));
+ assert.match(c.q('agents-summary')?.textContent ?? '', /^2 running/);
+ assert.equal(c.w.document.querySelectorAll('[data-ring="live"] [data-rpc-agent]').length, 2);
+ c.w.agentRoster = [];
+ await update(2);
+ assert.equal(c.q('active-agents'), null, 'a child omits activeAgents for zero, not for unknown');
+ assert.equal(c.q('tab-badge-agents'), null);
+ await c.click(c.q('workspace-close'));
+ await c.click(c.q('open-workspace'));
+ assert.doesNotMatch(c.q('agents-summary')?.textContent ?? '', /running/, 'historical spawns do not become live when the roster is empty');
 });
 
 const message = (id, parentId, timestamp, text) => ({ id, parentId, timestamp, type: 'message', message: { role: 'user', content: [{ type: 'text', text }] } });

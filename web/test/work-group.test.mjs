@@ -8,121 +8,181 @@ const require = createRequire(resolve(root, "web/package.json"));
 const code = await bundleDomFixture(`
 import { createElement as h, act } from ${JSON.stringify(require.resolve("react"))};
 import { createRoot } from ${JSON.stringify(require.resolve("react-dom/client"))};
-import { RunGroup } from ${JSON.stringify(resolve(root, "web/src/app/chat/TurnWorkChip.tsx"))};
-import { PREVIEW_AFTER_MS } from ${JSON.stringify(resolve(root, "web/src/domain/work-timing.ts"))};
-window.fixture = { act, PREVIEW_AFTER_MS, mount(messages, live) {
+import { WorkFold } from ${JSON.stringify(resolve(root, "web/src/app/parts/WorkFold.tsx"))};
+import { resetStretchStates, tokenizeCommand } from ${JSON.stringify(resolve(root, "web/src/app/parts/work-fold.ts"))};
+import { setAppearance } from ${JSON.stringify(resolve(root, "web/src/platform/appearance.ts"))};
+window.fixture = { act, resetStretchStates, setAppearance, tokenizeCommand, mount(props) {
   const r = createRoot(document.getElementById("root"));
-  const render = (m, l) => r.render(h(RunGroup, { messages: m, live: l }, h("p", { "data-testid": "body" }, "steps")));
-  render(messages, live);
-  return { update: render, unmount: () => r.unmount() };
-}, mountMany(groups) {
-  const r = createRoot(document.getElementById("root"));
-  const render = (list) => r.render(h("div", null, ...list.map(([m, l], i) => h(RunGroup, { key: i, messages: m, live: l }, h("p", { "data-testid": "body" }, "steps " + i)))));
-  render(groups);
+  const render = (next) => r.render(h(WorkFold, next));
+  render(props);
   return { update: render, unmount: () => r.unmount() };
 } };
 `);
 
-const read = (state, start, end) => ({ kind: "tool", callId: "r", name: "read", args: { path: "src/retry.test.ts" }, state, output: "", startedAt: start, endedAt: end });
-const message = (parts) => ({ id: "m", role: "assistant", text: "", parts, createdAt: new Date(1_000_000) });
+const read = (id, state, start, end, output = "file contents\n") => ({
+  kind: "tool", callId: id, name: "read", args: { path: `src/${id}.ts` }, state, output, startedAt: start, endedAt: end,
+});
+const bash = (id, command, state, start, end, output = "ok\n") => ({
+  kind: "tool", callId: id, name: "bash", args: { command }, state, output, startedAt: start, endedAt: end,
+});
+const edit = (id, path, added, removed, start, end) => ({
+  kind: "tool", callId: id, name: "edit", args: { path }, state: "ok", output: "",
+  edits: [{ path, added, removed, diff: `@@ -1 +1 @@\n-old\n+new\n` }],
+  startedAt: start, endedAt: end,
+});
+const message = (parts, id = "m1") => ({ id, role: "assistant", text: "", parts, createdAt: new Date(1_000_000) });
 
-async function fixture(t, messages, live) {
+async function fixture(t, props, prefs = { foldWork: true }) {
   const dom = createDomFixture(code), w = dom.window, { act } = w.fixture;
+  w.fixture.resetStretchStates();
+  w.fixture.setAppearance(prefs);
   let mounted;
-  await act(async () => { mounted = w.fixture.mount(messages, live); });
+  await act(async () => { mounted = w.fixture.mount(props); });
   t.after(async () => { try { await act(async () => mounted.unmount()); } finally { dom.close(); } });
   const q = (s) => w.document.querySelector(s);
-  return { act, q, update: (m, l) => act(async () => mounted.update(m, l)), ripen: () => act(async () => { await new Promise((done) => setTimeout(done, w.fixture.PREVIEW_AFTER_MS + 150)); }) };
+  const all = (s) => [...w.document.querySelectorAll(s)];
+  return {
+    w, act, q, all,
+    update: (next) => act(async () => mounted.update(next)),
+    click: (sel) => act(async () => { const el = q(sel); assert.ok(el, `missing ${sel}`); el.click(); }),
+  };
 }
 
-test("the newest group shimmers the running step, opens after the delay, and folds into its time once the answer starts", async (t) => {
-  const started = Date.now();
-  const f = await fixture(t, [message([{ kind: "thinking", text: "look" }, read("running", started)])], true);
-  assert.equal(f.q('[data-testid="turn-work-title"]').textContent, "Reading retry.test.ts…", "the rail's verb and target, as DeepSeek's live title");
-  assert.equal(f.q('[data-testid="turn-work"]').dataset.mode, "collapsed", "a step this young opens nothing yet");
-  assert.equal(f.q('[data-testid="body"]'), null);
-  await f.ripen();
-  assert.equal(f.q('[data-testid="turn-work"]').dataset.mode, "preview");
-  assert.ok(f.q('[data-testid="turn-work"] [data-testid="body"]'), "the steps are in the group itself, not a window");
-  assert.equal(f.q('[data-testid="work-preview"]'), null, "no capped inner scroll pane: the group grows downward");
-  await f.update([message([{ kind: "thinking", text: "look" }, read("ok", started, started + 12_000)])], false);
-  assert.equal(f.q('[data-testid="turn-work"]').dataset.mode, "collapsed");
-  assert.equal(f.q('[data-testid="turn-work-title"]').textContent, "Worked for 12s");
-  assert.equal(f.q('[data-testid="body"]'), null, "collapsed shows only the title");
-  await f.act(async () => f.q('[data-testid="turn-work-title"]').click());
-  assert.equal(f.q('[data-testid="turn-work"]').dataset.mode, "expanded");
+test("live work fold opens fluidly inline with full unobstructed thinking, toggles while live, and collapses smoothly on settle", async (t) => {
+  const started = Date.now() - 12_000;
+  const liveMsg = message([
+    { kind: "thinking", text: "checking retry behaviour" },
+    bash("b1", "cargo test --release", "running", started, undefined, "running 4 tests\ntest ok\n"),
+  ]);
+  const f = await fixture(t, { stretchKey: "run:m1", messages: [liveMsg], live: true, toolsLive: true });
+
+  // Open fluidly inline while live with calm header, full unobstructed thinking, and live bash tail — no drawer!
+  assert.equal(f.q('[data-testid="turn-work"]').dataset.open, "true");
   assert.equal(f.q('[data-testid="turn-work-title"]').getAttribute("aria-expanded"), "true");
-  assert.ok(f.q('[data-testid="body"]'), "expanded is the whole timeline in place");
+  assert.match(f.q('[data-testid="turn-work-title"]').textContent, /Running command/);
+  assert.doesNotMatch(f.q('[data-testid="turn-work-title"]').textContent, /cargo test --release/, "raw bash script stays out of outer header");
+  assert.equal(f.q('[data-testid="thought"][data-live="true"] [data-testid="thought-text"]').textContent, "checking retry behaviour");
+  assert.equal(f.q('[data-testid="thought-text"]').className.includes("max-h-"), false, "live thinking is never clipped");
+  assert.ok(f.q('[data-testid="live-tool-output"]'), "active running bash streams live tail");
+  assert.equal(f.q('[data-testid="work-activity-sheet"]') === null, true, "no drawer popup");
+
+  // Tapping the header while LIVE collapses it cleanly inline!
+  await f.click('[data-testid="turn-work-title"]');
+  assert.equal(f.q('[data-testid="turn-work"]').dataset.open, "false");
+  assert.equal(f.q('[data-testid="work-steps"]') === null, true);
+
+  // Tapping again while LIVE re-expands it inline!
+  await f.click('[data-testid="turn-work-title"]');
+  assert.equal(f.q('[data-testid="turn-work"]').dataset.open, "true");
+  assert.ok(f.q('[data-testid="work-steps"]'));
+
+  // Settling automatically collapses to the quiet "Worked for 12s · 2 steps" line
+  const settledMsg = message([
+    { kind: "thinking", text: "checking retry behaviour" },
+    bash("b1", "cargo test --release", "ok", started, started + 12_000, "test result: ok.\n"),
+  ]);
+  await f.update({ stretchKey: "run:m1", messages: [settledMsg], live: false, toolsLive: false });
+  assert.equal(f.q('[data-testid="turn-work"]').dataset.open, "false");
+  assert.equal(f.q('[data-testid="work-steps"]') === null, true);
+  assert.equal(f.q('[data-testid="turn-work-title"]').textContent, "Worked for 12s · 2 steps");
+
+  // Tapping the settled header glides steps open inline (no drawer), and tapping a tool expands ToolDetail inline.
+  await f.click('[data-testid="turn-work-title"]');
+  assert.equal(f.q('[data-testid="turn-work"]').dataset.open, "true");
+  await f.click('[data-testid="tool-row"]');
+  assert.ok(f.q('[data-testid="work-step-detail"] [data-testid="tool-detail"]'), "tool expands inline under its row");
+  assert.equal(f.q('[data-testid="work-activity-sheet"]') === null, true, "never pops out a drawer");
+  await f.click('[data-testid="tool-row"]');
+  assert.equal(f.q('[data-testid="work-step-detail"]') === null, true, "second tap folds step detail");
 });
 
-test("a group this device saw long ago opens at once when it is mounted again", async (t) => {
-  // The row that replaces a live one when its message is saved is a new instance: it must not close an open group and wait to open it again.
-  const dom = createDomFixture(code), w = dom.window, { act } = w.fixture;
-  const group = [message([read("running", Date.now())])];
-  let mounted;
-  await act(async () => { mounted = w.fixture.mountMany([[group, true]]); });
-  t.after(async () => { try { await act(async () => mounted.unmount()); } finally { dom.close(); } });
-  const modes = () => [...w.document.querySelectorAll('[data-testid="turn-work"]')].map((g) => g.dataset.mode);
-  assert.deepEqual(modes(), ["collapsed"], "first sight: the delay runs");
-  await act(async () => { await new Promise((done) => setTimeout(done, w.fixture.PREVIEW_AFTER_MS + 150)); });
-  assert.deepEqual(modes(), ["preview"]);
-  await act(async () => mounted.update([]));
-  await act(async () => mounted.update([[group, true]]));
-  assert.deepEqual(modes(), ["preview"], "a new instance of the same group is open from its first paint");
+test("live fold caps visible tail to last 5 steps behind a +N overflow row that expands all steps on tap", async (t) => {
+  const t0 = Date.now() - 20_000;
+  const calls = Array.from({ length: 8 }, (_, i) =>
+    i === 7
+      ? bash(`c${i}`, `step-${i}`, "running", t0 + i * 1000, undefined, "streaming line\n")
+      : read(`c${i}`, "ok", t0 + i * 1000, t0 + i * 1000 + 500),
+  );
+  const f = await fixture(t, { stretchKey: "run:tail", messages: [message(calls)], live: true, toolsLive: true });
+
+  assert.equal(f.all('[data-testid="work-step"]').length, 5, "shows last 5 steps while live");
+  const more = f.q('[data-testid="work-more"]');
+  assert.ok(more, "overflow row shown for the 3 earlier steps");
+  assert.match(more.textContent, /\+3/);
+  assert.equal(f.all('[data-testid="work-step"][data-now="true"]').length, 1);
+
+  await f.click('[data-testid="work-more"]');
+  assert.equal(f.all('[data-testid="work-step"]').length, 8, "tapping +3 reveals every step");
+  assert.ok(f.q('[data-testid="work-less"]'));
 });
 
-test("a live group with nothing in flight reads its elapsed time, never \"Working…\"", async (t) => {
-  // The owner's report: after the last step finished the title still claimed work.
+test("diff stats sum onto the head and each edit step, and access dots mark writes vs execs", async (t) => {
+  const t0 = 1_000_000;
+  const msg = message([
+    read("r1", "ok", t0, t0 + 500),
+    edit("e1", "src/app.ts", 8, 2, t0 + 1000, t0 + 2000),
+    bash("b1", "npm test", "ok", t0 + 2000, t0 + 5000),
+  ]);
+  const f = await fixture(t, { stretchKey: "run:diff", messages: [msg], live: false, toolsLive: false });
+  assert.match(f.q('[data-testid="turn-work-title"]').textContent, /Worked for 5s · 3 steps/);
+  assert.match(f.q('[data-testid="turn-work-title"]').textContent, /\+8/);
+  assert.match(f.q('[data-testid="turn-work-title"]').textContent, /−2/);
+
+  await f.click('[data-testid="turn-work-title"]');
+  const accesses = f.all('.work-ic').map((el) => el.dataset.access ?? null);
+  assert.deepEqual(accesses, [null, "write", "execute"]);
+});
+
+test("live group with nothing in flight reads its elapsed summary without shimmer, and empty settled thought renders nothing", async (t) => {
   const now = Date.now();
-  const done = await fixture(t, [message([read("ok", now, now + 12_000)])], true);
-  assert.equal(done.q('[data-testid="turn-work-title"]').textContent, "Worked for 12s");
-  assert.equal(done.q('[data-testid="turn-work-title"] [data-shimmer]'), null, "nothing is running, so nothing shimmers");
-  assert.equal(done.q('[data-testid="turn-work"]').dataset.mode, "collapsed", "a group this young shows only its title");
-  await done.ripen();
-  assert.equal(done.q('[data-testid="turn-work"]').dataset.mode, "preview", "and it stays open until its stretch ends");
-  const thinking = await fixture(t, [message([read("ok", now, now + 1_000), { kind: "thinking", text: "look" }])], true);
-  assert.equal(thinking.q('[data-testid="turn-work-title"]').textContent, "Thinking…", "words still streaming are work in flight");
+  const done = await fixture(t, { stretchKey: "run:idle", messages: [message([read("r1", "ok", now - 12_000, now)])], live: true, toolsLive: true });
+  assert.match(done.q('[data-testid="turn-work-title"]').textContent, /Worked for 12s · 1 step/);
+  assert.equal(done.q('[data-testid="turn-work-title"] [data-shimmer]') === null, true);
+
+  const empty = await fixture(t, { stretchKey: "run:empty", messages: [message([{ kind: "thinking", text: "   " }])], live: false, toolsLive: false });
+  assert.equal(empty.q('[data-testid="turn-work"]') === null, true);
 });
 
-test("a group that only thought says so, and a run with nothing done yet draws no title", async (t) => {
-  const thought = await fixture(t, [message([{ kind: "thinking", text: "hmm" }])], false);
-  assert.equal(thought.q('[data-testid="turn-work-title"]').textContent, "Thought");
-  const empty = await fixture(t, [message([{ kind: "thinking", text: "  " }])], false);
-  assert.equal(empty.q('[data-testid="turn-work"]'), null);
-  assert.equal(empty.q('[data-testid="body"]'), null, "nothing settled to show draws nothing at all");
+test("single-thought fold opens directly in one tap without a nested Thought toggle, and single redacted thought is non-expandable", async (t) => {
+  const t0 = 1_000_000;
+  const f = await fixture(t, {
+    stretchKey: "run:one-thought",
+    messages: [message([{ kind: "thinking", text: "Only one thought in this turn." }])],
+    summary: { startedAt: t0, endedAt: t0 + 6_000 },
+    live: false,
+    toolsLive: false,
+  });
+  assert.equal(f.q('[data-testid="turn-work-title"]').textContent, "Thought for 6s");
+  assert.equal(f.q('[data-testid="thought-text"]') === null, true);
+
+  await f.click('[data-testid="turn-work-title"]');
+  assert.equal(f.q('[data-testid="thought-text"]').textContent, "Only one thought in this turn.");
+  assert.equal(f.q('[data-testid="thought-toggle"]') === null, true, "never nests Thought for Xs inside Thought for Xs");
+
+  const redacted = await fixture(t, {
+    stretchKey: "run:redacted",
+    messages: [message([{ kind: "thinking", text: "", redacted: true }])],
+    live: false,
+    toolsLive: false,
+  });
+  const title = redacted.q('[data-testid="turn-work-title"]');
+  assert.equal(title.tagName, "SPAN", "single redacted thought is not a dead disclosure button");
+  assert.match(title.textContent, /Reasoning hidden/);
 });
 
-test("a step that is over before the delay never opens, so nothing opens and closes for it", async (t) => {
-  const started = Date.now();
-  const f = await fixture(t, [message([read("running", started)])], true);
-  assert.equal(f.q('[data-testid="turn-work"]').dataset.mode, "collapsed");
-  await f.update([message([read("ok", started, started + 1_000)])], false);
-  assert.equal(f.q('[data-testid="turn-work"]').dataset.mode, "collapsed");
-  assert.equal(f.q('[data-testid="turn-work-title"]').textContent, "Worked for 1s");
-  assert.equal(f.q('[data-testid="body"]'), null, "its body was never mounted");
-  await f.ripen();
-  assert.equal(f.q('[data-testid="turn-work"]').dataset.mode, "collapsed", "and a settled group does not open later");
-});
-
-test("when a new group starts, only it previews: every earlier group compacts to its title", async (t) => {
-  const dom = createDomFixture(code), w = dom.window, { act } = w.fixture;
-  let mounted;
-  const now = Date.now();
-  const first = [message([read("ok", now - 30_000, now - 26_000)])];
-  const second = [{ ...message([read("running", now)]), id: "m2" }];
-  const later = () => act(async () => { await new Promise((done) => setTimeout(done, w.fixture.PREVIEW_AFTER_MS + 150)); });
-  // Both stretches claim to be live, as the chat's separate paths can while a new step starts streaming.
-  await act(async () => { mounted = w.fixture.mountMany([[first, true]]); });
-  t.after(async () => { try { await act(async () => mounted.unmount()); } finally { dom.close(); } });
-  const modes = () => [...w.document.querySelectorAll('[data-testid="turn-work"]')].map((g) => g.dataset.mode);
-  const titles = () => [...w.document.querySelectorAll('[data-testid="turn-work-title"]')].map((b) => b.textContent);
-  await later();
-  assert.deepEqual(modes(), ["preview"]);
-  await act(async () => mounted.update([[first, true], [second, true]]));
-  assert.deepEqual(modes(), ["collapsed", "collapsed"], "the earlier group folded when the newer one appeared; the newer one has not opened yet");
-  assert.deepEqual(titles(), ["Worked for 4s", "Reading retry.test.ts…"], "and reads as settled, without a shimmer");
-  await later();
-  assert.deepEqual(modes(), ["collapsed", "preview"], "only the newest group previews");
-  await act(async () => mounted.update([[first, true]]));
-  assert.deepEqual(modes(), ["preview"], "with the newer one gone the first is the newest again, and was seen long ago: it opens at once");
+test("tokenizeCommand splits program, flags, strings, env vars and shell operators like Tern", (t) => {
+  const dom = createDomFixture(code);
+  t.after(() => dom.close());
+  const tokens = dom.window.fixture.tokenizeCommand(`FOO=1 cargo test --release "foo bar" && echo $HOME`);
+  const pairs = Array.from(tokens).filter((tk) => tk.text.trim()).map((tk) => [tk.kind, tk.text]);
+  assert.deepEqual(pairs, [
+    ["var", "FOO=1"],
+    ["cmd", "cargo"],
+    ["plain", "test"],
+    ["flag", "--release"],
+    ["str", '"foo bar"'],
+    ["op", "&&"],
+    ["cmd", "echo"],
+    ["var", "$HOME"],
+  ]);
 });

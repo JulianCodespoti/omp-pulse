@@ -25,14 +25,30 @@ const models = [
   { id: 'model-two', name: 'Model two', provider: 'p', reasoning: true, thinking: { efforts, defaultLevel: 'high' } },
   { id: 'plain', name: 'Plain', provider: 'p', reasoning: false },
 ];
-const reads = [], writes = [], states = [];
+const reads = [], writes = [], states = [], pickerQueries = [];
+let nativePicker = false;
+let observedQuery;
 DaemonApi.prototype.getAvailableModels = async () => models;
-DaemonApi.prototype.getModelPicker = async () => null;
+DaemonApi.prototype.getModelPicker = async (_path, query) => {
+  pickerQueries.push(query);
+  observedQuery?.(query);
+  if (!nativePicker) return null;
+  return {
+    rows: models.filter(model => model.name.toLowerCase().includes(query.toLowerCase()))
+      .map(model => ({ model, current: model === models[0] })),
+    recent: 0, total: models.length,
+  };
+};
 DaemonApi.prototype.getRecentModels = async () => [];
 DaemonApi.prototype.getConversationControls = async () => ({});
 DaemonApi.prototype.getState = (path, options) => new Promise((resolve, reject) => reads.push({ path, options, resolve, reject }));
 for (const method of ['setModel', 'setThinkingLevel', 'setFastMode'])
   DaemonApi.prototype[method] = (...args) => new Promise((resolve, reject) => writes.push({ method, args, resolve, reject }));
+const rpc = DaemonApi.prototype.rpc;
+DaemonApi.prototype.rpc = function (...args) {
+  if (args[1] !== 'set_model_speed') return rpc.apply(this, args);
+  return new Promise((resolve, reject) => writes.push({ method: args[1], args, resolve, reject }));
+};
 const store = createOmpStore();
 store.getState().beginSession(PATH);
 
@@ -49,7 +65,7 @@ const mounts = {
   picker: () => h(Held, null, (sessionModel) => h(ModelPicker, { open: true, onOpenChange() {}, sessionPath: PATH, sessionModelHint: sessionModel, onStateChanged })),
   settings: () => h(Held, null, (sessionModel) => h(SessionSettingsSheet, { open: true, onOpenChange() {}, sessionPath: PATH, sessionModelHint: sessionModel, onStateChanged })),
 };
-window.fixture = { act, reads, writes, states, store, getPickerOpens: () => pickerOpens, mount(kind) {
+window.fixture = { act, reads, writes, states, store, pickerQueries, enableNativePicker() { nativePicker = true; }, nextPickerQuery: () => new Promise(resolve => { observedQuery = resolve; }), getPickerOpens: () => pickerOpens, mount(kind) {
   pickerOpens = 0;
   const root = createRoot(document.getElementById('root'));
   root.render(mounts[kind]());
@@ -57,8 +73,9 @@ window.fixture = { act, reads, writes, states, store, getPickerOpens: () => pick
 } };
 `);
 
-async function fixture(t, kind, held) {
-  const dom = createDomFixture(code), w = dom.window, { act, reads, writes, states, store } = w.fixture;
+async function fixture(t, kind, held, nativePicker = false) {
+  const dom = createDomFixture(code), w = dom.window, { act, reads, writes, states, store, pickerQueries } = w.fixture;
+  if (nativePicker) w.fixture.enableNativePicker();
   w.Element.prototype.getAnimations = () => [];
   if (held) store.getState().setSessionModel(held);
   let mounted;
@@ -67,12 +84,12 @@ async function fixture(t, kind, held) {
   const $ = (selector) => w.document.querySelector(selector);
   const model = () => store.getState().sessionModel;
   const f = {
-    w, act, reads, writes, states, store, $, model,
+    w, act, reads, writes, states, store, pickerQueries, $, model,
     text: () => w.document.body.textContent,
     click: (selector) => act(async () => { $(selector).click(); }),
     answerRead: (i, data) => act(async () => reads[i].resolve(data)),
     failRead: (i) => act(async () => reads[i].reject(new Error('offline'))),
-    ack: (i) => act(async () => writes[i].resolve()),
+    ack: (i, value) => act(async () => writes[i].resolve(value)),
     reject: (i, message) => act(async () => writes[i].reject(new Error(message))),
     // Let the catalogue load (the picker and the chip popover read it).
     settle: () => act(async () => { }),
@@ -224,6 +241,75 @@ test('picker: a refused model change is labelled as the model', async (t) => {
   await f.reject(0, 'requested model is not available');
   assert.ok(f.text().includes('Couldn’t change the model.'));
   assert.equal(f.model().model, 'model-one');
+});
+
+const speed = (configured, active = configured) => ({
+  ...owner('model-one', 'low'),
+  modelSpeed: { provider: 'p', modelId: 'model-one', choices: ['std', 'fast', 'slow', 'ultrafast', 'scale'], configured, active },
+});
+
+test('picker shows only the owner’s speed choices and does not check a withheld tier', async (t) => {
+  const f = await fixture(t, 'picker', ONE);
+  await f.answerRead(0, speed('std'));
+  await f.click('[data-testid="model-speed"]');
+  const options = () => Array.from(f.w.document.querySelectorAll('[role="menuitemradio"]'));
+  assert.deepEqual(options().map(el => el.textContent.trim()), ['Standard', 'Fast', 'Slow', 'Ultrafast', 'Scale']);
+  await f.click('[data-testid="model-speed-ultrafast"]');
+  assert.deepEqual(JSON.parse(JSON.stringify(f.writes[0].args)), ['/synthetic/a', 'set_model_speed', { provider: 'p', modelId: 'model-one', speed: 'ultrafast' }]);
+  assert.equal(f.$('[data-testid="model-speed"]').textContent, 'Standard');
+  await f.ack(0, { modelSpeed: speed('ultrafast', null).modelSpeed });
+  assert.equal(f.$('[data-testid="model-speed"]').textContent, 'Unavailable');
+  await f.click('[data-testid="model-speed"]');
+  assert.equal(options().some(el => el.getAttribute('aria-checked') === 'true'), false);
+});
+
+test('Standard → Fast → Slow updates just the speed without reloading search or touching the chat model', async (t) => {
+  const f = await fixture(t, 'picker', ONE, true);
+  await f.answerRead(0, speed('std'));
+  const search = f.$('[data-testid="model-search"]');
+  const searched = f.w.fixture.nextPickerQuery();
+  await f.act(async () => {
+    Object.getOwnPropertyDescriptor(f.w.HTMLInputElement.prototype, 'value').set.call(search, 'Model');
+    search.dispatchEvent(new f.w.Event('input', { bubbles: true }));
+  });
+  await f.act(async () => { assert.equal(await searched, 'Model'); });
+  const row = f.$('button[data-model="p/model-one"]');
+  const sheet = f.$('[data-testid="model-picker"]');
+  const trigger = f.$('[data-testid="model-speed"]');
+  assert.ok(row && sheet && trigger);
+  const queries = [...f.pickerQueries];
+  const reads = f.reads.length;
+  const notifications = f.states.length;
+  for (const [index, tier, label] of [[0, 'fast', 'Fast'], [1, 'slow', 'Slow']]) {
+    // Real browser presses transfer focus before click; HTMLElement.click()
+    // in jsdom leaves focus in the search box (or the previous closing menu).
+    await f.act(async () => { trigger.focus(); });
+    await f.act(async () => { trigger.click(); });
+    const option = f.$(`[data-testid="model-speed-${tier}"]`);
+    assert.ok(option, `${tier} appears when Speed opens`);
+    await f.act(async () => { option.click(); });
+    assert.ok(f.$('button[data-model="p/model-one"]') === row, 'the pending write keeps the model row mounted');
+    assert.equal(row.disabled, false);
+    await f.ack(index, { modelSpeed: speed(tier).modelSpeed });
+    assert.equal(f.$('[data-testid="model-speed"]').textContent, label);
+    assert.ok(f.$('[data-testid="model-picker"]') === sheet, 'the same sheet stays open');
+    assert.ok(f.$('[data-testid="model-search"]') === search, 'the same search input stays mounted');
+    assert.equal(search.value, 'Model');
+    assert.ok(f.$('button[data-model="p/model-one"]') === row, 'the acknowledged write keeps the model row mounted');
+    assert.deepEqual([...f.pickerQueries], queries);
+    assert.equal(f.reads.length, reads);
+    assert.equal(f.states.length, notifications);
+  }
+});
+
+test('picker does not offer speed controls from a file read or a stale model identity', async (t) => {
+  const f = await fixture(t, 'picker', { ...ONE, fastMode: true });
+  await f.answerRead(0, { ...speed('fast'), source: 'file' });
+  assert.equal(f.$('[data-testid="model-speed"]'), null);
+  await f.click('button[data-model="p/model-two"]');
+  await f.ack(0);
+  await f.answerRead(1, { ...speed('fast'), model: { provider: 'p', id: 'model-two' } });
+  assert.equal(f.$('[data-testid="model-speed"]'), null);
 });
 
 test('settings sheet: reading the session never moves a configured Auto to the effort the last turn resolved', async (t) => {

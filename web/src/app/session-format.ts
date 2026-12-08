@@ -46,11 +46,14 @@ export function isOnLaptop(session: OmpSessionSummary): boolean {
   return session.live === true && (session.status === "waiting" || sessionTurn(session) !== "running");
 }
 
+export const LAPTOP_OPEN_QUEUED = "Will open on your computer when this chat is idle.";
+
 /** Toast after "Open on computer": where to look for it there. */
 export function laptopOpenedText(opened: LaptopOpened): string {
   const where = opened.tab.number
     ? `${opened.workspace.label}, tab ${opened.tab.number}`
     : opened.workspace.label;
+  if (opened.reused) return `Shown on your computer in ${where}`;
   return opened.ready
     ? `Opened on your computer in ${where}`
     : `Opened in ${where}. It may still be starting.`;

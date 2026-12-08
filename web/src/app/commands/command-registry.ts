@@ -166,6 +166,92 @@ export function isInternalCommandName(name: string): boolean {
   return name.replace(/^\/+/, "").toLowerCase().startsWith("pulse-");
 }
 
+/** Parse the command catalogue shared by a live session and its project. */
+export function normalizeRawCommands(list: readonly unknown[]): RpcAvailableSlashCommand[] {
+  const out: RpcAvailableSlashCommand[] = [];
+  let hasSessionPin = false;
+  // First pass to detect if session pin exists for dedup (PARITY-12).
+  for (const entry of list) {
+    if (entry && typeof entry === "object") {
+      const rec = entry as Record<string, unknown>;
+      const n =
+        typeof rec.name === "string"
+          ? rec.name.replace(/^\/+/, "").toLowerCase()
+          : "";
+      if (n === "session") hasSessionPin = true;
+    }
+  }
+  for (const entry of list) {
+    if (typeof entry === "string") {
+      if (isInternalCommandName(entry)) continue;
+      if (entry.replace(/^\/+/, "").toLowerCase() === "pin" && hasSessionPin)
+        continue;
+      out.push({ name: entry, source: "builtin" });
+      continue;
+    }
+    if (entry && typeof entry === "object") {
+      const rec = entry as Record<string, unknown>;
+      const name = typeof rec.name === "string" ? rec.name : "";
+      if (!name || isInternalCommandName(name)) continue;
+      const lower = name.replace(/^\/+/, "").toLowerCase();
+      // PARITY-12: standalone /pin duplicates /session pin — hide the legacy alias.
+      if (lower === "pin" && hasSessionPin) continue;
+      out.push({
+        name,
+        aliases: Array.isArray(rec.aliases)
+          ? (rec.aliases as unknown[]).filter(
+            (a): a is string => typeof a === "string",
+          )
+          : undefined,
+        description:
+          typeof rec.description === "string" ? rec.description : undefined,
+        input:
+          rec.input &&
+            typeof rec.input === "object" &&
+            typeof (rec.input as Record<string, unknown>).hint === "string"
+            ? { hint: (rec.input as Record<string, unknown>).hint as string }
+            : undefined,
+        subcommands: Array.isArray(rec.subcommands)
+          ? (rec.subcommands as unknown[])
+            .map(
+              (
+                s,
+              ): {
+                name: string;
+                description?: string;
+                usage?: string;
+              } | null => {
+                if (!s || typeof s !== "object") return null;
+                const sr = s as Record<string, unknown>;
+                const sn = typeof sr.name === "string" ? sr.name : "";
+                if (!sn) return null;
+                return {
+                  name: sn,
+                  description:
+                    typeof sr.description === "string"
+                      ? sr.description
+                      : undefined,
+                  usage: typeof sr.usage === "string" ? sr.usage : undefined,
+                };
+              },
+            )
+            .filter(
+              (
+                x,
+              ): x is {
+                name: string;
+                description?: string;
+                usage?: string;
+              } => x !== null,
+            )
+          : undefined,
+        source: typeof rec.source === "string" ? rec.source : "builtin",
+      });
+    }
+  }
+  return out;
+}
+
 export function classifyCommand(raw: RpcAvailableSlashCommand): OmpCommand {
   const name = raw.name.replace(/^\/+/, "");
   const lower = name.toLowerCase();

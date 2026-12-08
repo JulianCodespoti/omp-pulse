@@ -22,6 +22,11 @@ DaemonApi.prototype.fetchJson = async function (path, init) {
   if (path === '/api/new') return { ok: true, sessionPath: '/s/new.jsonl' };
   if (path === '/api/rpc') {
     if (body.command === failCommand) throw new Error('The session did not apply the requested model and reasoning level.');
+    if (body.command === 'set_model_speed') {
+      const { provider, modelId, speed } = body.params;
+      const choices = ['std', 'fast', 'scale'];
+      return { ok: true, data: { modelSpeed: { provider, modelId, choices, configured: speed, active: choices.includes(speed) ? speed : null } } };
+    }
     return { ok: true, data: {} };
   }
   if (path === '/api/prompt') {
@@ -87,6 +92,55 @@ test('a settings failure keeps the created session and never sends the prompt', 
     (error) => error instanceof f.StartSessionError && error.stage === 'settings' && error.sessionPath === '/s/new.jsonl',
   );
   assert.equal(f.calls.some((call) => call.path === '/api/prompt'), false);
+});
+
+test('a deliberate speed is set on the selected model before any first prompt', async (t) => {
+  const f = fixture(t);
+  await f.start({ cwd: '/work/repo', model: { provider: 'proxy', id: 'm', speed: 'scale' }, thinkingLevel: 'high', prompt: 'Hello' });
+  assert.deepEqual(routes(f), ['/api/new', 'rpc:set_model', 'rpc:set_model_speed', '/api/version', '/api/prompt']);
+  assert.deepEqual(plain(f.calls[1].body.params), { provider: 'proxy', modelId: 'm', thinkingLevel: 'high' });
+  assert.deepEqual(plain(f.calls[2].body.params), { provider: 'proxy', modelId: 'm', speed: 'scale' });
+  assert.equal(f.calls[2].body.sessionPath, f.calls[4].body.sessionPath);
+  assert.equal(f.calls[4].body.text, 'Hello');
+});
+
+test('a rejected speed never sends the prompt and retries the same session', async (t) => {
+  const f = fixture(t);
+  const options = { cwd: '/work/repo', model: { provider: 'proxy', id: 'm', speed: 'fast' }, prompt: 'Hello' };
+  f.failOn('set_model_speed');
+  const sessionPath = await f.start(options).then(
+    () => assert.fail('speed failure must not start the turn'),
+    (error) => {
+      assert.ok(error instanceof f.StartSessionError);
+      assert.equal(error.stage, 'settings');
+      return error.sessionPath;
+    },
+  );
+  assert.deepEqual(routes(f), ['/api/new', 'rpc:set_model', 'rpc:set_model_speed']);
+  f.failOn(null);
+  await f.start({ ...options, sessionPath });
+  assert.deepEqual(routes(f).slice(3), ['rpc:set_model', 'rpc:set_model_speed', '/api/version', '/api/prompt']);
+  for (const call of Array.from(f.calls).filter(({ body }) => body?.sessionPath)) {
+    assert.equal(call.body.sessionPath, sessionPath);
+  }
+});
+
+test('an empty chat still applies an explicit Standard speed without sending a prompt', async (t) => {
+  const f = fixture(t);
+  await f.start({ cwd: '/work/repo', model: { provider: 'proxy', id: 'm', speed: 'std' } });
+  assert.deepEqual(routes(f), ['/api/new', 'rpc:set_model', 'rpc:set_model_speed']);
+  assert.equal(f.calls[2].body.params.speed, 'std');
+});
+
+test('the requested speed must be among the settings the owner confirms', async (t) => {
+  const f = fixture(t);
+  // A configured value alone is not confirmation when the owner's choices
+  // no longer include it. Do not enqueue a prompt with an unsupported speed.
+  await assert.rejects(
+    f.start({ cwd: '/work/repo', model: { provider: 'proxy', id: 'm', speed: 'slow' }, prompt: 'Hello' }),
+    (error) => error instanceof f.StartSessionError && error.stage === 'settings',
+  );
+  assert.deepEqual(routes(f), ['/api/new', 'rpc:set_model', 'rpc:set_model_speed']);
 });
 
 test('recent projects group the listing by directory, newest use first', () => {

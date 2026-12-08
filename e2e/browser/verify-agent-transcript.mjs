@@ -134,8 +134,8 @@ try {
   const AGENT = "[data-testid='agent-transcript'] [data-agent-message]:not([data-agent-role='user'])";
   const replies = () =>
     page.evaluate((sel) => {
-      const sheet = document.querySelector("[data-testid='tool-sheet']")?.textContent || "";
-      return [...Array.from(document.querySelectorAll(sel)).map((el) => el.textContent || ""), sheet].join(" | ");
+      const details = Array.from(document.querySelectorAll("[data-testid='work-step-detail']")).map((el) => el.textContent || "");
+      return [...Array.from(document.querySelectorAll(sel)).map((el) => el.textContent || ""), ...details].join(" | ");
     }, AGENT);
   let seen = "";
   for (let i = 0; expanded.found && i < 40 && !seen.includes("MANGOSTEEN"); i++) {
@@ -145,10 +145,11 @@ try {
         el.dataset.e2eOpened = "1";
         el.click();
       };
+      for (const title of document.querySelectorAll("[data-testid='agent-transcript'] [data-testid='turn-work-title'][aria-expanded='false']")) open(title);
       for (const message of document.querySelectorAll(sel)) {
         for (const row of message.querySelectorAll("[data-testid='tool-row']")) open(row);
       }
-      for (const details of document.querySelectorAll("[data-testid='tool-sheet'] [data-testid='tool-args'] button")) open(details);
+      for (const details of document.querySelectorAll("[data-testid='work-step-detail'] [data-testid='tool-args'] button")) open(details);
     }, AGENT);
     await sleep(500);
     seen = await replies();

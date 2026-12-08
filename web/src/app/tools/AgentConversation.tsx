@@ -1,9 +1,8 @@
 "use client";
 
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
-import { ChatMessageRow, foldTurnWork, longTurnRuns, SenderLine, summarizeTurns, TIMELINE_NAMES, turnHeads, useLiveWhileSheetOpen, type WorkItem } from "@/app/chat/TranscriptRows";
-import { TurnWorkChip } from "@/app/chat/TurnWorkChip";
-import { SECTION_CALLS, WorkRun } from "@/app/parts/WorkRail";
+import { ChatMessageRow, foldTurnWork, SenderLine, summarizeTurns, TIMELINE_NAMES, turnHeads, useLiveWhileSheetOpen, type WorkItem } from "@/app/chat/TranscriptRows";
+import { TurnWorkFold, WorkFold } from "@/app/parts/WorkFold";
 import { EditSummary } from "@/app/parts/EditSummary";
 import { RetryNotice } from "@/app/parts/TurnNotices";
 import { TranscriptMarkers } from "@/app/parts/TranscriptMarkers";
@@ -64,23 +63,20 @@ function AgentTimeline({ messages, live }: { messages: UiMessage[]; live: boolea
   const tailTurnIndex = useMemo(() => Math.max(-1, ...summaries.keys()), [summaries]);
   const foldLive = useLiveWhileSheetOpen(live);
   const { folded, workHidden, steps: workSteps, worked } = useMemo(() => foldTurnWork(timeline, summaries, foldLive), [timeline, summaries, foldLive]);
-  const longRuns = useMemo(() => longTurnRuns(timeline, SECTION_CALLS), [timeline]);
-  const renderRun = (item: Pick<Extract<WorkItem, { kind: "run" }>, "messages" | "continued" | "reply">, expanded = false, sectioned = false, grouped = false) => (
-    <WorkRun
-      group={grouped ? (live && item.messages.at(-1)?.id === lastAssistantId ? "live" : "done") : undefined}
+  const renderRun = (item: Pick<Extract<WorkItem, { kind: "run" }>, "key" | "messages" | "continued" | "reply">) => (
+    <WorkFold
+      stretchKey={item.key}
       messages={item.messages}
       sessionPath={null}
+      live={live && item.messages.at(-1)?.id === lastAssistantId}
       toolsLive={false}
       latestThought={latestThoughtId !== null && item.messages.some((message) => message.id === latestThoughtId)}
       continued={item.continued}
       reply={item.reply}
       liveMessageId={lastAssistantId}
       toolResultUnknown
-      defaultExpanded={expanded}
-      sectioned={sectioned}
     />
   );
-  const renderWork = (item: WorkItem, sectioned: boolean) => (item.kind === "edits" ? <EditSummary messages={item.messages} /> : renderRun(item, true, sectioned));
   return (
     <div className="flex min-w-0 flex-col">
       {timeline.map((item, index) => {
@@ -108,7 +104,7 @@ function AgentTimeline({ messages, live }: { messages: UiMessage[]; live: boolea
         // A group after a message's text sits below it; a run's group stands in the run's place.
         const steps = stepsHere ? (
           <div className={cn(item.kind === "message" && "mt-2", bubbles && AGENT_THREAD)}>
-            <TurnWorkChip work={stepsHere} render={renderWork} />
+            <TurnWorkFold work={stepsHere} toolResultUnknown />
           </div>
         ) : null;
         const row = item.kind === "message" ? (
@@ -134,7 +130,7 @@ function AgentTimeline({ messages, live }: { messages: UiMessage[]; live: boolea
           <div className="min-w-0" style={gap} data-agent-run={item.key}>
             {head}
             <div className={bubbles ? AGENT_THREAD : undefined}>
-              {renderRun(item, false, longRuns.has(item.key), true)}
+              {renderRun(item)}
             </div>
           </div>
           )

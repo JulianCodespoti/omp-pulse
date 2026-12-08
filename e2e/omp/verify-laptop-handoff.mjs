@@ -5,12 +5,13 @@
 // Everything real except the omp executable wrapper, which adds this checkout's
 // control extension and test model flags. Herdr itself is a throwaway named
 // session, and both it and the daemon use a temporary config and daemon state.
-// Real model turns prove busy handoff and busy-close refusals without aborting work.
+// A local shell command proves busy handoff without model credentials; a real
+// model turn on the computer proves that close refuses to abort active work.
 //
 // What it proves:
 //   - phone conversations move to Herdr and stop their RPC child;
 //   - workspace reuse/rollover, one-writer checks, and busy-close behavior;
-//   - a busy phone conversation is refused before cold-starting Herdr;
+//   - a busy phone chat waits without cold-starting Herdr or interrupting work;
 //   - a stopped Herdr is automatically started, preserving layout without
 //     bulk-resuming saved omp sessions, then the selected conversation moves;
 //   - startup failure leaves the phone child untouched and healthy config is
@@ -21,7 +22,7 @@
 // Run alone: e2e/with-test-daemon.sh node e2e/omp/verify-laptop-handoff.mjs
 
 import { execFileSync, spawn } from "child_process";
-import { mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "fs";
 import { testModel } from "../lib/env.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -58,7 +59,7 @@ const check = (name, ok, detail = "") => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function waitFor(fn, ms, step = 200) {
   const deadline = Date.now() + ms;
-  for (;;) {
+  for (; ;) {
     const v = await fn();
     if (v || Date.now() >= deadline) return v;
     await sleep(step);
@@ -73,12 +74,13 @@ const herdrEnv = Object.fromEntries(
 const herdr = (...args) =>
   JSON.parse(execFileSync("herdr", args, { env: herdrEnv, encoding: "utf8", timeout: 15_000 }));
 
-const post = async (path, body) => {
-  const r = await fetch(`${BASE}${path}`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+const request = async (path, body) => {
+  const headers = { Authorization: `Bearer ${TOKEN}` };
+  const init = body === undefined ? { headers } : {
+    method: "POST", headers: { ...headers, "Content-Type": "application/json" },
     body: JSON.stringify(body),
-  });
+  };
+  const r = await fetch(`${BASE}${path}`, init);
   const text = await r.text();
   try {
     return { status: r.status, json: JSON.parse(text) };
@@ -86,6 +88,7 @@ const post = async (path, body) => {
     return { status: r.status, json: null };
   }
 };
+const post = request;
 const listing = async () => {
   const r = await fetch(`${BASE}/api/sessions`, { headers: { Authorization: `Bearer ${TOKEN}` } });
   return (await r.json()).sessions ?? [];
@@ -162,8 +165,9 @@ const E = fixture("e", 5);
 // config, state directory, and omp wrapper PATH from the harness.
 const extension = `${TMP}/handoff-control.ts`;
 writeFileSync(extension, readFileSync(new URL("../../extensions/omp-pulse-control.ts", import.meta.url), "utf8").replace("__OMP_PULSE_STATE_DIR_JSON__", JSON.stringify(STATE)));
-// The control extension imports its queue helper as a sibling file.
-writeFileSync(`${TMP}/pulse-queue.ts`, readFileSync(new URL("../../extensions/pulse-queue.ts", import.meta.url), "utf8"));
+for (const helper of ["pulse-queue.ts", "pulse-model-speed.ts"]) {
+  writeFileSync(`${TMP}/${helper}`, readFileSync(new URL(`../../extensions/${helper}`, import.meta.url), "utf8"));
+}
 const binDir = `${TMP}/handoff-bin`;
 mkdirSync(binDir, { recursive: true });
 const ompBin = execFileSync("which", ["omp"], { encoding: "utf8" }).trim();
@@ -295,13 +299,15 @@ try {
   const priorArgPids = new Map(priorSessions.map(path => [path, sessionArgPids(path)]));
   await post("/api/prewarm", { sessionPath: D.path });
   check("phone child for D is running", await waitFor(() => childPids(D.cwd).length > 0, 30_000));
-  await post("/api/prompt", { sessionPath: D.path, commandId: crypto.randomUUID(), text: "Write the integers from 1 through 20000, separated by spaces. Do not use tools." });
-  const phoneWorking = await waitFor(async () => {
-    const s = await row(D.path);
-    return s?.status === "streaming" || s?.streaming === true;
-  }, 30_000);
-  check("D phone child is actively writing before Herdr stops", phoneWorking);
-  if (!phoneWorking) throw new Error("No busy phone turn observed for D");
+  // Hold an actual RPC open until the test releases it. This is work even
+  // though the transcript isn't streaming a model reply.
+  execFileSync("mkfifo", [`${D.cwd}/release`]);
+  const work = post("/api/bash", {
+    sessionPath: D.path, command: "touch working; read -r line < release; printf '%s\\n' \"$line\"",
+  });
+  if (!await waitFor(() => existsSync(`${D.cwd}/working`), 15_000)) {
+    throw new Error("D phone child did not start the shell command");
+  }
 
   stopHerdr();
   let herdrDown = false;
@@ -315,16 +321,23 @@ try {
   check("busy refusal did not start Herdr", stillDown);
   check("busy refusal leaves config unchanged", readFileSync(HERDR_CONFIG, "utf8") === originalConfig);
 
-  await post("/api/abort", { sessionPath: D.path });
-  const phoneIdle = await waitFor(async () => {
-    const s = await row(D.path);
-    return s && s.status !== "streaming" && s.streaming !== true;
-  }, 20_000);
-  check("D phone turn stops before handoff", phoneIdle);
-  if (!phoneIdle) throw new Error("D phone turn did not stop");
-  check("idle D phone child remains available for handoff", childPids(D.cwd).length > 0);
+  const open = { sessionPath: D.path, waitForIdle: true };
+  const statusPath = `/api/desktop/open?session=${encodeURIComponent(D.path)}`;
+  const queued = await post("/api/desktop/open", open);
+  const duplicate = await post("/api/desktop/open", open);
+  check("another tap joins the waiting request", queued.json?.queued === true && duplicate.json?.queued === true);
+  check("status says the handoff is still waiting", (await request(statusPath)).json?.queued === true);
+  check("the shell command's process survives until it is released", childPids(D.cwd).length > 0);
+  check("the queued handoff did not change Herdr config", readFileSync(HERDR_CONFIG, "utf8") === originalConfig);
 
-  r = await post("/api/desktop/open", { sessionPath: D.path });
+  // Bound the FIFO write even when a regression killed its reader.
+  execFileSync("sh", ["-c", 'printf "finished\\n" > "$1"', "sh", `${D.cwd}/release`], { timeout: 2_000 });
+  check("D's shell command finishes normally", (await work).json?.result?.output?.includes("finished"));
+  r = await waitFor(async () => {
+    const response = await request(statusPath);
+    return response.json?.queued === true ? false : response;
+  }, 30_000);
+  if (!r) throw new Error("Queued handoff did not complete");
   check("stopped Herdr automatically starts and opens D", r.json?.ok === true, JSON.stringify(r.json));
   check("automatic start retains and reuses the saved workspace layout", r.json?.workspace?.id === savedLayout.find(w => w.label === "Pulse mobile 2")?.workspace_id && r.json?.workspace?.label === "Pulse mobile 2", JSON.stringify(r.json?.workspace));
   check("D is selected as the new tab", r.json?.tab?.label === D.title && r.json?.ready === true, JSON.stringify(r.json?.tab));

@@ -29,6 +29,7 @@ type TodoPhase = {
   tasks: { content: string; status: "pending" | "in_progress" | "completed" | "abandoned"; details?: string; notes?: string[] }[];
 };
 import { OwnerQueueAccess, type QueueOwner } from "./pulse-queue.ts";
+import { applyModelSpeed, loadModelSpeedApi, modelSpeedState, type ModelSpeedOwner } from "./pulse-model-speed.ts";
 
 /**
  * The desktop link for omp-pulse: live events, prompt delivery and settings.
@@ -105,7 +106,7 @@ const FORWARDED_EVENTS = [
   "auto_retry_end",
 ] as const;
 /** Named in the hello so the daemon knows what this owner can do. */
-const LIVE_CAPABILITIES = ["control", "events", "prompt", "abort", "abort_and_restore_queue", "remove_queued_message", "rename", "close_if_idle", "agents"];
+const LIVE_CAPABILITIES = ["control", "events", "prompt", "abort", "abort_and_restore_queue", "remove_queued_message", "rename", "close_if_idle", "agents", "model_speed"];
 
 const THINKING_LEVELS = [
   "minimal",
@@ -135,6 +136,7 @@ const CONTROL_METHODS = [
   "set_cache_warming",
   "session_command",
   "set_model",
+  "set_model_speed",
   "set_thinking_level",
   "set_session_name",
   "set_todos",
@@ -193,7 +195,7 @@ type QueueState = { steering: readonly string[]; followUp: readonly string[]; li
 type SkillInvocation = { name: string; args: string; prompt: string };
 type SkillPrompt = { message: string; details: unknown };
 
-type OwnerSession = QueueOwner & {
+type OwnerSession = QueueOwner & ModelSpeedOwner & {
   prompt?: (text: string, options: Record<string, unknown>) => Promise<boolean>;
   promptCustomMessage?: (message: Record<string, unknown>, options: Record<string, unknown>) => Promise<boolean>;
   clearQueue?: (options: { forInterrupt: true }) => OwnerQueue;
@@ -522,6 +524,7 @@ interface RetainedFeedback {
 interface BridgeState {
   api: ExtensionAPI;
   loadHandles: LoadSettingHandles;
+  loadSpeed: typeof loadModelSpeedApi;
   capOverrides?: { path: string; settings: Settings; warn: unknown; max: unknown; restore: () => void };
   context: ExtensionContext | undefined;
   /** The socket to the daemon, from dial to close; undefined between dials. */
@@ -1443,7 +1446,10 @@ async function dispatch(
     return agentCommand(state, request.params);
   }
   if (request.method === "get_state") {
-    return jsonResponse({ ok: true, data: currentState(state) });
+    const api = await state.loadSpeed();
+    const bound = assertBoundSession(state, request.sessionPath);
+    const modelSpeed = modelSpeedState(linkedOwnerSession(state), bound.model, api);
+    return jsonResponse({ ok: true, data: { ...currentState(state), modelSpeed } });
   }
   if (request.method === "get_available_commands") {
     const commands = await readCommandsJson(state);
@@ -1589,6 +1595,19 @@ async function dispatch(
 
   if (request.method === "compact") {
     return compactSession(state, context, request.params);
+  }
+
+  if (request.method === "set_model_speed") {
+    const api = await state.loadSpeed();
+    const bound = assertBoundSession(state, request.sessionPath);
+    assertIdle(state, bound);
+    const session = ownerSession(state);
+    try {
+      return jsonResponse({ ok: true, data: { modelSpeed: applyModelSpeed(session, bound.model, api, request.params) } });
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      throw new BridgeError(error.message);
+    }
   }
 
   if (request.method === "set_thinking_level") {
@@ -2971,10 +2990,11 @@ async function stopLink(state: BridgeState): Promise<void> {
   return state.stopping;
 }
 
-export default function ompPulseControl(pi: ExtensionAPI, loadHandles = loadSettingHandles): void {
+export default function ompPulseControl(pi: ExtensionAPI, loadHandles = loadSettingHandles, loadSpeed = loadModelSpeedApi): void {
   const state: BridgeState = {
     api: pi,
     loadHandles,
+    loadSpeed,
     context: undefined,
     socket: undefined,
     linkedAt: undefined,

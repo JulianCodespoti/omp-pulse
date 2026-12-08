@@ -184,7 +184,7 @@ export function TurnFooter({
       ) : null}
       {/* Compact keeps Copy and ⋯: the menu is the reliable way into a reply's actions. */}
       {!compact && (duration || tokensPerSecond) ? (
-        <MetricRow className="min-w-0 pl-2 pr-1">
+        <MetricRow className="min-w-0 pl-2 pr-1 font-mono text-[11.5px] tabular-nums text-tertiary">
           {duration ? <Metric icon={TimerIcon} value={duration} label="Duration" testId="turn-duration" /> : null}
           {tokensPerSecond ? <Metric icon={GaugeIcon} value={formatTokenRate(tokensPerSecond)} label="Speed" testId="turn-speed" /> : null}
         </MetricRow>

@@ -205,3 +205,26 @@ test('the link and device code are read out of omp’s output', async (t) => {
   assert.deepEqual({ ...parse('Paste the API key:') }, { url: null, code: null });
   assert.equal(parse('see https://user:pw@evil.test/').url, null, 'credentials in a link are never offered');
 });
+
+test('Android opens a remote loopback sign-in through the callback bridge', async (t) => {
+  const opened = [];
+  const x = await fixture(t, { openLoopback: (url) => { opened.push(url); return ""; } });
+  await x.until(() => x.q('[data-testid="provider-add"]'));
+  await x.startChatGpt();
+  const url = 'https://example.test/auth?redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=example-state';
+  x.f.net.login.output = `Open this URL in your browser:\n${url}\nWaiting for browser authentication...`;
+  await x.until(() => x.q('button[data-testid="provider-auth-link"]'));
+  await x.click(x.q('[data-testid="provider-auth-link"]'));
+  assert.deepEqual(opened, [url]);
+  assert.equal(Boolean(x.q('#provider-paste')), false);
+});
+
+test('an exit without a stored credential does not confirm sign-in', async (t) => {
+  const x = await fixture(t);
+  await x.until(() => x.q('[data-testid="provider-add"]'));
+  await x.startChatGpt();
+  x.f.net.login = { running: false, exitCode: 0, output: 'No credentials were stored for ChatGPT.' };
+  await x.until(() => x.q('[data-testid="provider-failed"]'));
+  assert.equal(x.q('[data-testid="provider-signed-in"]'), null);
+  assert.deepEqual(Array.from(x.f.calls.signedIn), []);
+});

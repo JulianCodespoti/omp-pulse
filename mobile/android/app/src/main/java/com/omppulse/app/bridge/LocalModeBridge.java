@@ -27,6 +27,11 @@ import com.omppulse.app.runtime.RuntimeSpec;
 
 import org.json.JSONObject;
 
+import java.io.IOException;
+import java.net.HttpURLConnection;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+
 /**
  * {@code window.OmpLocal}: the run-mode bridge the onboarding UI and the
  * offline page use to pick phone or laptop, install and start the on-device
@@ -51,6 +56,7 @@ public final class LocalModeBridge {
     private static final int REQUEST_NOTIFICATIONS = 0x4C02;
 
     private final OmpShellActivity activity;
+    private ProviderLoopback providerLoopback;
     private final ComputerProbe computerProbe = new ComputerProbe(
             ComputerProbe::fetchOnline, LocalModeBridge::canonicalComputerUrl,
             android.os.SystemClock::elapsedRealtime, ComputerProbe.SWEEP_GAP_MS);
@@ -265,6 +271,60 @@ public final class LocalModeBridge {
     public void loginCancel() {
         if (!trusted()) return;
         ProviderLogin.cancel();
+    }
+
+    /** Reserve the browser redirect before opening consent. Only the paired origin can receive it. */
+    @JavascriptInterface
+    public synchronized String openProviderLoopback(String authorizationUrl, String pairingToken) {
+        String origin = NativeConfig.originOf(activity.trackedPageUrl());
+        if (origin == null || !origin.equals(NativeConfig.originOf(NativeConfig.laptopUrl(activity)))
+                || LocalRuntime.get(activity).mode() != LocalRuntime.Mode.LAPTOP) {
+            return "Open sign-in from your paired computer in Pulse.";
+        }
+        closeProviderLoopback();
+        try {
+            ProviderLoopback loopback = new ProviderLoopback(authorizationUrl);
+            providerLoopback = loopback;
+            loopback.start(callback -> forwardProviderCallback(origin, pairingToken, callback));
+            activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(authorizationUrl)));
+            return "";
+        } catch (IllegalArgumentException | IOException | ActivityNotFoundException ignored) {
+            closeProviderLoopback();
+            return "Could not open the browser callback on this phone. Close any other sign-in and try again.";
+        }
+    }
+
+    @JavascriptInterface
+    public synchronized void closeProviderLoopback() {
+        if (!trusted()) return;
+        if (providerLoopback != null) providerLoopback.close();
+        providerLoopback = null;
+    }
+
+    private static boolean forwardProviderCallback(String origin, String token, String callback) {
+        HttpURLConnection request = null;
+        try {
+            request = (HttpURLConnection) URI.create(origin + "/api/providers/login/input").toURL().openConnection();
+            request.setInstanceFollowRedirects(false);
+            request.setConnectTimeout(5_000);
+            request.setReadTimeout(6_000);
+            request.setRequestMethod("POST");
+            request.setRequestProperty("Content-Type", "application/json");
+            if (token != null && !token.isEmpty()) request.setRequestProperty("Authorization", "Bearer " + token);
+            request.setDoOutput(true);
+            byte[] body = ("{\"text\":" + JSONObject.quote(callback) + "}").getBytes(StandardCharsets.UTF_8);
+            request.setFixedLengthStreamingMode(body.length);
+            try (java.io.OutputStream output = request.getOutputStream()) {
+                output.write(body);
+            }
+            int code = request.getResponseCode();
+            return code >= 200 && code < 300;
+        } catch (IOException | IllegalArgumentException ignored) {
+            // Never log the browser's OAuth code or the device credential.
+            return false;
+        } finally {
+            if (request != null) request.disconnect();
+        }
     }
 
     /** What the phone agent may do: {storage,install,accessibility,battery,notifications}. */

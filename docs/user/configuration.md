@@ -52,6 +52,21 @@ A phone that is not an admin says so, and how to fix it, on its Model providers
 and Computer screens. The owner credential in `<state_dir>/token` stays on the
 desktop and is never put in a pairing link.
 
+On Android, open **Settings > Model providers**, choose a provider, and approve
+the request in your browser. When a provider uses a localhost callback, Pulse
+relays it to the paired computer. Return to Pulse to check sign-in; there is
+no need to copy the URL. If you use Pulse in a browser on a different device
+and the localhost page does not load, paste the full redirect URL into the
+still-open provider setup.
+
+### Model speed
+
+Open the model picker in a new or existing chat. The speed menu beside
+thinking effort shows the tiers that omp supports for the selected model.
+For example, an OpenAI model may offer Standard, Fast, Slow or Ultrafast.
+If you choose a speed in a new chat, it applies from the first message.
+Speed is separate from thinking effort and can affect latency and cost.
+
 ### The desktop extension
 
 `setup` installs the bundled omp extension (`omp-pulse-control.ts`). After upgrading
@@ -184,7 +199,7 @@ honoured. `OMP_BIN` names an external binary. omp's own variables also affect
 | `OMP_PULSE_ASR_MODEL_DIR` | the newest model directory under `<state_dir>/asr/` | sherpa-onnx model directory (must contain `encoder.int8.onnx` and `tokens.txt`) |
 | `OMP_PULSE_ASR_THREADS` (`OMP_REMOTE_ASR_THREADS`) | `6` | decoder threads; more stop helping well before the core count |
 | `OMP_PULSE_FFMPEG` | `ffmpeg` on PATH | ffmpeg used to convert recordings to 16 kHz mono WAV for dictation |
-| `OMP_PULSE_TERMINAL` | `auto` | laptop launcher preference for "Open on laptop": `auto` (running herdr, else running Tern, else start herdr), `herdr`, or `tern` |
+| `OMP_PULSE_TERMINAL` | `auto` | terminal for new tabs opened by Pulse: `auto` (open Tern window, running herdr, headless Tern, then start herdr), `herdr`, or `tern` |
 
 Dictation is available only when both an interpreter and a model directory
 resolve; `omp-pulse asr install` puts both under the state directory and
@@ -218,15 +233,20 @@ an omp running inside a Tern pane links to the daemon like any other terminal:
 live turns, prompts, model settings, subagents and questions (`ask`, tool
 approvals, pickers) all work from the phone without typing into the pane.
 
-### Open on laptop
+### Open on computer
 
-"Open on laptop" launches `omp --resume <file>` in a terminal tab on the computer
-and waits for that omp's extension to say hello on the desktop link (`terminal` in
-`config.toml` or `OMP_PULSE_TERMINAL`: `auto`, `herdr`, or `tern`). In `auto`, a
-running herdr server wins; otherwise a running Tern daemon gets a tab in a session
-named `Pulse mobile` without focusing a window; otherwise herdr is started safely.
-"Close on computer" asks that omp over the desktop link to exit if idle, which
-works in herdr, Tern or any other terminal.
+If a chat is already open in Tern, **Show on computer** brings its existing
+tab forward. If Tern kept the tab running but cannot reopen its original
+window, Pulse moves the tab to a window that's already open. Otherwise,
+**Open on computer** opens a new terminal tab. If the phone is still working,
+Pulse waits until the chat is idle without stopping its reply. Waiting
+continues if you close Pulse on the phone, but not if the daemon restarts.
+
+For a new tab, `auto` prefers an open Tern window, then running herdr, then
+headless Tern, and starts herdr if none is running. Set `terminal = "tern"`
+in the daemon's `config.toml` to always use Tern for new tabs.
+**Close on computer** asks the desktop agent to exit if it is idle.
+
 ## Notifications
 
 Push needs a secure context, so it works over Tailscale Serve, a tunnel or

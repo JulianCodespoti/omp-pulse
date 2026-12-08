@@ -580,14 +580,19 @@ try {
     return { hasTrigger: !!trigger, collapsed, inner: part.textContent?.slice(0, 200) };
   });
   check("thinking stays inside a collapsed work group by default", thinkingCollapsed.collapsed === true, JSON.stringify(thinkingCollapsed).slice(0, 600));
-  // Expand on tap
+  // Expand on tap (outer fold, then thought row inside it)
   await page.evaluate(() => {
     const trigger = document.querySelector("[data-testid='turn-work-title']");
     if (trigger instanceof HTMLElement) trigger.click();
   });
+  await new Promise((r) => setTimeout(r, 300));
+  await page.evaluate(() => {
+    const toggle = document.querySelector("[data-testid='turn-work'] [data-testid='thought-toggle']");
+    if (toggle instanceof HTMLElement) toggle.click();
+  });
   await new Promise((r) => setTimeout(r, 400));
   const thinkingExpanded = await page.evaluate(() => {
-    const content = document.querySelector("[data-testid='turn-work'] [data-testid='rail-thought']");
+    const content = document.querySelector("[data-testid='turn-work'] [data-testid='thought-text']");
     if (!content) return { ok: false, reason: "no content after click" };
     const cs = window.getComputedStyle(content);
     // Real visibility, not an attribute: a collapsed panel must not pass.
@@ -605,31 +610,28 @@ try {
     JSON.stringify(thinkingExpanded).slice(0, 600),
   );
 
-  // b. a shell call is a quiet command row (a rail chip in Summary mode) that
-  // names the agent's stated intent when it gave one ("run the suite"), else the command
-  // itself (`Ran cargo test`), never the raw arguments JSON. A tap opens a
-  // sheet with the full command and its output. Settled calls live inside
-  // collapsed work groups; open any remaining ones before inspecting the rows,
-  // just as the cross-page check below does.
+  // b. a shell call is a quiet Tern-style row that names the agent's stated intent
+  // when it gave one ("run the suite"), else the command itself (`Ran cargo test`),
+  // never the raw arguments JSON. A tap expands its full command and output inline.
   await page.evaluate(() => {
     for (const title of document.querySelectorAll("[data-testid='turn-work-title'][aria-expanded='false']")) {
       if (title instanceof HTMLElement) title.click();
     }
   });
-  await page.waitForSelector("[data-testid='tool-row'], [data-testid='rail-chip']", { visible: true, timeout: 5000 });
+  await page.waitForSelector("[data-testid='tool-row']", { visible: true, timeout: 5000 });
   const toolRowCheck = await page.evaluate(() => {
-    const rows = Array.from(document.querySelectorAll("[data-testid='tool-row'], [data-testid='rail-chip']"));
+    const rows = Array.from(document.querySelectorAll("[data-testid='tool-row']"));
     const texts = rows.map((row) => row.textContent || "");
     const row = rows.find((el) => /cargo test|run the suite/.test(el.textContent || ""));
     if (row instanceof HTMLElement) row.click();
     return { headerHasCargo: !!row, headerHasRawJson: texts.some((t) => t.includes('"command"')), texts: texts.slice(0, 3) };
   });
   await page
-    .waitForFunction(() => document.querySelector("[data-testid='tool-sheet']"), { timeout: 5000 })
+    .waitForFunction(() => document.querySelector("[data-testid='work-step-detail']"), { timeout: 5000 })
     .catch(() => {});
   await new Promise((r) => setTimeout(r, 400));
   const toolSheetCheck = await page.evaluate(() => {
-    const sheet = document.querySelector("[data-testid='tool-sheet']");
+    const sheet = document.querySelector("[data-testid='work-step-detail']");
     const text = sheet?.textContent || "";
     return {
       opened: !!sheet,
@@ -740,7 +742,7 @@ try {
   // shows, then tap the row, which opens the tool sheet with the command and
   // its output.
   const cargoRowShown = () => page.evaluate(() =>
-    Array.from(document.querySelectorAll("[data-testid='tool-row'], [data-testid='rail-chip']")).some((el) => (el.textContent || "").includes("cargo test")));
+    Array.from(document.querySelectorAll("[data-testid='tool-row']")).some((el) => (el.textContent || "").includes("cargo test")));
   if (!(await cargoRowShown())) {
     const groups = await page.evaluate(() => document.querySelectorAll("[data-testid='turn-work-title'][aria-expanded='false']").length);
     for (let i = 0; i < groups && !(await cargoRowShown()); i++) {
@@ -752,14 +754,14 @@ try {
     }
   }
   await page.evaluate(() => {
-    const row = Array.from(document.querySelectorAll("[data-testid='tool-row'], [data-testid='rail-chip']")).find((el) => (el.textContent || "").includes("cargo test"));
+    const row = Array.from(document.querySelectorAll("[data-testid='tool-row']")).find((el) => (el.textContent || "").includes("cargo test"));
     if (row instanceof HTMLElement) row.click();
   });
   await new Promise((r) => setTimeout(r, 400));
   const afterDetails = await page.evaluate(() => {
     const txt = document.body.textContent || "";
-    const sheet = document.querySelector("[data-testid='tool-sheet']");
-    return { hasHeader: txt.includes("cargo test"), hasOutput: (sheet?.textContent || "").includes("xpage result ok"), count: document.querySelectorAll("[data-testid='chat-message']").length, snippet: txt.slice(0, 1300) };
+    const detail = document.querySelector("[data-testid='work-step-detail']");
+    return { hasHeader: txt.includes("cargo test"), hasOutput: (detail?.textContent || "").includes("xpage result ok"), count: document.querySelectorAll("[data-testid='chat-message']").length, snippet: txt.slice(0, 1300) };
   });
   await page.keyboard.press("Escape");
   await new Promise((r) => setTimeout(r, 400));

@@ -14,9 +14,8 @@ const code = await bundleDomFixture(`
  import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
  import {ToolPart} from ${JSON.stringify(resolve(root, 'web/src/app/parts/ToolPart.tsx'))};
  import {ToolDetail} from ${JSON.stringify(resolve(root, 'web/src/app/parts/ToolSheet.tsx'))};
- import {WorkRail} from ${JSON.stringify(resolve(root, 'web/src/app/parts/WorkRail.tsx'))};
+ import {WorkFold} from ${JSON.stringify(resolve(root, 'web/src/app/parts/WorkFold.tsx'))};
  import {TodoBoard} from ${JSON.stringify(resolve(root, 'web/src/app/parts/tools/TodoTool.tsx'))};
- import {RunSummary} from ${JSON.stringify(resolve(root, 'web/src/app/parts/RunSummary.tsx'))};
  import {summarizeRun} from ${JSON.stringify(resolve(root, 'web/src/app/parts/run-summary.ts'))};
  import {TasksTab} from ${JSON.stringify(resolve(root, 'web/src/app/tools/TasksTab.tsx'))};
  import {Notices} from ${JSON.stringify(resolve(root, 'web/src/app/Notices.tsx'))};
@@ -42,9 +41,9 @@ const code = await bundleDomFixture(`
     const host={controller:{getStore:()=>store},jumpTo(){},onBranched(){}};
     function HostedPlan(){useProvideWorkspaceHost(host);return h(TasksTab,{sessionPath:'/synthetic/results',active:false,focused:false});}
     r.render(h(HostedPlan));}
-   else r.render(mode==='run'?h(RunSummary,{messages,toolsLive:false}):mode==='board'?h(TodoBoard,{phases:part.todo})
+   else r.render(mode==='run'?h(WorkFold,{messages,live:false,toolsLive:false}):mode==='board'?h(TodoBoard,{phases:part.todo})
     :mode==='detail'?h(ToolDetail,{part,live:part.state==='running'})
-    :mode==='rail'?h(WorkRail,{messages,toolsLive:false}):h(ToolPart,{part,live:false}));return r;},
+    :mode==='rail'?h(WorkFold,{messages,live:true,toolsLive:false}):h(ToolPart,{part,live:false}));return r;},
   dispose(){for(const c of controllers)c.dispose();}
  };
 `, [{ name: 'fixture-import-meta', options(options) { return { ...options, transform: { ...options.transform, define: { ...options.transform?.define, 'import.meta': '{}' } } } } }]);
@@ -237,9 +236,9 @@ for (const [shape, args] of [['flat', stagedTasks[0]], ['batch', { context: 'Pre
   });
 }
 
-test('task rail chips use the stable flat agent handle', async t => {
+test('task work step rows use the stable flat agent handle', async t => {
   const f = await fixture(t, [toolCall('task', stagedTasks[0])], 'rail');
-  assert.equal(f.w.document.querySelector('[data-testid="rail-chip"]').textContent, 'NorthStar');
+  assert.match(f.w.document.querySelector('[data-testid="tool-row"]').textContent, /NorthStar/);
 });
 
 for (const live of [false, true]) test(`ask answers distinguish a deadline from a person's submission (${live ? 'live' : 'saved'})`, async t => {

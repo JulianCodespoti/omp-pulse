@@ -3,18 +3,12 @@
 import type { JSX, ReactNode, Ref } from "react";
 import {
   ArrowUpIcon,
-  BookOpenIcon,
-  CameraIcon,
-  HistoryIcon,
   GitForkIcon,
   InfoIcon,
-  ImageIcon,
   Maximize2Icon,
   Minimize2Icon,
   PlayIcon,
-  PlusIcon,
   SquareIcon,
-  SquareSlashIcon,
   TerminalIcon,
 } from "lucide-react";
 import {
@@ -47,8 +41,8 @@ import {
 } from "../../domain/send-mode";
 import { COMPOSER_CARD_CLASS } from "./composer-card";
 import { ContextChip, ModelChip } from "./ComposerChips";
-import { DropdownMenu, DropdownMenuChoice, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { useBackLayer } from "../back-layer";
+import { ComposerPlusMenu } from "./ComposerPlusMenu";
+import { DropdownMenu, DropdownMenuChoice, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HighlightedPromptInput } from "./HighlightedPromptInput";
 import type { OmpStoreApi } from "../../runtime/omp-store";
 import { Button } from "@/components/ui/button";
@@ -109,8 +103,6 @@ import { applyModelMention, modelMentionAtCaret, type ModelMentionEntry } from "
 import { ModelMentionPicker, useModelMentionEntries } from "./ModelMentionPicker";
 import { insertSkill } from "../../domain/skill-insertion";
 import { SkillPicker } from "./SkillPicker";
-import { PluginMenuItems } from "../plugins/PluginMenuItems";
-import { usePluginSlot } from "../plugins/use-plugin-host";
 
 const COMPACT_COMMAND_ERROR = "Remove the agent reference or edit the full draft before running a command.";
 
@@ -356,10 +348,6 @@ export function Composer({
   // because the field then no longer equals `shown`.
   const historyNav = useRef<{ index: number; shown: string } | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [plusOpen, setPlusOpen] = useState(false);
-  const pluginActions = usePluginSlot("composer.actions", plusOpen);
-  // Back and Escape close the floating "+" menu before the chat behind it.
-  useBackLayer(plusOpen, { onBack: () => setPlusOpen(false) });
   const [skillPickerOpen, setSkillPickerOpen] = useState(false);
   const skillTarget = useRef<{ node: HTMLTextAreaElement; text: string; caret: number; revision: number; path: string | null; namespace: string } | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
@@ -1446,61 +1434,28 @@ export function Composer({
               </div>
             ) : (
               <>
-                <DropdownMenu open={plusOpen} onOpenChange={setPlusOpen}>
-                  <DropdownMenuTrigger
-                    render={
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon"
-                        aria-label="More actions"
-                        data-testid="composer-plus-btn"
-                        className="shrink-0 rounded-full text-foreground"
-                      />
-                    }
-                  >
-                    <PlusIcon aria-hidden className="size-6" strokeWidth={1.75} />
-                  </DropdownMenuTrigger>
-                  {/* Items close the menu as they run, so a sheet they open is the only layer up. */}
-                  <DropdownMenuContent side="top" align="start" sideOffset={10} className="w-72" data-testid="composer-plus-sheet">
-                    <DropdownMenuItem data-testid="composer-add-image" disabled={!!agent} onClick={() => fileRef.current?.click()}>
-                      <ImageIcon aria-hidden className="size-5" />Add image
+                <ComposerPlusMenu
+                  images={{ disabled: !!agent, onAdd: () => fileRef.current?.click(), onTake: () => cameraRef.current?.click() }}
+                  onHistory={() => setHistoryOpen(true)}
+                  onInsertSkill={agent ? undefined : openSkillPicker}
+                  onCommands={agent ? undefined : openCommands}
+                >
+                  {runAction ? (
+                    <DropdownMenuItem
+                      data-testid={runAction.kind === "continue" ? "composer-continue" : "composer-deliver-queue"}
+                      disabled={runAction.pending}
+                      onClick={runAction.onClick}
+                    >
+                      <PlayIcon aria-hidden />
+                      {runAction.kind === "continue" ? "Continue" : "Stop and send queued"}
                     </DropdownMenuItem>
-                    <DropdownMenuItem data-testid="composer-take-photo" disabled={!!agent} onClick={() => cameraRef.current?.click()}>
-                      <CameraIcon aria-hidden className="size-5" />Take photo
+                  ) : null}
+                  {onStopAndFork ? (
+                    <DropdownMenuItem data-testid="composer-stop-and-fork" onClick={onStopAndFork}>
+                      <GitForkIcon aria-hidden />Stop and fork
                     </DropdownMenuItem>
-                    {/* The touch route to prompt history; a hardware keyboard has Up. */}
-                    <DropdownMenuItem data-testid="composer-history" onClick={() => setHistoryOpen(true)}>
-                      <HistoryIcon aria-hidden className="size-5" />History
-                    </DropdownMenuItem>
-                    {agent ? null : (
-                      <DropdownMenuItem data-testid="composer-insert-skill" onClick={openSkillPicker}>
-                        <BookOpenIcon aria-hidden className="size-5" />Insert skill
-                      </DropdownMenuItem>
-                    )}
-                    {agent ? null : (
-                      <DropdownMenuItem data-testid="composer-commands" onClick={openCommands}>
-                        <SquareSlashIcon aria-hidden className="size-5" />Commands
-                      </DropdownMenuItem>
-                    )}
-                    {runAction ? (
-                      <DropdownMenuItem
-                        data-testid={runAction.kind === "continue" ? "composer-continue" : "composer-deliver-queue"}
-                        disabled={runAction.pending}
-                        onClick={runAction.onClick}
-                      >
-                        <PlayIcon aria-hidden className="size-5" />
-                        {runAction.kind === "continue" ? "Continue" : "Stop and send queued"}
-                      </DropdownMenuItem>
-                    ) : null}
-                    {onStopAndFork ? (
-                      <DropdownMenuItem data-testid="composer-stop-and-fork" onClick={onStopAndFork}>
-                        <GitForkIcon aria-hidden className="size-5" />Stop and fork
-                      </DropdownMenuItem>
-                    ) : null}
-                    <PluginMenuItems variant="dropdown" views={pluginActions.views} onAction={pluginActions.onAction} onClose={() => setPlusOpen(false)} />
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                  ) : null}
+                </ComposerPlusMenu>
                 {agent ? (
                   <ModelChip
                     readOnly={{ model: agent.model, level: agent.level }}

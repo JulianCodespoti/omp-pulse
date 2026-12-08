@@ -448,17 +448,76 @@ class ViewportEngine {
   };
 
   /**
-   * A tapped [aria-expanded] control keeps its place while its row opens or
-   * closes: the browser clamps or re-anchors scrollTop and the row the reader
-   * just tapped would slide away. Measured before the click is handled, put
-   * back afterwards. A reader at the end is left to follow it.
+   * Any tapped inline disclosure (`[aria-expanded]` that is not a popup menu, or
+   * `[data-testid='show-all']`) releases bottom-follow and holds the tapped button
+   * in place so `pinEnd()` never flings it upward. When expanding near the bottom
+   * of the viewport (above the floating composer), if the newly opened content
+   * extends below the visible edge, smoothly glide just enough to bring the top
+   * of the opened content into view while keeping the tapped button comfortably
+   * visible in the upper quarter of the screen. If the opened content already
+   * fits on screen, scroll 0 px so the button stays locked under the thumb.
    */
   readonly holdToggledRow = (event: MouseEvent<HTMLElement>): void => {
     const el = this.scrollRef.current;
     if (!el || !(event.target instanceof Element)) return;
-    const trigger = event.target.closest("[aria-expanded]");
-    if (!trigger || !el.contains(trigger) || this.isFollowing() || this.distanceFromBottom() <= NEAR_BOTTOM_PX) return;
+    const trigger = event.target.closest("[aria-expanded]:not([aria-haspopup]), [data-testid='show-all']");
+    if (!trigger || !el.contains(trigger)) return;
+    const isExpanding =
+      trigger.getAttribute("aria-expanded") === "false" || trigger.matches("[data-testid='show-all']");
+    this.gesture();
+    if (this.isFollowing()) this.apply({ kind: "reader-up" });
     this.hold(trigger, offsetOf(trigger, el));
+    if (!isExpanding) return;
+
+    const revealHold = this.activeHold;
+    this.frame(() => {
+      if (this.activeHold !== revealHold || this.touching || !trigger.isConnected) return;
+      const scroller = this.scrollRef.current;
+      if (!scroller) return;
+      const scrollerRect = scroller.getBoundingClientRect();
+      const viewportHeight = scroller.clientHeight || scrollerRect.height;
+      if (viewportHeight <= 0) return;
+      const composerHeight =
+        typeof document !== "undefined"
+          ? parseFloat(document.documentElement.style.getPropertyValue("--composer-height")) || 0
+          : 0;
+      const visibleTop = scrollerRect.top;
+      const visibleBottom = scrollerRect.top + viewportHeight - composerHeight;
+      const usableHeight = visibleBottom - visibleTop;
+      if (usableHeight <= 0) return;
+
+      const triggerRect = trigger.getBoundingClientRect();
+      if (!Number.isFinite(triggerRect.bottom) || triggerRect.bottom <= 0) return;
+
+      const container =
+        trigger.closest(
+          "[data-testid='turn-work'], [data-testid='work-step'], [data-testid='thought'], [data-testid='edit-summary'], [data-testid='diff-part'], [data-testid='tool-output']",
+        ) ?? trigger.parentElement;
+      if (!container) return;
+
+      const collapseInner = container.querySelector<HTMLElement>(
+        ":scope > .fluid-collapse[data-open='true'] > .fluid-collapse-inner",
+      );
+      const containerRect = container.getBoundingClientRect();
+      const openedHeight =
+        collapseInner && collapseInner.scrollHeight > 0
+          ? collapseInner.scrollHeight
+          : Math.max(0, (containerRect.bottom || 0) - triggerRect.bottom);
+      if (openedHeight <= 0) return;
+
+      const revealCap = Math.min(260, Math.round(Math.max(120, usableHeight * 0.45)));
+      const desiredBottom = triggerRect.bottom + Math.min(openedHeight, revealCap) + 20;
+      const overflow = desiredBottom - visibleBottom;
+      if (overflow <= 4) return;
+
+      const triggerOffset = triggerRect.top - visibleTop;
+      const minHeaderTop = Math.min(triggerOffset, Math.round(usableHeight * 0.25));
+      const maxShift = Math.max(0, triggerOffset - minHeaderTop);
+      const delta = Math.min(overflow, maxShift);
+      if (delta < 6) return;
+
+      this.hold(trigger, triggerOffset - delta, { ease: true, maxMs: 700 });
+    });
   };
 
   // ---- Keeping the reader's place ------------------------------------------

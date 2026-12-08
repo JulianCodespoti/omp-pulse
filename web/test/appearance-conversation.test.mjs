@@ -6,7 +6,6 @@ import { bundleDomFixture, createDomFixture, root } from "./support/react-dom.mj
 
 const require = createRequire(resolve(root, "web/package.json"));
 const STUBS = {
-  "./ToolPart": `export const ToolPart = ({part}) => h('div',{'data-tool':part.callId},part.name);`,
   "./ImagePart": `export const ImagePart = () => null;`,
   "./QuickReplies": `export const QuickReplies = () => null;`,
   "@/components/ai-elements/message": `export const MessageResponse = ({children}) => h('div',{'data-testid':'md'},children);`,
@@ -14,13 +13,14 @@ const STUBS = {
 const code = await bundleDomFixture(`
   import { createElement, act } from ${JSON.stringify(require.resolve("react"))};
   import { createRoot } from ${JSON.stringify(require.resolve("react-dom/client"))};
-  import { RunSummary } from ${JSON.stringify(resolve(root, "web/src/app/parts/RunSummary.tsx"))};
+  import { WorkFold } from ${JSON.stringify(resolve(root, "web/src/app/parts/WorkFold.tsx"))};
+  import { resetStretchStates } from ${JSON.stringify(resolve(root, "web/src/app/parts/work-fold.ts"))};
   import { MessageParts } from ${JSON.stringify(resolve(root, "web/src/app/parts/MessageParts.tsx"))};
   import { setAppearance } from ${JSON.stringify(resolve(root, "web/src/platform/appearance.ts"))};
-  window.fixture = { act, setAppearance, mount: (Component, props) => {
+  window.fixture = { act, setAppearance, resetStretchStates, mount: (Component, props) => {
     const r = createRoot(document.getElementById('root'));
     r.render(createElement(Component, props)); return r;
-  }, RunSummary, MessageParts };
+  }, WorkFold, MessageParts };
 `, [{ name: "stubs", resolveId: (id) => id in STUBS ? "\0" + id : null,
   load(id) {
     const stub = STUBS[id.slice(1)];
@@ -31,31 +31,29 @@ let nextCall = 0;
 const tool = () => ({ kind: "tool", callId: `c${nextCall++}`, name: "read", args: { path: "a" }, state: "ok" });
 const thinking = (text = "weighing options") => ({ kind: "thinking", text });
 const assistant = (parts, text = "") => ({ id: "m1", role: "assistant", text, parts });
-// One step per thought, each with one call.
 const steps = (n) => [assistant(Array.from({ length: n }, () => [thinking(), tool()]).flat())];
 
 async function mount(t, kind, props, prefs = {}, setup) {
   const dom = createDomFixture(code), w = dom.window, { act } = w.fixture;
+  w.fixture.resetStretchStates();
   setup?.(w);
   w.fixture.setAppearance(prefs);
   let r;
   await act(async () => { r = w.fixture.mount(w.fixture[kind], props); });
   t.after(async () => { try { await act(async () => r.unmount()); } finally { dom.close(); } });
   const count = (id) => w.document.querySelectorAll(`[data-testid="${id}"]`).length;
-  // A message's work is a group, collapsed unless it is the one working: open it to read its rows.
   const open = async () => { for (const b of w.document.querySelectorAll('[data-testid="turn-work-title"][aria-expanded="false"]')) await act(async () => b.click()); };
   return { w, count, open, q: (id) => w.document.querySelector(`[data-testid="${id}"]`) };
 }
 
-// Thought rows are the Grouped/Expanded modes; the rail's settings are in work-rail.test.mjs.
 test("thinking 'latest' opens only the newest thought, not every thought in the turn", async (t) => {
   const two = assistant([thinking("FIRST_THOUGHT"), tool(), thinking("SECOND_THOUGHT")]);
-  const msg = await mount(t, "MessageParts", { message: two, latestThought: true }, { thinking: "latest", toolCalls: "grouped" });
+  const msg = await mount(t, "MessageParts", { message: two, latestThought: true }, { thinking: "latest", foldWork: true });
   assert.equal(msg.count("thought"), 0, "a settled message's work starts collapsed");
   await msg.open();
   const shown = [...msg.w.document.querySelectorAll('[data-testid="thought-text"]')].map((e) => e.textContent);
   assert.deepEqual(shown, ["SECOND_THOUGHT"]);
-  const run = await mount(t, "RunSummary", { messages: steps(3), toolsLive: false, latestThought: true }, { thinking: "latest", toolCalls: "expanded" });
+  const run = await mount(t, "WorkFold", { messages: steps(3), live: false, toolsLive: false, latestThought: true }, { thinking: "latest", foldWork: false });
   assert.equal(run.count("thought"), 3);
   assert.equal(run.count("thought-text"), 1);
   const toggles = run.w.document.querySelectorAll('[data-testid="thought-toggle"]');
@@ -63,13 +61,25 @@ test("thinking 'latest' opens only the newest thought, not every thought in the 
   assert.equal(toggles[0].getAttribute("aria-expanded"), "false");
 });
 
-test("thinking 'latest' opens only the newest turn's settled thought", async (t) => {
+test("thinking 'latest' opens only the newest turn's settled thought, and single-thought folds open in one tap", async (t) => {
   const message = assistant([thinking()]);
-  const opened = async (props, prefs) => { const m = await mount(t, "MessageParts", props, prefs); await m.open(); return m.count("thought-text"); };
-  assert.equal(await opened({ message, latestThought: true }, { thinking: "latest", toolCalls: "grouped" }), 1);
-  assert.equal(await opened({ message, latestThought: false }, { thinking: "latest", toolCalls: "grouped" }), 0);
-  assert.equal(await opened({ message, latestThought: true }, { thinking: "collapsed", toolCalls: "grouped" }), 0);
-  const run = await mount(t, "RunSummary", { messages: steps(1), toolsLive: false, latestThought: true }, { thinking: "latest", toolCalls: "expanded" });
+  // Single-thought fold: starts open only for the newest turn when Thinking -> Latest.
+  const latestNewest = await mount(t, "MessageParts", { message, latestThought: true }, { thinking: "latest", foldWork: true });
+  assert.equal(latestNewest.count("thought-text"), 1, "newest single thought opens directly when Thinking -> Latest");
+  assert.equal(latestNewest.count("thought-toggle"), 0, "no redundant nested Thought toggle inside a single-thought fold");
+
+  const latestOlder = await mount(t, "MessageParts", { message, latestThought: false }, { thinking: "latest", foldWork: true });
+  assert.equal(latestOlder.count("thought-text"), 0, "older turn starts collapsed");
+  await latestOlder.open();
+  assert.equal(latestOlder.count("thought-text"), 1, "one tap opens the thought body directly");
+  assert.equal(latestOlder.count("thought-toggle"), 0, "no double-nested Thought button");
+
+  const collapsed = await mount(t, "MessageParts", { message, latestThought: true }, { thinking: "collapsed", foldWork: true });
+  assert.equal(collapsed.count("thought-text"), 0, "collapsed preference starts closed");
+  await collapsed.open();
+  assert.equal(collapsed.count("thought-text"), 1, "one tap reveals the thought directly");
+
+  const run = await mount(t, "WorkFold", { messages: steps(1), live: false, toolsLive: false, latestThought: true }, { thinking: "latest", foldWork: false });
   assert.equal(run.count("thought-text"), 1);
   const toggle = run.q("thought-toggle");
   await run.w.fixture.act(async () => toggle.click());
@@ -78,28 +88,30 @@ test("thinking 'latest' opens only the newest turn's settled thought", async (t)
 
 test("thinking 'hidden' renders no settled thought and only the shimmer while live", async (t) => {
   const message = assistant([thinking()]);
-  const settled = await mount(t, "MessageParts", { message }, { thinking: "hidden", toolCalls: "grouped" });
+  const settled = await mount(t, "MessageParts", { message }, { thinking: "hidden", foldWork: true });
   assert.equal(settled.count("thought"), 0);
   assert.equal(settled.w.document.querySelectorAll(".my-1").length, 0, "no empty wrapper gap");
-  const live = await mount(t, "MessageParts", { message, isStreaming: true }, { thinking: "hidden", toolCalls: "grouped" });
+  const live = await mount(t, "MessageParts", { message, isStreaming: true }, { thinking: "hidden", foldWork: true });
   assert.equal(live.count("thought-text"), 0);
   assert.match(live.w.document.body.textContent, /Thinking…/);
-  const run = await mount(t, "RunSummary", { messages: steps(1), toolsLive: false }, { thinking: "hidden", toolCalls: "expanded" });
+  const run = await mount(t, "WorkFold", { messages: steps(1), live: false, toolsLive: false }, { thinking: "hidden", foldWork: false });
   assert.equal(run.count("thought"), 0);
-  assert.equal(run.w.document.querySelectorAll("[data-tool]").length, 1, "the calls still show");
+  assert.equal(run.count("tool-row"), 1, "the calls still show");
 });
 
-test("toolCalls 'expanded' opens a settled run and shows every live step", async (t) => {
-  const grouped = await mount(t, "RunSummary", { messages: steps(1), toolsLive: false });
-  assert.equal(grouped.q("run-steps-inline"), null);
-  const settled = await mount(t, "RunSummary", { messages: steps(1), toolsLive: false }, { toolCalls: "expanded" });
-  assert.equal(settled.q("run-summary-toggle").getAttribute("aria-expanded"), "true");
-  assert.ok(settled.q("run-steps-inline"));
-  await settled.w.fixture.act(async () => settled.q("run-summary-toggle").click());
-  assert.equal(settled.q("run-steps-inline"), null, "the header still toggles");
-  // Both modes show every step of a live run; the mode only picks the body.
-  assert.equal((await mount(t, "RunSummary", { messages: steps(4), toolsLive: true })).count("run-step"), 4);
-  assert.equal((await mount(t, "RunSummary", { messages: steps(4), toolsLive: true }, { toolCalls: "expanded" })).count("run-step"), 4);
+test("foldWork toggles between folded runs and direct inline steps", async (t) => {
+  const folded = await mount(t, "WorkFold", { messages: steps(2), live: false, toolsLive: false }, { foldWork: true });
+  assert.equal(folded.q("work-steps") === null, true, "settled run starts collapsed behind header");
+  assert.equal(folded.q("turn-work-title").getAttribute("aria-expanded"), "false");
+  await folded.w.fixture.act(async () => folded.q("turn-work-title").click());
+  assert.equal(folded.q("turn-work-title").getAttribute("aria-expanded"), "true");
+  assert.equal(folded.count("tool-row"), 2);
+  await folded.w.fixture.act(async () => folded.q("turn-work-title").click());
+  assert.equal(folded.q("work-steps") === null, true, "a second tap collapses it again");
+
+  const unfolded = await mount(t, "WorkFold", { messages: steps(2), live: false, toolsLive: false }, { foldWork: false });
+  assert.equal(unfolded.q("turn-work-title") === null, true, "foldWork=false draws no outer work header");
+  assert.equal(unfolded.count("tool-row"), 2, "steps render directly inline");
 });
 
 test("longReplies 'full' never offers a preview on a long assistant reply", async (t) => {
@@ -109,7 +121,6 @@ test("longReplies 'full' never offers a preview on a long assistant reply", asyn
 });
 
 const user = (text) => ({ id: "u1", role: "user", text, parts: [{ kind: "text", text }] });
-// jsdom has no layout: report the folded body as taller than its eight-line box.
 const tallWhenFolded = (w) => Object.defineProperty(w.HTMLElement.prototype, "scrollHeight", {
   configurable: true,
   get() { return this.className.includes("max-h-[8lh]") ? 400 : 0; },
@@ -139,15 +150,15 @@ test("a long user message folds to eight lines behind a chevron, whatever Long r
 
 test("message style 'bubbles' puts agent text in a bubble and threads its work beneath", async (t) => {
   const message = assistant([{ kind: "text", text: "Looking at the retry test first." }, tool()], "Looking at the retry test first.");
-  const plain = await mount(t, "MessageParts", { message }, { messageStyle: "plain", toolCalls: "grouped" });
+  const plain = await mount(t, "MessageParts", { message }, { messageStyle: "plain", foldWork: true });
   assert.equal(plain.w.document.querySelectorAll(".bg-surface-2").length, 0);
-  const chat = await mount(t, "MessageParts", { message }, { messageStyle: "bubbles", toolCalls: "grouped" });
+  const chat = await mount(t, "MessageParts", { message }, { messageStyle: "bubbles", foldWork: true });
   await chat.open();
   const bubble = chat.q("md").closest(".bg-surface-2");
   assert.ok(bubble, "the text sits in a bubble");
-  const call = chat.w.document.querySelector("[data-tool]");
+  const call = chat.w.document.querySelector('[data-testid="tool-row"]');
   assert.ok(call.closest(".border-l"), "the call is threaded, not bubbled");
-  assert.equal(call.closest(".bg-surface-2"), null);
+  assert.equal(call.closest(".bg-surface-2") === null, true);
 });
 
 test("bubbles: tapping an agent bubble reveals its time and model; a second tap hides it", async (t) => {

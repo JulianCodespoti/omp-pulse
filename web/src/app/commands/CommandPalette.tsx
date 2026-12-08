@@ -51,6 +51,9 @@ export interface CommandPaletteProps {
   currentPath?: string | null;
   /** The workspace panels exist only inside a chat. */
   inChat?: boolean;
+  /** The draft composer opens only the selected project's commands. */
+  commandsOnly?: boolean;
+  catalogueNotice?: ReactNode;
 }
 
 const RECENT_SESSIONS = 5;
@@ -99,6 +102,8 @@ export function CommandPalette({
   sessionsLoaded = true,
   currentPath = null,
   inChat = false,
+  commandsOnly = false,
+  catalogueNotice,
 }: CommandPaletteProps): JSX.Element {
   const [drill, setDrill] = useState<OmpCommand | null>(null);
   const [query, setQuery] = useState(initialQuery);
@@ -108,8 +113,9 @@ export function CommandPalette({
   const deferredQuery = useDeferredValue(query);
   const typed = deferredQuery.trim().toLowerCase();
   // A leading "/" asks for commands only, as it does in the composer.
-  const slashOnly = typed.startsWith("/");
-  const q = slashOnly ? typed.slice(1) : typed;
+  const slashQuery = typed.startsWith("/");
+  const slashOnly = commandsOnly || slashQuery;
+  const q = slashQuery ? typed.slice(1) : typed;
 
   useEffect(() => {
     if (!open) {
@@ -145,13 +151,13 @@ export function CommandPalette({
     const filtered = !q
       ? commands
       : indexed.filter(({ lowerName, lowerAliases, lowerDesc, lowerHint, cmd }) => {
-          if (lowerName.includes(q)) return true;
-          if (lowerAliases.some((a) => a.includes(q))) return true;
-          // PARITY-06: also match what the command does, not just its name.
-          if (lowerDesc.includes(q)) return true;
-          if (lowerHint.includes(q)) return true;
-          return cmd.subcommands?.some((s) => s.name.toLowerCase().includes(q) || (s.description && s.description.toLowerCase().includes(q))) ?? false;
-        }).map(({ cmd }) => cmd);
+        if (lowerName.includes(q)) return true;
+        if (lowerAliases.some((a) => a.includes(q))) return true;
+        // PARITY-06: also match what the command does, not just its name.
+        if (lowerDesc.includes(q)) return true;
+        if (lowerHint.includes(q)) return true;
+        return cmd.subcommands?.some((s) => s.name.toLowerCase().includes(q) || (s.description && s.description.toLowerCase().includes(q))) ?? false;
+      }).map(({ cmd }) => cmd);
     // No synthetic rows. /plan and /goal used to be injected here when the
     // catalogue omitted them, but omp omits them because they are TUI-only
     // (`handleTui`, no text `handle`): rpc mode cannot run them, so a tap sent
@@ -233,9 +239,9 @@ export function CommandPalette({
         }
         onOpenChange(v);
       }}
-      title={drill ? `/${drill.name}` : "Search"}
+      title={drill ? `/${drill.name}` : commandsOnly ? "Commands" : "Search"}
       // Subtitle only when it adds something: the drilled command's purpose.
-      description={drill ? displayDescription(drill.description) : undefined}
+      description={drill ? displayDescription(drill.description) : commandsOnly ? "Some commands open a chat. Your draft stays here." : undefined}
       testId="command-palette"
       leading={
         drill ? (
@@ -247,13 +253,13 @@ export function CommandPalette({
       subHeader={
         drill ? undefined : (
           <div className="px-4 pb-1">
-            <SheetSearch value={query} onChange={setQuery} placeholder={inChat ? "Search sessions, panels and commands" : "Search sessions and actions"} />
+            <SheetSearch value={query} onChange={setQuery} placeholder={commandsOnly ? "Search commands" : inChat ? "Search sessions, panels and commands" : "Search sessions and actions"} />
           </div>
         )
       }
     >
       <div onKeyDown={handleKeyDown} className="flex flex-col gap-5">
-        {drill ? (
+        {catalogueNotice ?? (drill ? (
           drill.subcommands && drill.subcommands.length > 0 ? (
             <RowGroup inset="sheet">
               {drill.subcommands.map((sub) => (
@@ -346,7 +352,7 @@ export function CommandPalette({
               </RowGroup>
             ))}
           </>
-        )}
+        ))}
       </div>
     </BottomSheet>
   );

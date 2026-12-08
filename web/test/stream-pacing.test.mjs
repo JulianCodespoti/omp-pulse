@@ -4,51 +4,77 @@ import { createRequire } from "node:module";
 import { resolve } from "node:path";
 
 import {
-  advanceTo, hasStreamed, noteDrawing, noteReceived, noteShown, noteStreamed, resetHandoffs, resetStreamSmoothness, revealBudget, streamSmoothness, takeHandoff,
-  REVEAL_COMMIT_MS, REVEAL_FINISH_CPS, REVEAL_LAG_CEIL_MS, REVEAL_MAX_CPS, REVEAL_MIN_CPS,
+  advanceTo, hasStreamed, noteReceived, noteShown, noteStreamed, resetStreamed, resetStreamSmoothness, revealBudget, streamSmoothness,
+  REVEAL_COMMIT_MS, REVEAL_MIN_STEP,
 } from "../src/domain/stream-pacing.ts";
 import { bundleDomFixture, createDomFixture, root } from "./support/react-dom.mjs";
 
 /** Runs the pacer until nothing is waiting; returns what each step revealed and how long it took. */
-function drain(backlog, finishing = false) {
-  const steps = []; let carry = 0, elapsed = 0;
+function drain(backlog, dt = REVEAL_COMMIT_MS) {
+  const steps = []; let elapsed = 0;
   for (let i = 0; backlog > 0 && i < 400; i++) {
-    const step = revealBudget(backlog, REVEAL_COMMIT_MS, carry, finishing);
-    carry = step.carry; backlog -= step.chars; elapsed += REVEAL_COMMIT_MS; steps.push(step.chars);
+    const chars = revealBudget(backlog, dt);
+    backlog -= chars; elapsed += dt; steps.push(chars);
   }
   assert.equal(backlog, 0, "everything is eventually revealed");
   return { steps, elapsed };
 }
 
-test("a burst is typed at a speed the eye can follow, not dropped in at once", () => {
-  const { steps, elapsed } = drain(213);
-  const fastest = Math.ceil((REVEAL_MAX_CPS * REVEAL_COMMIT_MS) / 1000) + 1;
-  assert.ok(Math.max(...steps) <= fastest, `at most ${fastest} characters per step, saw ${Math.max(...steps)}`);
-  assert.ok(elapsed >= 800 && elapsed <= 1600, `213 characters took ${elapsed} ms`);
+test("each step reveals an eighth of what waits, and never fewer than three characters (Tern's pace)", () => {
+  assert.equal(revealBudget(800, REVEAL_COMMIT_MS), 100);
+  assert.equal(revealBudget(40, REVEAL_COMMIT_MS), 5);
+  assert.equal(revealBudget(10, REVEAL_COMMIT_MS), REVEAL_MIN_STEP);
+  assert.equal(revealBudget(2, REVEAL_COMMIT_MS), 2, "never more than waits");
+  assert.equal(revealBudget(0, 1000), 0, "nothing waiting costs nothing");
 });
 
-test("a trickle still advances at the minimum rate, and nothing waiting costs nothing", () => {
-  const { steps, elapsed } = drain(3);
-  assert.ok(steps.filter(Boolean).length >= 2, "a few characters are not shown in one step");
-  assert.ok(elapsed <= (3 / REVEAL_MIN_CPS) * 1000 + 2 * REVEAL_COMMIT_MS, `took ${elapsed} ms`);
-  assert.deepEqual(revealBudget(0, 1000, 0.9), { chars: 0, carry: 0 });
+test("a burst catches up within about a second, spread over many paints", () => {
+  const { steps, elapsed } = drain(2000);
+  assert.ok(elapsed <= 1500, `2000 characters took ${elapsed} ms`);
+  assert.ok(steps.length >= 15, `over ${steps.length} paints`);
+  assert.ok(steps[0] < 2000 / 4, "not dropped in at once");
 });
 
-test("a long pause reveals the backlog at once instead of replaying it", () => {
-  assert.equal(revealBudget(500, 60_000, 0).chars, 500);
+test("a steady fast model is shown a few hundred milliseconds behind, with no speed cap", () => {
+  // 400 characters a second arriving in 12-character slices every 30 ms.
+  let backlog = 0, worst = 0;
+  for (let t = 0; t < 10_000; t += REVEAL_COMMIT_MS) {
+    backlog += 400 * REVEAL_COMMIT_MS / 1000;
+    backlog -= revealBudget(Math.floor(backlog), REVEAL_COMMIT_MS);
+    worst = Math.max(worst, backlog);
+  }
+  assert.ok(worst / 400 * 1000 < 400, `at most ${Math.round(worst / 400 * 1000)} ms behind`);
 });
 
-test("a fast model is never shown further behind than the lag ceiling", () => {
-  // 900 characters waiting is 3.75 s at the top ordinary speed: the pace must rise.
-  const cps = (revealBudget(900, 1000, 0).chars);
-  assert.ok(cps >= (900 * 1000) / REVEAL_LAG_CEIL_MS - 1, `${cps} characters in a second`);
-  assert.ok(cps > REVEAL_MAX_CPS);
+test("a late step reveals what the missed steps would have, so a dropped frame does not slow the reveal", () => {
+  const late = revealBudget(800, REVEAL_COMMIT_MS * 3);
+  let backlog = 800;
+  for (let i = 0; i < 3; i++) backlog -= revealBudget(backlog, REVEAL_COMMIT_MS);
+  assert.ok(Math.abs(late - (800 - backlog)) <= 3, `${late} vs ${800 - backlog}`);
+  assert.equal(revealBudget(500, 60_000), 500, "a long pause reveals the backlog at once instead of replaying it");
 });
 
-test("a finished reply is drained at the finish speed or better, and faster than a live one", () => {
-  const live = drain(240), done = drain(240, true);
-  assert.ok(done.elapsed <= (240 / REVEAL_FINISH_CPS) * 1000 + 2 * REVEAL_COMMIT_MS, `finished in ${done.elapsed} ms`);
-  assert.ok(done.elapsed < live.elapsed);
+test("a link's destination, a formula and a table row are revealed whole", () => {
+  const link = "See [the docs](https://example.com/a/long/path) for more.";
+  const inDest = link.indexOf("example");
+  assert.equal(advanceTo(link, 0, inDest), link.indexOf(")") + 1, "the destination is never half drawn");
+  const open = "See [the docs](https://exam";
+  assert.equal(advanceTo(open, 0, open.length), open.indexOf("]"), "an unfinished destination waits, its text at the `]`");
+  assert.equal(advanceTo(open, open.indexOf("]"), 5), open.indexOf("]"), "no progress until it arrives");
+
+  const maths = "Energy: $$E = mc^2$$ holds.";
+  assert.equal(advanceTo(maths, 0, maths.indexOf("mc")), maths.lastIndexOf("$$") + 2);
+  const openMaths = "Energy: $$E = mc";
+  assert.equal(advanceTo(openMaths, 0, openMaths.length), openMaths.indexOf("$$"));
+
+  const table = "Intro\n\n| a | b |\n|---|---|\n| 1 | 2 |\n";
+  const row = table.indexOf("| 1");
+  assert.equal(advanceTo(table, row, 3), table.length, "a row appears in one step");
+  const halfRow = "| a | b |\n|---|---|\n| 1 |";
+  assert.equal(advanceTo(halfRow, halfRow.lastIndexOf("\n") + 1, 2), halfRow.lastIndexOf("\n") + 1, "a half row waits");
+
+  const prose = "Plain prose with (parentheses] and a price of $5.";
+  for (let i = 1; i <= prose.length; i++) assert.equal(advanceTo(prose, 0, i), i, "ordinary text is not held");
 });
 
 test("a reveal never ends inside an emoji, a flag or an accented letter", () => {
@@ -62,21 +88,6 @@ test("a reveal never ends inside an emoji, a flag or an accented letter", () => 
     from = next;
   }
   assert.equal(advanceTo(text, 0, 10_000), text.length);
-});
-
-test("a saved row continues what the live row had drawn, wherever the live row is in its own life, and only if it is the same text", () => {
-  resetHandoffs();
-  // Drawn as it went, not left behind at unmount: the saved row renders before the live row's cleanup runs.
-  noteDrawing("Hello, world! And more", 10, 1_000);
-  assert.equal(takeHandoff("Something else entirely", 1_100), 0, "a different reply does not take it");
-  assert.equal(takeHandoff("Hello, world!", 1_200), 10);
-  assert.equal(takeHandoff("Hello, world!", 1_300), 10, "a row remounted mid-reveal finds the same place again");
-  noteDrawing("Hello, world! And more", 14, 1_400);
-  assert.equal(takeHandoff("Hello, world! And more", 1_500), 14, "follows the reveal as it advances");
-  assert.equal(takeHandoff("Hello, world! And more", 3_000), 0, "a live row that drew long ago is not continued");
-  noteDrawing("Hello, world!", 13, 4_000);
-  assert.equal(takeHandoff("Hello, world!", 4_100), 0, "nothing left to reveal");
-  resetHandoffs();
 });
 
 test("smoothness reports the gap between paints and the lag behind arrival, ignoring provider stalls", () => {
@@ -98,8 +109,9 @@ const code = await bundleDomFixture(`
 import { createElement as h, act } from ${JSON.stringify(require.resolve("react"))};
 import { createRoot } from ${JSON.stringify(require.resolve("react-dom/client"))};
 import { useRevealedText } from ${JSON.stringify(resolve(root, "web/src/app/parts/use-revealed-text.ts"))};
-function Probe({ text, live, arrival }) { const r = useRevealedText(text, live, arrival); return h("p", { id: "out", "data-active": String(r.active) }, r.text); }
-window.fixture = { act, Probe, h, createRoot };
+import { hasStreamed } from ${JSON.stringify(resolve(root, "web/src/domain/stream-pacing.ts"))};
+function Probe({ text, live, paced }) { const r = useRevealedText(text, live, paced); return h("p", { id: "out", "data-active": String(r.active) }, r.text); }
+window.fixture = { act, Probe, h, createRoot, hasStreamed };
 `);
 
 async function probe(t) {
@@ -112,12 +124,14 @@ async function probe(t) {
   t.after(async () => { if (mounted) await act(async () => reactRoot.unmount()); dom.close(); });
   let clock = 1_000;
   return {
-    show: (text, live = true, arrival = false) => act(async () => reactRoot.render(h(Probe, { text, live, arrival }))),
+    show: (text, live = true, paced = true) => act(async () => reactRoot.render(h(Probe, { text, live, paced }))),
     unmount: async () => { await act(async () => reactRoot.unmount()); mounted = false; },
-    remount: async (text, live, arrival = false) => {
-      reactRoot = createRoot(w.document.getElementById("root")); mounted = true;
-      await act(async () => reactRoot.render(h(Probe, { text, live, arrival })));
-    },
+    hide: () => act(async () => {
+      Object.defineProperty(w.document, "visibilityState", { configurable: true, get: () => "hidden" });
+      w.document.dispatchEvent(new w.Event("visibilitychange"));
+    }),
+    /** The page's own copy of the pacing module: the fixture is bundled separately. */
+    hasStreamed: text => w.fixture.hasStreamed(text),
     out: () => w.document.getElementById("out").textContent,
     active: () => w.document.getElementById("out").getAttribute("data-active") === "true",
     /** Run every pending frame with the clock advanced by `ms`. */
@@ -146,141 +160,69 @@ test("live text arrives whole but is drawn a little at a time, then completes", 
     await p.tick(REVEAL_COMMIT_MS);
     const now = p.out().length;
     assert.ok(now >= previous, "never goes backwards");
-    assert.ok(now - previous <= 9, "a burst is not painted in one frame");
+    assert.ok(now - previous <= Math.max(REVEAL_MIN_STEP, Math.ceil((full.length - previous) / 8)) + 4, "a burst is not painted in one frame");
     if (now > previous) paints++;
     previous = now;
   }
   assert.equal(p.out(), full);
-  assert.ok(paints >= 8, `spread over ${paints} paints`);
+  assert.ok(paints >= 6, `spread over ${paints} paints`);
   await p.tick(REVEAL_COMMIT_MS);
   assert.equal(p.pending(), 0, "the frame loop stops once caught up");
 });
 
-test("a reply that settles with text waiting keeps typing it out instead of snapping", async t => {
+test("a reply that stops streaming shows whole at once, as Tern's does", async t => {
   const p = await probe(t);
   const full = "Hello, world — this arrived in one burst of text, then the turn ended.";
   await p.show("Hello", true);
   await p.show(full, true);
-  await p.tick(REVEAL_COMMIT_MS); await p.tick(REVEAL_COMMIT_MS);
-  const before = p.out().length;
-  assert.ok(before < full.length);
-  await p.show(full, false);
-  assert.ok(p.out().length < full.length, "settling does not dump what is left");
-  assert.equal(p.active(), true, "still revealing, so the markdown treats it as live");
-  await p.untilFull(full);
-  assert.equal(p.out(), full);
   await p.tick(REVEAL_COMMIT_MS);
+  assert.ok(p.out().length < full.length);
+  await p.show(full, false);
+  assert.equal(p.out(), full, "nothing is left to type after the end");
   assert.equal(p.active(), false);
-  assert.equal(p.pending(), 0);
+  assert.equal(p.pending(), 0, "and the frame loop is gone");
 });
 
-test("the saved row that replaces the live one carries on from where the live one stopped", async t => {
-  resetHandoffs();
-  const p = await probe(t);
-  const full = "Hello, world — this arrived in one burst of text, then the row was replaced.";
-  await p.show("Hello", true);
-  await p.show(full, true);
-  await p.tick(REVEAL_COMMIT_MS); await p.tick(REVEAL_COMMIT_MS);
-  const drawn = p.out();
-  assert.ok(drawn.length < full.length);
-  await p.unmount();
-  await p.remount(full, false);
-  assert.equal(p.out(), drawn, "the new row starts where the old one stopped");
-  assert.equal(p.active(), true);
-  await p.untilFull(full);
-  assert.equal(p.out(), full);
-  resetHandoffs();
-});
-
-test("a reply that is not live is drawn in full, and going live starts from its end", async t => {
-  resetHandoffs();
+test("a reply that is not live is drawn in full, and going live paces only what comes after", async t => {
   const p = await probe(t);
   await p.show("settled text", false);
   assert.equal(p.out(), "settled text");
   await p.show("settled text, then more", true);
   assert.equal(p.out(), "settled text", "only what arrives after going live is paced");
-  await p.show("settled text, then more", false);
-  assert.ok(p.out().length < "settled text, then more".length || p.out() === "settled text, then more");
   await p.untilFull("settled text, then more");
   assert.equal(p.out(), "settled text, then more");
 });
 
+test("unpaced (Instant and the other modes) draws what arrives, and still records the stream for the saved row", async t => {
+  const p = await probe(t);
+  const full = "The first test imports json inside its own function.";
+  await p.show("The first", true, false);
+  await p.show(full, true, false);
+  assert.equal(p.out(), full);
+  assert.equal(p.active(), false);
+  assert.equal(p.pending(), 0);
+  assert.equal(p.hasStreamed(full), true, "the saved row will not play an entrance");
+});
+
 test("what streamed here is remembered briefly, by how it begins", () => {
-  resetHandoffs();
+  resetStreamed();
   noteStreamed("Now checking the date.", 1_000);
   assert.equal(hasStreamed("Now checking the date. And then some more.", 2_000), true, "the saved copy continues it");
   assert.equal(hasStreamed("Now checking the time.", 2_000), false, "another reply is not it");
   assert.equal(hasStreamed("Now checking the date.", 20_000), false, "and it is forgotten");
   noteStreamed("short", 1_000);
   assert.equal(hasStreamed("short", 1_100), false, "too short to matter");
-  resetHandoffs();
+  resetStreamed();
 });
 
-test("a reply that arrives whole is typed out quickly instead of dropped in", async t => {
-  resetHandoffs();
+test("a hidden page shows everything at once: its frames do not run", async t => {
   const p = await probe(t);
-  const full = "The library tests pass, but the binary tests failed. Checking why.";
-  await p.show(full, false, true);
-  assert.ok(p.out().length < full.length, "not painted on arrival");
-  assert.equal(p.active(), true);
-  let previous = p.out().length, paints = 0, frames = 0;
-  while (p.out().length < full.length && frames < 60) {
-    await p.tick(REVEAL_COMMIT_MS);
-    frames++;
-    assert.ok(p.out().length >= previous, "never goes backwards");
-    if (p.out().length > previous) paints++;
-    previous = p.out().length;
-  }
-  assert.equal(p.out(), full);
-  assert.ok(paints >= 3, `typed over ${paints} paints, not one`);
-  assert.ok(frames * REVEAL_COMMIT_MS <= 700, `done within 700 ms, took ${frames * REVEAL_COMMIT_MS}`);
-  await p.tick(REVEAL_COMMIT_MS);
-  assert.equal(p.active(), false);
-  resetHandoffs();
-});
-
-test("a row told it is arriving only after it mounted (the transcript works that out in a layout effect) is still typed, never seen whole", async t => {
-  resetHandoffs();
-  const p = await probe(t);
-  const full = "The library tests pass, but the binary tests failed. Checking why.";
-  await p.show(full, false, false);
-  assert.equal(p.out(), full, "mounted as an ordinary row");
-  await p.show(full, false, true);
-  assert.ok(p.out().length < full.length, "the arrival turns it into a reveal before it can paint whole");
-  await p.untilFull(full);
-  await p.tick(REVEAL_COMMIT_MS);
-  assert.equal(p.active(), false);
-  // Going away and coming back as an arrival again is not a second reveal.
-  await p.show(full, false, false);
-  await p.show(full, false, true);
-  assert.equal(p.out(), full, "one reveal per row");
-  resetHandoffs();
-});
-
-test("a reply that already streamed here is not typed a second time when its saved row arrives", async t => {
-  resetHandoffs();
-  const p = await probe(t);
-  const full = "The first test imports json inside its own function; mine needs the same.";
-  await p.show("The first test imports json", true);
+  const full = "Hello, world — this arrived in one burst while the page was hidden.";
+  await p.show("Hello", true);
   await p.show(full, true);
-  await p.untilFull(full);
-  await p.tick(REVEAL_COMMIT_MS);
-  await p.unmount();
-  await p.remount(full, false, true);
-  assert.equal(p.out(), full, "the saved row shows what the live row already showed");
-  assert.equal(p.active(), false);
-  resetHandoffs();
-});
-
-test("a short reply, or a row that is not an arrival, is shown at once", async t => {
-  resetHandoffs();
-  const short = await probe(t);
-  await short.show("Done.", false, true);
-  assert.equal(short.out(), "Done.");
-  const history = await probe(t);
-  await history.show("A reply that was already in the history when the chat opened.", false, false);
-  assert.equal(history.out(), "A reply that was already in the history when the chat opened.");
-  assert.equal(history.active(), false);
+  assert.ok(p.out().length < full.length);
+  await p.hide();
+  assert.equal(p.out(), full);
 });
 
 test("incoming text chunks do not cancel and re-register an active reveal rAF loop", async t => {

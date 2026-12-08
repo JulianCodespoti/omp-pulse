@@ -30,7 +30,7 @@ test('the desktop bridge only accepts the exact session-only slash commands', ()
   }
 });
 
-async function fixture(t, configure = () => { }) {
+async function fixture(t, configure = () => { }, loadSpeed) {
   const root = await mkdtemp(join(tmpdir(), 'pulse-owner-lifecycle-'));
   const previousSocket = globalThis.WebSocket;
   const previousSetTimeout = globalThis.setTimeout;
@@ -278,7 +278,7 @@ async function fixture(t, configure = () => { }) {
     sendUserMessage() { throw new Error('bypasses normal prompt processing'); },
   };
   configure({ api, context, owner, commandSubscribers });
-  install(api);
+  install(api, undefined, loadSpeed);
   const emit = (type, event = {}) => handlers.get(type)?.({ type, ...event }, context);
   t.after(async () => {
     await emit('session_shutdown');
@@ -1691,6 +1691,33 @@ test('desktop speed tier preserves ultrafast and does not invent an unavailable 
   assert.equal(await tier(), 'fast');
   f.owner.isFastModeEnabled = () => false;
   assert.equal(await tier(), 'off');
+});
+
+test('desktop changes the current model speed and refuses a stale model choice', async (t) => {
+  const f = await fixture(t, undefined, async () => ({
+    serviceTierFamily: () => 'openai',
+    supportedModelSpeeds: () => ['std', 'fast', 'slow', 'ultrafast'],
+    realizesServiceTierSetting: (tier) => tier === 'scale',
+  }));
+  f.setModel({ provider: 'fixture', id: 'current', serviceTiers: ['scale', 'auto'] });
+  const tiers = { google: 'flex' };
+  const writes = [];
+  Object.assign(f.owner, {
+    serviceTierByFamily: tiers,
+    isFastModeActive: () => tiers.openai === 'priority' || tiers.openai === 'ultrafast',
+    setModelSpeed(speed) { writes.push(speed); tiers.openai = speed === 'fast' ? 'priority' : 'ultrafast'; return true; },
+    setServiceTierFamily(family, tier) { tiers[family] = tier; },
+  });
+  const read = async () => (await (await f.request('get_state')).json()).data.modelSpeed;
+  const choose = (params) => f.request('set_model_speed', { provider: 'fixture', modelId: 'current', ...params });
+  assert.deepEqual((await read()).choices, ['std', 'fast', 'slow', 'ultrafast', 'scale']);
+  assert.equal((await choose({ modelId: 'stale', speed: 'ultrafast' })).status, 400);
+  assert.deepEqual(writes, []);
+  assert.equal((await (await choose({ speed: 'ultrafast' })).json()).data.modelSpeed.active, 'ultrafast');
+  assert.equal((await (await choose({ speed: 'scale' })).json()).data.modelSpeed.active, 'scale');
+  assert.deepEqual(tiers, { google: 'flex', openai: 'scale' });
+  delete f.owner.setServiceTierFamily;
+  assert.deepEqual((await read()).choices, ['std', 'fast', 'slow', 'ultrafast']);
 });
 
 test('assistant message_update streams one snapshot then compact deltas, gates on watch, and resyncs on request', async (t) => {

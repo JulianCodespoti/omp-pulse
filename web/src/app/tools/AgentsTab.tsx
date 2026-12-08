@@ -21,7 +21,7 @@ import {
   stateFromStatus,
   type DerivedAgent,
 } from "@/domain/agents-from-transcript";
-import { selectActivity, selectSessionTurn } from "@/runtime/omp-store";
+import { selectActiveAgentCount, selectActivity, selectSessionTurn } from "@/runtime/omp-store";
 import { useStoreValue } from "@/app/store-hooks";
 import { desktopAgentsFromSnapshot, type DesktopAgent } from "@/domain/desktop-agents";
 import { agentOutcome, type AgentOutcome } from "@/domain/agent-outcome";
@@ -174,6 +174,7 @@ function AgentsPanel({
   const messages = useStoreValue(store, (s) => s.messages);
   const liveAgents = useStoreValue(store, (s) => s.liveAgents);
   const settledAgents = useStoreValue(store, (s) => s.settledAgents);
+  const liveCount = useStoreValue(store, (s) => selectActiveAgentCount(s, sessionPath ?? ""));
   const turnLive = useStoreValue(store, (s) => selectSessionTurn(s, sessionPath ?? "") === "running");
   // The turn's start only matters while it runs.
   const turnStartedAt = useStoreValue(store, (s) => selectSessionTurn(s, sessionPath ?? "") === "running"
@@ -713,13 +714,21 @@ function AgentsPanel({
     leave();
   };
 
+  const recordedState = useCallback((agent: DerivedAgent) => {
+    const outcome = agent.agentId ? outcomes[agent.agentId] : undefined;
+    if (outcome) return outcome;
+    // A transcript spawn cannot stand in for a live row once the owner
+    // has reported a count. Keep the history, without inventing activity.
+    return agent.state === "running" && liveCount !== null ? "recorded" : derivedAgentState(agent.state);
+  }, [outcomes, liveCount]);
+
   const derivedRows = useMemo(
     () => runningAgentsFirst(
       derived,
-      (agent) => (agent.agentId ? outcomes[agent.agentId] : undefined) ?? derivedAgentState(agent.state),
+      recordedState,
       (agent) => agent.startedAt?.getTime(),
     ),
-    [derived, outcomes],
+    [derived, recordedState],
   );
   const rpcRows = useMemo(
     () => runningAgentsFirst(
@@ -960,7 +969,7 @@ function AgentsPanel({
     ? activeConversation.source === "desktop"
       ? desktopAgentState((currentAgent as DesktopAgent).status)
       : activeConversation.source === "file"
-        ? outcomes[activeConversation.id] ?? derivedAgentState((currentAgent as DerivedAgent).state)
+        ? recordedState(currentAgent as DerivedAgent)
         : agentStateFromStatus((currentAgent as AgentRow).status)
     : null;
 

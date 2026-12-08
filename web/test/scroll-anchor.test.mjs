@@ -74,22 +74,25 @@ test('collapsing keeps the row in place too',async t=>{
   assert.equal(f.top(),100);
 });
 
-test('at the end the toggle is left to following',async t=>{
+test('at the end toggling a disclosure releases follow and keeps the trigger pinned under the thumb',async t=>{
   const f=await conversation(t,{scrollTop:1399});
   assert.equal(f.viewport().isFollowing(),true);
+  const before=f.top();
   f.w.onToggle=()=>f.layoutGrowsAbove(120,10);
   await f.act(async()=>{f.row.click();await f.frames(100)});
-  assert.equal(f.scroller.scrollTop,1399,'no reader correction while following owns the end');
+  assert.equal(f.viewport().isFollowing(),false,'follow released so expanding opens downward instead of flinging the button up');
+  assert.equal(f.top(),before,'tapped button stays pinned at the same viewport offset');
 });
 
-test('within 70 px of the end a reader who is not following is left alone too',async t=>{
+test('within 70 px of the end toggling a disclosure also keeps the trigger pinned under the thumb',async t=>{
   const f=await conversation(t,{scrollTop:1399});
   await f.scrollUp();
   assert.equal(f.viewport().isFollowing(),false);
   assert.equal(f.viewport().distanceFromBottom(),1);
+  const before=f.top();
   f.w.onToggle=()=>f.layoutGrowsAbove(120,10);
   await f.act(async()=>{f.row.click();await f.frames(100)});
-  assert.equal(f.scroller.scrollTop,1399,'the end is a flick away: no hold');
+  assert.equal(f.top(),before,'tapped button stays pinned even near the bottom');
 });
 
 test('the reader scrolling takes the position back from the hold',async t=>{

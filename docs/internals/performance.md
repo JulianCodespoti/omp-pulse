@@ -224,13 +224,18 @@ chain is unchanged.
 **Paced reveal on the phone.** Providers deliver text in bursts (Muse Spark
 sent a 213-character answer in about 200 ms after 1.7 s of silence), so painting
 on arrival reads as lumps, and a pacer that only drains quickly reads as a fast
-fade-in. `web/src/domain/stream-pacing.ts` reveals at the rate that clears the
-backlog in `REVEAL_TAU_MS` (450 ms), clamped to 80 to 240 characters per second,
-raised so the display is never more than `REVEAL_LAG_CEIL_MS` (1.5 s) behind, and
-to `REVEAL_FINISH_CPS` (360) once the turn has ended. A reply that settles with
-text waiting keeps typing it out, and the saved row that replaces the live row
-continues from where the live one stopped (`leaveHandoff`/`takeHandoff`)
-instead of snapping. Appearance → Streaming → Instant turns it off, and a
+fade-in. `web/src/domain/stream-pacing.ts` uses Tern's pacer: every
+`REVEAL_COMMIT_MS` (33 ms) step reveals an eighth of what waits, at least
+`REVEAL_MIN_STEP` (3) characters, so a burst drains within about a second and a
+steady stream is shown a few hundred milliseconds behind. A link's destination,
+a `$$` formula and a table row are revealed whole. The previous pacer capped
+the speed at 240 characters per second, below what current models produce: on
+a long reply the backlog climbed to its 1.5 s lag ceiling, and after the turn
+ended it typed the last second out and handed its place to the saved row
+through a table of drawings. Measured with `scripts/measure-stream.mjs` (6x CPU
+slowdown), median lag fell from about 1050 ms to a few hundred and the second
+of typing after the end is gone. A reply now shows whole the moment it stops
+streaming. Appearance → Streaming → Instant turns it off, and a
 hidden page or reduced motion shows everything at once. Settings → Diagnostics
 → Technical details shows the measured lag and paint gap ("Reply streaming").
 

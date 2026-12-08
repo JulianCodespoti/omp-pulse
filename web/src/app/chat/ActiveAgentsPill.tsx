@@ -1,16 +1,10 @@
 import { ChevronRightIcon, CircleAlertIcon } from "lucide-react";
-import { memo, useEffect, useMemo, useState, type JSX } from "react";
+import { memo, type JSX } from "react";
 
 import { cn } from "@/lib/utils";
-import {
-  selectActiveAgentCount,
-  selectActivity,
-  selectSessionTurn,
-  type OmpStoreApi,
-} from "../../runtime/omp-store";
+import type { OmpStoreApi } from "../../runtime/omp-store";
 import { runningAgentsText } from "../session-format";
-import { useStoreValue } from "../store-hooks";
-import { agentCounts } from "../tools/agent-status";
+import { useRunningAgents } from "./session-tracking";
 import { StatusRing } from "../ui/Status";
 
 export interface ActiveAgentsPillProps {
@@ -33,40 +27,8 @@ export const ActiveAgentsPill = memo(function ActiveAgentsPill({
   sessionPath,
   onOpenAgents,
 }: ActiveAgentsPillProps): JSX.Element | null {
-  const path = sessionPath ?? "";
-  const activeAgentCount = useStoreValue(store, (s) => selectActiveAgentCount(s, path));
-  const liveAgents = useStoreValue(store, (s) => s.liveAgents);
-  const messages = useStoreValue(store, (s) => s.messages);
-  const settledAgents = useStoreValue(store, (s) => s.settledAgents);
-  const working = useStoreValue(store, (s) => selectSessionTurn(s, path) === "running");
-  const turnStartedAt = useStoreValue(store, (s) =>
-    selectSessionTurn(s, path) === "running" ? selectActivity(s, path)?.turnStartedAt : undefined,
-  );
-  const [clock, setClock] = useState(0);
-  const derived = useMemo(
-    () =>
-      path
-        ? agentCounts(liveAgents, messages, {
-          live: working,
-          turnStartedAt,
-          now: Math.max(Date.now(), clock),
-          settled: settledAgents,
-        })
-        : { working: 0, needsYou: 0 },
-    [path, liveAgents, messages, working, turnStartedAt, settledAgents, clock],
-  );
-  useEffect(() => {
-    if (derived.recheckAt === undefined) return;
-    const timer = window.setTimeout(
-      () => setClock(Date.now()),
-      Math.max(0, derived.recheckAt - Date.now()) + 1,
-    );
-    return () => window.clearTimeout(timer);
-  }, [derived.recheckAt]);
-
-  const running = Math.max(activeAgentCount, derived.working);
-  const needsYou = derived.needsYou;
-  if (!path || (running === 0 && needsYou === 0)) return null;
+  const { working: running, needsYou } = useRunningAgents(store, sessionPath);
+  if (running === 0 && needsYou === 0) return null;
 
   const runningLabel = runningAgentsText(running);
   const needsLabel = needsYou > 0 ? `${needsYou} ${needsYou === 1 ? "agent needs" : "agents need"} you` : null;
