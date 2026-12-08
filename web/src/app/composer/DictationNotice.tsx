@@ -25,8 +25,8 @@ export function DictationNotice({ dictation, message, onDismiss, onRetry, classN
   const retry = onRetry ?? (() => dictation.retry());
   const bridge = getOmpLocal();
   const action = dictation.status === "denied"
-    ? typeof bridge?.openAppSettings === "function"
-      ? { label: "Microphone settings", icon: SettingsIcon, onClick: () => bridge.openAppSettings?.() }
+    ? bridge
+      ? { label: "Microphone settings", icon: SettingsIcon, onClick: () => bridge.openAppSettings() }
       : { label: "Microphone help", icon: CircleHelpIcon, onClick: () => setHelp("microphone") }
     : needsSpeechSetup ? { label: "Set up dictation", icon: DownloadIcon, onClick: () => setHelp("speech") }
       : dictation.canRetry && daemonErrorCause(raw ?? message) === "connection" ? { label: "Retry", icon: RotateCwIcon, onClick: retry }

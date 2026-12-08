@@ -43,8 +43,8 @@ async function fixture(t, kind, part, options = {}) {
   let mounted;
   await act(async () => { mounted = w.fixture.mount(kind, part, options); });
   t.after(async () => { try { await act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
-  // The row opens the call's ToolSheet (portalled, mounted on first tap).
-  const sheet = () => w.document.querySelector('[data-testid="tool-sheet"]');
+  // The row expands the call's ToolDetail inline beneath itself on tap.
+  const sheet = () => w.document.querySelector('[data-testid="work-step-detail"]');
   const panel = () => sheet() ?? w.document.getElementById('root');
   const row = () => w.document.querySelector('[data-testid="tool-row"]');
   return {
@@ -267,8 +267,8 @@ test('tool typography preserves rem font sizes through class merging', async t =
   const meta = css.match(/\.text-meta\s*\{([^}]+)\}/)?.[1];
   const mono = css.match(/\.text-code\s*\{([^}]+)\}/)?.[1];
   assert.ok(meta && mono, 'both utilities are generated from the actual app stylesheet');
-  assert.match(meta, /font-size:\s*0\.8125rem;/);
-  assert.match(meta, /line-height:\s*var\(--tw-leading,\s*1\.125rem\);/);
+  assert.match(meta, /font-size:\s*0\.75rem;/);
+  assert.match(meta, /line-height:\s*var\(--tw-leading,\s*1rem\);/);
   // Code size (Appearance) scales the rem base; it never becomes px.
   assert.match(mono, /font-size:\s*calc\(0\.75rem \* var\(--code-scale, 1\)\);/);
   assert.match(mono, /line-height:\s*var\(--tw-leading,\s*calc\(1\.125rem \* var\(--code-scale, 1\)\)\);/);

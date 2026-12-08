@@ -149,9 +149,13 @@ try {
   // Bare /compact asks for a style before it runs. Auto preserves omp's
   // configured choice, without pinning this fixture to a particular method.
   const sheet = "[data-testid='compact-sheet'][data-open]";
-  const style = await page.waitForSelector(`${sheet} [data-testid='compact-style']`, { visible: true, timeout: 15000 });
+  await page.waitForSelector(`${sheet} [data-testid='compact-style']`, { visible: true, timeout: 15000 });
   check("/compact opens the compaction style sheet", true);
-  check("Auto can be selected", (await style.select("auto")).includes("auto"));
+  await page.click(`${sheet} [data-testid='compact-style']`);
+  const autoItem = await page.waitForSelector("[data-testid='compact-style-auto']", { visible: true, timeout: 5000 });
+  await autoItem.click();
+  const chosenText = await page.$eval(`${sheet} [data-testid='compact-style']`, (el) => (el.textContent || "").trim());
+  check("Auto can be selected", /auto/i.test(chosenText), `got ${JSON.stringify(chosenText)}`);
   await page.locator(`${sheet} ::-p-aria([name="Compact"][role="button"])`).setTimeout(5000).click();
 
   // A running pill or isCompacting flag alone could still end in failure.

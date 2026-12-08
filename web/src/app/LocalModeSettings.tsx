@@ -15,7 +15,6 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { startVisibleInterval } from "@/runtime/visible-interval";
 
@@ -35,7 +34,7 @@ import type {
   OmpLocalBridge,
 } from "../platform/local-mode";
 import { Notice } from "./ui/Notice";
-import { Row, RowGroup } from "./ui/Row";
+import { Row, RowGroup, SwitchRow } from "./ui/Row";
 import { Segmented } from "./ui/Segmented";
 import { ConfirmSheet } from "./ui/Sheet";
 import { StatusDot, StatusRing } from "./ui/Status";
@@ -91,12 +90,10 @@ export function useLocalMode(onConnect: () => void): LocalRuntime | null {
         lastState = rawState;
         setState(parseLocalState(rawState));
       }
-      if (typeof bridge.access === "function") {
-        const rawAccess = bridge.access();
-        if (rawAccess !== lastAccess) {
-          lastAccess = rawAccess;
-          setAccess(parseLocalAccess(rawAccess));
-        }
+      const rawAccess = bridge.access();
+      if (rawAccess !== lastAccess) {
+        lastAccess = rawAccess;
+        setAccess(parseLocalAccess(rawAccess));
       }
     };
     poll();
@@ -291,39 +288,28 @@ const ACCESS_ROWS: readonly { kind: LocalAccessKind; label: string; hint: string
 /** Settings › Phone access: what the on-phone agent may touch. */
 export function PhoneAccessSettings({ local }: { local: LocalRuntime }): JSX.Element {
   const { bridge, state } = local;
-  // Older shells have no switch: they always gave the agent its phone tools.
-  const canToggle = typeof bridge.setPhoneTools === "function" && typeof state.phoneTools === "boolean";
   const phoneTools = state.phoneTools !== false;
   const reach = phoneTools
     ? "The agent can read your files, install apps (you confirm each one) and use other apps for you."
     : "With phone tools off, the agent can only use your files.";
   return (
     <div className="flex flex-col gap-6">
-      {canToggle ? (
-        <RowGroup
-          inset
-          title="Agent"
-          footer={`${reach} Phone tools use your phone\u2019s apps, screen and files through the android command, and apply to new chats.`}
-        >
-          <Row
-            leading={<SmartphoneIcon />}
-            title="Phone tools for the agent"
-            testId="phone-tools"
-            trailing={
-              <span className="-mr-1 flex size-12 shrink-0 items-center justify-center">
-                <Switch
-                  checked={phoneTools}
-                  onCheckedChange={(checked) => {
-                    bridge.setPhoneTools?.(checked);
-                    local.refresh();
-                  }}
-                  aria-label="Phone tools for the agent"
-                />
-              </span>
-            }
-          />
-        </RowGroup>
-      ) : null}
+      <RowGroup
+        inset
+        title="Agent"
+        footer={`${reach} Phone tools use your phone\u2019s apps, screen and files through the android command, and apply to new chats.`}
+      >
+        <SwitchRow
+          leading={<SmartphoneIcon />}
+          title="Phone tools for the agent"
+          testId="phone-tools"
+          checked={phoneTools}
+          onCheckedChange={(checked) => {
+            bridge.setPhoneTools(checked);
+            local.refresh();
+          }}
+        />
+      </RowGroup>
       <RowGroup
         inset
         title="Android permissions"
@@ -349,8 +335,8 @@ export function PhoneAccessSettings({ local }: { local: LocalRuntime }): JSX.Ele
             onClick={!local.access?.[row.kind] ? () => bridge.grant(row.kind) : undefined}
           />
         ))}
-        {!local.access?.accessibility && typeof bridge.openAppSettings === "function" ? (
-          <Row leading={<SettingsIcon />} title="Open app settings" chevron onClick={() => bridge.openAppSettings?.()} />
+        {!local.access?.accessibility ? (
+          <Row leading={<SettingsIcon />} title="Open app settings" chevron onClick={() => bridge.openAppSettings()} />
         ) : null}
       </RowGroup>
     </div>

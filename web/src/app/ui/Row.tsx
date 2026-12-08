@@ -1,6 +1,7 @@
 import { ChevronRightIcon } from "lucide-react";
 import type { JSX, MouseEvent, ReactNode } from "react";
 
+import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 
 type RowOwnProps = {
@@ -41,8 +42,8 @@ export function RowTile({
   return (
     <span
       className={cn(
-        "flex shrink-0 items-center justify-center rounded-md border border-hairline",
-        size === "md" ? "size-9" : "size-8 [&_svg:not([class*='size-'])]:size-4",
+        "flex shrink-0 items-center justify-center rounded-md border border-border-subtle",
+        size === "md" ? "size-8 [&_svg:not([class*='size-'])]:size-4" : "size-7 [&_svg:not([class*='size-'])]:size-3.5",
         tone === "page" ? "bg-surface-2" : "bg-surface-3/70",
         className,
       )}
@@ -93,10 +94,10 @@ export function Row({
           className={cn(
             "flex shrink-0 items-center justify-center",
             leadingSize === "tile"
-              ? "size-9 self-center"
+              ? "size-8 self-center"
               : leadingSize === "sm-tile"
-                ? "size-8 self-center"
-                : cn("size-5 [&_svg:not([class*='size-'])]:size-5", subtitle ? "mt-2.5 self-start" : "self-center"),
+                ? "size-7 self-center"
+                : cn("size-[18px] [&_svg:not([class*='size-'])]:size-[18px]", subtitle ? "mt-2.5 self-start" : "self-center"),
             destructive ? "text-danger" : "text-muted-foreground",
           )}
         >
@@ -106,8 +107,8 @@ export function Row({
       <span
         data-slot="row-body"
         className={cn(
-          "flex min-w-0 flex-1 items-center gap-3 self-stretch border-hairline py-2.5 pr-4",
-          subtitle ? "min-h-14" : "min-h-12",
+          "flex min-w-0 flex-1 items-center gap-3 self-stretch border-border-subtle py-2 pr-3.5",
+          subtitle ? "min-h-[50px] py-2.5" : "min-h-[44px]",
         )}
       >
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -134,7 +135,7 @@ export function Row({
           </span>
         ) : null}
         {chevron ? (
-          <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-tertiary" />
+          <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" />
         ) : null}
       </span>
     </>
@@ -227,28 +228,118 @@ export function RowGroup({
           id={headingId}
           className={cn(
             "pb-1.5 text-meta font-medium text-muted-foreground",
-            isCard ? "px-1" : "px-4",
+            isCard ? "px-3.5" : "px-4",
           )}
         >
           {title}
         </h2>
       ) : null}
       <div
+        data-slot="row-group-list"
+        data-inset={inset === true ? "page" : inset === "sheet" ? "sheet" : undefined}
         data-testid={testId}
         className={cn(
-          "flex min-w-0 flex-col",
-          "[&>[data-slot=row]:not(:last-child)>[data-slot=row-body]]:border-b",
-          "[&>:not([data-slot=row]):not(:last-child)]:border-b [&>:not([data-slot=row])]:border-hairline",
-          inset === true && "overflow-hidden rounded-lg border border-hairline bg-surface-1",
-          inset === "sheet" && "overflow-hidden rounded-lg border border-hairline bg-surface-2",
+          "flex min-w-0 flex-col [&>[data-slot=row]:not(:last-child)>[data-slot=row-body]]:border-b [&>:not([data-slot=row]):not(:last-child)]:border-b [&>:not([data-slot=row])]:border-border-subtle",
+          isCard && cn(
+            "overflow-hidden rounded-lg border border-border-subtle",
+            inset === "sheet" ? "bg-surface-2" : "bg-surface-1",
+          ),
         )}
       >
         {children}
       </div>
       {footer ? (
-        <div className={cn("pt-1.5 text-meta text-muted-foreground", isCard ? "px-1" : "px-4")}>{footer}</div>
+        <div className={cn("pt-1.5 text-meta text-muted-foreground", isCard ? "px-3.5" : "px-4")}>{footer}</div>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * A row with a trailing pill switch. Standardises label association, spacing,
+ * and disabled styling so every toggle across Settings and sheets looks identical.
+ */
+export function SwitchRow({
+  id,
+  leading,
+  leadingSize,
+  title,
+  subtitle,
+  checked,
+  disabled,
+  ariaLabel,
+  testId,
+  switchTestId,
+  onCheckedChange,
+  className,
+  ...rest
+}: {
+  id?: string;
+  leading?: ReactNode;
+  leadingSize?: "icon" | "tile" | "sm-tile";
+  title: ReactNode;
+  subtitle?: ReactNode;
+  checked: boolean;
+  disabled?: boolean;
+  ariaLabel?: string;
+  testId?: string;
+  switchTestId?: string;
+  onCheckedChange: (checked: boolean) => void;
+  className?: string;
+} & Record<`data-${string}`, string | number | boolean | undefined>): JSX.Element {
+  const labelText = ariaLabel ?? (typeof title === "string" ? title : undefined);
+  return (
+    <Row
+      leading={leading}
+      leadingSize={leadingSize}
+      title={id ? <label htmlFor={id}>{title}</label> : title}
+      subtitle={subtitle}
+      disabled={disabled}
+      testId={testId}
+      className={className}
+      {...rest}
+      trailing={
+        <Switch
+          id={id}
+          checked={checked}
+          disabled={disabled}
+          aria-label={id ? undefined : labelText}
+          data-testid={switchTestId}
+          onCheckedChange={onCheckedChange}
+        />
+      }
+    />
+  );
+}
+
+/**
+ * A labelled control block inside a RowGroup (e.g. a Segmented control or
+ * picker) with consistent padding and optional quiet helper copy underneath.
+ */
+export function FieldRow({
+  label,
+  help,
+  trailing,
+  children,
+  className,
+  testId,
+}: {
+  label: ReactNode;
+  help?: ReactNode;
+  trailing?: ReactNode;
+  children?: ReactNode;
+  className?: string;
+  testId?: string;
+}): JSX.Element {
+  return (
+    <div data-testid={testId} className={cn("flex min-w-0 flex-col gap-2 px-4 py-3", className)}>
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <span className="min-w-0 text-ui text-foreground">{label}</span>
+        {trailing ? <span className="shrink-0 text-meta text-muted-foreground">{trailing}</span> : null}
+      </div>
+      {children}
+      {help ? <span className="text-meta text-muted-foreground">{help}</span> : null}
+    </div>
   );
 }
 

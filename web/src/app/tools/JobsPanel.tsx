@@ -3,10 +3,9 @@ import { useCallback, useState } from "react";
 
 import { EmptyState } from "@/app/ui/EmptyState";
 import { Notice } from "@/app/ui/Notice";
-import { Row, RowGroup } from "@/app/ui/Row";
+import { Row, RowGroup, SwitchRow } from "@/app/ui/Row";
 import { SheetLoading } from "@/app/ui/Sheet";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
 import { readPairingToken } from "@/platform/browser-storage";
 import { listOmpJobs, writeOmpJob, type OmpJob, type OmpJobWrite } from "@/runtime/omp-admin";
 import { DaemonApi } from "@/runtime/rpc-client";
@@ -35,10 +34,12 @@ function JobScope({ cwd }: { cwd: string }) {
   return (
     <div className="min-w-0 space-y-3">
       <RowGroup inset="sheet">
-        <Row
+        <SwitchRow
           title="All projects"
           subtitle="Include jobs from other projects and chats"
-          trailing={<Switch aria-label="All projects" checked={all} disabled={busy} onCheckedChange={setAll} />}
+          checked={all}
+          disabled={busy}
+          onCheckedChange={setAll}
         />
       </RowGroup>
       <JobList key={all ? "all" : "project"} api={api} cwd={cwd} all={all} setBusy={setBusy} />

@@ -147,7 +147,7 @@ for (const kind of ['bash', 'file']) {
     none(f.card(), 'nothing renders until tapped');
     assert.equal(row.textContent, kind === 'file' ? 'Edited src/demo.ts' : 'Ran git diff -- src/demo.ts · 8 lines');
     await f.act(async () => row.click());
-    const sheet = f.w.document.querySelector('[data-testid="tool-sheet"]');
+    const sheet = f.w.document.querySelector('[data-testid="work-step-detail"]');
     assert.ok(sheet, 'the sheet opened');
     assert.equal(sheet.contains(f.card()), true, 'the diff lives in the sheet');
     assert.deepEqual(f.contents(), expected);
@@ -158,7 +158,7 @@ for (const kind of ['bash', 'file']) {
     const text = raw + Array.from({length: 250}, (_, i) => `+line ${i}`).join('\n') + '\n';
     const f = await fixture(t, kind, text, {}, { row: true });
     await f.act(async () => f.w.document.querySelector('[data-testid="tool-row"]').click());
-    const sheet = f.w.document.querySelector('[data-testid="tool-sheet"]');
+    const sheet = f.w.document.querySelector('[data-testid="work-step-detail"]');
     assert.equal(sheet.querySelectorAll('[data-testid="diff-line"]').length, 200);
     await f.act(async () => { sheet.querySelector('[data-testid="show-all"]').click(); await Promise.resolve(); });
     assert.equal(sheet.querySelectorAll('[data-testid="diff-line"]').length, 255);
@@ -219,8 +219,8 @@ test('tool typography preserves rem font sizes through class merging', async t =
   const meta = css.match(/\.text-meta\s*\{([^}]+)\}/)?.[1];
   const mono = css.match(/\.text-code\s*\{([^}]+)\}/)?.[1];
   assert.ok(meta && mono, 'both utilities are generated from the actual app stylesheet');
-  assert.match(meta, /font-size:\s*0\.8125rem;/);
-  assert.match(meta, /line-height:\s*var\(--tw-leading,\s*1\.125rem\);/);
+  assert.match(meta, /font-size:\s*0\.75rem;/);
+  assert.match(meta, /line-height:\s*var\(--tw-leading,\s*1rem\);/);
   // Code size (Appearance) scales the rem base; it never becomes px.
   assert.match(mono, /font-size:\s*calc\(0\.75rem \* var\(--code-scale, 1\)\);/);
   assert.match(mono, /line-height:\s*var\(--tw-leading,\s*calc\(1\.125rem \* var\(--code-scale, 1\)\)\);/);

@@ -124,9 +124,12 @@ test('job logs request a bounded tail and refresh and copy exactly what is shown
   assert.deepEqual(f.calls.at(-1).query, { id: unit.id, cwd, lines: '200' });
   assert.equal(f.w.document.querySelector('pre').textContent, ' tail 1\n\ndone');
   assert.doesNotMatch(f.text(), /tail 2/);
-  const select = f.w.document.querySelector('select[aria-label="Log tail length"]');
-  assert.ok(select);
-  await f.run(() => { select.value = '50'; select.dispatchEvent(new f.w.Event('change', { bubbles: true })); });
+  const trigger = f.w.document.querySelector('[data-testid="job-logs-tail"]');
+  assert.ok(trigger);
+  await f.run(() => trigger.click());
+  const option50 = f.w.document.querySelector('[data-testid="job-logs-tail-50"]');
+  assert.ok(option50);
+  await f.run(() => option50.click());
   assert.equal(f.calls.at(-1).query.lines, '50');
   await f.click('Refresh logs');
   assert.equal(f.calls.at(-1).query.lines, '50');

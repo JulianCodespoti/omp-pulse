@@ -96,20 +96,20 @@
      hero), code 12 (monospace; `.text-code` also sets the mono family).
      Raw text-xs/sm/base/lg and text-[Npx] are off-system outside markdown
      internals. */
- --text-meta: 0.8125rem;
- --text-meta--line-height: 1.125rem;
- --text-ui: 0.9375rem;
- --text-ui--line-height: 1.25rem;
- /* ChatGPT's Android type scale (OAIAndroidTypography): body 16/26 with
-    0.32 tracking (0.02em), heading 3 18/26, app heading 28/34. */
+ --text-meta: 0.75rem;
+ --text-meta--line-height: 1rem;
+ --text-ui: 0.875rem;
+ --text-ui--line-height: 1.1875rem;
+ /* ChatGPT's Android type scale (OAIAndroidTypography + SettingsTheme):
+    body 16/26, body.small 14/18, caption/value 12/16, compact title 17/22. */
  --text-body: 1rem;
  /* --leading-scale: Settings → Appearance → Line spacing. */
  --text-body--line-height: calc(1.625rem * var(--leading-scale, 1));
  --text-body--letter-spacing: 0.02em;
- --text-title: 1.125rem;
- --text-title--line-height: 1.625rem;
- --text-large-title: 1.75rem;
- --text-large-title--line-height: 2.125rem;
+ --text-title: 1.0625rem;
+ --text-title--line-height: 1.375rem;
+ --text-large-title: 1.625rem;
+ --text-large-title--line-height: 2rem;
  /* --code-scale: Settings → Appearance → Code size (set on <html>). */
  --text-code: calc(0.75rem * var(--code-scale, 1));
  --text-code--line-height: calc(1.125rem * var(--code-scale, 1));
@@ -769,21 +769,22 @@ html[data-font="mono"] .dark {
 .assistant-code-reader [data-streamdown="code-block"]:not([data-language="mermaid"]) {
  display: grid;
  grid-template-columns: minmax(0, 1fr) auto;
- gap: 0.25rem 0.5rem;
+ gap: 0 0.5rem;
  min-width: 0;
  margin-block: 0.75rem;
- padding: 0.25rem 0.75rem 0.75rem;
+ padding: 0 0.75rem 0.75rem;
  border: 1px solid var(--hairline);
- border-radius: var(--radius-lg);
+ border-radius: calc(0.75rem * var(--radius-scale, 1));
  background: var(--surface-1);
 }
-/* A 32px header: the language label is metadata, not a toolbar. */
+/* A 32px hairline header bar (Tern Reader): language label on left, actions on right. */
 .assistant-code-reader [data-streamdown="code-block"]:not([data-language="mermaid"]) > [data-streamdown="code-block-header"] {
  grid-column: 1;
  grid-row: 1;
  min-width: 0;
  height: auto;
  min-height: 2rem;
+ padding-block: 0.25rem;
  font-size: var(--text-meta);
  overflow-wrap: anywhere;
 }
@@ -830,8 +831,10 @@ html[data-font="mono"] .dark {
 .assistant-code-reader [data-streamdown="code-block"]:not([data-language="mermaid"]) [data-streamdown="code-block-body"] {
  grid-column: 1 / -1;
  min-width: 0;
- padding: 0.5rem 0 0;
+ margin-inline: -0.75rem;
+ padding: 0.625rem 0.75rem 0;
  border: 0;
+ border-top: 1px solid var(--hairline);
  border-radius: 0;
  background: transparent;
  overflow: auto;
@@ -1208,6 +1211,57 @@ html[data-nav="pop"]::view-transition-new(root) {
  html[data-motion="reduce"] & {
   animation: none;
  }
+}
+
+/* Fluid inline accordion for WorkFold and step details: buttery grid-row
+   expansion with subtle vertical settle, zero drawers and zero abrupt snaps. */
+@keyframes fluid-open {
+ from {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translateY(-4px);
+ }
+ to {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translateY(0);
+ }
+}
+.fluid-collapse {
+ display: grid;
+ grid-template-rows: 0fr;
+ opacity: 0;
+ transform: translateY(-4px);
+ transition:
+  grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1),
+  opacity 190ms ease-out,
+  transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.fluid-collapse[data-open="true"] {
+ grid-template-rows: 1fr;
+ opacity: 1;
+ transform: translateY(0);
+ animation: fluid-open 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.fluid-collapse > .fluid-collapse-inner {
+ min-height: 0;
+ overflow: hidden;
+ padding-inline: 2px;
+ margin-inline: -2px;
+}
+@media (prefers-reduced-motion: reduce) {
+ .fluid-collapse,
+ .fluid-collapse[data-open="true"] {
+  transition: none;
+  animation: none;
+  transform: none;
+ }
+}
+html[data-motion="reduce"] .fluid-collapse,
+html[data-motion="reduce"] .fluid-collapse[data-open="true"] {
+ transition: none;
+ animation: none;
+ transform: none;
 }
 
 /* ChatGPT's ShimmerText: a dip to 35% opacity runs through the label one
@@ -1587,10 +1641,63 @@ html[data-background="light"] .nova-action-circle {
   backdrop-filter: none;
  }
 }
-/* Subtle ambient glow around a live running WorkGroup header pill. */
-.work-live-pill {
- background: linear-gradient(90deg, var(--working-wash) 0%, transparent 92%);
- box-shadow: inset 0 0 0 1px var(--working-ring);
+/* Tern-style access dot on tool icons: amber for file writes, accent for exec. */
+.work-ic[data-access]::after {
+ content: "";
+ position: absolute;
+ right: -2px;
+ bottom: -1px;
+ width: 5px;
+ height: 5px;
+ border-radius: 9999px;
+ box-shadow: 0 0 0 1.5px var(--background);
+ background: var(--warning);
+}
+.work-ic[data-access="execute"]::after {
+ background: var(--primary-text);
+}
+
+/* Tern Reader markdown bullets: subtle 4px circular dot instead of coarse OS discs;
+   nested lists use a hollow ring, and GFM task items keep their own checkboxes. */
+.md-body ul {
+ list-style: none;
+}
+.md-body ul > li:not(:has(> input[type="checkbox"])):not(:has(> p > input[type="checkbox"])) {
+ position: relative;
+}
+.md-body ul > li:not(:has(> input[type="checkbox"])):not(:has(> p > input[type="checkbox"]))::before {
+ content: "";
+ position: absolute;
+ left: -0.875rem;
+ top: 0.62em;
+ width: 4px;
+ height: 4px;
+ border-radius: 9999px;
+ background: var(--tertiary);
+}
+.md-body ul ul > li:not(:has(> input[type="checkbox"])):not(:has(> p > input[type="checkbox"]))::before {
+ background: transparent;
+ box-shadow: inset 0 0 0 1px var(--tertiary);
+}
+
+/* Tern Mobile full-screen code/diff reader entrance (`.sf-page`). */
+@keyframes sf-page-in {
+ from {
+  opacity: 0;
+  transform: translateY(14px);
+ }
+ to {
+  opacity: 1;
+  transform: translateY(0);
+ }
+}
+.sf-page {
+ animation: sf-page-in 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+ .sf-page {
+  animation: none;
+ }
 }
 
 /* Composer scrim: opaque page colour, its top 40px an eased (smoothstep) fade in,

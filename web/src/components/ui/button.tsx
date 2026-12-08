@@ -20,12 +20,12 @@ const buttonVariants = cva(
         danger: "bg-danger text-danger-foreground",
       },
       size: {
-        // Rect sizes are pills; icon sizes are circles. The 32px sizes keep
+        // Rect sizes are pills; icon sizes are circles. Compact visual sizes keep
         // a 44px hit area through an invisible inset.
-        sm: "h-8 gap-1.5 rounded-full px-3.5 text-meta after:absolute after:-inset-1.5 after:content-['']",
-        md: "h-11 gap-2 rounded-full px-5",
+        sm: "h-7.5 gap-1.5 rounded-full px-3 text-meta after:absolute after:-inset-1.5 after:content-['']",
+        md: "h-10 gap-2 rounded-full px-4.5 after:absolute after:-inset-y-0.5 after:inset-x-0 after:content-['']",
         "icon-sm": "size-8 rounded-full after:absolute after:-inset-1.5 after:content-['']",
-        icon: "size-11 rounded-full [&_svg:not([class*='size-'])]:size-5",
+        icon: "size-10 rounded-full [&_svg:not([class*='size-'])]:size-[18px] after:absolute after:-inset-0.5 after:content-['']",
       },
     },
     defaultVariants: {

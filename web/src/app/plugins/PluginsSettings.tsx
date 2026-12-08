@@ -1,10 +1,9 @@
-import { PuzzleIcon } from "lucide-react";
+import { ChevronDownIcon, PuzzleIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 
 import { argvLine, type PluginInfo, type PluginOptionInfo } from "../../domain/plugins";
@@ -14,8 +13,8 @@ import { openPluginPage } from "../nav/panels";
 import { EmptyState } from "../ui/EmptyState";
 import { ErrorNotice } from "../ui/ErrorNotice";
 import { Notice } from "../ui/Notice";
-import { Row, RowGroup, RowSkeleton, RowTile } from "../ui/Row";
-import { Segmented } from "../ui/Segmented";
+import { Row, RowGroup, RowSkeleton, RowTile, SwitchRow } from "../ui/Row";
+import { ChoiceRow } from "../ui/SelectRow";
 import { usePluginHost } from "./use-plugin-host";
 
 const SLOT_LABEL: Record<string, string> = {
@@ -66,6 +65,16 @@ export function PluginsHaltedNotice(): JSX.Element {
 export function PluginsSettings(): JSX.Element {
   const { catalog, catalogError, runtimes, haltedAfterCrash } = usePluginHost();
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+
+  const toggleExpanded = (id: string): void => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   useEffect(() => {
     void pluginHost.refresh();
@@ -121,6 +130,10 @@ export function PluginsSettings(): JSX.Element {
           const canEnable = plugin.status === "needs_review" || plugin.status === "disabled";
           const stopped = failure !== undefined && plugin.status === "enabled";
           const badge = statusBadge(plugin, stopped);
+          // A plugin awaiting review always shows its permissions and commands in full;
+          // already-reviewed plugins collapse technical details behind one tap so the list stays calm.
+          const needsReview = plugin.status === "needs_review";
+          const showDetails = valid && (needsReview || expanded.has(plugin.id));
           const subtitle = stopped
             ? "Stopped on this phone"
             : plugin.status === "needs_review"
@@ -129,7 +142,7 @@ export function PluginsSettings(): JSX.Element {
                 : "New. Review it before turning it on"
               : plugin.status === "invalid"
                 ? `Cannot load: ${plugin.error ?? "unknown error"}`
-                : undefined;
+                : plugin.description || undefined;
           const hasActions = canEnable || plugin.status === "enabled";
           return (
             <div key={plugin.id} data-testid="plugin-row" data-plugin={plugin.id} data-status={plugin.status} data-changed={plugin.status === "needs_review" && plugin.changed ? "true" : undefined} className="flex min-w-0 flex-col gap-2.5">
@@ -167,9 +180,9 @@ export function PluginsSettings(): JSX.Element {
                     </span>
                   }
                 />
-                {valid ? (
+                {showDetails ? (
                   <div className="flex min-w-0 flex-col gap-3 px-4 py-3.5 text-meta text-muted-foreground">
-                    {plugin.description ? <p className="break-words text-ui text-foreground/90">{plugin.description}</p> : null}
+                    {needsReview && plugin.description ? <p className="break-words text-ui text-foreground/90">{plugin.description}</p> : null}
                     <p>
                       <span className="font-medium text-foreground">Shows: </span>
                       {plugin.slots.map((slot) => SLOT_LABEL[slot] ?? slot).join(", ")}
@@ -233,7 +246,7 @@ export function PluginsSettings(): JSX.Element {
                     ) : null}
                   </div>
                 ) : null}
-                {valid && plugin.options.length > 0 ? (
+                {showDetails && plugin.options.length > 0 ? (
                   <div className="flex min-w-0 flex-col divide-y divide-hairline">
                     <h3 className="bg-surface-2/50 px-4 py-2 text-meta font-medium text-muted-foreground">Options</h3>
                     {plugin.options.map((option) => (
@@ -248,20 +261,33 @@ export function PluginsSettings(): JSX.Element {
                   </div>
                 ) : null}
                 {hasActions ? (
-                  <div className="flex flex-wrap gap-2 bg-surface-2/40 px-4 py-3">
+                  <div className="flex flex-wrap items-center gap-2 bg-surface-2/30 px-4 py-2.5">
                     {canEnable ? (
-                      <Button className="min-h-11 rounded-md px-4" data-testid="plugin-enable" disabled={busy} onClick={() => decide(plugin.id, true, plugin.hash)}>
+                      <Button size="sm" variant="primary" className="min-h-10 rounded-full px-4" data-testid="plugin-enable" disabled={busy} onClick={() => decide(plugin.id, true, plugin.hash)}>
                         Turn on
                       </Button>
                     ) : null}
+                    {plugin.status === "enabled" && plugin.slots.includes("page") ? (
+                      <Button size="sm" variant="secondary" className="min-h-10 rounded-full px-4" data-testid="plugin-open" disabled={busy} onClick={() => openPluginPage(plugin.id)}>
+                        Open
+                      </Button>
+                    ) : null}
                     {plugin.status === "enabled" ? (
-                      <Button variant="secondary" className="min-h-11 rounded-md px-4" data-testid="plugin-disable" disabled={busy} onClick={() => decide(plugin.id, false)}>
+                      <Button size="sm" variant="ghost" className="min-h-10 rounded-full px-3.5 text-muted-foreground" data-testid="plugin-disable" disabled={busy} onClick={() => decide(plugin.id, false)}>
                         Turn off
                       </Button>
                     ) : null}
-                    {plugin.status === "enabled" && plugin.slots.includes("page") ? (
-                      <Button variant="secondary" className="min-h-11 rounded-md px-4" data-testid="plugin-open" disabled={busy} onClick={() => openPluginPage(plugin.id)}>
-                        Open
+                    {valid && !needsReview ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-expanded={showDetails}
+                        data-testid="plugin-details-toggle"
+                        className="ml-auto min-h-10 rounded-full px-3 text-muted-foreground"
+                        onClick={() => toggleExpanded(plugin.id)}
+                      >
+                        {showDetails ? "Hide details" : "Details"}
+                        <ChevronDownIcon aria-hidden className={cn("size-4 transition-transform duration-150", showDetails && "rotate-180")} />
                       </Button>
                     ) : null}
                   </div>
@@ -298,39 +324,27 @@ function OptionControl({ option, value, disabled, onSave }: {
 }): JSX.Element {
   if (option.type === "bool") {
     return (
-      <Row
+      <SwitchRow
         testId="plugin-option"
         data-option={option.id}
         title={option.label}
-        trailing={
-          <span className="-mr-1 flex size-12 shrink-0 items-center justify-center">
-            <Switch checked={value === true} disabled={disabled} onCheckedChange={(checked) => onSave(checked)} aria-label={option.label} />
-          </span>
-        }
+        checked={value === true}
+        disabled={disabled}
+        onCheckedChange={(checked) => void onSave(checked)}
       />
     );
   }
   if (option.type === "choice") {
-    // Segmented holds two to five peers; a longer list is a column of rows.
-    return option.choices.length <= 4 ? (
-      <div data-testid="plugin-option" data-option={option.id} className="flex min-w-0 flex-col gap-2 px-4 py-3">
-        <span className="text-ui text-foreground">{option.label}</span>
-        <Segmented
-          aria-label={option.label}
-          variant="card"
-          className="bg-surface-2"
-          options={option.choices.map((choice) => ({ value: choice, label: choice, disabled }))}
-          value={String(value)}
-          onChange={onSave}
-        />
-      </div>
-    ) : (
-      <div data-testid="plugin-option" data-option={option.id} className="flex min-w-0 flex-col">
-        <span className="px-4 pt-3 text-ui text-foreground">{option.label}</span>
-        {option.choices.map((choice) => (
-          <Row key={choice} title={choice} selected={choice === value} disabled={disabled} onClick={() => choice !== value && onSave(choice)} />
-        ))}
-      </div>
+    return (
+      <ChoiceRow
+        testId="plugin-option"
+        data-option={option.id}
+        title={option.label}
+        value={String(value)}
+        options={option.choices.map((choice) => ({ value: choice, label: choice }))}
+        disabled={disabled}
+        onChange={(next) => void onSave(next)}
+      />
     );
   }
   return <TextOption option={option} value={String(value)} disabled={disabled} onSave={onSave} />;

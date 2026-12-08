@@ -51,7 +51,11 @@ async function fixture(t) {
   finishCompact: i => act(async () => compacts[i].resolve({ tokensBefore: 123 })),
   text: () => w.document.body.textContent,
   modeWrites,
-  picked: id => w.document.querySelector(`[data-testid="setting-${id}"] [aria-checked="true"]`)?.textContent
+  // Messages settings are shared ChoiceRow dropdowns: the row shows the
+  // chosen value's label, marked with the omp value it stands for.
+  picked: id => { const shown = w.document.querySelector(`[data-testid="setting-${id}"] [data-slot="choice-value"]`); return shown?.dataset.choice ? shown.textContent : undefined; },
+  locked: id => { const row = w.document.querySelector(`[data-testid="setting-${id}"]`); return row.disabled === true || row.getAttribute('aria-disabled') === 'true' || row.hasAttribute('data-disabled'); },
+  choose: async (id, value) => { await act(async () => w.document.querySelector(`[data-testid="setting-${id}"]`).click()); await act(async () => w.document.querySelector(`[data-testid="setting-${id}-${value}"]`).click()); }
  };
 }
 test('old settings read cannot replace new session or report its model state', async t => { const f = await fixture(t); await f.render({ sessionPath: '/synthetic/b' }); await f.respond(1, { thinkingLevel: 'high', steeringMode: 'one-at-a-time' }); await f.respond(0, { thinkingLevel: 'low', steeringMode: 'all' }); assert.equal(f.states.length, 1); assert.equal(f.states[0].thinkingLevel, 'high'); await f.messages(); assert.equal(f.picked('steering'), 'One by one') });
@@ -159,7 +163,7 @@ test('desktop message modes show exact owner values without enabling changes', a
  await f.messages();
  for (const [id, label] of [['steering', 'One by one'], ['follow-up', 'All at once'], ['interrupt', 'Wait for step']]) {
   assert.equal(f.picked(id), label);
-  for (const radio of f.w.document.querySelectorAll(`[data-testid="setting-${id}"] button`)) assert.equal(radio.disabled, true);
+  assert.equal(f.locked(id), true, id + ' cannot be changed');
  }
  assert.equal(f.text().includes('set on your computer'), true);
 });
@@ -167,7 +171,7 @@ test('unreported and invalid delivery modes are explicitly unavailable, never de
  const f = await fixture(t); await f.respond(0, { steeringMode: null, followUpMode: 'unknown' }); await f.messages();
  for (const id of ['steering', 'follow-up', 'interrupt']) {
   assert.equal(f.picked(id), undefined, id + ' shows no selected segment');
-  for (const radio of f.w.document.querySelectorAll(`[data-testid="setting-${id}"] button`)) assert.equal(radio.disabled, true);
+  assert.equal(f.locked(id), true, id + ' cannot be changed');
  }
  assert.equal(f.text().includes('Not reported for this session.'), true);
 });
@@ -177,7 +181,7 @@ test('a Messages choice changes through its inline control and sends omp’s own
  await f.messages();
  assert.equal(f.w.document.querySelector('[data-testid="setting-options"]'), null, 'no nested option sheet');
  for (const [i, [id, label, value]] of [['steering', 'All at once', 'all'], ['follow-up', 'All at once', 'all'], ['interrupt', 'Wait for step', 'wait']].entries()) {
-  await f.act(async () => f.w.document.querySelector(`[data-testid="setting-${id}"] [data-value="${value}"]`).click());
+  await f.choose(id, value);
   assert.equal(f.w.document.querySelector('[data-testid="setting-options"]'), null);
   assert.deepEqual(Array.from(f.modeWrites[i].args), ['/synthetic/a', value], id);
   await f.act(async () => f.modeWrites[i].resolve());

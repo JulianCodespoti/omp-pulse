@@ -83,15 +83,15 @@ export interface OmpLocalBridge {
   computerStatus(active: boolean): string;
   /** Starts installing/starting the on-phone runtime; progress is reported through `state()`. */
   prepare(): void;
-  /** Saves "Phone tools for the agent"; `state().phoneTools` reads it back. Absent on older shells. */
-  setPhoneTools?(on: boolean): void;
-  /** JSON-encoded {@link LocalAccess}. Absent on older shells. */
-  access?(): string;
+  /** Saves "Phone tools for the agent"; `state().phoneTools` reads it back. */
+  setPhoneTools(on: boolean): void;
+  /** JSON-encoded {@link LocalAccess}. */
+  access(): string;
   grant(kind: LocalAccessKind): void;
   /** Opens this app's Android details page; grants remain user-controlled. */
-  openAppSettings?(): void;
+  openAppSettings(): void;
   /** Opens connectivity settings without changing the network or VPN. */
-  openNetworkSettings?(): void;
+  openNetworkSettings(): void;
   /** Starts listing providers on a background thread without blocking the WebView JS thread. */
   providersStart(): void;
   /** Polls {@link providersStart}: JSON `{"running":true}` or `{"running":false,"raw":"..."}`. */
@@ -101,6 +101,9 @@ export interface OmpLocalBridge {
   /** JSON-encoded {@link LocalLoginState}. */
   loginState(): string;
   loginCancel(): void;
+  /** Opens the browser after reserving the phone's loopback callback for a paired computer. Returns an error or an empty string. */
+  openProviderLoopback(authorizationUrl: string, pairingToken: string): string;
+  closeProviderLoopback(): void;
 }
 
 declare global {

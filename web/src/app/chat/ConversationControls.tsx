@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { RotateCcwIcon } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import { readPairingToken } from "@/platform/browser-storage";
 import { DaemonApi, type CacheWarmingMode, type ConversationControls, type CostCaps } from "@/runtime/rpc-client";
 import { startVisibleInterval } from "@/runtime/visible-interval";
+import { shortModel } from "../session-format";
+import { ModelPicker, modelKey, useModelCatalogue } from "../sessions/ModelPicker";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
-import { Row, RowGroup } from "../ui/Row";
-import { Segmented } from "../ui/Segmented";
-import { SheetError, SheetLoading } from "../ui/Sheet";
+import { ProviderLogo } from "../ui/ProviderLogo";
+import { Row, RowGroup, SwitchRow } from "../ui/Row";
+import { ChoiceRow } from "../ui/SelectRow";
+import { BottomSheet, SheetError, SheetFooter, SheetLoading } from "../ui/Sheet";
 import { AdvisorPrewalkDefaults, SpendingDefaults } from "./OmpSessionDefaults";
 
 type ParsedCaps = { ok: true; caps: CostCaps } | { ok: false; error: string };
@@ -41,13 +44,7 @@ const EXTENSION_OUTDATED = "desktop_extension_outdated";
 
 export type ConversationControlsState = {
   controls: ConversationControls | undefined;
-  /**
-   * The desktop omp loaded a Pulse extension older than these controls. Nothing
-   * here can work until omp restarts, so callers hide the controls and say so
-   * once; a Retry in the middle of the sheet could never succeed.
-   */
   outdated: boolean;
-  /** A read or write failed for any other reason. */
   warning: string | null;
   busy: boolean;
   refresh: () => void;
@@ -142,9 +139,11 @@ export function cacheWarmingSummary(mode: CacheWarmingMode): string {
 /** The one place the sheet explains missing controls: quiet, at the end, never a Retry. */
 export function ControlsUnavailable({ state }: { state: ConversationControlsState }) {
   if (state.outdated) {
-    return <p className="text-meta text-muted-foreground" data-testid="controls-outdated">
-      Advisor, prewalk, spending caps and cache warming need the newer Pulse extension. Restart omp on your computer to load it.
-    </p>;
+    return (
+      <p className="text-meta text-muted-foreground" data-testid="controls-outdated">
+        Advisor, prewalk, spending caps and cache warming need the newer Pulse extension. Restart omp on your computer to load it.
+      </p>
+    );
   }
   if (state.warning) return <SheetError message={state.warning} onRetry={state.refresh} />;
   return null;
@@ -154,19 +153,28 @@ export function ControlsUnavailable({ state }: { state: ConversationControlsStat
 export function AdvisorRow({ state, sessionPath }: { state: ConversationControlsState; sessionPath: string }) {
   const advisor = state.controls?.advisor;
   if (!advisor) return null;
-  return <Row title={<label htmlFor="session-advisor">Advisor</label>}
-    // Only an enabled advisor has something worth saying (e.g. no model is assigned).
-    subtitle={advisor.enabled ? advisor.status.split("\n", 1)[0] : undefined}
-    trailing={<Switch id="session-advisor" checked={advisor.enabled} disabled={state.busy}
-      onCheckedChange={(enabled) => state.mutate((api) => api.setAdvisor(sessionPath, enabled))} />} />;
+  return (
+    <SwitchRow
+      id="session-advisor"
+      title="Advisor"
+      subtitle={advisor.enabled ? advisor.status.split("\n", 1)[0] : undefined}
+      checked={advisor.enabled}
+      disabled={state.busy}
+      onCheckedChange={(enabled) => state.mutate((api) => api.setAdvisor(sessionPath, enabled))}
+    />
+  );
 }
 
 /** A page body that needs the controls: loading, the outdated note, or the page. */
 function ControlsPage({ state, children }: { state: ConversationControlsState; children: (controls: ConversationControls) => React.ReactNode }) {
-  if (state.controls) return <div className="space-y-4">
-    {state.warning ? <SheetError message={state.warning} onRetry={state.refresh} /> : null}
-    {children(state.controls)}
-  </div>;
+  if (state.controls) {
+    return (
+      <div className="space-y-4">
+        {state.warning ? <SheetError message={state.warning} onRetry={state.refresh} /> : null}
+        {children(state.controls)}
+      </div>
+    );
+  }
   if (state.outdated || state.warning) return <ControlsUnavailable state={state} />;
   return <SheetLoading label="Loading conversation controls…" />;
 }
@@ -174,103 +182,226 @@ function ControlsPage({ state, children }: { state: ConversationControlsState; c
 function SpendingCaps({ value, busy, onSave }: {
   value: NonNullable<ConversationControls["cost"]>; busy: boolean; onSave: (caps: CostCaps) => void;
 }) {
+  const [editing, setEditing] = useState<"warn" | "stop" | null>(null);
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const over = value.maxCost !== null && value.spent >= value.maxCost;
+
   const startWarn = value.warnCost?.toString() ?? "";
   const startStop = value.maxCost?.toString() ?? "";
-  const [warn, setWarn] = useState(startWarn);
-  const [stop, setStop] = useState(startStop);
-  const [submitted, setSubmitted] = useState(false);
-  const parsed = parseSpendingCaps(warn, stop);
-  const over = value.maxCost !== null && value.spent >= value.maxCost;
-  return <form className="space-y-3 px-4 py-3" onSubmit={(event) => {
-    event.preventDefault();
-    setSubmitted(true);
-    if (parsed.ok && !busy) onSave(parsed.caps);
-  }}>
-    <p className={over ? "text-meta text-danger" : "text-meta text-muted-foreground"}>
-      {spendingSummary(value)}{over ? " · next model request blocked" : ""}
-    </p>
-    <div className="grid grid-cols-2 gap-2">
-      <label className="space-y-1 text-ui">Warn at (USD)
-        <Input data-testid="session-warn-cost" inputMode="decimal" value={warn} placeholder="Default" disabled={busy}
-          onChange={(event) => { setWarn(event.currentTarget.value); setSubmitted(false); }} />
-      </label>
-      <label className="space-y-1 text-ui">Stop at (USD)
-        <Input data-testid="session-max-cost" inputMode="decimal" value={stop} placeholder="Default" disabled={busy}
-          onChange={(event) => { setStop(event.currentTarget.value); setSubmitted(false); }} />
-      </label>
-    </div>
-    {submitted && !parsed.ok ? <p role="alert" className="text-meta text-danger">{parsed.error}</p> : null}
-    <Button type="submit" variant="secondary" disabled={busy || warn === startWarn && stop === startStop}>Save caps</Button>
-  </form>;
+
+  const openEditor = (field: "warn" | "stop") => {
+    setDraft(field === "warn" ? startWarn : startStop);
+    setError(null);
+    setEditing(field);
+  };
+
+  const commit = (nextValue: string) => {
+    if (!editing || busy) return;
+    const nextWarn = editing === "warn" ? nextValue : startWarn;
+    const nextStop = editing === "stop" ? nextValue : startStop;
+    const parsed = parseSpendingCaps(nextWarn, nextStop);
+    if (!parsed.ok) {
+      setError(parsed.error);
+      return;
+    }
+    onSave(parsed.caps);
+    setEditing(null);
+  };
+
+  const activeCurrent = editing === "warn" ? startWarn : editing === "stop" ? startStop : "";
+  const dirty = draft !== activeCurrent;
+  const activeLabel = editing === "warn" ? "Warn at (USD)" : "Stop at (USD)";
+  const hasOverride = editing === "warn" ? value.warnCost !== null : editing === "stop" ? value.maxCost !== null : false;
+
+  return (
+    <>
+      <Row
+        title="Spent"
+        subtitle={over ? "Next model request blocked" : undefined}
+        trailing={
+          <span className={over ? "text-danger" : undefined}>
+            {spendingSummary(value)}
+          </span>
+        }
+      />
+      <Row
+        testId="session-warn-cost"
+        title="Warn at (USD)"
+        disabled={busy}
+        chevron
+        onClick={() => openEditor("warn")}
+        trailing={value.warnCost !== null ? usd.format(value.warnCost) : "Default"}
+      />
+      <Row
+        testId="session-max-cost"
+        title="Stop at (USD)"
+        disabled={busy}
+        chevron
+        onClick={() => openEditor("stop")}
+        trailing={value.maxCost !== null ? usd.format(value.maxCost) : "Default"}
+      />
+      <BottomSheet
+        open={editing !== null}
+        onOpenChange={(open) => { if (!open) setEditing(null); }}
+        title={activeLabel}
+        headerActions={hasOverride ? (
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            disabled={busy}
+            aria-label={`Reset ${activeLabel}`}
+            className="text-muted-foreground hover:text-foreground"
+            onClick={() => commit("")}
+          >
+            <RotateCcwIcon aria-hidden className="size-[18px]" />
+          </Button>
+        ) : undefined}
+        footer={(
+          <SheetFooter>
+            <Button
+              type="button"
+              variant="primary"
+              className="w-full rounded-full"
+              disabled={busy || !dirty}
+              onClick={() => commit(draft)}
+            >
+              Save
+            </Button>
+          </SheetFooter>
+        )}
+      >
+        <form
+          className="space-y-3"
+          onSubmit={(event) => { event.preventDefault(); commit(draft); }}
+        >
+          <Input
+            inputMode="decimal"
+            value={draft}
+            placeholder="Default"
+            disabled={busy}
+            aria-invalid={Boolean(error)}
+            className="h-10 w-full rounded-full border-border-subtle bg-surface-2 px-4 text-ui"
+            onChange={(event) => { setDraft(event.currentTarget.value); setError(null); }}
+          />
+          {error ? <p role="alert" className="px-1 text-meta text-danger">{error}</p> : null}
+        </form>
+      </BottomSheet>
+    </>
+  );
 }
 
 export function SpendingPage({ state, sessionPath }: { state: ConversationControlsState; sessionPath: string }) {
-  return <ControlsPage state={state}>{({ cost }) => <>
-    {cost ? <RowGroup title="This conversation" footer="Includes subagents. Blank uses the default.">
-      <SpendingCaps key={`${cost.warnCost}:${cost.maxCost}`} value={cost} busy={state.busy}
-        onSave={(caps) => state.mutate((api) => api.setCostCaps(sessionPath, caps))} />
-    </RowGroup> : <p className="text-meta text-muted-foreground">This agent doesn’t report spending.</p>}
-    <SpendingDefaults />
-  </>}</ControlsPage>;
+  return (
+    <ControlsPage state={state}>
+      {({ cost }) => (
+        <>
+          {cost ? (
+            <RowGroup inset="sheet" title="This conversation">
+              <SpendingCaps
+                key={`${cost.warnCost}:${cost.maxCost}`}
+                value={cost}
+                busy={state.busy}
+                onSave={(caps) => state.mutate((api) => api.setCostCaps(sessionPath, caps))}
+              />
+            </RowGroup>
+          ) : (
+            <p className="text-meta text-muted-foreground">This agent doesn’t report spending.</p>
+          )}
+          <SpendingDefaults />
+        </>
+      )}
+    </ControlsPage>
+  );
+}
+
+function splitModelKey(selector: string): { provider: string; modelId: string } | null {
+  const slash = selector.indexOf("/");
+  if (slash <= 0) return null;
+  return { provider: selector.slice(0, slash), modelId: selector.slice(slash + 1) };
 }
 
 export function PrewalkPage({ state, sessionPath }: { state: ConversationControlsState; sessionPath: string }) {
-  const token = readPairingToken() ?? "";
   const [target, setTarget] = useState("");
-  const [choices, setChoices] = useState<readonly { key: string; label: string }[]>();
-  const [modelError, setModelError] = useState<string | null>(null);
-  const [fetching, setFetching] = useState(false);
-  const live = useRef(true);
-  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
-  const loadModels = async () => {
-    if (choices || fetching) return;
-    setFetching(true);
-    setModelError(null);
-    try {
-      const models = await new DaemonApi(token).getAvailableModels(sessionPath);
-      if (!live.current) return;
-      const found = new Map<string, string>();
-      for (const model of models) {
-        if (typeof model?.id !== "string" || typeof model.provider !== "string" || !model.id || !model.provider || /\s/.test(`${model.provider}${model.id}`)) continue;
-        found.set(`${model.provider}/${model.id}`, `${model.name || model.id} · ${model.provider}`);
-      }
-      setChoices(Array.from(found, ([key, label]) => ({ key, label })).sort((a, b) => a.label.localeCompare(b.label)));
-    } catch (error) {
-      if (live.current) setModelError(humanizeDaemonError(error));
-    } finally {
-      if (live.current) setFetching(false);
-    }
-  };
-  return <ControlsPage state={state}>{({ prewalk }) => <>
-    {prewalk !== undefined ? <RowGroup title="This conversation" footer="Hands off to the target model at the next edit or write.">
-      <Row title={<label htmlFor="session-prewalk">Prewalk</label>} subtitle={prewalkSummary(prewalk)} trailing={
-        <Switch id="session-prewalk" checked={prewalk !== null} disabled={state.busy}
-          onCheckedChange={(enabled) => state.mutate((api) => api.setPrewalk(sessionPath, enabled ? { enabled, target: target || undefined } : { enabled }))} />
-      } />
-      {!prewalk ? <div className="space-y-2 px-4 py-3">
-        <label className="block text-ui" htmlFor="prewalk-target">Target model</label>
-        <select id="prewalk-target" className="w-full rounded-md border border-control bg-background p-2 text-ui" value={target}
-          disabled={state.busy} onFocus={() => void loadModels()} onChange={(event) => setTarget(event.currentTarget.value)}>
-          <option value="">Configured target</option>
-          {choices?.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
-        </select>
-        {!choices ? <Button type="button" variant="ghost" size="sm" disabled={state.busy || fetching} onClick={() => void loadModels()}>{fetching ? "Loading models…" : "Load model catalogue"}</Button> : null}
-        {modelError ? <p role="alert" className="text-meta text-danger">{modelError}</p> : null}
-      </div> : null}
-    </RowGroup> : <p className="text-meta text-muted-foreground">This agent doesn’t report prewalk.</p>}
-    <AdvisorPrewalkDefaults />
-  </>}</ControlsPage>;
+  const [picking, setPicking] = useState(false);
+  const [requested, setRequested] = useState(false);
+  const catalogue = useModelCatalogue(sessionPath, requested);
+  const targetParts = target ? splitModelKey(target) : null;
+
+  return (
+    <ControlsPage state={state}>
+      {({ prewalk }) => (
+        <>
+          {prewalk !== undefined ? (
+            <RowGroup inset="sheet" title="This conversation">
+              <SwitchRow
+                id="session-prewalk"
+                title="Prewalk"
+                subtitle={prewalk ? prewalkSummary(prewalk) : undefined}
+                checked={prewalk !== null}
+                disabled={state.busy}
+                onCheckedChange={(enabled) => state.mutate((api) => api.setPrewalk(sessionPath, enabled ? { enabled, target: target || undefined } : { enabled }))}
+              />
+              {!prewalk ? (
+                <Row
+                  testId="prewalk-target"
+                  title="Target model"
+                  trailing={
+                    <span className="inline-flex min-w-0 items-center gap-1.5">
+                      {targetParts ? (
+                        <ProviderLogo model={targetParts.modelId} provider={targetParts.provider} className="size-4 shrink-0" />
+                      ) : null}
+                      <span className="truncate">{targetParts ? shortModel(targetParts.modelId) : "Default"}</span>
+                    </span>
+                  }
+                  chevron
+                  disabled={state.busy}
+                  onClick={() => { setRequested(true); setPicking(true); }}
+                />
+              ) : null}
+            </RowGroup>
+          ) : (
+            <p className="text-meta text-muted-foreground">This agent doesn’t report prewalk.</p>
+          )}
+          <AdvisorPrewalkDefaults />
+          {requested ? (
+            <ModelPicker
+              open={picking}
+              onOpenChange={setPicking}
+              draft={{
+                catalogue,
+                value: null,
+                onChange: (choice) => setTarget(modelKey(choice.model)),
+              }}
+            />
+          ) : null}
+        </>
+      )}
+    </ControlsPage>
+  );
 }
 
 export function CacheWarmingPage({ state, sessionPath }: { state: ConversationControlsState; sessionPath: string }) {
-  return <ControlsPage state={state}>{({ cacheWarming }) => cacheWarming ? (
-    <RowGroup title="This conversation" footer="Keeps the model’s prompt cache warm, which can add spend.">
-      <div className="px-4 py-3">
-        <Segmented aria-label="Cache warming" options={CACHE_CHOICES.map((option) => ({ ...option, disabled: state.busy }))} value={cacheWarming}
-          onChange={(mode) => {
-            if (mode === "off" || mode === "streaming" || mode === "idle") state.mutate((api) => api.setCacheWarming(sessionPath, mode));
-          }} />
-      </div>
-    </RowGroup>
-  ) : <p className="text-meta text-muted-foreground">This agent doesn’t report cache warming.</p>}</ControlsPage>;
+  return (
+    <ControlsPage state={state}>
+      {({ cacheWarming }) => (cacheWarming ? (
+        <RowGroup inset="sheet" title="This conversation" footer="Keeps the model’s prompt cache warm, which can add spend.">
+          <ChoiceRow
+            testId="session-cache-warming"
+            optionTestIdPrefix="session-cache-warming"
+            title="Cache warming"
+            value={cacheWarming}
+            options={CACHE_CHOICES}
+            disabled={state.busy}
+            onChange={(mode) => {
+              if (mode === "off" || mode === "streaming" || mode === "idle") state.mutate((api) => api.setCacheWarming(sessionPath, mode));
+            }}
+          />
+        </RowGroup>
+      ) : (
+        <p className="text-meta text-muted-foreground">This agent doesn’t report cache warming.</p>
+      ))}
+    </ControlsPage>
+  );
 }

@@ -26,8 +26,7 @@ async function fixture(t, options={}, native=false) {
   const dom = createDomFixture(code), w = dom.window, {act,calls} = w.fixture;
   if (native) {
     w.Capacitor = {isNativePlatform:()=>true};
-    w.OmpLocal = {state:()=>JSON.stringify({mode:'phone'})};
-    if (native !== 'legacy') w.OmpLocal.openAppSettings = ()=>{calls.settings++};
+    w.OmpLocal = {state:()=>JSON.stringify({mode:'phone'}), openAppSettings:()=>{calls.settings++}};
   }
   let mounted;
   await act(async()=>{mounted=w.fixture.mount(options)});
@@ -49,20 +48,6 @@ test('browser microphone denial offers help without pretending permission was gr
   const f=await fixture(t,{status:'denied',message:'Microphone access is blocked.'});
   await f.tap(f.button('Microphone help'));
   assert.equal(Boolean(f.w.document.querySelector('[data-testid="recovery-help"]')),true);
-  assert.equal(f.calls.record,0);
-  await f.tap(f.button('Try microphone'));
-  assert.equal(f.calls.record,1);
-  assert.equal(f.calls.retry,0);
-});
-
-test('older native shell keeps manual microphone help and explicit recording retry', async t=>{
-  const f=await fixture(t,{status:'denied'},'legacy');
-  assert.equal(f.button('Microphone settings'),undefined);
-  await f.tap(f.button('Microphone help'));
-  const details=f.w.document.querySelector('[data-testid="recovery-help"] details');
-  assert.equal(Boolean(details),true);
-  assert.equal(details.open,false);
-  assert.equal(f.calls.settings,0);
   assert.equal(f.calls.record,0);
   await f.tap(f.button('Try microphone'));
   assert.equal(f.calls.record,1);

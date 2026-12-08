@@ -104,7 +104,14 @@ async function fixture(t, options = {}) {
   const all = selector => [...w.document.querySelectorAll(selector)];
   const button = text => all('button').find(node => node.textContent.trim() === text);
   const click = target => act(() => { const node = typeof target === 'string' ? button(target) : target; assert.equal(Boolean(node),true,`Missing button: ${target}`); node.click(); });
-  const select = async value => act(() => { const node = w.document.querySelector('select[aria-label="Line to annotate"]'); assert.equal(Boolean(node),true); node.value = String(value); node.dispatchEvent(new w.Event('change',{bubbles:true})); });
+  const select = async value => {
+    const trigger = w.document.querySelector('[data-testid="diff-annotate-line"]');
+    assert.equal(Boolean(trigger), true, 'Missing diff-annotate-line trigger');
+    await act(() => { trigger.click(); });
+    const item = w.document.querySelector(`[data-testid="diff-annotate-line-${value}"]`);
+    assert.equal(Boolean(item), true, `Missing diff-annotate-line-${value}`);
+    await act(() => { item.click(); });
+  };
   const type = text => act(() => { const input = w.document.querySelector('textarea[aria-label="Note"]'); assert.equal(Boolean(input),true); Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype,'value').set.call(input,text); input.dispatchEvent(new w.Event('input',{bubbles:true})); });
   const expand = path => click(all('button[aria-expanded]').find(node => node.getAttribute('aria-label')?.includes(` ${path},`)));
   const openNotes = () => click(all('button').find(node => /^Notes(?: \(\d+\))?$/.test(node.getAttribute('aria-label') ?? '')));
@@ -120,9 +127,14 @@ async function fixture(t, options = {}) {
 
 test('line annotations capture old/new coordinates across hunks without annotating headers or newline markers', async t => {
   const f = await fixture(t,{diff:patch});
-  const options = f.all('select option').filter(node => node.value !== '');
-  assert.equal(options.length,6);
-  for (const option of options) { await f.select(option.value); await f.click('Add line note'); }
+  const trigger = f.w.document.querySelector('[data-testid="diff-annotate-line"]');
+  assert.ok(trigger);
+  await f.click(trigger);
+  const optionValues = f.all('[data-testid^="diff-annotate-line-"]').map(node => node.getAttribute('data-testid').replace('diff-annotate-line-', ''));
+  assert.equal(optionValues.length,6);
+  // Close the menu before iterating through selections.
+  await f.click(trigger);
+  for (const value of optionValues) { await f.select(value); await f.click('Add line note'); }
   assert.deepEqual(plain(f.api.anchors),[
     {hunkHeader:'@@ -10,3 +20,3 @@ heading',lineText:'context',oldLine:10,newLine:20},
     {hunkHeader:'@@ -10,3 +20,3 @@ heading',lineText:"old 'quoted'",oldLine:11},
@@ -132,13 +144,13 @@ test('line annotations capture old/new coordinates across hunks without annotati
     {hunkHeader:'@@ -40,0 +50,2 @@',lineText:'second',newLine:51},
   ]);
   await f.render('@@ -1 +1 @@\n-other\n+replacement\n');
-  assert.equal(f.w.document.querySelector('select').value,'');
+  assert.match(f.w.document.querySelector('[data-testid="diff-annotate-line"]').textContent, /Choose a line/);
   assert.equal(f.button('Add line note').disabled,true,'refresh cannot silently retarget the chosen index');
 });
 
 test('read-only transcript diffs have no annotation controls', async t => {
   const f = await fixture(t,{diff:patch,annotated:false});
-  assert.equal(f.all('select').length,0);
+  assert.equal(f.all('[data-testid="diff-annotate-line"]').length,0);
   assert.equal(f.api.anchors.length,0);
 });
 

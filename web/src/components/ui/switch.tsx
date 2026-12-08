@@ -6,15 +6,9 @@ import { cn } from "@/lib/utils"
 import { haptic } from "@/platform/haptic"
 
 /**
- * Material 3 switch: a 52×32dp track whose thumb grows from 16dp (off) to
- * 24dp (on). Like a native Android switch it keeps that size at any text
- * scale: at 150% text a rem switch grew to 78×48 and squeezed its label into
- * hyphenated fragments. Track and thumb are both px, so they stay in step.
- * The track's size is set here, never derived from the thumb: the shadcn
- * `data-[size=…]` classes this once carried never matched (nothing sets
- * `data-size`), so the track shrank to the thumb's box and the "on" thumb
- * slid out past its right edge. The `after:` box widens the hit area to a
- * 48dp target without changing the drawn size.
+ * Sleek modern pill switch: 38×21px track with a uniform 17px thumb (2px inset).
+ * Fixed px dimensions keep the control crisp at any user text scale while the
+ * `after:` pseudo-element expands the hit area to a full 43px touch target.
  */
 function Switch({
   className,
@@ -29,16 +23,16 @@ function Switch({
         onCheckedChange?.(checked, eventDetails)
       }}
       className={cn(
-        "peer group/switch relative inline-flex h-[32px] w-[52px] shrink-0 items-center rounded-full border-2 border-transparent transition-[background-color,border-color,box-shadow] duration-[var(--dur-control)] ease-[var(--ease-control)] outline-none group-has-[:focus-visible]/field-label:border-transparent group-has-[:focus-visible]/field-label:ring-0 after:absolute after:-inset-x-1 after:-inset-y-[8px] focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-danger aria-invalid:ring-3 aria-invalid:ring-danger/20 dark:aria-invalid:border-danger/50 dark:aria-invalid:ring-danger/40 data-checked:bg-[var(--switch-on)] data-unchecked:border-control data-unchecked:bg-surface-1 data-disabled:cursor-not-allowed data-disabled:opacity-50",
+        "peer group/switch relative inline-flex h-[21px] w-[38px] shrink-0 cursor-pointer items-center rounded-full border-0 transition-[background-color,box-shadow] duration-[var(--dur-control)] ease-[var(--ease-control)] outline-none group-has-[:focus-visible]/field-label:ring-0 after:absolute after:-inset-x-1.5 after:-inset-y-[11px] focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:ring-3 aria-invalid:ring-danger/20 dark:aria-invalid:ring-danger/40 data-checked:bg-[var(--switch-on)] data-unchecked:bg-surface-3 data-disabled:cursor-not-allowed data-disabled:opacity-45",
         className
       )}
       {...props}
     >
       <SwitchPrimitive.Thumb
         data-slot="switch-thumb"
-        // One 24px box in both states inside the 52×32px (48×28 inner) track:
-        // off sits 8px inset at 16px (scale 0.667), on slides 20px to 4px inset at 24px.
-        className="pointer-events-none block size-[24px] shrink-0 rounded-full transition-[translate,scale,background-color] duration-[var(--dur-control)] ease-[var(--ease-position)] ms-[2px] scale-[0.667] data-unchecked:bg-muted-foreground data-checked:translate-x-[20px] data-checked:scale-100 data-checked:bg-[var(--switch-thumb-on)] motion-reduce:transition-none"
+        // 17px uniform thumb inside a 38×21px track:
+        // 2px inset on the left (off) sliding 17px to 2px inset on the right (on).
+        className="pointer-events-none block size-[17px] shrink-0 rounded-full shadow-[0_1px_2px_oklch(0_0_0/0.35)] transition-[transform,background-color] duration-[var(--dur-control)] ease-[var(--ease-position)] ms-[2px] data-unchecked:bg-foreground/85 data-checked:translate-x-[17px] data-checked:bg-[var(--switch-thumb-on)] motion-reduce:transition-none"
       />
     </SwitchPrimitive.Root>
   )

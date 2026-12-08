@@ -17,7 +17,7 @@ import type { NativeNotificationPrefs, NativeNotificationStatus } from "../../pl
 import { showToast } from "../Notices";
 import { Notice } from "../ui/Notice";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
-import { Row, RowGroup, RowSkeleton } from "../ui/Row";
+import { Row, RowGroup, RowSkeleton, SwitchRow as SharedSwitchRow } from "../ui/Row";
 import { usePushNotifications } from "./use-push-notifications";
 
 type NativeState = { prefs: NativeNotificationPrefs; status: NativeNotificationStatus };
@@ -152,16 +152,13 @@ function SwitchRow({
   onChange: (checked: boolean) => void;
 }): JSX.Element {
   return (
-    <Row
+    <SharedSwitchRow
       leading={leading}
       title={title}
       subtitle={subtitle}
+      checked={checked}
       disabled={disabled}
-      trailing={
-        <span className="-mr-1 flex size-12 shrink-0 items-center justify-center">
-          <Switch checked={checked} disabled={disabled} onCheckedChange={onChange} aria-label={title} />
-        </span>
-      }
+      onCheckedChange={onChange}
     />
   );
 }
@@ -255,7 +252,7 @@ function AndroidNotifications(): JSX.Element {
         <SwitchRow
           leading={summary.reaching ? <BellIcon /> : <BellOffIcon />}
           title="Notifications"
-          subtitle={summary.text}
+          subtitle={summary.reaching ? undefined : summary.text}
           checked={prefs.enabled}
           onChange={(enabled) => void update({ enabled })}
         />
@@ -273,7 +270,6 @@ function AndroidNotifications(): JSX.Element {
         />
         <SwitchRow
           title="An agent needs you"
-          subtitle="A question, or something waiting for your approval."
           checked={prefs.needsInput}
           disabled={!prefs.enabled}
           onChange={(needsInput) => void update({ needsInput })}
@@ -291,13 +287,12 @@ function AndroidNotifications(): JSX.Element {
         inset
         footer={
           prefs.quietEnabled && prefs.quietStart === prefs.quietEnd
-            ? "Start and end are the same time, so nothing is silenced."
+            ? "Start and end are the same time."
             : undefined
         }
       >
         <SwitchRow
           title="Quiet hours"
-          subtitle="Silences sound and vibration. Notifications still arrive."
           checked={prefs.quietEnabled}
           onChange={(quietEnabled) => void update({ quietEnabled })}
         />
@@ -309,25 +304,15 @@ function AndroidNotifications(): JSX.Element {
         ) : null}
       </RowGroup>
 
-      <RowGroup
-        title="Delivery"
-        inset
-        footer={
-          isPhoneMode()
-            ? "Alerts come from the local service running on this phone. If you force-stop the app, open it again to get alerts."
-            : "Alerts come straight from your computer, so this phone needs to reach it. If you force-stop the app, open it again to get alerts."
-        }
-      >
+      <RowGroup title="Delivery" inset>
         <SwitchRow
           title="Background delivery"
-          subtitle="Keeps notifications arriving when the app is closed."
           checked={prefs.background}
           onChange={(background) => void update({ background })}
         />
         {status.bubbles === "unsupported" ? null : (
           <Row
             title="Bubbles"
-            subtitle="Open a chat from a floating bubble."
             trailing={status.bubbles === "on" ? "On" : "Off"}
             chevron
             onClick={open("bubbles")}
@@ -350,7 +335,7 @@ function BrowserNotifications(): JSX.Element {
   const canToggle = push.supported && !push.denied;
   return (
     <div className="flex flex-col gap-6">
-      <RowGroup inset footer="Choosing which events notify you, and quiet hours, are in the Android app.">
+      <RowGroup inset>
         <Row
           leading={push.checked ? <BellIcon /> : <BellOffIcon />}
           title="Notifications"
@@ -359,14 +344,12 @@ function BrowserNotifications(): JSX.Element {
             // No switch when it cannot do anything: a disabled toggle beside
             // "blocked" reads as a control to try. The subtitle says why.
             canToggle ? (
-              <span className="-mr-1 flex size-12 shrink-0 items-center justify-center">
-                <Switch
-                  checked={push.checked}
-                  disabled={push.busy}
-                  onCheckedChange={(checked) => void push.toggle(checked)}
-                  aria-label="Notifications"
-                />
-              </span>
+              <Switch
+                checked={push.checked}
+                disabled={push.busy}
+                onCheckedChange={(checked) => void push.toggle(checked)}
+                aria-label="Notifications"
+              />
             ) : undefined
           }
         />

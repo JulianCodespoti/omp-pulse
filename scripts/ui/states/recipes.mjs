@@ -151,6 +151,71 @@ const CONTROLS = { ok: true, data: { cost: { spent: 0.42, warnCost: 2, maxCost: 
 const controlsStub = (extra) => ({ method: "POST", path: "/api/rpc", rpc: "get_session_controls", ...extra });
 const usdSetting = (key, label, value) => ({ key, value, source: value === null ? "default" : "global", schema: { type: "number", label, description: "", projectScope: false } });
 const OMP_CONFIG_STUB = { method: "GET", path: "/api/omp/config", body: { ok: true, settings: [usdSetting("session.warnCost", "Warn at", null), usdSetting("session.maxCost", "Stop at", 10)] } };
+const OMP_SETTINGS_FIXTURE = [
+  { key: "defaultThinkingLevel", value: "medium", source: "global", schema: { type: "enum", enum: ["minimal", "low", "medium", "high", "xhigh", "max", "auto"], label: "Default thinking level", description: "Reasoning effort for models that support it.", projectScope: false } },
+  { key: "enabledModels", value: ["anthropic/*", "openai-codex/*"], source: "global", schema: { type: "string[]", label: "Enabled models", description: "Model selector patterns available to pick; an empty list leaves them unrestricted.", projectScope: false } },
+  { key: "retry.maxRetries", value: 3, source: "default", schema: { type: "number", min: 0, unit: "attempts", label: "Maximum retries", description: "How many times to retry a failed model request.", projectScope: false } },
+  { key: "providers.cacheWarming", value: "idle", source: "global", schema: { type: "enum", enum: ["off", "streaming", "idle"], label: "Cache warming", description: "When to refresh the provider's prompt cache before it expires.", projectScope: false } },
+  { key: "tier.openai", value: "priority", source: "global", schema: { type: "enum", enum: ["none", "auto", "default", "flex", "scale", "priority", "ultrafast"], label: "OpenAI service tier", description: "Processing tier for eligible OpenAI-family requests.", projectScope: false } },
+  { key: "compaction.enabled", value: true, source: "default", schema: { type: "boolean", label: "Automatic compaction", description: "Compact context when it reaches the configured threshold.", projectScope: false } },
+  { key: "advisor.enabled", value: true, source: "global", schema: { type: "boolean", label: "Advisor", description: "Use the advisor model to review turns.", projectScope: false } },
+];
+const OMP_AGENTS_FIXTURE = {
+  ok: true,
+  agents: [
+    { name: "explore", description: "Fast codebase scout for finding files and tracing definitions.", source: "bundled", definitionModel: "@smol", definitionThinking: "low", override: { model: "anthropic/claude-sonnet-4-5", thinking: "medium", source: "global" }, disabled: false, projectScope: false },
+    { name: "oracle", description: "Deep reasoning reviewer for architectural trade-offs and subtle bugs.", source: "bundled", definitionModel: "@slow", definitionThinking: "high", disabled: false, projectScope: false },
+    { name: "reviewer", description: "Strict diff auditor focused on regressions and edge cases.", source: "user", definitionModel: "openai/gpt-5", definitionThinking: "high", disabled: true, disabledSource: "global", projectScope: false },
+  ],
+  roles: [
+    { role: "default", label: "Default", model: "anthropic/claude-opus-4-1", source: "global", projectScope: true },
+    { role: "smol", label: "Fast", model: "anthropic/claude-sonnet-4-5", source: "global", projectScope: true },
+    { role: "slow", label: "Thinking", model: "openai/gpt-5", source: "default", projectScope: true },
+    { role: "plan", label: "Architect", model: "anthropic/claude-opus-4-1", source: "global", projectScope: true },
+  ],
+};
+const OMP_SKILLS_FIXTURE = {
+  ok: true,
+  skills: [
+    { name: "aae", description: "Autonomously optimize or speed up a program with falsifiable hypotheses and benchmarks.", source: "native:user", enabled: true, removable: true },
+    { name: "chatgpt-cli", description: "Ask ChatGPT (web) through the local gpt CLI for second opinions or blind reviews.", source: "native:user", enabled: true, removable: true },
+    { name: "deslop-content", description: "Write clear human-read text and strip AI tells from existing prose.", source: "custom:user", enabled: false, removable: false },
+  ],
+};
+const OMP_SKILL_DETAIL_FIXTURE = {
+  ok: true,
+  skill: {
+    name: "aae",
+    source: "native:user",
+    filePath: "/home/dev/.omp/agent/skills/aae/SKILL.md",
+    removable: true,
+    content: "---\nname: aae\ndescription: Agentic Algorithm Engineering\n---\n\n# Agentic Algorithm Engineering\n\nFollow the hypothesis → benchmark → keep/discard loop.\n\n- Measure before changing code\n- Change one variable per experiment\n- Keep only statistically validated wins\n",
+  },
+};
+const OMP_PLUGINS_FIXTURE = {
+  ok: true,
+  plugins: [
+    { name: "@omp/git-helpers", version: "1.4.2", description: "Branch helpers, PR summaries, and stack rebasing.", scope: "user", enabled: true, features: [{ name: "auto-commit-msg", enabled: true }, { name: "pr-review-comments", enabled: false }] },
+    { name: "@omp/postgres-tools", version: "0.9.0", description: "Read-only schema inspection and EXPLAIN helpers.", scope: "user", enabled: false },
+  ],
+};
+const OMP_MODELS_FIXTURE = {
+  ok: true,
+  models: [
+    { provider: "anthropic", id: "claude-opus-4-1", name: "Claude Opus 4.1", contextWindow: 1_000_000, reasoning: true, thinking: { efforts: ["low", "medium", "high"] } },
+    { provider: "anthropic", id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5", contextWindow: 200_000, reasoning: true, thinking: { efforts: ["low", "medium", "high"] } },
+    { provider: "openai", id: "gpt-5", name: "GPT-5", contextWindow: 400_000, reasoning: true, thinking: { efforts: ["minimal", "low", "medium", "high"] } },
+  ],
+};
+const OMP_ADMIN_STUBS = [
+  { method: "GET", path: "/api/device", body: DEVICE_ADMIN },
+  { method: "GET", path: "/api/omp/config", body: { ok: true, settings: OMP_SETTINGS_FIXTURE } },
+  { method: "GET", path: "/api/omp/agents", body: OMP_AGENTS_FIXTURE },
+  { method: "GET", path: "/api/omp/skills", body: OMP_SKILLS_FIXTURE },
+  { method: "GET", path: "/api/omp/skills/content", body: OMP_SKILL_DETAIL_FIXTURE },
+  { method: "GET", path: "/api/omp/plugins", body: OMP_PLUGINS_FIXTURE },
+  { method: "GET", path: "/api/omp/models", body: OMP_MODELS_FIXTURE },
+];
 const modelsStub = (extra) => ({ method: "POST", path: "/api/rpc", rpc: "get_available_models", ...extra });
 async function focusComposer(ui) {
   await ui.chat();
@@ -589,6 +654,42 @@ export const RECIPES = [
     run: async (ui) => { await ui.newSession(); await ui.click("[data-testid='new-session-project']"); await ui.click("[data-testid='project-other-folder']"); await ui.el("[role='alert']"); } },
   { id: "new-session-model", group: "New session", title: "Model picker (unsaved choice)",
     run: async (ui) => { await ui.newSession(); await ui.click("[data-testid='new-session-model']"); await ui.el("[data-testid='model-item']"); } },
+  {
+    id: "new-session-model-speed", group: "New session", title: "New chat: model speed before sending",
+    setup: {
+      stubs: [
+        {
+          method: "GET", path: "/api/omp/models", body: {
+            ok: true, models: [
+              {
+                provider: "openai-codex", id: "gpt-5.5", name: "GPT-5.5", reasoning: true,
+                thinking: { efforts: ["low", "medium", "high"] }, speedChoices: ["std", "fast", "slow", "ultrafast"]
+              },
+            ]
+          }
+        },
+        { method: "GET", path: "/api/model-usage", body: { ok: true, models: ["openai-codex/gpt-5.5"] } },
+      ]
+    },
+    run: async (ui) => {
+      await ui.newSession(); await ui.click("[data-testid='new-session-model']");
+      await ui.click("[data-testid='model-speed']"); await ui.el("[data-testid='model-speed-fast']");
+    }
+  },
+  {
+    id: "new-session-plus", group: "New session", title: "New chat: composer actions",
+    run: async (ui) => {
+      await ui.newSession(); await ui.click("[data-testid='composer-plus-btn']");
+      await ui.el("[data-testid='composer-plus-sheet'] [data-testid='composer-commands']");
+    }
+  },
+  {
+    id: "new-session-commands", group: "New session", title: "New chat: browse project commands",
+    run: async (ui) => {
+      await ui.newSession(); await ui.click("[data-testid='composer-plus-btn']");
+      await ui.click("[data-testid='composer-commands']"); await ui.el("[data-testid='command-palette'] [data-testid='command-row']");
+    }
+  },
   { id: "new-session-creating", group: "New session", title: "Starting session",
     setup: { stubs: [{ method: "POST", path: "/api/new", hang: true }] },
     run: async (ui) => { await ui.newSession(); await ui.type("[data-testid='new-session-input']", "Fix the flaky test"); await ui.click("[data-testid='new-session-send']"); } },
@@ -617,7 +718,7 @@ export const RECIPES = [
     setup: (env) => ({ hash: env.chatHash(MAIN), storage: { "omp-appearance": JSON.stringify({ background: "light" }) } }),
     run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.el("[data-testid='session-settings-sheet']"); } },
   { id: "settings-appearance-larger", group: "Settings", title: "Appearance: Larger, compact",
-    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-appearance']"); await ui.clickText("Text", { within: "[data-testid='appearance-tabs']", exact: true }); await ui.clickText("Larger", { within: "[data-testid='appearance-text-size']", exact: true }); await ui.clickText("Compact", { within: "[data-testid='appearance-density']", exact: true }); await ui.text("Reset everything to defaults"); } },
+    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-appearance']"); await ui.clickText("Text", { within: "[data-testid='appearance-tabs']", exact: true }); await ui.clickText("Larger", { within: "[data-testid='appearance-text-size']", exact: true }); await ui.click("[data-testid='appearance-density']"); await ui.click("[data-testid='appearance-density-compact']"); await ui.text("Reset everything to defaults"); } },
   { id: "settings-computer", group: "Settings", title: "Computer",
     setup: { stubs: [{ method: "GET", path: "/api/device", body: DEVICE_ADMIN }, { method: "GET", path: "/api/devices", body: DEVICES }] },
     run: openComputer },
@@ -733,11 +834,11 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await ui.el("[data-testid='session-actions'][title*='p99']"); } },
   { id: "chat-thinking-expanded", group: "Conversation", title: "Reasoning expanded",
     setup: (env) => ({ hash: env.chatHash("p99 latency") }),
-    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='turn-work-title']"); await ui.text("excludes queueing"); } },
+    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='turn-work-title']"); await ui.click("[data-testid='thought-toggle']"); await ui.text("excludes queueing"); } },
   { id: "chat-tool-error", group: "Conversation", title: "Failed tool call", setup: (env) => ({ hash: env.chatHash("CI is red") }),
     run: async (ui) => { await ui.chat(); await ui.text("· failed"); } },
   { id: "chat-tool-error-expanded", group: "Conversation", title: "Failed tool call expanded", setup: (env) => ({ hash: env.chatHash("CI is red") }),
-    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='turn-work-title']"); await ui.click("[data-testid='rail-chip'][data-state='error']"); await ui.el("[data-testid='tool-sheet']"); } },
+    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='turn-work-title']"); await ui.click("[data-testid='tool-row'][data-state='error']"); await ui.el("[data-testid='work-step-detail']"); } },
   { id: "chat-parts", group: "Conversation", title: "Error turn and unfinished tool", note: "provider error message and an unresolved historical bash call",
     setup: (env) => ({ hash: env.chatHash(PARTS) }), run: async (ui) => { await ui.chat(); await ui.revealText("Half an answer"); await ui.el("[data-testid='turn-footer'][data-state='error']"); } },
   { id: "chat-markers", group: "Conversation", title: "Markers and day separator",
@@ -748,9 +849,9 @@ export const RECIPES = [
     run: async (ui) => {
       await ui.chat();
       await ui.page.$$eval("[data-testid='turn-work-title'][aria-expanded='false']", (buttons) => buttons.forEach((button) => button.click()));
-      await ui.click("[data-testid='rail-act'][data-category='edit'] [data-testid='rail-chip']");
-      await ui.el("[data-testid='tool-sheet']"); await ui.click("[data-testid='show-all']");
-      await ui.page.waitForFunction(() => document.querySelectorAll("[data-testid='tool-sheet'] [data-testid='diff-line']").length > 200);
+      await ui.click("[data-testid='work-step'][data-category='edit'] [data-testid='tool-row']");
+      await ui.el("[data-testid='work-step-detail']"); await ui.click("[data-testid='show-all']");
+      await ui.page.waitForFunction(() => document.querySelectorAll("[data-testid='work-step-detail'] [data-testid='diff-line']").length > 200);
     } },
   { id: "chat-long-reply", group: "Conversation", title: "Very long reply (collapsed)", setup: (env) => ({ hash: env.chatHash("Capture: very long reply") }),
     run: async (ui) => { await ui.chat(); await ui.text("Read more"); } },
@@ -888,7 +989,7 @@ export const RECIPES = [
         ev({ type: "tool_execution_start", toolCallId: "cap-live-1", toolName: "bash", intent: "Building with tsc", args: { command: "npx tsc -p . && node dist/index.js" } }),
         ev({ type: "tool_execution_update", toolCallId: "cap-live-1", toolName: "bash", partialResult: "src/index.ts → dist/index.js\nsrc/util/paths.ts → dist/util/paths.js\nError [ERR_MODULE_NOT_FOUND]: Cannot find package '@app/util'" }),
       ]);
-      await ui.click("[data-testid='rail-chip'][data-state='running']"); await ui.text("ERR_MODULE_NOT_FOUND");
+      await ui.text("ERR_MODULE_NOT_FOUND");
     } },
   { id: "live-partial", group: "Live turn", title: "Desktop partial line",
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),
@@ -1053,6 +1154,22 @@ export const RECIPES = [
   // ── Session sheets ────────────────────────────────────────────────────────
   { id: "session-menu", group: "Session sheets", title: "Session actions (⋯) sheet", setup: (env) => ({ hash: env.chatHash(MAIN) }),
     run: async (ui) => { await ui.chat(); await ui.click("[data-testid='session-actions']"); await ui.el("[data-testid='session-actions-sheet'] [data-testid='session-reload']"); } },
+  {
+    id: "session-open-queued", group: "Session sheets", title: "Open on computer queued during a reply",
+    setup: (env) => ({
+      hash: env.chatHash(MAIN), stubs: [
+        { method: "POST", path: "/api/desktop/open", body: { ok: true, queued: true } },
+        { method: "GET", path: "/api/desktop/open", body: { ok: true, queued: true } },
+      ]
+    }),
+    run: async (ui) => {
+      await ui.chat(); await ui.socket("chat");
+      await ui.frames("chat", streamingFrames([{ type: "text", text: "Checking the retry policy now." }]));
+      await ui.el("[data-testid='composer-stop-btn']");
+      await openSessionMenu(ui, "session-open-on-computer");
+      await ui.text("Will open on your computer when this chat is idle.");
+    }
+  },
   { id: "files-sheet", group: "Session sheets", title: "Files tab: listing", setup: (env) => ({ hash: env.chatHash(MAIN) }),
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.el("[data-testid='files-tab']"); await ui.text("README.md"); } },
   { id: "file-viewer", group: "Session sheets", title: "File viewer", setup: (env) => ({ hash: env.chatHash(MAIN) }),
@@ -1109,6 +1226,26 @@ export const RECIPES = [
       { method: "GET", path: "/api/providers/login", status: 403, body: { ok: false, error: "forbidden" } },
     ] },
     run: async (ui) => { await openSettingsRow(ui, "Model providers", "providers"); await ui.text("Only an admin device can add providers."); } },
+  {
+    id: "settings-providers-android-callback", group: "Settings pages", title: "Model providers (paired Android): browser callback",
+    setup: {
+      ompLocal: PHONE({ mode: "laptop" }), stubs: [
+        { method: "GET", path: "/api/device", body: DEVICE_ADMIN },
+        { method: "GET", path: "/api/providers", body: { providers: PROVIDERS } },
+        {
+          method: "GET", path: "/api/providers/login", body: {
+            provider: "anthropic", running: true, exitCode: null,
+            output: "Open this URL in your browser:\nhttps://claude.ai/oauth/authorize?redirect_uri=http%3A%2F%2Flocalhost%3A54545%2Fcallback&state=capture\nWaiting for browser authentication..."
+          }
+        },
+      ]
+    },
+    run: async (ui) => {
+      await openSettingsRow(ui, "Model providers", "providers");
+      await ui.el("button[data-testid='provider-auth-link']");
+      await ui.text("Approve the sign-in in your browser, then return to Pulse.");
+    }
+  },
   { id: "settings-providers-phone", group: "Settings pages", title: "Model providers (phone): sign-in", note: "Android phone mode signs in through the local bridge",
     setup: { ompLocal: PHONE() },
     run: async (ui) => { await patchBridge(ui, { providers: PROVIDERS }); await openSettingsRow(ui, "Model providers", "providers"); await ui.text("Anthropic (Claude Pro/Max)"); } },
@@ -1166,6 +1303,26 @@ export const RECIPES = [
     run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-appearance']"); await ui.clickText("Chat", { within: "[data-testid='appearance-tabs']", exact: true }); await ui.el("[data-settings-page='appearance'] [data-testid='appearance-wrap'], [data-settings-page='appearance'] [data-slot='row']"); } },
   { id: "settings-appearance-controls", group: "Settings pages", title: "Appearance: Controls tab",
     run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-appearance']"); await ui.clickText("Controls", { within: "[data-testid='appearance-tabs']", exact: true }); await ui.el("[data-testid='appearance-haptics']"); } },
+  { id: "settings-performance", group: "Settings pages", title: "Settings › Performance",
+    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-performance']"); await ui.el("[data-testid='performance-settings']"); } },
+  { id: "settings-omp", group: "Settings pages", title: "Settings › omp settings",
+    setup: { stubs: OMP_ADMIN_STUBS },
+    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-omp']"); await ui.el("[data-testid='omp-setting-defaultThinkingLevel']"); } },
+  { id: "settings-agents", group: "Settings pages", title: "Settings › Agents and roles",
+    setup: { stubs: OMP_ADMIN_STUBS },
+    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-agents-and-roles']"); await ui.el("[data-testid='agent-setting-explore']"); } },
+  { id: "settings-agent-editor", group: "Settings pages", title: "Settings › Agent editor sheet",
+    setup: { stubs: OMP_ADMIN_STUBS },
+    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-agents-and-roles']"); await ui.click("[data-testid='agent-setting-explore']"); await ui.el("[data-testid='agent-settings-editor']"); } },
+  { id: "settings-skills", group: "Settings pages", title: "Settings › Skills",
+    setup: { stubs: OMP_ADMIN_STUBS },
+    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-skills']"); await ui.el("[data-testid='omp-skill-aae']"); } },
+  { id: "settings-skill-detail", group: "Settings pages", title: "Settings › Skill detail reader",
+    setup: { stubs: OMP_ADMIN_STUBS },
+    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-skills']"); await ui.click("[data-testid='omp-skill-aae'] [data-slot='row']"); await ui.el("[data-testid='omp-skill-detail']"); await ui.text("Agentic Algorithm Engineering"); } },
+  { id: "settings-omp-plugins", group: "Settings pages", title: "Settings › omp plugins",
+    setup: { stubs: OMP_ADMIN_STUBS },
+    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-omp-plugins']"); await ui.el("[data-testid='omp-plugin-@omp/git-helpers']"); } },
 
   // ── Usage: ⋯ › Usage, /usage and the composer's context meter open one surface ──
   { id: "session-usage", group: "Usage", title: "Usage (⋯ › Usage)", note: "this conversation, then plan limits per provider, then the counts grid",
@@ -1200,6 +1357,18 @@ export const RECIPES = [
   { id: "session-settings-spending", group: "Session settings", title: "Session settings: Spending caps page",
     setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [stateStub({ body: FULL_STATE }), controlsStub({ body: CONTROLS }), OMP_CONFIG_STUB] }),
     run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.click("[data-testid='settings-spending']"); await ui.el("[data-testid='session-warn-cost']"); await ui.text("Stop at (USD)"); } },
+  { id: "session-settings-prewalk", group: "Session settings", title: "Session settings: Prewalk page",
+    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [stateStub({ body: FULL_STATE }), controlsStub({ body: CONTROLS }), { method: "GET", path: "/api/omp/models", body: OMP_MODELS_FIXTURE }] }),
+    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.click("[data-testid='settings-prewalk']"); await ui.el("[data-testid='prewalk-target']"); } },
+  { id: "session-compact-sheet", group: "Session settings", title: "Session: Compact sheet",
+    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [stateStub({ body: FULL_STATE })] }),
+    run: async (ui) => {
+      await ui.chat();
+      await focusComposer(ui);
+      await ui.page.keyboard.type("/compact");
+      await ui.click("[data-testid='slash-palette'] [data-slot='row']");
+      await ui.el("[data-testid='compact-sheet'] [data-testid='compact-style']");
+    } },
   { id: "session-settings-outdated", group: "Session settings", title: "Session settings: desktop extension too old for conversation controls",
     setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [stateStub({ body: FULL_STATE }), controlsStub({ body: { ok: false, code: "desktop_extension_outdated", error: "omp on your computer is running an older Pulse extension. Restart omp there to use these controls." } })] }),
     run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-settings"); await ui.el("[data-testid='controls-outdated']"); await ui.revealText("Restart omp on your computer"); } },
@@ -1225,6 +1394,37 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-model"); await ui.text("No models available"); } },
   { id: "model-picker-auth", group: "Model picker", title: "Model picker: provider sign-in needed", setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [modelsStub({ status: 500, body: { ok: false, error: "No API key for provider anthropic" } })] }),
     run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-model"); await ui.el("[data-testid='model-load-failed']"); } },
+  {
+    id: "model-picker-speed", group: "Model picker", title: "Model picker: model speed choices",
+    setup: (env) => {
+      const model = { provider: "openai-codex", id: "gpt-5.5", name: "GPT-5.5" };
+      return {
+        hash: env.chatHash("tsconfig"), stubs: [
+          {
+            method: "POST", path: "/api/rpc", rpc: "get_model_picker", body: {
+              ok: true, data: {
+                rows: [{ ...model, current: true, thinking: ["low", "medium", "high"] }], recent: 1, total: 1,
+              }
+            }
+          },
+          stateStub({
+            body: {
+              ok: true, data: {
+                ...FULL_STATE.data, model, modelSpeed: {
+                  provider: model.provider, modelId: model.id, choices: ["std", "fast", "slow", "ultrafast"],
+                  configured: "std", active: "std",
+                }
+              }
+            }
+          }),
+        ]
+      };
+    },
+    run: async (ui) => {
+      await ui.chat(); await openSessionMenu(ui, "session-model");
+      await ui.click("[data-testid='model-speed']"); await ui.el("[data-testid='model-speed-ultrafast']");
+    }
+  },
 
   // ── ⋯ menu destinations ───────────────────────────────────────────────────
   { id: "session-menu-rename", group: "Session menu", title: "⋯ › Rename", setup: (env) => ({ hash: env.chatHash(MAIN) }),
@@ -1304,12 +1504,12 @@ export const RECIPES = [
     } },
 
   // ── Plugins ───────────────────────────────────────────────────────────────
-  { id: "settings-plugins", group: "Plugins", title: "Settings › Plugins", note: "Three rows: one on (host-usage, with slots and all three source commands, no failure notice), one awaiting review (long argv should wrap, not clip), one invalid with its reason",
+  { id: "settings-plugins", group: "Plugins", title: "Settings › Pulse plugins", note: "Three rows: one on (host-usage, compact with Details), one awaiting review (expanded permissions and sources), one invalid with its reason",
     setup: { enforceCsp: true },
-    run: async (ui) => { await serveHostUsagePlugin(ui, PLUGIN_CATALOGUE); await openSettingsRow(ui, "Plugins", "plugins"); await ui.el("[data-testid='plugins-settings'] [data-testid='plugin-row']"); } },
-  { id: "settings-plugins-empty", group: "Plugins", title: "Settings › Plugins, none installed", note: "Empty state explains where plugins live and the link command",
+    run: async (ui) => { await serveHostUsagePlugin(ui, PLUGIN_CATALOGUE); await openSettingsRow(ui, "Pulse plugins", "plugins"); await ui.el("[data-testid='plugins-settings'] [data-testid='plugin-row']"); } },
+  { id: "settings-plugins-empty", group: "Plugins", title: "Settings › Pulse plugins, none installed", note: "Empty state explains where plugins live and the link command",
     setup: { stubs: [pluginsStub([])] },
-    run: async (ui) => { await openSettingsRow(ui, "Plugins", "plugins"); await ui.el("[data-testid='plugins-empty']"); } },
+    run: async (ui) => { await openSettingsRow(ui, "Pulse plugins", "plugins"); await ui.el("[data-testid='plugins-empty']"); } },
   { id: "drawer-plugin-chips", group: "Plugins", title: "Drawer with host-usage chips", note: "The shipped example runs in its sandbox: a load chip and a memory chip under the drawer links",
     setup: { enforceCsp: true },
     run: async (ui) => { await runHostUsagePlugin(ui); await ui.el("[data-testid='plugin-slot-drawer'] [data-testid='plugin-chip']"); } },
@@ -1348,11 +1548,11 @@ export const RECIPES = [
     } },
 
   // ── Plugins: slice 2 surfaces ────────────────────────────────────────────
-  { id: "settings-plugins-review", group: "Plugins", title: "Settings › Plugins: review of permissions, actions and options",
+  { id: "settings-plugins-review", group: "Plugins", title: "Settings › Pulse plugins: review of permissions, actions and options",
     note: "One plugin awaiting review. Look for the Sees lines (titles, folders and models; tool claims; message claims), the Can lines (put text in the message box, send messages), one line per host action with its {arg} pattern, and the three option controls (switch, choice, text field), none clipped at 390 px",
     setup: { stubs: [pluginsStub([OPS_HELPER])] },
     run: async (ui) => {
-      await openSettingsRow(ui, "Plugins", "plugins");
+      await openSettingsRow(ui, "Pulse plugins", "plugins");
       await ui.el("[data-testid='plugin-review-sees']");
       await ui.el("[data-testid='plugin-review-can']");
       await ui.el("[data-testid='plugin-review-actions']");

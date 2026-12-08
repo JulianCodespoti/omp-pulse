@@ -144,8 +144,8 @@ export function EffortGaugeSlider({
       const el = railRef.current;
       if (!el || choices.length === 0) return { index: 0, ratio: 0 };
       const rect = el.getBoundingClientRect();
-      // Inset by half the 44px thumb width so edges align cleanly at 0% and 100%.
-      const inset = 22;
+      // Inset by half the 36px thumb width so edges align cleanly at 0% and 100%.
+      const inset = 18;
       const span = Math.max(1, rect.width - inset * 2);
       const ratio = Math.max(0, Math.min(1, (clientX - rect.left - inset) / span));
       const index = Math.round(ratio * (choices.length - 1));
@@ -222,9 +222,9 @@ export function EffortGaugeSlider({
     });
   };
 
-  // Thumb center moves across [22px, 100% - 22px] inside the inner 32px-tall capsule track.
-  const thumbCenterExpr = `calc(22px + (100% - 44px) * ${visualRatio.toFixed(4)})`;
-  const fillWidthExpr = `calc(44px + (100% - 44px) * ${visualRatio.toFixed(4)})`;
+  // Thumb center moves across [18px, 100% - 18px] inside the inner 26px-tall capsule track.
+  const thumbCenterExpr = `calc(18px + (100% - 36px) * ${visualRatio.toFixed(4)})`;
+  const fillWidthExpr = `calc(36px + (100% - 36px) * ${visualRatio.toFixed(4)})`;
 
   return (
     <div
@@ -255,7 +255,7 @@ export function EffortGaugeSlider({
         onPointerMove={handlePointerMove}
         onPointerUp={(event) => finishDrag(event, true)}
         onPointerCancel={(event) => finishDrag(event, false)}
-        className="relative h-9 min-w-0 touch-none rounded-full bg-surface-2/90 p-1 ring-1 ring-inset ring-border-subtle shadow-[inset_0_1px_2px_oklch(0_0_0/0.28)]"
+        className="relative h-8 min-w-0 touch-none rounded-full bg-surface-2/90 p-[3px] ring-1 ring-inset ring-border-subtle shadow-[inset_0_1px_2px_oklch(0_0_0/0.28)]"
       >
         {/* Floating scrub callout popup (ModelPickerSliderPopup) */}
         {scrubbing && activeChoice ? (
@@ -290,7 +290,7 @@ export function EffortGaugeSlider({
           {/* l6p0 4px discrete snap-stop dots */}
           {choices.map((choice, idx) => {
             const stopRatio = idx / maxStep;
-            const stopCenter = `calc(22px + (100% - 44px) * ${stopRatio.toFixed(4)})`;
+            const stopCenter = `calc(18px + (100% - 36px) * ${stopRatio.toFixed(4)})`;
             const passed = activeIndex >= 0 && idx < activeIndex;
             const current = idx === activeIndex;
             return (
@@ -305,19 +305,19 @@ export function EffortGaugeSlider({
             );
           })}
 
-          {/* l6p0 28px gliding pill thumb carrying the live EffortGaugeIcon */}
+          {/* l6p0 26px gliding pill thumb carrying the live EffortGaugeIcon */}
           {activeIndex >= 0 ? (
             <span
               data-testid="effort-slider-indicator"
               className={cn(
-                "pointer-events-none absolute top-1/2 flex h-7 w-11 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-foreground text-background shadow-[0_2px_8px_oklch(0_0_0/0.38),inset_0_1px_0_oklch(1_0_0/0.4)]",
+                "pointer-events-none absolute top-1/2 flex h-[26px] w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-foreground text-background shadow-[0_2px_6px_oklch(0_0_0/0.35),inset_0_1px_0_oklch(1_0_0/0.4)]",
                 scrubbing
                   ? "scale-x-[1.12] scale-y-[1.06] transition-transform duration-[180ms] ease-[cubic-bezier(0.22,1.25,0.36,1)]"
                   : "scale-100 transition-[left,transform] duration-[220ms] ease-[cubic-bezier(0.22,1.08,0.36,1)] motion-reduce:transition-none",
               )}
               style={{ left: thumbCenterExpr }}
             >
-              <EffortGaugeIcon ratio={gaugeRatio} size={15} />
+              <EffortGaugeIcon ratio={gaugeRatio} size={14} />
             </span>
           ) : null}
         </div>

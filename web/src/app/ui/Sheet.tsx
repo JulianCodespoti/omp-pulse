@@ -657,13 +657,13 @@ export function BottomSheet({
             {/* Header — part of the same drag zone so the whole top edge drags.
                 Edge padding and the 44px icon controls stay fixed px so chrome
                 matches SessionHeader/ScreenHeader without inflating at 150% text. */}
-            <div className="flex shrink-0 items-center justify-between gap-2 px-[16px] pb-2 pt-2">
+            <div className="flex shrink-0 items-center justify-between gap-2 px-[16px] pb-1.5 pt-1.5">
               {leading ? (
-                <span className="flex min-h-[44px] shrink-0 items-center" data-sheet-header-action>
+                <span className="flex min-h-[40px] shrink-0 items-center" data-sheet-header-action>
                   {leading}
                 </span>
               ) : null}
-              <DialogHeader className="min-w-0 flex-1 gap-0 p-0 py-1.5 text-left">
+              <DialogHeader className="min-w-0 flex-1 gap-0 p-0 py-1 text-left">
                 <DialogTitle className="text-title font-semibold leading-snug">
                   <span data-testid="sheet-title-text" title={title} className="line-clamp-2 break-words [overflow-wrap:anywhere]">{title}</span>
                 </DialogTitle>
@@ -671,14 +671,14 @@ export function BottomSheet({
                   <DialogDescription data-testid="sheet-description" title={description} className="mt-0.5 line-clamp-2 break-words text-meta font-normal text-muted-foreground [overflow-wrap:anywhere]">{description}</DialogDescription>
                 ) : null}
               </DialogHeader>
-              <div className="flex shrink-0 items-center gap-1" data-sheet-header-action>
+              <div className="flex shrink-0 items-center gap-0.5" data-sheet-header-action>
                 {headerActions ? <span data-sheet-header-action>{headerActions}</span> : null}
                 {hideClose ? null : (
                   <Button
                     ref={closeBtnRef}
                     variant="ghost"
                     size="icon"
-                    className="-mr-2 size-[44px] text-muted-foreground transition-[color,transform] duration-[var(--dur-fast)] hover:text-foreground active:scale-[0.92] motion-reduce:transition-none"
+                    className="-mr-2 size-[40px] text-muted-foreground transition-[color,transform] duration-[var(--dur-fast)] hover:text-foreground active:scale-[0.92] motion-reduce:transition-none"
                     onClick={() => {
                       haptic("selection");
                       onOpenChange(false);
@@ -686,7 +686,7 @@ export function BottomSheet({
                     aria-label="Close"
                     data-testid="sheet-close"
                   >
-                    <XIcon aria-hidden className="size-5" strokeWidth={1.5} />
+                    <XIcon aria-hidden className="size-[18px]" strokeWidth={1.6} />
                   </Button>
                 )}
               </div>

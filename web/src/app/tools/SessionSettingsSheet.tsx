@@ -9,7 +9,7 @@ import {
 import { Notice } from "@/app/ui/Notice";
 import { EmptyState } from "@/app/ui/EmptyState";
 import { Row, RowGroup } from "@/app/ui/Row";
-import { Segmented } from "@/app/ui/Segmented";
+import { ChoiceRow } from "@/app/ui/SelectRow";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { readPairingToken } from "@/platform/browser-storage";
@@ -65,23 +65,22 @@ type ChoiceFieldProps = {
   readOnly: boolean;
 };
 
-/** A setting with a few named values: an inline Segmented under its label, as in Appearance. */
+/** A setting with a few named values: shared ChoiceRow dropdown for a uniform 44px rhythm. */
 function ChoiceField({ testId, label, help, options, value, onChange, disabled, readOnly }: ChoiceFieldProps) {
   const known = options.some((option) => option.value === value);
   const locked = disabled || readOnly || !known;
   return (
-    <div className="flex min-w-0 flex-col gap-2 px-4 py-3">
-      <span className="text-ui text-foreground">{label}</span>
-      <Segmented
-        aria-label={label}
-        testId={testId}
-        className="bg-background"
-        options={options.map((option) => ({ ...option, disabled: locked }))}
-        value={value ?? ""}
-        onChange={onChange}
-      />
-      {known ? (help ? <span className="text-meta text-muted-foreground">{help}</span> : null) : <span className="text-meta text-muted-foreground">Not reported for this session.</span>}
-    </div>
+    <ChoiceRow
+      testId={testId}
+      optionTestIdPrefix={testId}
+      title={label}
+      subtitle={known ? help : "Not reported for this session."}
+      value={known ? (value ?? "") : ""}
+      placeholder="Unavailable"
+      options={options}
+      disabled={locked}
+      onChange={onChange}
+    />
   );
 }
 

@@ -2,7 +2,6 @@ import { useState, type JSX, type ReactNode } from "react";
 import { ArrowUpIcon, CheckIcon, ChevronRightIcon, RotateCcwIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
-import { Switch } from "@/components/ui/switch";
 
 import {
   ACCENTS,
@@ -24,7 +23,6 @@ import {
   STREAMING,
   TEXT_SIZES,
   THINKING,
-  TOOL_CALLS,
   TURN_FOOTER,
   USER_BUBBLES,
   customAccentTokens,
@@ -38,8 +36,10 @@ import {
 } from "../platform/appearance";
 import { AgentAvatar } from "./parts/Bubble";
 import { AGENT_BUBBLE, AGENT_THREAD } from "./parts/prose";
-import { Row, RowGroup } from "./ui/Row";
+import { DetentSlider } from "./ui/DetentSlider";
+import { FieldRow, Row, RowGroup, SwitchRow } from "./ui/Row";
 import { Segmented } from "./ui/Segmented";
+import { ChoiceRow } from "./ui/SelectRow";
 import { ConfirmSheet } from "./ui/Sheet";
 
 type Tab = "look" | "text" | "chat" | "controls";
@@ -64,29 +64,48 @@ export function AppearanceSettings(): JSX.Element {
   const isDefault = (Object.keys(DEFAULT_APPEARANCE) as (keyof Appearance)[]).every(
     (key) => appearance[key] === DEFAULT_APPEARANCE[key],
   );
-  // One segmented control per enum choice, all written the same way.
-  const choose = <K extends keyof Appearance>(key: K, label: string, options: readonly Choice<Appearance[K] & string>[], help?: string) => (
-    <Field label={label} help={help}>
-      <Segmented
-        aria-label={label}
-        testId={`appearance-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`}
-        className="bg-background"
+  // One ChoiceRow dropdown per enum choice, keeping every setting row uniform.
+  const choose = <K extends keyof Appearance>(key: K, label: string, options: readonly Choice<Appearance[K] & string>[], help?: string) => {
+    const id = `appearance-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`;
+    return (
+      <ChoiceRow
+        title={label}
+        subtitle={help}
+        testId={id}
+        optionTestIdPrefix={id}
         options={options}
         value={appearance[key] as Appearance[K] & string}
         onChange={(value) => setAppearance({ [key]: value } as Partial<Appearance>)}
       />
-    </Field>
+    );
+  };
+  const slide = <K extends keyof Appearance>(key: K, label: string, options: readonly Choice<Appearance[K] & string>[]) => (
+    <div className="px-4 py-3.5">
+      <DetentSlider
+        label={label}
+        ariaLabel={label}
+        testId={`appearance-${key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`)}`}
+        options={options}
+        value={appearance[key] as Appearance[K] & string}
+        onChange={(value) => setAppearance({ [key]: value } as Partial<Appearance>)}
+      />
+    </div>
   );
-  const toggle = (key: "wrapCode" | "haptics" | "colourMarkdown", title: string, subtitle?: string) => (
-    <Row
+  const toggle = (key: "wrapCode" | "haptics" | "colourMarkdown" | "foldWork", title: string, subtitle?: string) => (
+    <SwitchRow
       title={title}
       subtitle={subtitle}
-      testId={key === "wrapCode" ? "appearance-wrap" : key === "colourMarkdown" ? "appearance-colour-markdown" : "appearance-haptics"}
-      trailing={
-        <span className="-mr-1 flex size-12 shrink-0 items-center justify-center">
-          <Switch checked={appearance[key]} onCheckedChange={(checked) => setAppearance({ [key]: checked })} aria-label={title} />
-        </span>
+      testId={
+        key === "wrapCode"
+          ? "appearance-wrap"
+          : key === "colourMarkdown"
+            ? "appearance-colour-markdown"
+            : key === "foldWork"
+              ? "appearance-fold-work"
+              : "appearance-haptics"
       }
+      checked={appearance[key]}
+      onCheckedChange={(checked) => setAppearance({ [key]: checked })}
     />
   );
   return (
@@ -100,58 +119,58 @@ export function AppearanceSettings(): JSX.Element {
         <>
           <PresetPicker appearance={appearance} />
           <RowGroup title="Colour" inset>
-            <Field label="Accent">
+            <FieldRow label="Accent">
               <AccentPicker value={appearance.accent} hue={appearance.accentHue} onChange={(accent) => setAppearance({ accent })} />
-            </Field>
+            </FieldRow>
             {appearance.accent === "custom" ? (
-              <Field label="Hue">
+              <FieldRow label="Hue">
                 <HueSlider value={appearance.accentHue} onChange={(accentHue) => setAppearance({ accentHue })} />
-              </Field>
+              </FieldRow>
             ) : null}
-            {choose("background", "Background", BACKGROUNDS, "Black is darkest on OLED screens.")}
-            {choose("contrast", "Contrast", CONTRASTS, "High brightens secondary text and dividers.")}
-            {toggle("colourMarkdown", "Coloured markdown", "Headings, bold, inline code and table headers in the terminal\u2019s colours.")}
+            {choose("background", "Background", BACKGROUNDS)}
+            {choose("contrast", "Contrast", CONTRASTS)}
+            {toggle("colourMarkdown", "Coloured markdown")}
           </RowGroup>
           <RowGroup title="Shape" inset>
-            {choose("corners", "Corners", CORNERS)}
-            {choose("messageStyle", "Message style", MESSAGE_STYLES, "Bubbles: your messages in the accent, the agent\u2019s beside its avatar, its work threaded beneath. Tap a message for its time.")}
-            {choose("userBubble", "Your messages", USER_BUBBLES, "Accent tints your messages with the accent colour.")}
+            {slide("corners", "Corners", CORNERS)}
+            {choose("messageStyle", "Message style", MESSAGE_STYLES)}
+            {choose("userBubble", "Your messages", USER_BUBBLES)}
           </RowGroup>
         </>
       ) : null}
 
       {tab === "text" ? (
         <RowGroup title="Text" inset>
-          {choose("textSize", "Text size", TEXT_SIZES)}
+          {slide("textSize", "Text size", TEXT_SIZES)}
           {choose("font", "Font", FONTS)}
-          {choose("lineSpacing", "Line spacing", LINE_SPACING, "Space between lines of a message.")}
-          {choose("density", "Density", DENSITIES, "Compact tightens lists and the space between messages.")}
-          {choose("codeSize", "Code size", CODE_SIZES, "Code, diffs and command output, separately from text.")}
+          {slide("lineSpacing", "Line spacing", LINE_SPACING)}
+          {choose("density", "Density", DENSITIES)}
+          {slide("codeSize", "Code size", CODE_SIZES)}
           {toggle("wrapCode", "Wrap code and diffs")}
         </RowGroup>
       ) : null}
 
       {tab === "chat" ? (
         <RowGroup title="Conversation" inset>
-          {choose("streaming", "Streaming", STREAMING, "Smooth types a reply out at a steady pace. Instant shows text the moment it arrives; Fade in and Caret add a soft entrance or a cursor.")}
-          {choose("autoScroll", "Auto-scroll", AUTO_SCROLL, "Follow keeps up with a reply once it runs past the bottom of the screen. Stay put lets it grow below while you read.")}
-          {choose("toolCalls", "Tool calls", TOOL_CALLS, "Summary folds a finished turn's work into one \u201cWorked for\u2026\u201d line that opens it. Grouped folds each run of calls into a row in place.")}
-          {choose("thinking", "Thinking", THINKING, "Latest keeps only the newest thinking open; earlier thinking folds away.")}
-          {choose("longReplies", "Long replies", LONG_REPLIES, "Preview shortens earlier long replies; the newest is always in full.")}
-          {choose("turnFooter", "Turn footer", TURN_FOOTER, "Compact keeps Copy and more actions, without duration and speed.")}
+          {choose("streaming", "Streaming", STREAMING)}
+          {choose("autoScroll", "Auto-scroll", AUTO_SCROLL)}
+          {toggle("foldWork", "Fold work")}
+          {choose("thinking", "Thinking", THINKING)}
+          {choose("longReplies", "Long replies", LONG_REPLIES)}
+          {choose("turnFooter", "Turn footer", TURN_FOOTER)}
         </RowGroup>
       ) : null}
 
       {tab === "controls" ? (
         <>
           <RowGroup title="Composer" inset>
-            {choose("enterKey", "Enter key", ENTER_KEY, "With New line, Ctrl+Enter or the send button sends.")}
+            {choose("enterKey", "Enter key", ENTER_KEY)}
           </RowGroup>
           <RowGroup title="Sessions" inset>
-            {choose("sessionTime", "Last active", SESSION_TIME, "Shown at the end of each session\u2019s second line.")}
+            {choose("sessionTime", "Last active", SESSION_TIME)}
           </RowGroup>
           <RowGroup title="Motion & feel" inset>
-            {choose("motion", "Reduce motion", MOTION, "Always turns animations off even when the phone allows them.")}
+            {choose("motion", "Reduce motion", MOTION)}
             {toggle("haptics", "Haptics")}
           </RowGroup>
         </>
@@ -199,13 +218,13 @@ function PresetPicker({ appearance }: { appearance: Appearance }): JSX.Element {
               data-value={preset.value}
               onClick={() => setAppearance(preset.patch)}
               className={cn(
-                "flex min-h-12 items-center justify-between gap-2 rounded-lg bg-background px-3 py-2 text-left text-ui outline-none [-webkit-tap-highlight-color:transparent]",
+                "pressable flex min-h-12 items-center justify-between gap-2 rounded-lg bg-surface-2/65 px-3.5 py-2 text-left text-ui outline-none transition-[background-color,box-shadow] duration-[var(--dur-fast)] [-webkit-tap-highlight-color:transparent]",
                 "focus-visible:ring-2 focus-visible:ring-ring",
-                checked ? "ring-2 ring-foreground" : "ring-1 ring-hairline",
+                checked ? "bg-surface-2 font-medium ring-1.5 ring-foreground/85" : "ring-1 ring-border-subtle",
               )}
             >
               <span className="min-w-0 truncate">{preset.label}</span>
-              {checked ? <CheckIcon aria-hidden className="size-4 shrink-0" /> : null}
+              {checked ? <CheckIcon aria-hidden className="size-4 shrink-0 text-primary-text" /> : null}
             </button>
           );
         })}
@@ -230,16 +249,6 @@ function HueSlider({ value, onChange }: { value: number; onChange: (hue: number)
       className="h-11 w-full cursor-pointer appearance-none bg-transparent outline-none focus-visible:[&::-webkit-slider-thumb]:ring-2 focus-visible:[&::-webkit-slider-thumb]:ring-ring [&::-webkit-slider-runnable-track]:h-3 [&::-webkit-slider-runnable-track]:rounded-full [&::-webkit-slider-runnable-track]:bg-[image:var(--hue-track)] [&::-webkit-slider-thumb]:-mt-2 [&::-webkit-slider-thumb]:size-7 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:border-2 [&::-webkit-slider-thumb]:border-foreground [&::-webkit-slider-thumb]:bg-primary"
       style={{ ["--hue-track" as string]: HUE_TRACK }}
     />
-  );
-}
-
-function Field({ label, help, children }: { label: string; help?: string; children: ReactNode }): JSX.Element {
-  return (
-    <div className="flex min-w-0 flex-col gap-2 px-4 py-3">
-      <span className="text-ui text-foreground">{label}</span>
-      {children}
-      {help ? <span className="text-meta text-muted-foreground">{help}</span> : null}
-    </div>
   );
 }
 
@@ -314,16 +323,16 @@ function AppearancePreview({ appearance }: { appearance: Appearance }): JSX.Elem
             ) : null}
           </div>
         )}
-        {appearance.toolCalls === "expanded" ? (
+        {appearance.foldWork ? (
+          <span className="flex items-center gap-1 text-meta text-muted-foreground">
+            Worked for 12s · Read 1 file, ran 1 command
+            <ChevronRightIcon className="size-3.5" />
+          </span>
+        ) : (
           <ul className="flex flex-col gap-1 font-mono text-code text-muted-foreground">
             <li>read retry.test.ts</li>
             <li>bash npm test -- retry</li>
           </ul>
-        ) : (
-          <span className="flex items-center gap-1 text-meta text-muted-foreground">
-            {appearance.toolCalls === "summary" ? "Worked for 12s" : "Read 1 file, ran 1 command"}
-            <ChevronRightIcon className="size-3.5" />
-          </span>
         )}
         </div>
         {bubbles ? (

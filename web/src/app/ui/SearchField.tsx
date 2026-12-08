@@ -64,13 +64,13 @@ export function SearchField({
     <div
       data-slot="search-field"
       className={cn(
-        "flex min-h-12 min-w-0 items-center gap-3 rounded-full bg-surface-2 pl-4 ring-1 ring-inset ring-border-subtle transition-[background-color,box-shadow] duration-[var(--dur-fast)] focus-within:bg-surface-3 focus-within:ring-ring/50",
-        value ? "pr-1" : "pr-4",
+        "flex min-h-10 min-w-0 items-center gap-2.5 rounded-full bg-surface-2 pl-3.5 ring-1 ring-inset ring-border-subtle transition-[background-color,box-shadow] duration-[var(--dur-fast)] focus-within:bg-surface-3 focus-within:ring-ring/50",
+        value ? "pr-1" : "pr-3.5",
         className,
       )}
     >
-      <label className="flex min-h-12 min-w-0 flex-1 items-center gap-3">
-        <SearchIcon aria-hidden className="size-5 shrink-0 text-muted-foreground" />
+      <label className="flex min-h-10 min-w-0 flex-1 items-center gap-2.5">
+        <SearchIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
         <input
           ref={setRefs}
           type="search"
@@ -85,7 +85,7 @@ export function SearchField({
           spellCheck={spellCheck}
           data-testid={testId}
           className={cn(
-            "min-h-12 min-w-0 flex-1 bg-transparent text-body text-ellipsis text-foreground outline-hidden placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden",
+            "min-h-10 min-w-0 flex-1 bg-transparent text-body text-ellipsis text-foreground outline-hidden placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden",
             inputClassName,
           )}
         />
@@ -95,7 +95,7 @@ export function SearchField({
           type="button"
           aria-label={clearLabel}
           data-testid={clearTestId}
-          className="pressable flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-[color,transform] duration-[var(--dur-fast)] hover:text-foreground active:scale-[0.92] focus-visible:outline-2 focus-visible:outline-ring"
+          className="pressable -my-1 flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-[color,transform] duration-[var(--dur-fast)] hover:text-foreground active:scale-[0.92] focus-visible:outline-2 focus-visible:outline-ring"
           onClick={() => {
             haptic("selection");
             onChange("");
@@ -103,7 +103,7 @@ export function SearchField({
             ownRef.current?.focus();
           }}
         >
-          <XIcon aria-hidden className="size-5" />
+          <XIcon aria-hidden className="size-4" />
         </button>
       ) : null}
     </div>

@@ -164,7 +164,7 @@ export function QrScanner({
       stopStream();
     };
   }, []);
-  const canOpenPermissions = permissionBlocked && typeof getOmpLocal()?.openAppSettings === "function";
+  const canOpenPermissions = permissionBlocked && Boolean(getOmpLocal());
 
   return (
     <div className="fixed inset-0 z-overlay flex flex-col bg-background" data-testid="qr-scanner">

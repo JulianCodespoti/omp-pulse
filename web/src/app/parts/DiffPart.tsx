@@ -1,14 +1,16 @@
 "use client";
 
-import { WrapTextIcon } from "lucide-react";
+import { Maximize2Icon, WrapTextIcon } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { ChoiceChip } from "@/app/ui/SelectRow";
 import { cn } from "@/lib/utils";
 import type { ReviewLineAnchor } from "@/domain/review-notes";
 import type { WorkspaceChangedFile } from "@/runtime/api-types";
 import { getAppearance } from "@/platform/appearance";
 
+import { CodeReaderPage } from "./CodeReaderPage";
 import { CopyButton } from "./CopyButton";
 
 /** Lines shown before "Show all": a 5000-line `git diff` must not mount at once. */
@@ -34,9 +36,9 @@ export function looksLikeDiff(text: string): boolean {
   return add > 0 && del > 0;
 }
 
-type LineKind = "add" | "del" | "hunk" | "context";
+export type LineKind = "add" | "del" | "hunk" | "context";
 
-interface DiffLine {
+export interface DiffLine {
   kind: LineKind;
   /** The line without its unified-diff sign. */
   text: string;
@@ -71,7 +73,7 @@ function markWords(dels: DiffLine[], adds: DiffLine[]): void {
   }
 }
 
-function parsePatch(patch: string): DiffLine[] {
+export function parsePatch(patch: string): DiffLine[] {
   const raw = patch.split("\n");
   // A final newline produces an empty last line that carries no content.
   if (raw.length > 1 && raw[raw.length - 1] === "") raw.pop();
@@ -139,7 +141,7 @@ function parsePatch(patch: string): DiffLine[] {
   return out;
 }
 
-function countChanges(lines: readonly DiffLine[]): { added: number; removed: number } {
+export function countChanges(lines: readonly DiffLine[]): { added: number; removed: number } {
   let added = 0;
   let removed = 0;
   for (const line of lines) {
@@ -150,8 +152,8 @@ function countChanges(lines: readonly DiffLine[]): { added: number; removed: num
 }
 
 const ROW: Record<LineKind, string> = {
-  add: "bg-success/15",
-  del: "bg-danger/10",
+  add: "bg-success/15 shadow-[inset_2px_0_0_var(--success)]",
+  del: "bg-danger/10 shadow-[inset_2px_0_0_var(--danger)]",
   hunk: "text-tertiary",
   context: "",
 };
@@ -214,25 +216,30 @@ export function DiffView({ patch, wrap = false, onAnnotate }: {
   const [choice, setChoice] = useState({ patch, index: "" });
   const selection = choice.patch === patch ? choice.index : "";
   const selected = selection === "" ? undefined : lines[Number(selection)]?.anchor;
+  const lineOptions = useMemo(() => (
+    onAnnotate
+      ? lines.flatMap((line, index) => (line.anchor ? [{
+          value: String(index),
+          label: `${line.anchor.oldLine === undefined ? "Added" : line.anchor.newLine === undefined ? "Removed" : "Context"} · ${line.anchor.newLine ?? line.anchor.oldLine ?? "—"}`,
+          subtitle: line.text.trim() || undefined,
+        }] : []))
+      : []
+  ), [lines, onAnnotate]);
   return (
     <>
       {onAnnotate ? (
         <div className="flex min-w-0 items-center gap-2 px-4 py-2">
-          <select
-            aria-label="Line to annotate"
+          <ChoiceChip
+            ariaLabel="Line to annotate"
+            testId="diff-annotate-line"
+            optionTestIdPrefix="diff-annotate-line"
+            placeholder="Choose a line…"
             value={selection}
-            onChange={(event) => setChoice({ patch, index: event.target.value })}
-            className="min-h-12 min-w-0 flex-1 rounded-md border border-control bg-background px-2 text-meta text-foreground"
-          >
-            <option value="">Choose a line…</option>
-            {lines.map((line, index) => line.anchor ? (
-              <option key={index} value={index}>
-                {line.anchor.oldLine === undefined ? "Added" : line.anchor.newLine === undefined ? "Removed" : "Context"}
-                {` · old ${line.anchor.oldLine ?? "—"} / new ${line.anchor.newLine ?? "—"} · ${line.text}`}
-              </option>
-            ) : null)}
-          </select>
-          <Button type="button" variant="secondary" className="min-h-12" disabled={selection === "" || !selected} onClick={() => { if (selected) onAnnotate(selected); }}>
+            options={lineOptions}
+            className="min-h-10 flex-1 justify-between"
+            onChange={(value) => setChoice({ patch, index: value })}
+          />
+          <Button type="button" variant="secondary" className="min-h-10 shrink-0" disabled={selection === "" || !selected} onClick={() => { if (selected) onAnnotate(selected); }}>
             Add line note
           </Button>
         </div>
@@ -270,42 +277,72 @@ export function DiffPart({ text, path, added, removed, note }: {
 }) {
   const [wrap, setWrap] = useState(() => getAppearance().wrapCode);
   const [showAll, setShowAll] = useState(false);
+  const [readerOpen, setReaderOpen] = useState(false);
   const lines = useMemo(() => parsePatch(text), [text]);
   const counts = useMemo(() => countChanges(lines), [lines]);
   const visible = showAll ? lines : lines.slice(0, COLLAPSED_LINES);
   const hidden = lines.length - visible.length;
+  const totalAdded = added ?? counts.added;
+  const totalRemoved = removed ?? counts.removed;
   return (
-    <div className="min-w-0 max-w-full overflow-hidden rounded-lg bg-surface-1" data-testid="diff-part">
-      <div className="flex min-h-8 min-w-0 items-center gap-2 pl-3 pr-1 text-meta">
-        <span className="min-w-0 flex-1 truncate text-foreground" title={path}>{path ?? "Changes"}</span>
-        <ChangeCounts added={added ?? counts.added} removed={removed ?? counts.removed} />
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-sm"
-          aria-label="Wrap lines"
-          aria-pressed={wrap}
-          onClick={() => setWrap((value) => !value)}
-          className={cn("text-muted-foreground", wrap && "bg-surface-3 text-foreground")}
-        >
-          <WrapTextIcon aria-hidden className="size-4" />
-        </Button>
-        <CopyButton text={text} label="Copy diff" size="icon-sm" className="text-muted-foreground" />
-      </div>
-      <div role="region" aria-label="Code diff" tabIndex={0} className={cn("min-w-0 max-w-full outline-none focus-visible:ring-2 focus-visible:ring-ring", !wrap && "edge-fade-x overflow-x-auto [overscroll-behavior-x:contain]")}>
-        <DiffLines lines={visible} wrap={wrap} />
-      </div>
-      {hidden > 0 || note ? (
-        <div className="flex min-h-8 items-center gap-2 px-3 pb-1 text-meta text-muted-foreground">
-          {note ? <span className="min-w-0 flex-1">{note}</span> : null}
-          {hidden > 0 ? (
-            <button type="button" className="relative ml-auto shrink-0 tabular-nums text-primary-text outline-none after:absolute after:-inset-y-3 after:inset-x-0 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setShowAll(true)} data-testid="show-all">
-              Show all ({hidden.toLocaleString()} more {hidden === 1 ? "line" : "lines"})
-            </button>
-          ) : null}
+    <>
+      <div className="min-w-0 max-w-full overflow-hidden rounded-lg bg-surface-1" data-testid="diff-part">
+        <div className="flex min-h-8 min-w-0 items-center gap-2 pl-3 pr-1 text-meta">
+          <span className="min-w-0 flex-1 truncate text-foreground" title={path}>{path ?? "Changes"}</span>
+          <ChangeCounts added={totalAdded} removed={totalRemoved} />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Open full screen"
+            data-testid="open-reader"
+            onClick={() => setReaderOpen(true)}
+            className="text-muted-foreground"
+          >
+            <Maximize2Icon aria-hidden className="size-3.5" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="Wrap lines"
+            aria-pressed={wrap}
+            onClick={() => setWrap((value) => !value)}
+            className={cn("text-muted-foreground", wrap && "bg-surface-3 text-foreground")}
+          >
+            <WrapTextIcon aria-hidden className="size-4" />
+          </Button>
+          <CopyButton text={text} label="Copy diff" size="icon-sm" className="text-muted-foreground" />
         </div>
+        <div role="region" aria-label="Code diff" tabIndex={0} className={cn("min-w-0 max-w-full outline-none focus-visible:ring-2 focus-visible:ring-ring", !wrap && "edge-fade-x overflow-x-auto [overscroll-behavior-x:contain]")}>
+          <DiffLines lines={visible} wrap={wrap} />
+        </div>
+        {hidden > 0 || note ? (
+          <div className="flex min-h-9 items-center gap-2 border-t border-hairline px-3 py-1 text-meta text-muted-foreground">
+            {note ? <span className="min-w-0 flex-1">{note}</span> : null}
+            {hidden > 0 ? (
+              <button type="button" className="relative ml-auto shrink-0 tabular-nums text-primary-text outline-none after:absolute after:-inset-y-2.5 after:inset-x-0 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring" onClick={() => setShowAll(true)} data-testid="show-all">
+                Show all ({hidden.toLocaleString()} more {hidden === 1 ? "line" : "lines"})
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+      {readerOpen ? (
+        <CodeReaderPage
+          open={readerOpen}
+          onOpenChange={setReaderOpen}
+          mode="diff"
+          title={path ?? "Changes"}
+          text={text}
+          added={totalAdded}
+          removed={totalRemoved}
+          note={note}
+          initialWrap={wrap}
+          copyLabel="Copy diff"
+        />
       ) : null}
-    </div>
+    </>
   );
 }
 

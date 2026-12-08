@@ -46,7 +46,7 @@ test('reads every preference through the bridge and shows them',async t=>{
  assert.deepEqual(f.calls.map(c=>c[0]).sort(),['getPrefs','getStatus']);
  assert.equal(f.on('Notifications'),true);assert.equal(f.on('An agent finishes'),false);assert.equal(f.on('An agent needs you'),true);
  assert.equal(f.on('Quiet hours'),true);assert.equal(f.byLabel('Quiet hours start').value,'23:30');assert.equal(f.byLabel('Quiet hours end').value,'07:00');
- assert.ok(f.text().includes('Reaching this phone'));assert.equal(f.w.document.querySelector('details'),null);
+ assert.equal(f.text().includes('Reaching this phone'),false);assert.equal(f.w.document.querySelector('details'),null);
 });
 test('switches write only the changed preference',async t=>{
  const f=await fixture(t);

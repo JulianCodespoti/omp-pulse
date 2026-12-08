@@ -16,6 +16,7 @@ async function fixture(t,{mode='laptop',computers=[STUDIO,DESK]}={}){
   const dom=createDomFixture(code),w=dom.window,{act}=w.fixture,calls=[];
   const state={mode,supported:true,phase:'ready',laptopUrl:computers[0]??null,computers,downloadBytes:0,progress:-1};
   w.OmpLocal={state:()=>JSON.stringify(state),setMode:m=>calls.push(['setMode',m]),prepare(){},
+    access:()=>JSON.stringify({storage:true,battery:true}),
     useComputer:u=>{calls.push(['useComputer',u]);return '{"ok":true}'},forgetComputer:u=>calls.push(['forgetComputer',u])};
   let mounted;await act(async()=>{mounted=w.fixture.mount()});
   t.after(async()=>{try{await act(async()=>mounted.unmount());assert.deepEqual(dom.blocked,[])}finally{dom.close()}});

@@ -20,8 +20,7 @@ async function fixture(t,{holdDecoder=false,playFails=false,scan=null,native=fal
   Object.defineProperty(w.navigator,'mediaDevices',{configurable:true,value:{getUserMedia:()=>new Promise((resolve,reject)=>{resolveCamera=resolve;rejectCamera=reject})}});
   if(native){
     w.Capacitor={isNativePlatform:()=>true};
-    w.OmpLocal={state:()=>JSON.stringify({mode:'phone'})};
-    if(native!=='legacy')w.OmpLocal.openAppSettings=()=>{settings++};
+    w.OmpLocal={state:()=>JSON.stringify({mode:'phone'}), openAppSettings:()=>{settings++}};
   }
   w.BarcodeDetector=class{
     static getSupportedFormats(){return holdDecoder?new Promise(resolve=>{resolveDecoder=resolve}):Promise.resolve(['qr_code'])}
@@ -67,7 +66,7 @@ test('successful scan reaches its consumer and releases the active camera',async
   assert.equal(f.stops(),1);
 });
 
-for(const native of [false,true,'legacy'])test(`camera denial keeps manual fallback and honest permission help (${native})`,async t=>{
+for(const native of [false,true])test(`camera denial keeps manual fallback and honest permission help (${native})`,async t=>{
   const f=await fixture(t,{native});await f.deny();
   const details=f.w.document.querySelector('[data-testid=qr-scanner] details');
   assert.equal(Boolean(details),native!==true);if(details)assert.equal(details.open,false);

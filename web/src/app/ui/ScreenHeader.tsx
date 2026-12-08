@@ -21,9 +21,9 @@ export function ScreenHeader({
   trailing?: ReactNode;
 }): JSX.Element {
   return (
-    <header className="flex min-h-14 shrink-0 items-center gap-1 px-1 pt-[env(safe-area-inset-top)]">
+    <header className="flex min-h-12 shrink-0 items-center gap-1 px-1.5 pt-[env(safe-area-inset-top)]">
       <Button variant="ghost" size="icon" aria-label={backLabel} onClick={onBack}>
-        <ArrowLeftIcon className="size-5" />
+        <ArrowLeftIcon className="size-[18px]" />
       </Button>
       <h1 className="min-w-0 flex-1 truncate text-title font-semibold">{title}</h1>
       {trailing}

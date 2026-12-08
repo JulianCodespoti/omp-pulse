@@ -1,17 +1,19 @@
-import { SparklesIcon } from "lucide-react";
+import { RotateCcwIcon } from "lucide-react";
 import { useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Switch } from "@/components/ui/switch";
 import type { ModelInfo } from "../../../runtime/api-types";
 import { writeOmpAgent, writeOmpRole, type OmpAgent, type OmpRole, type OmpScope, type OmpSource } from "../../../runtime/omp-admin";
 import type { DaemonApi } from "../../../runtime/rpc-client";
+import { EffortGaugeSlider } from "../../composer/EffortGaugeSlider";
+import { shortModel } from "../../session-format";
 import { ModelPicker, modelKey, useModelCatalogue } from "../../sessions/ModelPicker";
-import { thinkingButtonLabel, thinkingChoices } from "../../sessions/thinking-levels";
+import { thinkingChoices } from "../../sessions/thinking-levels";
 import { Notice } from "../../ui/Notice";
 import { humanizeDaemonError } from "../../ui/OwnedBySession";
-import { Row, RowGroup } from "../../ui/Row";
+import { ProviderLogo } from "../../ui/ProviderLogo";
+import { Row, RowGroup, SwitchRow } from "../../ui/Row";
 import { BottomSheet, SheetFooter } from "../../ui/Sheet";
 
 export type AgentSettingTarget = { kind: "agent"; agent: OmpAgent } | { kind: "role"; role: OmpRole };
@@ -25,29 +27,47 @@ const ROLE_EDITOR: Record<string, "selector" | "both" | undefined> = {
 };
 export function scopeLabel(scope: OmpSource): string { return SCOPE_LABEL[scope]; }
 
-function ThinkingField({ model, value, disabled, onChange }: {
+function splitSelector(selector: string | null | undefined): { provider: string; modelId: string } | null {
+  if (!selector || selector.startsWith("@")) return null;
+  const slash = selector.indexOf("/");
+  if (slash <= 0) return null;
+  return { provider: selector.slice(0, slash), modelId: selector.slice(slash + 1) };
+}
+
+function ThinkingSliderField({ model, value, disabled, onChange }: {
   model: ModelInfo;
   value: string | null;
   disabled: boolean;
   onChange: (value: string | null) => void;
 }) {
   const choices = thinkingChoices(model);
-  if (!choices.length) return <p className="px-4 text-meta text-muted-foreground">No thinking levels for this model.</p>;
+  if (!choices.length) return null;
   return (
-    <label className="flex min-h-12 min-w-0 items-center justify-between gap-3 px-4 text-ui">
-      Thinking
-      <select
-        data-testid="agent-thinking"
+    <div className="px-4 py-3.5">
+      <EffortGaugeSlider
+        testId="agent-thinking"
+        optionTestId="agent-thinking-option"
+        choices={choices}
         value={value ?? ""}
         disabled={disabled}
-        onChange={(event) => onChange(event.target.value || null)}
-        className="min-h-11 min-w-0 rounded-lg bg-surface-2 px-3 text-foreground"
-      >
-        <option value="">Use inherited setting</option>
-        {value && !choices.includes(value) ? <option value={value} disabled>{thinkingButtonLabel(value)} (configured)</option> : null}
-        {choices.map((level) => <option key={level} value={level}>{thinkingButtonLabel(level)}</option>)}
-      </select>
-    </label>
+        onSelect={(level) => onChange(level)}
+        headerTrailing={
+          value ? (
+            <button
+              type="button"
+              disabled={disabled}
+              data-testid="agent-thinking-inherit"
+              aria-label="Reset thinking level"
+              title="Reset thinking level"
+              onClick={() => onChange(null)}
+              className="flex size-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-surface-3 hover:text-foreground disabled:opacity-45"
+            >
+              <RotateCcwIcon aria-hidden className="size-3.5" strokeWidth={1.7} />
+            </button>
+          ) : null
+        }
+      />
+    </div>
   );
 }
 
@@ -83,10 +103,13 @@ export function AgentEditor({ api, target, editing, onBusyChange, onClose, onSav
   const hasPicker = roleEditor !== "selector";
   const validModel = !roleEditor || !overrideChanged || model === null || /^[^/\s]+\/\S+$/.test(model);
   const canSave = validModel && (overrideChanged || enabledChanged);
-  const inheritedDisable = scope === "project" && agent?.disabledSource === "global";
   const allowClear = ownOverride || ownModel !== null || model !== null || thinking !== null;
   const originalModel = agent?.override?.model ?? agent?.definitionModel ?? role?.model;
-  const displayedModel = model ?? (ownModel !== null ? "Use inherited setting" : originalModel ?? (agent ? "Parent’s model" : "Automatic"));
+  const effectiveSelector = model ?? (ownModel !== null ? null : originalModel);
+  const logoParts = splitSelector(effectiveSelector);
+  const displayedModel = effectiveSelector
+    ? logoParts ? shortModel(logoParts.modelId) : effectiveSelector
+    : ownModel !== null ? "Inherited" : (agent ? "Parent’s model" : "Automatic");
   const writeTarget = { scope, ...(cwd ? { cwd } : {}) };
 
   async function save(): Promise<void> {
@@ -122,8 +145,25 @@ export function AgentEditor({ api, target, editing, onBusyChange, onClose, onSav
         open
         onOpenChange={(open) => { if (!open && !pending.current) onClose(); }}
         testId="agent-settings-editor"
-        title={agent ? agent.name : role ? `${role.label} · @${role.role}` : "Model role"}
-        description={scopeLabel(scope)}
+        title={agent ? agent.name : role ? role.label : "Model role"}
+        description={role ? `@${role.role}` : undefined}
+        headerActions={
+          allowClear ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              data-testid={agent ? "agent-clear-override" : "role-clear-model"}
+              aria-label="Reset to default"
+              title="Reset to default"
+              disabled={busy || (model === null && thinking === null)}
+              onClick={() => { setModel(null); setThinking(null); }}
+              className="size-[44px] text-muted-foreground hover:text-foreground"
+            >
+              <RotateCcwIcon aria-hidden className="size-4.5" strokeWidth={1.6} />
+            </Button>
+          ) : undefined
+        }
         footer={(
           <SheetFooter>
             <Button variant="primary" data-testid="agent-settings-save" disabled={busy || !canSave} onClick={() => void save()}>
@@ -132,13 +172,30 @@ export function AgentEditor({ api, target, editing, onBusyChange, onClose, onSav
           </SheetFooter>
         )}
       >
-        <div className="flex flex-col gap-3" aria-busy={busy}>
+        <div className="flex flex-col gap-3.5" aria-busy={busy}>
           {error ? <Notice tone="danger" testId="agent-settings-error">{error}</Notice> : null}
-          {agent?.description ? <p className="text-meta text-muted-foreground">{agent.description}</p> : null}
-          <RowGroup>
+
+          <RowGroup inset="sheet">
+            {hasPicker ? (
+              <Row
+                testId={agent ? "agent-choose-model" : "role-choose-model"}
+                title="Model"
+                trailing={
+                  <span className="inline-flex min-w-0 items-center gap-1.5">
+                    {logoParts ? (
+                      <ProviderLogo model={logoParts.modelId} provider={logoParts.provider} className="size-4 shrink-0" />
+                    ) : null}
+                    <span className="truncate">{displayedModel}</span>
+                  </span>
+                }
+                chevron
+                disabled={busy}
+                onClick={() => { requestCatalogue(true); setChoosing(true); }}
+              />
+            ) : null}
             {roleEditor ? (
-              <label className="flex flex-col gap-1.5 px-4 py-2 text-ui">
-                Model selector
+              <label className="flex flex-col gap-1.5 px-4 py-3 text-ui">
+                Model
                 <Input
                   value={model ?? ""}
                   placeholder={originalModel ?? "provider/model"}
@@ -148,39 +205,26 @@ export function AgentEditor({ api, target, editing, onBusyChange, onClose, onSav
                   disabled={busy}
                   aria-invalid={!validModel}
                   data-testid="role-model-selector"
+                  className="h-10 rounded-full border-border-subtle bg-surface-3/60 px-3.5 font-mono text-code"
                   onChange={(event) => setModel(event.target.value.trim() || null)}
                 />
-                <span className="text-meta text-muted-foreground">Enter the full provider and model ID for this role.</span>
               </label>
             ) : null}
-            {hasPicker ? (
-              <Row
-                leading={<SparklesIcon aria-hidden />}
-                testId={agent ? "agent-choose-model" : "role-choose-model"}
-                title={agent ? "Model override" : "Model"}
-                subtitle={displayedModel}
-                chevron
-                disabled={busy}
-                onClick={() => { requestCatalogue(true); setChoosing(true); }}
-              />
-            ) : null}
-            {agent && selected ? <ThinkingField model={selected} value={thinking} disabled={busy} onChange={setThinking} /> : null}
-            {agent ? (
-              <Row
-                title="Enabled"
-                subtitle={inheritedDisable ? "Turned off for all projects; you can enable it here." : undefined}
-                trailing={<Switch aria-label={`Enable ${agent.name}`} checked={!disabled} disabled={busy} data-testid="agent-enabled" onCheckedChange={(enabled) => setDisabled(!enabled)} />}
-              />
-            ) : null}
-            {allowClear ? (
-              <Row
-                title={agent ? "Clear model and thinking override" : "Clear model assignment"}
-                testId={agent ? "agent-clear-override" : "role-clear-model"}
-                disabled={busy || model === null && thinking === null}
-                onClick={() => { setModel(null); setThinking(null); }}
-              />
-            ) : null}
+            {agent && selected ? <ThinkingSliderField model={selected} value={thinking} disabled={busy} onChange={setThinking} /> : null}
           </RowGroup>
+
+          {agent ? (
+            <RowGroup inset="sheet">
+              <SwitchRow
+                title="Enabled"
+                checked={!disabled}
+                disabled={busy}
+                ariaLabel={`Enable ${agent.name}`}
+                switchTestId="agent-enabled"
+                onCheckedChange={(enabled) => setDisabled(!enabled)}
+              />
+            </RowGroup>
+          ) : null}
         </div>
       </BottomSheet>
       {requestedCatalogue ? (
@@ -192,7 +236,7 @@ export function AgentEditor({ api, target, editing, onBusyChange, onClose, onSav
             value: null,
             onChange: (choice) => {
               setModel(modelKey(choice.model));
-              setThinking((level) => level && thinkingChoices(choice.model).includes(level) ? level : null);
+              setThinking((level) => (level && thinkingChoices(choice.model).includes(level) ? level : null));
             },
           }}
         />

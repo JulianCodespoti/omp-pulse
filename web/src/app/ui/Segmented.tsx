@@ -68,9 +68,9 @@ export function Segmented<T extends string>({
       data-size={size}
       className={cn(
         "relative flex min-w-0 items-stretch gap-0.5 p-0.5 ring-1 ring-inset",
-        variant === "card" ? "bg-surface-2/85 ring-border-subtle" : "bg-surface-1 ring-hairline",
+        variant === "card" ? "bg-surface-2/85 ring-border-subtle" : "bg-surface-1 ring-border-subtle",
         trackRadius,
-        size === "compact" ? "h-8" : "h-9",
+        size === "compact" ? "h-7" : "h-8",
         className,
       )}
     >

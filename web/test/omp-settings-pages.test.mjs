@@ -5,10 +5,13 @@ import { resolve } from "node:path";
 import { bundleDomFixture, createDomFixture, root } from "./support/react-dom.mjs";
 
 const require = createRequire(resolve(root, "web/package.json"));
+const react = JSON.stringify(require.resolve("react"));
+const sheetPath = JSON.stringify(resolve(root, "web/src/app/ui/Sheet.tsx"));
 const fromProject = (path) => JSON.stringify(resolve(root, path));
 const project = "/fixture/project";
+
 const code = await bundleDomFixture(`
-  import {act, createElement as h} from ${JSON.stringify(require.resolve("react"))};
+  import {act, createElement as h} from ${react};
   import {createRoot} from ${JSON.stringify(require.resolve("react-dom/client"))};
   import {OmpSettingsPage} from ${fromProject("web/src/app/settings/OmpSettingsPage.tsx")};
   import {PluginsPage} from ${fromProject("web/src/app/settings/PluginsPage.tsx")};
@@ -30,26 +33,40 @@ const code = await bundleDomFixture(`
     setting("compaction.enabled","boolean","Auto-compaction",true),
     setting("modelRoles","record","Model roles",{}),
   ];
-  const calls={reads:[],writes:[],links:[]};
+  const calls={reads:[],writes:[],deletes:[],links:[]};
   const plugins=[
     {name:"global-addon",scope:"user",enabled:true,version:"1.2.3",description:"A host extension",features:[{name:"format",enabled:true}]},
     {name:"project-addon",scope:"project",enabled:false},
   ];
   const skills=[
-    {name:"lint",description:"Checks source quality",source:"User",enabled:true},
-    {name:"format",description:"Rewrites prose",source:"Project",enabled:false},
+    {name:"lint",description:"Checks source quality",source:"native:user",enabled:true,removable:true},
+    {name:"format",description:"Rewrites prose",source:"native:project",enabled:false,removable:false},
   ];
   let failNext, release, delayNext=false;
   const api=new DaemonApi("");
   api.fetchJson=async (endpoint,init={})=>{
     const url=new URL(endpoint,location.origin);
-    const resource=url.pathname.split("/").at(-1);
+    const parts=url.pathname.split("/").filter(Boolean);
+    const resource=parts.slice(2).join("/");
     const cwd=url.searchParams.get("cwd");
+    if(init.method==="DELETE") {
+      const body=JSON.parse(init.body);
+      calls.deletes.push({resource,...body});
+      if(failNext) { const message=failNext; failNext=undefined; throw Error(message); }
+      const idx=skills.findIndex(item=>item.name===body.name);
+      if(idx>=0) skills.splice(idx,1);
+      return {ok:true};
+    }
     if(init.method!=="POST") {
       calls.reads.push({resource,cwd});
       if(resource==="config") return {ok:true,settings:structuredClone(settings)};
       if(resource==="plugins") return {ok:true,plugins:structuredClone(cwd===project?plugins:[plugins[0]])};
       if(resource==="skills") return {ok:true,skills:structuredClone(skills)};
+      if(resource==="skills/content") {
+        const name=url.searchParams.get("name");
+        const hit=skills.find(item=>item.name===name);
+        return {ok:true,skill:{...hit,content:"---\\nname: "+name+"\\n---\\n# "+name+" guide\\nAlways lint first.",truncated:false}};
+      }
     }
     const body=JSON.parse(init.body);
     calls.writes.push({resource,...body});
@@ -76,11 +93,20 @@ const code = await bundleDomFixture(`
   const pages={config:OmpSettingsPage,plugins:PluginsPage,skills:SkillsPage};
   window.fixture={act,calls,fail(message){failNext=message},delay(){delayNext=true},release(){release()},mount(page,canManage,cwd){
     const root=createRoot(document.getElementById("root"));
-    root.render(h(pages[page],{api,canManage,cwd,onAgents:()=>calls.links.push("agents"),onCompaction:()=>calls.links.push("compaction")}));
+    root.render(h(pages[page],{api,canManage,cwd,onCompaction:()=>calls.links.push("compaction")}));
     return ()=>root.unmount();
   }};
   window.structuredClone ??= value=>JSON.parse(JSON.stringify(value));
-`);
+`, [{
+  name: "omp-settings-sheet-inline",
+  resolveId: (id, importer) => id.endsWith("/ui/Sheet") && /\/(OmpSettingsPage|SkillsPage)\.tsx$/.test(importer ?? "") ? "\0omp-sheet" : null,
+  load: (id) => id === "\0omp-sheet" ? `
+    import {createElement as h} from ${react};
+    export * from ${sheetPath};
+    export const BottomSheet=({open,testId,title,headerActions,children,footer})=>open?h("section",{"data-testid":testId,"aria-label":title},headerActions,children,footer):null;
+    export const ConfirmSheet=({open,testId,title,confirmLabel,onConfirm,children})=>open?h("section",{"data-testid":testId,"aria-label":title},children,h("button",{type:"button","data-testid":"confirm-sheet-confirm",onClick:onConfirm},confirmLabel)):null;
+  ` : null,
+}]);
 
 async function fixture(t, page, { canManage = true, cwd = project } = {}) {
   const dom = createDomFixture(code);
@@ -104,6 +130,7 @@ async function fixture(t, page, { canManage = true, cwd = project } = {}) {
     query, get,
     text: (selector) => get(selector).textContent,
     writes: () => JSON.parse(JSON.stringify(f.calls.writes)),
+    deletes: () => JSON.parse(JSON.stringify(f.calls.deletes)),
     reads: () => JSON.parse(JSON.stringify(f.calls.reads)),
     links: () => Array.from(f.calls.links),
     fail: f.fail,
@@ -113,35 +140,46 @@ async function fixture(t, page, { canManage = true, cwd = project } = {}) {
     change: (selector, value) => f.act(async () => {
       const el = get(selector);
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value").set.call(el, value);
-      el.dispatchEvent(new w.Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+      el.dispatchEvent(new w.Event("input", { bubbles: true }));
     }),
   };
 }
 
 const row = (key) => `[data-testid="omp-setting-${key}"]`;
-const field = (key, tag) => `${row(key)} ${tag}`;
-const save = (key) => `${row(key)} button[type="submit"]`;
+const sheet = '[data-testid="omp-setting-sheet"]';
 
-test("omp settings renders every schema control and saves typed values globally", async (t) => {
+test("omp settings uses compact rows, instant switches/menus and focused edit sheets", async (t) => {
   const x = await fixture(t, "config");
   assert.deepEqual(x.reads(), [{ resource: "config", cwd: project }]);
-  await x.click(field("retry.enabled", '[role="switch"]'));
-  const number = x.get(field("retry.maxDelayMs", 'input[type="number"]'));
-  assert.equal(number.min, "0");
-  assert.equal(number.max, "5000");
-  assert.match(x.text(row("retry.maxDelayMs")), /ms/);
-  await x.change(field("retry.maxDelayMs", "input"), "1000");
-  await x.click(save("retry.maxDelayMs"));
-  await x.change(field("defaultThinkingLevel", "select"), "high");
-  await x.click(save("defaultThinkingLevel"));
-  await x.change(field("enabledModels", "textarea"), "example/base\n\n example/other ");
-  await x.click(save("enabledModels"));
-  await x.change(field("edit.mode", "input"), "replace");
-  await x.click(save("edit.mode"));
-  await x.change(field("tier.openai", "textarea"), '{"mode":"fast"}');
-  await x.click(save("tier.openai"));
-  await x.change(field("session.maxCost", "input"), "1.25");
-  await x.click(save("session.maxCost"));
+  // No raw <select> elements anywhere on the page.
+  assert.equal(x.query("select"), null);
+  // Instant boolean toggle
+  await x.click(`${row("retry.enabled")} [role="switch"]`);
+  // Number edited in a focused sheet
+  await x.click(row("retry.maxDelayMs"));
+  assert.match(x.text(sheet), /ms/);
+  await x.change(`${sheet} input[type="number"]`, "1000");
+  await x.click('[data-testid="omp-setting-save"]');
+  // Enum picked via floating DropdownMenu (ChoiceRow)
+  await x.click(row("defaultThinkingLevel"));
+  await x.click('[data-testid="omp-option-defaultThinkingLevel-high"]');
+  // String[] edited as chips in sheet
+  await x.click(row("enabledModels"));
+  await x.change(`${sheet} input`, "example/other");
+  await x.click('[data-testid="omp-setting-save"]');
+  // String edited in sheet
+  await x.click(row("edit.mode"));
+  await x.change(`${sheet} input`, "replace");
+  await x.click('[data-testid="omp-setting-save"]');
+  // Record edited in sheet
+  await x.click(row("tier.openai"));
+  await x.change(`${sheet} textarea`, '{"mode":"fast"}');
+  await x.click('[data-testid="omp-setting-save"]');
+  // USD cost edited in sheet
+  await x.click(row("session.maxCost"));
+  await x.change(`${sheet} input`, "1.25");
+  await x.click('[data-testid="omp-setting-save"]');
+
   assert.deepEqual(x.writes(), Object.entries({
     "retry.enabled": false,
     "retry.maxDelayMs": 1000,
@@ -155,33 +193,34 @@ test("omp settings renders every schema control and saves typed values globally"
 
 test("omp settings explains project overrides, forwards omp's error and resets a global value", async (t) => {
   const x = await fixture(t, "config");
-  assert.match(x.text(row("providers.cacheWarming")), /This project/);
-  assert.equal(x.query(field("providers.cacheWarming", "select")), null);
-  assert.match(x.text(row("retry.maxDelayMs")), /All projects/);
+  assert.match(x.text(row("providers.cacheWarming")), /Set by this project/);
+  assert.equal(x.get(row("providers.cacheWarming")).tagName, "DIV");
   assert.equal(x.query(row("compaction.enabled")), null);
   assert.equal(x.query(row("modelRoles")), null);
   await x.click('[data-testid="omp-settings-compaction"]');
-  await x.click('[data-testid="omp-settings-agents"]');
-  assert.deepEqual(x.links(), ["compaction", "agents"]);
+  assert.deepEqual(x.links(), ["compaction"]);
+
   x.fail("Value was rejected by omp");
-  await x.change(field("retry.maxDelayMs", "input"), "700");
-  await x.click(save("retry.maxDelayMs"));
-  assert.match(x.text(row("retry.maxDelayMs")), /Value was rejected by omp/);
-  assert.equal(x.get(field("retry.maxDelayMs", "input")).value, "700");
-  await x.click(`${row("retry.maxDelayMs")} [data-testid="omp-setting-reset"]`);
+  await x.click(row("retry.maxDelayMs"));
+  await x.change(`${sheet} input[type="number"]`, "700");
+  await x.click('[data-testid="omp-setting-save"]');
+  assert.match(x.text('[data-testid="omp-setting-error"]'), /Value was rejected by omp/);
+
+  await x.click('[data-testid="omp-setting-reset"]');
   assert.deepEqual(x.writes().at(-1), { resource: "config", key: "retry.maxDelayMs", scope: "global", reset: true });
-  assert.match(x.text(row("retry.maxDelayMs")), /Default/);
-  assert.equal(x.get(field("retry.maxDelayMs", "input")).value, "2000");
+  assert.match(x.text(row("retry.maxDelayMs")), /2s/);
 });
 
 test("out-of-bounds numbers and invalid records are never sent to omp", async (t) => {
   const x = await fixture(t, "config");
-  await x.change(field("retry.maxDelayMs", "input"), "5001");
-  await x.click(save("retry.maxDelayMs"));
-  assert.equal(x.get(field("retry.maxDelayMs", "input")).validity.rangeOverflow, true);
-  await x.change(field("tier.openai", "textarea"), "[]");
-  await x.click(save("tier.openai"));
-  assert.match(x.text(row("tier.openai")), /Enter a JSON object/);
+  await x.click(row("retry.maxDelayMs"));
+  await x.change(`${sheet} input[type="number"]`, "5001");
+  await x.click('[data-testid="omp-setting-save"]');
+  assert.match(x.text('[data-testid="omp-setting-error"]'), /allowed range/);
+  await x.click(row("tier.openai"));
+  await x.change(`${sheet} textarea`, "[]");
+  await x.click('[data-testid="omp-setting-save"]');
+  assert.match(x.text('[data-testid="omp-setting-error"]'), /Enter a JSON object/);
   assert.deepEqual(x.writes(), []);
 });
 
@@ -194,7 +233,7 @@ test("a non-admin can read settings, plugins and skills without mutation control
     const x = await fixture(t, page, { canManage: false });
     assert.match(x.text(selector), name);
     assert.match(x.text('[data-testid="omp-read-only"]'), /Only an admin device/);
-    assert.equal(x.query(`${selector} input, ${selector} select, ${selector} button`), null);
+    assert.equal(x.query(`${selector} [role="switch"], ${selector} input, ${selector} select`), null);
     assert.deepEqual(x.writes(), []);
   }
 });
@@ -230,19 +269,26 @@ test("plugin errors keep the effective state and show omp's refusal", async (t) 
   assert.match(x.text('[data-testid="omp-plugins-page"]'), /Plugin cannot be changed/);
 });
 
-test("skills search matches title and description and toggles for all projects", async (t) => {
+test("skills uses SearchField, toggles globally, reads SKILL.md and deletes removable skills", async (t) => {
   const x = await fixture(t, "skills");
   const lint = '[data-testid="omp-skill-lint"]';
   const format = '[data-testid="omp-skill-format"]';
-  await x.change('input[type="search"]', "PROSE");
+  // Uses shared SearchField
+  assert.ok(x.query('[data-slot="search-field"] [data-testid="omp-skills-search"]'));
+  await x.change('[data-testid="omp-skills-search"]', "PROSE");
   assert.equal(x.query(lint), null);
   assert.match(x.text(format), /Rewrites prose/);
   await x.click(`${format} [role="switch"]`);
   assert.equal(x.get(`${format} [role="switch"]`).getAttribute("aria-checked"), "true");
   assert.deepEqual(x.writes(), [{ resource: "skills", name: "format", scope: "global", cwd: project, enabled: true }]);
-  await x.change('input[type="search"]', "lint");
+
+  // Tap a skill row to open and read its SKILL.md instructions, and delete removable user skills
+  await x.change('[data-testid="omp-skills-search"]', "lint");
   assert.equal(x.query(format), null);
-  assert.equal(Boolean(x.query(lint)), true);
-  await x.change('input[type="search"]', "no match");
-  assert.match(x.text('[data-testid="omp-skills-page"]'), /No matching skills/);
+  await x.click(`${lint} [data-slot="row"]`);
+  assert.match(x.text('[data-testid="omp-skill-markdown"]'), /Always lint first/);
+  await x.click('[data-testid="omp-skill-delete"]');
+  await x.click('[data-testid="confirm-sheet-confirm"]');
+  assert.deepEqual(x.deletes(), [{ resource: "skills", name: "lint", cwd: project }]);
+  assert.equal(x.query(lint), null);
 });

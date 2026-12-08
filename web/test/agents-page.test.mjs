@@ -65,7 +65,7 @@ const code = await bundleDomFixture(`
   load: (id) => id === "\0agents-sheet" ? `
     import {createElement as h} from ${react};
     export * from ${sheet};
-    export const BottomSheet=({open,testId,title,subHeader,children,footer})=>open?h("section",{"data-testid":testId,"aria-label":title},subHeader,children,footer):null;
+    export const BottomSheet=({open,testId,title,headerActions,subHeader,children,footer})=>open?h("section",{"data-testid":testId,"aria-label":title},headerActions,subHeader,children,footer):null;
   ` : null,
 }]);
 
@@ -82,24 +82,23 @@ async function fixture(t, { role = "admin", cwd = project } = {}) {
     } finally { dom.close(); }
   });
   const query = (selector) => w.document.querySelector(selector);
+  const click = async (selector) => {
+    const el = query(selector);
+    assert.equal(Boolean(el), true, selector);
+    await f.act(async () => el.click());
+  };
   return {
     calls: f.calls,
     refuse: f.refuse,
     query,
     text: (selector) => query(selector)?.textContent,
-    click: async (selector) => {
-      const el = query(selector);
-      assert.equal(Boolean(el), true, selector);
-      await f.act(async () => el.click());
+    click,
+    tab: (value) => click(`[data-testid="agents-tabs"] [data-value="${value}"]`),
+    chooseScope: async (value) => {
+      await click('[data-testid="agents-scope"]');
+      await click(`[data-testid="agents-scope-${value}"]`);
     },
-    chooseThinking: async (level) => {
-      const select = query('[data-testid="agent-thinking"]');
-      assert.equal(Boolean(select), true);
-      await f.act(async () => {
-        select.value = level;
-        select.dispatchEvent(new w.Event("change", { bubbles: true }));
-      });
-    },
+    chooseThinking: (level) => click(`[data-testid="agent-thinking-option"][data-value="${level}"]`),
     typeSelector: async (value) => {
       const input = query('[data-testid="role-model-selector"]');
       assert.equal(Boolean(input), true);
@@ -111,54 +110,58 @@ async function fixture(t, { role = "admin", cwd = project } = {}) {
   };
 }
 
-const scope = (value) => `[data-testid="agents-scope"] [data-value="${value}"]`;
 const agentRow = '[data-testid="agent-setting-reviewer"]';
 const roleRow = '[data-testid="role-setting-slow"]';
 const modelChoice = '[data-testid="model-item"][data-model="example/careful"]';
 const save = '[data-testid="agent-settings-save"]';
 
-test("Agents defaults to all projects and shows inherited sources when switching", async (t) => {
+test("Agents shows compact rows, switches between Agents and Roles tabs, and honours project scope", async (t) => {
   const x = await fixture(t);
-  assert.equal(x.query(scope("global"))?.getAttribute("aria-checked"), "true");
-  assert.match(x.text(agentRow), /Review proposed changes.*Bundled/);
-  assert.match(x.text(roleRow), /example\/base.*All projects/);
-  assert.match(x.text('[data-testid="role-setting-custom"]'), /Custom role.*Default/);
-  await x.click(scope("project"));
-  assert.equal(x.query(scope("project"))?.getAttribute("aria-checked"), "true");
+  assert.match(x.text(agentRow), /reviewer.*@slow.*Low/);
+  await x.tab("roles");
+  assert.match(x.text(roleRow), /Thinking.*@slow/);
+  assert.match(x.text('[data-testid="role-setting-custom"]'), /Custom role.*Automatic/);
+
+  await x.chooseScope("project");
   assert.deepEqual([...x.calls.reads], [null, project]);
-  assert.match(x.text(roleRow), /example\/base.*All projects/);
-  assert.match(x.text('[data-testid="agents-page"]'), /Switch to All projects to change them/);
-  assert.equal(x.query(agentRow)?.tagName, "DIV");
   assert.equal(x.query(roleRow)?.tagName, "BUTTON");
+
+  await x.tab("agents");
+  assert.match(x.text('[data-testid="agents-page"]'), /Switch scope to All projects/);
+  assert.equal(x.query(agentRow)?.tagName, "DIV");
 });
 
-test("This project is unavailable without a known working directory", async (t) => {
+test("Scope picker is hidden when no project cwd is available", async (t) => {
   const x = await fixture(t, { cwd: null });
-  assert.equal(x.query(scope("project"))?.disabled, true);
+  assert.equal(x.query('[data-testid="agents-scope"]'), null);
   assert.deepEqual([...x.calls.reads], [null]);
 });
 
-test("An agent override uses the chosen model's thinking levels and can be cleared", async (t) => {
+test("An agent override uses EffortGaugeSlider for the chosen model's thinking levels and can be reset", async (t) => {
   const x = await fixture(t);
   await x.click(agentRow);
   await x.click('[data-testid="agent-choose-model"]');
   await x.click(modelChoice);
   assert.deepEqual([...x.calls.models], [null]);
-  assert.deepEqual(Array.from(x.query('[data-testid="agent-thinking"]').options, (option) => option.value), ["", "off", "auto", "high", "max"]);
+  // Uses EffortGaugeSlider instead of native <select>
+  assert.equal(x.query("select"), null);
+  assert.ok(x.query('[data-testid="agent-thinking"]'));
   assert.equal(x.calls.writes.length, 0);
   await x.chooseThinking("high");
   await x.click(save);
   assert.deepEqual({ ...x.calls.writes[0] }, {
     endpoint: "/api/omp/agents", name: "reviewer", scope: "global", model: "example/careful", thinking: "high",
   });
-  assert.match(x.text(agentRow), /example\/careful.*All projects.*High/);
+  assert.match(x.text(agentRow), /Careful.*High/);
+  assert.ok(x.query(`${agentRow} [aria-label="Custom"]`));
+
   await x.click(agentRow);
   await x.click('[data-testid="agent-clear-override"]');
   await x.click(save);
   assert.deepEqual({ ...x.calls.writes[1] }, {
     endpoint: "/api/omp/agents", name: "reviewer", scope: "global", model: null, thinking: null,
   });
-  assert.match(x.text(agentRow), /@slow.*Default/);
+  assert.match(x.text(agentRow), /@slow/);
 });
 
 test("Disabling an agent saves only the enabled state and can be undone", async (t) => {
@@ -168,29 +171,31 @@ test("Disabling an agent saves only the enabled state and can be undone", async 
     await x.click('[data-testid="agent-enabled"]');
     await x.click(save);
     assert.deepEqual({ ...x.calls.writes.at(-1) }, { endpoint: "/api/omp/agents", name: "reviewer", scope: "global", disabled });
-    assert.equal(x.text(agentRow).includes("Off · All projects"), disabled);
+    assert.equal(x.text(agentRow).includes("Off"), disabled);
   }
 });
 
 test("A model role can be assigned and its project assignment removed", async (t) => {
   const x = await fixture(t);
-  await x.click(scope("project"));
+  await x.tab("roles");
+  await x.chooseScope("project");
   await x.click(roleRow);
   await x.click('[data-testid="role-choose-model"]');
   await x.click(modelChoice);
   assert.deepEqual([...x.calls.models], [project]);
   await x.click(save);
   assert.deepEqual({ ...x.calls.writes[0] }, { endpoint: "/api/omp/roles", role: "slow", model: "example/careful", scope: "project", cwd: project });
-  assert.match(x.text(roleRow), /example\/careful.*This project/);
+  assert.match(x.text(roleRow), /This project/);
+
   await x.click(roleRow);
   await x.click('[data-testid="role-clear-model"]');
   await x.click(save);
   assert.equal(x.calls.writes[1].model, null);
-  assert.match(x.text(roleRow), /example\/base.*All projects/);
 });
 
 test("Specialised roles accept a full selector rather than offering incompatible chat models", async (t) => {
   const x = await fixture(t);
+  await x.tab("roles");
   await x.click('[data-testid="role-setting-image"]');
   assert.equal(Boolean(x.query('[data-testid="role-choose-model"]')), false);
   await x.typeSelector("illustrator");
@@ -203,10 +208,11 @@ test("Specialised roles accept a full selector rather than offering incompatible
 test("A Control device can read both scopes but cannot edit", async (t) => {
   const x = await fixture(t, { role: "control" });
   assert.match(x.text('[data-testid="agents-read-only"]'), /Only an admin device/);
-  await x.click(scope("project"));
+  await x.chooseScope("project");
   assert.equal(x.query(agentRow)?.tagName, "DIV");
+  await x.tab("roles");
   assert.equal(x.query(roleRow)?.tagName, "DIV");
-  await x.click(agentRow);
+  await x.click(roleRow);
   assert.equal(Boolean(x.query(save)), false);
   assert.deepEqual([...x.calls.models], []);
   assert.deepEqual([...x.calls.writes], []);
@@ -219,6 +225,6 @@ test("A failed write leaves the persisted setting alone and reports omp's error"
   await x.click('[data-testid="agent-enabled"]');
   await x.click(save);
   assert.match(x.text('[data-testid="agent-settings-error"]'), /Project configuration is read-only/);
-  assert.equal(x.text(agentRow).includes("Off · All projects"), false);
+  assert.equal(x.text(agentRow).includes("Off"), false);
   assert.equal(x.query(save)?.disabled, false);
 });

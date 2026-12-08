@@ -2,12 +2,16 @@ import { useCallback, useState } from "react";
 
 import { CopyButton } from "@/app/parts/CopyButton";
 import { Notice } from "@/app/ui/Notice";
+import { ChoiceChip } from "@/app/ui/SelectRow";
 import { Button } from "@/components/ui/button";
 import { readOmpJobLogs } from "@/runtime/omp-admin";
 import type { DaemonApi } from "@/runtime/rpc-client";
 import { opsErrorText, useOpsRead } from "./requests";
 
-const TAIL_LENGTHS = [50, 100, 200, 500, 1_000];
+const TAIL_OPTIONS = [50, 100, 200, 500, 1_000].map((limit) => ({
+  value: String(limit),
+  label: `${limit} lines`,
+}));
 
 type LogTarget = { api: DaemonApi; cwd: string; id: string };
 
@@ -15,17 +19,17 @@ export function JobLogs({ target, label }: { target: LogTarget; label: string })
   const [lines, setLines] = useState(200);
   return (
     <section aria-label={`Logs for ${label}`} className="space-y-2 pb-3">
-      <label className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
-        Log tail
-        <select
-          aria-label="Log tail length"
-          className="min-h-11 rounded-lg border border-control bg-surface-2 px-3 text-foreground"
-          value={lines}
-          onChange={(event) => setLines(Number(event.currentTarget.value))}
-        >
-          {TAIL_LENGTHS.map((limit) => <option key={limit} value={limit}>{limit} lines</option>)}
-        </select>
-      </label>
+      <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
+        <span>Log tail</span>
+        <ChoiceChip
+          ariaLabel="Log tail length"
+          testId="job-logs-tail"
+          optionTestIdPrefix="job-logs-tail"
+          value={String(lines)}
+          options={TAIL_OPTIONS}
+          onChange={(next) => setLines(Number(next))}
+        />
+      </div>
       <LogTail key={lines} {...target} lines={lines} />
     </section>
   );
