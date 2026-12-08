@@ -400,12 +400,7 @@ struct Hit {
     watched_fp: u64,
 }
 
-fn read_disk(
-    state_dir: &Path,
-    key: &str,
-    expected_fp: u64,
-    expected_gen: u64,
-) -> Option<Hit> {
+fn read_disk(state_dir: &Path, key: &str, expected_fp: u64, expected_gen: u64) -> Option<Hit> {
     let raw = std::fs::read(disk_path(state_dir, key)).ok()?;
     let stored: DiskEntry = serde_json::from_slice(&raw).ok()?;
     if stored.version != CACHE_SCHEMA_VERSION
@@ -814,7 +809,10 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1, "unchanged files hit");
 
         std::fs::write(&file, b"---\nname: demo\ndescription: edited\n---\n").expect("edit");
-        assert!(peek(&state, kind, &bin, &home, None).is_none(), "edit is a miss");
+        assert!(
+            peek(&state, kind, &bin, &home, None).is_none(),
+            "edit is a miss"
+        );
         lock_entries().entries.clear();
         assert!(
             peek(&state, kind, &bin, &home, None).is_none(),

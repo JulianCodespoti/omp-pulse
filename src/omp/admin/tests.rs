@@ -498,7 +498,10 @@ async fn skills_stay_visible_after_native_loader_filters_them_out() {
     let masked_file = agent.join("skills").join("masked").join("SKILL.md");
     assert!(watched.contains(&masked_file), "{watched:?}");
     assert!(watched.contains(&agent.join("skills")), "{watched:?}");
-    assert!(watched.contains(&PathBuf::from("/fixture/SKILL.md")), "{watched:?}");
+    assert!(
+        watched.contains(&PathBuf::from("/fixture/SKILL.md")),
+        "{watched:?}"
+    );
     let skills = json!(skills);
     assert_eq!(
         skills[0],
