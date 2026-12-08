@@ -890,6 +890,9 @@ export function toolResultFromEntry(message: OmpMessage, at?: number): UiToolRes
         continue;
       }
       if (block && typeof block === "object" && block.type === "text" && typeof block.text === "string") {
+        // Freehand mode appends its meter ("[harness] turn 12 | context …") to every result for the
+        // model; it is not the command's output, and on a phone it buried the last lines of it.
+        if (HARNESS_NOTE.test(block.text)) continue;
         textual.push(block.text);
         continue;
       }
@@ -921,6 +924,8 @@ export function toolResultFromEntry(message: OmpMessage, at?: number): UiToolRes
     ...withAgents(parseAgentStatuses(typeof message.toolName === "string" ? message.toolName : "", message.details)),
   };
 }
+
+const HARNESS_NOTE = /^\s*\[harness\] (?:turn \d+ \||transcript\.json )/;
 
 /**
  * `bashExecution` / `pythonExecution` rows (a `!cmd` or `$code` run from the

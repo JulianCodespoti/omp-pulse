@@ -21,6 +21,7 @@ import {
   toolSource,
   type ToolUiPart,
 } from "./tools/describe";
+import { intentFromThought } from "./tools/shell-describe";
 
 /** Tern's visible tail count inside a live folded run; earlier steps collapse into the `+N` row. */
 export const WORK_VISIBLE_TAIL = 5;
@@ -50,6 +51,14 @@ export interface WorkToolStep {
   access: ToolAccess | null;
   diffStat: DiffStat | null;
   tookMs?: number;
+  /**
+   * The reasoning that led to this call, folded into the step instead of a separate
+   * "Thought for 5s" row. Only for shell calls without an intent of their own: in Freehand
+   * mode every step is a bare `bash`, and its reasoning is the only account of what it is for.
+   */
+  why?: ThinkingUiPart;
+  /** The step as a title, from `why`: "Checking whether the port is free". */
+  title?: string;
 }
 
 export type WorkStep = WorkThoughtStep | WorkToolStep;
@@ -286,6 +295,7 @@ export function planWorkFold(
   let pendingThought: { step: WorkThoughtStep; from?: number } | null = null;
   let hasRunningTool = false;
   let lastRunningTool: ToolUiPart | null = null;
+  let lastRunningTitle: string | undefined;
   let lastPartKind: UiPart["kind"] | null = null;
 
   for (const message of messages) {
@@ -342,6 +352,17 @@ export function planWorkFold(
             pendingThought.step.ms = part.startedAt - pendingThought.from;
           }
         }
+        let why: ThinkingUiPart | undefined;
+        const lead = pendingThought?.step;
+        if (lead && thinking !== "hidden" && !lead.thought.redacted && lead.thought.text.trim()
+          && !part.intent?.trim() && toolKind(part.name) === "bash") {
+          const at = steps.lastIndexOf(lead);
+          if (at >= 0) {
+            steps.splice(at, 1);
+            why = lead.thought;
+          }
+        }
+        const title = why ? intentFromThought(why.text) ?? undefined : undefined;
         pendingThought = null;
 
         if (part.endedAt !== undefined && Number.isFinite(part.endedAt)) {
@@ -354,6 +375,7 @@ export function planWorkFold(
         if (part.state === "running") {
           hasRunningTool = true;
           lastRunningTool = part;
+          lastRunningTitle = title;
         }
 
         const category = workCategoryOf(part);
@@ -382,6 +404,8 @@ export function planWorkFold(
           access: toolAccessOf(part),
           diffStat,
           tookMs,
+          ...(why ? { why } : {}),
+          ...(title ? { title } : {}),
         });
       }
     }
@@ -427,8 +451,8 @@ export function planWorkFold(
   let calmLiveTitle: string | null = null;
   if (live) {
     if (lastRunningTool) {
-      liveTitle = `${liveStepLabel(lastRunningTool).replace(/[.…]+$/, "")}…`;
-      calmLiveTitle = calmLiveStepLabel(lastRunningTool).replace(/[.…]+$/, "");
+      liveTitle = `${(lastRunningTitle ?? liveStepLabel(lastRunningTool)).replace(/[.…]+$/, "")}…`;
+      calmLiveTitle = (lastRunningTitle ?? calmLiveStepLabel(lastRunningTool)).replace(/[.…]+$/, "");
     } else if (lastPartKind === "thinking") {
       liveTitle = "Thinking…";
       calmLiveTitle = "Thinking…";

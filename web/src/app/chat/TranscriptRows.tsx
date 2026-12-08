@@ -20,6 +20,7 @@ import { MessageParts } from "../parts/MessageParts";
 import { useUndoableDiscard, type UndoableDiscard } from "../parts/QueuedMessage";
 import { USER_BUBBLE } from "../parts/prose";
 import { pendingQuickQuestion, summarizeRun, type PendingAsk } from "../parts/run-summary";
+import { toolKind } from "../parts/tools/describe";
 import { shortModel } from "../session-format";
 import { thinkingLabel } from "./ModelPill";
 
@@ -204,8 +205,17 @@ function splitWorkOf(message: UiMessage): { pre: UiMessage | null; post: UiMessa
       pre = null;
       post = parts.length ? { ...message, parts, text: "", errorMessage: undefined } : null;
     } else {
-      const preParts = message.parts.slice(0, firstText).filter((part) => part.kind === "thinking" || part.kind === "tool");
-      const postParts = message.parts.slice(firstText + 1).filter((part) => part.kind === "thinking" || part.kind === "tool");
+      let preParts = message.parts.slice(0, firstText).filter((part) => part.kind === "thinking" || part.kind === "tool");
+      let postParts = message.parts.slice(firstText + 1).filter((part) => part.kind === "thinking" || part.kind === "tool");
+      // Reasoning, a sentence, then a bare shell call (every Freehand step) is one step: the reasoning
+      // says what the call is for, so it travels with the call and titles it, instead of leaving a
+      // "Thought for 4s" group above the sentence and a "Worked for 2s" group below it.
+      const lead = postParts[0];
+      if (preParts.length && preParts.every((part) => part.kind === "thinking")
+        && lead?.kind === "tool" && !lead.intent?.trim() && toolKind(lead.name) === "bash") {
+        postParts = [...preParts, ...postParts];
+        preParts = [];
+      }
       pre = preParts.length ? { ...message, parts: preParts, text: "", errorMessage: undefined } : null;
       post = postParts.length ? { ...message, parts: postParts, text: "", errorMessage: undefined } : null;
     }

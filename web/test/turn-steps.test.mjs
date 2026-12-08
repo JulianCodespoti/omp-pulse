@@ -98,6 +98,8 @@ test("edits items stay unfolded as their own EditSummary row instead of becoming
   assert.ok(worked.has(3), "worked still marks the turn end so TurnFooter does not duplicate duration");
 });
 
+// A bare shell call after the sentence takes the thinking along as its title (step-chip-merge), so a
+// file read stands in here for work that leaves pre-prose thinking where it is.
 test("pre-prose thinking uses message.timestamp (startedAt) and tool_execution_start stamps are stitched from JSONL", () => {
   const tr = dom.window.fixture.entriesToTranscript([
     {
@@ -112,7 +114,7 @@ test("pre-prose thinking uses message.timestamp (startedAt) and tool_execution_s
         content: [
           { type: "thinking", thinking: "Deep thought" },
           { type: "text", text: "Checking now." },
-          { type: "toolCall", id: "tc1", name: "bash", arguments: { command: "ls" } },
+          { type: "toolCall", id: "tc1", name: "read", arguments: { path: "README.md" } },
         ],
       },
     },
@@ -144,4 +146,16 @@ test("pre-prose thinking uses message.timestamp (startedAt) and tool_execution_s
   assert.equal(preSteps.size, 1);
   const preSummary = preSteps.get(1).summary;
   assert.equal(preSummary.endedAt - preSummary.startedAt, 15_000, "pre-prose thinking reports 15s, not 0ms/1s");
+});
+
+// Freehand mode appends its meter to every result for the model; it is not the command's output.
+test("a Freehand meter line is not shown as command output", () => {
+  const tr = dom.window.fixture.entriesToTranscript([
+    { type: "message", id: "e1", timestamp: "2026-11-30T04:00:00.000Z", message: { role: "assistant", content: [{ type: "toolCall", id: "tc1", name: "bash", arguments: { command: "ls" } }] } },
+    { type: "message", id: "e2", timestamp: "2026-11-30T04:00:01.000Z", message: { role: "toolResult", toolCallId: "tc1", toolName: "bash", content: [
+      { type: "text", text: "a.txt\n" },
+      { type: "text", text: "\n[harness] turn 3 | context 4,919 / 1,000,000 tokens | total in 8,522 (cached 4,036) out 620 | $0.02 | 0.2 min elapsed" },
+    ] } },
+  ]);
+  assert.equal(tr.messages[0].parts.find((p) => p.kind === "tool").output, "a.txt\n");
 });

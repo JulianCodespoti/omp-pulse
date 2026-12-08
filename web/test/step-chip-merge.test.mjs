@@ -50,15 +50,18 @@ test("a thought, a sentence and a call are one sentence and one chip", async (t)
   assert.match(step.w.document.body.textContent, /Now checking the date\./, "the sentence is still on the screen");
   assert.equal(step.all("thought").length, 0, "the thought is not drawn outside the chip");
   await step.open();
-  assert.equal(step.all("thought").length, 1, "it is inside the chip, with the call");
+  // A bare shell call takes its reasoning as its title (Freehand: the reasoning is the only account of the step).
+  assert.equal(step.all("thought").length, 0, "the thought is folded into the call it led to");
   assert.equal(step.w.document.querySelectorAll('[data-testid="tool-row"]').length, 1);
+  assert.equal(step.all("tool-title")[0].textContent, "Weighing options");
 });
 
 test("the thought joins the work after the sentence, however many sentences there are", async (t) => {
   const step = await mount(t, [thought("first"), say("One."), thought("second"), say("Two."), tool()]);
   assert.equal(step.all("turn-work").length, 1);
   await step.open();
-  assert.equal(step.all("thought").length, 2);
+  assert.equal(step.all("thought").length, 1, "the earlier thought keeps its row");
+  assert.equal(step.all("tool-title")[0].textContent, "Second", "the nearer one titles the call");
 });
 
 test("a thought that is followed by no work keeps its own chip, and work before the sentence is not moved", async (t) => {

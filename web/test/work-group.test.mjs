@@ -50,16 +50,17 @@ async function fixture(t, props, prefs = { foldWork: true }) {
 
 test("live work fold opens fluidly inline with full unobstructed thinking, toggles while live, and collapses smoothly on settle", async (t) => {
   const started = Date.now() - 12_000;
+  // The call carries an intent, so its thought keeps a row of its own (a bare call would take the thought as its title).
   const liveMsg = message([
     { kind: "thinking", text: "checking retry behaviour" },
-    bash("b1", "cargo test --release", "running", started, undefined, "running 4 tests\ntest ok\n"),
+    { ...bash("b1", "cargo test --release", "running", started, undefined, "running 4 tests\ntest ok\n"), intent: "Running the retry tests" },
   ]);
   const f = await fixture(t, { stretchKey: "run:m1", messages: [liveMsg], live: true, toolsLive: true });
 
   // Open fluidly inline while live with calm header, full unobstructed thinking, and live bash tail — no drawer!
   assert.equal(f.q('[data-testid="turn-work"]').dataset.open, "true");
   assert.equal(f.q('[data-testid="turn-work-title"]').getAttribute("aria-expanded"), "true");
-  assert.match(f.q('[data-testid="turn-work-title"]').textContent, /Running command/);
+  assert.match(f.q('[data-testid="turn-work-title"]').textContent, /Running the retry tests/);
   assert.doesNotMatch(f.q('[data-testid="turn-work-title"]').textContent, /cargo test --release/, "raw bash script stays out of outer header");
   assert.equal(f.q('[data-testid="thought"][data-live="true"] [data-testid="thought-text"]').textContent, "checking retry behaviour");
   assert.equal(f.q('[data-testid="thought-text"]').className.includes("max-h-"), false, "live thinking is never clipped");
@@ -79,7 +80,7 @@ test("live work fold opens fluidly inline with full unobstructed thinking, toggl
   // Settling automatically collapses to the quiet "Worked for 12s · 2 steps" line
   const settledMsg = message([
     { kind: "thinking", text: "checking retry behaviour" },
-    bash("b1", "cargo test --release", "ok", started, started + 12_000, "test result: ok.\n"),
+    { ...bash("b1", "cargo test --release", "ok", started, started + 12_000, "test result: ok.\n"), intent: "Running the retry tests" },
   ]);
   await f.update({ stretchKey: "run:m1", messages: [settledMsg], live: false, toolsLive: false });
   assert.equal(f.q('[data-testid="turn-work"]').dataset.open, "false");

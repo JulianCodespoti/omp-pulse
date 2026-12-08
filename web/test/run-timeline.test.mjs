@@ -156,7 +156,9 @@ test("a finished run opens its thoughts inline, each with its measured time", as
   assert.equal(f.q("work-steps") === null, true, "folded until tapped");
   await f.click(f.q("turn-work-title"));
   const labels = f.all('[data-testid="thought-toggle"]').map(el => el.textContent);
-  assert.deepEqual(labels, ["Thought for 12s", "Reasoning hidden", "Thought"]);
+  // A thought row says what it was about (its first sentence) and keeps its measured time on the right.
+  assert.match(labels[0], /^Thought 1: weighing the next step.*12s$/);
+  assert.deepEqual(labels.slice(1), ["Reasoning hidden", "Untimed"]);
   await f.click(f.all('[data-testid="thought-toggle"]')[0]);
   assert.equal(f.q("thought-text").textContent, long(1));
   assert.equal(f.all('[data-testid="thought-toggle"]')[1].disabled, true, "hidden reasoning has nothing to open");
@@ -171,10 +173,11 @@ test("a finished run collapses cleanly and opens every step inline on tap with n
   assert.equal(f.q("work-steps") === null, true, "settled run auto-collapses");
   const toggle = f.q("turn-work-title");
   assert.equal(toggle.getAttribute("aria-expanded"), "false");
-  assert.match(toggle.textContent, /8 steps · interrupted/);
+  // The bare bash call takes its thought as its title, so three thought rows and four calls.
+  assert.match(toggle.textContent, /7 steps · interrupted/);
   await f.click(toggle);
   assert.equal(toggle.getAttribute("aria-expanded"), "true");
-  assert.equal(f.all('[data-testid="thought"]', f.q("work-steps")).length, 4);
+  assert.equal(f.all('[data-testid="thought"]', f.q("work-steps")).length, 3);
   assert.equal(f.all('[data-testid="tool-row"][data-state="running"]', f.q("work-steps")).length, 0, "the turn is over: nothing is still running");
   await f.click(toggle);
   assert.equal(f.q("work-steps") === null, true, "a second tap folds the run");

@@ -217,11 +217,11 @@ test('bash: running row has a live tail; the finished card claims no exit it was
   const part = bash({ state: 'running', output, startedAt: Date.now() - 3000 });
   const f = await fixture(t, 'bash', part, { row: true, live: true });
   assert.equal(f.row().dataset.state, 'running');
-  assert.match(f.row().textContent, /^Running npm test/);
+  assert.match(f.row().textContent, /^Running the tests\s*npm test/, "says what it is doing, then the command");
   assert.equal(f.w.document.querySelector('[data-testid="live-tool-output"] pre').textContent, output.split('\n').slice(-4).join('\n'));
   await f.render({ ...part, state: 'ok', output });
   none(f.w.document.querySelector('[data-testid="live-tool-output"]'), 'no tail once finished');
-  assert.match(f.row().textContent, /^Ran npm test/);
+  assert.match(f.row().textContent, /^Ran the tests\s*npm test/);
   await f.open(); assert.equal(f.row().textContent.includes('exit'), false, 'exit 0 is not news; the header shows only a failure\'s code');
   assert.equal(projected(f), output);
 });

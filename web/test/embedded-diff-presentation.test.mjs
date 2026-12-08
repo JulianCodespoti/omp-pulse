@@ -145,7 +145,7 @@ for (const kind of ['bash', 'file']) {
     const f = await fixture(t, kind, raw, {}, { row: true });
     const row = f.w.document.querySelector('[data-testid="tool-row"]');
     none(f.card(), 'nothing renders until tapped');
-    assert.equal(row.textContent, kind === 'file' ? 'Edited src/demo.ts' : 'Ran git diff -- src/demo.ts · 8 lines');
+    assert.equal(row.textContent, kind === 'file' ? 'Edited src/demo.ts' : 'Looked at the changes to demo.tsgit diff -- src/demo.ts · 8 lines');
     await f.act(async () => row.click());
     const sheet = f.w.document.querySelector('[data-testid="work-step-detail"]');
     assert.ok(sheet, 'the sheet opened');

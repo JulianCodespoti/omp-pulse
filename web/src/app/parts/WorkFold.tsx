@@ -1,14 +1,28 @@
 "use client";
 
 import {
+  ActivityIcon,
+  ArrowRightLeftIcon,
   BotIcon,
   BrainIcon,
   ChevronRightIcon,
+  FilePenIcon,
   FilePenLineIcon,
+  FilePlusIcon,
   FileTextIcon,
+  FlaskConicalIcon,
+  FolderOpenIcon,
+  GitBranchIcon,
+  GlobeIcon,
+  HammerIcon,
+  HourglassIcon,
+  ImageIcon,
   ListChecksIcon,
+  PackageIcon,
+  ScissorsIcon,
   SearchIcon,
   TerminalIcon,
+  Trash2Icon,
   TriangleAlertIcon,
   WrenchIcon,
   type LucideIcon,
@@ -32,7 +46,8 @@ import { pendingQuickQuestion, type PendingAsk } from "./run-summary";
 import { countLines, firstErrorLine } from "./tool-summary";
 import { LiveTail } from "./tools/BashOutput";
 import { parseBashOutput } from "./tools/bash-output";
-import { toolFace, toolKind } from "./tools/describe";
+import { commandFromArgs, toolFace, toolKind } from "./tools/describe";
+import { actionText, describeShell, intentFromThought, presentTense, shellKind, shellSummary, type ShellAction, type ShellActionKind } from "./tools/shell-describe";
 import { PluginBackButton, PluginCard, ToolCardsSuppressed, usePluginClaims } from "../plugins/PluginCard";
 import { PluginFlowCards } from "../plugins/PluginFlowCards";
 import { usePluginKey } from "../plugins/use-plugin-host";
@@ -64,6 +79,55 @@ export const WORK_CATEGORY_ICON: Record<WorkCategory, LucideIcon> = {
   todo: ListChecksIcon,
   tool: WrenchIcon,
 };
+
+/** What a shell step mostly did, as its icon. */
+const SHELL_ACTION_ICON: Record<ShellActionKind, LucideIcon> = {
+  read: FileTextIcon,
+  search: SearchIcon,
+  list: FolderOpenIcon,
+  write: FilePlusIcon,
+  edit: FilePenIcon,
+  delete: Trash2Icon,
+  move: ArrowRightLeftIcon,
+  test: FlaskConicalIcon,
+  build: HammerIcon,
+  install: PackageIcon,
+  git: GitBranchIcon,
+  fetch: GlobeIcon,
+  process: ActivityIcon,
+  wait: HourglassIcon,
+  look: ImageIcon,
+  context: ScissorsIcon,
+  run: TerminalIcon,
+};
+
+/** Inside an opened shell step: its reasoning, then each thing the command did, before the raw command and output. */
+function ShellStepAccount({ why, actions, title }: { why: string; actions: readonly ShellAction[]; title: boolean }) {
+  const list = actions.length > 1 || (title && actions.length === 1);
+  if (!why && !list) return null;
+  return (
+    <div className="mb-2 flex min-w-0 flex-col gap-2" data-testid="shell-step-account">
+      {why ? (
+        <div className={cn(THOUGHT_TEXT, "border-l border-dashed border-hairline/90 pl-3")} data-testid="shell-step-why">
+          <MessageResponse>{why}</MessageResponse>
+        </div>
+      ) : null}
+      {list ? (
+        <ul className="flex min-w-0 flex-col gap-1" data-testid="shell-step-actions">
+          {actions.map((action, index) => {
+            const Icon = SHELL_ACTION_ICON[action.kind];
+            return (
+              <li key={index} className="flex min-w-0 items-start gap-2 text-[13px] leading-5 text-muted-foreground">
+                <Icon aria-hidden className="mt-[3px] size-3 shrink-0 text-tertiary" />
+                <span className="min-w-0 break-words [overflow-wrap:anywhere]">{actionText(action)}</span>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
 
 const THOUGHT_TEXT =
   "min-w-0 break-words [overflow-wrap:anywhere] italic text-[13.5px] leading-[1.55] text-muted-foreground/75 " +
@@ -220,6 +284,11 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
   const raw = part.output ?? "";
   const hasIntent = !!(part.intent?.trim() && state === part.state);
   const cmdLine = useMemo(() => (kind === "bash" ? commandPreview(part) : ""), [kind, part]);
+  // A shell step reads as what it was for (its intent, or the reasoning before it) over what it did.
+  const actions = useMemo(() => (kind === "bash" ? describeShell(commandFromArgs(part.args)) : []), [kind, part.args]);
+  const actionLine = useMemo(() => shellSummary(actions), [actions]);
+  const title = hasIntent ? face.label : step.title ?? "";
+  const readable = kind === "bash" && !!(title || actionLine);
 
   // Stream the 4-line faded output tail while this tool is the active live tail step.
   const tail = useMemo(
@@ -265,7 +334,8 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
   const pluginEntry = claimed ? views[0] : undefined;
   const showPluginCard = pluginEntry !== undefined && !original;
 
-  const Icon = failed ? TriangleAlertIcon : face.icon;
+  const actionKind = readable ? shellKind(actions) : null;
+  const Icon = failed ? TriangleAlertIcon : actionKind ? SHELL_ACTION_ICON[actionKind] : face.icon;
 
   return (
     <div
@@ -306,6 +376,20 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
         </span>
 
         <span className="flex min-w-0 flex-1 flex-col">
+          {readable ? (
+            <>
+              <span className={cn("min-w-0", open ? "break-words" : "line-clamp-2")} data-testid="tool-title">
+                <ShimmerText active={running && shimmer}>{title || (running ? presentTense(actionLine) : actionLine)}</ShimmerText>
+              </span>
+              {/* Under a title, what the command did; under a plain account, the command itself. */}
+              {(title ? actionLine || cmdLine : cmdLine) || meta ? (
+                <span className={cn("min-w-0 text-meta text-tertiary", open ? "break-words" : "truncate")} data-testid="tool-actions">
+                  {title && actionLine ? actionLine : <span className="font-mono text-code">{shellPreview(cmdLine)}</span>}
+                  {meta ? <span className="whitespace-pre"> · {meta}</span> : null}
+                </span>
+              ) : null}
+            </>
+          ) : (
           <span className={cn("flex min-w-0 items-baseline gap-1.5", open ? "flex-wrap" : "overflow-hidden")}>
             {hasIntent ? (
               <>
@@ -338,6 +422,7 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
             )}
             {meta ? <span className="shrink-0 whitespace-pre text-tertiary"> · {meta}</span> : null}
           </span>
+          )}
           {failed && errorLine ? (
             <span
               className={cn("min-w-0 truncate text-meta", alarming ? "text-danger" : "text-tertiary")}
@@ -421,6 +506,9 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
           className="mt-1.5 min-w-0 pb-1.5"
           data-testid="work-step-detail"
         >
+          {kind === "bash" ? (
+            <ShellStepAccount why={thinkingVisible(step)} actions={actions} title={!!title} />
+          ) : null}
           <ToolDetail
             part={part}
             sessionPath={sessionPath}
@@ -433,6 +521,15 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
     </div>
   );
 });
+
+/** A command's first line without the `cd somewhere &&` that starts most agent commands. */
+function shellPreview(line: string): string {
+  return line.replace(/^\s*cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*/, "") || line;
+}
+
+function thinkingVisible(step: WorkToolStep): string {
+  return step.why && !step.why.redacted ? step.why.text.trim() : "";
+}
 
 /** One thought step inside a work fold: streams unobstructed in full while active/latest live, folds to "Thought for Xs" when settled. */
 const WorkThoughtStepRow = memo(function WorkThoughtStepRow({
@@ -497,7 +594,9 @@ const WorkThoughtStepRow = memo(function WorkThoughtStepRow({
 
   if (thinking === "hidden" || (!text && !step.thought.redacted)) return null;
 
-  const label = thoughtStepLabel(step);
+  // What the reasoning was about beats "Thought for 5s"; the time moves to the right.
+  const gist = step.thought.redacted ? null : intentFromThought(text);
+  const label = gist ?? thoughtStepLabel(step);
   return (
     <div
       className={cn("flex min-w-0 flex-col", open && "sf-work-open")}
@@ -515,6 +614,9 @@ const WorkThoughtStepRow = memo(function WorkThoughtStepRow({
       >
         <BrainIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" />
         <span className="min-w-0 flex-1 truncate">{label}</span>
+        {gist && step.ms !== undefined && step.ms >= 1000 ? (
+          <span className="shrink-0 font-mono text-meta tabular-nums text-tertiary" data-testid="thought-duration">{spokenDuration(step.ms)}</span>
+        ) : null}
         {step.thought.redacted ? null : (
           <ChevronRightIcon
             aria-hidden
