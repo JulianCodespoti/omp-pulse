@@ -106,9 +106,9 @@ function ShellStepAccount({ why, actions, title }: { why: string; actions: reado
   const list = actions.length > 1 || (title && actions.length === 1);
   if (!why && !list) return null;
   return (
-    <div className="mb-2 flex min-w-0 flex-col gap-2" data-testid="shell-step-account">
+    <div className="mb-2 flex min-w-0 flex-col gap-1.5 pl-[22px]" data-testid="shell-step-account">
       {why ? (
-        <div className={cn(THOUGHT_TEXT, "border-l border-dashed border-hairline/90 pl-3")} data-testid="shell-step-why">
+        <div className={THOUGHT_TEXT} data-testid="shell-step-why">
           <MessageResponse>{why}</MessageResponse>
         </div>
       ) : null}
@@ -117,7 +117,7 @@ function ShellStepAccount({ why, actions, title }: { why: string; actions: reado
           {actions.map((action, index) => {
             const Icon = SHELL_ACTION_ICON[action.kind];
             return (
-              <li key={index} className="flex min-w-0 items-start gap-2 text-[13px] leading-5 text-muted-foreground">
+              <li key={index} className="flex min-w-0 items-start gap-2 text-[12.5px] leading-5 text-muted-foreground">
                 <Icon aria-hidden className="mt-[3px] size-3 shrink-0 text-tertiary" />
                 <span className="min-w-0 break-words [overflow-wrap:anywhere]">{actionText(action)}</span>
               </li>
@@ -130,9 +130,9 @@ function ShellStepAccount({ why, actions, title }: { why: string; actions: reado
 }
 
 const THOUGHT_TEXT =
-  "min-w-0 break-words [overflow-wrap:anywhere] italic text-[13.5px] leading-[1.55] text-muted-foreground/75 " +
-  "[&_.md-body]:text-[13.5px] [&_.md-body]:leading-[1.55] [&_.md-body]:text-muted-foreground/75 [&_.md-body_p]:my-1.5 [&_.md-body_ul]:my-1.5 [&_.md-body_ol]:my-1.5 [&_.md-body_li]:my-0.5 [&_.md-body_li>p]:my-0.5 " +
-  "[&_.md-body_:is(h1,h2,h3,h4)]:mt-2 [&_.md-body_:is(h1,h2,h3,h4)]:mb-1 [&_.md-body_:is(h1,h2,h3,h4)]:text-[13.5px] [&_.md-body_:is(h1,h2,h3,h4)]:leading-5 [&_.md-body_:is(h1,h2,h3,h4)]:font-medium " +
+  "min-w-0 break-words [overflow-wrap:anywhere] italic text-[12.5px] leading-[1.55] text-muted-foreground/75 " +
+  "[&_.md-body]:text-[12.5px] [&_.md-body]:leading-[1.55] [&_.md-body]:text-muted-foreground/75 [&_.md-body_p]:my-1.5 [&_.md-body_ul]:my-1.5 [&_.md-body_ol]:my-1.5 [&_.md-body_li]:my-0.5 [&_.md-body_li>p]:my-0.5 " +
+  "[&_.md-body_:is(h1,h2,h3,h4)]:mt-2 [&_.md-body_:is(h1,h2,h3,h4)]:mb-1 [&_.md-body_:is(h1,h2,h3,h4)]:text-[12.5px] [&_.md-body_:is(h1,h2,h3,h4)]:leading-5 [&_.md-body_:is(h1,h2,h3,h4)]:font-medium " +
   "[&_.md-body_pre]:my-2 [&_.md-body_pre]:not-italic [&_.md-body_code]:not-italic [&_.md-body>*:first-child]:mt-0 [&_.md-body>*:last-child]:mb-0";
 
 /**
@@ -354,7 +354,7 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
         data-testid="tool-row"
         data-state={interrupted ? "interrupted" : state}
         className={cn(
-          "group relative flex min-h-9 w-full min-w-0 items-center gap-2.5 rounded-lg py-1 text-left text-[13.5px] leading-5 outline-none transition-colors duration-[var(--dur-fast)] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring",
+          "group relative flex min-h-8 w-full min-w-0 items-center gap-2 rounded-lg py-0.5 text-left text-[13.5px] leading-5 outline-none transition-colors duration-[var(--dur-fast)] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring",
           alarming
             ? "bg-danger-tint px-2.5 py-1.5 text-foreground"
             : open
@@ -377,18 +377,18 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
 
         <span className="flex min-w-0 flex-1 flex-col">
           {readable ? (
-            <>
-              <span className={cn("min-w-0", open ? "break-words" : "line-clamp-2")} data-testid="tool-title">
+            // One line, as Tern draws a step: what it is for, then what it ran, quieter, in the space left.
+            <span className={cn("flex min-w-0 items-baseline gap-2", open ? "flex-wrap" : "overflow-hidden")}>
+              <span className={cn("min-w-0", open ? "break-words" : "shrink truncate")} data-testid="tool-title">
                 <ShimmerText active={running && shimmer}>{title || (running ? presentTense(actionLine) : actionLine)}</ShimmerText>
               </span>
-              {/* Under a title, what the command did; under a plain account, the command itself. */}
-              {(title ? actionLine || cmdLine : cmdLine) || meta ? (
-                <span className={cn("min-w-0 text-meta text-tertiary", open ? "break-words" : "truncate")} data-testid="tool-actions">
-                  {title && actionLine ? actionLine : <span className="font-mono text-code">{shellPreview(cmdLine)}</span>}
+              {!open && ((title ? actionLine : cmdLine) || meta) ? (
+                <span className="min-w-0 flex-1 basis-0 truncate text-[12px] text-tertiary" data-testid="tool-actions">
+                  {title ? actionLine : <span className="font-mono text-[11.5px]">{shellPreview(cmdLine)}</span>}
                   {meta ? <span className="whitespace-pre"> · {meta}</span> : null}
                 </span>
               ) : null}
-            </>
+            </span>
           ) : (
           <span className={cn("flex min-w-0 items-baseline gap-1.5", open ? "flex-wrap" : "overflow-hidden")}>
             {hasIntent ? (
@@ -572,14 +572,15 @@ const WorkThoughtStepRow = memo(function WorkThoughtStepRow({
           <div
             aria-hidden
             data-testid="thought-eyebrow"
-            className="mb-1 flex items-center gap-1.5 text-[11.5px] font-medium tracking-[0.02em] text-tertiary"
+            className="mb-0.5 flex h-6 items-center gap-2 text-[12px] italic text-tertiary"
           >
-            <BrainIcon className="size-3 shrink-0" />
+            <BrainIcon className="size-3.5 shrink-0" />
             <span>Thinking</span>
           </div>
         ) : null}
         <div
-          className="min-w-0 border-l border-dashed border-hairline/90 pl-3"
+          // Streaming reasoning shows its newest lines only; the whole of it opens from the step.
+          className="flex max-h-[4.9em] min-w-0 flex-col justify-end overflow-hidden pl-[22px] text-[12.5px] leading-[1.55] [mask-image:linear-gradient(to_bottom,transparent,black_1.4em)]"
           data-testid="thought"
           data-live="true"
           data-kind="thought"
@@ -610,7 +611,7 @@ const WorkThoughtStepRow = memo(function WorkThoughtStepRow({
         aria-expanded={step.thought.redacted ? undefined : open}
         onClick={onToggle}
         data-testid="thought-toggle"
-        className="relative flex min-h-9 w-full min-w-0 items-center gap-2.5 rounded-lg py-1 text-left text-[13.5px] leading-5 text-muted-foreground outline-none transition-colors duration-[var(--dur-fast)] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        className="relative flex min-h-8 w-full min-w-0 items-center gap-2 rounded-lg py-0.5 text-left text-[13.5px] leading-5 text-muted-foreground outline-none transition-colors duration-[var(--dur-fast)] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
       >
         <BrainIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" />
         <span className="min-w-0 flex-1 truncate">{label}</span>
@@ -628,7 +629,7 @@ const WorkThoughtStepRow = memo(function WorkThoughtStepRow({
         )}
       </button>
       <FluidCollapse open={!step.thought.redacted && open}>
-        <div className={cn(THOUGHT_TEXT, "ml-1.5 mt-1 border-l border-dashed border-hairline/90 pb-2 pl-3")} data-testid="thought-text">
+        <div className={cn(THOUGHT_TEXT, "pb-2 pl-[22px]")} data-testid="thought-text">
           <MessageResponse>{text}</MessageResponse>
         </div>
       </FluidCollapse>
@@ -1031,7 +1032,7 @@ export const WorkFold = memo(function WorkFold({
         {singleThought ? (
           <FluidCollapse open={isOpen && !!singleThought.thought.text.trim()}>
             <div
-              className="ml-1.5 mt-1.5 min-w-0 border-l border-dashed border-hairline/90 pb-1 pl-3.5"
+              className="mt-1 min-w-0 pb-1 pl-[22px]"
               data-testid="work-steps"
             >
               <div
@@ -1050,7 +1051,7 @@ export const WorkFold = memo(function WorkFold({
           <FluidCollapse open={isOpen && visibleSteps.length > 0}>
             <ToolCardsSuppressed.Provider value>
               <div
-                className="ml-1.5 mt-1.5 flex min-w-0 flex-col gap-1 border-l-[1.5px] border-hairline/80 pb-1 pl-3.5"
+                className="mt-0.5 flex min-w-0 flex-col pb-1"
                 data-testid="work-steps"
               >
                 {hiddenSteps.length > 0 ? (
