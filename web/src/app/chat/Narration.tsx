@@ -1,7 +1,6 @@
-import { CheckIcon, ChevronUpIcon, CircleDotIcon, CircleHelpIcon, CircleIcon, MinusIcon, TriangleAlertIcon, XIcon } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { CheckIcon, MinusIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import { type ReactNode, useEffect, useState } from "react";
 
-import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
   narrationProgress,
@@ -11,147 +10,123 @@ import {
   type NarrationCheck,
   type NarrationEntry,
   type NarrationStage,
-  type NarrationState,
 } from "../../runtime/narration";
 import { showToast } from "../Notices";
 import { useWorkspaceHost } from "../tools/workspace-host";
 import { BottomSheet } from "../ui/Sheet";
-import { StatusDot, StatusRing } from "../ui/Status";
-
-const LABEL: Record<NarrationState, string> = { working: "Working", stuck: "Stuck", waiting: "Needs you", done: "Done" };
 
 function clock(at: number): string {
   return new Date(at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
-function StateDot({ state, live }: { state: NarrationState; live: boolean }) {
-  if (live && state === "working") return <StatusRing />;
-  const tone = state === "working" ? "running" : state === "done" ? "success" : "warning";
-  return <StatusDot tone={tone} size={8} />;
+/**
+ * Whether the narrator has anything worth the reader's space above the
+ * composer. A finished run hands over to the agent's reply and the recap note
+ * in the transcript, so the pill leaves; a question or a stall keeps it.
+ */
+export function narrationVisible(narration: NarrationData): boolean {
+  const b = narration.brief;
+  if (!b) return !narration.entries.at(-1)?.final;
+  if (b.needsYou || b.state === "stuck") return true;
+  return !narration.final && b.state !== "done";
 }
 
-/** Whether the latest entry needs a person's eye: the pill carries a flag so it is not missed while collapsed. */
-function needsEye(entry: NarrationEntry): boolean {
-  return entry.watch !== null || entry.state === "stuck" || entry.state === "waiting";
-}
+// ── Shared pieces ────────────────────────────────────────────────────────────
 
-function TimelineEntry({ entry, latest, last }: { entry: NarrationEntry; latest: boolean; last: boolean }) {
+const PILL = cn(
+  "relative flex h-8 w-fit min-w-0 max-w-full items-center gap-2 rounded-full pl-3 pr-3.5 text-left text-meta outline-none",
+  "shadow-[var(--shadow-float)] ring-1 ring-inset transition-colors duration-[var(--dur-fast)] motion-reduce:transition-none",
+  // A 32px pill with a 44px touch area.
+  "after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring",
+);
+const PILL_QUIET = "bg-surface-2 text-muted-foreground ring-hairline active:bg-surface-3";
+const PILL_WARN = "bg-warning-tint text-foreground ring-warning/30 active:bg-warning-tint/80";
+
+/** Stage progress as a row of short bars: done, the one in hand (breathing while live), still to do. */
+function Segments({ stages, live }: { stages: NarrationStage[]; live: boolean }) {
+  const shown = stages.filter(s => s.status !== "dropped");
+  if (shown.length < 2) return null;
   return (
-    <li className="relative flex gap-3 pb-5 last:pb-1" data-testid="narration-entry" data-state={entry.state}>
-      <div className="flex w-2.5 shrink-0 flex-col items-center pt-1.5">
-        <StateDot state={entry.state} live={latest && !entry.final} />
-        {last ? null : <span aria-hidden className="mt-1.5 w-px flex-1 bg-hairline" />}
-      </div>
-      <div className="min-w-0 flex-1 space-y-2">
-        <p className="text-meta text-muted-foreground">
-          <span className={cn("font-medium", latest ? "text-foreground" : "")}>{LABEL[entry.state]}</span>
-          <span aria-hidden> · </span>
-          <time dateTime={new Date(entry.at).toISOString()}>{clock(entry.at)}</time>
-        </p>
-        <p className={cn("text-ui leading-6 text-foreground", latest ? "" : "text-foreground/80")}>{entry.now}</p>
-        {entry.steps.length ? (
-          <ul className="space-y-1 text-meta text-muted-foreground">
-            {entry.steps.map(step => <li key={step} className="flex gap-2"><span aria-hidden className="mt-2 size-1 shrink-0 rounded-full bg-muted-foreground/60" /><span>{step}</span></li>)}
-          </ul>
-        ) : null}
-        {entry.decided.length ? (
-          <div className="rounded-lg border border-hairline bg-surface-2 px-3 py-2">
-            <p className="text-meta font-medium text-muted-foreground">Decided without you</p>
-            <ul className="mt-1 space-y-1 text-meta text-foreground">{entry.decided.map(item => <li key={item}>{item}</li>)}</ul>
-          </div>
-        ) : null}
-        {entry.checked ? (
-          <p className="flex gap-2 text-meta text-muted-foreground">
-            <CheckIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-success" />
-            <span><span className="font-medium text-foreground">Checked</span> {entry.checked}</span>
-          </p>
-        ) : null}
-        {entry.watch ? (
-          <div role="note" className="flex gap-2 rounded-lg bg-warning-tint px-3 py-2 text-meta text-foreground">
-            <TriangleAlertIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />
-            <span>{entry.watch}</span>
-          </div>
-        ) : null}
-      </div>
-    </li>
+    <span aria-hidden className="flex shrink-0 items-center gap-[3px]" data-testid="narration-segments">
+      {shown.map((s, i) => (
+        <span
+          key={i}
+          className={cn(
+            "h-1 w-2.5 rounded-full",
+            s.status === "done" && "bg-foreground/55",
+            s.status === "active" && cn("bg-foreground", live && "animate-pulse motion-reduce:animate-none"),
+            s.status === "todo" && "bg-foreground/15",
+          )}
+        />
+      ))}
+    </span>
   );
 }
 
-function NarrationSheet({ narration, open, onOpenChange }: { narration: NarrationData; open: boolean; onOpenChange: (open: boolean) => void }) {
-  const end = useRef<HTMLDivElement>(null);
-  const { entries, ask } = narration;
-  // Newest sits at the bottom, like the chat: opening lands on it and the earlier updates are a scroll up.
-  useEffect(() => {
-    if (!open) return;
-    // The sheet slides in from below, so its scroller has no height on the first frame: wait for layout, then jump.
-    const frame = requestAnimationFrame(() => end.current?.scrollIntoView({ block: "end" }));
-    const settled = window.setTimeout(() => end.current?.scrollIntoView({ block: "end" }), 450);
-    return () => {
-      cancelAnimationFrame(frame);
-      window.clearTimeout(settled);
-    };
-  }, [open, entries.length, ask?.at]);
+function NewDot({ label }: { label?: string }) {
+  return <span aria-label={label} role={label ? "img" : undefined} aria-hidden={label ? undefined : true} className="inline-block size-1.5 shrink-0 rounded-full bg-warning" />;
+}
+
+function Label({ children, action }: { children: ReactNode; action?: ReactNode }) {
   return (
-    <BottomSheet open={open} onOpenChange={onOpenChange} title="What the agent is doing" description={narration.project || undefined} testId="narration-sheet">
-      <ol className="pt-1" aria-label="Summaries, oldest first">
-        {entries.map((entry, index) => <TimelineEntry key={entry.at} entry={entry} latest={index === entries.length - 1} last={index === entries.length - 1 && !ask} />)}
+    <div className="mb-2 flex min-h-6 items-center justify-between gap-3">
+      <h3 className="text-meta font-medium text-muted-foreground">{children}</h3>
+      {action}
+    </div>
+  );
+}
+
+/** A small text button with a full-size touch area. */
+function TextAction({ children, onClick, testId }: { children: ReactNode; onClick: () => void; testId?: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      data-testid={testId}
+      className="relative shrink-0 rounded text-meta font-medium text-muted-foreground outline-none after:absolute after:-inset-x-2 after:-inset-y-3 after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      {children}
+    </button>
+  );
+}
+
+// ── Older narrators: a timeline of summaries ────────────────────────────────
+
+function TimelineSheet({ narration, open, onOpenChange }: { narration: NarrationData; open: boolean; onOpenChange: (open: boolean) => void }) {
+  const entries = [...narration.entries].reverse();
+  return (
+    <BottomSheet open={open} onOpenChange={onOpenChange} title="What's going on" description={narration.project || undefined} testId="narration-sheet">
+      <ol className="space-y-5 pb-3 pt-1">
+        {entries.map((entry: NarrationEntry, i) => (
+          <li key={`${entry.at}-${i}`} data-testid="narration-entry" data-state={entry.state} className="space-y-1">
+            <p className="text-meta text-muted-foreground"><time dateTime={new Date(entry.at).toISOString()}>{clock(entry.at)}</time></p>
+            <p className={cn("text-ui leading-6", i === 0 ? "text-foreground" : "text-foreground/75")}>{entry.now}</p>
+            {entry.decided.length ? <p className="text-meta text-muted-foreground">Decided: {entry.decided.join("; ")}</p> : null}
+            {entry.checked ? <p className="text-meta text-muted-foreground">Checked: {entry.checked}</p> : null}
+          </li>
+        ))}
       </ol>
-      {ask ? (
-        <section className="mb-2 space-y-1.5 rounded-lg border border-hairline bg-surface-2 px-3.5 py-3" data-testid="narration-ask">
-          <p className="flex items-center gap-2 text-meta font-medium text-muted-foreground"><CircleHelpIcon aria-hidden className="size-3.5" />You asked</p>
-          <p className="text-meta text-muted-foreground">{ask.question}</p>
-          <p className="whitespace-pre-wrap text-ui leading-6 text-foreground">{ask.text}</p>
-        </section>
-      ) : null}
-      <div ref={end} aria-hidden className="h-2" />
     </BottomSheet>
   );
 }
 
-/** An older narrator's running summary: a timeline of updates, newest last. */
-function TimelineCard({ narration, onDismiss }: { narration: NarrationData; onDismiss?: () => void }) {
+function TimelinePill({ narration }: { narration: NarrationData }) {
   const [open, setOpen] = useState(false);
-  const latest = narration.entries[narration.entries.length - 1]!;
-  const earlier = narration.entries.length - 1;
+  const latest = narration.entries.at(-1);
+  if (!latest) return null;
+  const warn = latest.state === "waiting" || latest.state === "stuck";
   return (
     <>
-      <div className="relative" data-testid="narration-card" data-state={latest.state}>
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          aria-haspopup="dialog"
-          aria-label={`${LABEL[latest.state]}: ${latest.now}. Open summary history`}
-          className="flex w-full min-w-0 items-start gap-3 rounded-xl bg-surface-2 py-2.5 pl-3.5 pr-11 text-left shadow-[var(--shadow-composer)] outline-none ring-1 ring-inset ring-hairline transition-colors duration-[var(--dur-fast)] active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <span className="mt-1.5"><StateDot state={latest.state} live={!latest.final} /></span>
-          <span className="min-w-0 flex-1">
-            <span className="flex items-center gap-1.5 text-meta text-muted-foreground">
-              <span className="font-medium text-foreground">{LABEL[latest.state]}</span>
-              <span aria-hidden>·</span>
-              <span>{clock(latest.at)}</span>
-              {needsEye(latest) ? <TriangleAlertIcon aria-hidden className="size-3.5 text-warning" /> : null}
-              {earlier > 0 ? <span className="ml-auto flex items-center gap-0.5 pr-1"><ChevronUpIcon aria-hidden className="size-3.5" />{earlier} earlier</span> : null}
-            </span>
-            <span className="mt-0.5 line-clamp-2 block text-meta leading-5 text-foreground">{latest.now}</span>
-          </span>
-        </button>
-        {onDismiss ? (
-          <button
-            type="button"
-            aria-label="Hide summary"
-            onClick={onDismiss}
-            className="absolute right-1.5 top-1.5 flex size-8 items-center justify-center rounded-full text-muted-foreground outline-none after:absolute after:-inset-1.5 after:content-[''] active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <XIcon aria-hidden className="size-4" />
-          </button>
-        ) : null}
-      </div>
-      <NarrationSheet narration={narration} open={open} onOpenChange={setOpen} />
+      <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-label={`${latest.now}. Open the summary`} className={cn(PILL, warn ? PILL_WARN : PILL_QUIET)} data-testid="narration-card" data-state={latest.state}>
+        {warn ? <NewDot /> : null}
+        <span className="min-w-0 truncate">{latest.now}</span>
+      </button>
+      <TimelineSheet narration={narration} open={open} onOpenChange={setOpen} />
     </>
   );
 }
 
-// ── Brief ────────────────────────────────────────────────────────────────────
+// ── The brief ────────────────────────────────────────────────────────────────
 
 const SEEN_PREFIX = "narration-seen:";
 
@@ -169,61 +144,35 @@ function writeSeen(key: string, at: number): void {
   try {
     localStorage.setItem(SEEN_PREFIX + key, String(at));
   } catch {
-    // Storage full or blocked: the "new" counts just stay as they are.
+    // Storage full or blocked: the new-item dots just stay as they are.
   }
 }
 
-function plural(n: number, word: string): string {
-  return `${n} ${word}${n === 1 ? "" : "s"}`;
+function StageMark({ status }: { status: NarrationStage["status"] }) {
+  if (status === "done") return <span className="flex size-4 items-center justify-center rounded-full bg-foreground/12"><CheckIcon aria-hidden className="size-2.5 text-foreground/70" strokeWidth={3} /></span>;
+  if (status === "active") return <span className="flex size-4 items-center justify-center rounded-full ring-[1.5px] ring-inset ring-foreground"><span className="size-1.5 rounded-full bg-foreground" /></span>;
+  if (status === "dropped") return <span className="flex size-4 items-center justify-center"><MinusIcon aria-hidden className="size-3 text-muted-foreground" /></span>;
+  return <span className="block size-4 rounded-full ring-1 ring-inset ring-foreground/25" />;
 }
 
-function sinceText(b: NarrationBrief, seenAt: number): string | null {
-  const since = narrationSince(b, seenAt);
-  const parts = [
-    since.decisions ? `${plural(since.decisions, "new decision")}` : "",
-    since.checks ? `${plural(since.checks, "check")} run${since.failed ? ` (${since.failed} failed)` : ""}` : "",
-  ].filter(Boolean);
-  return parts.length ? parts.join(" · ") : null;
-}
-
-function headline(b: NarrationBrief, final: boolean): string {
-  if (b.needsYou) return "Needs you";
-  if (final || b.state === "done") return "Done";
-  if (b.state === "stuck") return "Stuck";
-  const p = narrationProgress(b);
-  return p.active && p.total > 1 ? `${p.index + 1}/${p.total} · ${p.active.text}` : p.active ? p.active.text : LABEL[b.state];
-}
-
-function StageIcon({ status }: { status: NarrationStage["status"] }) {
-  if (status === "done") return <CheckIcon aria-hidden className="size-3.5 text-success" />;
-  if (status === "active") return <CircleDotIcon aria-hidden className="size-3.5 text-foreground" />;
-  if (status === "dropped") return <MinusIcon aria-hidden className="size-3.5 text-muted-foreground" />;
-  return <CircleIcon aria-hidden className="size-3.5 text-muted-foreground/60" />;
-}
+const STAGE_LABEL: Record<NarrationStage["status"], string> = { done: "Done", active: "In progress", todo: "To do", dropped: "Dropped" };
 
 function CheckMark({ result }: { result: NarrationCheck["result"] }) {
-  if (result === "pass") return <CheckIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-success" />;
-  if (result === "fail") return <XIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-danger" />;
-  return <TriangleAlertIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />;
+  if (result === "pass") return <CheckIcon aria-label="Passed" className="mt-[3px] size-3.5 shrink-0 text-success" strokeWidth={2.5} />;
+  if (result === "fail") return <XIcon aria-label="Failed" className="mt-[3px] size-3.5 shrink-0 text-danger" strokeWidth={2.5} />;
+  return <TriangleAlertIcon aria-label="Partly" className="mt-[3px] size-3.5 shrink-0 text-warning" />;
 }
 
-function Section({ title, children, action }: { title: string; children: ReactNode; action?: ReactNode }) {
-  return (
-    <section className="space-y-1.5 border-t border-hairline pt-3 first:border-t-0 first:pt-0">
-      <div className="flex min-h-6 items-center justify-between gap-2">
-        <h3 className="text-meta font-medium text-muted-foreground">{title}</h3>
-        {action}
-      </div>
-      {children}
-    </section>
-  );
+function lower(text: string): string {
+  return text ? text.charAt(0).toLowerCase() + text.slice(1) : text;
 }
 
 function BriefSheet({ narration, b, seenAt, open, onOpenChange }: { narration: NarrationData; b: NarrationBrief; seenAt: number; open: boolean; onOpenChange: (open: boolean) => void }) {
   const host = useWorkspaceHost();
-  const since = seenAt > 0 ? sinceText(b, seenAt) : null;
   const decisions = [...b.decisions].reverse();
   const checks = [...b.checks].reverse();
+  const p = narrationProgress(b);
+  const live = !narration.final && b.state !== "done";
   const steer = (text: string) => {
     const placed = host && narration.session ? host.controller.prepareEditorDraft(narration.session, text) : false;
     if (!placed) {
@@ -232,102 +181,102 @@ function BriefSheet({ narration, b, seenAt, open, onOpenChange }: { narration: N
     }
     onOpenChange(false);
   };
+  const isNew = (at: number) => seenAt > 0 && at > seenAt;
+  const description = [narration.project, `as of ${clock(b.updatedAt)}`].filter(Boolean).join(" · ");
   return (
-    <BottomSheet open={open} onOpenChange={onOpenChange} title="What the agent is doing" description={narration.project || undefined} testId="narration-sheet">
-      <div className="space-y-4 pb-3 pt-1">
-        {since ? (
-          <p className="text-meta text-muted-foreground" data-testid="narration-since">
-            Since you looked at {clock(seenAt)}: {since}
-          </p>
-        ) : null}
+    <BottomSheet open={open} onOpenChange={onOpenChange} title="What's going on" description={description} testId="narration-sheet">
+      <div className="space-y-7 pb-4 pt-1">
         {b.needsYou ? (
-          <div role="note" className="flex gap-2 rounded-lg bg-warning-tint px-3 py-2.5 text-ui leading-6 text-foreground" data-testid="narration-needs-you">
-            <TriangleAlertIcon aria-hidden className="mt-1 size-4 shrink-0 text-warning" />
-            <span><span className="font-medium">Needs you.</span> {b.needsYou}</span>
+          <div role="note" className="rounded-2xl bg-warning-tint px-4 py-3" data-testid="narration-needs-you">
+            <p className="text-meta font-medium text-warning">Needs you</p>
+            <p className="mt-1 text-ui leading-6 text-foreground">{b.needsYou}</p>
           </div>
         ) : null}
         {b.drift ? (
-          <div role="note" className="flex gap-2 rounded-lg border border-warning/40 px-3 py-2 text-meta text-foreground" data-testid="narration-drift">
-            <TriangleAlertIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-warning" />
-            <span><span className="font-medium">Off course?</span> {b.drift}</span>
+          <div role="note" className="rounded-2xl bg-surface-2 px-4 py-3" data-testid="narration-drift">
+            <p className="text-meta font-medium text-warning">Off course?</p>
+            <p className="mt-1 text-ui leading-6 text-foreground">{b.drift}</p>
           </div>
         ) : null}
-        <Section title="Goal">
+
+        <section>
+          <Label>Goal</Label>
           <p className="text-ui leading-6 text-foreground">{b.goal}</p>
-        </Section>
+        </section>
+
+        <section data-testid="narration-stages">
+          <Label action={p.total > 1 ? <span className="text-meta text-muted-foreground">{p.done} of {p.total} done</span> : undefined}>Progress</Label>
+          <ol className="space-y-3">
+            {b.stages.map((s, i) => (
+              <li key={`${i}-${s.text}`} className="flex gap-3" data-status={s.status}>
+                <span className="mt-[3px]" title={STAGE_LABEL[s.status]}><StageMark status={s.status} /></span>
+                <div className="min-w-0 flex-1">
+                  <p className={cn("text-ui leading-6", s.status === "active" ? "font-medium text-foreground" : s.status === "done" ? "text-foreground/70" : "text-muted-foreground", s.status === "dropped" && "line-through")}>
+                    <span className="sr-only">{STAGE_LABEL[s.status]}: </span>{s.text}
+                  </p>
+                  {s.status === "active" ? <p className="mt-0.5 text-meta leading-5 text-muted-foreground" data-testid="narration-now">{b.now}</p> : null}
+                </div>
+              </li>
+            ))}
+          </ol>
+          {p.active ? null : <p className="mt-3 text-meta leading-5 text-muted-foreground" data-testid="narration-now">{live ? "Now: " : ""}{b.now}</p>}
+        </section>
+
         {b.approach ? (
-          <Section
-            title="Approach"
-            action={<Button type="button" variant="ghost" size="sm" className="min-h-9 text-muted-foreground" onClick={() => steer(`Change of approach. Rather than: ${b.approach}\nInstead, `)} data-testid="narration-redirect">Redirect</Button>}
-          >
-            <p className="text-ui leading-6 text-foreground">{b.approach}</p>
-          </Section>
-        ) : null}
-        <Section title={`${narration.final || b.state === "done" ? "Outcome" : "Now"} · ${clock(b.updatedAt)}`}>
-          <p className="text-ui leading-6 text-foreground">{b.now}</p>
-        </Section>
-        {b.stages.length ? (
-          <Section title="Stages">
-            <ol className="space-y-1.5" aria-label="Stages, in order">
-              {b.stages.map(stage => (
-                <li key={stage.text} className="flex items-start gap-2.5 text-ui leading-6" data-status={stage.status}>
-                  <span className="flex h-6 items-center"><StageIcon status={stage.status} /></span>
-                  <span className={cn(stage.status === "active" ? "font-medium text-foreground" : stage.status === "done" ? "text-foreground/80" : "text-muted-foreground", stage.status === "dropped" && "line-through")}>{stage.text}</span>
-                </li>
-              ))}
-            </ol>
-          </Section>
-        ) : null}
-        <Section title="Decided without you">
-          {decisions.length ? (
-            <ul className="space-y-2.5">
-              {decisions.map(d => (
-                <li key={`${d.at}:${d.chose}`} className="flex items-start gap-2" data-testid="narration-decision">
-                  <span aria-hidden className={cn("mt-2.5 size-1.5 shrink-0 rounded-full", d.at > seenAt && seenAt > 0 ? "bg-warning" : "bg-muted-foreground/50")} />
-                  <span className="min-w-0 flex-1 text-ui leading-6 text-foreground">
-                    {d.chose}
-                    {d.over ? <span className="block text-meta leading-5 text-muted-foreground">instead of {d.over.charAt(0).toLowerCase()}{d.over.slice(1)}</span> : null}
-                  </span>
-                  <Button type="button" variant="ghost" size="sm" className="min-h-9 shrink-0 text-muted-foreground" onClick={() => steer(`About your decision: "${d.chose}". Instead, `)}>Change</Button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-meta text-muted-foreground">Nothing yet.</p>
-          )}
-        </Section>
-        <Section title="Checked">
-          {checks.length ? (
-            <ul className="space-y-1.5">
-              {checks.map(c => (
-                <li key={`${c.at}:${c.what}`} className="flex gap-2 text-meta leading-5" data-result={c.result}>
-                  <CheckMark result={c.result} />
-                  <span><span className="text-foreground">{c.what}</span>{c.detail ? <span className="text-muted-foreground">: {c.detail}</span> : null}</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="text-meta text-muted-foreground">No tests, builds or live checks yet.</p>
-          )}
-        </Section>
-        {narration.ask ? (
-          <section className="space-y-1.5 rounded-lg border border-hairline bg-surface-2 px-3.5 py-3" data-testid="narration-ask">
-            <p className="flex items-center gap-2 text-meta font-medium text-muted-foreground"><CircleHelpIcon aria-hidden className="size-3.5" />You asked</p>
-            <p className="text-meta text-muted-foreground">{narration.ask.question}</p>
-            <p className="whitespace-pre-wrap text-ui leading-6 text-foreground">{narration.ask.text}</p>
+          <section>
+            <Label action={<TextAction testId="narration-redirect" onClick={() => steer(`Change of approach. Rather than: ${b.approach}\nInstead, `)}>Redirect</TextAction>}>Approach</Label>
+            <p className="text-ui leading-6 text-muted-foreground">{b.approach}</p>
           </section>
         ) : null}
-        {narration.paused ? <p className="text-meta text-muted-foreground">Summaries paused: {narration.paused}</p> : null}
+
+        {decisions.length ? (
+          <section data-testid="narration-decisions">
+            <Label>Decided without you</Label>
+            <ul className="space-y-4">
+              {decisions.map((d, i) => (
+                <li key={`${d.at}-${i}`} className="flex items-start gap-3" data-testid="narration-decision" data-new={isNew(d.at) || undefined}>
+                  <div className="min-w-0 flex-1">
+                    <p className="flex items-baseline gap-2 text-ui leading-6 text-foreground">
+                      {isNew(d.at) ? <span className="relative -top-px"><NewDot label="New" /></span> : null}
+                      <span>{d.chose}</span>
+                    </p>
+                    {d.over ? <p className="text-meta leading-5 text-muted-foreground">instead of {lower(d.over)}</p> : null}
+                  </div>
+                  <span className="pt-0.5"><TextAction testId="narration-change" onClick={() => steer(`About your decision: "${d.chose}". Instead, `)}>Change</TextAction></span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+
+        <section data-testid="narration-checks">
+          <Label>Checked</Label>
+          {checks.length ? (
+            <ul className="space-y-3">
+              {checks.map((c, i) => (
+                <li key={`${c.at}-${i}`} className="flex gap-2.5" data-result={c.result}>
+                  <CheckMark result={c.result} />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-ui leading-6 text-foreground">{c.what}</p>
+                    {c.detail ? <p className="line-clamp-2 text-meta leading-5 text-muted-foreground">{c.detail}</p> : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="text-ui leading-6 text-muted-foreground">No tests, builds or live checks yet.</p>
+          )}
+        </section>
       </div>
     </BottomSheet>
   );
 }
 
-function BriefCard({ narration, b, onDismiss }: { narration: NarrationData; b: NarrationBrief; onDismiss?: () => void }) {
+function BriefPill({ narration, b }: { narration: NarrationData; b: NarrationBrief }) {
   const [open, setOpen] = useState(false);
   const key = narration.session ?? narration.project;
   const [seenAt, setSeenAt] = useState(() => readSeen(key));
-  // The sheet highlights what is new against the moment the reader last looked, then that moment moves up on close.
+  // The sheet marks what is new against the moment the reader last looked; that moment moves up on close.
   const [sheetSeenAt, setSheetSeenAt] = useState(seenAt);
   useEffect(() => setSeenAt(readSeen(key)), [key]);
   const onOpenChange = (next: boolean) => {
@@ -338,60 +287,50 @@ function BriefCard({ narration, b, onDismiss }: { narration: NarrationData; b: N
     }
     setOpen(next);
   };
-  const needs = b.needsYou !== null;
-  const ended = narration.final || b.state === "done";
+  const p = narrationProgress(b);
+  const live = !narration.final && b.state !== "done";
   const fresh = narrationSince(b, seenAt);
-  const freshCount = fresh.decisions + fresh.failed;
-  const line = needs ? b.needsYou! : b.now;
+  const unseen = seenAt > 0 && fresh.decisions + fresh.failed > 0;
+  const needs = b.needsYou !== null;
+  const stuck = !needs && b.state === "stuck";
+  const where = p.active?.text ?? b.now;
+  const text = needs ? b.needsYou! : where;
+  const lead = needs ? "Needs you" : stuck ? "Stuck" : null;
+  const spoken = [
+    lead,
+    !lead && p.active && p.total > 1 ? `Stage ${p.index + 1} of ${p.total}` : null,
+    text,
+    unseen ? `${fresh.decisions + fresh.failed} new` : null,
+  ].filter(Boolean).join(". ");
   return (
     <>
-      <div className="relative" data-testid="narration-card" data-state={needs ? "waiting" : b.state}>
-        <button
-          type="button"
-          onClick={() => onOpenChange(true)}
-          aria-haspopup="dialog"
-          aria-label={`${headline(b, narration.final)}: ${line}. Open the brief`}
-          className={cn(
-            "flex w-full min-w-0 items-start gap-3 rounded-xl py-2.5 pl-3.5 pr-11 text-left shadow-[var(--shadow-composer)] outline-none ring-1 ring-inset transition-colors duration-[var(--dur-fast)] focus-visible:ring-2 focus-visible:ring-ring",
-            needs ? "bg-warning-tint ring-warning/40 active:bg-warning-tint/80" : "bg-surface-2 ring-hairline active:bg-surface-3",
-          )}
-        >
-          <span className="mt-1.5">{needs ? <TriangleAlertIcon aria-hidden className="size-3.5 text-warning" /> : <StateDot state={b.state} live={!ended} />}</span>
-          <span className="min-w-0 flex-1">
-            <span className="flex min-w-0 items-center gap-1.5 text-meta text-muted-foreground">
-              <span className="min-w-0 truncate font-medium text-foreground">{headline(b, narration.final)}</span>
-              {b.drift && !needs ? <TriangleAlertIcon aria-label="May be off course" className="size-3.5 shrink-0 text-warning" /> : null}
-              <span aria-hidden className="shrink-0">·</span>
-              <span className="shrink-0">{clock(b.updatedAt)}</span>
-              {freshCount > 0 && seenAt > 0 ? <span className="ml-auto shrink-0 rounded-full bg-surface-3 px-1.5 text-[11px] leading-5 text-foreground" data-testid="narration-new">{freshCount} new</span> : <span className="ml-auto flex shrink-0 items-center pr-1"><ChevronUpIcon aria-hidden className="size-3.5" /></span>}
-            </span>
-            <span className="mt-0.5 line-clamp-2 block text-meta leading-5 text-foreground">{line}</span>
-          </span>
-        </button>
-        {onDismiss ? (
-          <button
-            type="button"
-            aria-label="Hide summary"
-            onClick={onDismiss}
-            className="absolute right-1.5 top-1.5 flex size-8 items-center justify-center rounded-full text-muted-foreground outline-none after:absolute after:-inset-1.5 after:content-[''] active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <XIcon aria-hidden className="size-4" />
-          </button>
-        ) : null}
-      </div>
+      <button
+        type="button"
+        onClick={() => onOpenChange(true)}
+        aria-haspopup="dialog"
+        aria-label={`${spoken}. Open what's going on`}
+        className={cn(PILL, needs || stuck ? PILL_WARN : PILL_QUIET)}
+        data-testid="narration-card"
+        data-state={needs ? "waiting" : b.state}
+      >
+        {needs || stuck ? <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0 text-warning" /> : <Segments stages={b.stages} live={live} />}
+        {lead ? <span className="shrink-0 font-medium text-warning">{lead}</span> : null}
+        <span className={cn("min-w-0 truncate", needs || stuck ? "text-foreground" : "text-foreground/90")}>{text}</span>
+        {unseen && !needs ? <span data-testid="narration-new" className="flex"><NewDot /></span> : null}
+      </button>
       <BriefSheet narration={narration} b={b} seenAt={sheetSeenAt} open={open} onOpenChange={onOpenChange} />
     </>
   );
 }
 
 /**
- * The agent's running summary, docked above the composer as one quiet card.
- * With a brief: where the work is (stage n of m) and what it is doing, or
- * what it needs from the reader; tapping opens the brief (goal, approach,
- * stages, decisions made without the reader, checks run) with one-tap
- * steering. Older narrators send a timeline instead. It replaces the raw
- * extension widget row.
+ * The narrator above the composer: one quiet pill with the stage the agent is
+ * on, or what it needs from the reader. Tapping opens what's going on (goal,
+ * progress with what it is doing now, approach, decisions made without the
+ * reader, checks run) with one-tap steering. It replaces the raw extension
+ * widget row, and stays away once a run has finished cleanly.
  */
-export function NarrationCard({ narration, onDismiss }: { narration: NarrationData; onDismiss?: () => void }) {
-  return narration.brief ? <BriefCard narration={narration} b={narration.brief} onDismiss={onDismiss} /> : <TimelineCard narration={narration} onDismiss={onDismiss} />;
+export function NarrationCard({ narration }: { narration: NarrationData }) {
+  if (!narrationVisible(narration)) return null;
+  return narration.brief ? <BriefPill narration={narration} b={narration.brief} /> : <TimelinePill narration={narration} />;
 }

@@ -10,7 +10,7 @@ import {
 } from "../../runtime/extension-feedback";
 import { parseNarration, NARRATION_WIDGET_KEY } from "../../runtime/narration";
 import { Notice } from "../ui/Notice";
-import { NarrationCard } from "./Narration";
+import { NarrationCard, narrationVisible } from "./Narration";
 import { PluginNodeView } from "../plugins/NodeView";
 import { usePluginSlot } from "../plugins/use-plugin-host";
 
@@ -88,6 +88,12 @@ function CompactExtensionNotice({
  * 1-line pill (expanding only when tapped) and informational/warning notices
  * auto-expire so noisy hooks never claim permanent bottom-of-chat space.
  */
+function narrationHidden(widget: { key: string; lines: string[] }): boolean {
+  if (widget.key !== NARRATION_WIDGET_KEY) return false;
+  const narration = parseNarration(widget.lines);
+  return narration !== null && !narrationVisible(narration);
+}
+
 export function ExtensionFeedback({
   feedback,
   placement,
@@ -105,10 +111,12 @@ export function ExtensionFeedback({
   onDismissWidget?: (key: string) => void;
   onExpireInfoNotices?: () => void;
 }) {
-  const widgets = feedback.widgets.filter(widget => widget.placement === placement);
+  // A narrator with nothing to say (its run finished cleanly) takes no space at all.
+  const widgets = feedback.widgets.filter(widget => widget.placement === placement && !narrationHidden(widget));
   const latest = placement === "aboveEditor" ? feedback.notices.at(-1) : undefined;
   const older = placement === "aboveEditor" ? feedback.notices.slice(0, -1) : [];
-  const statuses = placement === "aboveEditor" ? feedback.statuses : [];
+  // The narrator's terminal footer line repeats its pill, so the phone only shows the pill.
+  const statuses = placement === "aboveEditor" ? feedback.statuses.filter(status => status.key !== NARRATION_WIDGET_KEY) : [];
   // The hook returns the slot's views whether or not it retains the slot; only
   // the pill above the composer shows them, or the chip would be drawn twice.
   const slot = usePluginSlot("composer.status", placement === "aboveEditor");
@@ -223,7 +231,7 @@ export function ExtensionFeedback({
       ) : null}
       {widgets.map(widget => {
         const narration = widget.key === NARRATION_WIDGET_KEY ? parseNarration(widget.lines) : null;
-        if (narration) return <NarrationCard key={widget.key} narration={narration} onDismiss={onDismissWidget ? () => onDismissWidget(widget.key) : undefined} />;
+        if (narration) return <NarrationCard key={widget.key} narration={narration} />;
         return (
           <details key={widget.key} className="rounded-lg bg-surface-1 px-3 text-muted-foreground">
             <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 break-words py-2 leading-6">

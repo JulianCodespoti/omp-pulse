@@ -25,6 +25,17 @@ async function render(lines){
 window.fixture={parseNarration,narrationProgress,narrationSince,render,act,drafts};
 `);
 
+const feedbackCode = await bundleDomFixture(`
+import {createElement as h,act} from ${JSON.stringify(require.resolve('react'))};
+import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
+import {ExtensionFeedback} from ${source('app/chat/ExtensionFeedback.tsx')};
+async function renderFeedback(feedback){
+  const el=document.createElement('div');document.body.append(el);
+  await act(async()=>createRoot(el).render(h(ExtensionFeedback,{feedback,placement:'aboveEditor'})));
+  return el;
+}
+window.fixture={renderFeedback};
+`);
 const brief = (o = {}) => ({
   goal: 'Make freehand transcripts readable on the phone',
   approach: 'Fold each thought into the step it introduces',
@@ -64,28 +75,31 @@ test('a brief payload parses with its ledgers; an older timeline payload still p
   }
 });
 
-test('the card shows where the work is, and what is needed when the agent waits', async () => {
+test('the pill shows the stage in hand, says what is needed when the agent waits, and leaves after a clean finish', async () => {
   const dom = createDomFixture(code);
   try {
     const { render } = dom.window.fixture;
-    const card = (await render(payload(brief()))).querySelector('[data-testid="narration-card"]');
-    assert.match(card.textContent, /2\/3 · Build the mockup/);
-    assert.match(card.textContent, /Rendering a real session slice/);
+    const pill = (await render(payload(brief()))).querySelector('[data-testid="narration-card"]');
+    assert.equal(pill.textContent, 'Build the mockup', 'one line: the stage, no clock, no counters');
+    assert.equal(pill.querySelectorAll('[data-testid="narration-segments"] > span').length, 3, 'dropped stages are not drawn');
+    assert.match(pill.getAttribute('aria-label'), /Stage 2 of 3\. Build the mockup/);
     const waiting = (await render(payload(brief({ state: 'waiting', needsYou: 'Say whether to restart the daemon now' })))).querySelector('[data-testid="narration-card"]');
     assert.equal(waiting.dataset.state, 'waiting');
-    assert.match(waiting.textContent, /Needs you/);
-    assert.match(waiting.textContent, /Say whether to restart the daemon now/);
+    assert.equal(waiting.textContent, 'Needs youSay whether to restart the daemon now');
+    const done = await render(payload(brief({ state: 'done' }), { final: true }));
+    assert.equal(done.querySelector('[data-testid="narration-card"]'), null, 'a finished run hands over to the reply');
+    const askedAtEnd = await render(payload(brief({ state: 'waiting', needsYou: 'Pick option 1 or 2' }), { final: true }));
+    assert.ok(askedAtEnd.querySelector('[data-testid="narration-card"]'), 'a question outlives the run');
   } finally {
     dom.close();
   }
 });
-
 test('the brief lists stages, decisions with their alternative, and checks; Change prefills the composer', async () => {
   const dom = createDomFixture(code);
   try {
     const { render, act, drafts } = dom.window.fixture;
     const el = await render(payload(brief()));
-    await act(async () => el.querySelector('[data-testid="narration-card"] button').click());
+    await act(async () => el.querySelector('[data-testid="narration-card"]').click());
     const sheet = dom.window.document.querySelector('[data-testid="narration-sheet"]');
     assert.ok(sheet, 'sheet opens');
     const text = sheet.textContent;
@@ -94,6 +108,18 @@ test('the brief lists stages, decisions with their alternative, and checks; Chan
     const change = [...sheet.querySelectorAll('button')].find(b => b.textContent === 'Change');
     await act(async () => change.click());
     assert.deepEqual([...drafts], ['About your decision: "Fold thoughts into steps". Instead, ']);
+  } finally {
+    dom.close();
+  }
+});
+
+test('the narrator footer line from a terminal session is not drawn as a second pill', async () => {
+  const dom = createDomFixture(feedbackCode);
+  try {
+    const el = await dom.window.fixture.renderFeedback({ notices: [], statuses: [{ key: 'plain-english', text: 'PE 2/3 Build the mockup' }, { key: 'git', text: 'main' }], widgets: [{ key: 'plain-english', lines: payload(brief()), placement: 'aboveEditor' }] });
+    assert.equal(el.querySelectorAll('[data-testid="narration-card"]').length, 1);
+    assert.doesNotMatch(el.textContent, /PE 2\/3/);
+    assert.match(el.textContent, /main/);
   } finally {
     dom.close();
   }

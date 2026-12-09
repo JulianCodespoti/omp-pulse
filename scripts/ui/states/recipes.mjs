@@ -47,7 +47,7 @@ async function narrate(ui, payload) {
   await ui.el("[data-testid='narration-card']");
 }
 async function openBrief(ui) {
-  await ui.click("[data-testid='narration-card'] button");
+  await ui.click("[data-testid='narration-card']");
   await ui.el("[data-testid='narration-sheet']");
 }
 const streamingFrames = (content) => [
@@ -1578,16 +1578,16 @@ export const RECIPES = [
       await ui.el("[data-testid='extension-feedback-belowEditor']");
     } },
   // A narrator's brief (plain-english extension): card above the composer, then the sheet.
-  { id: "chat-narration-working", group: "Notices", title: "Narrator card: stage and current step, 2 new since last look",
+  { id: "chat-narration-working", group: "Notices", title: "Narrator pill: stage progress and the stage in hand, a dot for what is new",
     setup: (env) => ({ hash: env.chatHash("tsconfig"), storage: { "narration-seen:omp-pulse-oss": String(NARRATION.seenAt) } }),
     run: async (ui) => { await narrate(ui, NARRATION.working); await ui.el("[data-testid='narration-new']"); } },
-  { id: "chat-narration-needs-you", group: "Notices", title: "Narrator card: the agent is waiting on a decision",
+  { id: "chat-narration-needs-you", group: "Notices", title: "Narrator pill: the agent is waiting on a decision",
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),
     run: async (ui) => { await narrate(ui, NARRATION.needsYou); await ui.el("[data-testid='narration-card'][data-state='waiting']"); } },
-  { id: "chat-narration-brief", group: "Notices", title: "Narrator brief sheet: since you looked, goal, approach, now, stages",
+  { id: "chat-narration-brief", group: "Notices", title: "Narrator sheet: goal, progress with what it is doing now, approach",
     setup: (env) => ({ hash: env.chatHash("tsconfig"), storage: { "narration-seen:omp-pulse-oss": String(NARRATION.seenAt) } }),
-    run: async (ui) => { await narrate(ui, NARRATION.working); await openBrief(ui); await ui.el("[data-testid='narration-since']"); } },
-  { id: "chat-narration-brief-ledgers", group: "Notices", title: "Narrator brief sheet scrolled: decisions with Change, checks",
+    run: async (ui) => { await narrate(ui, NARRATION.working); await openBrief(ui); await ui.el("[data-testid='narration-stages']"); } },
+  { id: "chat-narration-brief-ledgers", group: "Notices", title: "Narrator sheet scrolled: decisions with Change, checks",
     setup: (env) => ({ hash: env.chatHash("tsconfig"), storage: { "narration-seen:omp-pulse-oss": String(NARRATION.seenAt) } }),
     run: async (ui) => {
       await narrate(ui, NARRATION.working); await openBrief(ui);
@@ -1596,7 +1596,7 @@ export const RECIPES = [
         decided?.closest("section")?.scrollIntoView({ block: "start" });
       });
     } },
-  { id: "chat-narration-needs-you-brief", group: "Notices", title: "Narrator brief sheet when the agent needs you",
+  { id: "chat-narration-needs-you-brief", group: "Notices", title: "Narrator sheet when the agent needs you",
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),
     run: async (ui) => { await narrate(ui, NARRATION.needsYou); await openBrief(ui); await ui.el("[data-testid='narration-needs-you']"); } },
   { id: "sessions-link-banner", group: "Sessions", title: "Connection banner above cached rows",
