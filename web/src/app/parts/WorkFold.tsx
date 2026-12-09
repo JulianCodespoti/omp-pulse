@@ -182,6 +182,9 @@ function ThoughtRail({ text, live = false, open = false, trailing }: { text: str
   );
 }
 
+/** Pictures a run's gallery shows before a "+N" box. */
+const PHOTO_CAP = 8;
+
 const THOUGHT_TEXT =
   "min-w-0 break-words [overflow-wrap:anywhere] italic text-[12.5px] leading-[1.55] text-muted-foreground/75 " +
   "[&_.md-body]:text-[12.5px] [&_.md-body]:leading-[1.55] [&_.md-body]:text-muted-foreground/75 [&_.md-body_p]:my-1.5 [&_.md-body_ul]:my-1.5 [&_.md-body_ol]:my-1.5 [&_.md-body_li]:my-0.5 [&_.md-body_li>p]:my-0.5 " +
@@ -744,6 +747,7 @@ export const WorkFold = memo(function WorkFold({
   );
 
   const inlinePhotos = useMemo(() => plan.photos.filter((photo) => photo.inline), [plan.photos]);
+  const [photosOpen, setPhotosOpen] = useState(false);
   const inlineCalls = useMemo(() => {
     const ids = inlinePhotos.flatMap((photo) => (photo.callId === null ? [] : [photo.callId]));
     return ids.length ? new Set(ids) : EMPTY_SET;
@@ -884,22 +888,31 @@ export const WorkFold = memo(function WorkFold({
     );
   };
 
+  // Tern's run gallery: every picture the run looked at, as 80 px boxes over its head; the
+  // first PHOTO_CAP show and a "+N" box opens the rest. Each opens whole on tap.
+  const shownPhotos = photosOpen ? inlinePhotos : inlinePhotos.slice(0, PHOTO_CAP);
   const photosStrip = inlinePhotos.length ? (
     <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="work-shots">
-      {inlinePhotos.map((photo) => (
+      {shownPhotos.map((photo) => (
         <figure
           key={photo.key}
-          className="m-0 max-w-40 overflow-hidden rounded-lg bg-surface-1 ring-1 ring-hairline [&_img]:h-20 [&_img]:min-w-10 [&_img]:max-w-40 [&_img]:object-cover"
+          className="m-0 h-20 max-w-40 overflow-hidden rounded-lg bg-surface-1 ring-1 ring-hairline [&_img]:h-20 [&_img]:min-w-10 [&_img]:max-w-40 [&_img]:object-cover"
           data-testid="run-photo"
+          title={photo.caption || undefined}
         >
           <ImagePart src={photo.src} mimeType={photo.mimeType} alt={photo.caption || "Agent screenshot"} />
-          {photo.caption ? (
-            <figcaption className="max-w-40 truncate px-1.5 py-0.5 text-meta text-muted-foreground">
-              {photo.caption}
-            </figcaption>
-          ) : null}
         </figure>
       ))}
+      {shownPhotos.length < inlinePhotos.length ? (
+        <button
+          type="button"
+          data-testid="work-shots-more"
+          onClick={() => setPhotosOpen(true)}
+          className="grid h-20 w-14 place-items-center rounded-lg bg-surface-1 text-meta tabular-nums text-muted-foreground ring-1 ring-hairline"
+        >
+          +{inlinePhotos.length - shownPhotos.length}
+        </button>
+      ) : null}
     </div>
   ) : null;
 
