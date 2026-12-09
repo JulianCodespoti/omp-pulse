@@ -178,9 +178,9 @@ const LazyGoalSheet = lazy(async () => {
   const module = await import("./chat/GoalSheet");
   return { default: module.GoalSheet };
 });
-const LazyLocalPreviewSheet = lazy(async () => {
-  const module = await import("./chat/LocalPreviewSheet");
-  return { default: module.LocalPreviewSheet };
+const LazyPagePreviewSheet = lazy(async () => {
+  const module = await import("./chat/PagePreviewSheet");
+  return { default: module.PagePreviewSheet };
 });
 const LazyContextBreakdownSheet = lazy(async () => {
   const module = await import("./chat/ContextBreakdownSheet");
@@ -3163,7 +3163,7 @@ export const ChatScreen = memo(function ChatScreen({
         />
       </LazyMount>
       <LazyMount open={previewOpen} onClose={() => setPreviewOpen(false)}>
-        <LazyLocalPreviewSheet open={previewOpen} onOpenChange={setPreviewOpen} />
+        <LazyPagePreviewSheet open={previewOpen} onOpenChange={setPreviewOpen} />
       </LazyMount>
       <LazyMount open={modelPickerOpen} onClose={() => setModelPickerOpen(false)}>
         <LazyModelPicker

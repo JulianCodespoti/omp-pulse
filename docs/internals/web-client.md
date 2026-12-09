@@ -517,6 +517,37 @@ a restarted daemon has them. Manual Retry stays. `/api/blob` answers a full 64-h
 hash with `Cache-Control: private, max-age=31536000, immutable`; a shorter prefix is
 not cached.
 
+## Page links: localhost and HTML files
+
+An agent's links often mean its own computer: `http://localhost:5173`, or a
+report it wrote to `/tmp/report.html`. Opened as an anchor on the phone, the
+first loaded the phone's own localhost and the second nothing.
+`web/src/domain/page-link.ts` classifies them, and a transcript (anything under
+`SessionResources`) opens them in `PagePreviewSheet` instead:
+
+- a Markdown link or autolink to a loopback host with a port of 1024 or more
+  (`localhost`, `127.x.x.x`, `0.0.0.0`, `[::1]`), keeping its path;
+- a link, `file://` URL or path chip naming an `.html`/`.htm` file;
+- inline code that is wholly one of those (bare text needs a folder, so
+  `index.html` alone stays code).
+
+Any other path chip still opens the file viewer, and outside a transcript the
+links stay ordinary anchors. The session menu's **Preview localhost…** opens
+the same sheet with no target, as a port picker: one route for both.
+
+The sheet asks the daemon for a capability path (`src/server/http/preview.rs`):
+`POST /api/preview/session {port}` for a dev server, `POST /api/preview/file
+{session, path}` for a file. A file inside the project folder is granted with
+the project folder as its root, so `../assets/app.css` still loads; a file
+outside it opens only when a user or assistant message names it verbatim, and
+its own folder becomes the root. A folder grant serves web file types only,
+never a hidden name or a symlink out of the root, and refuses data files
+(JSON, CSV, text) when the root is the filesystem root or the home folder.
+Every `/p/` response carries `Content-Security-Policy: sandbox`, so a page is
+opaque-origin in the sheet's sandboxed iframe and in its own tab alike, and
+can never read the pairing token. A dev server's live reload does not work
+through the proxy: it forwards plain HTTP, not WebSockets.
+
 ## Unconfirmed file-save outcomes
 
 `FileViewer` preserves its local destructive-alert treatment when a dispatched file

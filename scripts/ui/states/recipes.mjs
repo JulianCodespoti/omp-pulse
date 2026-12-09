@@ -50,6 +50,17 @@ async function openBrief(ui) {
   await ui.click("[data-testid='narration-card']");
   await ui.el("[data-testid='narration-sheet']");
 }
+const PAGE_LINKS_REPLY = "The report is at src/payments/retry-report.html and the dashboard runs at http://localhost:5173/retries.";
+const RETRY_REPORT_HTML = '<!doctype html><html><head><meta name="viewport" content="width=device-width"><style>body{margin:0;padding:24px;background:#f8f9fa;color:#212529;font:16px sans-serif}h1{margin:0 0 12px;font-size:22px}.ok{color:#2b8a3e}.bar{height:12px;width:60%;background:#3b5bdb;border-radius:6px}</style></head><body><h1>Retry report</h1><p class="ok">429 and 5xx retry; 4xx does not.</p><div class="bar"></div></body></html>';
+/** Wait until the sandboxed preview frame (another origin) has drawn `selector`. */
+async function previewFrameShows(ui, selector) {
+  for (let tries = 0; tries < 200; tries++) {
+    const frames = ui.page.frames().filter((f) => f !== ui.page.mainFrame());
+    for (const frame of frames) if (await frame.$(selector).catch(() => null)) return;
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  throw new Error(`preview frame never showed ${selector}`);
+}
 const streamingFrames = (content) => [
   ev({ type: "agent_start" }),
   ev({ type: "message_start", message: { role: "assistant", responseId: "cap-r1", content } }),
@@ -1259,6 +1270,25 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.clickText("retry-flow.svg", { within: "[data-testid='files-tab']", exact: true }); await ui.el("[data-testid='file-svg-toggle']"); await ui.click("[data-testid='file-svg-toggle'] [data-value='source']"); await ui.el("[data-testid='file-content']"); } },
   { id: "file-viewer-svg-broken", group: "Session sheets", title: "File viewer: a malformed .svg falls back to its text", setup: (env) => ({ hash: env.chatHash(MAIN) }),
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.clickText("broken.svg", { within: "[data-testid='files-tab']", exact: true }); await ui.el("[data-testid='file-svg-unavailable']"); } },
+  { id: "chat-page-links", group: "Conversation", title: "Links to the computer's localhost and HTML files open as pages",
+    setup: (env) => ({ hash: env.chatHash(MAIN) }),
+    run: async (ui) => {
+      await ui.chat(); await ui.socket("chat");
+      await ui.frames("chat", streamingFrames([{ type: "text", text: PAGE_LINKS_REPLY }]));
+      await ui.el("[data-testid='page-link']");
+    } },
+  { id: "page-preview-file", group: "Session sheets", title: "Page preview: an HTML file the agent wrote",
+    note: "The grant is stubbed (no write reaches the daemon); the frame shows the page inline",
+    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [{ method: "POST", path: "/api/preview/file", body: { ok: true, url: `data:text/html;charset=utf-8,${encodeURIComponent(RETRY_REPORT_HTML)}`, name: "retry-report.html", expiresInSecs: 1800 } }] }),
+    run: async (ui) => {
+      await ui.chat(); await ui.socket("chat");
+      await ui.frames("chat", streamingFrames([{ type: "text", text: PAGE_LINKS_REPLY }]));
+      // The rich layer draws page links; a chip tapped on the plain paint before it is replaced.
+      await ui.el("[data-testid='page-link']");
+      await ui.clickText("src/payments/retry-report.html", { exact: true });
+      await ui.el("[data-testid='preview-iframe']");
+      await previewFrameShows(ui, "h1");
+    } },
   { id: "agents-sheet", group: "Session sheets", title: "Agents tab", setup: (env) => ({ hash: env.chatHash(MAIN) }),
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "agents"); await ui.el("[data-testid='agents-tab']"); } },
   { id: "timeline-sheet", group: "Session sheets", title: "Tasks tab: timeline", setup: (env) => ({ hash: env.chatHash(MAIN) }),

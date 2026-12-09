@@ -1,21 +1,26 @@
-//! Authenticated localhost dev-server preview proxy.
+//! Authenticated page previews: a localhost dev server or an HTML file on this
+//! computer, shown on the phone under a short-lived capability path.
 //!
-//! Lets a phone inspect a dev server running on the user's computer (for
-//! example Vite on `127.0.0.1:5173` or Next.js on `127.0.0.1:3000`) over the
+//! Lets a phone open what an agent links to (for example Vite on
+//! `127.0.0.1:5173`, or a report it wrote to `/tmp/report.html`) over the
 //! existing Tailscale/Pulse connection without exposing extra ports or leaking
-//! the Pulse pairing token into the previewed app.
+//! the Pulse pairing token into the previewed page.
 //!
 //! Security model:
 //! - `POST /api/preview/session` (Control role) mints a short-lived, 128-bit
 //!   random capability token bound to one loopback port (`>= 1024`, never the
-//!   daemon's own port).
+//!   daemon's own port). `POST /api/preview/file` mints one bound to a folder
+//!   holding an HTML file the conversation can see (see [`folder`]).
 //! - `/p/{token}/` and `/p/{token}/{*rest}` proxy strictly to `127.0.0.1:{port}`
 //!   (falling back to `[::1]:{port}`), strip cookies/auth headers in both
 //!   directions, cap response bodies at 16 MiB, and never follow upstream
-//!   redirects outside the preview prefix.
-//! - The web UI mounts the preview inside `<iframe sandbox="allow-scripts
+//!   redirects outside the preview prefix. A folder grant serves read-only
+//!   web files from its folder instead.
+//! - Every `/p/` response carries `Content-Security-Policy: sandbox …`, and the
+//!   web UI mounts the preview inside `<iframe sandbox="allow-scripts
 //!   allow-forms allow-popups">` (opaque origin, no `allow-same-origin`), so
-//!   untrusted preview JS can never read Pulse's `localStorage` credentials.
+//!   untrusted preview JS can never read Pulse's `localStorage` credentials,
+//!   not even when the page is opened in its own tab.
 
 use super::{AppState, body_value, err_status, ok};
 use axum::{
@@ -32,15 +37,35 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod folder;
+
+pub(super) use folder::preview_create_file_session;
+
 const PREVIEW_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_PREVIEW_SESSIONS: usize = 32;
 const MAX_PREVIEW_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PREVIEW_REQUEST_BYTES: usize = 2 * 1024 * 1024;
 
+/// What a capability token opens.
+#[derive(Clone)]
+enum GrantTarget {
+    /// A dev server listening on this loopback port.
+    Port(u16),
+    /// Read-only web files under one folder.
+    Folder(folder::FolderGrant),
+}
+
 struct PreviewGrant {
-    port: u16,
+    target: GrantTarget,
     expires_at: Instant,
 }
+
+/// Applied to every `/p/` response, proxied or served. The iframe's sandbox
+/// attribute protects the page only while it sits in the iframe: "Open in new
+/// tab" once loaded a previewed page as a top-level document on Pulse's own
+/// origin, where its scripts could read the pairing token. The header makes
+/// the document opaque-origin wherever it is opened. Flags match the iframe.
+const PREVIEW_SANDBOX_CSP: &str = "sandbox allow-scripts allow-forms allow-popups allow-modals";
 
 static GRANTS: LazyLock<Mutex<HashMap<String, PreviewGrant>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -65,7 +90,7 @@ fn validate_port(port: u16, daemon_port: u16) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn issue_grant(port: u16) -> String {
+fn issue_grant(target: GrantTarget) -> String {
     let token = format!("{:032x}", rand::random::<u128>());
     let now = Instant::now();
     let mut map = GRANTS.lock().unwrap_or_else(|p| p.into_inner());
@@ -84,14 +109,14 @@ fn issue_grant(port: u16) -> String {
     map.insert(
         token.clone(),
         PreviewGrant {
-            port,
+            target,
             expires_at: now + PREVIEW_TTL,
         },
     );
     token
 }
 
-fn resolve_grant(token: &str) -> Option<u16> {
+fn resolve_grant(token: &str) -> Option<GrantTarget> {
     let now = Instant::now();
     let mut map = GRANTS.lock().unwrap_or_else(|p| p.into_inner());
     let grant = map.get(token)?;
@@ -99,7 +124,7 @@ fn resolve_grant(token: &str) -> Option<u16> {
         map.remove(token);
         return None;
     }
-    Some(grant.port)
+    Some(grant.target.clone())
 }
 
 /// `GET /api/preview/ports`: list local loopback TCP ports currently listening
@@ -132,7 +157,7 @@ pub(super) async fn preview_create_session(
     if let Err(msg) = validate_port(port, state.cfg.port) {
         return err_status(StatusCode::BAD_REQUEST, msg);
     }
-    let token = issue_grant(port);
+    let token = issue_grant(GrantTarget::Port(port));
     ok(json!({
         "ok": true,
         "port": port,
@@ -153,9 +178,19 @@ pub(super) async fn preview_subpath(
 }
 
 async fn proxy_preview(token: String, rest: String, req: Request) -> Response {
-    let Some(port) = resolve_grant(&token) else {
-        return err_status(StatusCode::NOT_FOUND, "preview session expired or unknown");
+    let mut response = match resolve_grant(&token) {
+        Some(GrantTarget::Port(port)) => proxy_port(port, &token, rest, req).await,
+        Some(GrantTarget::Folder(grant)) => folder::serve(grant, &token, rest, req).await,
+        None => err_status(StatusCode::NOT_FOUND, "preview session expired or unknown"),
     };
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(PREVIEW_SANDBOX_CSP),
+    );
+    response
+}
+
+async fn proxy_port(port: u16, token: &str, rest: String, req: Request) -> Response {
     let method = req.method().clone();
     if !matches!(
         method,
@@ -365,7 +400,7 @@ fn build_preview_response(upstream: UpstreamResponse, prefix: &str) -> Response 
     builder = builder.header(header::REFERRER_POLICY, "no-referrer");
 
     let body = if is_html {
-        rewrite_html_root_paths(upstream.body, prefix)
+        rewrite_html_root_paths(upstream.body, prefix, true)
     } else {
         upstream.body
     };
@@ -377,19 +412,38 @@ fn build_preview_response(upstream: UpstreamResponse, prefix: &str) -> Response 
     })
 }
 
-/// Inject `<base href="/p/{token}/">` and rewrite root-absolute asset attributes
-/// (`src="/..."`, `href="/..."`) so single-page dev servers (Vite, Next, Astro)
-/// load their CSS/JS bundles cleanly through the capability prefix.
-fn rewrite_html_root_paths(body: Vec<u8>, prefix: &str) -> Vec<u8> {
+/// Prefix root-absolute asset attributes (`src="/..."`, `href="/..."`) with the
+/// capability path so single-page dev servers (Vite, Next, Astro) load their
+/// CSS/JS bundles through it, and, when `base` is set, inject
+/// `<base href="/p/{token}/">`. Protocol-relative URLs (`//cdn…`) are left
+/// alone: prefixing them once turned every CDN script into a 404.
+/// A folder preview passes `base = false`: its page URL already names the
+/// file's own folder, and a base at the grant root broke relative links from
+/// a page in a subfolder.
+fn rewrite_html_root_paths(body: Vec<u8>, prefix: &str, base: bool) -> Vec<u8> {
     let Ok(html) = String::from_utf8(body) else {
         return Vec::new();
     };
-    let mut out = html
-        .replace("src=\"/", &format!("src=\"{prefix}/"))
-        .replace("href=\"/", &format!("href=\"{prefix}/"))
-        .replace("src='/", &format!("src='{prefix}/"))
-        .replace("href='/", &format!("href='{prefix}/"));
-    if !out.to_ascii_lowercase().contains("<base ")
+    let mut out = String::with_capacity(html.len() + 64);
+    let mut rest = html.as_str();
+    loop {
+        let next = ["src=\"/", "href=\"/", "src='/", "href='/"]
+            .iter()
+            .filter_map(|needle| rest.find(needle).map(|at| (at, needle.len())))
+            .min();
+        let Some((at, len)) = next else {
+            out.push_str(rest);
+            break;
+        };
+        // Everything up to and including the quote; the `/` stays in `rest`.
+        out.push_str(&rest[..at + len - 1]);
+        rest = &rest[at + len - 1..];
+        if !rest.starts_with("//") {
+            out.push_str(prefix);
+        }
+    }
+    if base
+        && !out.to_ascii_lowercase().contains("<base ")
         && let Some(idx) = out.to_ascii_lowercase().find("<head>")
     {
         let insert_at = idx + "<head>".len();
@@ -465,10 +519,29 @@ mod tests {
     #[test]
     fn html_rewrite_prefixes_root_assets_and_inserts_base() {
         let html = "<html><head><link href=\"/app.css\"></head><body><script src=\"/main.js\"></script></body></html>";
-        let rewritten =
-            String::from_utf8(rewrite_html_root_paths(html.as_bytes().to_vec(), "/p/abc")).unwrap();
+        let rewritten = String::from_utf8(rewrite_html_root_paths(
+            html.as_bytes().to_vec(),
+            "/p/abc",
+            true,
+        ))
+        .unwrap();
         assert!(rewritten.contains("<base href=\"/p/abc/\">"));
         assert!(rewritten.contains("href=\"/p/abc/app.css\""));
         assert!(rewritten.contains("src=\"/p/abc/main.js\""));
+    }
+
+    #[test]
+    fn html_rewrite_leaves_protocol_relative_and_relative_urls() {
+        let html = "<head><script src=\"//cdn.example/x.js\"></script><img src='a.png'><a href='/b'>b</a></head>";
+        let rewritten = String::from_utf8(rewrite_html_root_paths(
+            html.as_bytes().to_vec(),
+            "/p/t",
+            false,
+        ))
+        .unwrap();
+        assert!(rewritten.contains("src=\"//cdn.example/x.js\""));
+        assert!(rewritten.contains("src='a.png'"));
+        assert!(rewritten.contains("href='/p/t/b'"));
+        assert!(!rewritten.contains("<base"));
     }
 }

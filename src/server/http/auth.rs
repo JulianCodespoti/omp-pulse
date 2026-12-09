@@ -220,6 +220,7 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
         || path == "/api/notifications/ack"
         || path == "/api/preview/ports"
         || path == "/api/preview/session"
+        || path == "/api/preview/file"
     {
         return RequiredRole::Control;
     }

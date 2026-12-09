@@ -679,6 +679,17 @@ export class DaemonApi {
     return { url: data.url, port: data.port ?? port };
   }
 
+  // POST /api/preview/file  src/server/http/preview/folder.rs
+  /** Open an HTML file the conversation at `session` names, as a page preview. */
+  async createFilePreview(session: string, path: string): Promise<{ url: string; name: string }> {
+    const data = await this.fetchJson<{ ok: boolean; url?: string; name?: string }>(
+      "/api/preview/file",
+      { method: "POST", body: JSON.stringify({ session, path }) },
+    );
+    if (!data.url) throw new Error("missing preview url");
+    return { url: data.url, name: data.name ?? "" };
+  }
+
   // ── Prewarm ──────────────────────────────────────────────────────────
   // POST /api/prewarm  src/server/http.rs:2773 .route("/prewarm", post(prewarm))
   //                handler src/server/http.rs:1366 ok(json!({ "ok": true }))

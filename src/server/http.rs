@@ -772,6 +772,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/notifications/ack", post(notifications_ack))
         .route("/preview/ports", get(preview::preview_ports))
         .route("/preview/session", post(preview::preview_create_session))
+        .route("/preview/file", post(preview::preview_create_file_session))
         .route("/blob/{hash}", get(blob))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
         // Compress every /api/* response (measured: session listing 0.128x,

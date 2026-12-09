@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { resolve } from 'node:path';
+import { bundleDomFixture, createDomFixture, root } from './support/react-dom.mjs';
+
+const require = createRequire(resolve(root, 'web/package.json'));
+const react = JSON.stringify(require.resolve('react'));
+// The real Markdown, links, chips and provider; the sheet records what it was asked to open.
+const stubs = [{
+  name: 'page-preview-stub',
+  resolveId: (id) => id === '@/app/chat/PagePreviewSheet' ? '\0page-sheet' : null,
+  load: (id) => id === '\0page-sheet'
+    ? `import { createElement as h } from ${react};
+       export function PagePreviewSheet({ open, target, sessionPath }) {
+         return open ? h('div', { 'data-testid': 'page-sheet', 'data-target': JSON.stringify(target), 'data-session': sessionPath ?? '' }) : null;
+       }`
+    : null,
+}];
+const code = await bundleDomFixture(`
+import { createElement as h, act } from ${react};
+import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
+import { Markdown, markdownReady } from ${JSON.stringify(resolve(root, 'web/src/components/markdown.tsx'))};
+import { SessionResources } from ${JSON.stringify(resolve(root, 'web/src/app/parts/SessionResources.tsx'))};
+window.fixture = { act, ready: markdownReady, mount(text, session) {
+  const r = createRoot(document.getElementById('root'));
+  const md = h(Markdown, { onOpenPath: (p) => (window.opened ??= []).push(p) }, text);
+  r.render(session === null ? md : h(SessionResources, { sessionPath: session }, md));
+  return r;
+} };`, stubs);
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+const REPLY = 'Running at http://localhost:5173/app. Report: [the report](/tmp/report.html), API on `http://127.0.0.1:8000`, '
+  + 'page out/index.html, source src/main.ts and [docs](https://example.com/guide).';
+
+async function mount(t, session = '/s/session.jsonl') {
+  const dom = createDomFixture(code), w = dom.window, { act } = w.fixture;
+  w.console.error = () => {};
+  let r;
+  await w.fixture.ready();
+  await act(async () => { r = w.fixture.mount(REPLY, session); });
+  await act(async () => { await sleep(100); });
+  t.after(async () => { try { await act(async () => r.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
+  const q = (selector) => [...w.document.querySelectorAll(selector)];
+  const openFrom = async (element) => {
+    await act(async () => { element.click(); await sleep(20); });
+    const sheet = w.document.querySelector('[data-testid="page-sheet"]');
+    return sheet ? { target: JSON.parse(sheet.getAttribute('data-target')), session: sheet.getAttribute('data-session') } : null;
+  };
+  return { w, q, openFrom };
+}
+
+test('localhost URLs and HTML paths an agent sends open as page previews of its conversation', async (t) => {
+  const { w, q, openFrom } = await mount(t);
+  const links = q('[data-testid="page-link"]');
+  assert.deepEqual(links.map((l) => l.textContent), ['http://localhost:5173/app', 'the report', 'http://127.0.0.1:8000']);
+  assert.deepEqual(await openFrom(links[0]), { target: { kind: 'port', port: 5173, path: '/app', label: 'localhost:5173/app' }, session: '/s/session.jsonl' });
+  assert.deepEqual((await openFrom(links[1])).target, { kind: 'file', path: '/tmp/report.html', label: 'report.html' });
+  assert.deepEqual((await openFrom(links[2])).target, { kind: 'port', port: 8000, path: '/', label: 'localhost:8000' });
+
+  // A path chip to an HTML file opens the page; any other path still opens the file viewer.
+  const chips = q('[data-testid="path-chip"]');
+  const page = chips.find((c) => c.textContent === 'out/index.html');
+  assert.deepEqual((await openFrom(page)).target, { kind: 'file', path: 'out/index.html', label: 'index.html' });
+  const source = chips.find((c) => c.textContent === 'src/main.ts');
+  await openFrom(source);
+  assert.equal(JSON.stringify(w.opened), '["src/main.ts"]');
+
+  // An ordinary link to another host stays an anchor.
+  assert.equal(q('a[href="https://example.com/guide"]').length, 1);
+  assert.equal(q('a[href^="http://localhost"]').length, 0);
+});
+
+test('outside a conversation the links stay as they were', async (t) => {
+  const { q } = await mount(t, null);
+  assert.equal(q('[data-testid="page-link"]').length, 0);
+  assert.equal(q('a[href="http://localhost:5173/app"]').length, 1);
+});

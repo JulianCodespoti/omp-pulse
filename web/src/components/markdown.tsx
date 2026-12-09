@@ -17,7 +17,8 @@ import { PathChip } from "@/app/parts/PathChip";
 import { ImagePart } from "@/app/parts/ImagePart";
 import { SandboxImageLink } from "@/app/parts/SandboxImageLink";
 import { MagicKeywordText, useMagicKeywordSource } from "@/app/parts/MagicKeywordText";
-import { isSessionResource, SessionResourceLink } from "@/app/parts/SessionResources";
+import { isSessionResource, PageLinkButton, SessionResourceLink, usePageOpener } from "@/app/parts/SessionResources";
+import { pageLinkFromHref, pageLinkFromText } from "@/domain/page-link";
 import { isSvgFence, SvgFence } from "@/app/parts/SvgFence";
 import type { CodeHighlighterPlugin as CodePlugin } from "@streamdown/code";
 import type * as MathModule from "./math-plugin";
@@ -137,12 +138,19 @@ function processChildren(
     }
     if (React.isValidElement(child)) {
       const type = (child as unknown as { type: unknown }).type;
-      if (type === "code" || type === "a" || type === "pre") return child;
       const props = (
         child as unknown as {
           props: { children?: React.ReactNode; node?: { tagName?: string; position?: { start?: { offset?: number } } } };
         }
       ).props;
+      // Inline code that is wholly a localhost URL or an HTML path (agents
+      // write "running at `http://localhost:5173`") opens as a page. Only
+      // inline code reaches here: fences arrive inside their `pre`.
+      if ((type === "code" || props?.node?.tagName === "code") && typeof props?.children === "string") {
+        const page = resourceLinks ? pageLinkFromText(props.children) : null;
+        return page ? <InlineCodePage page={page}>{child}</InlineCodePage> : child;
+      }
+      if (type === "code" || type === "a" || type === "pre") return child;
       // Streamdown supplies wrapped components rather than literal <pre>.
       // Cloning their child into an array loses the single code element that
       // its pre wrapper marks as a block, turning nested fences into inline code.
@@ -159,6 +167,11 @@ function processChildren(
     }
     return child;
   });
+}
+
+/** Inline code naming a page: a page link where the transcript can open one. */
+function InlineCodePage({ page, children }: { page: NonNullable<ReturnType<typeof pageLinkFromText>>; children: React.ReactNode }) {
+  return usePageOpener() ? <PageLinkButton page={page}>{children}</PageLinkButton> : <>{children}</>;
 }
 
 function chipWrapper(tag: string, onOpenPath?: (path: string) => void, readableTableCell = false) {
@@ -376,9 +389,16 @@ function LinkWrapper(props: {
 }): React.ReactNode {
   const { children, node: _node, href, ...rest } = props;
   const source = useMagicKeywordSource();
+  const openPage = usePageOpener();
   const start = (_node as { position?: { start?: { offset?: number } } } | undefined)?.position?.start?.offset;
   if (href && isSessionResource(href)) {
     return <SessionResourceLink uri={href}>{children}</SessionResourceLink>;
+  }
+  // `http://localhost:5173` or `/tmp/report.html` means the agent's computer;
+  // opened as an anchor it loaded the phone's own localhost, or nothing.
+  const page = href && openPage ? pageLinkFromHref(href) : null;
+  if (page) {
+    return <PageLinkButton page={page}>{processChildren(children, undefined, source, start, false) as React.ReactNode}</PageLinkButton>;
   }
   // A historical sandbox image: a button that opens the image viewer, never an anchor.
   if (href && isSandboxImagePath(href)) return <SandboxImageLink path={href}>{children}</SandboxImageLink>;
