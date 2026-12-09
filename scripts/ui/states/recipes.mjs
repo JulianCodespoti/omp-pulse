@@ -38,6 +38,18 @@ const PROTOCOL = JSON.parse(readFileSync(new URL("../../../protocol-version.json
 
 // Protocol frames for synthetic live turns (web/src/domain/protocol.ts).
 const ev = (event) => ({ type: "event", event });
+
+// Narrator briefs: real plain-english payloads, one widget line each.
+const NARRATION = JSON.parse(readFileSync(new URL("./narration-fixture.json", import.meta.url), "utf8"));
+async function narrate(ui, payload) {
+  await ui.chat(); await ui.socket("chat");
+  await ui.frames("chat", [ev({ type: "extension_ui_request", id: "cap-narration", method: "setWidget", widgetKey: "plain-english", widgetLines: [payload], widgetPlacement: "aboveEditor" })]);
+  await ui.el("[data-testid='narration-card']");
+}
+async function openBrief(ui) {
+  await ui.click("[data-testid='narration-card'] button");
+  await ui.el("[data-testid='narration-sheet']");
+}
 const streamingFrames = (content) => [
   ev({ type: "agent_start" }),
   ev({ type: "message_start", message: { role: "assistant", responseId: "cap-r1", content } }),
@@ -1565,6 +1577,28 @@ export const RECIPES = [
       await ui.el("[data-testid='extension-feedback-aboveEditor']");
       await ui.el("[data-testid='extension-feedback-belowEditor']");
     } },
+  // A narrator's brief (plain-english extension): card above the composer, then the sheet.
+  { id: "chat-narration-working", group: "Notices", title: "Narrator card: stage and current step, 2 new since last look",
+    setup: (env) => ({ hash: env.chatHash("tsconfig"), storage: { "narration-seen:omp-pulse-oss": String(NARRATION.seenAt) } }),
+    run: async (ui) => { await narrate(ui, NARRATION.working); await ui.el("[data-testid='narration-new']"); } },
+  { id: "chat-narration-needs-you", group: "Notices", title: "Narrator card: the agent is waiting on a decision",
+    setup: (env) => ({ hash: env.chatHash("tsconfig") }),
+    run: async (ui) => { await narrate(ui, NARRATION.needsYou); await ui.el("[data-testid='narration-card'][data-state='waiting']"); } },
+  { id: "chat-narration-brief", group: "Notices", title: "Narrator brief sheet: since you looked, goal, approach, now, stages",
+    setup: (env) => ({ hash: env.chatHash("tsconfig"), storage: { "narration-seen:omp-pulse-oss": String(NARRATION.seenAt) } }),
+    run: async (ui) => { await narrate(ui, NARRATION.working); await openBrief(ui); await ui.el("[data-testid='narration-since']"); } },
+  { id: "chat-narration-brief-ledgers", group: "Notices", title: "Narrator brief sheet scrolled: decisions with Change, checks",
+    setup: (env) => ({ hash: env.chatHash("tsconfig"), storage: { "narration-seen:omp-pulse-oss": String(NARRATION.seenAt) } }),
+    run: async (ui) => {
+      await narrate(ui, NARRATION.working); await openBrief(ui);
+      await ui.page.evaluate(() => {
+        const decided = document.querySelector("[data-testid='narration-decision']");
+        decided?.closest("section")?.scrollIntoView({ block: "start" });
+      });
+    } },
+  { id: "chat-narration-needs-you-brief", group: "Notices", title: "Narrator brief sheet when the agent needs you",
+    setup: (env) => ({ hash: env.chatHash("tsconfig") }),
+    run: async (ui) => { await narrate(ui, NARRATION.needsYou); await openBrief(ui); await ui.el("[data-testid='narration-needs-you']"); } },
   { id: "sessions-link-banner", group: "Sessions", title: "Connection banner above cached rows",
     setup: cachedLinkFailure,
     run: async (ui) => {
