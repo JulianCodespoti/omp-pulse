@@ -87,7 +87,7 @@ test("a plan edit and unnamed tools are counted cleanly", async t => {
 test("a finished run is one quiet line that opens inline, and a stale running call reads interrupted", async t => {
   const finished = [message([read("src/a.rs", "ok", { startedAt: NOW - 9_000, endedAt: NOW - 8_000 }), bash("ls", "ok", { startedAt: NOW - 5_000, endedAt: NOW - 4_000 })])];
   const f = await mount(t, { toolsLive: false, messages: finished });
-  assert.equal(f.label(), "Worked for 5s · 2 steps");
+  assert.equal(f.label(), "Worked for 5s");
   assert.equal(f.q("work-steps") === null, true, "folded until tapped");
   assert.equal(f.q("turn-work-title").getAttribute("aria-expanded"), "false");
   await f.click(f.q("turn-work-title"));

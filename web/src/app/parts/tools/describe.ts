@@ -55,7 +55,8 @@ export function shellOutcome(part: ToolUiPart): UiShellOutcome {
 
 export function shellStatusLabel(outcome: UiShellOutcome): string {
   switch (outcome.kind) {
-    case "exit": return `exit ${outcome.code}`;
+    // Tern says "Done" for a clean finish; only a failure needs its code.
+    case "exit": return outcome.code === 0 ? "Done" : `exit ${outcome.code}`;
     case "timeout": return "Timed out";
     case "cancelled": return "Cancelled";
     case "unknown": return "Exit status unknown";

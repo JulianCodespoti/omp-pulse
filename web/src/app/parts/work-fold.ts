@@ -466,8 +466,8 @@ export function planWorkFold(
     calmSettledTitle = spoken ? `Failed after ${spoken}` : "Failed";
     if (stepCountText) calmSettledTitle += ` · ${stepCountText}`;
   } else {
-    if (spoken && stepCountText) calmSettledTitle = `Worked for ${spoken} · ${stepCountText}`;
-    else if (spoken) calmSettledTitle = `Worked for ${spoken}`;
+    // Tern's head reads just the time ("Worked for 12.3s"); the count is only for a run without one.
+    if (spoken) calmSettledTitle = `Worked for ${spoken}`;
     else if (stepCountText) calmSettledTitle = stepCountText;
     else calmSettledTitle = `Used ${toolCount} ${toolCount === 1 ? "tool" : "tools"}`;
     calmSettledTitle += `${routineErrorTail}${interruptedTail}`;

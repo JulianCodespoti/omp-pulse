@@ -77,7 +77,7 @@ test("live work fold opens fluidly inline with full unobstructed thinking, toggl
   assert.equal(f.q('[data-testid="turn-work"]').dataset.open, "true");
   assert.ok(f.q('[data-testid="work-steps"]'));
 
-  // Settling automatically collapses to the quiet "Worked for 12s · 2 steps" line
+  // Settling automatically collapses to the quiet "Worked for 12s" line
   const settledMsg = message([
     { kind: "thinking", text: "checking retry behaviour" },
     { ...bash("b1", "cargo test --release", "ok", started, started + 12_000, "test result: ok.\n"), intent: "Running the retry tests" },
@@ -85,7 +85,7 @@ test("live work fold opens fluidly inline with full unobstructed thinking, toggl
   await f.update({ stretchKey: "run:m1", messages: [settledMsg], live: false, toolsLive: false });
   assert.equal(f.q('[data-testid="turn-work"]').dataset.open, "false");
   assert.equal(f.q('[data-testid="work-steps"]') === null, true);
-  assert.equal(f.q('[data-testid="turn-work-title"]').textContent, "Worked for 12s · 2 steps");
+  assert.equal(f.q('[data-testid="turn-work-title"]').textContent, "Worked for 12s");
 
   // Tapping the settled header glides steps open inline (no drawer), and tapping a tool expands ToolDetail inline.
   await f.click('[data-testid="turn-work-title"]');
@@ -125,7 +125,7 @@ test("diff stats sum onto the head and each edit step, and access dots mark writ
     bash("b1", "npm test", "ok", t0 + 2000, t0 + 5000),
   ]);
   const f = await fixture(t, { stretchKey: "run:diff", messages: [msg], live: false, toolsLive: false });
-  assert.match(f.q('[data-testid="turn-work-title"]').textContent, /Worked for 5s · 3 steps/);
+  assert.match(f.q('[data-testid="turn-work-title"]').textContent, /^Worked for 5s/);
   assert.match(f.q('[data-testid="turn-work-title"]').textContent, /\+8/);
   assert.match(f.q('[data-testid="turn-work-title"]').textContent, /−2/);
 
@@ -137,7 +137,7 @@ test("diff stats sum onto the head and each edit step, and access dots mark writ
 test("live group with nothing in flight reads its elapsed summary without shimmer, and empty settled thought renders nothing", async (t) => {
   const now = Date.now();
   const done = await fixture(t, { stretchKey: "run:idle", messages: [message([read("r1", "ok", now - 12_000, now)])], live: true, toolsLive: true });
-  assert.match(done.q('[data-testid="turn-work-title"]').textContent, /Worked for 12s · 1 step/);
+  assert.match(done.q('[data-testid="turn-work-title"]').textContent, /^Worked for 12s$/);
   assert.equal(done.q('[data-testid="turn-work-title"] [data-shimmer]') === null, true);
 
   const empty = await fixture(t, { stretchKey: "run:empty", messages: [message([{ kind: "thinking", text: "   " }])], live: false, toolsLive: false });

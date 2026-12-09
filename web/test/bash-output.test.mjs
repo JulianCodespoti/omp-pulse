@@ -292,7 +292,7 @@ for(const state of ['running','ok','error'])test(`${state}: same reader, scalabl
   assert.equal(f.command().textContent,`$ ${part.args.command}`,'the command keeps its whitespace');
   const toolbar=f.toolbar().textContent;
   if(state==='running'){assert.match(toolbar,/Running/);assert.ok(f.stop());}
-  else{none(f.stop());assert.equal(f.panel().textContent.split(`exit ${state==='error'?1:0}`).length,2,'exit status shown once');}
+  else{none(f.stop());assert.equal(f.panel().textContent.split(state==='error'?'exit 1':'Done').length,2,'exit status shown once');}
   await f.act(async()=>f.button('Copy output').click());
   await f.render({...part,output:''});await f.act(async()=>f.button('Copy command').click());
   assert.deepEqual(f.writes,[raw,part.args.command]);

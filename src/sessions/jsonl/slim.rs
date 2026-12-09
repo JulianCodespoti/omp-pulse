@@ -112,6 +112,17 @@ fn drop_unread_details(owner: &mut Value) -> bool {
         return false;
     };
     let mut touched = false;
+    // omp's bash writes `exitCode` only on a failure; the status of a clean run is only in
+    // `trace`. Keep that one number, so the phone reads "Done" rather than "Exit status unknown".
+    if !details.contains_key("exitCode")
+        && let Some(status) = details
+            .get("trace")
+            .and_then(|trace| trace.get("status"))
+            .and_then(Value::as_i64)
+    {
+        details.insert("exitCode".to_string(), Value::from(status));
+        touched = true;
+    }
     for key in UNREAD_DETAILS_KEYS {
         if details.remove(*key).is_some() {
             touched = true;
@@ -250,6 +261,10 @@ mod tests {
         assert_eq!(entry["message"]["content"][0]["text"], "abc  -\n");
         assert_eq!(entry["message"]["details"]["timeoutSeconds"], 300);
         assert!(entry["message"]["details"].get("trace").is_none());
+        assert!(
+            entry["message"]["details"].get("exitCode").is_none(),
+            "a trace without a status adds none"
+        );
     }
 
     #[test]
@@ -402,6 +417,22 @@ mod tests {
                 .unwrap()
                 .len(),
             TOOL_RESULT_PREVIEW_BYTES + 500
+        );
+    }
+
+    #[test]
+    fn a_clean_run_keeps_its_status_from_the_trace() {
+        let mut entry = json!({"message": {"role": "toolResult",
+            "details": {"trace": {"status": 0, "history": [1]}}}});
+        slim_entry(&mut entry);
+        assert_eq!(entry["message"]["details"]["exitCode"], 0);
+        assert!(entry["message"]["details"].get("trace").is_none());
+        let mut failed = json!({"message": {"role": "toolResult",
+            "details": {"exitCode": 2, "trace": {"status": 1}}}});
+        slim_entry(&mut failed);
+        assert_eq!(
+            failed["message"]["details"]["exitCode"], 2,
+            "a recorded exit code wins"
         );
     }
 }
