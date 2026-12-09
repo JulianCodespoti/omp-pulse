@@ -824,6 +824,15 @@ def run_job(argv, cwd, job_id, log, timeout, sock_file):
                             dst.write(chunk)
                             dst.flush()
                         except OSError:
+                            # Python 3.12+ flushes sys.stdout at interpreter shutdown and exits 120
+                            # if the pipe already broke; point the fd at /dev/null per Python's SIGPIPE docs.
+                            if dst is sys.stdout.buffer:
+                                try:
+                                    devnull = os.open(os.devnull, os.O_WRONLY)
+                                    os.dup2(devnull, sys.stdout.fileno())
+                                    os.close(devnull)
+                                except OSError:
+                                    pass
                             dst = None
         for src, path, dst in ((p.stdout, log, sys.stdout.buffer), (p.stderr, log + ".err", sys.stderr.buffer)):
             t = threading.Thread(target=copy, args=(src, path, dst), daemon=True)
