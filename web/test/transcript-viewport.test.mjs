@@ -165,6 +165,60 @@ test('an upward drag frees the view even though streaming keeps resizing',async 
   assert.equal(f.viewport().following,false);
 });
 
+test('the reader heading follows their own input, including a drag that turns back, and nothing else',async t=>{
+  const f=await open(t,{scrollTop:1000});
+  const seen=[];
+  const off=f.viewport().onHeading(h=>seen.push(h));
+  assert.equal(f.viewport().heading(),null,'no input yet');
+  await f.act(async()=>touch(f.w,f.content,'touchstart',100));
+  await f.act(async()=>touch(f.w,f.content,'touchmove',104));
+  assert.equal(f.viewport().heading(),null,'tap jitter sets no heading');
+  await f.act(async()=>touch(f.w,f.content,'touchmove',130));
+  assert.equal(f.viewport().heading(),'up','a finger moving down reads earlier messages');
+  await f.act(async()=>touch(f.w,f.content,'touchmove',110));
+  assert.equal(f.viewport().heading(),'down','the same drag turning back');
+  await f.act(async()=>touch(f.w,f.content,'touchend',110));
+  f.scroller.dispatchEvent(new f.w.WheelEvent('wheel',{deltaY:-120,bubbles:true}));
+  assert.equal(f.viewport().heading(),'up');
+  f.scroller.dispatchEvent(new f.w.WheelEvent('wheel',{deltaY:120,bubbles:true}));
+  assert.equal(f.viewport().heading(),'down');
+  // Program writes and layout are not the reader.
+  f.viewport().scrollTo(10);
+  await f.scrollEvent(10);
+  await f.act(async()=>{f.geometry.scrollHeight=4000;f.ro.fire(f.content,4000)});
+  assert.equal(f.viewport().heading(),'down');
+  const leaf=nestedScroller(f);
+  await f.act(async()=>touch(f.w,leaf,'touchstart',100));
+  await f.act(async()=>touch(f.w,leaf,'touchmove',160));
+  assert.equal(f.viewport().heading(),'down','a nested scroller is not the transcript');
+  await f.act(async()=>touch(f.w,f.content,'touchstart',100));
+  await f.act(async()=>touch(f.w,f.content,'touchmove',120,200));
+  assert.equal(f.viewport().heading(),'down','a sideways swipe sets no heading');
+  assert.deepEqual(seen,['up','down','up','down'],'listeners hear each change once');
+  off();
+});
+
+test('each new drag reports its heading once, and a touch scroll without moves still sets it',async t=>{
+  const f=await open(t,{scrollTop:1000});
+  const seen=[];
+  f.viewport().onHeading(h=>seen.push(h));
+  for(let i=0;i<2;i++){
+    await f.act(async()=>touch(f.w,f.content,'touchstart',100));
+    await f.act(async()=>touch(f.w,f.content,'touchmove',130));
+    await f.act(async()=>touch(f.w,f.content,'touchmove',160));
+    await f.act(async()=>touch(f.w,f.content,'touchend',160));
+  }
+  assert.deepEqual(seen,['up','up'],'a second upward drag is a new request; its later moves are not');
+  // The compositor can consume a touch scroll's moves; the scroll itself still counts.
+  await f.act(async()=>touch(f.w,f.content,'touchstart',300));
+  await f.scrollEvent(1300);
+  assert.equal(f.viewport().heading(),'down');
+  await f.act(async()=>touch(f.w,f.content,'touchend',300));
+  // A fling after the finger lifts is still the reader.
+  await f.scrollEvent(900);
+  assert.equal(f.viewport().heading(),'up');
+});
+
 test('horizontal drags and drags inside a nested scroller keep following',async t=>{
   const f=await open(t,{scrollTop:1399});
   const leaf=nestedScroller(f);

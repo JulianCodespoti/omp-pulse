@@ -88,6 +88,10 @@ const PLACE_QUIET_FRAMES = 12;
 const PLACE_ROW = "[data-entry-id]";
 /** Finger travel before a drag counts as intent rather than a tap's jitter. */
 const DRAG_ESCAPE_PX = 12;
+/** Vertical travel within one drag that sets (or reverses) the reader's heading. */
+const HEADING_STEP_PX = 8;
+/** How long after the finger lifts the scroll is still the reader's fling. */
+const FLING_HEADING_MS = 1_500;
 /** The browser's `scrollend` is not guaranteed (a scroll of 0 px emits none); this is the fallback. */
 const SMOOTH_SETTLE_MS = 700;
 /** Anything the reader does themselves takes the scroll position back from a hold. */
@@ -145,6 +149,13 @@ export function decideLock(mode: LockMode, event: LockEvent, distanceFromEnd: nu
   }
 }
 
+/**
+ * Which way the reader last asked the transcript to move, from their own input
+ * (a drag, the wheel, a scroll key, a scrollbar drag); `null` until they do.
+ * Program writes, anchoring and clamps never change it.
+ */
+export type ReaderHeading = "up" | "down" | null;
+
 export interface TranscriptViewport {
   /** The scroller element. */
   scrollRef: RefObject<HTMLElement | null>;
@@ -155,6 +166,10 @@ export interface TranscriptViewport {
   /** Always-current reads for effects and event handlers. */
   isFollowing(): boolean;
   distanceFromBottom(): number;
+  /** The reader's heading (see ReaderHeading). An always-current read; never React state, so a flip re-renders nothing. */
+  heading(): ReaderHeading;
+  /** Called on every change of heading, and on the first heading of each drag even when unchanged (a new drag is a new request). Returns the unsubscribe. */
+  onHeading(listener: (heading: ReaderHeading) => void): () => void;
   /** Stop following. "program" releases stay until the reader returns to the end or follow() is called. Defaults to "program": reader releases come from the reader's own input, which is handled here. */
   release(by?: "reader" | "program"): void;
   /** Follow again and go to the end. Resolves true on arrival, false when the reader took over. Defaults to "smooth". */
@@ -328,6 +343,15 @@ class ViewportEngine {
   private touching = false;
   private drag: Drag | null = null;
   private mouseDown = false;
+  // The reader's heading: see ReaderHeading. `headingY` is where the current
+  // drag last decided it, so a drag that reverses mid-gesture is read as such.
+  // `headingFresh`: this drag has not reported a heading yet. `flingUntil`:
+  // a fling after the finger lifts is still the reader's scroll.
+  private headingValue: ReaderHeading = null;
+  private headingY: number | null = null;
+  private headingFresh = false;
+  private flingUntil = 0;
+  private readonly headingListeners = new Set<(heading: ReaderHeading) => void>();
   private resizing = false;
   private resizeTicket = 0;
   private smoothing = false;
@@ -372,6 +396,23 @@ class ViewportEngine {
   // ---- Public API ----------------------------------------------------------
 
   readonly isFollowing = (): boolean => this.mode.kind === "following";
+
+  readonly heading = (): ReaderHeading => this.headingValue;
+
+  readonly onHeading = (listener: (heading: ReaderHeading) => void): (() => void) => {
+    this.headingListeners.add(listener);
+    return () => {
+      this.headingListeners.delete(listener);
+    };
+  };
+
+  private setHeading(next: "up" | "down"): void {
+    const fresh = this.headingFresh;
+    this.headingFresh = false;
+    if (next === this.headingValue && !fresh) return;
+    this.headingValue = next;
+    for (const listener of [...this.headingListeners]) listener(next);
+  }
 
   readonly distanceFromBottom = (): number => {
     const el = this.scrollRef.current;
@@ -898,6 +939,19 @@ class ViewportEngine {
         const pending = this.scrollDecision;
         this.scrollDecision = null;
         if (!pending) return;
+        // The reader's own scroll also says where they are heading: a scrollbar
+        // drag has no input event of its own, and a touch scroll's moves can be
+        // consumed by the compositor before the page sees them (synthesized
+        // gestures deliver none). Program writes never get here (`ignored`),
+        // and a clamp from shrinking content is not an upward scroll.
+        if (
+          (this.touching || this.mouseDown || performance.now() < this.flingUntil)
+          && pending.endTop !== pending.startTop
+        ) {
+          const up = pending.endTop < pending.startTop;
+          const clampedUp = up && pending.shrinkPx > 0 && pending.startTop - pending.endTop <= pending.shrinkPx + 2;
+          if (!up || (!this.resizing && !clampedUp)) this.setHeading(up ? "up" : "down");
+        }
         if (pending.endTop < pending.startTop) {
           const upPx = pending.startTop - pending.endTop;
           const clamped = pending.shrinkPx > 0 && upPx <= pending.shrinkPx + 2;
@@ -917,6 +971,7 @@ class ViewportEngine {
     const el = this.scrollRef.current;
     if (!el) return;
     this.gesture();
+    if (event.deltaY !== 0 && !insideNestedScroller(event.target, el)) this.setHeading(event.deltaY < 0 ? "up" : "down");
     // The browser may cancel a wheel scroll if the spring writes in the meantime,
     // so an upward wheel frees the view without waiting for the scroll event.
     if (event.deltaY < 0 && !insideNestedScroller(event.target, el)) {
@@ -939,13 +994,25 @@ class ViewportEngine {
       touch && event.touches.length === 1
         ? { x: touch.clientX, y: touch.clientY, nested: insideNestedScroller(event.target, el), done: false }
         : null;
+    this.headingY = this.drag ? this.drag.y : null;
+    this.headingFresh = this.drag !== null && !this.drag.nested;
   };
 
   private readonly onTouchMove = (event: TouchEvent): void => {
     const el = this.scrollRef.current;
     const gesture = this.drag;
     const touch = event.touches[0];
-    if (!el || !gesture || gesture.done || gesture.nested || !touch) return;
+    if (!el || !gesture || gesture.nested || !touch) return;
+    // Every step of the drag, not only its first: a reader who drags up, then
+    // back down in the same touch, is heading down.
+    if (this.headingY !== null && Math.abs(touch.clientY - gesture.y) > Math.abs(touch.clientX - gesture.x)) {
+      const step = touch.clientY - this.headingY;
+      if (Math.abs(step) >= HEADING_STEP_PX) {
+        this.headingY = touch.clientY;
+        this.setHeading(step > 0 ? "up" : "down");
+      }
+    }
+    if (gesture.done) return;
     const dy = touch.clientY - gesture.y;
     // A finger moving DOWN scrolls the content UP: the reader is leaving the end.
     // Released from the touch itself, because while a reply streams the scroll
@@ -959,7 +1026,11 @@ class ViewportEngine {
 
   private readonly onTouchEnd = (event: TouchEvent): void => {
     this.touching = event.touches.length > 0;
-    if (!this.touching) this.drag = null;
+    if (!this.touching) {
+      this.drag = null;
+      this.headingY = null;
+      this.flingUntil = performance.now() + FLING_HEADING_MS;
+    }
     this.wakeHold();
   };
 
@@ -973,6 +1044,7 @@ class ViewportEngine {
     if (!inside && target !== document.body && target !== document.documentElement) return;
     if (inside && insideNestedScroller(target, el)) return;
     this.gesture();
+    this.setHeading(direction);
     if (direction === "up") this.apply({ kind: "reader-up" });
   };
 
@@ -1219,6 +1291,8 @@ export function TranscriptViewportRoot({ children, onClickCapture, streaming, ..
       following: snapshot.following,
       nearBottom: snapshot.nearBottom,
       isFollowing: engine.isFollowing,
+      heading: engine.heading,
+      onHeading: engine.onHeading,
       distanceFromBottom: engine.distanceFromBottom,
       release: engine.release,
       follow: engine.follow,

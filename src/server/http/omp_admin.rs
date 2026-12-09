@@ -182,9 +182,10 @@ async fn load_skills(state: &AppState, cwd: Option<&Path>) -> admin::Result<Cach
     .await
 }
 
-/// Warm one global admin cache slot if not already fresh; returns true when
-/// newly populated so callers can broadcast an invalidation nudge.
-pub(super) async fn warm_global(state: &AppState, kind: ResourceKind) -> bool {
+/// Warm one global admin cache slot if not already fresh; returns the ETag of
+/// a newly loaded payload so callers can decide whether to broadcast an
+/// invalidation nudge (bootstrap.rs, `announce_if_changed`).
+pub(super) async fn warm_global(state: &AppState, kind: ResourceKind) -> Option<Arc<str>> {
     if cache::peek(
         &state.cfg.state_dir,
         kind,
@@ -194,16 +195,16 @@ pub(super) async fn warm_global(state: &AppState, kind: ResourceKind) -> bool {
     )
     .is_some()
     {
-        return false;
+        return None;
     }
     let result = match kind {
         ResourceKind::Config => load_config(state, None).await,
         ResourceKind::Agents => load_agents(state, None).await,
         ResourceKind::Skills => load_skills(state, None).await,
         ResourceKind::Plugins => load_plugins(state, None).await,
-        ResourceKind::Providers | ResourceKind::Models => return false,
+        ResourceKind::Providers | ResourceKind::Models => return None,
     };
-    result.is_ok()
+    result.ok().map(|payload| payload.etag)
 }
 
 pub(super) async fn config(

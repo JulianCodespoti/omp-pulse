@@ -7,6 +7,12 @@ import { useNavigationOwnership } from "@/components/ai-elements/navigation-owne
 
 /** How far below the viewport the next page starts loading. As far as LoadEarlier looks upward, so neither direction waits. */
 const PRELOAD_PX = 2400;
+/**
+ * Pages read on one gesture before the reader must move again, as LoadEarlier
+ * allows. Unbounded, a short window kept its sentinel in range after every
+ * page and raced to the live end: 20 reads in two seconds for one flick.
+ */
+const MAX_UNATTENDED_PAGES = 4;
 
 /**
  * Scroll-down pagination: the other half of LoadEarlier. A long scroll up
@@ -20,6 +26,11 @@ const PRELOAD_PX = 2400;
  * (no scroll listener), re-observed after each page so a still-visible
  * sentinel chains, no layout shift (rows land below the view, so nothing needs
  * anchoring), and a failed page stops the chain and offers one retry.
+ *
+ * It pages only while the reader heads DOWN (LoadEarlier rule 5): a page here
+ * sheds the oldest rows, which LoadEarlier would load straight back while its
+ * own sentinel is in range, and in a tool-heavy chat both are in range at once.
+ * Nothing is lost by waiting: the reader reaches these rows only by heading down.
  */
 export function LoadLater({
   hasLater,
@@ -34,14 +45,16 @@ export function LoadLater({
   /** Resolves false when the page could not be loaded. */
   onLoadLater: () => Promise<boolean> | void;
 }) {
-  const { scrollRef } = useTranscriptViewport();
+  const { scrollRef, heading, onHeading } = useTranscriptViewport();
   const { active: navigating, isActive: navigationActive } = useNavigationOwnership();
   const sentinel = useRef<HTMLDivElement>(null);
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
+  const unattended = useRef(0);
 
   const request = useCallback(() => {
     if (paused || !hasLater || navigationActive()) return;
+    unattended.current += 1;
     setLoading(true);
     void Promise.resolve(onLoadLater()).then(
       (ok) => {
@@ -54,6 +67,21 @@ export function LoadLater({
       },
     );
   }, [hasLater, navigationActive, onLoadLater, paused]);
+
+  // Every gesture refills the page budget.
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root) return;
+    const refill = () => {
+      unattended.current = 0;
+    };
+    root.addEventListener("touchstart", refill, { passive: true });
+    root.addEventListener("wheel", refill, { passive: true });
+    return () => {
+      root.removeEventListener("touchstart", refill);
+      root.removeEventListener("wheel", refill);
+    };
+  }, [scrollRef]);
 
   // A reader who gestures again after a failure gets a fresh attempt.
   useEffect(() => {
@@ -72,16 +100,28 @@ export function LoadLater({
     const root = scrollRef.current;
     const node = sentinel.current;
     if (!root || !node || !hasLater || paused || loading || failed || navigating) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) request();
-      },
-      { root, rootMargin: `0px 0px ${PRELOAD_PX}px 0px` },
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
+    const observer = unattended.current < MAX_UNATTENDED_PAGES
+      ? new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting) && heading() === "down") request();
+        },
+        { root, rootMargin: `0px 0px ${PRELOAD_PX}px 0px` },
+      )
+      : null;
+    observer?.observe(node);
+    // A drag heading down, or a reader turning downward, with the sentinel
+    // already in range: the observer reported it earlier and will not again.
+    const offHeading = onHeading((next) => {
+      if (next !== "down") return;
+      unattended.current = 0;
+      if (node.getBoundingClientRect().top <= root.getBoundingClientRect().bottom + PRELOAD_PX) request();
+    });
+    return () => {
+      observer?.disconnect();
+      offHeading();
+    };
     // cursor: re-observe after a page lands so a still-visible sentinel reports again.
-  }, [cursor, failed, hasLater, loading, navigating, paused, request, scrollRef]);
+  }, [cursor, failed, hasLater, heading, loading, navigating, onHeading, paused, request, scrollRef]);
 
   if (!hasLater) return null;
   const pill = "absolute bottom-2 left-1/2 z-raised -translate-x-1/2 whitespace-nowrap rounded-full border border-hairline bg-surface-1 px-3 py-1.5 text-meta text-muted-foreground shadow-[var(--shadow-float)]";

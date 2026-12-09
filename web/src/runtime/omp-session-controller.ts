@@ -410,6 +410,12 @@ const MAX_WINDOW_MESSAGES = 400;
  * rest pages back in by cursor exactly as above.
  */
 const PHONE_MODE_WINDOW_MESSAGES = 200;
+/**
+ * How tall the held window should render, in screens, before the cap sheds its
+ * far end, and how far the cap may stretch to get there (see `windowCap`).
+ */
+const WINDOW_TARGET_SCREENS = 6;
+const WINDOW_STRETCH_MAX = 4;
 const HISTORY_MAX_PAGE = 200;
 /** Pages a Timeline tap may load to reach an older turn (thin pages widen to HISTORY_MAX_PAGE entries). */
 const REVEAL_MAX_PAGES = 20;
@@ -2332,24 +2338,55 @@ export class OmpSessionController {
   }
 
   /** Viewport edge reporter for the chat scroll listener. Returning to the
-   * bottom immediately sheds scrollback the reader left behind. When the
-   * tail itself was dropped (bottom eviction) the window reads on from the
-   * dropped span by cursor, so it slides rather than reseeds. `lowerHalf`:
+   * bottom immediately sheds scrollback the reader left behind. `lowerHalf`:
    * the reader is in the lower half of what is held, which is when the
-   * oldest end is the far one even short of the exact bottom. */
+   * oldest end is the far one even short of the exact bottom.
+   *
+   * Reading back a dropped tail is LoadLater's job alone (`advanceToLive`),
+   * paged only while the reader heads down. This reporter used to start it
+   * too, on every report of the bottom, and a tool-heavy window renders so
+   * short that a reader scrolling UP was "at the bottom" between pages: it
+   * loaded the tail back, which shed the top LoadEarlier had just loaded,
+   * which LoadEarlier loaded again, and so on for seconds after one flick. */
   setAtBottom(atBottom: boolean, lowerHalf = atBottom): void {
     const was = this.atBottom;
     this.atBottom = atBottom;
     this.lowerHalf = lowerHalf || atBottom;
     if (!atBottom || was) return;
     this.enforceWindow();
-    if (this.store.getState().evictedBottom > 0 && !this.activeRevealWindow()) void this.advanceToLive();
   }
   private activeRevealWindow(): boolean {
     const reveal = this.revealWindow;
     return !!reveal && this.isCurrent(reveal.generation, reveal.sessionPath)
       && reveal.epoch === this.earlierEpoch && reveal.shouldApply();
   }
+  /** Reads the transcript scroller's size; set by the chat screen (`setViewportMetrics`). */
+  private viewportMetrics: (() => { scrollHeight: number; clientHeight: number } | null) | null = null;
+
+  setViewportMetrics(read: (() => { scrollHeight: number; clientHeight: number } | null) | null): void {
+    this.viewportMetrics = read;
+  }
+
+  /**
+   * The window cap for what is held now: `windowMessages`, stretched (up to
+   * WINDOW_STRETCH_MAX times) while those messages render shorter than
+   * WINDOW_TARGET_SCREENS screens. In a tool-heavy chat 400 messages fold into
+   * a few "Worked for" rows, about 1,300-4,300 px, so the far end the cap shed
+   * was the end the reader was looking at: a page loaded at one end removed
+   * the rows on screen at the other, and the view jumped by whole screens
+   * (measured 1,452 to 310 to 4,237 px on one flick). Folded rows are not
+   * mounted, so the stretch costs message data, not DOM; a prose chat renders
+   * tall long before 400 messages and keeps the plain cap.
+   */
+  private windowCap(): number {
+    const base = this.windowMessages;
+    const metrics = this.viewportMetrics?.();
+    const held = this.store.getState().messages.length;
+    if (!metrics || held === 0 || metrics.clientHeight <= 0 || metrics.scrollHeight <= 0) return base;
+    const wanted = Math.ceil((WINDOW_TARGET_SCREENS * metrics.clientHeight * held) / metrics.scrollHeight);
+    return Math.min(base * WINDOW_STRETCH_MAX, Math.max(base, wanted));
+  }
+
   private enforceWindow(keepOldest = false): void {
     // Live rows cannot join a window that stops short of the live edge.
     if (this.store.getState().evictedBottom > 0) this.store.getState().dropStrayBottom();
@@ -2359,7 +2396,7 @@ export class OmpSessionController {
     // `atBottom === true`), backward paging MUST evict from the bottom rather
     // than immediately dropping the oldest page it just fetched!
     this.store.getState().trimWindow(
-      this.windowMessages,
+      this.windowCap(),
       !keepOldest && (this.atBottom || this.lowerHalf) && !this.activeRevealWindow(),
     );
   }
@@ -3026,14 +3063,20 @@ export class OmpSessionController {
    * Refetches by cursor in bounded batches; the daemon's older region is
    * append-only so each page's `before` cursor stays valid. Reloaded pages
    * re-enter the ledger at the top, so a later eviction can drop them again.
-   * Returns false when offline or with nothing to reload.
+   * Returns false when a read failed or made no progress, or with nothing to
+   * reload. A page already in flight, a reveal holding the window, or a newer
+   * window replacing this one is not a failure and returns true, as
+   * `loadEarlier` does: LoadEarlier shows "Couldn't load earlier messages" for
+   * false, and the pill appeared while the two loaders traded pages on a
+   * tool-heavy chat although no read had failed.
    */
   async reloadEvictedTop(): Promise<boolean> {
     const sessionPath = this.activeSession;
     const gap = this.store.getState().evictedTop;
-    if (!sessionPath || !gap || this.earlierInFlight) return false;
+    if (!sessionPath || !gap) return false;
+    if (this.earlierInFlight) return true;
     const reveal = this.revealWindow;
-    if (reveal && this.activeRevealWindow() && this.store.getState().messages.some((message) => message.sourceEntryId === reveal.entryId)) return false;
+    if (reveal && this.activeRevealWindow() && this.store.getState().messages.some((message) => message.sourceEntryId === reveal.entryId)) return true;
     const gen = this.generation;
     const epoch = this.earlierEpoch;
     this.earlierInFlight = true;
@@ -3049,12 +3092,12 @@ export class OmpSessionController {
       // could push that target out of the bounded window.
       const maxPages = this.activeRevealWindow() ? 1 : 5;
       while (remaining > 0 && guard++ < maxPages) {
-        if (!this.isCurrent(gen, sessionPath) || epoch !== this.earlierEpoch) return false;
+        if (!this.isCurrent(gen, sessionPath) || epoch !== this.earlierEpoch) return true;
         const page = await this.fetchHistory(sessionPath, {
           before,
           limit: Math.min(100, remaining, this.windowMessages),
         });
-        if (!this.isCurrent(gen, sessionPath) || epoch !== this.earlierEpoch) return false;
+        if (!this.isCurrent(gen, sessionPath) || epoch !== this.earlierEpoch) return true;
         const raw = page.entries ?? [];
         if (raw.length === 0) break;
         const dropped = this.branchView.dropped;
@@ -3091,7 +3134,7 @@ export class OmpSessionController {
       this.enforceWindow(true);
       return reloaded;
     } catch (error) {
-      if (!this.isCurrent(gen, sessionPath) || epoch !== this.earlierEpoch) return false;
+      if (!this.isCurrent(gen, sessionPath) || epoch !== this.earlierEpoch) return true;
       this.store
         .getState()
         .setError(
@@ -3178,7 +3221,7 @@ export class OmpSessionController {
         closed ? null : end,
       );
       // The reader is at this end: the far end to shed is the oldest.
-      this.store.getState().trimWindow(this.windowMessages, true);
+      this.store.getState().trimWindow(this.windowCap(), true);
       return true;
     } catch (error) {
       if (this.isCurrent(gen, sessionPath) && epoch === this.earlierEpoch)

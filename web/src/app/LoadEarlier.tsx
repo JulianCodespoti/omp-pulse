@@ -59,6 +59,18 @@ const NEAR_TOP_PX = 160;
  * 4. PAUSED, NOT HIDDEN. Offline the loader requests nothing but says so near
  *    the top, instead of leaving a silent dead end.
  *
+ * 5. NEVER AGAINST THE READER'S HEADING. A page loaded here can push the newest
+ *    rows out of the bounded window, and LoadLater loads them back, which pushes
+ *    the oldest out again. In a tool-heavy chat 400 messages collapse into a few
+ *    "Worked for" rows, about 1,300-4,300 px, so both sentinels sat inside their
+ *    preload distances at once and the two loaders traded pages for seconds
+ *    after one flick: rows unmounted and remounted under the finger, the view
+ *    snapped to the top, images reloaded. Measured on a 4,680-entry session: one
+ *    scroll-up made ~30 reads while the window swung between 364 and 466
+ *    messages. So this loader pages only while the reader heads up (or has not
+ *    moved yet, which is the opening fill), LoadLater only while they head down,
+ *    and neither can undo the other.
+ *
  * A failed page stops the chain and offers one retry; it never loops on errors.
  */
 export function LoadEarlier({
@@ -80,7 +92,7 @@ export function LoadEarlier({
   onLoadEarlier: () => Promise<boolean> | void;
 }) {
   const viewport = useTranscriptViewport();
-  const { scrollRef } = viewport;
+  const { scrollRef, heading, onHeading } = viewport;
   const { active: navigating, isActive: navigationActive } = useNavigationOwnership();
   const sentinel = useRef<HTMLDivElement>(null);
   const unattended = useRef(0);
@@ -88,9 +100,12 @@ export function LoadEarlier({
   /** Any page requested on this thread yet (sentinel, idle prefetch). */
   const requestedAny = useRef(false);
 
+  /** Counts requests, so a heading flip can tell whether its gesture already paged. */
+  const requests = useRef(0);
   const request = useCallback(() => {
     const element = scrollRef.current;
     if (!element || loading || paused || !hasEarlier || navigationActive()) return;
+    requests.current += 1;
     requestedAny.current = true;
     unattended.current += 1;
     const markFailed = () => {
@@ -120,12 +135,14 @@ export function LoadEarlier({
     const atBottom = () => element.scrollHeight - element.clientHeight - element.scrollTop <= BOTTOM_EPSILON_PX;
     const onScroll = () => { if (atBottom()) setArmed(true); };
     // A gesture means someone is reading: refill the page budget, allow a retry,
-    // and arm even if the bottom was never reached.
-    const onGesture = () => {
+    // and arm even if the bottom was never reached. An upward wheel pages here;
+    // a touch has not moved yet, so it pages from the heading listener below
+    // once its drag shows a direction (rule 5).
+    const onGesture = (event: Event) => {
       unattended.current = 0;
       setFailed(false);
       setArmed(true);
-      if (element.scrollTop <= PRELOAD_PX) request();
+      if (event.type === "wheel" && (event as WheelEvent).deltaY < 0 && element.scrollTop <= PRELOAD_PX) request();
     };
     element.addEventListener("scroll", onScroll, { passive: true });
     element.addEventListener("touchstart", onGesture, { passive: true });
@@ -146,6 +163,28 @@ export function LoadEarlier({
       element.removeEventListener("wheel", onGesture);
     };
   }, [messageCount, request, scrollRef]);
+
+  // A drag heading up near the top, or a reader turning upward: the sentinel
+  // may already be inside its preload distance, and an IntersectionObserver
+  // reports only changes, so it would not fire again on its own. Checked a
+  // tick later, and only if nothing paged meanwhile: a wheel flips the heading
+  // and is itself a gesture that pages, and one gesture is one page.
+  useEffect(() => {
+    let timer: number | undefined;
+    const off = onHeading((next) => {
+      if (next !== "up") return;
+      const seen = requests.current;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        const element = scrollRef.current;
+        if (requests.current === seen && element && armed && !failed && element.scrollTop <= PRELOAD_PX) request();
+      }, 0);
+    });
+    return () => {
+      off();
+      window.clearTimeout(timer);
+    };
+  }, [armed, failed, onHeading, request, scrollRef]);
 
   // IDLE PREFETCH. A chat opens on a short first page (the controller's
   // FIRST_HISTORY_PAGE) so its first rows render sooner. The page above is
@@ -184,6 +223,7 @@ export function LoadEarlier({
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
         if (viewport.isFollowing() && root.scrollHeight > root.clientHeight + 120) return;
+        if (heading() === "down") return;
         request();
       },
       { root, rootMargin: `${PRELOAD_PX}px 0px 0px 0px` },

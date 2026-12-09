@@ -41,7 +41,7 @@ window.fetch=(url,...args)=>String(url).startsWith('/api/files?')
  : originalFetch(url,...args);
 const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};
 const controller = {noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},getReceiptScope:()=>'',getStore:()=>store,loadCommands:async()=>[{name:'fork',source:'builtin'},{name:'branch',source:'builtin'},{name:'compact',source:'builtin'},{name:'handoff',source:'builtin'}],
-setAtBottom(){},loadSessions:async()=>{discoveries.push(true)},startSessionsPolling(){},stopSessionsPolling(){},prewarm(){},
+setAtBottom(){},setViewportMetrics(){},loadSessions:async()=>{discoveries.push(true)},startSessionsPolling(){},stopSessionsPolling(){},prewarm(){},
 openSession:async path=>{navigations.push(path);store.setState({sessionPath:path})}};
 let r, sink, startedCommand;
 const takeStartedCommand=path=>{

@@ -241,7 +241,8 @@ test("a session switch during partial restoration cannot apply the next page or 
   f.store.getState().setLoadingEarlier(true);
   const fresh = f.store.getState();
   second.resolve(page(["u1"], 20));
-  assert.equal(await pending, false);
+  // Superseded is not a failure (LoadEarlier would show its retry pill).
+  assert.equal(await pending, true);
   assert.equal(f.store.getState(), fresh);
   assert.equal(f.controller.earlierInFlight, true);
   assert.deepEqual(ids(f.store), ["fresh"]);
@@ -313,7 +314,8 @@ test("reveal checks restored gaps after each page before a later batch could evi
   assert.deepEqual(f.reads.map((read) => read.before), [100, 90]);
   assert.deepEqual(f.store.getState().evictedTop, { before: 80, count: 6 });
   assert.deepEqual(ids(f.store), ["u6", "u7", "u8", "u9"]);
-  assert.equal(await f.controller.reloadEvictedTop(), false);
+  // Held, not failed: true, as loadEarlier answers, so no retry pill appears.
+  assert.equal(await f.controller.reloadEvictedTop(), true);
   assert.equal(f.reads.length, 2, "a gap prefetch cannot replace the newly revealed span");
   f.controller.releaseRevealedEntry("u6", current);
 });
@@ -422,7 +424,8 @@ test("scrolling back down reads the dropped bottom span by cursor and slides the
     return forward.get(options.after);
   };
   f.reads.length = 0;
-  f.controller.setAtBottom(true);
+  // LoadLater, as the reader heads down to the held end.
+  void f.controller.advanceToLive();
   await new Promise((r) => setTimeout(r, 0));
   assert.deepEqual(f.reads.map((read) => read.after), [60], "reaching the held end reads on; it does not reseed from the tail");
   assert.deepEqual(ids(f.store), ["u6", "u7", "u8", "u9"], "the far (oldest) end is shed");
@@ -436,6 +439,21 @@ test("scrolling back down reads the dropped bottom span by cursor and slides the
   assert.equal(f.store.getState().evictedBottomAfter, null);
 });
 
+test("a bottom report never reads a dropped tail back by itself", async () => {
+  // A tool-heavy window renders short enough to report "at the bottom" while
+  // the reader scrolls UP; reading the tail back then shed the top LoadEarlier
+  // had just loaded. Only LoadLater (advanceToLive, heading down) reads on.
+  const f = fixture({ atBottom: false, initial: ["u6", "u7", "u8", "u9"], cursor: 60 });
+  replies(f, new Map([[60, page(["u2", "u3", "u4", "u5"], 40)]]));
+  assert.equal(await f.controller.loadEarlier(), true);
+  assert.ok(f.store.getState().evictedBottom > 0);
+  f.reads.length = 0;
+  f.controller.setAtBottom(true);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(f.reads.length, 0);
+  assert.deepEqual(ids(f.store), ["u2", "u3", "u4", "u5"]);
+});
+
 test("a window with an unknown forward cursor still reseeds from the tail", async () => {
   const f = fixture({ atBottom: false, initial: ["u6", "u7", "u8", "u9"], cursor: null });
   f.store.setState({ historyCursor: 60 });
@@ -447,7 +465,8 @@ test("a window with an unknown forward cursor still reseeds from the tail", asyn
   assert.equal(f.store.getState().evictedBottomAfter, null);
   assert.ok(f.store.getState().evictedBottom > 0);
   f.reads.length = 0;
-  f.controller.setAtBottom(true);
+  // LoadLater shows for any dropped tail; without a cursor it reseeds.
+  void f.controller.advanceToLive();
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(f.reads.length, 1);
   assert.equal(f.reads[0].after, undefined);

@@ -143,7 +143,7 @@ a pill that never appeared.
 - There is no runtime read of `public/` outside `src/server/assets.rs`: the web app
   is compiled in. `--public-dir` overrides it for development only, and `assets.rs`
   is the single place that consults the override.
-- Process-wide mutable state is NOT absent: there are 92 statics across 22 modules
+- Process-wide mutable state is NOT absent: there are 98 statics across 22 modules
   (counted over every file of a module, tests included), and pretending otherwise
   would mislead. They fall into six categories, and a new one should fit an existing
   category or justify itself:
@@ -166,8 +166,10 @@ a pill that never appeared.
      `push.rs` (the per-(kind, session) notification debounce, the last assistant
      reply held between `message_end` and the `agent_end` that turns it into the
      notification body, aborted and failed turns), `handoff.rs` (the sessions
-     mid-move) and `http/control.rs` (sessions whose slash-command compaction is still
-     waiting for omp's completion signal).
+     mid-move), `http/control.rs` (sessions whose slash-command compaction is still
+     waiting for omp's completion signal) and `http/bootstrap.rs` (the ETag each
+     warmed cache last announced, so a reload that changed nothing sends no
+     `invalidate`).
   3. **Process-lifetime registries.** `desktop.rs` (the pid→session link registry
      with each link's notices, open dialogs, subagent roster and watch state, plus
      the wake that lets a request wait out an owner's reconnect: the truth the

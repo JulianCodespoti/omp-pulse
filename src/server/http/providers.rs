@@ -427,8 +427,9 @@ async fn load_providers_cached(state: &AppState) -> admin::Result<CachedPayload>
     .await
 }
 
-/// Warm the provider list cache in the background; returns true if newly populated.
-pub(super) async fn warm_providers(state: &AppState) -> bool {
+/// Warm the provider list cache in the background; returns the ETag of a newly
+/// loaded payload (bootstrap.rs, `announce_if_changed`).
+pub(super) async fn warm_providers(state: &AppState) -> Option<Arc<str>> {
     if cache::peek(
         &state.cfg.state_dir,
         ResourceKind::Providers,
@@ -438,9 +439,12 @@ pub(super) async fn warm_providers(state: &AppState) -> bool {
     )
     .is_some()
     {
-        return false;
+        return None;
     }
-    load_providers_cached(state).await.is_ok()
+    load_providers_cached(state)
+        .await
+        .ok()
+        .map(|payload| payload.etag)
 }
 
 pub(super) async fn providers_list(

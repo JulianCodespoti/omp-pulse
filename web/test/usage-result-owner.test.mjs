@@ -24,7 +24,7 @@ DaemonApi.prototype.getChangesSummary = async () => ({cwd:'/synthetic',repoRoot:
 DaemonApi.prototype.sessionRow = async () => null;
 const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};
 const controller = {noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},getReceiptScope:()=>"", getStore:()=>store, loadCommands:async()=>[{name:'usage',source:'builtin'},{name:'context',source:'builtin'}],
-setAtBottom(){}, loadSessions:async()=>{}, startSessionsPolling(){}, stopSessionsPolling(){}, prewarm(){}};
+setAtBottom(){},setViewportMetrics(){}, loadSessions:async()=>{}, startSessionsPolling(){}, stopSessionsPolling(){}, prewarm(){}};
 // The palette is App's (it runs the chat's commands through the slash source).
 window.fixture = {act,calls,stats,store,setOwned:()=>{owned=true},mount(){const r=createRoot(document.getElementById('root'));r.render(h('div',null,h(ChatScreen,{controller,onBack(){}}),h(GlobalPalette,{store,inChat:true,onOpenSession(){}})));return r;}};
 `, [{name:'test-import-meta',options(options){return {...options,transform:{...options.transform,define:{...options.transform?.define,'import.meta':'{}'}}}}}]);

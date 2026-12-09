@@ -638,6 +638,7 @@ export const ChatScreen = memo(function ChatScreen({
         loadingEarlier: s.loadingEarlier,
         evictedTop: s.evictedTop,
         evictedBottomAfter: s.evictedBottomAfter,
+        bottomDropped: s.evictedBottom > 0,
         trimmedTop: s.trimmedTop,
         staleHistory: s.staleHistory,
       };
@@ -650,6 +651,7 @@ export const ChatScreen = memo(function ChatScreen({
       a.loadingEarlier === b.loadingEarlier &&
       a.evictedTop === b.evictedTop &&
       a.evictedBottomAfter === b.evictedBottomAfter &&
+      a.bottomDropped === b.bottomDropped &&
       a.trimmedTop === b.trimmedTop &&
       a.staleHistory === b.staleHistory,
   );
@@ -661,6 +663,7 @@ export const ChatScreen = memo(function ChatScreen({
     loadingEarlier,
     evictedTop,
     evictedBottomAfter,
+    bottomDropped,
     trimmedTop,
     staleHistory,
   } = sessionSlice;
@@ -1188,7 +1191,12 @@ export const ChatScreen = memo(function ChatScreen({
     };
     report();
     el.addEventListener("scroll", report, { passive: true });
-    return () => el.removeEventListener("scroll", report);
+    // Read only when the window is trimmed (controller `windowCap`).
+    controller.setViewportMetrics(() => (el.isConnected ? { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight } : null));
+    return () => {
+      el.removeEventListener("scroll", report);
+      controller.setViewportMetrics(null);
+    };
   }, [controller, sessionPath, openGeneration]);
   // The scroller remounts per session (Conversation's key); the viewport owns its resizes.
   useLayoutEffect(() => {
@@ -2775,9 +2783,10 @@ export const ChatScreen = memo(function ChatScreen({
                     return <Fragment key={item.kind === "message" ? slotOf(item.message) : item.key}>{foldLine}{row}{footer}</Fragment>;
                   })}
                   {/* The mirror of LoadEarlier: a window that dropped its newest rows
-                  reads them back by cursor as the reader nears the end. */}
+                  reads them back by cursor as the reader nears the end, or reseeds
+                  from the tail when the cursor is unknown (advanceToLive). */}
                   <LoadLater
-                    hasLater={evictedBottomAfter !== null}
+                    hasLater={bottomDropped}
                     cursor={evictedBottomAfter}
                     paused={unreachable}
                     onLoadLater={() => controller.advanceToLive()}

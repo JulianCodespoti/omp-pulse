@@ -21,9 +21,10 @@ use axum::{
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -35,6 +36,9 @@ const WARMUP_DELAY: Duration = Duration::from_millis(450);
 const WATCH_DEBOUNCE: Duration = Duration::from_millis(400);
 
 static WARMUP_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The ETag each warmed scope last announced over `__sessions__`.
+static ANNOUNCED: LazyLock<Mutex<HashMap<&'static str, Arc<str>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// Compare `If-None-Match` against `etag` (handles exact match, weak `W/` prefix,
 /// comma-separated lists, and `*`).
@@ -310,24 +314,42 @@ pub(super) fn trigger_background_warmup(state: Arc<AppState>, include_providers:
     });
 }
 
+/// Whether a payload a warmup just loaded for `scope` differs from the one it
+/// last announced, recording it either way.
+///
+/// A warmup reloads a slot whenever `peek` misses, and a miss is not a change:
+/// the provider slot missed on back-to-back reads with nothing edited (the
+/// cache refuses to store a payload when its fingerprint moved during the
+/// load), so `/api/bootstrap` came back without providers every time and
+/// started another warmup. Announcing each reload made a loop with the client,
+/// which answers an `invalidate` by refetching `/api/bootstrap`: with the
+/// config watcher's reads (`is_read_only`) about 166 bootstrap reads and as
+/// many invalidations a minute, for as long as a chat stayed open.
+fn announce_if_changed(scope: &'static str, etag: Option<Arc<str>>) -> bool {
+    let Some(etag) = etag else { return false };
+    let mut announced = ANNOUNCED.lock().unwrap_or_else(|p| p.into_inner());
+    announced.insert(scope, Arc::clone(&etag)).as_ref() != Some(&etag)
+}
+
 async fn warm_global_caches(state: &Arc<AppState>, include_providers: bool) {
     // Run sequentially so warmup uses at most 1–2 slots of the CLI semaphore
     // and never starves interactive user requests.
     let mut warmed: Vec<&'static str> = Vec::new();
-    if omp_admin::warm_global(state, ResourceKind::Config).await {
-        warmed.push(ResourceKind::Config.ws_scope());
-    }
-    if include_providers && providers::warm_providers(state).await {
-        warmed.push(ResourceKind::Providers.ws_scope());
-    }
-    if omp_admin::warm_global(state, ResourceKind::Agents).await {
-        warmed.push(ResourceKind::Agents.ws_scope());
-    }
-    if omp_admin::warm_global(state, ResourceKind::Skills).await {
-        warmed.push(ResourceKind::Skills.ws_scope());
-    }
-    if omp_admin::warm_global(state, ResourceKind::Plugins).await {
-        warmed.push(ResourceKind::Plugins.ws_scope());
+    for kind in [
+        ResourceKind::Config,
+        ResourceKind::Providers,
+        ResourceKind::Agents,
+        ResourceKind::Skills,
+        ResourceKind::Plugins,
+    ] {
+        let etag = match kind {
+            ResourceKind::Providers if include_providers => providers::warm_providers(state).await,
+            ResourceKind::Providers => continue,
+            _ => omp_admin::warm_global(state, kind).await,
+        };
+        if announce_if_changed(kind.ws_scope(), etag) {
+            warmed.push(kind.ws_scope());
+        }
     }
     if !warmed.is_empty() {
         broadcast_invalidate(&state.hub, &warmed);
@@ -385,6 +407,18 @@ fn scopes_for_path(path: &std::path::Path) -> &'static [&'static str] {
     &[]
 }
 
+/// notify's inotify backend also reports opens and read-only closes
+/// (`Access`). Reading a config file changes nothing, and answering
+/// `/api/bootstrap` reads `config.yml`, `agents/` and `skills/`: waking on those
+/// sent every client an `invalidate`, every client refetched `/api/bootstrap`,
+/// and that read woke the watcher again, ~410 ms a lap (the session watcher's
+/// `is_open_event` is the same lesson). A write still arrives as `Modify`,
+/// `Create` or `Remove`, and a write-close stays a change.
+fn is_read_only(event: &notify::Event) -> bool {
+    use notify::event::{AccessKind, AccessMode, EventKind};
+    matches!(event.kind, EventKind::Access(kind) if kind != AccessKind::Close(AccessMode::Write))
+}
+
 fn start_omp_config_watcher(state: Arc<AppState>) {
     use notify::Watcher as _;
 
@@ -420,6 +454,9 @@ fn start_omp_config_watcher(state: Arc<AppState>) {
     let watcher = notify::RecommendedWatcher::new(
         move |event: notify::Result<notify::Event>| {
             let Ok(event) = event else { return };
+            if is_read_only(&event) {
+                return;
+            }
             let mut scopes: Vec<&'static str> = Vec::new();
             for path in &event.paths {
                 for scope in scopes_for_path(path) {
@@ -490,6 +527,38 @@ fn start_omp_config_watcher(state: Arc<AppState>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_of_watched_files_are_not_changes() {
+        use notify::event::{
+            AccessKind, AccessMode, CreateKind, DataChange, EventKind, ModifyKind,
+        };
+        let event = |kind| notify::Event::new(kind);
+        assert!(is_read_only(&event(EventKind::Access(AccessKind::Open(
+            AccessMode::Any
+        )))));
+        assert!(is_read_only(&event(EventKind::Access(AccessKind::Close(
+            AccessMode::Read
+        )))));
+        assert!(is_read_only(&event(EventKind::Access(AccessKind::Read))));
+        assert!(!is_read_only(&event(EventKind::Access(AccessKind::Close(
+            AccessMode::Write
+        )))));
+        assert!(!is_read_only(&event(EventKind::Modify(ModifyKind::Data(
+            DataChange::Any
+        )))));
+        assert!(!is_read_only(&event(EventKind::Create(CreateKind::File))));
+    }
+
+    #[test]
+    fn a_warmup_announces_only_a_changed_payload() {
+        let scope = "test:announce-if-changed";
+        assert!(!announce_if_changed(scope, None));
+        assert!(announce_if_changed(scope, Some(Arc::from("a"))));
+        assert!(!announce_if_changed(scope, Some(Arc::from("a"))));
+        assert!(!announce_if_changed(scope, None));
+        assert!(announce_if_changed(scope, Some(Arc::from("b"))));
+    }
 
     #[test]
     fn etag_matching_handles_exact_weak_and_lists() {
