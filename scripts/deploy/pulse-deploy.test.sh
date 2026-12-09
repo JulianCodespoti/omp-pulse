@@ -11,6 +11,8 @@ printf 'new built binary\n' >"$fixture/target/release/omp-pulse"
 chmod 755 "$fixture/installed" "$fixture/target/release/omp-pulse"
 printf 'release-new\n' >"$fixture/target/release/omp-pulse.release-id"
 printf 'https://phone.test.ts.net/app/\n' >"$fixture/target/release/omp-pulse.server-url"
+mkdir -p "$fixture/public"
+printf '{"buildTime":"2026-01-02T00:00:00Z"}\n' >"$fixture/public/app-release.json"
 printf 'fixture-token\n' >"$fixture/home/.local/state/omp-pulse/token"
 export PULSE_TEST_ROOT="$fixture" PULSE_TEST_EXE="$fixture/installed" PULSE_TEST_PORT=7681
 export HOME="$fixture/home" PATH="$fixture/bin:$PATH"
@@ -98,6 +100,9 @@ case "$url" in
     else printf '<script src="assets/index-abc.js"></script>\n'; fi ;;
   https://phone.test.ts.net/app/sw.js|https://phone.test.ts.net/app/assets/index-abc.js)
     printf '200 text/javascript' ;;
+  http://127.0.0.1:7681/app-release.json)
+    if [[ ${PULSE_TEST_APK_STALE:-0} == 1 ]]; then printf '{"buildTime":"2026-01-01T00:00:00Z"}\n'
+    else printf '{"buildTime":"2026-01-02T00:00:00Z"}\n'; fi ;;
   https://phone.test.ts.net/app-release.apk) printf '200 application/octet-stream' ;;
   https://phone.test.ts.net/app-release.json) printf '200 application/json' ;;
   *) echo "unexpected sandbox curl URL: $url" >&2; exit 1 ;;
@@ -140,7 +145,7 @@ reset_case() {
   chmod 755 "$fixture/installed"
   printf 'release-new\n' >"$fixture/target/release/omp-pulse.release-id"
   printf 'https://phone.test.ts.net/app/\n' >"$fixture/target/release/omp-pulse.server-url"
-  unset PULSE_TEST_USER_ACTIVE PULSE_TEST_SYSTEM_ACTIVE PULSE_TEST_EXPECT_SCOPE PULSE_TEST_BUSY PULSE_TEST_LOCAL_STALE PULSE_TEST_PHONE_STALE PULSE_TEST_LOCAL_EMPTY PULSE_TEST_PHONE_EMPTY PULSE_TEST_LIVE_NEW PULSE_TEST_EXPECT_RESTART PULSE_TEST_CHANGE_BUILD PULSE_TEST_CHANGE_TARGET || true
+  unset PULSE_TEST_USER_ACTIVE PULSE_TEST_SYSTEM_ACTIVE PULSE_TEST_EXPECT_SCOPE PULSE_TEST_BUSY PULSE_TEST_LOCAL_STALE PULSE_TEST_PHONE_STALE PULSE_TEST_LOCAL_EMPTY PULSE_TEST_PHONE_EMPTY PULSE_TEST_LIVE_NEW PULSE_TEST_EXPECT_RESTART PULSE_TEST_CHANGE_BUILD PULSE_TEST_CHANGE_TARGET PULSE_TEST_APK_STALE || true
 }
 expect_refusal() {
   local name=$1; shift
@@ -182,6 +187,12 @@ grep -q 'already live locally and at the phone endpoint' "$fixture/already-live.
 reset_case
 PULSE_TEST_LIVE_NEW=1 PULSE_TEST_PHONE_STALE=1 "$fixture/scripts/deploy/pulse-restart.sh" >"$fixture/phone-stale-noop.log"
 grep -q 'restart is queued' "$fixture/phone-stale-noop.log"
+[[ -e $fixture/waiter-active ]]
+reset_case
+# The same release ID with a newer embedded APK (a full deploy after a --no-apk
+# one) still restarts, or the daemon keeps serving the old APK.
+PULSE_TEST_LIVE_NEW=1 PULSE_TEST_APK_STALE=1 "$fixture/scripts/deploy/pulse-restart.sh" >"$fixture/apk-stale-noop.log"
+grep -q 'restart is queued' "$fixture/apk-stale-noop.log"
 [[ -e $fixture/waiter-active ]]
 reset_case
 

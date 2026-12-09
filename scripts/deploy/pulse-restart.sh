@@ -86,6 +86,15 @@ phone_live_release() {
     jq -er '.releaseId | select(type == "string" and length > 0)' 2>/dev/null
 }
 built_release() { cat "$BUILT_ID_FILE" 2>/dev/null || true; }
+# The release ID is derived from the source tree, so a `--no-apk` deploy and a
+# later full deploy of the same commit share it. Compare the embedded APK's
+# build time as well: on 2026-12-09 a full deploy after a --no-apk one skipped
+# the restart as "already live" and the daemon kept serving the stale APK.
+built_apk() { jq -er '.buildTime | select(type == "string" and length > 0)' "$ROOT/public/app-release.json" 2>/dev/null || true; }
+live_apk() {
+  curl -fsS --max-time 5 "$PULSE_LOCAL/app-release.json" 2>/dev/null |
+    jq -er '.buildTime | select(type == "string" and length > 0)' 2>/dev/null || true
+}
 built_endpoint() { cat "$BUILT_URL_FILE" 2>/dev/null || true; }
 unit_active() { systemctl --user is-active --quiet "$UNIT" 2>/dev/null; }
 
@@ -338,7 +347,8 @@ require_built_executable || { echo "build first (scripts/deploy/pulse-deploy.sh 
 want="$(require_built_release)" || exit 1
 require_build_endpoint || exit 1
 require_own_service_target || exit 1
-if [ "$FORCE" -eq 0 ] && [ "$want" = "$(live_release || true)" ]; then
+want_apk="$(built_apk)"
+if [ "$FORCE" -eq 0 ] && [ "$want" = "$(live_release || true)" ] && { [ -z "$want_apk" ] || [ "$want_apk" = "$(live_apk)" ]; }; then
   if [ "$(phone_live_release || true)" = "$want" ]; then
     echo "release $want is already live locally and at the phone endpoint; nothing to do"
     exit 0

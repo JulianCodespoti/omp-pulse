@@ -62,6 +62,12 @@ Once idle it installs the built binary at the service's executable path,
 restarts the service and checks that the built and live release IDs match. A
 200 on `/app/` alone does not prove the new release is live.
 
+When the built release ID is already live it skips the restart, unless the
+built APK (`public/app-release.json` `buildTime`) differs from the one the
+daemon serves. The release ID covers the source tree only, so a full deploy
+after a `--no-apk` deploy of the same commit needs that second check to put
+the new APK live.
+
 Do not bypass the wait with `--force`, `--force-restart` or a bare
 `systemctl restart` unless the person running the daemon asks: a restart ends
 every turn the daemon hosts.
