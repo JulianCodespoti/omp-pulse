@@ -2083,8 +2083,14 @@ function mirrorFeedbackUI(state: BridgeState, ui: ExtensionContext["ui"]): void 
     const original = ui.setWidget;
     const wrapped: typeof original = function(...args) {
       const result = original.apply(ui, args);
-      // Like RPC mode, custom component factories remain terminal-only.
-      if (args[1] === undefined || (Array.isArray(args[1]) && args[1].every((line) => typeof line === "string"))) {
+      // An extension can hand the phone its own lines (`mirrorLines`) when what it
+      // draws in the terminal is not what Pulse should show, e.g. a JSON payload
+      // Pulse renders as a card while the terminal gets a two-line strip.
+      const mirror = (args[2] as { mirrorLines?: unknown } | undefined)?.mirrorLines;
+      if (Array.isArray(mirror) && mirror.every((line) => typeof line === "string")) {
+        forward("setWidget", { widgetKey: args[0], widgetLines: [...mirror], widgetPlacement: args[2]?.placement });
+      } else if (args[1] === undefined || (Array.isArray(args[1]) && args[1].every((line) => typeof line === "string"))) {
+        // Like RPC mode, custom component factories remain terminal-only.
         forward("setWidget", {
           widgetKey: args[0],
           widgetLines: args[1] === undefined ? undefined : [...args[1]],

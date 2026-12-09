@@ -1779,3 +1779,20 @@ test('assistant message_update streams one snapshot then compact deltas, gates o
   assert.equal(ended.type, 'agent_end');
   assert.equal(ended.isTerminal, true);
 });
+
+test('a widget can hand the phone its own lines while the terminal draws something else', async (t) => {
+  const f = await fixture(t);
+  const phone = await f.connect();
+  const payload = JSON.stringify({ v: 1, entries: [] });
+  f.ui.setWidget('plain-english', ['▸ 2/4 Build it', '  Running tests'], { placement: 'aboveEditor', mirrorLines: [payload] });
+  const frame = await phone.next();
+  assert.deepEqual(frame.widgetLines, [payload]);
+  assert.equal(frame.widgetPlacement, 'aboveEditor');
+  assert.deepEqual(f.terminalCalls.at(-1).slice(1, 3), ['plain-english', ['▸ 2/4 Build it', '  Running tests']]);
+  // The terminal strip can clear (the run ended) while the phone keeps the final payload.
+  f.ui.setWidget('plain-english', undefined, { mirrorLines: [payload] });
+  assert.deepEqual((await phone.next()).widgetLines, [payload]);
+  f.ui.setWidget('plain-english', undefined);
+  assert.equal((await phone.next()).widgetLines, undefined);
+  await phone.reader.cancel();
+});
