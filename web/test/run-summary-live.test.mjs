@@ -101,7 +101,7 @@ test("a finished run is one quiet line that opens inline, and a stale running ca
   assert.equal(f.label(), "1 step · interrupted");
 
   await f.remount({ toolsLive: true, messages: [message([bash("sleep 999", "running", { startedAt: NOW - 600_000 })])] });
-  assert.match(f.label(), /^Running command/, "a live run shows calm status, never raw bash script or interrupted");
+  assert.match(f.label(), /^Waiting 999s/, "a live run says what the command is doing, never raw bash script or interrupted");
   assert.ok(f.q("work-steps").querySelector('[data-testid="tool-row"]'));
 });
 

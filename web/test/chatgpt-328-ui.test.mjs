@@ -76,7 +76,7 @@ test('WorkFold shows calm live status with elapsed timer and collapses inline on
       toolsLive: true,
     }));
   });
-  assert.match(host.querySelector('[data-testid="turn-work-title"]').textContent, /Running command/);
+  assert.match(host.querySelector('[data-testid="turn-work-title"]').textContent, /Type-checking the code/, "a live shell step says what it is doing");
   assert.ok(host.querySelector('[data-testid="work-group-elapsed"]')?.textContent?.includes('14s'), 'live elapsed timer renders beside title');
   assert.equal(host.querySelector('[data-testid="work-steps"]') !== null, true, 'live steps open fluidly inline');
 

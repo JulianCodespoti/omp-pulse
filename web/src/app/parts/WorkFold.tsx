@@ -47,7 +47,7 @@ import { countLines, firstErrorLine } from "./tool-summary";
 import { LiveTail } from "./tools/BashOutput";
 import { parseBashOutput } from "./tools/bash-output";
 import { commandFromArgs, toolFace, toolKind } from "./tools/describe";
-import { actionText, describeShell, intentFromThought, presentTense, shellKind, shellSummary, type ShellAction, type ShellActionKind } from "./tools/shell-describe";
+import { actionText, describeShell, presentTense, shellKind, shellSummary, type ShellAction, type ShellActionKind } from "./tools/shell-describe";
 import { PluginBackButton, PluginCard, ToolCardsSuppressed, usePluginClaims } from "../plugins/PluginCard";
 import { PluginFlowCards } from "../plugins/PluginFlowCards";
 import { usePluginKey } from "../plugins/use-plugin-host";
@@ -101,17 +101,12 @@ const SHELL_ACTION_ICON: Record<ShellActionKind, LucideIcon> = {
   run: TerminalIcon,
 };
 
-/** Inside an opened shell step: its reasoning, then each thing the command did, before the raw command and output. */
-function ShellStepAccount({ why, actions, title }: { why: string; actions: readonly ShellAction[]; title: boolean }) {
+/** Inside an opened shell step: each thing the command did, before the raw command and output. */
+function ShellStepAccount({ actions, title }: { actions: readonly ShellAction[]; title: boolean }) {
   const list = actions.length > 1 || (title && actions.length === 1);
-  if (!why && !list) return null;
+  if (!list) return null;
   return (
     <div className="mb-2 flex min-w-0 flex-col gap-1.5 pl-[22px]" data-testid="shell-step-account">
-      {why ? (
-        <div className={THOUGHT_TEXT} data-testid="shell-step-why">
-          <MessageResponse>{why}</MessageResponse>
-        </div>
-      ) : null}
       {list ? (
         <ul className="flex min-w-0 flex-col gap-1" data-testid="shell-step-actions">
           {actions.map((action, index) => {
@@ -126,6 +121,64 @@ function ShellStepAccount({ why, actions, title }: { why: string; actions: reado
         </ul>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * Reasoning as Tern draws it: one step per paragraph on a thin rail, the first by a brain and
+ * the rest by a dot, each folded to one line. While it streams the newest step shows whole, so
+ * it only grows as it is written; `open` shows every step whole.
+ */
+export function thoughtSteps(text: string): string[] {
+  const out: string[] = [];
+  let heading = "";
+  for (const raw of text.split(/\n\s*\n/)) {
+    let para = raw.replace(/\s+/g, " ").trim();
+    if (!para) continue;
+    // A paragraph that is one bold run titles the paragraph after it.
+    const bold = para.match(/^\*\*([^*]+)\*\*$/);
+    if (bold) { heading = heading ? `${heading} ${bold[1]}` : bold[1]!; continue; }
+    para = para.replace(/^Still ([a-z])/, (_, c: string) => c.toUpperCase());
+    para = para.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
+    const step = heading ? `${heading}. ${para}` : para;
+    heading = "";
+    if (out.at(-1) !== step) out.push(step);
+  }
+  if (heading) out.push(heading);
+  return out;
+}
+
+function ThoughtRail({ text, live = false, open = false, trailing }: { text: string; live?: boolean; open?: boolean; trailing?: ReactNode }) {
+  const steps = thoughtSteps(text);
+  if (!steps.length) return null;
+  return (
+    <span className="flex min-w-0 flex-col" data-testid="thought-rail">
+      {steps.map((step, index) => {
+        const whole = open || (live && index === steps.length - 1);
+        const last = index === steps.length - 1;
+        return (
+          <span key={index} className="relative flex min-w-0 items-start gap-2">
+            <span aria-hidden className="relative grid h-[22px] w-3.5 shrink-0 place-items-center text-tertiary">
+              {index === 0 ? (
+                <BrainIcon className={cn("size-3.5", live && "animate-pulse")} />
+              ) : (
+                <span className={cn("rounded-full", whole ? "size-[7px] bg-muted-foreground/60" : "size-[5px] bg-tertiary/70")} />
+              )}
+            </span>
+            {!last ? <span aria-hidden className="absolute bottom-[-7px] left-[7px] top-[15px] w-px bg-tertiary/35" /> : null}
+            <span
+              className={cn(
+                "min-w-0 flex-1 text-[13px] italic leading-[22px] text-muted-foreground/75",
+                whole ? "break-words [overflow-wrap:anywhere]" : "truncate",
+              )}
+            >
+              {step}
+            </span>
+            {index === 0 && trailing ? <span className="flex h-[22px] shrink-0 items-center">{trailing}</span> : null}
+          </span>
+        );
+      })}
+    </span>
   );
 }
 
@@ -284,10 +337,10 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
   const raw = part.output ?? "";
   const hasIntent = !!(part.intent?.trim() && state === part.state);
   const cmdLine = useMemo(() => (kind === "bash" ? commandPreview(part) : ""), [kind, part]);
-  // A shell step reads as what it was for (its intent, or the reasoning before it) over what it did.
+  // A shell step reads as what it did, in words ("Read app.ts lines 10–40"), not as the program it ran.
   const actions = useMemo(() => (kind === "bash" ? describeShell(commandFromArgs(part.args)) : []), [kind, part.args]);
   const actionLine = useMemo(() => shellSummary(actions), [actions]);
-  const title = hasIntent ? face.label : step.title ?? "";
+  const title = hasIntent ? face.label : "";
   const readable = kind === "bash" && !!(title || actionLine);
 
   // Stream the 4-line faded output tail while this tool is the active live tail step.
@@ -507,7 +560,7 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
           data-testid="work-step-detail"
         >
           {kind === "bash" ? (
-            <ShellStepAccount why={thinkingVisible(step)} actions={actions} title={!!title} />
+            <ShellStepAccount actions={actions} title={!!title} />
           ) : null}
           <ToolDetail
             part={part}
@@ -525,10 +578,6 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
 /** A command's first line without the `cd somewhere &&` that starts most agent commands. */
 function shellPreview(line: string): string {
   return line.replace(/^\s*cd\s+(?:"[^"]*"|'[^']*'|[^\s;&|]+)\s*(?:&&|;)\s*/, "") || line;
-}
-
-function thinkingVisible(step: WorkToolStep): string {
-  return step.why && !step.why.redacted ? step.why.text.trim() : "";
 }
 
 /** One thought step inside a work fold: streams unobstructed in full while active/latest live, folds to "Thought for Xs" when settled. */
@@ -566,28 +615,11 @@ const WorkThoughtStepRow = memo(function WorkThoughtStepRow({
         </div>
       );
     }
+    // Tern: the newest step of a streaming thought shows whole, the earlier ones one line each.
     return (
-      <div className="sf-work-now min-w-0 py-1" data-now={isNow ? "true" : undefined}>
-        {showEyebrow ? (
-          <div
-            aria-hidden
-            data-testid="thought-eyebrow"
-            className="mb-0.5 flex h-6 items-center gap-2 text-[12px] italic text-tertiary"
-          >
-            <BrainIcon className="size-3.5 shrink-0" />
-            <span>Thinking</span>
-          </div>
-        ) : null}
-        <div
-          // Streaming reasoning shows its newest lines only; the whole of it opens from the step.
-          className="flex max-h-[4.9em] min-w-0 flex-col justify-end overflow-hidden pl-[22px] text-[12.5px] leading-[1.55] [mask-image:linear-gradient(to_bottom,transparent,black_1.4em)]"
-          data-testid="thought"
-          data-live="true"
-          data-kind="thought"
-        >
-          <div aria-live="off" className={THOUGHT_TEXT} data-testid="thought-text">
-            <MessageResponse isAnimating={streaming}>{text}</MessageResponse>
-          </div>
+      <div className="sf-work-now min-w-0" data-now={isNow ? "true" : undefined} data-testid="thought" data-live="true" data-kind="thought">
+        <div aria-live="off" data-testid="thought-text">
+          <ThoughtRail text={text} live />
         </div>
       </div>
     );
@@ -595,9 +627,9 @@ const WorkThoughtStepRow = memo(function WorkThoughtStepRow({
 
   if (thinking === "hidden" || (!text && !step.thought.redacted)) return null;
 
-  // What the reasoning was about beats "Thought for 5s"; the time moves to the right.
-  const gist = step.thought.redacted ? null : intentFromThought(text);
-  const label = gist ?? thoughtStepLabel(step);
+  const took = step.ms !== undefined && step.ms >= 1000
+    ? <span className="font-mono text-meta tabular-nums text-tertiary" data-testid="thought-duration">{spokenDuration(step.ms)}</span>
+    : null;
   return (
     <div
       className={cn("flex min-w-0 flex-col", open && "sf-work-open")}
@@ -611,28 +643,20 @@ const WorkThoughtStepRow = memo(function WorkThoughtStepRow({
         aria-expanded={step.thought.redacted ? undefined : open}
         onClick={onToggle}
         data-testid="thought-toggle"
-        className="relative flex min-h-8 w-full min-w-0 items-center gap-2 rounded-lg py-0.5 text-left text-[13.5px] leading-5 text-muted-foreground outline-none transition-colors duration-[var(--dur-fast)] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        className="relative flex w-full min-w-0 rounded-lg py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <BrainIcon aria-hidden className="size-3.5 shrink-0 text-tertiary" />
-        <span className="min-w-0 flex-1 truncate">{label}</span>
-        {gist && step.ms !== undefined && step.ms >= 1000 ? (
-          <span className="shrink-0 font-mono text-meta tabular-nums text-tertiary" data-testid="thought-duration">{spokenDuration(step.ms)}</span>
-        ) : null}
-        {step.thought.redacted ? null : (
-          <ChevronRightIcon
-            aria-hidden
-            className={cn(
-              "size-3.5 shrink-0 text-tertiary transition-transform duration-[var(--dur-disclosure)] motion-reduce:transition-none",
-              open && "rotate-90",
-            )}
-          />
+        {step.thought.redacted ? (
+          <span className="flex min-h-[22px] min-w-0 items-center gap-2 text-[13px] italic text-tertiary">
+            <BrainIcon aria-hidden className="size-3.5 shrink-0" />
+            <span className="truncate">{thoughtStepLabel(step)}</span>
+          </span>
+        ) : (
+          // Each paragraph one line on a rail; a tap shows every paragraph whole.
+          <span className="min-w-0 flex-1" data-testid={open ? "thought-text" : undefined}>
+            <ThoughtRail text={text} open={open} trailing={took} />
+          </span>
         )}
       </button>
-      <FluidCollapse open={!step.thought.redacted && open}>
-        <div className={cn(THOUGHT_TEXT, "pb-2 pl-[22px]")} data-testid="thought-text">
-          <MessageResponse>{text}</MessageResponse>
-        </div>
-      </FluidCollapse>
     </div>
   );
 });
