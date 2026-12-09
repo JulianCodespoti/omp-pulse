@@ -850,7 +850,14 @@ fn maybe_push_needs_input(push: &Arc<Push>, session: &str, event: &serde_json::V
         return;
     }
     let body = ui_dialog::question_text(event).unwrap_or_else(|| "agent needs your input".into());
-    push::maybe_push_needs_input_with_req_id(push, session, &body, extension_req_id(event));
+    let quick_actions = ui_dialog::quick_actions(event);
+    push::maybe_push_needs_input_with_actions(
+        push,
+        session,
+        &body,
+        extension_req_id(event),
+        quick_actions,
+    );
 }
 
 /// The one notification for a turn that was cut off. It goes out as
@@ -1131,22 +1138,32 @@ fn handle_child_event(
             if roster_changed && let Some(fields) = event.as_object_mut() {
                 fields.remove("activeAgents");
             }
-            clip_tool_update(&mut event);
             let authority = state.session_states.current(&session);
-            let wire = trim_for_wire(&event);
-            let envelope = EventEnvelope {
-                kind: "event",
-                event: wire.as_ref().unwrap_or(&event),
-                session_state: authority.as_ref(),
-                now: authority.as_ref().map(|state| state.legacy_now()),
-                at: omp_pulse::authority::activity::now_ms(),
-            };
-            let frame = Arc::<str>::from(
-                serde_json::to_string(&envelope).expect("event envelope serializes"),
-            );
-            let mut out = delta.encode_event(hub, &session, frame, &event);
-            delta.stamp_delta_authority(&session, &mut out, authority.as_ref());
-            hub.broadcast_frame(&session, out);
+            // Skip O(N^2) wire serialization and delta work on the single router
+            // task when nobody is attached to this session; authority, activity,
+            // turn journal, listing refresh and push notifications still run below.
+            if hub.client_count(&session) > 0 {
+                clip_tool_update(&mut event);
+                let wire = trim_for_wire(&event);
+                let envelope = EventEnvelope {
+                    kind: "event",
+                    event: wire.as_ref().unwrap_or(&event),
+                    session_state: authority.as_ref(),
+                    now: authority.as_ref().map(|state| state.legacy_now()),
+                    at: omp_pulse::authority::activity::now_ms(),
+                };
+                let frame = Arc::<str>::from(
+                    serde_json::to_string(&envelope).expect("event envelope serializes"),
+                );
+                let mut out = delta.encode_event(hub, &session, frame, &event);
+                delta.stamp_delta_authority(&session, &mut out, authority.as_ref());
+                hub.broadcast_frame(&session, out);
+            } else if matches!(
+                event.get("type").and_then(|t| t.as_str()),
+                Some("agent_end" | "message_end" | "session_settled")
+            ) {
+                delta.reset_session(&session);
+            }
             omp_pulse::authority::activity::observe(&session, &event);
             // The turn journal follows the authority's turn: a turn the
             // daemon's own child starts is in flight until the record goes
@@ -1226,6 +1243,13 @@ fn handle_child_event(
                             let body = push::take_assistant_text(&session)
                                 .unwrap_or_else(|| "agent finished".to_string());
                             tokio::spawn(async move {
+                                // Skip buzzing the phone for a desktop-owned turn if the user is
+                                // actively typing/mousing at the computer right now.
+                                if omp_pulse::omp::desktop::live_pid(&session).is_some()
+                                    && push::desktop_user_recently_active().await
+                                {
+                                    return;
+                                }
                                 push.notify(&session, &title, &body, push::KIND_AGENT_END)
                                     .await;
                             });

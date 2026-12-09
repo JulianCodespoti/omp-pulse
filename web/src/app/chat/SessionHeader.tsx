@@ -2,6 +2,7 @@ import {
   CopyIcon,
   EllipsisVerticalIcon,
   GaugeIcon,
+  GlobeIcon,
   LayoutGridIcon,
   MenuIcon,
   MonitorIcon,
@@ -48,6 +49,15 @@ import { ContextMeter, formatTokens } from "../ui/ContextMeter";
 
 /** Models whose window was already requested this run: one catalogue call each. */
 const askedWindows = new Set<string>();
+let askedWindowsToken: string | null = null;
+
+function syncAskedWindowsScope(): void {
+  const token = readPairingToken() ?? "";
+  if (askedWindowsToken !== null && askedWindowsToken !== token) {
+    askedWindows.clear();
+  }
+  askedWindowsToken = token;
+}
 
 export interface SessionHeaderProps {
   sessionPath: string | null;
@@ -68,6 +78,10 @@ export interface SessionHeaderProps {
   onCloseOnComputer?: () => void;
   closeOnComputerDisabled?: boolean;
   onReload: () => void;
+  /** Open the zero-cost Context Breakdown & Clear sheet. */
+  onOpenContext?: () => void;
+  /** Open the authenticated localhost dev-server preview sheet. */
+  onOpenPreview?: () => void;
   /** Model label for the sheet's Model row ("Opus 5.5 · high"); empty while unknown. */
   modelLabel?: string;
   /** Context window fill, 0-100; null while unknown. */
@@ -108,6 +122,8 @@ export function SessionHeader({
   onCloseOnComputer,
   closeOnComputerDisabled,
   onReload,
+  onOpenContext,
+  onOpenPreview,
   modelLabel = "",
   contextPercent = null,
   contextTokens,
@@ -181,6 +197,7 @@ export function SessionHeader({
   const windowKnown = useStoreValue(store, (state) => state.sessionModel?.contextWindow !== undefined || contextWindowFor(state.sessionModel?.model) !== undefined);
   const modelName = useStoreValue(store, (state) => state.sessionModel?.model);
   useEffect(() => {
+    syncAskedWindowsScope();
     if (!sessionPath || !modelName || windowKnown || connection !== "open" || askedWindows.has(modelName)) return;
     askedWindows.add(modelName);
     const path = sessionPath;
@@ -378,6 +395,12 @@ export function SessionHeader({
               {onCloseOnComputer ? <DropdownMenuChoice data-testid="session-close-on-computer" disabled={closeOnComputerDisabled} onClick={onCloseOnComputer} icon={<MonitorOffIcon />} title="Close on computer" /> : null}
               <DropdownMenuChoice data-testid="session-copy-path" disabled={!sessionPath} onClick={copyPath} icon={<CopyIcon />} title="Copy path" />
               <DropdownMenuChoice data-testid="session-share" disabled={!sessionPath} onClick={() => void shareConversation(store.getState().messages, title || "Conversation")} icon={<Share2Icon />} title="Share conversation" />
+              {onOpenContext ? (
+                <DropdownMenuChoice data-testid="session-context" onClick={onOpenContext} icon={<GaugeIcon />} title="Context breakdown…" />
+              ) : null}
+              {onOpenPreview ? (
+                <DropdownMenuChoice data-testid="session-preview" onClick={onOpenPreview} icon={<GlobeIcon />} title="Preview localhost…" />
+              ) : null}
               <DropdownMenuChoice data-testid="session-reload" onClick={onReload} icon={<RefreshCwIcon />} title="Reload" />
               <PluginMenuItems variant="dropdown" views={pluginMenu.views} onAction={pluginMenu.onAction} onClose={() => setActionsOpen(false)} />
             </DropdownMenuContent>

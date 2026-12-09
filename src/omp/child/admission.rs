@@ -53,6 +53,14 @@ impl ChildManager {
         // admission. Other admissions see it while logical effects run.
         if let Some((path, child)) = victim {
             self.finish_eviction(&path, &child);
+            // Wait briefly for the evicted child's monitor task to reap it and
+            // refund its physical slot; otherwise `try_reserve_slot` immediately
+            // sees `occupied == cap` and refuses with spurious `agents_busy`.
+            if let Some(physical) = &child.physical {
+                let _ =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), physical.wait_reaped())
+                        .await;
+            }
         }
         let reserved = {
             let _admission = lock_poisoned(&self.admission);

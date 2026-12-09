@@ -353,6 +353,33 @@ export class AttachmentDraft {
     });
   }
 
+  /**
+   * Replaces an attached photo in place after client-side markup annotation.
+   * Keeps the attachment name and position, rebuilds the preview URL from the
+   * new base64 bytes, and persists the updated draft to IndexedDB.
+   */
+  replaceImage(index: number, data: string, mimeType: string): void {
+    if (this.disposed) return;
+    if (index < 0 || index >= this.snapshot.images.length) return;
+    const prev = this.snapshot.images[index];
+    if (!prev) return;
+    const images = [...this.snapshot.images];
+    images[index] = {
+      ...prev,
+      data,
+      mimeType,
+      previewUrl: `data:${mimeType};base64,${data}`,
+    };
+    this.revision++;
+    this.dirty = true;
+    this.update({ images });
+    if (prev.previewUrl.startsWith("blob:")) URL.revokeObjectURL(prev.previewUrl);
+    const generation = this.generation;
+    void this.persist().catch(error => {
+      if (generation === this.generation) this.setError(message(error));
+    });
+  }
+
   beginSend(cleanup: () => boolean) {
     this.start();
     if (this.disposed || this.snapshot.loading || this.snapshot.pending || this.lease || this.unsavedRecoveryText.length) return null;

@@ -16,8 +16,18 @@ import { toolKind, type ToolUiPart } from "./tools/describe";
 // Bounded LRU of hydrated full tool outputs so re-opening a chip costs 0 ms.
 const MAX_HYDRATED = 48;
 const hydratedOutputs = new Map<string, string>();
+let hydratedToken: string | null = null;
+
+function syncHydratedScope(): void {
+  const token = readPairingToken() ?? "";
+  if (hydratedToken !== null && hydratedToken !== token) {
+    hydratedOutputs.clear();
+  }
+  hydratedToken = token;
+}
 
 function rememberHydrated(key: string, output: string): void {
+  syncHydratedScope();
   hydratedOutputs.delete(key);
   hydratedOutputs.set(key, output);
   if (hydratedOutputs.size > MAX_HYDRATED) {
@@ -31,6 +41,7 @@ function rememberHydrated(key: string, output: string): void {
  * Returns the hydrated part (or the instant preview while loading / offline).
  */
 function useHydratedToolPart(part: ToolUiPart, sessionPath: string | null | undefined): { part: ToolUiPart; loading: boolean } {
+  syncHydratedScope();
   const key = part.outputTruncated && sessionPath ? `${sessionPath}\0${part.callId}` : null;
   const cached = key ? hydratedOutputs.get(key) : undefined;
   const [loaded, setLoaded] = useState<{ key: string; output: string } | null>(null);

@@ -147,6 +147,54 @@ pub(super) async fn busy(
     ok(json!({ "busy": state.busy, "version": state.version }))
 }
 
+#[cfg(not(test))]
+struct CachedOrigin {
+    at: Instant,
+    value: Option<String>,
+}
+
+/// Lazily refresh `httpsOrigin` in the background (at most once per 60s) when
+/// startup found no `tailscale serve` front door, so enabling `tailscale serve`
+/// after `omp-pulse` booted does not require restarting the daemon.
+#[cfg(not(test))]
+fn resolved_https_origin(state: &Arc<AppState>) -> Option<String> {
+    use std::sync::{LazyLock, Mutex};
+    static CACHE: LazyLock<Mutex<Option<CachedOrigin>>> = LazyLock::new(|| Mutex::new(None));
+    if let Some(ref origin) = state.https_origin {
+        return Some(origin.clone());
+    }
+    let mut guard = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    let stale = guard
+        .as_ref()
+        .is_none_or(|entry| entry.at.elapsed() > Duration::from_secs(60));
+    let cached = guard.as_ref().and_then(|entry| entry.value.clone());
+    if stale {
+        *guard = Some(CachedOrigin {
+            at: Instant::now(),
+            value: cached.clone(),
+        });
+        drop(guard);
+        let host = state.cfg.host.clone();
+        let port = state.cfg.port;
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || {
+                let detected = crate::cli::detect_front_door(&host, port);
+                let mut g = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+                *g = Some(CachedOrigin {
+                    at: Instant::now(),
+                    value: detected,
+                });
+            });
+        }
+    }
+    cached
+}
+
+#[cfg(test)]
+fn resolved_https_origin(state: &Arc<AppState>) -> Option<String> {
+    state.https_origin.clone()
+}
+
 /// The full `/api/status` body. Shared verbatim by `GET /api/diagnostics`
 /// (its `status` field must BE the status body, not a paraphrase), so the
 /// two endpoints can never drift apart.
@@ -169,10 +217,9 @@ fn status_json(state: &Arc<AppState>) -> Value {
         // secure context, so the microphone, service worker and Web Push are all
         // unavailable there — and the app used to say so with a HARDCODED tailnet
         // URL, which is wrong on every other machine. Published here so the phone
-        // can name the real address and offer it as a tap. Detected once per
-        // process: it shells out to `tailscale serve status --json` (~50ms), which
-        // must not run on every status poll.
-        "httpsOrigin": state.https_origin.clone(),
+        // can name the real address and offer it as a tap. Refreshed lazily in
+        // the background if tailscale serve was enabled after startup.
+        "httpsOrigin": resolved_https_origin(state),
         "sessionsRoot": state.cfg.sessions_root.to_string_lossy(),
         // WHICH omp this daemon actually spawns. `doctor` used to resolve the
         // binary itself, from a shell whose PATH differed from the service's, so

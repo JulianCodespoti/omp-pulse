@@ -114,10 +114,15 @@ async function fixture(t, configure = () => { }, loadSpeed) {
     return previousSetTimeout(callback, ms >= 250 ? 0 : ms, ...args);
   };
   const linked = async () => {
-    for (let turn = 0; turn < 2000; turn++) {
+    const deadline = Date.now() + 1000;
+    for (let turn = 0; turn < 2000 || Date.now() < deadline; turn++) {
       const socket = sockets.at(-1);
       if (socket && !socket.ended && socket.hello) return socket;
-      await new Promise((resolve) => setImmediate(resolve));
+      if (turn < 200) {
+        await new Promise((resolve) => setImmediate(resolve));
+      } else {
+        await new Promise((resolve) => previousSetTimeout(resolve, 1));
+      }
     }
     throw new Error('the owner never linked');
   };

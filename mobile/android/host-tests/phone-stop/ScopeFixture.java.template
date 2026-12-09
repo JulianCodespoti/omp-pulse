@@ -73,15 +73,23 @@ final class ScopeFixture {
 
     static final class NativeConfig {
         static String laptopUrl(Context ctx) { return laptopUrl; }
+        static String originOf(String url) {
+            if (url == null) return null;
+            int idx = url.indexOf("/app");
+            return idx > 0 ? url.substring(0, idx) : url;
+        }
         // EXACT_SERVER_URL
     }
 
     static final class TokenStore {
         private static final String KEY_TOKEN = "pairing_token";
         private static final String KEY_LAST_EVENT_ID = "last_event_id";
+        private static final String KEY_ORIGIN_PREFIX = "pairing_token_origin_";
         public static final String SCOPE_PHONE = "phone";
         public static final String SCOPE_LAPTOP = "laptop";
         private static SharedPreferences prefs(Context ctx) { return new SharedPreferences(); }
+        private static String seal(String plaintext) { return plaintext; }
+        private static String readDecrypted(Context ctx, String prefKey) { return prefs(ctx).getString(prefKey, null); }
         // EXACT_TOKEN_STORE
     }
 

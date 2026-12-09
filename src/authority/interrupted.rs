@@ -195,20 +195,53 @@ impl TurnJournal {
     }
 
     /// Write-then-rename, so a kill mid-write leaves the previous journal.
-    /// A failed write is logged and the in-memory state stands.
+    /// A failed write is logged and the in-memory state stands. When called
+    /// from the daemon's tokio runtime (e.g. `router_task`), disk I/O runs on
+    /// the blocking pool behind a serializer mutex so it never stalls streaming
+    /// frames or reorders writes.
     fn persist(&self, journal: &Journal) {
         let Some(path) = self.path.as_deref() else {
             return;
         };
-        let result = (|| -> std::io::Result<()> {
-            let bytes = serde_json::to_vec(journal).map_err(std::io::Error::other)?;
-            let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
-            let mut file = std::fs::File::create(&temporary)?;
-            file.write_all(&bytes)?;
-            drop(file);
-            std::fs::rename(&temporary, path)
-        })();
-        if let Err(e) = result {
+        let bytes = match serde_json::to_vec(journal) {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                warn!(error = %e, path = %path.display(), "turn journal serialize failed");
+                return;
+            }
+        };
+        let path = path.to_path_buf();
+        let seq = NEXT_PERSIST_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn_blocking(move || write_journal_atomic(&path, &bytes, seq));
+        } else {
+            write_journal_atomic(&path, &bytes, seq);
+        }
+    }
+}
+
+static NEXT_PERSIST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn write_journal_atomic(path: &Path, bytes: &[u8], seq: u64) {
+    static WRITE_STATE: std::sync::LazyLock<Mutex<HashMap<PathBuf, u64>>> =
+        std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+    let mut state = WRITE_STATE.lock().unwrap_or_else(|p| p.into_inner());
+    // Never let an older queued blocking write overwrite a newer snapshot.
+    if state.get(path).is_some_and(|&written| seq < written) {
+        return;
+    }
+    let temporary = path.with_extension(format!("tmp-{}", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&temporary)?;
+        file.write_all(bytes)?;
+        drop(file);
+        std::fs::rename(&temporary, path)
+    })();
+    match result {
+        Ok(()) => {
+            state.insert(path.to_path_buf(), seq);
+        }
+        Err(e) => {
             warn!(error = %e, path = %path.display(), "turn journal write failed");
         }
     }

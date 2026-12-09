@@ -7,7 +7,10 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.net.ConnectivityManager;
+import android.net.LinkProperties;
 import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -23,9 +26,13 @@ import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -98,10 +105,20 @@ public class NotifyService extends Service {
     private int latestStartId;
 
     private ConnectivityManager.NetworkCallback networkCallback;
+    private ConnectivityManager.NetworkCallback underlayCallback;
     // The default network the stream last moved to; written only by the
     // connectivity callback thread after registration.
     private volatile Network defaultNetwork;
+    // The non-VPN underlay network (Wi-Fi / cellular) so Tailscale handoffs
+    // where tun0 stays default still trigger immediate reconnects.
+    private volatile Network underlayNetwork;
+    private volatile String underlayFingerprint;
     private BroadcastReceiver screenReceiver;
+
+    // Background SSE listeners for paired computers other than the active one,
+    // keyed by origin. Capped so large histories never fan out unbounded sockets.
+    private static final int MAX_SECONDARY_STREAMS = 4;
+    private final Map<String, SecondaryStream> secondaryStreams = new ConcurrentHashMap<>();
 
 
     @Override public void onCreate() {
@@ -137,6 +154,7 @@ public class NotifyService extends Service {
             // A start with no new token still means a different computer or pairing now.
             reconnectNow("scope-changed");
         }
+        syncSecondaryStreams();
         return START_STICKY;
     }
 
@@ -145,6 +163,7 @@ public class NotifyService extends Service {
         sAlive = false;
         sConnected = false;
         unregisterNetworkAndScreenListeners();
+        stopSecondaryStreams();
         closeCurrentConn();
         if (sseThread != null) {
             sseThread.interrupt();
@@ -527,6 +546,7 @@ public class NotifyService extends Service {
                             defaultNetwork = network;
                             NativeOutbox.wake();
                             reconnectNow("default-network-changed");
+                            reconnectSecondaryStreams("default-network-changed");
                         }
                         // For a default-network callback this means the network
                         // stopped being the default; a later onAvailable names
@@ -535,9 +555,50 @@ public class NotifyService extends Service {
                             if (!network.equals(defaultNetwork)) return;
                             defaultNetwork = null;
                             reconnectNow("default-network-lost");
+                            reconnectSecondaryStreams("default-network-lost");
                         }
                     };
                     cm.registerDefaultNetworkCallback(networkCallback);
+
+                    // Tailscale keeps tun0 as the default network across Wi-Fi <-> 5G
+                    // handoffs, so registerDefaultNetworkCallback stays silent while
+                    // every TCP stream over the tunnel black-holes until the 60s timeout.
+                    // Track the non-VPN underlay network so handoffs reconnect at once.
+                    NetworkRequest underlayReq = new NetworkRequest.Builder()
+                            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                            .build();
+                    underlayCallback = new ConnectivityManager.NetworkCallback() {
+                        @Override public void onAvailable(Network network) {
+                            Network prev = underlayNetwork;
+                            underlayNetwork = network;
+                            if (prev == null || prev.equals(network)) return;
+                            // Only nudge on underlay handoffs while a VPN is default;
+                            // non-VPN switches already trigger defaultNetworkCallback.
+                            Network active = defaultNetwork;
+                            NetworkCapabilities caps = active != null ? cm.getNetworkCapabilities(active) : null;
+                            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                                NativeOutbox.wake();
+                                reconnectNow("underlay-network-changed");
+                                reconnectSecondaryStreams("underlay-network-changed");
+                            }
+                        }
+                        @Override public void onLinkPropertiesChanged(Network network, LinkProperties lp) {
+                            if (!network.equals(underlayNetwork) || lp == null) return;
+                            String fp = lp.getInterfaceName() + "|" + lp.getLinkAddresses().size();
+                            String prev = underlayFingerprint;
+                            underlayFingerprint = fp;
+                            if (prev == null || prev.equals(fp)) return;
+                            Network active = defaultNetwork;
+                            NetworkCapabilities caps = active != null ? cm.getNetworkCapabilities(active) : null;
+                            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                                NativeOutbox.wake();
+                                reconnectNow("underlay-link-changed");
+                                reconnectSecondaryStreams("underlay-link-changed");
+                            }
+                        }
+                    };
+                    cm.registerNetworkCallback(underlayReq, underlayCallback);
                 }
             } catch (Throwable e) { Log.d(TAG, "network callback registration failed", e); }
         }
@@ -546,8 +607,9 @@ public class NotifyService extends Service {
         try {
             screenReceiver = new BroadcastReceiver() {
                 @Override public void onReceive(Context c, Intent intent) {
-                    if (Intent.ACTION_SCREEN_ON.equals(intent.getAction()) && !isStreamFresh()) {
-                        reconnectNow("screen-on");
+                    if (Intent.ACTION_SCREEN_ON.equals(intent.getAction())) {
+                        if (!isStreamFresh()) reconnectNow("screen-on");
+                        reconnectSecondaryStreams("screen-on");
                     }
                 }
             };
@@ -580,9 +642,261 @@ public class NotifyService extends Service {
             } catch (Throwable ignore) {}
             networkCallback = null;
         }
+        if (underlayCallback != null) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) cm.unregisterNetworkCallback(underlayCallback);
+            } catch (Throwable ignore) {}
+            underlayCallback = null;
+        }
+        underlayNetwork = null;
+        underlayFingerprint = null;
         if (screenReceiver != null) {
             try { unregisterReceiver(screenReceiver); } catch (Throwable ignore) {}
             screenReceiver = null;
+        }
+    }
+
+    // ---- multi-computer background streams ----
+
+    /**
+     * Keep a lightweight SSE stream open for every other paired computer in
+     * {@link NativeConfig#computers(Context)} so notifications arrive from all
+     * machines without having to switch into each one first.
+     */
+    private void syncSecondaryStreams() {
+        NotifyScope primary = currentScope();
+        String primaryOrigin = primary != null ? primary.origin() : null;
+        List<String> urls = NativeConfig.computers(this);
+        Set<String> desired = new HashSet<>();
+
+        for (String url : urls) {
+            if (desired.size() >= MAX_SECONDARY_STREAMS) break;
+            String origin = NativeConfig.originOf(url);
+            if (origin == null || origin.equals(primaryOrigin)) continue;
+            String token = TokenStore.getTokenForOrigin(this, origin);
+            if (token == null || token.isEmpty()) continue;
+            NotifyScope scope = NotifyScope.of(url, token);
+            if (scope == null) continue;
+            desired.add(origin);
+            SecondaryStream existing = secondaryStreams.get(origin);
+            if (existing != null && existing.scope.equals(scope) && existing.isAlive()) continue;
+            if (existing != null) existing.stop();
+            SecondaryStream stream = new SecondaryStream(scope);
+            secondaryStreams.put(origin, stream);
+            stream.start();
+        }
+
+        for (Map.Entry<String, SecondaryStream> entry : secondaryStreams.entrySet()) {
+            if (!desired.contains(entry.getKey())) {
+                SecondaryStream removed = secondaryStreams.remove(entry.getKey());
+                if (removed != null) removed.stop();
+            }
+        }
+    }
+
+    private void stopSecondaryStreams() {
+        for (SecondaryStream stream : secondaryStreams.values()) {
+            stream.stop();
+        }
+        secondaryStreams.clear();
+    }
+
+    private void reconnectSecondaryStreams(String reason) {
+        for (SecondaryStream stream : secondaryStreams.values()) {
+            stream.reconnect(reason);
+        }
+    }
+
+    private static String shortHostLabel(String origin) {
+        try {
+            String host = URI.create(origin).getHost();
+            if (host == null || host.isEmpty()) return origin;
+            int dot = host.indexOf('.');
+            return dot > 0 ? host.substring(0, dot) : host;
+        } catch (Throwable ignored) {
+            return origin;
+        }
+    }
+
+    private final class SecondaryStream {
+        final NotifyScope scope;
+        final String hostLabel;
+        private final AtomicBoolean running = new AtomicBoolean(true);
+        private volatile Thread thread;
+        private volatile HttpURLConnection conn;
+        private volatile long lastEventAt = 0L;
+
+        SecondaryStream(NotifyScope scope) {
+            this.scope = scope;
+            this.hostLabel = shortHostLabel(scope.origin());
+        }
+
+        void start() {
+            Thread t = new Thread(this::loop, "omp-sse-" + hostLabel);
+            t.setDaemon(true);
+            thread = t;
+            t.start();
+        }
+
+        boolean isAlive() {
+            Thread t = thread;
+            return running.get() && t != null && t.isAlive();
+        }
+
+        void reconnect(String reason) {
+            if ("screen-on".equals(reason)
+                    && conn != null
+                    && SystemClock.elapsedRealtime() - lastEventAt < SCREEN_ON_FRESH_MS) {
+                return;
+            }
+            closeConn();
+            Thread t = thread;
+            if (t != null) t.interrupt();
+        }
+
+        void stop() {
+            running.set(false);
+            closeConn();
+            Thread t = thread;
+            if (t != null) t.interrupt();
+        }
+
+        private void closeConn() {
+            HttpURLConnection c = conn;
+            if (c != null) {
+                try { c.disconnect(); } catch (Throwable ignore) {}
+                conn = null;
+            }
+        }
+
+        private void loop() {
+            NotifyReconnectBackoff backoff = new NotifyReconnectBackoff();
+            NotifyStreamSession.Host host = new NotifyStreamSession.Host() {
+                @Override public boolean current(NotifyScope s) {
+                    return shouldRun.get() && running.get() && !s.equals(currentScope());
+                }
+                @Override public void post(NotifyScope s, JSONObject payload) {
+                    try {
+                        JSONObject copy = new JSONObject(payload.toString());
+                        String title = copy.optString("title", "omp-pulse");
+                        String prefix = "[" + hostLabel + "] ";
+                        if (!title.startsWith(prefix)) copy.put("title", prefix + title);
+                        // Namespace tag by origin so identical session paths on two machines never collide.
+                        String tag = copy.optString("tag", "");
+                        if (!tag.isEmpty()) copy.put("tag", hostLabel + ":" + tag);
+                        NotificationHelper.postFromPayload(NotifyService.this, copy, s);
+                    } catch (Throwable e) {
+                        Log.w(TAG, "secondary notify post failed", e);
+                    }
+                }
+                @Override public void cancel(NotifyScope s, String daemonId, String notificationId) {
+                    NotificationHelper.cancelInboxNotification(NotifyService.this, s.key(), notificationId);
+                }
+                @Override public void progress(NotifyScope s, JSONObject payload) {
+                    // Omit ongoing progress bars for inactive machines to avoid shade clutter.
+                }
+                @Override public void rejected(String event, Throwable error) {
+                    Log.w(TAG, "secondary notify event failed (" + hostLabel + "): " + event, error);
+                }
+            };
+
+            while (shouldRun.get() && running.get()) {
+                Thread.interrupted();
+                if (scope.equals(currentScope())) break;
+                HttpURLConnection c = null;
+                try {
+                    NotifyStreamSession session = new NotifyStreamSession(scope, NotifyInbox.store(NotifyService.this), host);
+                    URL url = new URL(scope.apiBase() + STREAM_PATH);
+                    c = (HttpURLConnection) url.openConnection();
+                    conn = c;
+                    c.setRequestMethod("GET");
+                    c.setRequestProperty("Accept", "text/event-stream");
+                    c.setRequestProperty("Cache-Control", "no-cache");
+                    c.setInstanceFollowRedirects(false);
+                    c.setRequestProperty("Authorization", "Bearer " + scope.token());
+                    String cursor = session.cursor();
+                    if (cursor != null && !cursor.isEmpty()) c.setRequestProperty("Last-Event-ID", cursor);
+                    c.setConnectTimeout(15_000);
+                    c.setReadTimeout(PING_TIMEOUT_MS);
+                    c.setUseCaches(false);
+                    c.setRequestProperty("X-Requested-With", "omp-pulse-android");
+                    int code = c.getResponseCode();
+                    if (code == 401 || code == 403) {
+                        // Pairing on this secondary computer was revoked; stop retrying until re-paired.
+                        Log.w(TAG, "secondary stream auth rejected (" + hostLabel + ") http=" + code);
+                        break;
+                    }
+                    if (code != 200) {
+                        try { InputStream es = c.getErrorStream(); if (es != null) es.close(); } catch (Throwable ignore) {}
+                        sleepQuiet(backoff.delayMs());
+                        backoff.recordFailure();
+                        continue;
+                    }
+                    lastEventAt = SystemClock.elapsedRealtime();
+                    backoff.streamOpened(lastEventAt);
+                    NotifyInbox.flushAsync(NotifyService.this, scope);
+                    try (InputStream is = c.getInputStream();
+                         BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                        parseSecondarySse(br, backoff, session);
+                    }
+                    if (!shouldRun.get() || !running.get()) break;
+                    sleepQuiet(backoff.delayMs());
+                    backoff.recordFailure();
+                } catch (InterruptedException ie) {
+                    if (!shouldRun.get() || !running.get()) break;
+                    Thread.interrupted();
+                } catch (Throwable e) {
+                    if (!shouldRun.get() || !running.get()) break;
+                    if (Thread.interrupted()) continue;
+                    sleepQuiet(backoff.delayMs());
+                    backoff.recordFailure();
+                } finally {
+                    if (c != null) {
+                        try { c.disconnect(); } catch (Throwable ignore) {}
+                        if (conn == c) conn = null;
+                    }
+                }
+            }
+        }
+
+        private void parseSecondarySse(BufferedReader br, NotifyReconnectBackoff backoff, NotifyStreamSession session) throws Exception {
+            String line;
+            String curId = null;
+            String curEvent = null;
+            StringBuilder curData = new StringBuilder();
+            while (shouldRun.get() && running.get() && (line = br.readLine()) != null) {
+                if (line.isEmpty()) {
+                    lastEventAt = SystemClock.elapsedRealtime();
+                    if (curData.length() > 0) {
+                        String data = curData.toString();
+                        if (data.endsWith("\n")) data = data.substring(0, data.length() - 1);
+                        if (session.accept(curId, curEvent, data)) {
+                            backoff.observedLiveness(lastEventAt);
+                        }
+                        if (session.stale()) throw new InterruptedException("secondary scope changed");
+                    }
+                    curId = null; curEvent = null; curData.setLength(0);
+                    continue;
+                }
+                if (line.startsWith(":")) {
+                    lastEventAt = SystemClock.elapsedRealtime();
+                    backoff.observedLiveness(lastEventAt);
+                    continue;
+                }
+                int colon = line.indexOf(':');
+                String field = colon == -1 ? line : line.substring(0, colon);
+                String value = colon == -1 ? "" : line.substring(colon + 1);
+                if (value.startsWith(" ")) value = value.substring(1);
+                if ("id".equals(field)) curId = value;
+                else if ("event".equals(field)) curEvent = value;
+                else if ("data".equals(field)) curData.append(value).append("\n");
+            }
+        }
+
+        private void sleepQuiet(long baseMs) {
+            long ms = baseMs + jitter.nextInt(1_000);
+            try { Thread.sleep(ms); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         }
     }
 

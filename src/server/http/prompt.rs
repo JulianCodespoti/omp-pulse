@@ -255,20 +255,25 @@ pub(super) async fn prompt(
     };
     let fingerprint = CommandLedger::fingerprint(&session, text, &images);
     let witness = CommandLedger::transcript_witness(&session, text, images.len());
-    if let Some(response) = prompt_admission_response(
-        state
-            .commands
-            .submit_witnessed(command_id, &session, &fingerprint, Some(&witness)),
-        raw,
-        &session,
-    ) {
+    // Single atomic persist (directly into `Dispatching`) offloaded from the
+    // 2-thread tokio worker pool so double-fsync never stalls HTTP/WS frames.
+    let submitted = {
+        let commands = Arc::clone(&state.commands);
+        let cmd_id = command_id.to_owned();
+        let sess = session.clone();
+        let fp = fingerprint;
+        let wit = witness;
+        match tokio::task::spawn_blocking(move || {
+            commands.submit_dispatching_witnessed(&cmd_id, &sess, &fp, Some(&wit))
+        })
+        .await
+        {
+            Ok(res) => res,
+            Err(e) => return err_status(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+        }
+    };
+    if let Some(response) = prompt_admission_response(submitted, raw, &session) {
         return response;
-    }
-    if let Err(e) = state
-        .commands
-        .update(command_id, ReceiptState::Dispatching, None, None)
-    {
-        return err_status(StatusCode::INTERNAL_SERVER_ERROR, &e);
     }
     // Everything past `dispatching` runs in a task the request does not own.
     // Routing awaits (stored-link attach, adoption, closing our child, the

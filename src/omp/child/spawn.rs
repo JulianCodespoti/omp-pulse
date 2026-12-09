@@ -759,7 +759,7 @@ impl ChildManager {
 
     /// cwd for a child: the session header's `cwd` if that directory still
     /// exists, else $HOME.
-    fn session_cwd(&self, session_path: &str) -> String {
+    pub(super) fn session_cwd(&self, session_path: &str) -> String {
         header_cwd(Path::new(session_path))
             .filter(|c| Path::new(c).exists())
             .unwrap_or_else(|| self.config.home.to_string_lossy().into_owned())

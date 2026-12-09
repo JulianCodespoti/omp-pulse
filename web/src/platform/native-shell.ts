@@ -1,11 +1,23 @@
+type NativeBridge = {
+  saveOrShareFile?: (name: string, mimeType: string, base64Data: string) => boolean;
+  takePendingShare?: () => string | null;
+  setLightSystemBars?: (light: boolean) => void;
+};
+
 type CapacitorWindow = Window & {
   Capacitor?: { isNativePlatform?: () => boolean };
+  OmpNative?: NativeBridge;
 };
+
+export interface PendingSharePayload {
+  text?: string;
+  files?: Array<{ name: string; mimeType: string; dataBase64: string }>;
+}
 
 /**
  * True inside the installed Android shell. Its WebView hands `<a download>`
  * blob:/data: URLs to a DownloadListener that silently fails, so saving a file
- * there has to go through the share sheet instead.
+ * there has to go through the native FileProvider share sheet instead.
  */
 export function isNativeShell(): boolean {
   if (typeof window === "undefined") return false;
@@ -13,8 +25,14 @@ export function isNativeShell(): boolean {
   return typeof cap?.isNativePlatform === "function" && cap.isNativePlatform() === true;
 }
 
+function hasNativeFileExport(): boolean {
+  if (typeof window === "undefined") return false;
+  return typeof (window as CapacitorWindow).OmpNative?.saveOrShareFile === "function";
+}
+
 /** Whether the share sheet accepts a file with this name and type. */
 export function canShareFile(name: string, type = ""): boolean {
+  if (hasNativeFileExport()) return true;
   if (typeof navigator === "undefined" || typeof navigator.share !== "function") return false;
   if (typeof navigator.canShare !== "function") return false;
   try {
@@ -30,6 +48,16 @@ export function fileSaveMode(name: string, type = ""): "download" | "share" | nu
   return canShareFile(name, type) ? "share" : null;
 }
 
+async function blobToBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
 /**
  * Save a file the way this platform can. `false` when it cannot (shell
  * without file sharing) or the person dismissed the share sheet.
@@ -37,6 +65,11 @@ export function fileSaveMode(name: string, type = ""): "download" | "share" | nu
 export async function saveBlob(blob: Blob, name: string): Promise<boolean> {
   const mode = fileSaveMode(name, blob.type);
   if (mode === "share") {
+    const nativeSave = (window as CapacitorWindow).OmpNative?.saveOrShareFile;
+    if (typeof nativeSave === "function") {
+      const base64 = await blobToBase64(blob);
+      return nativeSave(name, blob.type || "application/octet-stream", base64);
+    }
     try {
       await navigator.share({ files: [new File([blob], name, { type: blob.type })] });
       return true;
@@ -58,4 +91,26 @@ export async function saveBlob(blob: Blob, name: string): Promise<boolean> {
     URL.revokeObjectURL(url);
   }
   return true;
+}
+
+/** Consume any content shared into the Android app via ACTION_SEND. */
+export function takePendingShare(): PendingSharePayload | null {
+  if (typeof window === "undefined") return null;
+  const raw = (window as CapacitorWindow).OmpNative?.takePendingShare?.();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as PendingSharePayload;
+    if (!parsed || typeof parsed !== "object") return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/** Convert a base64-encoded shared file from Android into a browser File object. */
+export function base64ToFile(name: string, mimeType: string, dataBase64: string): File {
+  const binary = atob(dataBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new File([bytes], name || "shared", { type: mimeType || "application/octet-stream" });
 }

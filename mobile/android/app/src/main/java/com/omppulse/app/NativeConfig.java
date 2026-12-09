@@ -179,7 +179,9 @@ public final class NativeConfig {
                 .commit();
         String before = previous == null ? null : originOf(previous);
         boolean changed = before == null || !before.equals(originOf(normalized));
-        if (changed) TokenStore.clearScope(context, TokenStore.SCOPE_LAPTOP);
+        // Tokens are keyed per origin in TokenStore, so switching computers keeps
+        // every saved computer's credential intact for instant switches and
+        // background notifications across machines.
         return changed;
     }
 
@@ -217,9 +219,9 @@ public final class NativeConfig {
         if (active) {
             if (list.isEmpty()) edit.remove(KEY_LAPTOP_URL);
             else edit.putString(KEY_LAPTOP_URL, list.get(0));
-            TokenStore.clearScope(context, TokenStore.SCOPE_LAPTOP);
         }
         edit.commit();
+        TokenStore.clearOrigin(context, originOf(url));
         // What the phone kept for that computer's notification inbox (positions and
         // acknowledgements still owed) goes with it; the pairing may be made again from scratch.
         NotifyInbox.forgetOrigin(context, originOf(url));

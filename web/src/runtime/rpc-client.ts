@@ -639,15 +639,44 @@ export class DaemonApi {
   }
 
   // ── New session ──────────────────────────────────────────────────────
-  // POST /api/new  src/server/http.rs:2778 .route("/new", post(new_session))
-  //            handler src/server/http.rs:1539 ok(json!({ "ok": true, "sessionPath": session_path }))
-  async newSession(cwd: string): Promise<{ sessionPath: string }> {
-    const data = await this.fetchJson<{ ok: boolean; sessionPath?: string }>(
+  // POST /api/new  src/server/http.rs .route("/new", post(new_session))
+  async newSession(
+    cwd: string,
+    options?: { worktree?: boolean; worktreeBranch?: string },
+  ): Promise<{ sessionPath: string; cwd?: string; worktreeBranch?: string }> {
+    const payload: Record<string, unknown> = { cwd };
+    if (options?.worktree) payload.worktree = true;
+    if (options?.worktreeBranch) payload.worktreeBranch = options.worktreeBranch;
+    const data = await this.fetchJson<{
+      ok: boolean;
+      sessionPath?: string;
+      cwd?: string;
+      worktreeBranch?: string;
+    }>(
       "/api/new",
-      { method: "POST", body: JSON.stringify({ cwd }) },
+      { method: "POST", body: JSON.stringify(payload) },
     );
     if (!data.sessionPath) throw new Error("missing sessionPath");
-    return { sessionPath: data.sessionPath };
+    return {
+      sessionPath: data.sessionPath,
+      cwd: data.cwd,
+      worktreeBranch: data.worktreeBranch,
+    };
+  }
+
+  // ── Localhost preview proxy ──────────────────────────────────────────
+  async previewPorts(): Promise<number[]> {
+    const data = await this.fetchJson<{ ok: boolean; ports?: number[] }>("/api/preview/ports");
+    return Array.isArray(data.ports) ? data.ports.filter((p) => typeof p === "number") : [];
+  }
+
+  async createPreviewSession(port: number): Promise<{ url: string; port: number }> {
+    const data = await this.fetchJson<{ ok: boolean; url?: string; port?: number }>(
+      "/api/preview/session",
+      { method: "POST", body: JSON.stringify({ port }) },
+    );
+    if (!data.url) throw new Error("missing preview url");
+    return { url: data.url, port: data.port ?? port };
   }
 
   // ── Prewarm ──────────────────────────────────────────────────────────
@@ -1831,6 +1860,118 @@ export class DaemonApi {
       }),
     });
   }
+
+  /** Answer an extension UI dialog directly by requestId + structured response (e.g. one-tap Approve/Deny). */
+  async answerDialog(
+    sessionPath: string,
+    requestId: string,
+    response: Record<string, unknown>,
+  ): Promise<{ ok: boolean }> {
+    return this.fetchJson<{ ok: boolean }>("/api/panes/answer", {
+      method: "POST",
+      body: JSON.stringify({ sessionPath, requestId, response }),
+    });
+  }
+
+  /** Clear context in the active session via omp's `clear_context` RPC. */
+  async clearContext(sessionPath: string): Promise<void> {
+    await this.rpc(sessionPath, "clear_context", {});
+  }
+
+  /** Query omp's ghost-text predictive word completion (returns null when cold/unavailable). */
+  async predictWord(
+    sessionPath: string,
+    text: string,
+    cursor: number,
+    signal?: AbortSignal,
+  ): Promise<{ suggestion: string | null; requestId?: string }> {
+    const res = await this.fetchJson<{ ok?: boolean; data?: Record<string, unknown> }>(
+      "/api/rpc",
+      {
+        method: "POST",
+        signal,
+        body: JSON.stringify({
+          sessionPath,
+          command: "predict_word",
+          params: { text, cursor },
+        }),
+      },
+    );
+    const data = res.data;
+    const raw =
+      typeof data?.suggestion === "string"
+        ? data.suggestion
+        : typeof data?.word === "string"
+          ? data.word
+          : typeof data?.completion === "string"
+            ? data.completion
+            : null;
+    const suggestion = raw && raw.length > 0 ? raw : null;
+    const requestId = typeof data?.requestId === "string" ? data.requestId : undefined;
+    return { suggestion, requestId };
+  }
+
+  async predictWordFeedback(
+    sessionPath: string,
+    accepted: boolean,
+    suggestion: string,
+  ): Promise<void> {
+    await this.fetchJson("/api/rpc", {
+      method: "POST",
+      body: JSON.stringify({
+        sessionPath,
+        command: "predict_word_feedback",
+        params: { accepted, suggestion },
+      }),
+    }).catch(() => undefined);
+  }
+
+  /** Fast zero-LLM-cost breakdown of what is occupying this session's context window. */
+  async contextBreakdown(sessionPath: string, signal?: AbortSignal): Promise<{
+    messageCount: number;
+    totalChars: number;
+    estimatedTokens: number;
+    categories: {
+      user: { chars: number; estimatedTokens: number };
+      assistant: { chars: number; estimatedTokens: number };
+      thinking: { chars: number; estimatedTokens: number };
+      toolCalls: { chars: number; estimatedTokens: number };
+      toolResults: { chars: number; estimatedTokens: number };
+      images: { count: number; bytes: number; estimatedTokens: number };
+    };
+    topTools: Array<{
+      tool: string;
+      label: string;
+      chars: number;
+      estimatedTokens: number;
+      entryId: string;
+    }>;
+  }> {
+    const data = await this.fetchJson<{
+      ok: boolean;
+      breakdown: {
+        messageCount: number;
+        totalChars: number;
+        estimatedTokens: number;
+        categories: {
+          user: { chars: number; estimatedTokens: number };
+          assistant: { chars: number; estimatedTokens: number };
+          thinking: { chars: number; estimatedTokens: number };
+          toolCalls: { chars: number; estimatedTokens: number };
+          toolResults: { chars: number; estimatedTokens: number };
+          images: { count: number; bytes: number; estimatedTokens: number };
+        };
+        topTools: Array<{
+          tool: string;
+          label: string;
+          chars: number;
+          estimatedTokens: number;
+          entryId: string;
+        }>;
+      };
+    }>(`/api/context/breakdown?${new URLSearchParams({ session: sessionPath })}`, { signal });
+    return data.breakdown;
+  }
 }
 export class CommandDeliveryError extends Error {
   override name = "CommandDeliveryError";
@@ -1955,6 +2096,8 @@ export async function sendPromptDurably(
 export interface StartSessionOptions {
   /** Absolute directory on the computer; must exist (`/api/new` answers 400 "invalid cwd"). */
   cwd: string;
+  /** When true, create an isolated sibling Git worktree on a new `pulse/<slug>` branch first. */
+  worktree?: boolean;
   /** Resume a failed first-message attempt without creating another session. */
   sessionPath?: string;
   /** Omit the model or its speed to inherit that setting from omp. */
@@ -2003,7 +2146,9 @@ export class StartSessionError extends Error {
 export async function startSession(options: StartSessionOptions): Promise<StartSessionResult> {
   const token = options.token ?? readPairingToken() ?? "";
   const api = new DaemonApi(token, options.baseUrl);
-  const sessionPath = options.sessionPath ?? (await api.newSession(options.cwd)).sessionPath;
+  const sessionPath =
+    options.sessionPath ??
+    (await api.newSession(options.cwd, options.worktree ? { worktree: true } : undefined)).sessionPath;
   try {
     if (options.model) {
       const { provider, id, speed } = options.model;

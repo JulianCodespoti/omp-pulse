@@ -179,10 +179,27 @@ async fn connection(state: Arc<AppState>, socket: WebSocket) {
             return;
         }
     };
+    const LINK_PING_EVERY: Duration = Duration::from_secs(20);
+    const LINK_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
     let writer = tokio::spawn(async move {
-        while let Some(frame) = queue.next().await {
-            if sink.send(Message::Text(frame.into())).await.is_err() {
-                break;
+        let mut ping = tokio::time::interval(LINK_PING_EVERY);
+        ping.tick().await;
+        loop {
+            tokio::select! {
+                frame = queue.next() => match frame {
+                    Some(frame) => {
+                        if sink.send(Message::Text(frame.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => break,
+                },
+                _ = ping.tick() => {
+                    if sink.send(Message::Ping(Vec::new().into())).await.is_err() {
+                        break;
+                    }
+                }
             }
         }
         // The link was replaced or removed, or the socket failed: either way
@@ -191,17 +208,18 @@ async fn connection(state: Arc<AppState>, socket: WebSocket) {
     });
 
     let (reason, exited) = loop {
-        let reason = match stream.next().await {
-            None => "end of stream".to_string(),
-            Some(Err(error)) => format!("read: {error}"),
-            Some(Ok(Message::Close(frame))) => {
+        let reason = match tokio::time::timeout(LINK_IDLE_TIMEOUT, stream.next()).await {
+            Err(_) => "keepalive timeout (owner stopped responding)".to_string(),
+            Ok(None) => "end of stream".to_string(),
+            Ok(Some(Err(error))) => format!("read: {error}"),
+            Ok(Some(Ok(Message::Close(frame)))) => {
                 let exited = frame.is_some_and(|frame| {
                     frame.code == close_code::NORMAL
                         && matches!(frame.reason.as_str(), "shutdown" | "no session file")
                 });
                 break ("closed by the owner".to_string(), exited);
             }
-            Some(Ok(Message::Text(text))) => {
+            Ok(Some(Ok(Message::Text(text)))) => {
                 let Ok(frame) = serde_json::from_str::<Value>(text.as_str()) else {
                     continue;
                 };
@@ -210,8 +228,8 @@ async fn connection(state: Arc<AppState>, socket: WebSocket) {
                 }
                 continue;
             }
-            // Pings are answered by the socket layer; owners send no binary.
-            Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => continue,
+            // Pings/pongs reset the idle deadline; owners send no binary.
+            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_)))) => continue,
         };
         break (reason, false);
     };

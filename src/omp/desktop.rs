@@ -837,7 +837,12 @@ pub(crate) fn bind(
         ));
     };
     let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
-    let session = hello.session_path;
+    // Canonicalize when the session file already exists so symlinked roots
+    // (macOS /var -> /private/var, symlinked ~/.omp) match HTTP/WS paths.
+    let session = std::fs::canonicalize(&hello.session_path)
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .unwrap_or(hello.session_path);
     let run = if hello.awaiting_async_work {
         RunState::AwaitingWork
     } else if hello.is_streaming {
@@ -969,7 +974,7 @@ pub(crate) fn bind(
     // phone has open streams from its first token; an unwatched one is told
     // now, not after a message of tokens.
     audience_changed(&binding.session, || {
-        state.hub.client_count(&binding.session)
+        state.hub.visible_count(&binding.session)
     });
     if hosted {
         tracing::warn!(pid, session = %binding.session,
@@ -1184,7 +1189,7 @@ pub(crate) fn receive(
                 link.watching = false;
             }
             audience_changed(&binding.session, || {
-                state.hub.client_count(&binding.session)
+                state.hub.visible_count(&binding.session)
             });
             forward(state, binding, frame)
         }

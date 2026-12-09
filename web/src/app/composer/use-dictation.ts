@@ -8,8 +8,32 @@ import { humanizeDaemonError } from "../ui/OwnedBySession";
 
 // ─── Helpers ────────────────────────────────────────────────────────────
 
+interface NativeSpeechPlugin {
+  isAvailable(): Promise<{ available: boolean; onDevice?: boolean }>;
+  start(options?: { language?: string }): Promise<{ started: boolean }>;
+  stop(): Promise<void>;
+  cancel(): Promise<void>;
+  addListener(event: string, cb: (data: Record<string, unknown>) => void): Promise<{ remove: () => Promise<void> }>;
+}
+
+function getNativeSpeech(): NativeSpeechPlugin | null {
+  if (typeof window === "undefined") return null;
+  const cap = (window as unknown as {
+    Capacitor?: {
+      isNativePlatform?: () => boolean;
+      Plugins?: Record<string, unknown>;
+      registerPlugin?: (name: string) => unknown;
+    };
+  }).Capacitor;
+  if (!cap?.isNativePlatform?.()) return null;
+  const plugin = cap.Plugins?.OmpSpeech ?? cap.registerPlugin?.("OmpSpeech");
+  if (!plugin || typeof (plugin as NativeSpeechPlugin).start !== "function") return null;
+  return plugin as NativeSpeechPlugin;
+}
+
 function canRecord(): boolean {
   if (typeof window === "undefined") return false;
+  if (getNativeSpeech() !== null) return true;
   // MediaRecorder and getUserMedia require HTTPS (secure context).
   // The app is served over a Tailscale HTTPS name, so this normally holds —
   // but when it does not we report unsupported with a reason rather than
@@ -106,8 +130,10 @@ export interface UseDictationReturn {
   remainingMs: number;
   /** True when the mic can actually be used right now. */
   canRecord: boolean;
-  /** Live input level 0..1 while recording (driven by AnalyserNode). */
+  /** Live input level 0..1 while recording (driven by AnalyserNode or native SpeechRecognizer). */
   level: number;
+  /** Live partial transcript while native speech recognition is listening. */
+  interimText?: string;
   /** True when the last completed recording never exceeded the noise floor. */
   silent: boolean;
   /** A failed or cancelled transcription kept its recording for this scope. */
@@ -161,6 +187,7 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
   const [recoveryError, setRecoveryError] = useState<unknown>(null);
   const [elapsedMs, setElapsedMs] = useState(0);
   const [level, setLevel] = useState(0);
+  const [interimText, setInterimText] = useState("");
   const [silent, setSilent] = useState(false);
   const [canRetry, setCanRetry] = useState(false);
 
@@ -171,6 +198,10 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
 
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const nativeSpeechActiveRef = useRef(false);
+  const nativeSpeechListenersRef = useRef<Array<{ remove: () => Promise<void> }>>([]);
+  const nativeSpeechStopTimerRef = useRef<number | null>(null);
+  const lastInterimRef = useRef("");
   const requestRef = useRef(0);
   const chunksRef = useRef<BlobPart[]>([]);
   const startAtRef = useRef<number>(0);
@@ -189,6 +220,20 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const rafRef = useRef<number | null>(null);
   const peakRef = useRef<number>(0);
+
+  const clearNativeSpeech = useCallback(() => {
+    nativeSpeechActiveRef.current = false;
+    if (nativeSpeechStopTimerRef.current !== null) {
+      window.clearTimeout(nativeSpeechStopTimerRef.current);
+      nativeSpeechStopTimerRef.current = null;
+    }
+    const listeners = nativeSpeechListenersRef.current.splice(0);
+    for (const h of listeners) {
+      void h.remove().catch(() => undefined);
+    }
+    lastInterimRef.current = "";
+    setInterimText("");
+  }, []);
 
   const clearTimers = useCallback(() => {
     if (elapsedTimerRef.current !== null) {
@@ -268,6 +313,10 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
         abortRef.current?.abort();
       }
       keptRef.current = null;
+      if (nativeSpeechActiveRef.current) {
+        clearNativeSpeech();
+        void getNativeSpeech()?.cancel().catch(() => undefined);
+      }
       clearTimers();
       teardownAudio();
       releaseTracks(streamRef.current);
@@ -282,7 +331,7 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
       recorderRef.current = null;
       streamRef.current = null;
     };
-  }, [clearTimers, teardownAudio]);
+  }, [clearNativeSpeech, clearTimers, teardownAudio]);
 
   const transcribeBlob = useCallback(
     async (take: Take, request: number) => {
@@ -522,7 +571,114 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
     // A new recording replaces any kept one and belongs to the current scope.
     keptRef.current = null;
     setCanRetry(false);
+    setInterimText("");
+    lastInterimRef.current = "";
     startScopeRef.current = scopeRef.current;
+
+    // On Android native shell, prefer zero-RAM native SpeechRecognizer with live
+    // interim text before falling back to MediaRecorder + /api/transcribe.
+    const nativeSpeech = getNativeSpeech();
+    if (nativeSpeech) {
+      try {
+        const availability = await nativeSpeech.isAvailable();
+        if (request !== requestRef.current) return;
+        if (availability?.available) {
+          clearNativeSpeech();
+          const handles = await Promise.all([
+            nativeSpeech.addListener("speechPartial", (data) => {
+              if (request !== requestRef.current) return;
+              const text = typeof data.text === "string" ? data.text.trim() : "";
+              if (text) {
+                lastInterimRef.current = text;
+                setInterimText(text);
+              }
+            }),
+            nativeSpeech.addListener("speechRms", (data) => {
+              if (request !== requestRef.current) return;
+              const lvl = typeof data.level === "number" ? data.level : 0;
+              setLevel(lvl);
+            }),
+            nativeSpeech.addListener("speechFinal", (data) => {
+              if (request !== requestRef.current) return;
+              const raw = typeof data.text === "string" ? data.text.trim() : "";
+              const final = raw || lastInterimRef.current;
+              clearTimers();
+              clearNativeSpeech();
+              setLevel(0);
+              setElapsedMs(0);
+              if (final) {
+                statusRef.current = "idle";
+                setStatus("idle");
+                setError(null);
+                setLastError(null);
+                onTranscribedRef.current(final, startScopeRef.current);
+              } else {
+                const msg = "Did not catch that. Try again.";
+                statusRef.current = "error";
+                setStatus("error");
+                setError(msg);
+                setLastError(msg);
+                onErrorRef.current?.(msg);
+              }
+            }),
+            nativeSpeech.addListener("speechError", (data) => {
+              if (request !== requestRef.current) return;
+              const code = typeof data.code === "string" ? data.code : "error";
+              const msg = typeof data.message === "string" && data.message
+                ? data.message
+                : "Could not transcribe speech. Try again.";
+              clearTimers();
+              clearNativeSpeech();
+              setLevel(0);
+              setElapsedMs(0);
+              const nextStatus: DictationStatus = code === "denied" ? "denied" : "error";
+              statusRef.current = nextStatus;
+              setStatus(nextStatus);
+              setError(msg);
+              setLastError(msg);
+              onErrorRef.current?.(msg);
+            }),
+          ]);
+          if (request !== requestRef.current) {
+            for (const h of handles) void h.remove().catch(() => undefined);
+            return;
+          }
+          nativeSpeechListenersRef.current = handles;
+          nativeSpeechActiveRef.current = true;
+          await nativeSpeech.start({ language: navigator.language || undefined });
+          if (request !== requestRef.current) {
+            clearNativeSpeech();
+            void nativeSpeech.cancel().catch(() => undefined);
+            return;
+          }
+          startAtRef.current = Date.now();
+          statusRef.current = "recording";
+          setStatus("recording");
+          setElapsedMs(0);
+          elapsedTimerRef.current = window.setInterval(() => {
+            setElapsedMs(Date.now() - (startAtRef.current || Date.now()));
+          }, 250);
+          stopTimerRef.current = window.setTimeout(() => {
+            void nativeSpeech.stop().catch(() => undefined);
+          }, 120_000);
+          return;
+        }
+      } catch (err: unknown) {
+        clearNativeSpeech();
+        const code = (err as { code?: string } | null)?.code;
+        if (code === "denied") {
+          statusRef.current = "denied";
+          const msg = "Microphone access is blocked.";
+          setStatus("denied");
+          setError(msg);
+          setLastError(msg);
+          onErrorRef.current?.(msg);
+          return;
+        }
+        // Any other availability/init issue falls through cleanly to MediaRecorder.
+      }
+    }
+
     // Load the daemon's speech model now so it overlaps the recording; the
     // daemon drops it a few minutes after dictation stops. Test doubles may
     // implement only transcribe, hence the optional call.
@@ -725,17 +881,50 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
     stopTimerRef.current = window.setTimeout(() => {
       void stopAndTranscribe();
     }, 120_000);
-  }, [clearTimers, stopAndTranscribe, teardownAudio]);
+  }, [clearNativeSpeech, clearTimers, stopAndTranscribe, teardownAudio]);
 
   const stop = useCallback(() => {
     if (statusRef.current !== "recording") return;
+    if (nativeSpeechActiveRef.current) {
+      const request = requestRef.current;
+      statusRef.current = "transcribing";
+      setStatus("transcribing");
+      clearTimers();
+      void getNativeSpeech()?.stop().catch(() => undefined);
+      // Safety net: if Android SpeechRecognizer never fires onResults/onError
+      // after stopListening(), commit the latest partial transcript after 1.5s.
+      nativeSpeechStopTimerRef.current = window.setTimeout(() => {
+        if (request !== requestRef.current || !nativeSpeechActiveRef.current) return;
+        const fallback = lastInterimRef.current.trim();
+        clearNativeSpeech();
+        setLevel(0);
+        setElapsedMs(0);
+        if (fallback) {
+          statusRef.current = "idle";
+          setStatus("idle");
+          onTranscribedRef.current(fallback, startScopeRef.current);
+        } else {
+          const msg = "Did not catch that. Try again.";
+          statusRef.current = "error";
+          setStatus("error");
+          setError(msg);
+          setLastError(msg);
+          onErrorRef.current?.(msg);
+        }
+      }, 1_500);
+      return;
+    }
     statusRef.current = "transcribing";
     void stopAndTranscribe();
-  }, [stopAndTranscribe]);
+  }, [clearNativeSpeech, clearTimers, stopAndTranscribe]);
 
   const cancel = useCallback(() => {
     requestRef.current++;
     statusRef.current = "idle";
+    if (nativeSpeechActiveRef.current) {
+      clearNativeSpeech();
+      void getNativeSpeech()?.cancel().catch(() => undefined);
+    }
     // Cancelling an upload stops the request but keeps the recording, so the
     // user can still Retry it. Its late reply is ignored (request bumped).
     abortRef.current?.abort();
@@ -768,7 +957,7 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
     setElapsedMs(0);
     setSilent(false);
     peakRef.current = 0;
-  }, [clearTimers, teardownAudio]);
+  }, [clearNativeSpeech, clearTimers, teardownAudio]);
 
   const discardRetry = useCallback(() => {
     keptRef.current = null;
@@ -824,6 +1013,7 @@ export function useDictation(options: UseDictationOptions): UseDictationReturn {
     remainingMs,
     canRecord: can,
     level,
+    interimText,
     silent,
     canRetry: canRetry && status !== "transcribing" && status !== "recording" && status !== "requesting",
     start,

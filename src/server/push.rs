@@ -44,8 +44,9 @@ pub use inbox::{
 
 pub use alerts::{
     KIND_AGENT_END, KIND_CHILD_DIED, KIND_LINK_LOST, KIND_NEEDS_INPUT, KIND_PROMPT_FAILED,
-    maybe_push_alert, maybe_push_needs_input, maybe_push_needs_input_with_req_id,
-    rearm_needs_input, session_title,
+    desktop_user_recently_active, maybe_push_alert, maybe_push_needs_input,
+    maybe_push_needs_input_with_actions, maybe_push_needs_input_with_req_id, rearm_needs_input,
+    session_title,
 };
 pub use turns::{
     LAST_ASSISTANT_TEXT, LAST_TURN_FAILED, TURN_FAILED_STALENESS, clear_turn_aborted,
@@ -610,8 +611,23 @@ impl Push {
         kind: &str,
         req_id: Option<u64>,
     ) {
+        self.notify_with_actions(session_path, title, body, kind, req_id, None)
+            .await;
+    }
+
+    /// Like [`notify_with_req_id`], plus optional compact `quickActions` for
+    /// one-tap approval/answer buttons in native notifications.
+    pub async fn notify_with_actions(
+        &self,
+        session_path: &str,
+        title: &str,
+        body: &str,
+        kind: &str,
+        req_id: Option<u64>,
+        quick_actions: Option<Value>,
+    ) {
         // INVARIANT: every transport is fed from this ONE place — the payload
-        // built by `push_payload` is recorded in the inbox (made durable)
+        // built by `push_payload_with_actions` is recorded in the inbox (made durable)
         // and only then sent to Web Push and the SSE streams. Every kind
         // (`agent_end`, `needs_input`, `prompt_failed`, `link_lost`,
         // `child_died`) eventually calls this function (or `notify` which
@@ -620,12 +636,13 @@ impl Push {
         // notification a restart would forget. SSE delivery must not depend
         // on having a Web Push subscription, so the inbox record comes before
         // any Web-Push-specific early return (empty subs, bad VAPID, etc.).
-        let payload = push_payload(
+        let payload = push_payload_with_actions(
             clip(title, TITLE_MAX_BYTES),
             clip(body, BODY_MAX_BYTES),
             session_path,
             kind,
             req_id,
+            quick_actions,
         );
         match self.inbox.record(payload.clone()).await {
             Ok(notification) => self.deliver(session_path, &notification, false).await,
@@ -672,6 +689,7 @@ impl Push {
             }
         };
 
+        let mut jobs = Vec::with_capacity(subs.len());
         for sub in subs {
             if !self.subscription_eligible(&sub) {
                 debug!(
@@ -719,13 +737,12 @@ impl Push {
                 continue;
             }
 
-            // ureq is blocking, so the HTTP POST runs on a blocking thread;
-            // the rest of notify stays async and never blocks the runtime.
-            // No locks are held across the await.
+            // Fan out concurrently across subscriptions so one slow or dead
+            // push provider (20 s timeout) never stalls alerts to other devices.
             let agent = self.agent.clone();
             let send_endpoint = endpoint.clone();
             let urgency = if state_only { "very-low" } else { "normal" };
-            let send_result = tokio::task::spawn_blocking(move || {
+            let handle = tokio::task::spawn_blocking(move || {
                 agent
                     .post(send_endpoint.as_str())
                     .header("TTL", PUSH_TTL)
@@ -734,9 +751,17 @@ impl Push {
                     .header("Content-Type", "application/octet-stream")
                     .header("Authorization", auth_header.as_str())
                     .send(encrypted.as_slice())
-            })
-            .await;
+            });
+            jobs.push((endpoint, handle));
+        }
 
+        let results = futures_util::future::join_all(
+            jobs.into_iter()
+                .map(|(endpoint, handle)| async move { (endpoint, handle.await) }),
+        )
+        .await;
+
+        for (endpoint, send_result) in results {
             match send_result {
                 Ok(Ok(response)) => {
                     // Record the provider's status. "No error logged" is not
@@ -780,7 +805,8 @@ impl Push {
     /// regression-tested without contacting FCM.
     fn prune_if_dead(&self, _session_path: &str, endpoint: &str, error: &ureq::Error) -> bool {
         if matches!(error, ureq::Error::StatusCode(404 | 410)) {
-            info!(endpoint, "pruning dead push subscription");
+            // INVARIANT: never log push endpoints (capability URLs).
+            info!("pruning dead push subscription");
             self.prune(endpoint);
             true
         } else {

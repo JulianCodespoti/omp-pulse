@@ -48,6 +48,12 @@ const allowedShikiLangs: Record<string, true> = {
   tsx: true,
   jsx: true,
   python: true,
+  go: true,
+  java: true,
+  kotlin: true,
+  sql: true,
+  dockerfile: true,
+  docker: true,
   bash: true,
   shellscript: true,
   shell: true,
@@ -56,6 +62,7 @@ const allowedShikiLangs: Record<string, true> = {
   jsonc: true,
   yaml: true,
   toml: true,
+  xml: true,
   diff: true,
   markdown: true,
   text: true,
@@ -285,7 +292,14 @@ export default defineConfig({
   ],
   // ES workers can split: the shiki worker loads each grammar as its own chunk on
   // demand. The default (iife) inlined all of them, a single 9.5 MB file.
-  worker: { format: "es" },
+  // INVARIANT: Vite runs workers in an isolated Rollup/Rolldown plugin pipeline
+  // that does NOT inherit top-level `plugins`. Without `worker.plugins` below,
+  // `shiki.worker.ts` emitted all 300+ grammars, 50+ themes and the 608 KB
+  // oniguruma WASM engine (21 MB / 453 assets precached by sw.js on every deploy).
+  worker: {
+    format: "es",
+    plugins: () => [restrictShikiLangs(), restrictShikiThemes(), dropWasmEngine()],
+  },
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),

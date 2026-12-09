@@ -275,16 +275,15 @@
         var back = byId("back");
         back.hidden = false;
         back.addEventListener("click", function () {
-          // Back to the phone when it can run omp, else to the first screen.
-          if (canRunHere) startOnPhone(back, function () {local.setMode("phone");});
+          // Only jump straight back into phone mode if already installed; never
+          // start an unprompted 250 MB runtime download on a Back tap.
+          if (canRunHere && state.installed) startOnPhone(back, function () {local.setMode("phone");});
           else local.setMode("unset");
         });
       }
       // A typo'd address is otherwise a dead end: Settings needs a paired app.
-      // "unset" restarts into onboarding, whose laptop step connects anew.
-      // Builds with a baked URL fall back to laptop mode on "unset", so there
-      // it would only reload this page.
-      if (state && !isUrl(BAKED_URL)) {
+      // Explicit "unset" persists even on builds with a default laptop URL.
+      if (state) {
         var change = byId("change");
         change.hidden = false;
         change.addEventListener("click", function () {local.setMode("unset");});

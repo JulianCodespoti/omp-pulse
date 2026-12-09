@@ -800,16 +800,15 @@ impl WsHub {
         }
     }
 
-    /// Tell the desktop omp linked to `session`, if any, whether a client is
-    /// attached to it: an owner nobody watches stops sending per-token
-    /// frames. Outside the hub lock, like every other wake; the link reads
-    /// the count itself, under its own lock, so racing attaches and detaches
-    /// converge on the final count (`desktop::audience_changed`).
-    ///
-    /// Every attached client counts, hidden or not: a hidden page still
-    /// receives every frame that IS produced.
+    /// Tell the desktop omp linked to `session`, if any, whether a VISIBLE client
+    /// is watching it: an owner nobody is looking at (including a locked phone
+    /// whose page is hidden) stops sending per-token frames and cloning every
+    /// token in the desktop TUI. Outside the hub lock, like every other wake;
+    /// the link reads the count itself, under its own lock, so racing attaches,
+    /// detaches and visibility flips converge on the final count
+    /// (`desktop::audience_changed`).
     fn viewers_changed(&self, session: &str) {
-        crate::omp::desktop::audience_changed(session, || self.client_count(session));
+        crate::omp::desktop::audience_changed(session, || self.visible_count(session));
     }
 
     /// Fan a frame out to every client of `session_path`. Fan-out is Arc
@@ -914,24 +913,26 @@ impl WsHub {
     /// INVARIANT use, so the page refetches history over HTTP — and the
     /// parked watcher is woken to tail for it again.
     pub fn set_visible(&self, id: ClientId, visible: bool) {
-        let (owed, shown) = {
+        let (session, owed, changed) = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-            if !visible {
-                if inner.clients.contains_key(&id) {
-                    inner.hidden.insert(id);
-                }
+            let Some(session) = inner.clients.get(&id).map(|(s, _, _)| s.clone()) else {
                 return;
-            }
-            let shown = inner.hidden.remove(&id);
-            let owed = if inner.needs_resync.remove(&id) {
-                inner
-                    .clients
-                    .get(&id)
-                    .map(|(_, queue, _)| Arc::clone(queue))
-            } else {
-                None
             };
-            (owed, shown)
+            if !visible {
+                let newly_hidden = inner.hidden.insert(id);
+                (session, None, newly_hidden)
+            } else {
+                let shown = inner.hidden.remove(&id);
+                let owed = if inner.needs_resync.remove(&id) {
+                    inner
+                        .clients
+                        .get(&id)
+                        .map(|(_, queue, _)| Arc::clone(queue))
+                } else {
+                    None
+                };
+                (session, owed, shown)
+            }
         };
         // Outside the hub lock, like every other wake.
         if let Some(len) = owed.and_then(|queue| queue.request_resync("hidden")) {
@@ -941,8 +942,11 @@ impl WsHub {
                 .queue_peak
                 .fetch_max(len as u64, Ordering::Relaxed);
         }
-        if shown {
-            fire(&self.audience_wake);
+        if changed {
+            if visible {
+                fire(&self.audience_wake);
+            }
+            self.viewers_changed(&session);
         }
     }
 

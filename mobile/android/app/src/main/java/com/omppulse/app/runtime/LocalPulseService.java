@@ -270,10 +270,14 @@ public class LocalPulseService extends Service {
                 boolean phoneTools = rt.phoneTools();
                 if (!publishReady(rt, phoneTools)) break;
                 upSince = System.currentTimeMillis();
-                p.waitFor();
+                int exitCode = p.waitFor();
                 if (!running) break;
-                lastError = "omp-pulse keeps exiting; see daemon.log";
-                Log.w(TAG, "daemon exited; restarting");
+                if (Build.VERSION.SDK_INT >= 31 && (exitCode == 137 || exitCode == 9)) {
+                    lastError = "Android killed the on-device agent (SIGKILL / Phantom Process Killer). Enable Developer options -> Disable child process restrictions, then retry.";
+                } else {
+                    lastError = "omp-pulse keeps exiting (code " + exitCode + "); see daemon.log";
+                }
+                Log.w(TAG, "daemon exited (code " + exitCode + "); restarting");
             } catch (InterruptedException e) {
                 break;
             } catch (Exception e) {

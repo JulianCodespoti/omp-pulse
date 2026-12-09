@@ -1,4 +1,4 @@
-import { XIcon } from "lucide-react";
+import { PencilIcon, XIcon } from "lucide-react";
 
 import { Spinner } from "@/components/ui/spinner";
 
@@ -7,13 +7,15 @@ import type { DraftAttachment } from "../../runtime/offline-queue";
 export interface AttachmentStripProps {
   images: DraftAttachment[];
   onRemove: (index: number) => void;
+  /** Optional tap handler to open the touch markup annotator on a photo. */
+  onAnnotate?: (index: number) => void;
   max?: number;
   /** Photos still being decoded: one neutral tile each, so a batch shows at once. */
   pendingFiles?: readonly { id: number; name: string }[];
   onCancelPending?: (id: number) => void;
 }
 
-export function AttachmentStrip({ images, pendingFiles = [], onCancelPending, onRemove, max = 8 }: AttachmentStripProps) {
+export function AttachmentStrip({ images, pendingFiles = [], onCancelPending, onRemove, onAnnotate, max = 8 }: AttachmentStripProps) {
   if (images.length === 0 && pendingFiles.length === 0) return null;
 
   // The count only matters near the limit; below that it is noise.
@@ -22,11 +24,33 @@ export function AttachmentStrip({ images, pendingFiles = [], onCancelPending, on
     <div className="no-scrollbar flex items-center gap-2 overflow-x-auto" data-testid="attachment-strip">
       {images.map((img, idx) => (
         <div key={`${img.name}-${idx}`} className="relative size-14 shrink-0">
-          <img
-            alt={img.name}
-            className="size-14 rounded-md bg-surface-2 object-cover"
-            src={img.previewUrl}
-          />
+          {onAnnotate ? (
+            <button
+              type="button"
+              aria-label={`Mark up ${img.name}`}
+              data-testid="attachment-annotate"
+              onClick={() => onAnnotate(idx)}
+              className="relative block size-14 overflow-hidden rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <img
+                alt={img.name}
+                className="size-14 rounded-md bg-surface-2 object-cover"
+                src={img.previewUrl}
+              />
+              <span
+                aria-hidden
+                className="pointer-events-none absolute bottom-1 left-1 grid size-5 place-items-center rounded-full bg-scrim text-foreground"
+              >
+                <PencilIcon className="size-2.5" />
+              </span>
+            </button>
+          ) : (
+            <img
+              alt={img.name}
+              className="size-14 rounded-md bg-surface-2 object-cover"
+              src={img.previewUrl}
+            />
+          )}
           {/* The 44px target covers the tile's top-right corner and stays
               inside the tile: the strip scrolls and would clip anything that
               hung outside it. The visible badge is 24px in that corner. */}

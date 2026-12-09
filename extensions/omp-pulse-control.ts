@@ -150,6 +150,10 @@ const CONTROL_METHODS = [
   "close_if_idle",
   "answer_dialog",
   "agent_command",
+  "execute_bash",
+  "abort_bash",
+  "tree_label",
+  "tree_goto",
 ] as const;
 type ControlMethod = (typeof CONTROL_METHODS)[number];
 
@@ -248,6 +252,16 @@ type OwnerSession = QueueOwner & ModelSpeedOwner & {
   skills?: ReadonlyArray<{ name: string }>;
   buildUserSkillPrompt?: (skill: unknown, invocation: SkillInvocation) => Promise<SkillPrompt>;
   renderUserSkillPrompt?: (skill: unknown, invocation: SkillInvocation, body: string) => SkillPrompt;
+  executeBash?: (
+    command: string,
+    onChunk?: (chunk: string) => void,
+    options?: { excludeFromContext?: boolean; useUserShell?: boolean },
+  ) => Promise<Record<string, unknown>>;
+  abortBash?: () => void;
+  navigateTree?: (
+    entryId: string,
+    options?: { summarize?: boolean; customInstructions?: string; requireIdle?: boolean },
+  ) => Promise<{ cancelled?: boolean; aborted?: boolean; editorText?: string }>;
 };
 type OwnerHost = {
   AgentRegistry?: { global?: () => AgentRegistryLike };
@@ -541,6 +555,8 @@ interface BridgeState {
   boundSessionPath: string | undefined;
   closed: boolean;
   applyingSettings: boolean;
+  /** Number of prompt/resume/deliver operations currently admitting outside `operationTail`. */
+  promptAdmitting: number;
   operationTail: Promise<unknown>;
   stopping: Promise<void> | undefined;
   agentId: string | undefined;
@@ -1560,7 +1576,7 @@ async function dispatch(
     // An open dialog is someone mid-answer at the laptop (a /model picker is
     // open while idle), or a turn waiting on input: neither is closable.
     const busy = (session: ExtensionContext) =>
-      state.runState !== "idle" || !session.isIdle() || session.hasPendingMessages() ||
+      state.runState !== "idle" || state.promptAdmitting > 0 || !session.isIdle() || session.hasPendingMessages() ||
       state.dialogs.size > 0 || pendingPlanReview(session) !== undefined;
     if (busy(context)) {
       return jsonResponse({
@@ -1587,11 +1603,122 @@ async function dispatch(
     return jsonResponse({ ok: true, data: { shutdownRequested: true } });
   }
 
+  if (request.method === "execute_bash") {
+    const command = typeof request.params.command === "string" ? request.params.command : "";
+    if (!command.trim()) {
+      throw new BridgeError("Type a command to run.", { status: 400, code: "bad_request" });
+    }
+    const session = ownerSession(state);
+    if (typeof session.executeBash !== "function") {
+      throw new BridgeError("This omp version cannot run shell commands over the desktop link.", {
+        status: 501,
+        code: "unsupported_owner_api",
+      });
+    }
+    const excludeFromContext = request.params.excludeFromContext === true;
+    const runId = typeof request.params.runId === "string" ? request.params.runId : "";
+    let pending = "";
+    let timer: Timer | undefined;
+    const flushChunk = () => {
+      timer = undefined;
+      if (!pending || !runId) return;
+      const text = pending;
+      pending = "";
+      broadcastEvent(state, { type: "bash_output", id: runId, text });
+    };
+    const onChunk = runId
+      ? (chunk: string) => {
+        if (!chunk) return;
+        pending += chunk;
+        if (pending.length > 64 * 1024) pending = pending.slice(pending.length - 64 * 1024);
+        if (!timer) timer = setTimeout(flushChunk, 100);
+      }
+      : undefined;
+    try {
+      const result = await session.executeBash(command, onChunk, { excludeFromContext, useUserShell: true });
+      return jsonResponse({ ok: true, result });
+    } finally {
+      if (timer) clearTimeout(timer);
+      pending = "";
+    }
+  }
+
+  if (request.method === "abort_bash") {
+    const session = ownerSession(state);
+    if (typeof session.abortBash !== "function") {
+      throw new BridgeError("This omp version cannot abort shell commands over the desktop link.", {
+        status: 501,
+        code: "unsupported_owner_api",
+      });
+    }
+    session.abortBash();
+    return jsonResponse({ ok: true, data: { aborted: true } });
+  }
+
+  if (request.method === "tree_label") {
+    const entryId = typeof request.params.entryId === "string" ? request.params.entryId : "";
+    const raw = typeof request.params.label === "string" ? request.params.label.trim() : "";
+    const sm = context.sessionManager as unknown as {
+      getEntry?: (id: string) => unknown;
+      appendLabelChange?: (id: string, label: string | undefined) => void;
+      flush?: () => Promise<void>;
+    };
+    if (typeof sm?.appendLabelChange !== "function") {
+      throw new BridgeError("This omp version cannot label messages over the desktop link.", {
+        status: 501,
+        code: "unsupported_owner_api",
+      });
+    }
+    if (!entryId || !sm.getEntry?.(entryId)) {
+      throw new BridgeError("That message is no longer in this conversation.", { status: 404, code: "not_found" });
+    }
+    sm.appendLabelChange(entryId, raw || undefined);
+    await sm.flush?.();
+    return jsonResponse({ ok: true, data: { label: raw || null } });
+  }
+
   if (request.method === "set_todos") {
     return commitTodos(state, context, request.params);
   }
 
   assertIdle(state, context);
+
+  if (request.method === "tree_goto") {
+    const entryId = typeof request.params.entryId === "string" ? request.params.entryId : "";
+    const summarize = request.params.summarize === true;
+    const customInstructions = typeof request.params.customInstructions === "string"
+      ? request.params.customInstructions
+      : undefined;
+    const session = ownerSession(state);
+    const sm = context.sessionManager as unknown as {
+      getEntry?: (id: string) => unknown;
+      appendCustomEntry?: (type: string, data: Record<string, unknown>) => void;
+      flush?: () => Promise<void>;
+    };
+    if (typeof session.navigateTree !== "function" || typeof sm?.appendCustomEntry !== "function") {
+      throw new BridgeError("This omp version cannot navigate the conversation tree over the desktop link.", {
+        status: 501,
+        code: "unsupported_owner_api",
+      });
+    }
+    if (!entryId || !sm.getEntry?.(entryId)) {
+      throw new BridgeError("That message is no longer in this conversation.", { status: 404, code: "not_found" });
+    }
+    const result = await session.navigateTree(entryId, {
+      summarize,
+      ...(customInstructions !== undefined ? { customInstructions } : {}),
+      requireIdle: true,
+    });
+    if (result?.cancelled || result?.aborted) {
+      return jsonResponse({ ok: true, data: { cancelled: true, ...(result.aborted ? { aborted: true } : {}) } });
+    }
+    sm.appendCustomEntry("omp-pulse-goto", { targetId: entryId });
+    await sm.flush?.();
+    return jsonResponse({
+      ok: true,
+      data: { cancelled: false, ...(result?.editorText ? { editorText: result.editorText } : {}) },
+    });
+  }
 
   if (request.method === "compact") {
     return compactSession(state, context, request.params);
@@ -1897,10 +2024,74 @@ function broadcastAssistantUpdate(
   }
 
   state.lastMarkKind = undefined;
+
+  const prev = state.streamBase;
+  // O(1) fast path for text_delta / thinking_delta: avoids JSON.parse(JSON.stringify(message))
+  // and deep recursive tree diffing on the desktop TUI's single JS event loop on every token.
+  // Produces the exact same structural patch format that `desktop/stream.rs::apply` consumes.
+  if (
+    prev &&
+    ame &&
+    (ameType === "text_delta" || ameType === "thinking_delta") &&
+    typeof ame.contentIndex === "number" &&
+    Number.isInteger(ame.contentIndex) &&
+    ame.contentIndex >= 0 &&
+    typeof ame.delta === "string" &&
+    ame.delta.length > 0 &&
+    Array.isArray(message.content) &&
+    Array.isArray(prev.content) &&
+    message.content.length === prev.content.length &&
+    ame.contentIndex < prev.content.length
+  ) {
+    const idx = ame.contentIndex;
+    const prevBlock = prev.content[idx];
+    const nextBlock = message.content[idx];
+    const field = ameType === "text_delta" ? "text" : "thinking";
+    const expectedType = ameType === "text_delta" ? "text" : "thinking";
+    if (
+      isRecord(prevBlock) &&
+      isRecord(nextBlock) &&
+      prevBlock.type === expectedType &&
+      nextBlock.type === expectedType &&
+      typeof prevBlock[field] === "string" &&
+      typeof nextBlock[field] === "string" &&
+      nextBlock[field] === prevBlock[field] + ame.delta &&
+      (!isRecord(ame.partial) || ame.partial === message)
+    ) {
+      prevBlock[field] = nextBlock[field];
+      const seq = ++state.streamSeq;
+      const patch = { o: { content: { a: { [String(idx)]: { o: { [field]: { "+": ame.delta } } } } } } };
+      const partialSame = isRecord(ame.partial) && ame.partial === message;
+      let strippedEvent: Record<string, unknown> = { ...event };
+      delete strippedEvent.message;
+      if (partialSame) {
+        const slimAme: Record<string, unknown> = { ...ame };
+        delete slimAme.partial;
+        strippedEvent = { ...strippedEvent, assistantMessageEvent: slimAme };
+      }
+      try {
+        sendFrame(
+          state,
+          socket,
+          JSON.stringify({
+            type: "message_delta",
+            linkSeq: seq,
+            patch,
+            ...(partialSame ? { partial: true } : {}),
+            event: strippedEvent,
+          }),
+        );
+        return;
+      } catch {
+        state.streamBase = undefined;
+        return;
+      }
+    }
+  }
+
   const snapshot = cloneJsonRecord(message);
   if (!snapshot) return;
 
-  const prev = state.streamBase;
   if (!prev) {
     const seq = ++state.streamSeq;
     state.streamBase = snapshot;
@@ -2756,7 +2947,17 @@ async function control(
       // Native input handlers and local commands may await session lifecycle
       // hooks. Do not hold the control queue those hooks must publish through,
       // and do not mark settings as applying: that would cancel their navigation.
-      await state.operationTail;
+      // Track active admission so a racing `close_if_idle` sees busy and refuses.
+      state.promptAdmitting += 1;
+      try {
+        await state.operationTail;
+        return await dispatch(state, request);
+      } finally {
+        state.promptAdmitting = Math.max(0, state.promptAdmitting - 1);
+      }
+    }
+    if (request.method === "execute_bash" || request.method === "abort_bash") {
+      // Shell runs can take minutes and abort_bash must cancel them while running.
       return await dispatch(state, request);
     }
     return await enqueue(state, async () => {
@@ -2842,6 +3043,10 @@ function sayHello(state: BridgeState, socket: LinkSocket): void {
       withdrawPlanReview(state, state.planReview.reviewId);
     }
     const controls = supportedRunControls(session);
+    const sm = context.sessionManager as unknown as {
+      appendLabelChange?: unknown;
+      appendCustomEntry?: unknown;
+    } | undefined;
     const capabilities = [
       ...LIVE_CAPABILITIES,
       ...(typeof state.api.getCommands === "function" ? ["commands"] : []),
@@ -2850,6 +3055,10 @@ function sayHello(state: BridgeState, socket: LinkSocket): void {
       ...(session?.settings ? ["session_controls"] : []),
       ...(typeof context.compact === "function" && typeof session?.compact === "function" ? ["compaction_styles"] : []),
       ...(typeof session?.getTodoPhases === "function" && typeof session.commitTodoPhases === "function" ? ["set_todos"] : []),
+      ...(typeof session?.executeBash === "function" ? ["bash"] : []),
+      ...(typeof session?.abortBash === "function" ? ["abort_bash"] : []),
+      ...(typeof sm?.appendLabelChange === "function" ? ["tree_label"] : []),
+      ...(typeof session?.navigateTree === "function" && typeof sm?.appendCustomEntry === "function" ? ["tree_goto"] : []),
     ];
     socket.send(JSON.stringify({
       type: "hello",
@@ -3011,6 +3220,7 @@ export default function ompPulseControl(pi: ExtensionAPI, loadHandles = loadSett
     boundSessionPath: undefined,
     closed: false,
     applyingSettings: false,
+    promptAdmitting: 0,
     operationTail: Promise.resolve(),
     stopping: undefined,
     agentId: undefined,

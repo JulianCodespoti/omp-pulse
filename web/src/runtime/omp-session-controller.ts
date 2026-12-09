@@ -586,6 +586,7 @@ export class OmpSessionController {
   private planFromReply = false;
   private reconnectAttempt = 0;
   private reconnectTimer: number | null = null;
+  private handshakeTimer: number | null = null;
   private responseChain: string | null = null;
   private streamText = "";
   private streamDisplay: StreamDisplay | null = null;
@@ -1599,6 +1600,16 @@ export class OmpSessionController {
       this.scheduleSessionsPoll();
     }, delay);
     this.sessionsTimer = timer;
+  }
+
+  /** True when `/ws/sessions` is open and has received a frame recently. */
+  public isSessionsSocketOpen(): boolean {
+    const socket = this.sessionsSocket;
+    return (
+      socket !== null &&
+      socket.readyState === WebSocket.OPEN &&
+      Date.now() - this.sessionsLastFrameAt < STALE_SOCKET_MS
+    );
   }
 
   private sessionsPollDelay(): number {
@@ -3680,6 +3691,7 @@ export class OmpSessionController {
     window.addEventListener("focus", this.onVisible);
     window.addEventListener("online", this.onOnline);
     window.addEventListener("offline", this.onOffline);
+    window.addEventListener("omp-network-changed", this.onOnline);
     // The computer answering again is the moment to dial, not the end of a
     // backoff that can run to 30 s. Only the turn to `live` counts:
     // `reportChatSocket` notifies listeners too.
@@ -3731,6 +3743,7 @@ export class OmpSessionController {
     window.removeEventListener("focus", this.onVisible);
     window.removeEventListener("online", this.onOnline);
     window.removeEventListener("offline", this.onOffline);
+    window.removeEventListener("omp-network-changed", this.onOnline);
   }
 
   /**
@@ -3811,6 +3824,10 @@ export class OmpSessionController {
     this.store.getState().setConnection("connecting");
 
     socket.onopen = () => {
+      if (this.handshakeTimer !== null) {
+        window.clearTimeout(this.handshakeTimer);
+        this.handshakeTimer = null;
+      }
       if (!this.isCurrent(generation, path) || this.socket !== socket) return;
       this.reconnectAttempt = 0;
       this.lastFrameAt = Date.now();
@@ -3864,6 +3881,10 @@ export class OmpSessionController {
       }
     };
     const handleClose = () => {
+      if (this.handshakeTimer !== null) {
+        window.clearTimeout(this.handshakeTimer);
+        this.handshakeTimer = null;
+      }
       if (!this.isCurrent(generation, path) || this.socket !== socket) return;
       this.socket = null;
       reportChatSocket("down");
@@ -3887,7 +3908,9 @@ export class OmpSessionController {
     socket.onclose = handleClose;
     // Closing a CONNECTING socket by hand: its close event can be slow to
     // arrive on a dead link, so run the close path directly.
-    window.setTimeout(() => {
+    if (this.handshakeTimer !== null) window.clearTimeout(this.handshakeTimer);
+    this.handshakeTimer = window.setTimeout(() => {
+      this.handshakeTimer = null;
       if (this.socket !== socket || socket.readyState !== WebSocket.CONNECTING) return;
       socket.onopen = null;
       socket.onmessage = null;
@@ -4816,6 +4839,9 @@ export class OmpSessionController {
     this.livenessProbe = startVisibleInterval(() => {
       if (!this.activeSession || this.disposed) return;
       if (Date.now() - this.lastFrameAt < STALE_SOCKET_MS) return;
+      // startWatchdog already handles CONNECTING/OPEN stale sockets (with a
+      // catch-up fetch); this probe only rescues sockets stuck CLOSING or absent.
+      if (this.socket && this.socket.readyState <= WebSocket.OPEN) return;
       void probeLink();
       if (this.socket) {
         this.closeSocket();
@@ -4926,6 +4952,10 @@ export class OmpSessionController {
   }
 
   private closeSocket(): void {
+    if (this.handshakeTimer !== null) {
+      window.clearTimeout(this.handshakeTimer);
+      this.handshakeTimer = null;
+    }
     if (!this.socket) {
       this.store.getState().setExtensionDialogs(clearExtensionDialogs);
       return;

@@ -28,6 +28,19 @@ export const INBOX_SEEN_MS = 1200;
 
 export type InboxAckState = "read" | "dismissed";
 
+export interface InboxQuickAction {
+  label: string;
+  response: Record<string, unknown>;
+}
+
+export interface InboxQuickActions {
+  requestId: string;
+  actions?: InboxQuickAction[];
+  replyInput?: boolean;
+  replyKind?: string;
+  questionId?: string;
+}
+
 /** A daemon notification (src/server/push) plus its inbox identity and shared state. */
 export interface InboxNotification {
   daemonId: string;
@@ -38,6 +51,7 @@ export interface InboxNotification {
   sessionPath: string;
   tag: string;
   reqId?: number | string;
+  quickActions?: InboxQuickActions;
   read: boolean;
   dismissed: boolean;
 }
@@ -78,6 +92,31 @@ export function parseInboxNotification(raw: unknown): InboxNotification | null {
   };
   if (typeof value.reqId === "number" && Number.isFinite(value.reqId)) parsed.reqId = value.reqId;
   else if (typeof value.reqId === "string" && value.reqId) parsed.reqId = value.reqId;
+  if (value.quickActions && typeof value.quickActions === "object" && !Array.isArray(value.quickActions)) {
+    const qa = value.quickActions as Record<string, unknown>;
+    const requestId = text(qa.requestId);
+    if (requestId) {
+      const quickActions: InboxQuickActions = { requestId };
+      if (Array.isArray(qa.actions)) {
+        const actions: InboxQuickAction[] = [];
+        for (const entry of qa.actions) {
+          if (!entry || typeof entry !== "object") continue;
+          const obj = entry as Record<string, unknown>;
+          const label = text(obj.label);
+          if (label && obj.response && typeof obj.response === "object" && !Array.isArray(obj.response)) {
+            actions.push({ label, response: obj.response as Record<string, unknown> });
+          }
+        }
+        if (actions.length > 0) quickActions.actions = actions;
+      }
+      if (qa.replyInput === true) quickActions.replyInput = true;
+      const replyKind = text(qa.replyKind);
+      if (replyKind) quickActions.replyKind = replyKind;
+      const questionId = text(qa.questionId);
+      if (questionId) quickActions.questionId = questionId;
+      parsed.quickActions = quickActions;
+    }
+  }
   return parsed;
 }
 

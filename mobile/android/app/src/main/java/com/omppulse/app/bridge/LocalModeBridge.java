@@ -65,6 +65,16 @@ public final class LocalModeBridge {
         this.activity = activity;
     }
 
+    /** Release loopback OAuth socket and reachability sweep when the Activity destroys. */
+    public void destroy() {
+        try { computerProbe.cancel(); } catch (Throwable ignore) {}
+        ProviderLoopback loopback = providerLoopback;
+        providerLoopback = null;
+        if (loopback != null) {
+            try { loopback.close(); } catch (Throwable ignore) {}
+        }
+    }
+
     @JavascriptInterface
     public String state() {
         if (!trusted()) return "{}";
@@ -450,10 +460,9 @@ public final class LocalModeBridge {
         if (Build.VERSION.SDK_INT >= 33
                 && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED) {
-            SharedPreferences prefs = activity.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-            boolean asked = prefs.getBoolean(KEY_ASKED_NOTIFICATIONS, false);
+            boolean asked = com.omppulse.app.NotificationPreferences.askedForPermission(activity);
             if (!asked || activity.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
-                prefs.edit().putBoolean(KEY_ASKED_NOTIFICATIONS, true).apply();
+                com.omppulse.app.NotificationPreferences.markPermissionAsked(activity);
                 activity.requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},
                         REQUEST_NOTIFICATIONS);
                 return;

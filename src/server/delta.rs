@@ -124,6 +124,17 @@ impl DeltaEncoder {
         })
     }
 
+    /// Drop cached delta chains and authority stamp memo for `session`.
+    /// Called when the router skips encoding events for a session with zero
+    /// attached clients so stale chains cannot linger across unwatched turns.
+    pub fn reset_session(&self, session: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(chains) = inner.sessions.remove(session) {
+            inner.total = inner.total.saturating_sub(chains.messages.len());
+        }
+        inner.stamps.remove(session);
+    }
+
     /// The per-session message-boundary count an event of type `etype` belongs
     /// to: a boundary event opens a new one for `session` only, leaving every
     /// other session's active chain untouched.

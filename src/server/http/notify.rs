@@ -193,12 +193,18 @@ pub(super) async fn notify_stream(
                         break;
                     }
                 }
-                // A lagged receiver just misses ticks; the next one repairs it.
-                Ok(payload) = progress.recv() => {
-                    if body_tx.send(Ok(progress_sse(&payload))).await.is_err() {
-                        break;
+                // A lagged receiver just misses ticks; re-entering the loop
+                // immediately picks up the next tick instead of disabling this
+                // select arm until the next 25 s heartbeat.
+                result = progress.recv() => match result {
+                    Ok(payload) => {
+                        if body_tx.send(Ok(progress_sse(&payload))).await.is_err() {
+                            break;
+                        }
                     }
-                }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                },
             }
         }
     });

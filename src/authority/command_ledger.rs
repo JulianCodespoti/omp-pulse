@@ -383,6 +383,42 @@ impl CommandLedger {
         fingerprint: &str,
         witness: Option<&str>,
     ) -> Result<Submission, SubmitError> {
+        self.submit_with_state(
+            command_id,
+            session_path,
+            fingerprint,
+            witness,
+            ReceiptState::Accepted,
+        )
+    }
+
+    /// Admit a new command directly in `Dispatching` so `/api/prompt` pays ONE
+    /// atomic fsync instead of two back-to-back writes (`Accepted` then
+    /// `Dispatching`) with no await between them.
+    pub fn submit_dispatching_witnessed(
+        &self,
+        command_id: &str,
+        session_path: &str,
+        fingerprint: &str,
+        witness: Option<&str>,
+    ) -> Result<Submission, SubmitError> {
+        self.submit_with_state(
+            command_id,
+            session_path,
+            fingerprint,
+            witness,
+            ReceiptState::Dispatching,
+        )
+    }
+
+    fn submit_with_state(
+        &self,
+        command_id: &str,
+        session_path: &str,
+        fingerprint: &str,
+        witness: Option<&str>,
+        initial_state: ReceiptState,
+    ) -> Result<Submission, SubmitError> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(existing) = inner.receipts.get(command_id) {
             if existing.fingerprint != fingerprint {
@@ -403,7 +439,7 @@ impl CommandLedger {
         let receipt = CommandReceipt {
             command_id: command_id.into(),
             session_path: session_path.into(),
-            state: ReceiptState::Accepted,
+            state: initial_state,
             created_at: now,
             updated_at: now,
             code: None,

@@ -3,6 +3,7 @@
 import type { JSX, ReactNode, Ref } from "react";
 import {
   ArrowUpIcon,
+  CornerDownRightIcon,
   GitForkIcon,
   InfoIcon,
   Maximize2Icon,
@@ -60,6 +61,7 @@ import { useKeyboardInset } from "../hooks/use-keyboard-inset";
 import type { OmpCommand } from "../commands/command-registry";
 import { openPalette } from "../commands/palette";
 import { haptic } from "../../platform/haptic";
+import { base64ToFile, takePendingShare } from "../../platform/native-shell";
 import { readPairingToken } from "../../platform/browser-storage";
 import { DaemonApi } from "../../runtime/rpc-client";
 import {
@@ -103,6 +105,7 @@ import { applyModelMention, modelMentionAtCaret, type ModelMentionEntry } from "
 import { ModelMentionPicker, useModelMentionEntries } from "./ModelMentionPicker";
 import { insertSkill } from "../../domain/skill-insertion";
 import { SkillPicker } from "./SkillPicker";
+import { ImageAnnotatorSheet } from "./ImageAnnotatorSheet";
 
 const COMPACT_COMMAND_ERROR = "Remove the agent reference or edit the full draft before running a command.";
 
@@ -204,6 +207,42 @@ export interface ComposerProps {
 type VoiceIntent = { send: boolean; path: string | null; namespace: string };
 /** The live composer of each open chat, so a late transcript reaches its own chat's editor. */
 const dictationTargets = new Map<string, (words: string) => void>();
+
+const MAX_TEXT_FILE_BYTES = 256 * 1024;
+const TEXT_FILE_EXTS = new Set([
+  "txt", "md", "markdown", "log", "json", "jsonl", "yaml", "yml", "toml",
+  "csv", "tsv", "xml", "html", "htm", "css", "scss", "js", "mjs", "cjs",
+  "jsx", "ts", "mts", "tsx", "py", "rs", "go", "java", "kt", "kts", "c",
+  "h", "cc", "cpp", "hpp", "sh", "bash", "zsh", "fish", "sql", "diff",
+  "patch", "ini", "conf", "cfg", "env", "dockerfile", "makefile", "gradle",
+]);
+
+function isTextAttachableFile(file: File): boolean {
+  const mime = (file.type || "").toLowerCase();
+  if (
+    mime.startsWith("text/") ||
+    mime === "application/json" ||
+    mime === "application/xml" ||
+    mime === "application/javascript" ||
+    mime === "application/x-sh" ||
+    mime === "application/x-yaml"
+  ) {
+    return true;
+  }
+  const dot = file.name.lastIndexOf(".");
+  if (dot > 0 && dot < file.name.length - 1) {
+    const ext = file.name.slice(dot + 1).toLowerCase();
+    return TEXT_FILE_EXTS.has(ext);
+  }
+  return false;
+}
+
+function formatAttachedTextBlock(name: string, content: string): string {
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase().replace(/[^a-z0-9]/g, "") : "";
+  const fence = content.includes("```") ? "~~~~" : "```";
+  return `${fence}${ext} ${name}\n${content.replace(/\r\n/g, "\n").trimEnd()}\n${fence}`;
+}
 
 export function Composer({
   draftActionsRef,
@@ -777,33 +816,108 @@ export function Composer({
 
   // One placeholder tile per file at once: decoding a batch of photos took
   // seconds with nothing on screen but a spinner on Send.
-  const [pendingFiles, setPendingFiles] = useState<{ id: number; name: string; cancelled: boolean }[]>([]);
+  const [pendingFiles, setPendingFiles] = useState<{ id: number; name: string }[]>([]);
+  const cancelledTileIds = useRef<Set<number>>(new Set());
   const nextPhotoId = useRef(0);
   const addFiles = useCallback(async (fileList: FileList | File[]) => {
     const owner = getAttachmentOwner();
-    const files = Array.from(fileList);
-    const tiles = files.map((file) => ({ id: nextPhotoId.current++, name: file.name, cancelled: false }));
+    const allFiles = Array.from(fileList);
+    const imageFiles: File[] = [];
+    const textFiles: File[] = [];
+    const unsupported: File[] = [];
+
+    for (const file of allFiles) {
+      if (file.type.startsWith("image/")) imageFiles.push(file);
+      else if (isTextAttachableFile(file)) textFiles.push(file);
+      else unsupported.push(file);
+    }
+
+    if (textFiles.length > 0) {
+      const blocks: string[] = [];
+      const names: string[] = [];
+      const skipped: string[] = [];
+      for (const file of textFiles) {
+        if (file.size > MAX_TEXT_FILE_BYTES) {
+          skipped.push(`${file.name} is over 256 KB`);
+          continue;
+        }
+        try {
+          const content = await file.text();
+          if (content.trim()) {
+            blocks.push(formatAttachedTextBlock(file.name || "file.txt", content));
+            names.push(file.name || "file.txt");
+          }
+        } catch {
+          skipped.push(`could not read ${file.name}`);
+        }
+      }
+      if (blocks.length > 0) {
+        const current = textRef.current;
+        const sep = current.trim().length > 0 ? "\n\n" : "";
+        setVisibleDraftText(`${current}${sep}${blocks.join("\n\n")}`);
+        showToast(
+          names.length === 1 ? `Added ${names[0]} to draft` : `Added ${names.length} files to draft`,
+          "info",
+        );
+      }
+      if (skipped.length > 0) {
+        owner.setError(`Could not attach ${skipped.join("; ")}.`);
+      }
+    }
+
+    if (unsupported.length > 0 && imageFiles.length === 0 && textFiles.length === 0) {
+      showToast("Only images and text files can be attached.", "warn");
+      return;
+    }
+
+    if (imageFiles.length === 0) return;
+
+    const tiles = imageFiles.map((file) => ({ id: nextPhotoId.current++, name: file.name }));
     setPendingFiles((pending) => [...pending, ...tiles]);
     const failures: string[] = [];
     await Promise.all(tiles.map(async (tile, index) => {
-      const file = files[index];
+      const file = imageFiles[index];
       if (!file) return;
       try {
         await owner.addFiles([file], async (selected, count) => {
-          if (tile.cancelled) return { images: [] };
+          if (cancelledTileIds.current.has(tile.id)) return { images: [] };
           const result = await intakeFiles(selected, count);
-          if (tile.cancelled) return { images: [] };
+          if (cancelledTileIds.current.has(tile.id)) return { images: [] };
           if (result.error) failures.push(result.error);
           return { images: result.images };
         }, MAX_IMAGES);
       } finally {
+        cancelledTileIds.current.delete(tile.id);
         setPendingFiles((pending) => pending.filter((item) => item.id !== tile.id));
       }
     }));
     const firstFailure = failures[0];
     if (firstFailure) owner.setError(failures.length === 1 ? firstFailure :
-      `${failures.length} of ${files.length} photos couldn’t be added. ${firstFailure}`);
-  }, [getAttachmentOwner]);
+      `${failures.length} of ${imageFiles.length} photos couldn’t be added. ${firstFailure}`);
+  }, [getAttachmentOwner, setVisibleDraftText]);
+
+  // Consume content shared into the Android app via ACTION_SEND / ACTION_SEND_MULTIPLE.
+  useEffect(() => {
+    if (agent) return;
+    const consumeShare = () => {
+      const payload = takePendingShare();
+      if (!payload) return;
+      if (payload.text && payload.text.trim()) {
+        const current = textRef.current;
+        const sep = current.trim().length > 0 ? "\n\n" : "";
+        setVisibleDraftText(`${current}${sep}${payload.text.trim()}`);
+      }
+      if (payload.files && payload.files.length > 0) {
+        const files = payload.files.map((item) =>
+          base64ToFile(item.name, item.mimeType, item.dataBase64),
+        );
+        void addFiles(files);
+      }
+    };
+    consumeShare();
+    window.addEventListener("omp-share-received", consumeShare);
+    return () => window.removeEventListener("omp-share-received", consumeShare);
+  }, [agent, addFiles, setVisibleDraftText]);
 
   const handleFileChange = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -827,13 +941,12 @@ export function Composer({
       for (const item of items) {
         if (item.kind === "file") {
           const f = item.getAsFile();
-          if (f && f.type.startsWith("image/")) files.push(f);
+          if (f && (f.type.startsWith("image/") || isTextAttachableFile(f))) files.push(f);
           else if (f) foreignFile = true;
         }
       }
-      // A pasted PDF or archive used to vanish without a word; only images can
-      // be attached, and saying so is the whole fix.
-      if (foreignFile && files.length === 0) showToast("Only images can be attached.", "warn");
+      // A pasted PDF or archive used to vanish without a word; say what is accepted.
+      if (foreignFile && files.length === 0) showToast("Only images and text files can be attached.", "warn");
       if (files.length > 0) {
         // Attaching the image must not eat the text. Copying a passage and a
         // screenshot together is one clipboard event, and preventDefault used
@@ -1169,6 +1282,102 @@ export function Composer({
   const [focused, setFocused] = useState(false);
   const linkKind = useLinkIndicator().kind;
   const linkDown = linkKind === "unreachable" || linkKind === "offline" || linkKind === "daemon-down";
+
+  // Ghost-text predictive completion powered by omp's live `predict_word` RPC.
+  // The daemon short-circuits to null when no warm child is attached, so typing
+  // in cold/desktop chats stays zero-cost without ever spawning a 280 MiB child.
+  const [prediction, setPrediction] = useState<{ text: string; cursor: number; suggestion: string } | null>(null);
+  useEffect(() => {
+    setPrediction(null);
+    if (
+      !focused ||
+      !controller ||
+      agent ||
+      !apiPath ||
+      !readPairingToken() ||
+      linkDown ||
+      composing ||
+      showMention ||
+      showModelMention ||
+      mountSlash ||
+      visibleText.length < 4 ||
+      visibleText.startsWith("/") ||
+      visibleText.startsWith("!")
+    ) {
+      return;
+    }
+    const cursor = caret ?? visibleText.length;
+    if (cursor < 4 || cursor > visibleText.length) return;
+    const abort = new AbortController();
+    const timer = window.setTimeout(() => {
+      void dictationApi
+        .predictWord(apiPath, visibleText, cursor, abort.signal)
+        .then((res) => {
+          if (abort.signal.aborted || !res.suggestion) return;
+          setPrediction({ text: visibleText, cursor, suggestion: res.suggestion });
+        })
+        .catch(() => {
+          // Autocomplete is purely opportunistic; never surface errors.
+        });
+    }, 300);
+    return () => {
+      window.clearTimeout(timer);
+      abort.abort();
+    };
+  }, [
+    focused,
+    controller,
+    agent,
+    apiPath,
+    linkDown,
+    composing,
+    showMention,
+    showModelMention,
+    mountSlash,
+    visibleText,
+    caret,
+    dictationApi,
+  ]);
+
+  const activePrediction =
+    prediction && prediction.text === visibleText && prediction.suggestion.length > 0
+      ? prediction
+      : null;
+
+  const acceptPrediction = useCallback(() => {
+    if (!activePrediction) return;
+    const { cursor, suggestion } = activePrediction;
+    const next = visibleText.slice(0, cursor) + suggestion + visibleText.slice(cursor);
+    const nextCaret = cursor + suggestion.length;
+    const canonical = setVisibleDraftText(next);
+    if (canonical === null) return;
+    const node = getEditor();
+    if (node) {
+      preparedSelection.current = {
+        node,
+        start: nextCaret,
+        end: nextCaret,
+        direction: "none",
+        text: canonical,
+      };
+    }
+    setCaret(nextCaret);
+    setPrediction(null);
+    haptic("selection");
+    if (apiPath) {
+      void dictationApi.predictWordFeedback(apiPath, true, suggestion);
+    }
+  }, [activePrediction, visibleText, setVisibleDraftText, getEditor, apiPath, dictationApi]);
+
+  const [annotatingIndex, setAnnotatingIndex] = useState<number | null>(null);
+  useEffect(() => {
+    setAnnotatingIndex(null);
+  }, [sessionPath]);
+  useEffect(() => {
+    if (annotatingIndex !== null && !images[annotatingIndex]) {
+      setAnnotatingIndex(null);
+    }
+  }, [annotatingIndex, images]);
   // Steer | Queue only matters when there is a running turn to join; it
   // arrives with focus (the keyboard), not under the thumb on the first keystroke.
   const modeContext = { running: busy, hasContent, canQueue, canInterrupt };
@@ -1363,11 +1572,16 @@ export function Composer({
         >
           {images.length > 0 || pendingFiles.length > 0 ? (
             <div className="px-3 pt-3" data-testid="composer-attachments">
-              <AttachmentStrip images={images} pendingFiles={pendingFiles} onCancelPending={(id) => {
-                const tile = pendingFiles.find((item) => item.id === id);
-                if (tile) tile.cancelled = true;
-                setPendingFiles((pending) => pending.filter((item) => item.id !== id));
-              }} onRemove={handleRemoveImage} />
+              <AttachmentStrip
+                images={images}
+                pendingFiles={pendingFiles}
+                onAnnotate={agent ? undefined : (idx) => setAnnotatingIndex(idx)}
+                onCancelPending={(id) => {
+                  cancelledTileIds.current.add(id);
+                  setPendingFiles((pending) => pending.filter((item) => item.id !== id));
+                }}
+                onRemove={handleRemoveImage}
+              />
             </div>
           ) : null}
           <AgentReferenceRows
@@ -1380,6 +1594,21 @@ export function Composer({
           {action.description ? <p role="status" data-testid="composer-action" className="px-4 pt-2.5 text-meta text-muted-foreground">
             <strong>{action.label === "Run" ? "Run command. " : action.label === "Ask" ? "Side question. " : ""}</strong>{action.description}
           </p> : null}
+          {activePrediction ? (
+            <div className="flex items-center px-3 pt-2">
+              <button
+                type="button"
+                data-testid="composer-predict-chip"
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={acceptPrediction}
+                aria-label={`Insert suggestion ${activePrediction.suggestion}`}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-hairline bg-surface-2 px-2.5 py-1 text-meta text-muted-foreground active:bg-surface-3"
+              >
+                <CornerDownRightIcon aria-hidden className="size-3.5 shrink-0 text-primary" />
+                <span className="truncate font-medium text-foreground">{activePrediction.suggestion}</span>
+              </button>
+            </div>
+          ) : null}
           <div className={cn("relative px-2 pt-1.5", (overflowing || expanded) && "pr-10")}>
             <HighlightedPromptInput
               keywords={promptKeywords}
@@ -1564,6 +1793,18 @@ export function Composer({
           prepareInsert={prepareHistoryInsert}
         />
         <SkillPicker open={skillPickerOpen} onOpenChange={setSkillPickerOpen} commands={commands} onPick={pickSkill} returnFocus={returnSkillFocus} />
+        {annotatingIndex !== null && images[annotatingIndex] ? (
+          <ImageAnnotatorSheet
+            open
+            onOpenChange={(open) => {
+              if (!open) setAnnotatingIndex(null);
+            }}
+            image={images[annotatingIndex]!}
+            onSave={(base64, mimeType) => {
+              getAttachmentOwner().replaceImage(annotatingIndex, base64, mimeType);
+            }}
+          />
+        ) : null}
       </div>
     </div>
   );

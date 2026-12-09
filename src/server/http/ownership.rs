@@ -41,7 +41,11 @@ pub(super) fn session_owner(
     }
     let verdict =
         crate::authority::guard::foreign_session_owner(session, &state.children.live_pids());
-    g.insert(session.to_string(), (Instant::now(), verdict.clone()));
+    let now = Instant::now();
+    if g.len() > 256 {
+        g.retain(|_, (ts, _)| now.saturating_duration_since(*ts) < ttl);
+    }
+    g.insert(session.to_string(), (now, verdict.clone()));
     verdict
 }
 
@@ -67,7 +71,14 @@ pub(super) async fn write_path(state: &Arc<AppState>, session: &str) -> WritePat
         metrics::inc("prompt_via_bridge");
         return WritePath::Desktop(pid);
     }
-    if let Some(owner) = session_owner(state, session) {
+    let owner = {
+        let state = Arc::clone(state);
+        let session = session.to_owned();
+        tokio::task::spawn_blocking(move || session_owner(&state, &session))
+            .await
+            .unwrap_or(None)
+    };
+    if let Some(owner) = owner {
         if state.children.has_child(session) {
             tracing::warn!(%session, owner_pid = owner.pid,
                 "session owned by a terminal — shutting our writer down");

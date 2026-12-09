@@ -31,6 +31,10 @@ const TIMEOUT: Duration = Duration::from_secs(6);
 /// Compaction runs a summarization turn inside the host, so it takes orders
 /// of magnitude longer than a settings write; its timeout follows it.
 const COMPACT_TIMEOUT: Duration = Duration::from_secs(300);
+/// User shell runs (`!cmd` / `!!cmd`) over the desktop link can run builds/tests.
+const BASH_TIMEOUT: Duration = Duration::from_secs(600);
+/// Branch summary during `tree_goto` can run an LLM turn.
+const TREE_GOTO_TIMEOUT: Duration = Duration::from_secs(120);
 /// A prompt is an in-memory enqueue inside omp, but its body can be tens of
 /// megabytes of images over loopback.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -74,6 +78,10 @@ enum Method {
     CloseIfIdle,
     AnswerDialog,
     AgentCommand,
+    ExecuteBash,
+    AbortBash,
+    TreeLabel,
+    TreeGoto,
 }
 
 impl Method {
@@ -103,6 +111,10 @@ impl Method {
             "close_if_idle" => Self::CloseIfIdle,
             "answer_dialog" => Self::AnswerDialog,
             "agent_command" => Self::AgentCommand,
+            "execute_bash" => Self::ExecuteBash,
+            "abort_bash" => Self::AbortBash,
+            "tree_label" => Self::TreeLabel,
+            "tree_goto" => Self::TreeGoto,
             _ => return None,
         })
     }
@@ -132,7 +144,11 @@ impl Method {
             | Self::AbortAndDeliverQueue
             | Self::AbortAndRestoreQueue
             | Self::RemoveQueuedMessage
-            | Self::CloseIfIdle => MAX_REQUEST_BYTES,
+            | Self::CloseIfIdle
+            | Self::ExecuteBash
+            | Self::AbortBash
+            | Self::TreeLabel
+            | Self::TreeGoto => MAX_REQUEST_BYTES,
         }
     }
 
@@ -160,13 +176,19 @@ impl Method {
             | Self::AbortAndDeliverQueue
             | Self::CloseIfIdle
             | Self::AnswerDialog
-            | Self::AgentCommand => MAX_RESPONSE_BYTES,
+            | Self::AgentCommand
+            | Self::ExecuteBash
+            | Self::AbortBash
+            | Self::TreeLabel
+            | Self::TreeGoto => MAX_RESPONSE_BYTES,
         }
     }
 
     fn timeout(self) -> Duration {
         match self {
             Self::Compact => COMPACT_TIMEOUT,
+            Self::ExecuteBash => BASH_TIMEOUT,
+            Self::TreeGoto => TREE_GOTO_TIMEOUT,
             Self::Prompt
             | Self::Resume
             | Self::AbortAndDeliverQueue
@@ -189,7 +211,9 @@ impl Method {
             | Self::RemoveQueuedMessage
             | Self::CloseIfIdle
             | Self::AnswerDialog
-            | Self::AgentCommand => TIMEOUT,
+            | Self::AgentCommand
+            | Self::AbortBash
+            | Self::TreeLabel => TIMEOUT,
         }
     }
 
@@ -227,6 +251,22 @@ impl Method {
             Self::SetModelSpeed => Some((
                 "model_speed",
                 "omp on your computer is running an older Pulse extension. Restart omp there to change model speed.",
+            )),
+            Self::ExecuteBash => Some((
+                "bash",
+                "omp on your computer is running an older Pulse extension. Restart omp there to run shell commands.",
+            )),
+            Self::AbortBash => Some((
+                "abort_bash",
+                "omp on your computer is running an older Pulse extension. Restart omp there to stop shell commands.",
+            )),
+            Self::TreeLabel => Some((
+                "tree_label",
+                "omp on your computer is running an older Pulse extension. Restart omp there to label messages.",
+            )),
+            Self::TreeGoto => Some((
+                "tree_goto",
+                "omp on your computer is running an older Pulse extension. Restart omp there to navigate the tree.",
             )),
             Self::AbortAndRestoreQueue => Some(("abort_and_restore_queue", CANNOT_RECOVER_PHOTOS)),
             Self::RemoveQueuedMessage => Some(("remove_queued_message", CANNOT_RECOVER_PHOTOS)),
@@ -288,7 +328,7 @@ impl Outbound {
     fn send(&self, frame: String) -> Result<(), String> {
         let bytes = frame.len();
         let queued = self.queued_bytes.fetch_add(bytes, Ordering::AcqRel);
-        if queued > OUTBOUND_BYTES {
+        if queued.saturating_add(bytes) > OUTBOUND_BYTES {
             self.queued_bytes.fetch_sub(bytes, Ordering::AcqRel);
             return Err(frame);
         }

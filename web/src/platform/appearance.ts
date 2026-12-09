@@ -20,8 +20,8 @@ export type TextSize = "small" | "default" | "large" | "larger";
 export type Density = "comfortable" | "compact";
 /** Hues clear of the status family (success 155, warning 75, danger 27, running 250). */
 export type Accent = "chatgpt" | "violet" | "magenta" | "cyan" | "mono" | "custom";
-/** The page and its three surfaces. Black is OLED; Dim and Grey lift the dark page; Light is daylight paper. */
-export type Background = "black" | "dim" | "grey" | "light";
+/** The page and its three surfaces. Black is OLED; Dim and Grey lift the dark page; Light is daylight paper; System follows OS dark/light mode. */
+export type Background = "black" | "dim" | "grey" | "light" | "system";
 /** "high" lifts secondary text and dividers for low vision or bright sun. */
 export type Contrast = "standard" | "high";
 /** Scales every named radius; pills (rounded-full) stay round. */
@@ -108,6 +108,7 @@ export const BACKGROUNDS: readonly Choice<Background>[] = [
   { value: "dim", label: "Dim" },
   { value: "grey", label: "Grey" },
   { value: "light", label: "Light" },
+  { value: "system", label: "System" },
 ];
 export const CONTRASTS: readonly Choice<Contrast>[] = [
   { value: "standard", label: "Standard" },
@@ -304,8 +305,18 @@ function systemFontScale(): number {
   }
 }
 
-/** sRGB hex of each Background's page colour (--background in styles.css), for the browser chrome. Black matches index.html and the manifest. */
-const BACKGROUND_THEME_COLOR: Record<Background, string> = { black: "#000000", dim: "#0f0f0f", grey: "#212121", light: "#fafafa" };
+/** sRGB hex of each concrete Background's page colour (--background in styles.css), for the browser chrome. Black matches index.html and the manifest. */
+type ResolvedBackground = Exclude<Background, "system">;
+const BACKGROUND_THEME_COLOR: Record<ResolvedBackground, string> = { black: "#000000", dim: "#0f0f0f", grey: "#212121", light: "#fafafa" };
+
+function resolveBackground(bg: Background): ResolvedBackground {
+  if (bg !== "system") return bg;
+  try {
+    return window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "black";
+  } catch {
+    return "black";
+  }
+}
 
 function syncNativeSystemBars(light: boolean): void {
   try {
@@ -319,7 +330,8 @@ function syncNativeSystemBars(light: boolean): void {
 /** Put the visual choices on <html>. Call before the first render and after every change. */
 export function applyAppearance(appearance: Appearance = getAppearance()): void {
   const root = document.documentElement;
-  const isLight = appearance.background === "light";
+  const resolvedBg = resolveBackground(appearance.background);
+  const isLight = resolvedBg === "light";
   const percent = (TEXT_SIZES.find((size) => size.value === appearance.textSize)?.percent ?? 100) * systemFontScale();
   // 100% clears the override so the platform's 16px root stays in charge.
   root.style.fontSize = Math.abs(percent - 100) < 0.01 ? "" : `${percent}%`;
@@ -328,9 +340,9 @@ export function applyAppearance(appearance: Appearance = getAppearance()): void 
   root.dataset.density = appearance.density;
   root.dataset.mdColour = appearance.colourMarkdown ? "on" : "off";
   root.dataset.accent = appearance.accent;
-  root.dataset.background = appearance.background;
+  root.dataset.background = resolvedBg;
   // PWA and WebView chrome painted black above Dim, Grey or Light until this followed the choice.
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", BACKGROUND_THEME_COLOR[appearance.background]);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", BACKGROUND_THEME_COLOR[resolvedBg]);
   syncNativeSystemBars(isLight);
   root.dataset.contrast = appearance.contrast;
   root.dataset.font = appearance.font;
@@ -452,9 +464,17 @@ export function resetAppearance(): void {
   setAppearance(DEFAULT_APPEARANCE);
 }
 
-/** Re-apply whenever the Android shell reports a new system font scale. */
+/** Re-apply whenever the Android shell reports a new system font scale or OS theme changes. */
 export function followSystemFontScale(): void {
   window.addEventListener("omp-font-scale", () => applyAppearance());
+  try {
+    const mq = window.matchMedia?.("(prefers-color-scheme: light)");
+    mq?.addEventListener?.("change", () => {
+      if (getAppearance().background === "system") applyAppearance();
+    });
+  } catch {
+    // matchMedia unavailable
+  }
 }
 
 /** Reduced motion from either the in-app choice or the system setting. */

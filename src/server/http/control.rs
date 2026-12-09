@@ -35,12 +35,29 @@ pub(super) async fn bash(
     let Ok(session) = session_str(&path) else {
         return err("invalid session path");
     };
+    let exclude_from_context =
+        body.get("excludeFromContext").and_then(Value::as_bool) == Some(true);
+    let run_id = body
+        .get("runId")
+        .and_then(Value::as_str)
+        .filter(|id| valid_run_id(id))
+        .map(str::to_owned);
     match write_path(&state, &session).await {
         WritePath::Refused(reason) => return refusal_body(&reason),
-        // The desktop owner runs turns, not ad-hoc shell commands: omp's
-        // extension API has no bash action, and a child here would be a
-        // second writer.
-        WritePath::Desktop(_) => {
+        WritePath::Desktop(pid) => {
+            let owners = crate::omp::desktop::owners(&session);
+            if owners.iter().any(|o| o.pid == pid && o.has("bash")) {
+                let params = json!({
+                    "command": command,
+                    "excludeFromContext": exclude_from_context,
+                    "runId": run_id,
+                });
+                return match crate::omp::desktop::call(&session, pid, "execute_bash", params).await
+                {
+                    Ok(response) => ok(response),
+                    Err(e) => err(&e),
+                };
+            }
             return ok(json!({
                 "ok": false,
                 "error": "this conversation is open in omp on the desktop, which runs shell commands only for its agent — ask the agent to run it",
@@ -49,18 +66,6 @@ pub(super) async fn bash(
         }
         WritePath::Child => {}
     }
-    // `!!cmd`: the output lands in the transcript but is kept out of the
-    // model's context, exactly as in the TUI. Same response shape either way.
-    let exclude_from_context =
-        body.get("excludeFromContext").and_then(Value::as_bool) == Some(true);
-    // The client's name for this run: live output reaches every client as
-    // `bash_output` frames carrying it, so the sheet that started the
-    // command can tell its own stream apart.
-    let run_id = body
-        .get("runId")
-        .and_then(Value::as_str)
-        .filter(|id| valid_run_id(id))
-        .map(str::to_owned);
     // A user command has no deadline, so the phone's request may drop long
     // before it ends (WebView backgrounded, network change). Dropping the
     // wait would abandon the RPC, and an abandoned RPC fences the child
@@ -770,6 +775,72 @@ fn withdrawn_queue(mut restored: Value) -> Value {
     Value::Object(output)
 }
 
+/// Create a fresh sibling git worktree on a new `pulse/<slug>` branch so the
+/// user can spin up an isolated parallel agent from their phone without
+/// colliding with another agent's working tree.
+fn create_isolated_worktree(
+    cwd: &str,
+    requested_branch: Option<&str>,
+) -> Result<(String, String), String> {
+    let top_out = std::process::Command::new("git")
+        .args(["-C", cwd, "rev-parse", "--show-toplevel"])
+        .output()
+        .map_err(|e| format!("could not run git: {e}"))?;
+    if !top_out.status.success() {
+        return Err("Isolated worktrees require a Git repository.".to_owned());
+    }
+    let repo_root = PathBuf::from(String::from_utf8_lossy(&top_out.stdout).trim());
+    let repo_name = repo_root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("repo");
+    let parent = repo_root
+        .parent()
+        .ok_or_else(|| "cannot create sibling worktree for root directory".to_owned())?;
+    let worktrees_dir = parent.join(".omp-worktrees");
+    std::fs::create_dir_all(&worktrees_dir)
+        .map_err(|e| format!("could not create worktree directory: {e}"))?;
+
+    let raw_slug = requested_branch
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            s.chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                        c.to_ascii_lowercase()
+                    } else {
+                        '-'
+                    }
+                })
+                .take(40)
+                .collect::<String>()
+        })
+        .filter(|s| !s.trim_matches('-').is_empty())
+        .unwrap_or_else(|| format!("{:08x}", rand::random::<u32>()));
+    let slug = raw_slug.trim_matches('-').to_owned();
+    let branch = format!("pulse/{slug}");
+    let target = worktrees_dir.join(format!("{repo_name}-{slug}"));
+
+    let add_out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo_root)
+        .args(["worktree", "add", "-b", &branch])
+        .arg(&target)
+        .output()
+        .map_err(|e| format!("could not run git worktree add: {e}"))?;
+    if !add_out.status.success() {
+        let stderr = String::from_utf8_lossy(&add_out.stderr).trim().to_owned();
+        return Err(if stderr.is_empty() {
+            "git worktree add failed".to_owned()
+        } else {
+            stderr
+        });
+    }
+    Ok((target.to_string_lossy().into_owned(), branch))
+}
+
 pub(super) async fn new_session(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
@@ -779,11 +850,36 @@ pub(super) async fn new_session(
         .get("cwd")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| state.cfg.home.to_str().unwrap_or("/"));
-    if !FsPath::new(cwd).is_dir() {
+        .unwrap_or_else(|| state.cfg.home.to_str().unwrap_or("/"))
+        .to_owned();
+    if !FsPath::new(&cwd).is_dir() {
         return err_status(StatusCode::BAD_REQUEST, "invalid cwd");
     }
-    match state.children.new_session(cwd).await {
+    let want_worktree = body
+        .get("worktree")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let requested_branch = body
+        .get("worktreeBranch")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+
+    let (effective_cwd, worktree_branch) = if want_worktree {
+        let cwd_clone = cwd.clone();
+        match tokio::task::spawn_blocking(move || {
+            create_isolated_worktree(&cwd_clone, requested_branch.as_deref())
+        })
+        .await
+        {
+            Ok(Ok((wt_path, branch))) => (wt_path, Some(branch)),
+            Ok(Err(msg)) => return err_status(StatusCode::BAD_REQUEST, &msg),
+            Err(_) => return err_status(StatusCode::INTERNAL_SERVER_ERROR, "worktree task failed"),
+        }
+    } else {
+        (cwd, None)
+    };
+
+    match state.children.new_session(&effective_cwd).await {
         Ok(session_path) => {
             // A fresh session's .jsonl is materialized by omp on first write —
             // until then /api/open and /ws tolerate it via RECENT_NEW. It is
@@ -795,7 +891,11 @@ pub(super) async fn new_session(
             if let Ok(mut g) = RECENT_NEW.lock() {
                 g.insert(session_path.clone(), Instant::now());
             }
-            ok(json!({ "ok": true, "sessionPath": session_path }))
+            let mut resp = json!({ "ok": true, "sessionPath": session_path, "cwd": effective_cwd });
+            if let Some(branch) = worktree_branch {
+                resp["worktreeBranch"] = json!(branch);
+            }
+            ok(resp)
         }
         Err(e) => child_error(&e),
     }

@@ -10,6 +10,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ChatInboxStrip } from "./inbox/ChatInboxStrip";
+import { FloatingNeedsYouCard } from "./inbox/FloatingNeedsYouCard";
 import { MoreHorizontalIcon, XIcon } from "lucide-react";
 import { Notice } from "./ui/Notice";
 import {
@@ -61,7 +62,7 @@ import { ThumbNav } from "./chat/ThumbNav";
 import { ChatMessageRow, foldTurnWork, FoldedSteps, planStepFolds, SenderLine, summarizeTurns, TIMELINE_NAMES, turnHeads, useLiveWhileSheetOpen, type StepFolds, type TurnSummary, type WorkItem } from "./chat/TranscriptRows";
 import { EmptyChatHero } from "./chat/EmptyChatHero";
 import { TrackStrip } from "./chat/TrackStrip";
-import { ActiveAgentsPill } from "./chat/ActiveAgentsPill";
+import { ActiveAgentsPill, type ComposerSubagentTarget } from "./chat/ActiveAgentsPill";
 import { CompactPill, useCompactOffer, useCompaction } from "./chat/CompactPill";
 import { useLiveTurn } from "./chat/TurnStatus";
 import { Composer, type ComposerDraftActions } from "./composer/Composer";
@@ -176,6 +177,14 @@ const LazyBtwSheet = lazy(async () => {
 const LazyGoalSheet = lazy(async () => {
   const module = await import("./chat/GoalSheet");
   return { default: module.GoalSheet };
+});
+const LazyLocalPreviewSheet = lazy(async () => {
+  const module = await import("./chat/LocalPreviewSheet");
+  return { default: module.LocalPreviewSheet };
+});
+const LazyContextBreakdownSheet = lazy(async () => {
+  const module = await import("./chat/ContextBreakdownSheet");
+  return { default: module.ContextBreakdownSheet };
 });
 import { readPairingToken } from "../platform/browser-storage";
 import {
@@ -415,13 +424,81 @@ function StreamFollow({ store }: { store: OmpStoreApi }) {
   return null;
 }
 
-/** Hands the transcript viewport to code outside the Conversation (the jump handler). */
-function ViewportBridge({ target }: { target: MutableRefObject<TranscriptViewport | null> }) {
+// Bounded LRU of per-session scroll positions so switching between 2-3 active
+// chats restores where the user was reading instead of yanking to the bottom.
+const MAX_SAVED_SCROLLS = 24;
+const savedScrollPositions = new Map<string, { scrollTop: number; atBottom: boolean }>();
+let savedScrollToken: string | null = null;
+
+function syncScrollPositionScope(): void {
+  const token = readPairingToken() ?? "";
+  if (savedScrollToken !== null && savedScrollToken !== token) {
+    savedScrollPositions.clear();
+  }
+  savedScrollToken = token;
+}
+
+function rememberScrollPosition(path: string, scrollTop: number, atBottom: boolean): void {
+  syncScrollPositionScope();
+  savedScrollPositions.delete(path);
+  savedScrollPositions.set(path, { scrollTop, atBottom });
+  if (savedScrollPositions.size > MAX_SAVED_SCROLLS) {
+    const oldest = savedScrollPositions.keys().next().value;
+    if (oldest !== undefined) savedScrollPositions.delete(oldest);
+  }
+}
+
+/** Hands the transcript viewport to code outside the Conversation (the jump handler) and preserves scroll position across session switches. */
+function ViewportBridge({
+  target,
+  sessionPath,
+  ready,
+}: {
+  target: MutableRefObject<TranscriptViewport | null>;
+  sessionPath: string | null;
+  ready: boolean;
+}) {
   const viewport = useTranscriptViewport();
+  const restoredForRef = useRef<string | null>(null);
   useLayoutEffect(() => {
     target.current = viewport;
     return () => { target.current = null; };
   }, [target, viewport]);
+
+  // Save scroll position on scroll and when unmounting/switching chats.
+  useEffect(() => {
+    if (!sessionPath) return;
+    const scroller = viewport.scrollRef.current;
+    if (!scroller) return;
+    const capture = () => {
+      const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 64;
+      rememberScrollPosition(sessionPath, scroller.scrollTop, atBottom);
+    };
+    scroller.addEventListener("scroll", capture, { passive: true });
+    return () => {
+      scroller.removeEventListener("scroll", capture);
+      capture();
+    };
+  }, [sessionPath, viewport]);
+
+  // Restore saved mid-transcript scroll position once the chat's rows are ready.
+  useEffect(() => {
+    if (!sessionPath || !ready || restoredForRef.current === sessionPath) return;
+    restoredForRef.current = sessionPath;
+    syncScrollPositionScope();
+    const state = window.history.state as Record<string, unknown> | null;
+    if (typeof state?.jumpToEntry === "string" && state?.path === sessionPath) return;
+    const saved = savedScrollPositions.get(sessionPath);
+    if (!saved || saved.atBottom || saved.scrollTop <= 0) return;
+    const scroller = viewport.scrollRef.current;
+    if (!scroller) return;
+    window.requestAnimationFrame(() => {
+      if (viewport.scrollRef.current === scroller) {
+        scroller.scrollTop = saved.scrollTop;
+      }
+    });
+  }, [sessionPath, ready, viewport]);
+
   return null;
 }
 
@@ -814,6 +891,12 @@ export const ChatScreen = memo(function ChatScreen({
     usage?: string;
   } | null>(null);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [contextSheetOpen, setContextSheetOpen] = useState(false);
+  const [targetSubagent, setTargetSubagent] = useState<ComposerSubagentTarget | null>(null);
+  useEffect(() => {
+    setTargetSubagent(null);
+  }, [sessionPath]);
 
   // Idle speculative warmup for the active chat: populate root Files, Changes
   // (in max mode) and the model catalogue into L1 RAM while the user reads, so
@@ -1516,9 +1599,9 @@ export const ChatScreen = memo(function ChatScreen({
             return;
           }
           // Two frames: React commits the loaded rows, then they lay out.
-          const { promise: painted, resolve } = Promise.withResolvers<void>();
-          window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()));
-          await painted;
+          await new Promise<void>((resolve) => {
+            window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()));
+          });
           if (!isCurrent()) return;
           [target] = readTargets(scroller, [entryId]);
           if (!target) return;
@@ -1790,6 +1873,16 @@ export const ChatScreen = memo(function ChatScreen({
         if (rpcName === "fork") {
           if (canStopAndFork) requestStopAndFork();
           else await forkConversation("idle", commandTitle);
+          return;
+        }
+        if (rpcName === "clear_context") {
+          try {
+            await new DaemonApi(readPairingToken() ?? "").clearContext(sessionPath);
+            showToast("Context cleared", "info");
+            void controller.reloadHistory();
+          } catch (error) {
+            showErrorToast(error);
+          }
           return;
         }
         const changesSession = rpcName === "branch";
@@ -2078,7 +2171,7 @@ export const ChatScreen = memo(function ChatScreen({
         showErrorToast(e);
       }
     },
-    [inputCmd, sessionPath, controller, store, agentWorking, sendMode, canQueue],
+    [inputCmd, sessionPath, controller, store, agentWorking, sendMode, canQueue, runPrintingCommand],
   );
   const handleRename = useCallback(() => {
     setInputCmd(classifyCommand({ name: "rename", source: "builtin", input: { hint: "New name" } }));
@@ -2218,6 +2311,14 @@ export const ChatScreen = memo(function ChatScreen({
     agentReference?: boolean,
     fromPlugin = false,
   ): Promise<void> => {
+    const trimmed = text.trim();
+    if (targetSubagent && target && trimmed) {
+      await new DaemonApi(readPairingToken() ?? "").steerSubagent(target, targetSubagent.id, trimmed);
+      void onSaved();
+      showToast(`Steered @${targetSubagent.name}`, "info");
+      setTargetSubagent(null);
+      return;
+    }
     const route = routeComposerText(text, commands, images.length > 0, agentReference);
     const pluginRefusal = fromPlugin ? pluginPromptRefusal(text, { kind: "open", commands }) : null;
     if (pluginRefusal !== null) throw new Error(pluginRefusal);
@@ -2312,6 +2413,93 @@ export const ChatScreen = memo(function ChatScreen({
   }, [pluginSessionJson]);
   useEffect(() => () => pluginHost.setOpenSession(null), []);
 
+  const handleOpenModelPicker = useCallback(() => setModelPickerOpen(true), []);
+  const handleOpenOnComputer = useMemo(
+    () => (sessionPath && !isPhoneMode() ? () => { void openOnLaptop(); } : undefined),
+    [sessionPath, openOnLaptop],
+  );
+  const handleCloseOnComputer = useMemo(
+    () => (onLaptop ? () => setCloseOnLaptopOpen(true) : undefined),
+    [onLaptop],
+  );
+  const handleReloadHistory = useCallback(() => { void controller.reloadHistory(); }, [controller]);
+  const handleOpenWorkspace = useCallback(() => openWorkspace(), []);
+  const handleNewChat = useCallback(() => openNewSession(cwd), [cwd]);
+  const handleOpenGoal = useCallback(() => setGoalSeed({ objective: "" }), []);
+  const handleOpenContext = useCallback(() => setContextSheetOpen(true), []);
+  const handleOpenPreview = useCallback(() => setPreviewOpen(true), []);
+  const headerModelLabel = useMemo(() => {
+    // The held state names the model first; the listing row covers a cold open.
+    const model = sessionModel?.model ?? (typeof summary?.model === "string" ? summary.model : null);
+    return model ? modelChipLabel(model, sessionModel?.thinkingLevel) : "";
+  }, [sessionModel, summary]);
+  const headerContextPercent = contextPercent ?? (summary ? getCtxPercent(summary) : null);
+  const headerContextTokens = contextTokens?.used ?? (summary ? rowUsage(summary)?.usedTokens : undefined);
+  const headerContextWindow = contextTokens?.window ?? (summary ? rowUsage(summary)?.windowTokens : undefined);
+  const headerProject = cwd ? projectName(cwd) : null;
+
+  const renderPagerHeader = useCallback(
+    (tracking: Parameters<React.ComponentProps<typeof SessionPager>["header"]>[0]) => (
+      <SessionHeader
+        store={store}
+        sessionPath={sessionPath}
+        summary={summary}
+        connection={connection}
+        controller={controller}
+        onRename={handleRename}
+        onOpenModelPicker={handleOpenModelPicker}
+        onOpenSessionSettings={openSessionSettings}
+        onOpenOnComputer={handleOpenOnComputer}
+        openOnComputerDisabled={openingOnLaptop}
+        onCloseOnComputer={handleCloseOnComputer}
+        closeOnComputerDisabled={agentWorking || openingOnLaptop}
+        onReload={handleReloadHistory}
+        onOpenContext={sessionPath ? handleOpenContext : undefined}
+        onOpenPreview={!isPhoneMode() ? handleOpenPreview : undefined}
+        modelLabel={headerModelLabel}
+        contextPercent={headerContextPercent}
+        contextTokens={headerContextTokens}
+        contextWindow={headerContextWindow}
+        cost={sessionCost}
+        onOpenUsage={openUsage}
+        tracking={tracking}
+        onOpenWorkspace={handleOpenWorkspace}
+        onNewChat={handleNewChat}
+        project={headerProject}
+      >
+        <GoalChip store={store} onOpen={handleOpenGoal} />
+        <PlanChip store={store} onOpen={openSessionSettings} />
+      </SessionHeader>
+    ),
+    [
+      store,
+      sessionPath,
+      summary,
+      connection,
+      controller,
+      handleRename,
+      handleOpenModelPicker,
+      openSessionSettings,
+      handleOpenOnComputer,
+      openingOnLaptop,
+      handleCloseOnComputer,
+      agentWorking,
+      handleReloadHistory,
+      handleOpenContext,
+      handleOpenPreview,
+      headerModelLabel,
+      headerContextPercent,
+      headerContextTokens,
+      headerContextWindow,
+      sessionCost,
+      openUsage,
+      handleOpenWorkspace,
+      handleNewChat,
+      headerProject,
+      handleOpenGoal,
+    ],
+  );
+
   return (
     <main
       className="relative flex h-[calc(100dvh-var(--kb,0px))] flex-col overflow-hidden bg-background outline-none"
@@ -2346,42 +2534,7 @@ export const ChatScreen = memo(function ChatScreen({
         // screen. Re-rendering the chat then raced its first pin to the bottom
         // and left the newest message 65px above the edge (verify-sync,
         // verify-switch-landing).
-        header={(tracking) => (<>
-          <SessionHeader
-            store={store}
-            sessionPath={sessionPath}
-            summary={summary}
-            connection={connection}
-            controller={controller}
-            onRename={handleRename}
-            onOpenModelPicker={() => setModelPickerOpen(true)}
-            onOpenSessionSettings={openSessionSettings}
-            onOpenOnComputer={sessionPath && !isPhoneMode() ? () => void openOnLaptop() : undefined}
-            openOnComputerDisabled={openingOnLaptop}
-            onCloseOnComputer={onLaptop ? () => setCloseOnLaptopOpen(true) : undefined}
-            closeOnComputerDisabled={agentWorking || openingOnLaptop}
-            onReload={() => void controller.reloadHistory()}
-            modelLabel={(() => {
-              // The held state names the model first; the listing row covers a cold open.
-              const model = sessionModel?.model ?? (typeof summary?.model === "string" ? summary.model : null);
-              return model ? modelChipLabel(model, sessionModel?.thinkingLevel) : "";
-            })()}
-            // The held transcript gives the freshest figure; the listing row
-            // covers a view whose newest page carries no assistant turn.
-            contextPercent={contextPercent ?? (summary ? getCtxPercent(summary) : null)}
-            contextTokens={contextTokens?.used ?? (summary ? rowUsage(summary)?.usedTokens : undefined)}
-            contextWindow={contextTokens?.window ?? (summary ? rowUsage(summary)?.windowTokens : undefined)}
-            cost={sessionCost}
-            onOpenUsage={openUsage}
-            tracking={tracking}
-            onOpenWorkspace={() => openWorkspace()}
-            onNewChat={() => openNewSession(cwd)}
-            project={cwd ? projectName(cwd) : null}
-          >
-            <GoalChip store={store} onOpen={() => setGoalSeed({ objective: "" })} />
-            <PlanChip store={store} onOpen={openSessionSettings} />
-          </SessionHeader>
-        </>)}
+        header={renderPagerHeader}
       >
         <TranscriptActionsContext.Provider value={transcriptActions}>
           <Conversation
@@ -2400,6 +2553,16 @@ export const ChatScreen = memo(function ChatScreen({
             <InNoticeSlot>
               <HiddenUnderPanels>
                 <div className="pointer-events-none flex w-full flex-col items-center gap-2 empty:hidden">
+                  <FloatingNeedsYouCard
+                    controller={controller}
+                    sessionPath={sessionPath}
+                    excludeSessionPath={
+                      elsewhereAsk && elsewhereAskKey && dismissedElsewhereAsk !== elsewhereAskKey && !summary?.sessionState?.pendingApproval
+                        ? elsewhereAsk.path
+                        : null
+                    }
+                    hidden={slashOpen}
+                  />
                   {capFailure && capFailure.key !== dismissedCap && !slashOpen ? (
                     <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)]">
                       <Notice tone="warning" testId="chat-cost-cap" action={{ label: "Spending caps", onClick: openSpending }}
@@ -2683,7 +2846,7 @@ export const ChatScreen = memo(function ChatScreen({
               revealed={revealed}
               onReveal={revealNow}
             />
-            <ViewportBridge target={viewportRef} />
+            <ViewportBridge target={viewportRef} sessionPath={sessionPath} ready={!isOpening && messages.length > 0} />
             <ReaderAway onChange={setReaderAway} />
             <ThumbNav
               controller={controller}
@@ -2760,6 +2923,8 @@ export const ChatScreen = memo(function ChatScreen({
                 store={store}
                 sessionPath={sessionPath}
                 onOpenAgents={openAgentsTab}
+                targetAgent={targetSubagent}
+                onSelectTargetAgent={setTargetSubagent}
               />
               {activeAgentCount === 0 && !agentWorking && backgroundWork && dismissedBackgroundWork !== `${sessionPath ?? ""}:${backgroundWork}` ? (
                 <div role="status" data-testid="background-work" data-state={backgroundWork} className="mx-3 mb-1 flex shrink-0 items-center gap-2 rounded-xl bg-surface-1 py-1 pl-4 pr-1 text-meta text-muted-foreground">
@@ -2895,6 +3060,16 @@ export const ChatScreen = memo(function ChatScreen({
             onSend={sendFromComposer}
             onStop={runStop}
             sessionPath={sessionPath}
+            agent={
+              targetSubagent && sessionPath
+                ? {
+                  draftKey: `subagent:${sessionPath}:${targetSubagent.id}`,
+                  model: null,
+                  level: null,
+                  placeholder: `Steer @${targetSubagent.name}…`,
+                }
+                : undefined
+            }
             onRunCommand={handleRunCommand}
             onOpenPicker={handleOpenPicker}
             sendMode={sendMode}
@@ -2964,6 +3139,22 @@ export const ChatScreen = memo(function ChatScreen({
           initialValue={inputCmd?.name === "rename" && !inputSub && summary ? sessionTitle(summary) : undefined}
           onSubmit={handleInputSubmit}
         />
+      </LazyMount>
+      <LazyMount open={contextSheetOpen} onClose={() => setContextSheetOpen(false)}>
+        <LazyContextBreakdownSheet
+          open={contextSheetOpen}
+          onOpenChange={setContextSheetOpen}
+          sessionPath={sessionPath}
+          contextWindow={headerContextWindow}
+          busy={agentWorking || compacting}
+          onCompact={() => openCompact()}
+          onShake={() => void runCompaction({ style: "shake", shake: "elide" }, () => undefined)}
+          onCleared={() => void controller.reloadHistory()}
+          onJumpToEntry={handleJump}
+        />
+      </LazyMount>
+      <LazyMount open={previewOpen} onClose={() => setPreviewOpen(false)}>
+        <LazyLocalPreviewSheet open={previewOpen} onOpenChange={setPreviewOpen} />
       </LazyMount>
       <LazyMount open={modelPickerOpen} onClose={() => setModelPickerOpen(false)}>
         <LazyModelPicker

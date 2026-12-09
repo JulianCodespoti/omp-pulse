@@ -108,9 +108,11 @@ pub(super) async fn answer_pane(
         return err_status(StatusCode::BAD_REQUEST, e);
     }
     let session = session_str(&path).unwrap_or_default();
-    // Keep the question-position guard and its delivery indivisible for phone taps.
-    static ANSWERING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _answer = ANSWERING.lock().await;
+    // Keep the question-position guard and its delivery indivisible per session
+    // (a process-wide mutex let one hung desktop link block answers on every
+    // other conversation for up to 9 s).
+    let session_lock = session_answer_lock(&session);
+    let _answer = session_lock.lock().await;
     if session_authority(&state, &session).owner.kind == "ambiguous" {
         return err_status(
             StatusCode::CONFLICT,
@@ -205,5 +207,18 @@ pub(super) async fn answer_pane(
     crate::sessions::index::trigger_refresh(&state);
     ok(
         json!({ "ok": true, "answered": delivered, "delivery": if sent { "handoff" } else { "held" } }),
+    )
+}
+
+fn session_answer_lock(session: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+        std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+    let mut map = LOCKS.lock().unwrap_or_else(|p| p.into_inner());
+    if map.len() > 256 {
+        map.retain(|_, lock| Arc::strong_count(lock) > 1);
+    }
+    Arc::clone(
+        map.entry(session.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
     )
 }

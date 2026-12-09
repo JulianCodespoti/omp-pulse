@@ -196,8 +196,9 @@ public final class NotificationHelper {
             }
             if ("agent_end".equals(kind)) cancelLive(ctx, sessionPath);
             if (!NotificationPreferences.isEventEnabled(ctx, sessionPath, preferenceEvent(kind))) return;
+            JSONObject quickActions = payload.optJSONObject("quickActions");
             post(ctx, kind, title, body, sessionPath, tag, reqId, null, false,
-                    NotificationOrigin.of(scope, payload));
+                    NotificationOrigin.of(scope, payload), quickActions);
         } catch (Throwable e) {
             Log.w(TAG, "postFromPayload failed", e);
         }
@@ -205,12 +206,19 @@ public final class NotificationHelper {
 
     public static void post(Context ctx, String kind, String title, String body,
                             String sessionPath, String tag, Long reqId) {
-        post(ctx, kind, title, body, sessionPath, tag, reqId, null, false, null);
+        post(ctx, kind, title, body, sessionPath, tag, reqId, null, false, null, null);
     }
 
     private static void post(Context ctx, String kind, String title, String body,
                              String sessionPath, String tag, Long reqId,
                              String replyHistory, boolean actionUpdate, NotificationOrigin origin) {
+        post(ctx, kind, title, body, sessionPath, tag, reqId, replyHistory, actionUpdate, origin, null);
+    }
+
+    private static void post(Context ctx, String kind, String title, String body,
+                             String sessionPath, String tag, Long reqId,
+                             String replyHistory, boolean actionUpdate, NotificationOrigin origin,
+                             JSONObject quickActions) {
         String channelId = channelForKind(kind);
         // Deep-link intents
         PendingIntent contentPi = buildContentPendingIntent(ctx, sessionPath, reqId,
@@ -251,8 +259,7 @@ public final class NotificationHelper {
         if ("agent_end".equals(kind) && sessionPath != null && !sessionPath.isEmpty()) {
             b.addAction(replyAction(ctx, sessionPath, title, body, kind, tag, origin));
         } else if ("needs_input".equals(kind) && sessionPath != null && !sessionPath.isEmpty()) {
-            b.addAction(new NotificationCompat.Action.Builder(android.R.drawable.ic_menu_view,
-                    "Answer", contentPi).build());
+            addNeedsInputActions(ctx, b, sessionPath, title, body, kind, tag, origin, contentPi, quickActions);
         }
 
         boolean quiet = NotificationPreferences.isQuietNow(ctx);
@@ -630,6 +637,20 @@ public final class NotificationHelper {
             }
             return;
         }
+        if ("needs_input".equals(kind)) {
+            if (error == null && tag != null && !tag.isEmpty()) {
+                // One-tap shade answer succeeded: clear the waiting prompt so it cannot be tapped twice.
+                NotificationManagerCompat.from(ctx).cancel(tag, 0);
+                updateConversationSummary(ctx, null, false, java.util.Collections.singleton(tag));
+                return;
+            }
+            if (error != null && tag != null && !tag.isEmpty()) {
+                String text = "Couldn't answer (" + error + "). Tap to open chat.";
+                post(ctx, kind, title, text, path, tag, null, null, true,
+                        origin != null ? origin : activeOrigin(ctx, tag), null);
+            }
+            return;
+        }
         if (reply == null && error == null) return;
         String text = error == null ? "You: " + reply
                 : (reply == null ? error : "Your reply: " + reply + "\n" + error
@@ -655,6 +676,88 @@ public final class NotificationHelper {
     }
 
     private static String liveTag(String path) { return "omp-live-" + String.format(Locale.ROOT, "%016x", fnv1a(path)); }
+
+    private static void addNeedsInputActions(
+            Context ctx,
+            NotificationCompat.Builder b,
+            String path,
+            String title,
+            String body,
+            String kind,
+            String tag,
+            NotificationOrigin origin,
+            PendingIntent contentPi,
+            JSONObject quickActions) {
+        int added = 0;
+        if (quickActions != null) {
+            String requestId = quickActions.optString("requestId", "");
+            if (!requestId.isEmpty()) {
+                org.json.JSONArray actions = quickActions.optJSONArray("actions");
+                if (actions != null) {
+                    int count = Math.min(actions.length(), 3);
+                    for (int i = 0; i < count; i++) {
+                        JSONObject item = actions.optJSONObject(i);
+                        if (item == null) continue;
+                        String label = item.optString("label", "").trim();
+                        JSONObject response = item.optJSONObject("response");
+                        if (label.isEmpty() || response == null) continue;
+                        Intent intent = new Intent(ctx, NotificationActionReceiver.class);
+                        intent.setAction(NotificationActionReceiver.ACTION_ANSWER);
+                        intent.setData(Uri.parse("omppulse://notification/answer/"
+                                + Uri.encode(path) + "/" + Uri.encode(requestId) + "/" + i));
+                        intent.putExtra(NotificationActionReceiver.EXTRA_SESSION_PATH, path);
+                        intent.putExtra(NotificationActionReceiver.EXTRA_TITLE, title);
+                        intent.putExtra(NotificationActionReceiver.EXTRA_BODY, body);
+                        intent.putExtra(NotificationActionReceiver.EXTRA_KIND, kind);
+                        intent.putExtra(NotificationActionReceiver.EXTRA_TAG, tag);
+                        intent.putExtra(NotificationActionReceiver.EXTRA_REQUEST_ID, requestId);
+                        intent.putExtra(NotificationActionReceiver.EXTRA_ANSWER_RESPONSE, response.toString());
+                        intent.putExtra(NotificationActionReceiver.EXTRA_ANSWER_LABEL, label);
+                        if (origin != null) origin.put(intent);
+                        int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                                | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0);
+                        PendingIntent pi = PendingIntent.getBroadcast(
+                                ctx, (path + requestId + i).hashCode(), intent, flags);
+                        b.addAction(new NotificationCompat.Action.Builder(0, label, pi).build());
+                        added++;
+                    }
+                }
+                if (added == 0 && quickActions.optBoolean("replyInput", false)) {
+                    RemoteInput input = new RemoteInput.Builder(NotificationActionReceiver.EXTRA_REPLY_TEXT)
+                            .setLabel("Answer").build();
+                    Intent intent = new Intent(ctx, NotificationActionReceiver.class);
+                    intent.setAction(NotificationActionReceiver.ACTION_ANSWER_TEXT);
+                    intent.setData(Uri.parse("omppulse://notification/answer-text/"
+                            + Uri.encode(path) + "/" + Uri.encode(requestId)));
+                    intent.putExtra(NotificationActionReceiver.EXTRA_SESSION_PATH, path);
+                    intent.putExtra(NotificationActionReceiver.EXTRA_TITLE, title);
+                    intent.putExtra(NotificationActionReceiver.EXTRA_BODY, body);
+                    intent.putExtra(NotificationActionReceiver.EXTRA_KIND, kind);
+                    intent.putExtra(NotificationActionReceiver.EXTRA_TAG, tag);
+                    intent.putExtra(NotificationActionReceiver.EXTRA_REQUEST_ID, requestId);
+                    intent.putExtra(NotificationActionReceiver.EXTRA_REPLY_KIND,
+                            quickActions.optString("replyKind", "input"));
+                    intent.putExtra(NotificationActionReceiver.EXTRA_QUESTION_ID,
+                            quickActions.optString("questionId", ""));
+                    if (origin != null) origin.put(intent);
+                    int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                            | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_MUTABLE : 0);
+                    PendingIntent pi = PendingIntent.getBroadcast(
+                            ctx, (path + requestId + "text").hashCode(), intent, flags);
+                    b.addAction(new NotificationCompat.Action.Builder(
+                            android.R.drawable.ic_menu_send, "Answer", pi).addRemoteInput(input).build());
+                    added++;
+                }
+            }
+        }
+        if (added == 0) {
+            b.addAction(new NotificationCompat.Action.Builder(android.R.drawable.ic_menu_view,
+                    "Answer", contentPi).build());
+        } else if (added < 3) {
+            b.addAction(new NotificationCompat.Action.Builder(android.R.drawable.ic_menu_view,
+                    "Open", contentPi).build());
+        }
+    }
 
     private static NotificationCompat.Action replyAction(Context ctx, String path,
                                                           String title, String body, String kind, String tag,

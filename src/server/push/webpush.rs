@@ -44,6 +44,17 @@ pub(super) fn push_payload(
     kind: &str,
     req_id: Option<u64>,
 ) -> Value {
+    push_payload_with_actions(title, body, session_path, kind, req_id, None)
+}
+
+pub(super) fn push_payload_with_actions(
+    title: &str,
+    body: &str,
+    session_path: &str,
+    kind: &str,
+    req_id: Option<u64>,
+    quick_actions: Option<Value>,
+) -> Value {
     let mut payload = json!({
         "title": title,
         "body": body,
@@ -53,6 +64,9 @@ pub(super) fn push_payload(
     });
     if let Some(id) = req_id {
         payload["reqId"] = json!(id);
+    }
+    if let Some(qa) = quick_actions {
+        payload["quickActions"] = qa;
     }
     payload
 }

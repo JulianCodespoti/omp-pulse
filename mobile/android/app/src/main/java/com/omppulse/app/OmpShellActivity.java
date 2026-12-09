@@ -72,6 +72,8 @@ public class OmpShellActivity extends BridgeActivity {
     private boolean didFallback = false;
     private String pendingDeepLink = null;
     private ConnectivityManager.NetworkCallback networkCallback;
+    private ConnectivityManager.NetworkCallback underlayNetworkCallback;
+    private volatile Network activeUnderlayNetwork;
     private ScriptHandler tokenBootstrapScript;
     private boolean tokenMigrationRetryStarted = false;
     // True once a configured app document has finished loading, false from the
@@ -97,6 +99,7 @@ public class OmpShellActivity extends BridgeActivity {
      * every call on this value.
      */
     private volatile String trackedPageUrl;
+    private LocalModeBridge localModeBridge;
 
     /**
      * The page reports its back target before Android starts a gesture. Legacy
@@ -129,7 +132,11 @@ public class OmpShellActivity extends BridgeActivity {
         registerPlugin(NotifyBridgePlugin.class);
         registerPlugin(NativeUpgradePlugin.class);
         registerPlugin(BackNavigationPlugin.class);
-        if (savedInstanceState == null) chooseRunOnIfAsked(getIntent());
+        registerPlugin(NativeSpeechPlugin.class);
+        if (savedInstanceState == null) {
+            chooseRunOnIfAsked(getIntent());
+            switchComputerForNotificationIntent(getIntent());
+        }
         mode = LocalRuntime.get(this).mode();
         // Before super.onCreate(): the bridge reads this config to decide which
         // origin gets the Capacitor JS bridge. Null keeps the asset config.
@@ -149,7 +156,12 @@ public class OmpShellActivity extends BridgeActivity {
         Intent launch = getIntent();
         boolean relaunched = savedInstanceState != null || (launch != null
                 && (launch.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0);
-        if (!relaunched || reopensLaunchTarget()) handleDeepLinkIntent(launch);
+        if (!relaunched || reopensLaunchTarget()) {
+            handleDeepLinkIntent(launch);
+            if (!relaunched && PendingShare.isShareIntent(launch)) {
+                PendingShare.ingestAsync(this, launch, this::notifyShareReceived);
+            }
+        }
         // Bridge registration must precede the first page script, and the
         // JavaScript interfaces below only reach documents loaded afterwards.
         // Capacitor has already begun loading in super.onCreate(), so stop that
@@ -161,7 +173,8 @@ public class OmpShellActivity extends BridgeActivity {
                 // Black until the page paints; the default WebView paints white.
                 wv.setBackgroundColor(Color.BLACK);
                 wv.addJavascriptInterface(new NativeShellMarker(this), "OmpNative");
-                wv.addJavascriptInterface(new LocalModeBridge(this), "OmpLocal");
+                localModeBridge = new LocalModeBridge(this);
+                wv.addJavascriptInterface(localModeBridge, "OmpLocal");
                 NativeOutboxBridge.install(this, wv);
                 tokenBootstrapScript = NativeConfig.installPairingTokenBootstrap(this, wv);
                 WebSettings s = wv.getSettings();
@@ -266,6 +279,9 @@ public class OmpShellActivity extends BridgeActivity {
             registerNetworkReload();
             retryFallback(view, true);
         }
+        if (mode == LocalRuntime.Mode.LAPTOP) {
+            registerUnderlayNetworkWatcher();
+        }
     }
 
     /**
@@ -279,6 +295,7 @@ public class OmpShellActivity extends BridgeActivity {
         super.onStop();
         SHELLS.stop(this);
         unregisterNetworkReload();
+        unregisterUnderlayNetworkWatcher();
         WebView view = webView();
         if (view != null && !rendererGone) view.onPause();
         pauseHiddenTimers();
@@ -299,7 +316,12 @@ public class OmpShellActivity extends BridgeActivity {
         if (!ownsView(view)) return;
         Log.w(TAG, "WebView renderer reclaimed by the system; rebuilding the shell");
         rendererGone = true;
+        if (localModeBridge != null) {
+            localModeBridge.destroy();
+            localModeBridge = null;
+        }
         unregisterNetworkReload();
+        unregisterUnderlayNetworkWatcher();
         // The handle belongs to the dead WebView; the rebuilt Activity installs its own.
         tokenBootstrapScript = null;
         NativeOutboxBridge.forgetPage(view);
@@ -536,11 +558,54 @@ public class OmpShellActivity extends BridgeActivity {
             restartForMode();
             return;
         }
+        if (switchComputerForNotificationIntent(intent)) {
+            handleDeepLinkIntent(intent);
+            restartForMode(pendingDeepLink);
+            return;
+        }
+        if (PendingShare.isShareIntent(intent)) {
+            PendingShare.ingestAsync(this, intent, this::notifyShareReceived);
+        }
         handleDeepLinkIntent(intent);
         if (pendingDeepLink != null) {
             String hash = pendingDeepLink;
             applyDeepLink(hash);
         }
+    }
+
+    /**
+     * When the user taps a notification delivered by a secondary paired computer,
+     * switch the active computer/mode to that machine so the tap opens the chat
+     * seamlessly instead of dropping the deep link.
+     *
+     * @return true when the active computer or mode changed.
+     */
+    private boolean switchComputerForNotificationIntent(Intent intent) {
+        if (intent == null) return false;
+        String sessionPath = intent.getStringExtra("sessionPath");
+        if (sessionPath == null || sessionPath.isEmpty()) return false;
+        NotificationOrigin origin = NotificationOrigin.from(intent);
+        if (origin == null || NotifyScope.permits(origin.scopeKey, NotifyInbox.currentScope(this))) {
+            return false;
+        }
+        NotifyScope target = NotifyInbox.resolveScopeForKey(this, origin.scopeKey);
+        if (target == null) return false;
+        String targetOrigin = target.origin();
+        for (String url : NativeConfig.computers(this)) {
+            if (targetOrigin.equals(NativeConfig.originOf(url))) {
+                LocalRuntime.get(this).setMode(LocalRuntime.Mode.LAPTOP);
+                NativeConfig.saveLaptopUrl(this, url);
+                NotifyService.startIfPaired(this);
+                return true;
+            }
+        }
+        String phoneUrl = LocalRuntime.get(this).appUrl();
+        if (phoneUrl != null && targetOrigin.equals(NativeConfig.originOf(phoneUrl))) {
+            LocalRuntime.get(this).setMode(LocalRuntime.Mode.PHONE);
+            NotifyService.startIfPaired(this);
+            return true;
+        }
+        return false;
     }
 
     @Override
@@ -558,7 +623,12 @@ public class OmpShellActivity extends BridgeActivity {
         if (view != null) NativeOutboxBridge.forgetPage(view);
         SHELLS.destroy(this);
         pauseHiddenTimers();
+        if (localModeBridge != null) {
+            localModeBridge.destroy();
+            localModeBridge = null;
+        }
         unregisterNetworkReload();
+        unregisterUnderlayNetworkWatcher();
         removeTokenBootstrap();
         super.onDestroy();
     }
@@ -601,6 +671,13 @@ public class OmpShellActivity extends BridgeActivity {
             pendingDeepLink = hash;
         } catch (UnsupportedEncodingException e) {
             pendingDeepLink = "#s=" + sessionPath;
+        }
+    }
+
+    private void notifyShareReceived() {
+        WebView view = webView();
+        if (view != null && documentLoaded && ownsView(view)) {
+            view.evaluateJavascript("window.dispatchEvent(new CustomEvent('omp-share-received'))", null);
         }
     }
 
@@ -802,6 +879,9 @@ public class OmpShellActivity extends BridgeActivity {
                 } else if (configured) {
                     view.post(() -> clearVisibleConversationNotifications(view));
                 }
+                if (configured && PendingShare.hasPending()) {
+                    notifyShareReceived();
+                }
             }
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -830,10 +910,12 @@ public class OmpShellActivity extends BridgeActivity {
                 if (original != null) {
                     try { if (original.onRenderProcessGone(view, detail)) return true; } catch (Throwable ignore) {}
                 }
-                // Unhandled, Android kills this whole process when the system
-                // reclaims the renderer, and NotifyService with it since both
-                // share the process. A genuine renderer crash still crashes.
-                if (detail.didCrash()) return false;
+                // Unhandled, Android kills the ENTIRE host process — which also
+                // terminates NotifyService, LocalPulseService, and any running
+                // phone-mode omp turns. Always recover the WebView cleanly.
+                if (detail.didCrash()) {
+                    Log.e(TAG, "WebView renderer crashed; rebuilding shell without killing background services");
+                }
                 recoverFromRendererLoss(view);
                 return true;
             }
@@ -1012,5 +1094,53 @@ public class OmpShellActivity extends BridgeActivity {
             if (cm != null) cm.unregisterNetworkCallback(networkCallback);
         } catch (Throwable ignore) {}
         networkCallback = null;
+    }
+
+    /**
+     * Watch non-VPN underlay network transitions while visible in laptop mode.
+     * Under Tailscale, Wi-Fi <-> 5G handoffs leave tun0 up so browser `online`
+     * events never fire and WebSockets stay half-open for 45s. Dispatching
+     * `omp-network-changed` tells the web controller to reconnect immediately.
+     */
+    private void registerUnderlayNetworkWatcher() {
+        if (underlayNetworkCallback != null || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            NetworkRequest req = new NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build();
+            ConnectivityManager.NetworkCallback cb = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) {
+                    Network prev = activeUnderlayNetwork;
+                    activeUnderlayNetwork = network;
+                    if (prev == null || prev.equals(network)) return;
+                    runOnUiThread(() -> {
+                        if (underlayNetworkCallback != this) return;
+                        WebView view = webView();
+                        if (view != null && documentLoaded && ownsStartedView(view)) {
+                            view.evaluateJavascript(
+                                    "window.dispatchEvent(new CustomEvent('omp-network-changed'))", null);
+                        }
+                    });
+                }
+            };
+            underlayNetworkCallback = cb;
+            cm.registerNetworkCallback(req, cb);
+        } catch (Throwable e) {
+            underlayNetworkCallback = null;
+            Log.d(TAG, "underlay network watcher failed", e);
+        }
+    }
+
+    private void unregisterUnderlayNetworkWatcher() {
+        if (underlayNetworkCallback == null) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm != null) cm.unregisterNetworkCallback(underlayNetworkCallback);
+        } catch (Throwable ignore) {}
+        underlayNetworkCallback = null;
+        activeUnderlayNetwork = null;
     }
 }

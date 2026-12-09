@@ -611,6 +611,7 @@ export function NewSessionScreen({
     voiceSend.current = false;
     dictation.cancel();
   };
+  const [worktree, setWorktree] = useState(false);
   const [dismissedDictationError, setDismissedDictationError] = useState<string | null>(null);
   useEffect(() => {
     if (dictating) setDismissedDictationError(null);
@@ -675,6 +676,7 @@ export function NewSessionScreen({
       const speed = draftSpeedForCatalogue(selected, loaded ? models : undefined);
       const result = await startSession({
         cwd: project,
+        worktree: worktree || undefined,
         sessionPath: submitted.createdSessionPath ?? undefined,
         model: selected ? { provider: selected.model.provider, id: selected.model.id, speed } : undefined,
         thinkingLevel: selected?.thinkingLevel || undefined,
@@ -976,6 +978,26 @@ export function NewSessionScreen({
                 >
                   {projectLabel}
                 </Chip>
+                {project !== null ? (
+                  <button
+                    type="button"
+                    data-testid="new-session-worktree"
+                    aria-pressed={worktree}
+                    aria-label={worktree ? "Isolated worktree branch enabled" : "Run in an isolated Git worktree branch"}
+                    disabled={createdSessionPath !== null}
+                    onClick={() => {
+                      haptic("selection");
+                      setWorktree((prev) => !prev);
+                    }}
+                    className={cn(
+                      "press-bounce relative inline-flex h-9 shrink-0 items-center gap-1 rounded-full px-2 text-meta font-medium outline-none after:absolute after:-inset-y-1 after:inset-x-0 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+                      worktree ? "bg-primary/15 text-primary-text" : "text-muted-foreground",
+                    )}
+                  >
+                    <FolderGit2Icon aria-hidden className="size-3.5 shrink-0" />
+                    <span className="hidden @[22rem]:inline">Branch</span>
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   data-testid="new-session-model"

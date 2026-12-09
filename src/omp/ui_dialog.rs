@@ -241,6 +241,94 @@ pub fn question_text(request: &Value) -> Option<String> {
     text.filter(|s| !s.is_empty()).map(str::to_owned)
 }
 
+/// Compact quick-action metadata attached to `needs_input` notifications so
+/// Android (and watches) can approve/deny or pick an option in one tap from the
+/// notification shade without cold-starting the WebView.
+///
+/// Shape:
+/// - `requestId`: exact string dialog id
+/// - `actions`: up to 3 `{label, response}` choices where `response` is already
+///   validated for `POST /api/panes/answer`
+/// - `replyInput`: true when free-text inline `RemoteInput` can answer directly
+///   (`input` or single-question free-text `ask`), paired with `replyKind`
+///   (`"input"` or `"ask"`) and optional `questionId`.
+pub fn quick_actions(request: &Value) -> Option<Value> {
+    let id = request_id(request).ok()?;
+    let method = request.get("method").and_then(Value::as_str)?;
+    let clip_label = |label: &str| -> String {
+        let trimmed = label.trim();
+        if trimmed.chars().count() <= 24 {
+            trimmed.to_string()
+        } else {
+            let mut out: String = trimmed.chars().take(23).collect();
+            out.push('…');
+            out
+        }
+    };
+    let qa = match method {
+        "confirm" => json!({
+            "requestId": id,
+            "actions": [
+                { "label": "Approve", "response": { "confirmed": true } },
+                { "label": "Deny", "response": { "confirmed": false } },
+            ],
+        }),
+        "select" => {
+            let opts = select_options(request);
+            if opts.is_empty() || opts.len() > 3 {
+                return None;
+            }
+            let actions: Vec<Value> = opts
+                .into_iter()
+                .map(|opt| json!({ "label": clip_label(opt), "response": { "value": opt } }))
+                .collect();
+            json!({ "requestId": id, "actions": actions })
+        }
+        "input" => json!({
+            "requestId": id,
+            "replyInput": true,
+            "replyKind": "input",
+        }),
+        "ask" => {
+            let questions = ask_questions(request).ok()?;
+            if questions.len() != 1 {
+                return None;
+            }
+            let q = &questions[0];
+            if q.multi {
+                return None;
+            }
+            if !q.labels.is_empty() && q.labels.len() <= 3 {
+                let actions: Vec<Value> = q
+                    .labels
+                    .iter()
+                    .map(|opt| {
+                        json!({
+                            "label": clip_label(opt),
+                            "response": {
+                                "answers": [{ "id": q.id, "selectedOptions": [opt] }]
+                            }
+                        })
+                    })
+                    .collect();
+                json!({ "requestId": id, "actions": actions })
+            } else if q.labels.is_empty() {
+                json!({
+                    "requestId": id,
+                    "replyInput": true,
+                    "replyKind": "ask",
+                    "questionId": q.id,
+                })
+            } else {
+                return None;
+            }
+        }
+        _ => return None,
+    };
+    // Keep push records compact so they stay far below MAX_RECORD_BYTES.
+    (serde_json::to_vec(&qa).ok()?.len() <= 1536).then_some(qa)
+}
+
 /// The text after the last blank line (a line that is empty or whitespace).
 fn last_paragraph(text: &str) -> &str {
     let mut start = 0;

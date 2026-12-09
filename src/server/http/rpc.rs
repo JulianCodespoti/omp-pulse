@@ -58,6 +58,9 @@ const ALLOWED_RPC_COMMANDS: &[&str] = &[
     "set_slow_mode",
     "get_available_commands",
     "get_session_stats",
+    "get_session_lease",
+    "predict_word",
+    "predict_word_feedback",
     "get_subagents",
     "get_subagent_messages",
     "get_messages",
@@ -88,6 +91,8 @@ const ALLOWED_RPC_COMMANDS: &[&str] = &[
     "fork",
     "set_session_name",
     "compact",
+    "clear_context",
+    "abort_branch_summary",
     "set_todos",
     "set_auto_compaction",
     "set_auto_retry",
@@ -146,6 +151,8 @@ const MUTATING_RPC_COMMANDS: &[&str] = &[
     "set_session_name",
     "fork",
     "compact",
+    "clear_context",
+    "abort_branch_summary",
     "set_todos",
     "set_auto_compaction",
     "set_auto_retry",
@@ -469,6 +476,13 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
             Err(_) => err("withdrawn draft recovery failed"),
         };
     }
+    if matches!(cmd, "predict_word" | "predict_word_feedback") {
+        // Autocomplete must NEVER boot a cold 280 MiB omp child just because the
+        // user typed into an idle or desktop-owned chat. Only query an already-live child.
+        if !state.children.has_child(&session) {
+            return ok(json!({ "ok": true, "data": { "suggestion": Value::Null } }));
+        }
+    }
     if matches!(
         cmd,
         "get_desktop_agent_follow_up" | "desktop_agent_follow_up"
@@ -522,6 +536,9 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
         "get_available_commands" => Some("commands"),
         "resume" | "abort_and_deliver_queue" => Some(cmd),
         "set_todos" => Some("set_todos"),
+        "abort_bash" => Some("abort_bash"),
+        "tree_label" => Some("tree_label"),
+        "tree_goto" => Some("tree_goto"),
         _ => None,
     };
     if let Some(capability) = desktop_capability
@@ -572,9 +589,7 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
         // not keep the session file open between writes, so the /proc guard
         // routinely misses a connected owner, and every one of these fell
         // through to "change this setting there" with the bridge up.
-        let owner_pid = crate::omp::desktop::live_pid(&session)
-            .or_else(|| session_owner(&state, &session).map(|owner| owner.pid));
-        if let Some(owner_pid) = owner_pid {
+        if let Some(owner_pid) = crate::omp::desktop::live_pid(&session) {
             return match crate::omp::desktop::call(&session, owner_pid, cmd, params.clone()).await {
                 Ok(mut response) => {
                     if cmd == "get_state" {
@@ -584,6 +599,11 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
                 }
                 Err(e) => err(&e),
             };
+        }
+        if MUTATING_RPC_COMMANDS.contains(&cmd)
+            && let Some(owner) = session_owner(&state, &session)
+        {
+            return refusal_body(&crate::authority::guard::refusal_message(&owner));
         }
         if peek && !state.children.has_child(&session) {
             let file = path.clone();
@@ -930,6 +950,240 @@ async fn fork_rpc(state: &Arc<AppState>, path: PathBuf, session: &str, params: &
         Ok(Err(e)) => err(&e),
         Err(e) => err(&format!("fork failed: {e}")),
     }
+}
+
+/// `GET /api/context/breakdown?session=...`: fast, zero-LLM-cost breakdown of
+/// what is consuming context in a session's JSONL file (user text, assistant
+/// text, thinking, tool outputs, images, and the heaviest individual tool
+/// outputs). Works for cold, live, and desktop-owned conversations alike.
+pub(super) async fn context_breakdown(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(q): axum::extract::Query<SessionQuery>,
+) -> Response {
+    let Some(raw) = q.session.as_deref().filter(|s| !s.is_empty()) else {
+        return err_status(StatusCode::BAD_REQUEST, "session required");
+    };
+    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+        return err("invalid session path");
+    };
+    let result = tokio::task::spawn_blocking(move || compute_context_breakdown(&path)).await;
+    match result {
+        Ok(Ok(data)) => ok(json!({ "ok": true, "breakdown": data })),
+        Ok(Err(msg)) => err(&msg),
+        Err(_) => err("context breakdown task failed"),
+    }
+}
+
+fn compute_context_breakdown(path: &FsPath) -> Result<Value, String> {
+    use std::io::{BufRead, BufReader};
+    let file = std::fs::File::open(path).map_err(|e| format!("could not read session: {e}"))?;
+    let reader = BufReader::new(file);
+
+    let mut user_chars: usize = 0;
+    let mut assistant_chars: usize = 0;
+    let mut thinking_chars: usize = 0;
+    let mut tool_call_chars: usize = 0;
+    let mut tool_result_chars: usize = 0;
+    let mut image_count: usize = 0;
+    let mut image_bytes: usize = 0;
+    let mut message_count: usize = 0;
+    let mut tool_calls_by_id: HashMap<String, (String, String)> = HashMap::new();
+    let mut heavy_tools: Vec<(usize, String, String, String)> = Vec::new();
+
+    for line in reader.lines() {
+        let Ok(line) = line else { continue };
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<Value>(trimmed) else {
+            continue;
+        };
+        let etype = entry.get("type").and_then(Value::as_str).unwrap_or("");
+        // Compaction resets the active context window prior to the summary.
+        if etype == "compaction" {
+            user_chars = 0;
+            assistant_chars = entry
+                .get("summary")
+                .and_then(Value::as_str)
+                .map_or(0, str::len);
+            thinking_chars = 0;
+            tool_call_chars = 0;
+            tool_result_chars = 0;
+            image_count = 0;
+            image_bytes = 0;
+            message_count = 1;
+            heavy_tools.clear();
+            continue;
+        }
+        if etype != "message" {
+            continue;
+        }
+        let Some(msg) = entry.get("message") else {
+            continue;
+        };
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
+        let entry_id = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        message_count += 1;
+
+        let content = msg.get("content");
+        match role {
+            "user" => {
+                if let Some(s) = content.and_then(Value::as_str) {
+                    user_chars += s.len();
+                } else if let Some(arr) = content.and_then(Value::as_array) {
+                    for part in arr {
+                        match part.get("type").and_then(Value::as_str) {
+                            Some("text") => {
+                                user_chars +=
+                                    part.get("text").and_then(Value::as_str).map_or(0, str::len);
+                            }
+                            Some("image") => {
+                                image_count += 1;
+                                image_bytes += part
+                                    .get("data")
+                                    .and_then(Value::as_str)
+                                    .map_or(0, |d| (d.len() * 3) / 4);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            "assistant" => {
+                if let Some(s) = content.and_then(Value::as_str) {
+                    assistant_chars += s.len();
+                } else if let Some(arr) = content.and_then(Value::as_array) {
+                    for part in arr {
+                        match part.get("type").and_then(Value::as_str) {
+                            Some("text") => {
+                                assistant_chars +=
+                                    part.get("text").and_then(Value::as_str).map_or(0, str::len);
+                            }
+                            Some("thinking") => {
+                                thinking_chars += part
+                                    .get("thinking")
+                                    .and_then(Value::as_str)
+                                    .map_or(0, str::len);
+                            }
+                            Some("toolCall" | "tool_use") => {
+                                let serialized = part
+                                    .get("arguments")
+                                    .or_else(|| part.get("input"))
+                                    .map_or(0, |v| v.to_string().len());
+                                tool_call_chars += serialized;
+                                if let Some(id) = part.get("id").and_then(Value::as_str) {
+                                    let name = part
+                                        .get("name")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("tool")
+                                        .to_owned();
+                                    let hint = part
+                                        .get("arguments")
+                                        .and_then(|a| {
+                                            a.get("path")
+                                                .or_else(|| a.get("command"))
+                                                .or_else(|| a.get("pattern"))
+                                                .and_then(Value::as_str)
+                                        })
+                                        .unwrap_or("")
+                                        .chars()
+                                        .take(64)
+                                        .collect::<String>();
+                                    tool_calls_by_id.insert(id.to_owned(), (name, hint));
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            "toolResult" | "tool_result" => {
+                let mut chars = 0usize;
+                if let Some(s) = content.and_then(Value::as_str) {
+                    chars += s.len();
+                } else if let Some(arr) = content.and_then(Value::as_array) {
+                    for part in arr {
+                        match part.get("type").and_then(Value::as_str) {
+                            Some("text") => {
+                                chars +=
+                                    part.get("text").and_then(Value::as_str).map_or(0, str::len);
+                            }
+                            Some("image") => {
+                                image_count += 1;
+                                image_bytes += part
+                                    .get("data")
+                                    .and_then(Value::as_str)
+                                    .map_or(0, |d| (d.len() * 3) / 4);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                tool_result_chars += chars;
+                if chars >= 1024 {
+                    let call_id = msg
+                        .get("toolCallId")
+                        .or_else(|| msg.get("tool_call_id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let (name, hint) =
+                        tool_calls_by_id.get(call_id).cloned().unwrap_or_else(|| {
+                            (
+                                msg.get("toolName")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("tool")
+                                    .to_owned(),
+                                String::new(),
+                            )
+                        });
+                    heavy_tools.push((chars, name, hint, entry_id));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    heavy_tools.sort_by_key(|a| std::cmp::Reverse(a.0));
+    heavy_tools.truncate(8);
+
+    // Approximate image token weight (~1,000 tokens per image on vision models).
+    let image_est_tokens = image_count * 1000;
+    let total_chars =
+        user_chars + assistant_chars + thinking_chars + tool_call_chars + tool_result_chars;
+    let total_est_tokens = (total_chars / 4) + image_est_tokens;
+
+    let top_tools: Vec<Value> = heavy_tools
+        .into_iter()
+        .map(|(chars, tool_name, hint, entry_id)| {
+            json!({
+                "tool": tool_name,
+                "label": hint,
+                "chars": chars,
+                "estimatedTokens": chars / 4,
+                "entryId": entry_id,
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "messageCount": message_count,
+        "totalChars": total_chars,
+        "estimatedTokens": total_est_tokens,
+        "categories": {
+            "user": { "chars": user_chars, "estimatedTokens": user_chars / 4 },
+            "assistant": { "chars": assistant_chars, "estimatedTokens": assistant_chars / 4 },
+            "thinking": { "chars": thinking_chars, "estimatedTokens": thinking_chars / 4 },
+            "toolCalls": { "chars": tool_call_chars, "estimatedTokens": tool_call_chars / 4 },
+            "toolResults": { "chars": tool_result_chars, "estimatedTokens": tool_result_chars / 4 },
+            "images": { "count": image_count, "bytes": image_bytes, "estimatedTokens": image_est_tokens },
+        },
+        "topTools": top_tools,
+    }))
 }
 
 #[cfg(test)]

@@ -559,11 +559,28 @@ async fn handle_ws(
                         match frame.get("type").and_then(|t| t.as_str()) {
                             Some("extension_ui_response") if context.can_control() => {
                                 // Only a reply to a dialog still pending on this
-                                // session, in the shape its method reads.
-                                let pending = state.children.pending_ui_requests(&session);
-                                match crate::omp::ui_dialog::socket_reply(&pending, &frame) {
-                                    Ok(reply) => state.children.forward_ui_response(&session, &reply),
-                                    Err(e) => tracing::debug!(%session, error = %e, "dropped a dialog reply"),
+                                // session, in the shape its method reads — route
+                                // to whichever live owner (desktop link or child)
+                                // holds the dialog.
+                                let desktop_pending = crate::omp::desktop::pending_dialogs(&session);
+                                if !desktop_pending.is_empty() {
+                                    match crate::omp::ui_dialog::socket_reply(&desktop_pending, &frame) {
+                                        Ok(reply) => {
+                                            let session = session.clone();
+                                            tokio::spawn(async move {
+                                                if let Err(e) = crate::omp::desktop::answer_dialog(&session, &reply).await {
+                                                    tracing::debug!(%session, error = ?e, "desktop ws dialog reply failed");
+                                                }
+                                            });
+                                        }
+                                        Err(e) => tracing::debug!(%session, error = %e, "dropped a desktop dialog reply"),
+                                    }
+                                } else {
+                                    let pending = state.children.pending_ui_requests(&session);
+                                    match crate::omp::ui_dialog::socket_reply(&pending, &frame) {
+                                        Ok(reply) => state.children.forward_ui_response(&session, &reply),
+                                        Err(e) => tracing::debug!(%session, error = %e, "dropped a dialog reply"),
+                                    }
                                 }
                             }
                             Some("agent-cmd") if context.can_control() => {

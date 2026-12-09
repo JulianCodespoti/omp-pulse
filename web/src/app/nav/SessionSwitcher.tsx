@@ -280,10 +280,21 @@ export function SessionSwitcher({
   }, [active, visible, activeQuery, project, controller, currentPath, publish]);
 
   // Re-read while open so chats started on the computer appear automatically.
+  // When /ws/sessions is already open and pushing live updates, relax the HTTP
+  // fallback poll from 5s to 30s to save battery and tailnet requests.
   useEffect(() => {
     if (!active || !visible || activeQuery) return;
     let abort: AbortController | null = null;
+    let ticks = 0;
     const timer = window.setInterval(() => {
+      ticks += 1;
+      if (
+        typeof controller.isSessionsSocketOpen === "function" &&
+        controller.isSessionsSocketOpen() &&
+        ticks % 6 !== 0
+      ) {
+        return;
+      }
       if (abort) return;
       const pending = new AbortController();
       abort = pending;

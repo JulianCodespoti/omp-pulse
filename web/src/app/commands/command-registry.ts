@@ -55,6 +55,7 @@ const PICK_MAP: Record<string, OmpCommand["picker"]> = {
 // a printing command like `/session`; the sheet redraws its table.
 const RPC_BY_NAME: Record<string, string> = {
   compact: "compact",
+  clear: "clear_context",
   usage: "get_session_stats",
   stats: "get_session_stats",
   fast: "set_fast_mode",
@@ -129,6 +130,7 @@ export const TUI_ONLY_COMMANDS: readonly OmpCommand[] = [
   // omp's `/fork` copies the whole conversation and continues in the copy;
   // rewinding to an earlier message is `/branch` and each message's actions.
   { name: "fork", description: "Fork this conversation into a new one and continue there", source: "builtin", shape: "rpc", rpc: "fork", native: true },
+  { name: "clear", description: "Clear conversation context without starting a new chat", source: "builtin", shape: "rpc", rpc: "clear_context", native: true },
   { name: "new", description: "Start a new conversation in this project's folder", source: "builtin", shape: "pick", picker: "new-session", native: true },
   { name: "resume", description: "Switch to a recent conversation", source: "builtin", shape: "pick", picker: "recent", native: true },
 ];

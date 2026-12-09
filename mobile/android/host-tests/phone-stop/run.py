@@ -54,7 +54,7 @@ def main():
     scope_fixture = (HERE / 'ScopeFixture.java.template').read_text()
     for marker, text in {
         '// EXACT_SERVER_URL': span(native_config, '    public static String serverUrl(', '    /**\n     * The laptop\'s /app/ URL'),
-        '// EXACT_TOKEN_STORE': span(token_store, '    public static void saveToken(', '    // INVARIANT: reflection path'),
+        '// EXACT_TOKEN_STORE': span(token_store, '    public static void saveToken(', '    // INVARIANT: keystore storage'),
         '// EXACT_NOTIFY_STARTS': span(notify, '    /**\n     * Whether the current run mode has a daemon', '    public static void stop(Context ctx)'),
     }.items():
         scope_fixture = scope_fixture.replace(marker, text)

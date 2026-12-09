@@ -88,7 +88,7 @@ export function DictationBar({ dictation, onInsert, onInsertAndSend, sendDisable
   onInsertAndSend: () => void;
   sendDisabled?: boolean;
 }) {
-  const { status, elapsedMs, remainingMs, level } = dictation;
+  const { status, elapsedMs, remainingMs, level, interimText } = dictation;
   const recording = status === "recording";
   const nearLimit = recording && remainingMs > 0 && remainingMs <= 15_000;
   const totalMs = elapsedMs + remainingMs;
@@ -117,7 +117,16 @@ export function DictationBar({ dictation, onInsert, onInsertAndSend, sendDisable
       >
         {recording ? (
           <>
-            <Waveform level={level} />
+            {interimText ? (
+              <span
+                className="min-w-0 flex-1 truncate text-ui text-foreground/90"
+                data-testid="dictation-interim"
+              >
+                {interimText}
+              </span>
+            ) : (
+              <Waveform level={level} />
+            )}
             <DictationProgressRing progress={progress} nearLimit={nearLimit} />
             <span className="shrink-0"><span className="sr-only">Recording </span>{formatElapsed(elapsedMs)}</span>
             {nearLimit ? (

@@ -49,6 +49,7 @@ mod notify;
 mod omp_admin;
 mod ownership;
 mod plugins;
+mod preview;
 mod prompt;
 mod providers;
 mod queue_recovery;
@@ -724,6 +725,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/interrupted/dismiss", post(dismiss_interrupted))
         .route("/new", post(new_session))
         .route("/rpc", post(rpc))
+        .route("/context/breakdown", get(context_breakdown))
         .route(
             "/omp/config",
             get(omp_admin::config).post(omp_admin::write_config),
@@ -768,6 +770,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/push/unsubscribe", post(push_unsubscribe))
         .route("/notifications", get(notifications_snapshot))
         .route("/notifications/ack", post(notifications_ack))
+        .route("/preview/ports", get(preview::preview_ports))
+        .route("/preview/session", post(preview::preview_create_session))
         .route("/blob/{hash}", get(blob))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
         // Compress every /api/* response (measured: session listing 0.128x,
@@ -802,6 +806,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         // polling without them, merely laggy rather than broken.
         .route("/ws", get(ws_handler))
         .route("/ws/sessions", get(sessions_ws_handler))
+        .route("/p/{token}", axum::routing::any(preview::preview_root))
+        .route("/p/{token}/", axum::routing::any(preview::preview_root))
+        .route(
+            "/p/{token}/{*rest}",
+            axum::routing::any(preview::preview_subpath),
+        )
         .route("/r/{*room}", get(retired_collab_relay))
         .route("/{*path}", get(static_file).layer(CompressionLayer::new()))
         // Outermost, so every route's CompressionLayer sees the request after

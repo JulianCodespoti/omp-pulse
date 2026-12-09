@@ -73,6 +73,21 @@ final class NotifyInbox {
         acks(context).record(scopeKey, daemonId, id, state);
     }
 
+    /**
+     * Resolve a stored scope key to either the active computer or one of the saved computers
+     * whose stored token matches the scope's pairing fingerprint.
+     */
+    static NotifyScope resolveScopeForKey(Context context, String scopeKey) {
+        NotifyScope current = currentScope(context);
+        if (NotifyScope.permits(scopeKey, current)) return current;
+        String origin = NotifyScope.originOfKey(scopeKey);
+        if (origin == null) return null;
+        String token = TokenStore.getTokenForOrigin(context, origin);
+        if (token == null || token.isEmpty()) return null;
+        NotifyScope candidate = NotifyScope.of(origin + "/app/", token);
+        return NotifyScope.permits(scopeKey, candidate) ? candidate : null;
+    }
+
     /** Send what is owed to the computer the phone serves now. Returns at once. */
     static void flushAsync(Context context) {
         Context app = context.getApplicationContext();
@@ -82,12 +97,19 @@ final class NotifyInbox {
         });
     }
 
+    /** Send what is owed to a specific computer scope (used by multi-computer background streams). */
+    static void flushAsync(Context context, NotifyScope scope) {
+        if (scope == null) return;
+        Context app = context.getApplicationContext();
+        WORKER.execute(() -> acks(app).flush(scope));
+    }
+
     /** Queue and send an acknowledgement without blocking the caller. */
     static void ack(Context context, String scopeKey, String daemonId, String id, String state) {
         Context app = context.getApplicationContext();
         WORKER.execute(() -> {
             record(app, scopeKey, daemonId, id, state);
-            NotifyScope scope = currentScope(app);
+            NotifyScope scope = resolveScopeForKey(app, scopeKey);
             if (scope != null) acks(app).flush(scope);
         });
     }

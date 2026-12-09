@@ -97,6 +97,89 @@ pub fn maybe_push_needs_input_with_req_id(
     body: &str,
     req_id: Option<u64>,
 ) {
+    maybe_push_needs_input_with_actions(push, session, body, req_id, None);
+}
+
+/// Desktop-presence grace window: when the user touched their desktop keyboard
+/// or pointer within the last 60s, suppress immediate phone buzzes for turns
+/// running on the desktop and give `needs_input` 30s to be answered at the
+/// laptop before escalating to the phone.
+#[cfg(not(test))]
+const DESKTOP_ACTIVE_MS: u64 = 60_000;
+#[cfg(not(test))]
+const DESKTOP_NEEDS_INPUT_GRACE: Duration = Duration::from_secs(30);
+
+/// Best-effort check for whether the operator is actively sitting at the host
+/// computer right now. Fails open (`false`) on headless servers, Wayland
+/// desktops without an idle oracle, Windows, or when `OMP_PULSE_DESKTOP_PRESENCE=0`
+/// is set — so a notification is never silently dropped when presence is unknown.
+#[cfg(not(test))]
+pub async fn desktop_user_recently_active() -> bool {
+    if std::env::var("OMP_PULSE_DESKTOP_PRESENCE")
+        .ok()
+        .is_some_and(|v| matches!(v.trim(), "0" | "false" | "off" | "no"))
+    {
+        return false;
+    }
+    tokio::task::spawn_blocking(desktop_idle_ms)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|idle_ms| idle_ms < DESKTOP_ACTIVE_MS)
+}
+
+#[cfg(test)]
+pub async fn desktop_user_recently_active() -> bool {
+    false
+}
+
+#[cfg(all(not(test), target_os = "linux"))]
+fn desktop_idle_ms() -> Option<u64> {
+    std::env::var_os("DISPLAY")?;
+    let out = std::process::Command::new("xprintidle").output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<u64>()
+        .ok()
+}
+
+#[cfg(all(not(test), target_os = "macos"))]
+fn desktop_idle_ms() -> Option<u64> {
+    let out = std::process::Command::new("ioreg")
+        .args(["-c", "IOHIDSystem"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    for line in text.lines() {
+        if let Some((_, rhs)) = line.split_once("\"HIDIdleTime\" = ")
+            && let Ok(ns) = rhs.trim().parse::<u64>()
+        {
+            return Some(ns / 1_000_000);
+        }
+    }
+    None
+}
+
+#[cfg(all(not(test), not(any(target_os = "linux", target_os = "macos"))))]
+fn desktop_idle_ms() -> Option<u64> {
+    None
+}
+
+/// Like [`maybe_push_needs_input_with_req_id`], attaching compact `quickActions`
+/// so native notifications can expose one-tap Approve/Deny/Choice buttons.
+pub fn maybe_push_needs_input_with_actions(
+    push: &Arc<Push>,
+    session: &str,
+    body: &str,
+    req_id: Option<u64>,
+    quick_actions: Option<Value>,
+) {
     if !debounce_admit(KIND_NEEDS_INPUT, session, NEEDS_INPUT_DEBOUNCE) {
         return;
     }
@@ -111,8 +194,26 @@ pub fn maybe_push_needs_input_with_req_id(
     let title = session_title(session);
     let session = session.to_string();
     tokio::spawn(async move {
-        push.notify_with_req_id(&session, &title, &body, KIND_NEEDS_INPUT, req_id)
-            .await;
+        // When the question belongs to a desktop omp and the operator is right
+        // at their keyboard, wait 30s before buzzing the phone; if they answer
+        // it at the laptop during that window, the phone stays quiet.
+        #[cfg(not(test))]
+        if crate::omp::desktop::live_pid(&session).is_some() && desktop_user_recently_active().await
+        {
+            tokio::time::sleep(DESKTOP_NEEDS_INPUT_GRACE).await;
+            if crate::omp::desktop::pending_dialogs(&session).is_empty() {
+                return;
+            }
+        }
+        push.notify_with_actions(
+            &session,
+            &title,
+            &body,
+            KIND_NEEDS_INPUT,
+            req_id,
+            quick_actions,
+        )
+        .await;
     });
 }
 

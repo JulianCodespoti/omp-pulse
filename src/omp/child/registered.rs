@@ -17,11 +17,23 @@ struct State<P> {
 
 pub(super) struct Owner<P> {
     state: Mutex<State<P>>,
+    reaped_notify: tokio::sync::Notify,
 }
 
 impl<P> Owner<P> {
     fn lock(&self) -> MutexGuard<'_, State<P>> {
         self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    /// Wait until [`Self::poll_reap`] observes process exit and refunds the slot.
+    pub(super) async fn wait_reaped(&self) {
+        loop {
+            let notified = self.reaped_notify.notified();
+            if self.reaped() {
+                return;
+            }
+            notified.await;
+        }
     }
 
     /// Setup is synchronous, before any caller can observe this owner.
@@ -82,6 +94,8 @@ impl<P> Owner<P> {
                 if let Some(charge) = state.charge.take() {
                     charge.reaped();
                 }
+                drop(state);
+                self.reaped_notify.notify_waiters();
                 Poll::Ready(Ok(Some(status)))
             }
             Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
@@ -108,6 +122,7 @@ impl<P> Registry<P> {
                 finished: false,
                 reaped: false,
             }),
+            reaped_notify: tokio::sync::Notify::new(),
         });
         self.0
             .lock()

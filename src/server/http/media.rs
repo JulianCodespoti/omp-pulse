@@ -59,6 +59,11 @@ pub(super) async fn transcribe_warm(State(state): State<Arc<AppState>>) -> Respo
     ok(json!({ "ok": true, "ready": state.asr.warm() }))
 }
 
+/// Maximum raw blob size served by `/api/blob/{hash}` (matches
+/// `MAX_SESSION_IMAGE` so an unexpected large file cannot OOM the daemon or
+/// trigger Android LMK).
+const MAX_BLOB_BYTES: u64 = 32 * 1024 * 1024;
+
 /// Images are displayed in an `<img>`, but a raw file or blob can also be
 /// opened as a document. An SVG must not gain the daemon origin's privileges.
 pub(super) fn protect_svg(mut response: Response, mime: &str) -> Response {
@@ -73,6 +78,45 @@ pub(super) fn protect_svg(mut response: Response, mime: &str) -> Response {
         headers.insert(
             header::X_CONTENT_TYPE_OPTIONS,
             header::HeaderValue::from_static("nosniff"),
+        );
+    }
+    response
+}
+
+/// Protect `/raw` and `/api/raw` downloads from same-origin XSS.
+///
+/// Project files live on the same origin as `/app/` (and `/raw` accepts a
+/// bearer `?token=`). Serving HTML, JS, XML or SVG inline without sandboxing
+/// lets an untrusted repository file execute JavaScript with the device's
+/// admin token. Always disable MIME sniffing and sandbox every raw document;
+/// active document types also force attachment download.
+pub(super) fn protect_raw_document(mut response: Response, mime: &str) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        header::HeaderValue::from_static("nosniff"),
+    );
+    let csp = if mime == "image/svg+xml" {
+        "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+    } else {
+        "sandbox; default-src 'none'"
+    };
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        header::HeaderValue::from_static(csp),
+    );
+    if matches!(
+        mime,
+        "text/html"
+            | "application/xhtml+xml"
+            | "application/javascript"
+            | "text/javascript"
+            | "text/xml"
+            | "application/xml"
+    ) {
+        headers.insert(
+            header::CONTENT_DISPOSITION,
+            header::HeaderValue::from_static("attachment"),
         );
     }
     response
@@ -94,22 +138,26 @@ pub(super) async fn blob(State(state): State<Arc<AppState>>, Path(hash): Path<St
     if h.len() < 8 || h.len() > 128 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
         return err_status(StatusCode::BAD_REQUEST, "invalid hash");
     }
-    // omp writes prompt images to its data dir (on a default install the
-    // agent dir, `~/.omp/agent/blobs`); agent-made images and older omp
-    // releases use `~/.local/share/omp/blobs`. Reading only the latter made
-    // every photo the user sent show "Image could not be loaded".
+    let h = h.to_string();
     let blob_dirs = crate::paths::omp_blob_dirs(&state.cfg.home);
+    // Offload directory traversal and file reads from the 2-thread tokio worker pool.
+    tokio::task::spawn_blocking(move || read_blob_sync(&blob_dirs, &h))
+        .await
+        .unwrap_or_else(|_| err_status(StatusCode::INTERNAL_SERVER_ERROR, "blob read failed"))
+}
+
+fn read_blob_sync(blob_dirs: &[std::path::PathBuf], h: &str) -> Response {
     // Candidate files per directory: exact hash, hash with common image
     // extensions, and any file that starts with the hash (`<hash>.<ext>`).
     let mut candidates = Vec::with_capacity(18);
-    for blobs_dir in &blob_dirs {
+    for blobs_dir in blob_dirs {
         candidates.push(blobs_dir.join(h));
         for ext in ["png", "webp", "jpg", "jpeg", "gif", "svg", "avif"] {
             candidates.push(blobs_dir.join(format!("{h}.{ext}")));
         }
     }
     if !candidates.iter().any(|path| path.is_file()) {
-        for blobs_dir in &blob_dirs {
+        for blobs_dir in blob_dirs {
             let Ok(entries) = std::fs::read_dir(blobs_dir) else {
                 continue;
             };
@@ -125,6 +173,12 @@ pub(super) async fn blob(State(state): State<Arc<AppState>>, Path(hash): Path<St
     }
     for path in candidates {
         if path.is_file() {
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if meta.len() > MAX_BLOB_BYTES {
+                return err_status(StatusCode::PAYLOAD_TOO_LARGE, "blob exceeds size cap");
+            }
             match std::fs::read(&path) {
                 Ok(bytes) => {
                     let ext = path

@@ -41,6 +41,11 @@ impl ChildManager {
         if self.live_count() > self.config.max_children {
             return false;
         }
+        // Only retarget an idle child booted in the SAME project directory:
+        // `child.cwd` is immutable and fixes omp's process cwd, `.omp/` config,
+        // local skills, command catalogue, and MCP servers. Retargeting across
+        // projects silently ran Project B inside Project A's runtime context.
+        let target_cwd = self.session_cwd(session_path);
         // Selection and acquisition share registry -> gate ordering. Selection
         // is only a hint; recheck the winner before retaining its capability.
         let candidate = {
@@ -48,6 +53,9 @@ impl ChildManager {
             let oldest = map
                 .iter()
                 .filter_map(|(path, child)| {
+                    if child.cwd != target_cwd {
+                        return None;
+                    }
                     let gate = lock_poisoned(&child.gate);
                     retarget_ready(child, &gate).then(|| (path.clone(), Arc::clone(child)))
                 })

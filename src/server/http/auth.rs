@@ -107,7 +107,15 @@ pub(super) fn authenticate_token(state: &AppState, token: &str) -> Option<AuthCo
         return Some(AuthContext::owner());
     }
     let device = state.devices.authenticate(token)?;
-    state.devices.observe(&device.id);
+    // `observe` rewrites and double-fsyncs devices.json at most once per minute.
+    // Offload from the 2-thread tokio worker pool whenever a runtime is active.
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        let devices = Arc::clone(&state.devices);
+        let id = device.id.clone();
+        handle.spawn_blocking(move || devices.observe(&id));
+    } else {
+        state.devices.observe(&device.id);
+    }
     Some(AuthContext::device(device))
 }
 
@@ -210,6 +218,8 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
         || path == "/api/push/subscribe"
         || path == "/api/push/unsubscribe"
         || path == "/api/notifications/ack"
+        || path == "/api/preview/ports"
+        || path == "/api/preview/session"
     {
         return RequiredRole::Control;
     }

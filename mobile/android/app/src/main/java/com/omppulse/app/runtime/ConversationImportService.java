@@ -53,30 +53,46 @@ public final class ConversationImportService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        // Every startForegroundService() launch MUST call startForeground() on Android 8+
+        // before stopping, or the system kills the process with
+        // ForegroundServiceDidNotStartInTimeException.
+        NotificationHelper.ensureChannels(this);
+        Notification notification = new NotificationCompat.Builder(this, NotificationHelper.CH_FG)
+                .setSmallIcon(com.omppulse.app.R.drawable.ic_stat_omp)
+                .setContentTitle("Importing conversations")
+                .setContentText("Original chats are kept")
+                .setOngoing(true).setSilent(true).setShowWhen(false)
+                .setCategory(NotificationCompat.CATEGORY_SERVICE).build();
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification,
+                    Build.VERSION.SDK_INT >= 29 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC : 0);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "startForeground failed", e);
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
         Uri uri = intent == null ? null : intent.getData();
         if (uri == null || !"content".equals(uri.getScheme())) {
-            if (worker == null) stopSelf();
+            if (worker == null) {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+                stopSelf(startId);
+            }
             return START_NOT_STICKY;
         }
         if (!RUNNING.compareAndSet(false, true)) {
-            if (worker == null) stopSelf(startId);
+            if (worker == null) {
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+                stopSelf(startId);
+            }
             return START_NOT_STICKY;
         }
         try {
-            NotificationHelper.ensureChannels(this);
-            Notification notification = new NotificationCompat.Builder(this, NotificationHelper.CH_FG)
-                    .setSmallIcon(android.R.drawable.ic_dialog_info)
-                    .setContentTitle("Importing conversations")
-                    .setContentText("Original chats are kept")
-                    .setOngoing(true).setSilent(true).setShowWhen(false)
-                    .setCategory(NotificationCompat.CATEGORY_SERVICE).build();
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification,
-                    Build.VERSION.SDK_INT >= 29 ? ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC : 0);
             worker = new Thread(() -> transfer(uri), "omp-conversation-import");
             worker.start();
         } catch (RuntimeException e) {
             RUNNING.set(false);
-            stopSelf();
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE);
+            stopSelf(startId);
         }
         return START_NOT_STICKY;
     }

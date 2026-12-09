@@ -423,6 +423,15 @@ fn raw_sync(state: &AppState, q: FilesQuery) -> Response {
     if !meta.is_file() {
         return err_status(StatusCode::BAD_REQUEST, "not a file");
     }
+    // Bound raw reads so downloading a build artifact or recording cannot OOM
+    // the daemon or trigger Android LMK.
+    const MAX_RAW_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
+    if meta.len() > MAX_RAW_DOWNLOAD_BYTES {
+        return err_status(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "file exceeds 64 MiB download cap",
+        );
+    }
     let data = match std::fs::read(&target) {
         Ok(d) => d,
         Err(error) => return download_error(&error),
@@ -454,7 +463,7 @@ fn raw_sync(state: &AppState, q: FilesQuery) -> Response {
         axum::http::header::CACHE_CONTROL,
         "private, no-store".parse().unwrap(),
     );
-    protect_svg(res, mime)
+    protect_raw_document(res, mime)
 }
 /// An image the agent embedded by its absolute path on this computer, e.g.
 /// `![After](/tmp/omp-image-15c0.webp)`. The phone cannot fetch a computer
@@ -743,6 +752,15 @@ fn raw_public_sync(state: &AppState, q: RawQuery) -> Response {
     if !meta.is_file() {
         return err_status(StatusCode::BAD_REQUEST, "not a file");
     }
+    // Bound raw reads so downloading a build artifact or recording cannot OOM
+    // the daemon or trigger Android LMK.
+    const MAX_RAW_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
+    if meta.len() > MAX_RAW_DOWNLOAD_BYTES {
+        return err_status(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "file exceeds 64 MiB download cap",
+        );
+    }
     let data = match std::fs::read(&target) {
         Ok(d) => d,
         Err(error) => return download_error(&error),
@@ -774,7 +792,7 @@ fn raw_public_sync(state: &AppState, q: RawQuery) -> Response {
         axum::http::header::CACHE_CONTROL,
         "private, no-store".parse().unwrap(),
     );
-    protect_svg(res, mime)
+    protect_raw_document(res, mime)
 }
 
 fn raw_resource(session: &FsPath, uri: &str) -> Response {
