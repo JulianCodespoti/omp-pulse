@@ -961,13 +961,9 @@ one-shot modal. Its sessions live under `<sessions_root>/.pulse-director/`,
 hidden from the regular `/api/sessions` listing while using the same streaming
 WebSocket and transcript pipeline as any other conversation.
 
-Navigation follows a dedicated bottom tab bar (`MainTabBar`: Chats and Director
-with a live `DotOrb` — hidden automatically while the soft keyboard
-is open) alongside a top Director entry in `NovaSidebar`. Inside the Director
-room (`ChatScreen` in `directorMode`), `DirectorHeader` floats a frosted pill
-with the live orb, name and animated fleet/working subtitle, tapping it opens
-`DirectorProfileSheet` (custom accent colours, model & thinking, and reset),
-and the right-hand Fleet button opens `DirectorFleetSheet`.
+`MainTabBar` switches between Chats and Director. The Director tab shows a live
+`DotOrb`. The header in `ChatScreen` opens `DirectorProfileSheet` for colour,
+model, thinking and reset controls. The Fleet button opens `DirectorFleetSheet`.
 
 The daemon spawns Director children with `--no-lsp --no-context-files
 --no-extensions`, loads the bundled `extensions/omp-pulse-director.ts`
@@ -988,6 +984,13 @@ composer. `e2e/browser/verify-director.mjs` exercises the real endpoints,
 persistent room UI and extension tools against a loopback provider.
 
 ## Composer controls and intake
+
+`App` runs `useKeyboardInset` once for new chats, existing chats and Director.
+Focusing a `data-composer-input` textarea hides the tabs. Android resizes the
+layout viewport, so `100dvh` already excludes the keyboard. When only the
+visual viewport shrinks, `--kb` accounts for the covered area below it.
+Dismissing the keyboard with Android Back restores the tabs even if the
+textarea keeps focus.
 
 Stop remains available throughout a running turn when permitted. With an empty
 draft it occupies the action slot; with a draft it becomes a compact control

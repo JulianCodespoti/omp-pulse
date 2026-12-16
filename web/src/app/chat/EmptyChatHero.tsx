@@ -20,7 +20,7 @@ export const SUGGESTIONS = [
  */
 export function EmptyChatHero({ project, onPick }: { project: string | null; onPick: (text: string) => void }): JSX.Element {
   return (
-    <div data-testid="chat-empty" className="my-auto flex min-w-0 flex-col items-center gap-6 px-3 py-12 text-center">
+    <div data-testid="chat-empty" className="empty-chat-hero my-auto flex min-w-0 flex-col items-center gap-6 px-3 py-12 text-center">
       <div className="flex min-w-0 flex-col items-center gap-1.5">
         <h2 className="max-w-[16ch] text-balance text-large-title font-semibold tracking-[-0.02em] text-foreground">What should we work on?</h2>
         {project ? <p className="max-w-full truncate text-meta text-muted-foreground">in {project}</p> : null}

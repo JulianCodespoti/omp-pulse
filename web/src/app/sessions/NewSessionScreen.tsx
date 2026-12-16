@@ -741,7 +741,7 @@ export function NewSessionScreen({
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter is a newline on a phone keyboard; Ctrl/Cmd+Enter sends.
-    if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && canSend) {
+    if (!event.nativeEvent.isComposing && event.key === "Enter" && (event.ctrlKey || event.metaKey) && canSend) {
       event.preventDefault();
       void start(false);
     }
@@ -800,7 +800,7 @@ export function NewSessionScreen({
         </Button>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-5 overflow-y-auto px-6 text-center">
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-5 overflow-y-auto px-6 text-center">
         {/* In the scrolling part, not above the card: a cold start with the
             computer unreachable said nothing, and a banner beside the composer
             would move it (and the keyboard layout) when the link drops. */}
@@ -864,7 +864,7 @@ export function NewSessionScreen({
 
       {/* Notices float above the card instead of joining the flow, so an error
           never shoves the centred hint up the screen. */}
-      <div className="relative shrink-0 px-3 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] pt-1">
+      <div className="composer-dock relative shrink-0 px-3 pt-1">
         {!dictating && !sending && !transferredSessionPath ? (
           <VoiceRecovery path={NEW_SESSION_DRAFT_PATH} namespace={draft.namespace} reason={voiceReview} onDismiss={() => setVoiceReview(null)}
             onInsert={words => setText(restoredDraftText(words, draft.getSnapshot().value.text))} />
@@ -983,6 +983,7 @@ export function NewSessionScreen({
             ) : null}
             <textarea
               ref={inputRef}
+              data-composer-input=""
               data-testid="new-session-input"
               aria-label="Message"
               placeholder="Describe a task"
@@ -1004,7 +1005,17 @@ export function NewSessionScreen({
             ) : (
               <div className="flex items-center gap-1">
                 <VoiceButton dictation={dictation} />
-                <Button variant={canSend ? "primary" : "secondary"} size="icon" aria-label={intakePending ? "Preparing images" : "Start session"} aria-busy={sending || intakePending} data-testid="new-session-send" disabled={!canSend} onClick={() => void start(false)} className="size-[40px] rounded-full after:-inset-[2px]">
+                <Button
+                  variant={canSend ? "primary" : "secondary"}
+                  size="icon"
+                  aria-label={intakePending ? "Preparing images" : "Start session"}
+                  aria-busy={sending || intakePending}
+                  data-testid="new-session-send"
+                  disabled={!canSend}
+                  onPointerDown={(event) => event.preventDefault()}
+                  onClick={() => void start(false)}
+                  className="size-[40px] rounded-full after:-inset-[2px]"
+                >
                   {sending || intakePending ? <Spinner size={20} label={intakePending ? "Preparing images" : "Starting"} /> : <ArrowUpIcon aria-hidden className="size-5" />}
                 </Button>
               </div>

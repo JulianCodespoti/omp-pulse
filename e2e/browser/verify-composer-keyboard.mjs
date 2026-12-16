@@ -1,0 +1,116 @@
+#!/usr/bin/env node
+// The soft keyboard either resizes the layout (Android) or only covers part
+// of it (iOS). Exercise both against real layout without sending a message.
+import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { openPairedPage } from '../lib/browser-pairing.mjs';
+import { showSessionsList } from '../lib/chat-nav.mjs';
+import { chromium, loadPuppeteer } from '../lib/env.mjs';
+
+const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_TMP: tmp, OMP_PULSE_TEST_SESSIONS: root } = process.env;
+assert(token && tmp && root === join(tmp, 'data', 'omp', 'sessions') && /^http:\/\/127\.0\.0\.1:\d+$/.test(base) && !base.endsWith(':7682'),
+  'run through e2e/run.sh e2e/browser/verify-composer-keyboard.mjs');
+const id = crypto.randomUUID();
+const dir = join(root, '--keyboard--');
+mkdirSync(dir, { recursive: true });
+const path = join(dir, `2026-10-15T01-00-00-000Z_${id}.jsonl`);
+const timestamp = new Date().toISOString();
+writeFileSync(path, [
+  { type: 'session', version: 3, id, timestamp, cwd: tmp, title: 'Keyboard' },
+  { type: 'message', id: 'a', timestamp, message: { role: 'user', content: 'Hello' } },
+].map(row => JSON.stringify(row)).join('\n') + '\n');
+
+const phone = { width: 390, height: 844, isMobile: true, hasTouch: true };
+const tabs = '[data-testid="main-tab-bar"]';
+const chat = '[data-testid="composer-input"]';
+const home = '[data-testid="new-session-input"]';
+const browser = await (await loadPuppeteer()).launch({ executablePath: chromium(), headless: true, args: ['--no-sandbox'] });
+try {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10000);
+  await page.setViewport(phone);
+  await openPairedPage(page, `${base}/app/#s=${encodeURIComponent(path)}`, token, { waitUntil: 'networkidle0' });
+
+  // A synchronous layout read sees the new dimensions before Chromium has
+  // even dispatched resize. Give every simulated keyboard step a paint or
+  // the browser can coalesce the entire open/close sequence into one event.
+  async function resize(height) {
+    await page.setViewport({ ...phone, height });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.evaluate(() => innerHeight), height);
+  }
+
+  async function edit(selector) {
+    await page.waitForSelector(tabs, { visible: true });
+    await page.waitForSelector(selector, { visible: true });
+    await page.waitForFunction(() => !document.documentElement.dataset.nav);
+    await page.tap(selector);
+    await page.waitForSelector(`${selector}:focus`);
+    await page.waitForSelector(tabs, { hidden: true });
+    await page.keyboard.type('Draft');
+    const field = await page.$(selector);
+    const assertPosition = async bottom => {
+      const state = await field.evaluate((node, tabs) => ({
+        count: document.querySelectorAll('textarea[data-composer-input]').length,
+        focused: node === document.activeElement,
+        text: node.value,
+        tabs: !!document.querySelector(tabs),
+        bottom: node.getBoundingClientRect().bottom,
+      }), tabs);
+      const { bottom: actual, ...editor } = state;
+      assert.deepEqual(editor, { count: 1, focused: true, text: 'Draft', tabs: false });
+      assert.ok(Math.abs(actual - bottom) < 2, `${selector} bottom at ${actual}, expected ${bottom}`);
+    };
+    const margin = phone.height - (await field.evaluate(node => node.getBoundingClientRect().bottom));
+    assert.ok(margin >= 0 && margin < 50, `unexpected space below the input: ${margin}`);
+    for (const height of [730, 602, 484, 516, 484]) {
+      await resize(height);
+      await assertPosition(height - margin);
+    }
+    // System Back can dismiss the keyboard without blurring the textarea.
+    await resize(phone.height);
+    await page.waitForSelector(tabs, { visible: true });
+    assert.ok(await field.evaluate(node => document.activeElement === node), 'Back should preserve the caret');
+    await page.tap(selector);
+    await page.waitForSelector(tabs, { hidden: true });
+    // Model Safari panning as the keyboard opens. A pinch is not a keyboard.
+    for (const [gap, scale] of [[0.4, 1], [216, 1], [298, 1], [298, 1.5], [298, 1]]) {
+      await visualGap(gap, scale);
+      await assertPosition(phone.height - (scale === 1 ? gap : 0) - margin);
+    }
+    await field.evaluate(node => node.blur());
+    await visualGap(130, 1);
+    assert.ok(!await page.$(tabs), 'wait for the overlay to close');
+    for (const gap of [0, 0.3, -0.4, 0.75, 0]) {
+      await visualGap(gap, 1);
+      assert.ok(await page.$(tabs), `tabs flickered at a ${gap}px gap`);
+    }
+    await field.dispose();
+  }
+
+  async function visualGap(gap, scale) {
+    await page.evaluate(async (gap, scale) => {
+      const vv = window.visualViewport;
+      const top = gap > 1 ? 24 : 0;
+      for (const [key, value] of Object.entries({ height: innerHeight - gap - top, offsetTop: top, scale })) {
+        if (gap === 0) delete vv[key];
+        else Object.defineProperty(vv, key, { configurable: true, value });
+      }
+      vv.dispatchEvent(new Event('resize'));
+      vv.dispatchEvent(new Event('scroll'));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }, gap, scale);
+  }
+
+  await edit(chat);
+  await showSessionsList(page);
+  await page.tap('[data-testid="switcher-new-chat"]');
+  await page.waitForSelector('[data-testid="session-switcher"]', { hidden: true });
+  await edit(home);
+  await page.tap('[data-testid="tab-director"]');
+  await page.waitForSelector('[data-testid="director-header"]');
+  await edit(chat);
+} finally {
+  await browser.close();
+}

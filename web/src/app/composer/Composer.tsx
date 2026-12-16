@@ -60,7 +60,6 @@ import { errorRecoveryAction } from "../ui/error-recovery";
 import { Segmented } from "../ui/Segmented";
 import { QueuedMessagesBar } from "../chat/QueuedMessagesBar";
 import { useLongPress } from "../hooks/use-long-press";
-import { useKeyboardInset } from "../hooks/use-keyboard-inset";
 import type { OmpCommand } from "../commands/command-registry";
 import { openPalette } from "../commands/palette";
 import { haptic } from "../../platform/haptic";
@@ -555,7 +554,6 @@ export function Composer({
   // ChatGPT's expanded composer: a long draft can take most of the screen instead of scrolling in 10rem.
   const [expanded, setExpanded] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
-  const keyboardInset = useKeyboardInset();
   useLayoutEffect(() => {
     const node = getEditor();
     // Measured only while compact: expanded, the field is at its tallest and says nothing about the draft.
@@ -1458,63 +1456,33 @@ export function Composer({
     return () => animation.cancel();
   }, [expanded]);
 
-  // Keep --composer-clearance reflecting the real height so the toast stack
-  // (fixed bottom: calc(var(--composer-clearance)+safe-area)) never paints
-  // over the composer. Uses the max(96, innerHeight-top+16) contract,
-  // observed via ResizeObserver + viewport changes.
+  // The transcript and jump button clear the floating card's own height.
+  // Moving the whole card with the keyboard doesn't change that height;
+  // reading its position on each viewport scroll forced a layout per frame.
   useLayoutEffect(() => {
     const el = composerRef.current;
-    // The agent's card sits in flow inside the workspace; it must not overwrite
-    // the main chat's floating-composer measurements.
     if (!el || agent) return;
-    // Writing a custom property on <html> invalidates style for the whole
-    // document, and visualViewport scroll fires per frame while the keyboard
-    // animates; only write when the clearance actually changed.
-    let written = -1;
-    let height = -1;
-    const update = () => {
-      const rect = el.getBoundingClientRect();
-      // The card's own height: what the transcript and the jump-to-latest
-      // button, which end where it starts floating, must clear.
-      const own = Math.ceil(rect.height);
-      if (own !== height) {
-        height = own;
-        document.documentElement.style.setProperty("--composer-height", `${own}px`);
-      }
-      const value = Math.max(96, Math.ceil(window.innerHeight - rect.top + 16));
-      if (value === written) return;
-      written = value;
-      document.documentElement.style.setProperty(
-        "--composer-clearance",
-        `${value}px`,
-      );
-    };
-    update();
-    const ro = new ResizeObserver(update);
-    ro.observe(el);
-    window.addEventListener("resize", update);
-    const vv = window.visualViewport;
-    vv?.addEventListener("resize", update);
-    vv?.addEventListener("scroll", update);
+    const style = document.documentElement.style;
+    const update = (height: number) => style.setProperty("--composer-height", `${Math.ceil(height)}px`);
+    update(el.getBoundingClientRect().height);
+    const ro = new ResizeObserver(([entry]) => update(entry?.borderBoxSize[0]?.blockSize ?? el.offsetHeight));
+    ro.observe(el, { box: "border-box" });
     return () => {
       ro.disconnect();
-      window.removeEventListener("resize", update);
-      vv?.removeEventListener("resize", update);
-      vv?.removeEventListener("scroll", update);
+      style.removeProperty("--composer-height");
     };
-  }, []);
-
+  }, [agent]);
 
   return (
     // The anchor takes no height: the composer floats over the transcript
-    // (which pads itself by --composer-clearance) instead of reserving a strip.
+    // (which pads itself by --composer-height) instead of reserving a strip.
     // An agent's card is in flow instead, under the agent's own transcript.
     <div className={agent ? "shrink-0" : "relative h-0 shrink-0"}>
       <div
         ref={composerRef}
         className={agent
           ? "w-full pb-[max(env(safe-area-inset-bottom),0.5rem)] pt-1.5"
-          : "absolute inset-x-0 bottom-0 z-raised mx-auto w-full max-w-[48rem] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[calc(env(safe-area-inset-bottom)+0.5rem)] pt-1"}
+          : "absolute inset-x-0 bottom-0 z-raised mx-auto w-full max-w-[48rem] pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] composer-dock pt-1"}
       >
         {/* Scrim: solid page colour behind the banners and the composer, fading in over its top 40px (ChatGPT's).
           The old "no backdrop band" stance avoided a translucent black fade smudging the reply; text
@@ -1753,7 +1721,7 @@ export function Composer({
                 } : undefined}
                 className="block max-h-40 min-h-11 min-w-0 px-1 py-2.5 text-body caret-primary placeholder:text-tertiary"
                 // About 60% of what the reader can see: dvh already drops an Android keyboard, the inset drops iOS's.
-                style={expanded ? { minHeight: `calc((100dvh - ${keyboardInset}px) * 0.6)`, maxHeight: `calc((100dvh - ${keyboardInset}px) * 0.6)` } : undefined}
+                style={expanded ? { minHeight: "calc((100dvh - var(--kb, 0px)) * 0.6)", maxHeight: "calc((100dvh - var(--kb, 0px)) * 0.6)" } : undefined}
                 aria-label="Message"
                 aria-autocomplete="list"
                 aria-controls={showMention ? mentionListId : showModelMention ? "model-mention-list" : undefined}

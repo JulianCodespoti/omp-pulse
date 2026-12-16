@@ -142,7 +142,6 @@ import {
   shortModel,
 } from "./session-format";
 import { rowUsage } from "./sessions/RowUsage";
-import { useKeyboardInset } from "./hooks/use-keyboard-inset";
 import type { ComponentProps, ReactNode, Ref } from "react";
 import { SendAnchor } from "./chat/SendAnchor";
 import { NotificationNudge } from "./chat/NotificationNudge";
@@ -1235,7 +1234,6 @@ export const ChatScreen = memo(function ChatScreen({
       patch({ error: humanizeDaemonError(e), recoveryError: e });
     }
   }, [sessionPath]);
-  const inset = useKeyboardInset();
 
   useEffect(() => {
     if (error === null) setDismissedError(null);
@@ -2817,12 +2815,7 @@ export const ChatScreen = memo(function ChatScreen({
     <main
       className="relative flex h-[calc(100dvh-var(--kb,0px))] flex-col overflow-hidden bg-background outline-none"
       data-director-room={isDirector ? "" : undefined}
-      style={
-        {
-          "--kb": `${inset}px`,
-          ...(isDirector ? dotAccentStyle(director?.accent ?? "blue") : {}),
-        } as React.CSSProperties
-      }
+      style={isDirector ? dotAccentStyle(director?.accent ?? "blue") : undefined}
       ref={shellRef}
       tabIndex={-1}
     >
@@ -3292,7 +3285,7 @@ export const ChatScreen = memo(function ChatScreen({
           {/* belowEditor widgets live inside Composer's `below` slot so `--composer-height` measures them and they never float beneath the composer card. */}
         </SessionPager>
       </ChatOpening>
-      {inset === 0 ? bottomBar : null}
+      {bottomBar}
       {isDirector ? (
         <>
           <DirectorProfileSheet

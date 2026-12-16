@@ -212,7 +212,7 @@ export function App() {
   const [leftChatByBack, setLeftChatByBack] = useState(false);
   const backOpening = useRef(false);
   const paletteOpen = usePaletteOpen();
-  const kbInset = useKeyboardInset();
+  const { hideTabs } = useKeyboardInset();
   const directorSessionPath = useRef<string | null>(null);
 
   // The native shell keeps its own durable credential for background delivery,
@@ -1261,7 +1261,7 @@ export function App() {
   const mainTabBar = (
     <MainTabBar
       activeTab={inDirector ? "director" : "chats"}
-      hidden={kbInset > 0}
+      hidden={hideTabs}
       onSelectChats={handleSelectChatsTab}
       onSelectDirector={() => handleEnterDirector(directorSessionPath.current)}
     />
@@ -1305,7 +1305,7 @@ export function App() {
               running push/pop already moves the whole screen; fading it too
               would dissolve the page as it slides. */}
           <ScreenActivityContext.Provider value={!covered}>
-            <div key="chat" ref={chatSurfaceRef} data-screen="chat" className={entrance} inert={chatInert}>
+            <div key="chat" ref={chatSurfaceRef} data-screen="chat" data-tabs-hidden={hideTabs || undefined} className={entrance} inert={chatInert}>
               <NativeUpgradeBoundary key={`${pairingGeneration}:${openPath}`} token={token} sessionPath={openPath} onBack={handleBack}>
                 <ChatScreen
                   controller={controller}
@@ -1337,7 +1337,14 @@ export function App() {
     >
       <Notices />
       <ScreenActivityContext.Provider value={!covered}>
-        <div key="home" ref={homeSurfaceRef} data-screen="home" className={cn("flex h-dvh flex-col", entrance)} inert={homeInert}>
+        <div
+          key="home"
+          ref={homeSurfaceRef}
+          data-screen="home"
+          data-tabs-hidden={hideTabs || undefined}
+          className={cn("flex h-[calc(100dvh-var(--kb,0px))] flex-col overflow-hidden", entrance)}
+          inert={homeInert}
+        >
           <div className="min-h-0 flex-1">
             <ScreenBoundary title="New chat">
               <NewSessionScreen key={pairingGeneration} controller={controller} onStarted={handleStarted} onOpenSession={handleOpen} />

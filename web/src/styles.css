@@ -1506,6 +1506,23 @@ html[data-hidden] *::after {
  backdrop-filter: blur(20px) saturate(160%);
  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.1), 0 0 0 1px oklch(1 0 0 / 0.08), 0 6px 20px -8px oklch(0 0 0 / 0.45);
 }
+/* The tab bar already clears the home indicator. Only reserve space here
+   when the composer itself is at the screen edge (e.g. a hardware keyboard). */
+.composer-dock {
+ padding-bottom: 0.5rem;
+}
+[data-tabs-hidden] .composer-dock {
+ padding-bottom: max(0.5rem, calc(env(safe-area-inset-bottom) - var(--kb, 0px)));
+}
+/* The transcript follows its bottom edge. On a short keyboard viewport the
+   starter chips pushed the Director greeting behind the floating header. */
+[data-tabs-hidden] .empty-chat-hero {
+ gap: 0.75rem;
+ padding-block: 0.5rem;
+}
+[data-tabs-hidden] .empty-chat-hero > [role="group"] {
+ display: none;
+}
 .glass-composer {
  background-color: color-mix(in oklch, var(--surface-2) 84%, transparent);
  backdrop-filter: blur(20px) saturate(150%);
@@ -1572,6 +1589,12 @@ html[data-background="light"] .glass-pill {
 html[data-background="light"] .glass-composer {
  background-color: color-mix(in oklch, var(--surface-1) 86%, transparent);
  box-shadow: inset 0 1px 0 oklch(1 0 0 / 0.75), 0 0 0 1px oklch(0 0 0 / 0.09), 0 4px 14px -6px oklch(0 0 0 / 0.1);
+}
+/* Avoid resampling a moving backdrop behind the caret as the WebView
+   resizes. The opaque surface also keeps transcript text out of the draft. */
+html .glass-composer:focus-within {
+ background-color: var(--surface-2);
+ backdrop-filter: none;
 }
 html[data-background="light"] .glass-toast {
  background-color: color-mix(in oklch, var(--background) 88%, transparent);

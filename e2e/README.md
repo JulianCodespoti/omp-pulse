@@ -183,6 +183,7 @@ says what it proves and why; exit code is the number of failures.
 | `verify-compact.mjs` | browser | `/compact` opens the style sheet; confirming Auto compacts the conversation or shows omp's reason why it cannot | yes |
 | `verify-composer-busy-enter.mjs` | browser | Enter steers a busy turn. Stop keeps the draft without sending it (no daemon traffic). | no |
 | `verify-composer-input.mjs` | browser | every repeated key reaches the composer, with p95 key to next frame below 50 ms under 4x CPU throttling | no |
+| `verify-composer-keyboard.mjs` | browser | one steady input and no tabs while typing in a new chat, an existing chat or Director, with both keyboard resize modes | no |
 | `verify-composer-parity.mjs` | browser | composer parity with the omp TUI editor against a real child: two tiers, Send disabled when empty, `!cmd` in the Terminal tab | no |
 | `verify-composer.mjs` | browser | drafts survive quick session switches, and two related composer faults | no |
 | `verify-conversation-images.mjs` | browser | project-relative PNGs in Markdown and HTML render from the session workspace; code examples stay literal and importing a remote image requires an approved host | no |
@@ -192,7 +193,7 @@ says what it proves and why; exit code is the number of failures.
 | `verify-edge-feel.mjs` | browser | visible opening frames stay pinned, delayed history never pulls back, and dead-link waiting and indicator identity remain clear (link checks require embedded mode) | no |
 | `verify-edit-message.mjs` | browser | Edit from a repeated prompt or a timeline sibling. Checks the real branch prefix, intercepted delivery, photos, cancellation and the original draft. | no |
 | `verify-quote-reply.mjs` | browser | selects a reply, opens a recorded multi-file change and checks the exact follow-up at the delivery boundary | no |
-| `verify-director.mjs` | browser | discuss one reply and a selected screenshot through real omp, protect a photo draft and return an edited brief to the original composer without sending | loopback only |
+| `verify-director.mjs` | browser | open Director from a chat and verify its private session, chat search and tool results through real omp | loopback only |
 | `verify-features.mjs` | browser | the client's core surfaces (collapsed work groups, reasoning disclosure, command labels and output sheets, projects, slash palette, long-press sheet, image prompts, day separators, no overflow, settings), each its own named check; fails on any page error or `console.error` | no |
 | `verify-history-autoload.mjs` | browser | earlier history loads by itself on scroll-up | no |
 | `verify-image-stash.mjs` | browser | per-session attachment trays survive a switch and back | no |

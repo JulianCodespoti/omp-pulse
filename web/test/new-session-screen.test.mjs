@@ -533,6 +533,19 @@ test('storage failure after durable enqueue offers cleanup-only retry without du
  assert.equal(s.f.draft().value.text, '');
 });
 
+test('confirming an IME candidate cannot send the first message', async t => {
+ const s = await screen(t); await s.type('Draft');
+ const input = s.q('[data-testid="new-session-input"]');
+ const enter = isComposing => s.act(async () => {
+  input.dispatchEvent(new s.w.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, isComposing, bubbles: true }));
+ });
+ await enter(true);
+ assert.equal(s.routes().includes('/api/new'), false);
+ assert.equal(input.value, 'Draft');
+ await enter(false); await s.release();
+ assert.equal(s.routes().filter(path => path === '/api/new').length, 1);
+});
+
 test('image preparation blocks pointer and keyboard sends until the selected image is included', async t => {
  const s = await screen(t); await s.type('Explain the screenshot'); await s.attach();
  assert.equal(s.q('[data-testid="new-session-send"]').disabled, true);

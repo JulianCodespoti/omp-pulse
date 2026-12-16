@@ -32,7 +32,7 @@ export function DirectorHero({
   return (
     <div
       data-testid="director-empty"
-      className="my-auto flex min-w-0 flex-col items-center gap-6 px-4 py-12 text-center"
+      className="empty-chat-hero my-auto flex min-w-0 flex-col items-center gap-6 px-4 py-12 text-center"
     >
       <DotOrb size="hero" accent={accent} />
       <div className="flex min-w-0 flex-col items-center gap-2">

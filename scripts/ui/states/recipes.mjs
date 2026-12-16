@@ -988,6 +988,14 @@ export const RECIPES = [
     run: async (ui) => { await ui.newSession(); await ui.el("[data-testid='new-session-screen']"); }
   },
   {
+    id: "new-session-focused", group: "New session", title: "Describe a task above the keyboard",
+    run: async (ui) => {
+      await ui.newSession();
+      await ui.click("[data-testid='new-session-input']");
+      await ui.page.setViewport({ ...ui.page.viewport(), height: 484 });
+    }
+  },
+  {
     id: "new-session-projects", group: "New session", title: "Project sheet",
     run: async (ui) => { await ui.newSession(); await ui.click("[data-testid='new-session-project']"); await ui.el("[data-testid='project-row']"); }
   },
@@ -1314,6 +1322,15 @@ export const RECIPES = [
   },
   { id: "chat-short", group: "Conversation", title: "Short exchange", setup: (env) => ({ hash: env.chatHash("tsconfig") }), run: (ui) => ui.chat() },
   {
+    id: "chat-empty-focused", group: "Conversation", title: "Writing the first message above the keyboard",
+    setup: env => ({ hash: env.chatHash("Capture: empty conversation") }),
+    run: async ui => {
+      await ui.el("[data-testid='chat-empty']");
+      await ui.click("[data-testid='composer-input']");
+      await ui.page.setViewport({ ...ui.page.viewport(), height: 484 });
+    }
+  },
+  {
     id: "chat-header-long-title", group: "Conversation", title: "Header: long title", note: "one 56px row: the title truncates over its project; the full name is in the ⋯ sheet",
     setup: (env) => ({ hash: env.chatHash("p99 latency") }),
     run: async (ui) => { await ui.chat(); await ui.el("[data-testid='session-actions'][title*='p99']"); }
@@ -1458,6 +1475,15 @@ export const RECIPES = [
     run: async ui => {
       await openDirectorTab(ui);
       await ui.el("[data-testid='director-empty']");
+    }
+  },
+  {
+    id: "director-focused", group: "Director", title: "Writing to Director above the keyboard",
+    setup: env => directorSetup(env),
+    run: async ui => {
+      await openDirectorTab(ui);
+      await ui.type("[data-testid='composer-input']", "Which chats need an answer?");
+      await ui.page.setViewport({ ...ui.page.viewport(), height: 484 });
     }
   },
   {
