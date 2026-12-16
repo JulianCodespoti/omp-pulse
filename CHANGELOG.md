@@ -7,25 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
 ### Added
 
 - In a Pulse-hosted chat, type `/next` or `/next check the evidence` to ask what to prompt next. The advice stays in Side questions. Tap **Copy prompt** to take just the suggested wording. Nothing goes to the agent unless you send it.
-- Open **Director** in the drawer or choose **Discuss with Director** on a reply. Talk through an idea, choose which screenshots to share and edit a brief before adding it to the original chat draft. Only you can send it.
+- Tap **Director** to ask about your other chats, check changes or send instructions to an agent. Director keeps its own conversation and can read and act across chats. Choose **Discuss with Director** on a reply to include it as context.
 - Select text in a reply and tap **Ask omp** to quote it in your draft. Tap the quote to check it before sending. Long or wide code samples also open full screen with search and line wrapping.
 - Tap **Review** beneath a reply to see the edits recorded with that turn. Step through changes across files and quote a change with its path and line numbers.
 - Preview SVG diagrams in replies, files and agent questions. SVG source stays available in code blocks and the file viewer.
 - Replies can show project-relative images, including a simple `<img>` tag, without the phone needing direct access to the project. Save an image from an approved HTTPS host to keep it in the conversation after the original goes offline.
-- Mockups embedded as `sandbox:/mnt/data/…` images appear in the conversation. Tap a labelled link to a full-size image to open the viewer without leaving the chat.
+- Mockups embedded as `sandbox:/mnt/data/...` images appear in the conversation. Tap a labelled link to a full-size image to open the viewer without leaving the chat.
 - A narrator extension can publish a standing brief for a conversation: the goal, the approach, which stage the agent is on, what it needs from you, decisions it made without you and the checks it has run. The card above the composer shows the stage and the current step; tap it for the brief, and use Change or Redirect to start a steering message. The desktop bridge forwards an extension's own phone payload (`mirrorLines`) when the terminal draws something different.
 
 ### Changed
 
-- Dictation always leaves a draft. Pause between phrases on Android, inspect a screenshot or switch chats while you speak. Tap **Done** to finish in the original draft, then **Send** when you’re ready.
+- Dictation always leaves a draft. Pause between phrases on Android, inspect a screenshot or switch chats while you speak. Tap **Done** to finish in the original draft, then **Send** when you're ready.
 - Edit a sent message to continue from that point in a new branch. Later replies and your unfinished draft stay in the original chat. Use Send again to repeat a message at the end instead.
 - The notification inbox keeps recent alerts on each computer and shares read and dismissed state with its paired devices. Switching back to a computer no longer treats its recent notifications as new.
 
 ### Fixed
 
+- The message box stays above the keyboard without flickering or appearing twice. Chats and Director hide while you type, including in **Describe a task**.
+- Confirming a word with an input method no longer starts a chat by mistake.
 - Opening a chat on a small screen could leave the latest reply partly hidden when syntax highlighting loaded.
 
 ## [0.3.1] - 2026-12-04
@@ -1292,7 +1296,8 @@ on the phone itself.
 - Aggressive OEM battery optimisation can still stop background delivery or
   the phone-mode daemon.
 
-[Unreleased]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.2.1...v0.3.1
 [0.2.1]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.1.0...v0.2.0
