@@ -986,9 +986,12 @@ persistent room UI and extension tools against a loopback provider.
 ## Composer controls and intake
 
 `App` runs `useKeyboardInset` once for new chats, existing chats and Director.
-Focusing a `data-composer-input` textarea hides the tabs. Android resizes the
-layout viewport, so `100dvh` already excludes the keyboard. When only the
-visual viewport shrinks, `--kb` accounts for the covered area below it.
+Focusing a `data-composer-input` textarea hides the tabs. On Android,
+`OmpShellActivity` applies the system bar, cutout and keyboard insets to the
+WebView's parent and consumes them there. Without this, an edge-to-edge
+WebView can report full height even with the keyboard covering the input.
+The resized `100dvh` already excludes the keyboard. In browsers where only
+the visual viewport shrinks, `--kb` accounts for the covered area below it.
 Dismissing the keyboard with Android Back restores the tabs even if the
 textarea keeps focus.
 

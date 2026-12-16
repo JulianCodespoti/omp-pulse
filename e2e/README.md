@@ -236,7 +236,10 @@ says what it proves and why; exit code is the number of failures.
 `verify-native.mjs` uses a debug-only loopback endpoint and never changes the
 release endpoint. Its predictive-Back swipes need a navigation bar
 (`hw.mainKeys=no` in the AVD config); WebView screenshots stay in the proof
-directory the runner prints.
+directory the runner prints. To check just the keyboard in a new chat,
+Director and an existing chat, append `--keyboard-only` to the command above.
+Use an AVD with the on-screen keyboard enabled. This path sends no messages
+and saves full device screenshots including the keyboard.
 
 Run the Tern handoff suite with `e2e/run.sh e2e/omp/verify-tern-handoff.mjs`. It
 is Linux only and needs `tern`, `xvfb-run` and `omp` (it launches a private Tern

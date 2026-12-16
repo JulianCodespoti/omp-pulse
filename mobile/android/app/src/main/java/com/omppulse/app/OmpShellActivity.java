@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
 import android.webkit.RenderProcessGoneDetail;
@@ -24,7 +25,10 @@ import androidx.activity.BackEventCompat;
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.lifecycle.Lifecycle;
 import androidx.webkit.ScriptHandler;
@@ -218,6 +222,18 @@ public class OmpShellActivity extends BridgeActivity {
         NotifyService.startIfPaired(this);
         try {
             WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+            // With edge-to-edge on Android 15, adjustResize alone can leave
+            // both WebView viewports at full height under the IME. Resize the
+            // parent once, using the larger of overlapping insets (not their
+            // sum). Consuming them keeps newer WebViews from applying them too.
+            View content = findViewById(android.R.id.content);
+            ViewCompat.setOnApplyWindowInsetsListener(content, (view, insets) -> {
+                Insets safe = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                        | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return WindowInsetsCompat.CONSUMED;
+            });
+            ViewCompat.requestApplyInsets(content);
             getWindow().setStatusBarColor(Color.TRANSPARENT);
             getWindow().setNavigationBarColor(Color.TRANSPARENT);
             WindowInsetsControllerCompat insetsController =
@@ -245,8 +261,9 @@ public class OmpShellActivity extends BridgeActivity {
         moveTaskToBack(true);
     }
 
-    /** Match the underlying WebView clear color to the active theme background. */
+    /** The transparent system bars now show the padded parent, not the WebView. */
     void setShellBackgroundColor(int color) {
+        findViewById(android.R.id.content).setBackgroundColor(color);
         WebView wv = webView();
         if (wv != null) wv.setBackgroundColor(color);
     }
