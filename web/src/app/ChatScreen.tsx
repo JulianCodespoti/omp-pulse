@@ -1100,6 +1100,7 @@ export const ChatScreen = memo(function ChatScreen({
   const [turnAnnouncement, setTurnAnnouncement] = useState("");
   const stoppedByUser = useRef(false);
   const turnSeen = useRef({ path: sessionPath, working: agentWorking });
+  const refreshDirector = director?.refresh;
   useEffect(() => {
     const prev = turnSeen.current;
     turnSeen.current = { path: sessionPath, working: agentWorking };
@@ -1109,8 +1110,11 @@ export const ChatScreen = memo(function ChatScreen({
     } else if (prev.working && !agentWorking) {
       setTurnAnnouncement(stoppedByUser.current ? "Response stopped" : "Response complete");
       stoppedByUser.current = false;
+      // Refresh on the turn edge, not on every Director context update.
+      // Each response replaces the fleet object and used to start another GET.
+      if (isDirectorSessionPath(sessionPath)) void refreshDirector?.();
     }
-  }, [sessionPath, agentWorking]);
+  }, [sessionPath, agentWorking, refreshDirector]);
   const transcriptActions = useMemo<TranscriptActions>(() => ({
     quote: sessionPath && !targetSubagent && sendAllowed ? (text, source) => {
       const state = store.getState();
@@ -1788,11 +1792,6 @@ export const ChatScreen = memo(function ChatScreen({
       void controller.openSession(director.sessionPath);
     }
   }, [isDirector, sessionPath, director?.sessionPath, controller]);
-  useEffect(() => {
-    if (isDirector && !agentWorking) {
-      void director?.refresh();
-    }
-  }, [isDirector, agentWorking, director]);
   useDirectorDestination(!isDirector && sessionPath ? {
     origin: { path: sessionPath, id: summary?.id, title: summary ? sessionTitle(summary) : "Conversation", visit: directorVisit },
     insert: (text) => {

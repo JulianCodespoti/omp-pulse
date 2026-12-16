@@ -505,6 +505,7 @@ export function App() {
   // before ever reaching the chat (see back-layer.ts).
   const landOnChat = useCallback((sessionPath: string, notificationKind?: string, notificationId?: string) => {
     screenRef.current = "chat";
+    setDirectorMode(isDirectorSessionPath(sessionPath));
     // A tap speaks for exactly the notification it was; never the whole chat.
     if (notificationId) controller.notificationInbox.noteTap(notificationId);
     // Arriving here skips the launch decision, so its idle preload never ran.
@@ -842,6 +843,10 @@ export function App() {
   // (or the Android shell restoring the WebView) reopened the original
   // instead of the branch. replaceState, not push: Back still opens the drawer.
   const openPath = useStoreValue(store, (s) => s.sessionPath);
+  // Director can have no file until the first send. Once a file is open it
+  // decides the tab and composer, even when a notification bypassed the tabs.
+  const openIsDirector = isDirectorSessionPath(openPath);
+  const inDirector = screen === "chat" && (openPath ? openIsDirector : directorMode);
   const openCwd = useStoreValue(store, (s) => (
     s.sessions.find((session) => session.path === s.sessionPath)?.cwd || undefined
   ));
@@ -959,7 +964,7 @@ export function App() {
   );
 
   const handleSelectChatsTab = useCallback(() => {
-    if (screenRef.current === "chat" && directorMode) {
+    if (inDirector) {
       const target = lastRegularPathRef.current;
       setDirectorMode(false);
       if (target) {
@@ -970,7 +975,7 @@ export function App() {
       return;
     }
     openSwitcher();
-  }, [directorMode, handleOpen, popToHome]);
+  }, [inDirector, handleOpen, popToHome]);
 
   const handleSwitch = useCallback(
     (path: string, entryId?: string) => {
@@ -1249,8 +1254,6 @@ export function App() {
     </SidePanel>
   );
 
-  const openIsDirector = Boolean(openPath && isDirectorSessionPath(openPath));
-  const inDirector = inChat && (directorMode || openIsDirector);
   if (openPath && !openIsDirector) {
     lastRegularPathRef.current = openPath;
   }

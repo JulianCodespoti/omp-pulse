@@ -137,9 +137,8 @@ export function DirectorScope({
     }
   }, []);
 
-  // Refresh Director session + fleet summary only while the user is in
-  // Director (or when open() is called), keeping cold boot and background
-  // tabs free of unsolicited requests and timers.
+  // Entering Director owns the initial request, including from a cold deep
+  // link. Doing this in open() too raced two responses on every tab switch.
   useEffect(() => {
     if (!directorActive) return;
     void refresh();
@@ -221,10 +220,8 @@ export function DirectorScope({
         setPendingContext({ origin, source });
       }
       onEnterDirector?.(sessionPathRef.current);
-      // Quietly check whether a Director session already exists on disk.
-      void refresh();
     },
-    [onEnterDirector, refresh],
+    [onEnterDirector],
   );
 
   const openChat = useCallback(

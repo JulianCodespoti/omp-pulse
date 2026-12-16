@@ -108,9 +108,24 @@ try {
   await page.tap('[data-testid="switcher-new-chat"]');
   await page.waitForSelector('[data-testid="session-switcher"]', { hidden: true });
   await edit(home);
+  let lookups = 0;
+  page.on('request', request => {
+    if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/director/session') lookups++;
+  });
   await page.tap('[data-testid="tab-director"]');
   await page.waitForSelector('[data-testid="director-header"]');
   await edit(chat);
+  assert.equal(lookups, 1, 'typing in Director must not trigger a loop of fleet requests');
+
+  // The native shell delivers a warm notification without a page reload.
+  await page.evaluate(path => {
+    history.replaceState(null, '', `#s=${encodeURIComponent(path)}`);
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+  }, path);
+  await page.waitForSelector('[data-testid="chat-message"]');
+  await page.waitForSelector('[data-testid="tab-chats"][aria-current="page"]');
+  assert.ok(!await page.$('[data-testid="director-header"]'));
+  assert.doesNotMatch(await page.$eval(chat, input => input.placeholder), /Director/);
 } finally {
   await browser.close();
 }
