@@ -157,7 +157,7 @@ async fn capture(mut owned: OwnedChild) -> Result<Vec<u8>> {
     }
 }
 
-async fn read_bounded(reader: impl AsyncRead + Unpin, limit: usize) -> Result<Vec<u8>> {
+pub(crate) async fn read_bounded(reader: impl AsyncRead + Unpin, limit: usize) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader
         .take(limit as u64 + 1)
@@ -224,10 +224,10 @@ pub(crate) fn kill_tree(child: &mut Child) {
     let _ = child.start_kill();
 }
 
-pub(super) struct Scratch(PathBuf);
+pub(crate) struct Scratch(PathBuf);
 
 impl Scratch {
-    pub(super) async fn new() -> Result<Self> {
+    pub(crate) async fn new() -> Result<Self> {
         let path =
             std::env::temp_dir().join(format!("omp-pulse-admin-{:032x}", rand::random::<u128>()));
         #[cfg(unix)]
@@ -243,7 +243,7 @@ impl Scratch {
         Ok(Self(path))
     }
 
-    pub(super) fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }

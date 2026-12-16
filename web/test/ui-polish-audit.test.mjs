@@ -99,7 +99,7 @@ test('1. ToastRow CSS grid constrains min-width to 0 so long session titles + ac
   assert.match(toast.parentElement.className, /\bmin-w-0\b/, 'padding wrapper preserves min-w-0 chain');
 });
 
-test('2a. Extension/hook warning notices render as a compact 1-line expandable pill (not a tall slab) and auto-expire', async (t) => {
+test('2a. Extension/hook warning notices render as a compact 1-line preview with a full reader and auto-expire', async (t) => {
   const { w, f, reactRoot, act } = mount(t);
   const longHook =
     '2 other omp session(s) wrote to this checkout in the last 15 minutes. Read-only work can stay here.\n' +
@@ -117,7 +117,6 @@ test('2a. Extension/hook warning notices render as a compact 1-line expandable p
   await act(async () => {
     reactRoot.render(f.h(f.ExtensionFeedback, {
       feedback: state,
-      placement: 'aboveEditor',
       onDismissNotice: (id) => { state = { ...state, notices: state.notices.filter((n) => n.id !== id) }; },
     }));
   });
@@ -129,11 +128,12 @@ test('2a. Extension/hook warning notices render as a compact 1-line expandable p
   const expandedPre = w.document.querySelector('[data-testid="extension-notice-detail"]');
   assert.equal(expandedPre, null, 'multi-line hook body is collapsed by default above the composer');
 
-  // Tapping the compact pill discloses the full multi-line text, and tapping again folds it back.
+  // Disclosure opens the full text separately so the composer does not grow.
   const toggleBtn = w.document.querySelector('[data-testid="extension-notice-toggle"]');
-  assert.ok(toggleBtn, 'multi-line hook pill exposes a disclosure toggle');
+  assert.ok(toggleBtn, 'multi-line hook exposes a disclosure button');
   await act(async () => { toggleBtn.click(); });
-  assert.match(w.document.querySelector('[data-testid="extension-notice-detail"]').textContent, /agent-worktree\.sh/);
+  assert.match(w.document.querySelector('[data-testid="extension-sheet"] [data-testid="extension-notice-detail"]').textContent, /agent-worktree\.sh/);
+  assert.doesNotMatch(alertEl.textContent, /agent-worktree/);
 
   // Warning hook notices auto-expire after EXTENSION_NOTICE_TTL_MS so noisy hooks never stick permanently.
   assert.equal(typeof f.EXTENSION_NOTICE_TTL_MS, 'number');

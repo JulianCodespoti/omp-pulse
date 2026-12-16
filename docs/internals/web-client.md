@@ -52,10 +52,14 @@ HTTP(S) URLs. Provider failures remain errors even without a top-level `isError`
 
 ## Extension feedback and prepared text
 
-Extension notices retain severity; status rows update or clear by key; plain-text
-widgets keep their requested placement. Reconnect snapshots replace current
-feedback rather than accumulating stale values. These surfaces never count as
-requests for input. Internal Pulse command replies remain hidden.
+A chat shows one extension notice above the input. Errors take priority over
+warnings, then information. Within each group the newest notice comes first.
+Tap the line or choose **+ > Extensions** for the full text, keyed status rows,
+widgets and plugin status controls. The reader keeps both widget placements
+together so a widget cannot move the input. Timed notices stay while the
+reader is open. A live narration brief has its own row. Reconnect snapshots
+replace current feedback rather than accumulating stale values. None of these
+updates counts as a request for input. Internal Pulse command replies stay hidden.
 
 Catch-up requests `/api/history?feedback=true` to recover the same bounded
 `extension_ui_snapshot` in `extensionFeedback`; ordinary scrollback omits it.
@@ -607,13 +611,25 @@ and its project instead of creating another session or relying on broken storage
 to transfer the draft. After enqueue, the outbox owns recovery and the chat opens
 without manufacturing another sendable copy of the message.
 
-While selected images are decoding, pointer, keyboard, empty-session and dictation
+While selected images are decoding, pointer, keyboard and empty-session
 send actions are blocked. The toolbar shows Preparing images; sending becomes
 available after the prepared images have joined the draft.
 
 ## Complete-message resend ownership
 
-Edit, resend and rewind resolve all original photos through
+**Edit** in the transcript, a refusal or the Tasks timeline opens one editor
+separate from the chat draft. Only Send creates a branch. The daemon copies the
+ancestors of the selected user entry, excluding the entry itself. The editor
+sends the revision to that branch as a prompt, even when it starts with `!`.
+**Send again** appends the original message to the current conversation instead.
+
+The timeline shows a preview, not the full prompt. For an unloaded turn the
+client requests one history entry ending at the row's `endOffset` and checks
+its raw entry ID. A stale offset or missing ID stops the edit. Reading the
+entry does not move the active branch. Try again is available only when the
+client has the live end of the transcript.
+
+Edit and Send again resolve all original photos through
 `web/src/runtime/message-images.ts` before enqueueing. Inline data and authenticated
 blob references are supported, including photo-only messages; unavailable bytes
 prevent both a partial prompt and branch creation. The failed-turn retry uses the
@@ -622,7 +638,7 @@ same loader.
 The editor retains its text and photos until `sendPromptDurably.onSaved` transfers
 ownership to the outbox. It then closes, even if delivery or accepted-receipt
 persistence fails: recovery must use the saved command ID, not another editable
-copy. If rewind creates a branch but enqueue fails, an explicit retry retains that
+copy. If Edit creates a branch but enqueue fails, an explicit retry retains that
 branch. Session, credential and editor-generation checks fence obsolete actions.
 
 Taking a queued message back merges its text and photos with the destination
@@ -644,7 +660,7 @@ daemon, web client and native outbox's protocol metadata together.
 Saved-outbox Edit first reserves the exact intent against dispatch. The native
 and browser stores remove it only after draft text and photo persistence succeeds.
 An unconfirmed transfer stays reserved for retry or explicit discard. While that
-reservation exists, new sends, local commands and dictation sends in the same
+reservation exists, new sends and local commands in the same
 conversation refuse before clearing the recovered draft; other conversations
 remain usable. Edit again finishes removal, and explicit discard releases the
 source. Dispatch claims and edit reservations are checked atomically, including
@@ -750,7 +766,7 @@ is right as soon as the page shows; polls that already refresh on
 - `html[data-hidden]` (set from `visibilitychange` in `main.tsx`) pauses every CSS
   animation; reduced motion already ends them after one pass.
 
-Not converted: dictation's 250 ms elapsed clock and the QR camera scan, both bounded
+Not converted: dictation's elapsed clock and the QR camera scan, both
 user-started activities, and the running-agent count, which already resets while
 hidden.
 
@@ -816,18 +832,52 @@ yanked the view 236-964 px back down.
 
 ### Opening reveal
 
-`web/src/app/chat/OpenReveal.tsx` controls visibility, not scroll position.
-ChatScreen keeps the transcript at `opacity-0` until history has answered
-(including a known-empty chat), the markdown layer has loaded, and the viewport
-is within 16 px of the end. The check waits two animation frames for rows and
-the viewport pin to land; a reader who has released following is not forced
-back to the end. This prevents plain text, arriving rows and the journey to the
-newest message from appearing as separate opening stages.
+`web/src/app/chat/OpenReveal.tsx` controls visibility. The viewport owns
+scrolling. When each row contains a settled paragraph and the transcript
+fills the screen, the viewport can pin the last message before the first
+paint. For rich content, the app waits for Markdown to load and the layout
+to stay stable across two frames. A following reader must be within 16 px
+of the end. Someone returning to an earlier message keeps their place.
 
-A quiet skeleton appears only after 150 ms, so a fast open has no flashing
-placeholder. The reveal has an 800 ms cap: a slow or unreachable computer must
-show the available content and connection state rather than a skeleton forever.
-Once revealed, that conversation stays revealed.
+The skeleton appears after 120 ms. The usual wait ends at 800 ms even if the
+computer is unreachable. When restoring a reading position, `ReadingPosition`
+allows time to fetch the saved entry before showing the transcript.
+
+`LoadEarlier` fetches one older page while idle on Balanced and Max. It keeps
+the page offscreen until the reader scrolls up. If the opening page leaves
+120 px or less to scroll, it adds rows immediately so folded tool calls do
+not leave the reader with nowhere to swipe.
+
+### Returning to a running reply
+
+A bundled chat socket registers its queue and takes an immutable reference to
+the last accepted update under the same hub lock. The router records the update
+before checking the audience. A new viewer can therefore see the same full
+snapshot twice, but cannot miss it in the gap between copying and subscribing.
+The bundle sends that snapshot before the queue drains. Its source sequence is
+not a delta base. Each receiver still needs a full frame before its first delta.
+
+`src/server/ws/checkpoint.rs` limits the set to 16 active sessions, one
+assistant update per session (512 KiB accounting budget), and the latest
+progress for up to eight active calls (32 KiB each). An oversized replacement
+retires its predecessor. This is an in-memory aid, not a journal. Data saver
+omits interim tool output and thinking text. A missing checkpoint, a changed
+owner, a new daemon, an ended turn or a file-only session falls back to history.
+An unwatched desktop keeps a reference to its current assistant update. It
+sends one full update when watching resumes, even if the model has paused.
+
+On the phone, a saved reply and its live revision occupy the same keyed text
+row. A live thought already above the text stays there. Static history can
+still group work. In a chat a layout shrink does not grant permission to follow
+again. While reading, **Catch up** jumps to the first new held message when
+there is more than one. The down arrow still jumps to the latest message.
+
+Outside the Responses API, an observed assistant start and matching final can
+retire that lifecycle's provisional object after idle. The provider, API, model
+and start time must agree. A single matching file echo may arrive first. The
+store keeps it immediately, but the screen gives the final up to 750 ms to
+arrive before showing both. Expiry can only reveal content. Equal text never
+removes an entry, and a restart or a new message start ends the witness.
 
 ## One connection verdict
 
@@ -903,6 +953,39 @@ reply shows its conversation title and preview; several say "N replies ready".
 Open goes to the newest reply. Android and Web Push still alert for the visible
 chat, then clear its completed-reply notification after 4 s; questions remain.
 The always-notify invariant in `src/bin/omp-pulse/main.rs` is unchanged.
+
+## Director conversation
+
+Director is a persistent, always-on conversation inside the app rather than a
+one-shot modal. Its sessions live under `<sessions_root>/.pulse-director/`,
+hidden from the regular `/api/sessions` listing while using the same streaming
+WebSocket and transcript pipeline as any other conversation.
+
+Navigation follows a dedicated bottom tab bar (`MainTabBar`: Chats and Director
+with a live `DotOrb` — hidden automatically while the soft keyboard
+is open) alongside a top Director entry in `NovaSidebar`. Inside the Director
+room (`ChatScreen` in `directorMode`), `DirectorHeader` floats a frosted pill
+with the live orb, name and animated fleet/working subtitle, tapping it opens
+`DirectorProfileSheet` (custom accent colours, model & thinking, and reset),
+and the right-hand Fleet button opens `DirectorFleetSheet`.
+
+The daemon spawns Director children with `--no-lsp --no-context-files
+--no-extensions`, loads the bundled `extensions/omp-pulse-director.ts`
+extension, and injects a per-run loopback bearer token with Control (never
+Admin) permissions. Before each turn the extension injects a live fleet
+snapshot; its `pulse_*` tools list, read, search, message, start, stop, answer
+and inspect git changes across chats, rendering inline as `DotActionCard`s with
+one-tap navigation to each target chat. All cross-chat sends route through
+`/api/prompt` and the existing single-writer authority guard; sending to a
+Director session itself is refused.
+
+`GET /api/director/session` and `GET /api/director/fleet` require read access;
+`POST /api/director/session` and `POST /api/director/reset` require control
+access. Selecting **Discuss with Director** from any regular chat's reply menu
+captures that reply's plain text and local image previews (matched by reply ID,
+never fetching URLs) and attaches a removable quoted context pill to Director's
+composer. `e2e/browser/verify-director.mjs` exercises the real endpoints,
+persistent room UI and extension tools against a loopback provider.
 
 ## Composer controls and intake
 

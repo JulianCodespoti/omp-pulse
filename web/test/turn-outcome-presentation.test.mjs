@@ -20,7 +20,7 @@ const actions = { switchModel: () => { calls.switchModel++; }, editPrompt: text 
 window.fixture = { act, calls, classifyTurnError, usageResetIn, buildTimeline, entryToUiMessage, bindUserRowStatus, turnOutcome,
  mount(node, withActions = true) {
   const r = createRoot(document.getElementById('root'));
-  const view = kind => kind.type === 'refusal' ? h(RefusalNote, { text: kind.text })
+  const view = kind => kind.type === 'refusal' ? h(RefusalNote, { onEdit: () => calls.edits.push(kind.entryId) })
    : kind.type === 'retry' ? h(RetryNotice, kind.props)
    : h(MessageParts, { message: kind.message, onRetry:kind.retry?()=>calls.retry++:undefined });
   r.render(withActions ? h(TranscriptActionsContext.Provider, { value: actions }, view(node)) : view(node));
@@ -132,11 +132,11 @@ test('the retry row is one muted caption, live while omp retries', async t => {
   assert.ok(live.text().includes('Check your connection; retries automatically'));
 });
 
-test('the refusal note offers Switch model and Edit, and Edit only hands the text back', async t => {
-  const f = await fixture(t, { type: 'refusal', text: 'Scan this host' });
+test('the refusal note offers Switch model and Edit, and Edit selects the refused turn', async t => {
+  const f = await fixture(t, { type: 'refusal', entryId: 'refused-id' });
   assert.ok(f.text().startsWith('The model declined this request.'));
   assert.deepEqual(f.buttons(), ['Switch model', 'Edit']);
-  await f.click('Edit'); assert.deepEqual(Array.from(f.f.calls.edits), ['Scan this host']);
+  await f.click('Edit'); assert.deepEqual(Array.from(f.f.calls.edits), ['refused-id']);
   await f.click('Switch model'); assert.equal(f.f.calls.switchModel, 1);
 });
 
@@ -188,4 +188,33 @@ test('explicit provider credentials failure opens provider setup rather than ano
  const f=await fixture(t,{message:assistant('needs-auth','401 {\"error\":{\"type\":\"authentication_error\",\"message\":\"Invalid credentials\"}}'),retry:true});
  assert.equal(f.get('[data-testid="retry-turn"]')===null,true);
  await f.click('Model providers');assert.equal(f.f.calls.switchModel,0);assert.equal(f.f.calls.retry,0);
+});
+
+test('provider errors without errorMessage, nested error fields, exhausted retry causes and errored receipts stay visible', async t => {
+  const { f } = await fixture(t);
+  const silent = f.classifyTurnError({ stopReason: 'error' });
+  assert.equal(silent?.tone, 'danger');
+  assert.equal(silent?.label, 'Provider error');
+  assert.equal(silent?.retryable, true);
+  assert.ok(silent?.summary?.includes('without details'));
+
+  const nested = f.entryToUiMessage({
+    type: 'message',
+    id: 'e1',
+    message: { role: 'assistant', stopReason: 'error', error: { message: 'Model overloaded' }, content: [] },
+  }, 0);
+  assert.equal(nested?.errorMessage, 'Model overloaded');
+
+  const exhausted = f.classifyTurnError({
+    stopReason: 'error',
+    errorMessage: 'Retry budget exhausted after 5 retries: Error: 400 {"error":{"message":"Billing account disabled"}}',
+  });
+  assert.equal(exhausted?.summary, 'Gave up after 5 retries');
+  assert.equal(exhausted?.hint, 'Billing account disabled');
+
+  const failedReceipt = entry('e2', 'Fix it', 'completed', { receipt: { code: 'agent_failed', error: 'Quota exceeded' }, createdAt: 2 });
+  const bound = f.bindUserRowStatus([user('u1', 'Fix it')], [failedReceipt], '/s', false);
+  assert.equal(bound.get('u1')?.errored?.commandId, 'e2');
+  const suppressed = f.bindUserRowStatus([user('u1', 'Fix it'), assistant('a1', 'Quota exceeded')], [failedReceipt], '/s', false);
+  assert.equal(suppressed.get('u1'), undefined);
 });

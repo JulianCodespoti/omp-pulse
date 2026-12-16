@@ -486,3 +486,80 @@ test("applyTailPage preserves an already-painted expanded warm window when the a
   );
   assert.equal(f.store.getState().historyCursor, 20, "retains the older cursor covering the expanded warm window");
 });
+
+for (const waiting of [true, false]) {
+  test(`idle history is fetched but not mounted; a scroll reuses the ${waiting ? "in-flight" : "ready"} page once`, async () => {
+    const f = fixture({ cap: 10 });
+    f.controller.prefetchEarlier();
+    f.controller.prefetchEarlier();
+    assert.equal(f.reads.length, 1);
+    const finish = () => f.earlier.resolve(page(["u7"], 50));
+    if (!waiting) { finish(); await new Promise(resolve => setImmediate(resolve)); }
+    assert.equal(f.store.getState().loadingEarlier, false);
+    assert.deepEqual(ids(f.store), ["u8", "u9"]);
+    assert.equal(f.store.getState().historyCursor, 100);
+    const pending = f.controller.loadEarlier();
+    if (waiting) finish();
+    assert.equal(await pending, true);
+    assert.equal(f.reads.length, 1);
+    assert.deepEqual(ids(f.store), ["u7", "u8", "u9"]);
+    assert.equal(f.store.getState().historyCursor, 50);
+  });
+}
+
+for (const change of ["cursor", "visit", "tail", "failure"]) {
+  test(`an idle history page is discarded on ${change} change`, async () => {
+    const f = fixture({ cap: 10 });
+    replies(f, new Map([[100, change === "failure" ? new Error("offline") : page(["stale"], 80)]]));
+    f.controller.prefetchEarlier();
+    await new Promise(resolve => setImmediate(resolve));
+    if (change === "cursor") f.store.getState().setHistoryCursor(99);
+    if (change === "visit") f.controller.generation++;
+    if (change === "tail") f.controller.applyTailPage(page(["u8", "u9"], 100));
+    const cursor = f.store.getState().historyCursor;
+    replies(f, new Map([[cursor, page(["new"], 75)]]));
+    assert.equal(await f.controller.loadEarlier(), true);
+    assert.equal(f.reads.length, 2);
+    assert.deepEqual(ids(f.store), ["new", "u8", "u9"]);
+  });
+}
+
+test("a scroll cannot apply an in-flight speculative page after the history boundary moves", async () => {
+  const f = fixture({ cap: 10 });
+  f.controller.prefetchEarlier();
+  const loading = f.controller.loadEarlier();
+  f.store.getState().setHistoryCursor(200);
+  f.earlier.resolve(page(["stale"], 50));
+  await loading;
+  assert.deepEqual(ids(f.store), ["u8", "u9"]);
+  assert.equal(f.store.getState().historyCursor, 200);
+  assert.equal(f.store.getState().loadingEarlier, false);
+});
+
+test('Timeline Edit reads one exact off-branch prompt with photos, not a truncated preview or the loaded tail', async () => {
+  const f = fixture();
+  const entry = user('u2');
+  entry.message.content.push({type:'image', mimeType:'image/png', data:'blob:sha256:aaaaaaaa'});
+  replies(f, new Map([[321, { entries: [entry] }]]));
+  const result = await f.controller.readEditablePrompt(path, 'u2', 321);
+  assert.equal(result.sourceEntryId, 'u2');
+  assert.equal(result.text, 'u2');
+  assert.equal(result.parts[1].src, 'blob:sha256:aaaaaaaa');
+  assert.deepEqual(f.reads, [{ before: 321, limit: 1 }]);
+  assert.deepEqual(ids(f.store), ['u8', 'u9']);
+  assert.equal(f.store.getState().historyCursor, 100);
+});
+
+test('a stale cursor or another visit can never select a different prompt for editing', async () => {
+  const f = fixture();
+  assert.equal((await f.controller.readEditablePrompt(path, 'u9', null)).sourceEntryId, 'u9');
+  assert.equal(await f.controller.readEditablePrompt(path, 'u3', null), null);
+  assert.equal(f.reads.length, 0);
+  const read = f.controller.readEditablePrompt(path, 'u2', 123);
+  f.controller.generation++;
+  f.earlier.resolve(page(['u2'], null));
+  assert.equal(await read, null);
+  replies(f, new Map([[321, page(['u1'], null)]]));
+  assert.equal(await f.controller.readEditablePrompt(path, 'u2', 321), null);
+  assert.equal(await f.controller.readEditablePrompt('another', 'u9', 321), null);
+});

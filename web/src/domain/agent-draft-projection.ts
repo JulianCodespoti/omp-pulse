@@ -1,15 +1,33 @@
 import type { AgentDiscussionReference } from "./agent-discussion";
 
+export type DraftReference = AgentDiscussionReference & (
+  | { excerpt?: undefined; selection?: undefined }
+  | { excerpt: "reply" | "change"; selection: string }
+);
+
+// The stored draft is also the wire format. Even after a remount without
+// presentation metadata, quoted commands must still read as ordinary prose.
+export function excerptReference(source: "reply" | "change", selection: string): DraftReference {
+  const quote = selection.replace(/\r\n?/g, "\n").split("\n").map(line => `> ${line}`).join("\n");
+  const text = source === "change" ? `From the recorded diff:\n${quote}` : quote;
+  const [path, header] = selection.split("\n", 2);
+  // Two changes in one file need different labels even on a narrow phone.
+  const range = source === "change" ? /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,(\d+))? @@/.exec(header ?? "") : null;
+  const name = source === "reply" ? selection.trim().replace(/\s+/g, " ").slice(0, 100)
+    : range ? `${path?.split(/[\\/]/).at(-1)}:${range[3] === "0" ? range[1] : range[2]}` : path!;
+  return { excerpt: source, selection, identity: `${source}:${text}`, text, name };
+}
+
 /** Memory-only provenance for references explicitly prepared in this visit. */
 export type AgentDraftProjection = {
   namespace: string;
   path: string;
   prefix: string;
-  references: readonly AgentDiscussionReference[];
+  references: readonly DraftReference[];
   text: string;
 };
 
-function canonicalText(prefix: string, references: readonly AgentDiscussionReference[]): string {
+function canonicalText(prefix: string, references: readonly DraftReference[]): string {
   return references.reduce((text, reference) => text ? `${text}\n\n${reference.text}` : reference.text, prefix);
 }
 
@@ -32,7 +50,7 @@ export function appendAgentDraftReference(
   text: string,
   namespace: string,
   path: string,
-  reference: AgentDiscussionReference,
+  reference: DraftReference,
 ): AgentDraftProjection {
   const current = validAgentDraftProjection(projection, text, namespace, path);
   // Unproven raw text stays entirely editable, even if it resembles a reference.

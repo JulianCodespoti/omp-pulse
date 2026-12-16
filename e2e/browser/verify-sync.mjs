@@ -42,16 +42,17 @@ mkdirSync(LONG_DIR, { recursive: true });
 const BASE_MS = Date.now() - 2 * 60 * 60 * 1000;
 const TURNS = 200;
 const lines = [
-  { type: "session", id: "019ff400-0000-7000-0000-0000000000aa", cwd: "/home/dev/Coding/omp-pulse", title: "Long transcript" },
+  { type: "title", title: "Long transcript" },
+  { type: "session", id: "019ff400-0000-7000-0000-0000000000aa", cwd: LONG_DIR, title: "Long transcript" },
 ];
 for (let i = 0; i < TURNS; i++) {
   lines.push({
-    type: "message",
+    id: `entry-u${i}`, type: "message",
     timestamp: new Date(BASE_MS + i * 1000).toISOString(),
     message: { id: `u${i}`, role: "user", content: [{ type: "text", text: `question number ${i}` }] },
   });
   lines.push({
-    type: "message",
+    id: `entry-a${i}`, type: "message",
     timestamp: new Date(BASE_MS + i * 1000 + 500).toISOString(),
     message: {
       id: `a${i}`,
@@ -94,10 +95,9 @@ try {
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
 
   // --- 1. open the long session -------------------------------------------
-  // A chat opens on a short first page (FIRST_HISTORY_PAGE, 20 entries) and
-  // then prefetches ONE backward page (50) once idle, anchored like any
-  // scroll-up page. Wait for that page and its anchoring to settle: scrolling
-  // while the anchor is still being re-asserted is undone by it.
+  // Wait for the speculative backward read. A short but scrollable first
+  // page is inside the preload margin even at rest. It must not grow until
+  // a reader asks to go up.
   await page.click("[data-testid='session-row']");
   await page.waitForFunction(() => document.querySelectorAll("[data-testid='chat-message']").length > 5, {
     timeout: 20000,
@@ -126,8 +126,8 @@ try {
     };
   });
   check(
-    "opens with a short page plus one prefetched page, not the whole file",
-    initial.messages > 0 && initial.messages <= 70,
+    "opens with the first page and leaves the prefetched rows offscreen",
+    initial.messages === 20 && historyCalls.some((u) => u.includes("before=")),
     `${initial.messages} messages rendered of ${TURNS * 2}`,
   );
   check(
@@ -144,6 +144,7 @@ try {
   const before = await page.evaluate(() => {
     const el = document.querySelector('.chat-scroll');
     if (!el) return null;
+    el.dispatchEvent(new WheelEvent("wheel", { deltaY: -400, bubbles: true }));
     el.scrollTop = 0;
     const rows = document.querySelectorAll("[data-testid='chat-message']");
     const last = rows[rows.length - 1];
@@ -185,7 +186,7 @@ try {
   check(
     "older pages are fetched with a before cursor",
     historyCalls.some((u) => u.includes("before=")),
-    historyCalls.map((u) => u.replace(/^.*\/api\//, "/api/")).join(" | ") || "no history calls",
+    `${historyCalls.filter((u) => u.includes("before=")).length} backwards reads`,
   );
 
   // --- 3. live append over the websocket -----------------------------------
@@ -195,7 +196,7 @@ try {
   appendFileSync(
     LONG_FILE,
     JSON.stringify({
-      type: "message",
+      type: "message", id: "entry-live",
       timestamp: new Date().toISOString(),
       message: { id: "live-append", role: "assistant", content: [{ type: "text", text: "APPENDED_LIVE" }] },
     }) + "\n",
@@ -226,8 +227,9 @@ try {
   writeFileSync(
     `${newDir}/2026-08-12T00-00-00-000Z_019ff400-0000-7000-0000-0000000000bb.jsonl`,
     [
-      { type: "session", id: "019ff400-0000-7000-0000-0000000000bb", cwd: "/home/dev/Coding/fresh", title: "Appeared without a tap" },
-      { type: "message", timestamp: new Date().toISOString(), message: { role: "user", content: [{ type: "text", text: "hello" }] } },
+      { type: "title", title: "Appeared without a tap" },
+      { type: "session", id: "019ff400-0000-7000-0000-0000000000bb", cwd: newDir, title: "Appeared without a tap" },
+      { type: "message", id: "new-entry", timestamp: new Date().toISOString(), message: { id: "new-user", role: "user", content: [{ type: "text", text: "Appeared without a tap" }] } },
     ]
       .map((l) => JSON.stringify(l))
       .join("\n") + "\n",

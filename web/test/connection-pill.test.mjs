@@ -131,12 +131,12 @@ test('short outages and connecting-only blips do not announce recovery', async t
   assert.equal(f.pill(), null);
 });
 
-test('Retry is single-flight and text opens computer settings without retrying', async t => {
+test('Retry is single-flight and text opens diagnostics settings without retrying', async t => {
   const f = await fixture(t);
   await f.render('unreachable');
   const pill = f.pill();
   await f.act(async () => pill.click());
-  assert.equal(f.f.settings.join(','), 'computer');
+  assert.equal(f.f.settings.join(','), 'diagnostics');
   assert.equal(f.f.probes.length, 0);
   const retry = f.w.document.querySelector('[data-testid="chat-offline-retry"]');
   await f.act(async () => { retry.click(); retry.click(); });

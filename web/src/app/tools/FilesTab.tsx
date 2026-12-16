@@ -9,6 +9,8 @@ import { Notice } from "@/app/ui/Notice";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import { Row, RowGroup, RowSkeleton } from "@/app/ui/Row";
+import { SearchField } from "@/app/ui/SearchField";
+import { useProjectFiles } from "@/app/composer/MentionPicker";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { readPairingToken } from "@/platform/browser-storage";
@@ -53,6 +55,12 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
   const [fallbackBrowsePath, setFallbackBrowsePath] = useState<string | null>(null);
   const [viewerPath, setViewerPath] = useState<string | null>(null);
   const [viewerOpen, setViewerOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const token = readPairingToken();
+  const api = useMemo(() => new DaemonApi(token ?? ""), [token]);
+  const canSearch = fallbackBrowsePath === null && !missingProject;
+  const query = canSearch ? search.trim() : "";
+  const results = useProjectFiles(api, sessionPath, active && query ? query : null);
   const readGeneration = useRef(0);
   const listed = useRef(false);
   const location = useRef({ rel, fallbackBrowsePath });
@@ -124,6 +132,7 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
   );
 
   const navigate = (nextRel: string) => {
+    setSearch("");
     if (fallbackBrowsePath === null) {
       const cached = peekResource<{ cwd: string; entries: FileEntry[] }>(
         readPairingToken(),
@@ -149,6 +158,7 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
     )?.data;
     listed.current = Boolean(cached);
     setRel("");
+    setSearch("");
     setEntries(cached?.entries ?? null);
     setError(null);
     setFailed(null);
@@ -179,8 +189,8 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
       void navigate(parentOf(rel));
     }
   };
-  // Back inside a subfolder climbs one level, like the leading arrow.
-  useBackLayer(focused && canGoUp && !viewerOpen, { onBack: goUp });
+  // Back closes the viewer, search, then the folder, in that order.
+  useBackLayer(focused && Boolean(search || canGoUp) && !viewerOpen, { onBack: search ? () => setSearch("") : goUp });
 
   let body: JSX.Element;
   const listLoading = loading || (entries === null && !error);
@@ -190,7 +200,22 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
   // Retry the read that failed, not the folder on screen: after a failed tap
   // into a subfolder `rel` is still the old folder.
   const retryAction = errorRecoveryAction(error) ?? { label: "Retry", onClick: () => void (failed ? load(failed.rel, failed.browse, failed.quiet) : navigate(rel)) };
-  if (listLoading) {
+  if (query) {
+    if (results.error) body = <Notice tone="danger" action={errorRecoveryAction(results.error)}>{results.error}</Notice>;
+    else if (!results.entries) body = <p role="status" className="text-meta text-muted-foreground">Searching the project…</p>;
+    else body = (
+      <div data-testid="project-file-results">
+        <p role="status" className="pb-1 text-meta text-muted-foreground">
+          {results.entries.length === 1 ? "1 file" : results.entries.length + " files"}
+          {results.truncated ? " · Partial results. Try a longer path." : ""}
+        </p>
+        {results.entries.length ? <RowGroup>{results.entries.map(file => (
+          <Row key={file.path} className={LIST_ROW} leading={<FileIcon />} title={file.name}
+            subtitle={parentOf(file.path) || undefined} onClick={() => { setViewerPath(file.path); setViewerOpen(true); }} />
+        ))}</RowGroup> : <EmptyState title="No matching files" description="Try part of a file name or path." icon={<FileIcon />} />}
+      </div>
+    );
+  } else if (listLoading) {
     body = (
       <div aria-busy className="-mx-4 flex flex-col" data-testid="files-loading">
         <RowSkeleton leading subtitle />
@@ -223,51 +248,51 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
     const counts = [folders ? `${folders} ${folders === 1 ? "folder" : "folders"}` : "", files ? `${files} ${files === 1 ? "file" : "files"}` : ""].filter(Boolean).join(" · ");
     body = (
       <>
-      {refreshFailed ? (
-        <Notice tone="warning" className="mb-3" testId="files-refresh-failed" action={retryAction}>
-          Couldn’t refresh
-        </Notice>
-      ) : null}
-      <p data-testid="files-summary" className="pb-1 text-meta font-medium text-muted-foreground">{counts}</p>
-      <RowGroup>
-        {[...entries]
-          .sort((a, b) => {
-            if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
-            return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
-          })
-          .map((e) => {
-          const isDir = e.type === "dir";
-          // A bare "30m" under a folder name reads as a size; say it is an age.
-          const ago = e.mtime ? relativeTime(e.mtime) : "";
-          const age = ago && ago !== "now" ? `${ago} ago` : ago;
-          const size = !isDir ? formatBytes(e.size) : "";
-          return (
-            <Row
-              key={e.path}
-              className={LIST_ROW}
-              leading={isDir ? <FolderIcon /> : <FileIcon />}
-              title={<span className="block min-w-0 truncate font-medium">{e.name}</span>}
-              trailing={
-                size || age ? (
-                  <span className="flex shrink-0 flex-col items-end justify-center text-right tabular-nums">
-                    {size ? <span className="text-meta text-muted-foreground">{size}</span> : null}
-                    {age ? <span className="text-meta leading-tight text-tertiary">{age}</span> : null}
-                  </span>
-                ) : undefined
-              }
-              chevron={isDir}
-              onClick={() => {
-                if (isDir) {
-                  void navigate(e.path);
-                } else {
-                  setViewerPath(e.path);
-                  setViewerOpen(true);
-                }
-              }}
-            />
-          );
-        })}
-      </RowGroup>
+        {refreshFailed ? (
+          <Notice tone="warning" className="mb-3" testId="files-refresh-failed" action={retryAction}>
+            Couldn’t refresh
+          </Notice>
+        ) : null}
+        <p data-testid="files-summary" className="pb-1 text-meta font-medium text-muted-foreground">{counts}</p>
+        <RowGroup>
+          {[...entries]
+            .sort((a, b) => {
+              if (a.type !== b.type) return a.type === "dir" ? -1 : 1;
+              return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+            })
+            .map((e) => {
+              const isDir = e.type === "dir";
+              // A bare "30m" under a folder name reads as a size; say it is an age.
+              const ago = e.mtime ? relativeTime(e.mtime) : "";
+              const age = ago && ago !== "now" ? `${ago} ago` : ago;
+              const size = !isDir ? formatBytes(e.size) : "";
+              return (
+                <Row
+                  key={e.path}
+                  className={LIST_ROW}
+                  leading={isDir ? <FolderIcon /> : <FileIcon />}
+                  title={<span className="block min-w-0 truncate font-medium">{e.name}</span>}
+                  trailing={
+                    size || age ? (
+                      <span className="flex shrink-0 flex-col items-end justify-center text-right tabular-nums">
+                        {size ? <span className="text-meta text-muted-foreground">{size}</span> : null}
+                        {age ? <span className="text-meta leading-tight text-tertiary">{age}</span> : null}
+                      </span>
+                    ) : undefined
+                  }
+                  chevron={isDir}
+                  onClick={() => {
+                    if (isDir) {
+                      void navigate(e.path);
+                    } else {
+                      setViewerPath(e.path);
+                      setViewerOpen(true);
+                    }
+                  }}
+                />
+              );
+            })}
+        </RowGroup>
       </>
     );
   }
@@ -302,6 +327,7 @@ export function FilesTab({ sessionPath, active, focused }: { sessionPath: string
           ))}
         </span>
       </nav>
+      {canSearch && <SearchField value={search} onChange={setSearch} testId="project-file-search" placeholder="Find a file in this project" className="mx-4 mt-3 shrink-0" />}
       <ScrollArea className="min-h-0 flex-1">
         {/* Keyed on loading, so content that replaces the skeleton fades in
             while a quiet re-read of the same folder swaps rows in place. */}

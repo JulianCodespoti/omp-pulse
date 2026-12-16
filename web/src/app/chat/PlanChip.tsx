@@ -20,7 +20,7 @@ export function PlanChip({ store, onOpen }: { store: OmpStoreApi; onOpen: () => 
       onClick={onOpen}
       data-testid="plan-chip"
       aria-label="Plan mode is on. Open session settings"
-      className="pressable mx-3 flex min-h-11 min-w-0 items-center gap-2 rounded-lg px-3 text-meta text-muted-foreground hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      className="pressable flex min-h-11 shrink-0 items-center gap-2 rounded-lg px-2 text-meta text-muted-foreground hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
     >
       <ListChecksIcon aria-hidden className="size-4 shrink-0 text-primary" />
       <span className="min-w-0 truncate text-left text-foreground">Plan mode</span>

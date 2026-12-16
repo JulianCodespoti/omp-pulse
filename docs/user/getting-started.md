@@ -100,6 +100,19 @@ kitty and herdr (Mac and Linux only), and in Tern once the session is shared.
 Anywhere else, type `/collab` in the session once. The details are in
 [Live sharing with the desktop terminal](configuration.md#live-sharing-with-the-desktop-terminal).
 
+### Suggested replies
+
+When omp predicts a reply, it appears in grey inside the empty message box.
+Tap the box to read the prediction. Press **Space** to put it in your draft,
+or start typing your own reply instead. On a hardware keyboard, Tab and Right
+Arrow also accept it. Nothing is sent until you send the message.
+
+In omp settings, **Composer Predictions** controls whether omp asks the model
+for a suggestion. Each eligible turn can use one extra billed request. Opening
+the same chat on another device does not request another prediction. Turn on
+**Prediction Alternatives** to get up to four choices. Swipe across the empty
+message box to see the other predictions one at a time.
+
 ## 7. Turn on notifications
 
 Open **Settings** in the app and choose **Notifications** to get a tap when a

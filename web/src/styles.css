@@ -310,7 +310,7 @@ html[data-accent="violet"] .dark {
  --dot-unread: oklch(0.687 0.183 300);
  --accent-glow: oklch(0.634 0.23 299);
  /* Relative to surface-1 so a Dim or Grey page keeps the bubble a step up. */
- --user-bubble: oklch(from var(--surface-1) l 0.123 303);
+ --user-bubble: oklch(from var(--surface-1) l 0.024 303);
  --switch-on: var(--primary);
  --switch-thumb-on: var(--primary-foreground);
 }
@@ -674,6 +674,12 @@ html[data-font="mono"] .dark {
  }
 }
 
+/* Size just the answer, not tool output, code or the user's own bubble. */
+.chat-scroll [data-testid="reply-text"].assistant-code-reader .md-body {
+ font-size: 1.0625rem;
+ line-height: calc(1.647 * var(--leading-scale, 1));
+}
+
 /* Conversation prose only: file viewers and command results retain their own
    scale. Relative heading sizes respect the user's text setting; code and table
    layout remain owned by the markdown renderer. */
@@ -759,6 +765,15 @@ html[data-font="mono"] .dark {
  display: inline-flex;
  align-items: center;
  justify-content: center;
+}
+
+/* Streamdown mounts a fence with an inline 200px content-visibility
+   estimate. When it replaced a 400px plain fence at the live edge, Chromium
+   clamped scrollTop and grew the block back in the same frame. The viewport
+   saw a reader scroll up 181px and stopped following. Like the tail row
+   itself, lay this fence out immediately. Older rows still virtualise. */
+.chat-scroll [data-tail-reply] [data-streamdown="code-block"] {
+ content-visibility: visible !important;
 }
 
 /* Assistant text only. Keep Streamdown's native highlighter and controls;
@@ -1818,4 +1833,29 @@ html[data-background="light"] .nova-action-circle {
   html[data-md-colour="on"] .md-body th { color: var(--md-yellow); }
   html[data-md-colour="on"] [data-testid="appearance-preview"] :not(pre) > code { color: var(--md-green); }
   html[data-md-colour="on"] [data-testid="appearance-preview"] strong { color: var(--md-magenta); }
+}
+
+/* Director (ChatGPT Dot room theme): luminous orb motion, accent-tinted user
+   bubbles (DotAssistantRoomTheme) and accent Send button. */
+@keyframes dot-orb-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.07); }
+}
+@keyframes dot-orb-pulse {
+  0%, 100% { transform: scale(0.95); opacity: 0.45; }
+  50% { transform: scale(1.32); opacity: 0.9; }
+}
+.dot-orb-breathe { animation: dot-orb-breathe 2.2s ease-in-out infinite; }
+.dot-orb-pulse { animation: dot-orb-pulse 2.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .dot-orb-breathe,
+  .dot-orb-pulse { animation: none; }
+}
+[data-director-room] .is-user [data-message-box] {
+  background-color: var(--dot-user-bubble, var(--user-bubble));
+  color: var(--dot-user-fg, var(--foreground));
+}
+[data-director-room] .dot-send-btn {
+  background-color: var(--dot-accent, var(--primary));
+  color: var(--dot-accent-fg, var(--primary-foreground));
 }

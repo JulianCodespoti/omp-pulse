@@ -1,6 +1,7 @@
 import type { JSX } from "react";
-import { ChevronDownIcon, MonitorIcon, SmartphoneIcon } from "lucide-react";
+import { ChevronDownIcon, MonitorIcon, SmartphoneIcon, WrenchIcon } from "lucide-react";
 
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 
 import { getOmpLocal, isPhoneMode } from "../../platform/local-mode";
@@ -14,9 +15,10 @@ import { openSettingsPage } from "./panels";
  * "studio · ● Connected ⌄": which computer these chats live on and whether it
  * answers. The state is the app's one connection truth, `useLinkIndicator()`
  * (the same indicator the Sessions list and Settings show), so the drawer
- * never disagrees with them. Tapping opens the computer switcher; when the
- * computer cannot be reached it is red and opens Settings › Computer, where
- * the fix lives.
+ * never disagrees with them. Tapping opens the computer switcher whenever
+ * another machine is configured — even while the current computer is down,
+ * with Connection details in the menu so troubleshooting stays one tap away
+ * without trapping the user away from working machines.
  */
 export function DrawerComputerRow({ className }: { className: string }): JSX.Element {
   const connection = useLinkIndicator().kind;
@@ -27,19 +29,27 @@ export function DrawerComputerRow({ className }: { className: string }): JSX.Ele
 
   return (
     <RunOnSwitcher
-      menu={!down}
+      footer={down ? (
+        <DropdownMenuItem
+          data-testid="switcher-computer-troubleshoot"
+          onClick={() => openSettingsPage("diagnostics")}
+        >
+          <WrenchIcon aria-hidden className="text-muted-foreground" />
+          <span>Connection details</span>
+        </DropdownMenuItem>
+      ) : undefined}
       trigger={(switchable) => (
         <button
           type="button"
           data-testid="switcher-computer"
           data-state={connection}
-          aria-label={`${name}, ${LINK_INDICATOR_LABEL[connection]}${down ? ". Troubleshoot" : switchable ? ". Switch computer" : ""}`}
+          aria-label={`${name}, ${LINK_INDICATOR_LABEL[connection]}${switchable ? ". Switch computer" : down ? ". Connection details" : ""}`}
           className={cn(className, down && "text-danger [&>svg]:text-danger")}
           onClick={() => {
-            if (down) openSettingsPage("computer");
-            // Nothing to switch to: the app shell adds computers in Run on, the browser has only its connection page.
-            else if (!switchable) openSettingsPage(getOmpLocal() ? "run-on" : "computer");
-            // Otherwise the tap opens the computer menu (RunOnSwitcher).
+            // When switchable, RunOnSwitcher's DropdownMenuTrigger handles the tap.
+            if (switchable) return;
+            if (down) openSettingsPage(getOmpLocal() ? "run-on" : "diagnostics");
+            else openSettingsPage(getOmpLocal() ? "run-on" : "computer");
           }}
         >
           <Icon className={cn("size-[22px] shrink-0 text-foreground", down && "text-danger")} strokeWidth={1.85} aria-hidden />

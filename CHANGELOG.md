@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- In a Pulse-hosted chat, type `/next` or `/next check the evidence` to ask what to prompt next. The advice stays in Side questions. Tap **Copy prompt** to take just the suggested wording. Nothing goes to the agent unless you send it.
+- Open **Director** in the drawer or choose **Discuss with Director** on a reply. Talk through an idea, choose which screenshots to share and edit a brief before adding it to the original chat draft. Only you can send it.
+- Select text in a reply and tap **Ask omp** to quote it in your draft. Tap the quote to check it before sending. Long or wide code samples also open full screen with search and line wrapping.
+- Tap **Review** beneath a reply to see the edits recorded with that turn. Step through changes across files and quote a change with its path and line numbers.
 - Preview SVG diagrams in replies, files and agent questions. SVG source stays available in code blocks and the file viewer.
 - Replies can show project-relative images, including a simple `<img>` tag, without the phone needing direct access to the project. Save an image from an approved HTTPS host to keep it in the conversation after the original goes offline.
 - Mockups embedded as `sandbox:/mnt/data/…` images appear in the conversation. Tap a labelled link to a full-size image to open the viewer without leaving the chat.
@@ -16,7 +20,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Dictation always leaves a draft. Pause between phrases on Android, inspect a screenshot or switch chats while you speak. Tap **Done** to finish in the original draft, then **Send** when you’re ready.
+- Edit a sent message to continue from that point in a new branch. Later replies and your unfinished draft stay in the original chat. Use Send again to repeat a message at the end instead.
 - The notification inbox keeps recent alerts on each computer and shares read and dismissed state with its paired devices. Switching back to a computer no longer treats its recent notifications as new.
+
+### Fixed
+
+- Opening a chat on a small screen could leave the latest reply partly hidden when syntax highlighting loaded.
 
 ## [0.3.1] - 2026-12-04
 

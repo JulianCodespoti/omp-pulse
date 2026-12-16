@@ -8,6 +8,56 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// Dedicated subdirectory under `sessions_root` holding the persistent Director
+/// conversation. Lives inside `sessions_root` so every session-scoped route
+/// (`/api/open`, `/api/history`, `/api/prompt`, `/ws`) serves it natively,
+/// while regular chat listings omit it so Director stays separate from coding
+/// sessions.
+pub const DIRECTOR_SESSION_DIR: &str = ".pulse-director";
+
+pub fn director_session_dir(sessions_root: &Path) -> PathBuf {
+    sessions_root.join(DIRECTOR_SESSION_DIR)
+}
+
+pub fn is_director_session(path: &Path) -> bool {
+    path.parent()
+        .and_then(|parent| parent.file_name())
+        .and_then(|name| name.to_str())
+        == Some(DIRECTOR_SESSION_DIR)
+}
+
+/// Newest non-empty (or most recently modified) `.jsonl` session file inside
+/// the dedicated Director directory, if one exists.
+pub fn latest_director_session(sessions_root: &Path) -> Option<PathBuf> {
+    let dir = director_session_dir(sessions_root);
+    let entries = fs::read_dir(&dir).ok()?;
+    let mut best: Option<(f64, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+            continue;
+        }
+        let mtime = entry
+            .metadata()
+            .ok()
+            .map(|meta| mtime_millis(&meta))
+            .unwrap_or(0.0);
+        let replace = match &best {
+            None => true,
+            Some((best_mtime, best_path)) => {
+                mtime > *best_mtime || (mtime == *best_mtime && path > *best_path)
+            }
+        };
+        if replace {
+            best = Some((mtime, path));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
 /// Modification time is kept at fractional-millisecond precision so listing
 /// ordering stays stable across platforms.
 /// Modification time as fractional milliseconds since the epoch.
@@ -62,8 +112,27 @@ fn list_sessions_with_memo(root: &Path, memo: &mut HeaderMemo) -> Vec<SessionInf
     let mut previous = std::mem::take(memo);
     let mut out: Vec<SessionInfo> = Vec::new();
     scan_sessions(root, true, &mut out, &mut previous, memo);
+    // A header is file content, not permission to navigate to a path. Check
+    // against this walk (including the visibility rules), never stat a path
+    // supplied by a session. This also drops links to deleted originals.
+    for row in &mut out {
+        if let Some(parent) = &row.parent_session
+            && (parent == &row.path
+                || !memo
+                    .get(Path::new(parent))
+                    .is_some_and(|(_, _, header, _)| listed_header(header)))
+        {
+            row.parent_session = None;
+        }
+    }
     out.sort_by(|a, b| b.mtime.total_cmp(&a.mtime));
     out
+}
+
+fn listed_header(header: &SessionHeader) -> bool {
+    header.id.is_some()
+        && !header.is_chrome()
+        && !header.cwd.as_deref().is_some_and(is_doctor_scratch)
 }
 
 fn scan_sessions(
@@ -91,9 +160,10 @@ fn scan_sessions(
         if ft.is_dir() {
             // The agent's own session store IS phone material — the user
             // drives those conversations too. Only real sessions (header
-            // check below) are listed; subagent transcripts and other
-            // headerless sidecar jsonl stay hidden.
-            if recurse {
+            // check below) are listed; subagent transcripts, headerless
+            // sidecar jsonl, and the dedicated Director store stay hidden from
+            // the regular coding chat list.
+            if recurse && name != DIRECTOR_SESSION_DIR {
                 scan_sessions(&ent.path(), false, out, previous, next);
             }
             continue;
@@ -137,9 +207,7 @@ fn scan_sessions(
         // Only real terminal sessions belong in the phone list. Chrome
         // side-panel sessions share the store but are hidden in omp's own
         // terminal resume picker; headerless sidecars also stay hidden.
-        let listed = hdr.id.is_some()
-            && !hdr.is_chrome()
-            && !hdr.cwd.as_deref().is_some_and(is_doctor_scratch);
+        let listed = listed_header(&hdr);
         if listed && fresh && prompt.is_none() && hdr.chosen_title().is_none() {
             prompt = first_prompt_title(&path);
         }
@@ -151,6 +219,7 @@ fn scan_sessions(
         let Some(id) = hdr.id else { continue };
         out.push(SessionInfo {
             path: path.to_string_lossy().into_owned(),
+            parent_session: hdr.parent_session,
             id,
             // Metadata-only sessions are real new/abandoned chats, not files
             // for the user to interpret. Keep them, with an honest fallback.
@@ -202,6 +271,42 @@ mod tests {
     use super::*;
     use crate::sessions::jsonl::tests::folder_titled;
     use crate::sessions::jsonl::tests::scratch_dir;
+
+    #[test]
+    fn branch_returns_only_to_a_listed_original() {
+        let root = scratch_dir("branch-link");
+        let project = root.join("-proj");
+        fs::create_dir_all(&project).unwrap();
+        let source = project.join("original.jsonl");
+        let branch = project.join("edit.jsonl");
+        let mut memo = HeaderMemo::new();
+        let mut parent = || {
+            list_sessions_with_memo(&root, &mut memo)
+                .into_iter()
+                .find(|row| row.id == "edit")
+                .unwrap()
+                .parent_session
+        };
+        let write = |path: &Path, data: Value| fs::write(path, format!("{data}\n")).unwrap();
+        write(
+            &branch,
+            serde_json::json!({"type":"session","id":"edit","parentSession":source}),
+        );
+        assert_eq!(parent(), None);
+        write(&source, serde_json::json!({"type":"session","id":"source"}));
+        assert_eq!(parent().as_deref(), source.to_str());
+        write(
+            &source,
+            serde_json::json!({"type":"session","id":"source","origin":"chrome"}),
+        );
+        assert_eq!(parent(), None);
+        write(
+            &branch,
+            serde_json::json!({"type":"session","id":"edit","parentSession":branch}),
+        );
+        assert_eq!(parent(), None);
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn chrome_sessions_stay_out_of_the_terminal_listing() {

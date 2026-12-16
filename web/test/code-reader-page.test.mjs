@@ -10,14 +10,15 @@ const code = await bundleDomFixture(`
   import { createElement as h, act } from ${JSON.stringify(require.resolve('react'))};
   import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
   import { CodeReaderPage } from ${JSON.stringify(resolve(root, 'web/src/app/parts/CodeReaderPage.tsx'))};
-  window.fixture = { act, h, createRoot, CodeReaderPage };
+  import { TranscriptActionsContext } from ${JSON.stringify(resolve(root, 'web/src/app/parts/TurnNotices.tsx'))};
+  window.fixture = { act, h, createRoot, CodeReaderPage, TranscriptActionsContext };
 `, [{
   name: 'notice-sink',
   resolveId: id => id === '@/app/Notices' || id === '../Notices' ? '\0notices' : null,
   load: id => id === '\0notices' ? 'export const showToast = () => {};' : null,
 }]);
 
-async function mountReader(t, props) {
+async function mountReader(t, props, actions = null) {
   const dom = createDomFixture(code);
   const w = dom.window;
   const { act, h, createRoot, CodeReaderPage } = w.fixture;
@@ -31,14 +32,14 @@ async function mountReader(t, props) {
   const render = (nextOpen = openState) => {
     openState = nextOpen;
     reactRoot.render(
-      h(CodeReaderPage, {
+      h(w.fixture.TranscriptActionsContext.Provider, { value: actions }, h(CodeReaderPage, {
         ...props,
         open: openState,
         onOpenChange: next => {
           openState = next;
           render(next);
         },
-      }),
+      })),
     );
   };
   await act(async () => render(true));
@@ -138,4 +139,49 @@ test('CodeReaderPage diff mode shows +N -M counts, 2px inset gutter bars, and Do
   await f.act(async () => f.q('[data-testid="code-reader-done"]').click());
   assert.equal(f.isOpen(), false);
   assert.equal(f.q('[data-testid="code-reader-page"]'), null);
+});
+
+test('change navigation crosses files, wraps, and quotes only the selected recorded hunk', async t => {
+  const patch = '@@ -1 +1 @@\n-old\n+new\n@@ -50,2 +50,2 @@\n same\n-before\n+after';
+  const files = [
+    { path: 'src/asset.txt', added: 2, removed: 2, patch },
+    { path: 'test/asset.txt', added: 1, removed: 1, patch: '@@ -3 +3 @@\n-last\n+first' },
+  ];
+  const calls = [];
+  const f = await mountReader(t, { mode: 'diff', title: 'Edited 2 files', files }, {
+    quote(text, source) { calls.push({ text, source }); return calls.length === 2; },
+  });
+  const nav = () => f.q('[data-testid="change-nav"]').textContent;
+  const step = direction => f.act(async () => f.q(`button[aria-label="${direction} change"]`).click());
+  assert.match(nav(), /src\/asset.txtChange 1 of 3/);
+  await step('Previous');
+  assert.match(nav(), /test\/asset.txtChange 3 of 3/);
+  await step('Next');
+  await step('Next');
+  assert.match(nav(), /src\/asset.txtChange 2 of 3/);
+  assert.equal(f.qa('[aria-current="step"]').length, 1);
+  const quote = () => f.act(async () => f.q('[aria-current="step"] button').click());
+  await quote();
+  assert.equal(f.isOpen(), true, 'a refused placement leaves the reader open');
+  assert.deepEqual(calls, [{ source: 'change', text: 'src/asset.txt\n@@ -50,2 +50,2 @@\n same\n-before\n+after' }]);
+  await quote();
+  assert.equal(f.isOpen(), false);
+});
+
+test('standalone diffs do not offer to quote an invented file or target a background chat', async t => {
+  const f = await mountReader(t, { mode: 'diff', title: 'Changes', text: '@@ -1 +1 @@\n-a\n+b' });
+  assert.equal(f.q('[data-testid="quote-change"]'), null);
+  assert.equal(f.q('[data-testid="change-nav"]'), null);
+});
+
+test('quoting keeps a no-newline marker verbatim and omits the next Git header', async t => {
+  const hunk = '@@ -1 +1 @@\n-old\n+new\n\\ No newline at end of file';
+  const header = 'diff --git a/item b/item\n--- a/item\n+++ b/item';
+  const patch = `${header}\n${hunk}\n${header}\n@@ -2 +2 @@\n-keep\n+other\n`;
+  let quoted;
+  const f = await mountReader(t, {
+    title: 'Edited 1 file', mode: 'diff', files: [{ path: 'item', patch, added: 2, removed: 2 }],
+  }, { quote(text) { quoted = text; return true; } });
+  await f.act(async () => f.q('[data-testid="quote-change"]').click());
+  assert.equal(quoted, `item\n${hunk}`);
 });

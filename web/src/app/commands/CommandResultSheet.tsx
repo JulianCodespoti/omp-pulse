@@ -111,11 +111,13 @@ const PROGRESS_LABELS: Record<string, true> = {
 
 export function CommandResultSheet({
   result,
+  contextFallback,
   onOpenChange,
   onRetry,
   onRetryLimits,
 }: {
   result: CommandResult | null;
+  contextFallback?: { percent: number; used?: number; window?: number };
   onOpenChange: (v: boolean) => void;
   onRetry?: () => void;
   /** Re-asks omp for the provider limits of a Usage result. */
@@ -169,6 +171,17 @@ export function CommandResultSheet({
     );
   } else {
     const formatted = formatCommandResult(result.command, result.data);
+    // An owner can report spend but no context usage. Keep the same reading
+    // the user tapped; never replace a fresh value from the owner's report.
+    if (contextFallback && !formatted.progress && result.command === "/usage") {
+      const { percent, used, window } = contextFallback;
+      formatted.progress = {
+        percent,
+        used: used ?? 0,
+        max: used === undefined ? 0 : window ?? 0,
+        tint: percent >= 90 ? "red" : percent >= 70 ? "amber" : "default",
+      };
+    }
     const hasProgress = !!formatted.progress;
     const rows = hasProgress ? formatted.rows.filter((r) => !PROGRESS_LABELS[r.label]) : formatted.rows;
     const sections = (hasProgress

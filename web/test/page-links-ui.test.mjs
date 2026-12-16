@@ -22,10 +22,16 @@ import { createElement as h, act } from ${react};
 import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
 import { Markdown, markdownReady } from ${JSON.stringify(resolve(root, 'web/src/components/markdown.tsx'))};
 import { SessionResources } from ${JSON.stringify(resolve(root, 'web/src/app/parts/SessionResources.tsx'))};
+import { MessageParts } from ${JSON.stringify(resolve(root, 'web/src/app/parts/MessageParts.tsx'))};
 window.fixture = { act, ready: markdownReady, mount(text, session) {
   const r = createRoot(document.getElementById('root'));
   const md = h(Markdown, { onOpenPath: (p) => (window.opened ??= []).push(p) }, text);
-  r.render(session === null ? md : h(SessionResources, { sessionPath: session }, md));
+  const row = (port,path) => {
+    const value = 'http://localhost:' + port;
+    return h(MessageParts, { sessionPath:path, message:{id:String(port),role:'assistant',text:value,parts:[{kind:'text',text:value}]} });
+  };
+  r.render(session === null ? md : h(SessionResources, { sessionPath: session },
+    session === '/chat' ? h('main',null,row(3000,session),row(3001,session),row(3002,'/agent')) : md));
   return r;
 } };`, stubs);
 
@@ -75,4 +81,16 @@ test('outside a conversation the links stay as they were', async (t) => {
   const { q } = await mount(t, null);
   assert.equal(q('[data-testid="page-link"]').length, 0);
   assert.equal(q('a[href="http://localhost:5173/app"]').length, 1);
+});
+
+
+test('rows share one preview sheet but an agent link uses its own conversation', async (t) => {
+  const { q, openFrom } = await mount(t, '/chat');
+  const links = q('[data-testid="page-link"]');
+  assert.equal((await openFrom(links[0])).session, '/chat');
+  assert.equal((await openFrom(links[1])).target.port, 3001);
+  assert.equal(q('[data-testid="page-sheet"]').length, 1);
+  await openFrom(links[2]);
+  const agent = q('[data-testid="page-sheet"]').find(sheet => sheet.dataset.session === '/agent');
+  assert.equal(JSON.parse(agent.dataset.target).port, 3002);
 });

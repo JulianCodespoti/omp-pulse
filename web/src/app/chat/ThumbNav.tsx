@@ -6,7 +6,7 @@ import { NEAR_BOTTOM_PX, useTranscriptViewport } from "@/components/ai-elements/
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
-import { isAtBottom as navIsAtBottom } from "./message-navigation";
+import { isAtBottom as navIsAtBottom, scrollToTarget } from "./message-navigation";
 import { OmpSessionController } from "../../runtime/omp-session-controller";
 import { useLongPress } from "../hooks/use-long-press";
 import { useStoreValue } from "../store-hooks";
@@ -40,9 +40,10 @@ export function ThumbNav({ controller, messageCount, hidden }: ThumbNavProps): J
   // reader was up: they join the count, and tapping reseeds the window from
   // the tail (a plain scroll could never reach dropped rows).
   const evictedBottom = useStoreValue(store, (s) => s.evictedBottom);
-  const { following, nearBottom, follow, release, scrollRef } = useTranscriptViewport();
+  const viewport = useTranscriptViewport();
+  const { following, nearBottom, follow, release, scrollRef } = viewport;
   // Following, or within the viewport's near-end distance: the reader has seen the newest rows.
-  const atEnd = following || nearBottom;
+  const atEnd = evictedBottom === 0 && (following || nearBottom);
   // ChatGPT shows Down only past half a viewport plus the composer from the end:
   // nearer than that the end is a flick away and the button just covers text.
   const [far, setFar] = useState(false);
@@ -95,6 +96,27 @@ export function ThumbNav({ controller, messageCount, hidden }: ThumbNavProps): J
   }, [atEnd, evictedBottom, navigationActive]);
 
   const count = atEnd ? 0 : pending + evictedBottom;
+  // The down arrow always means latest. Offer the first unread *held* row
+  // separately. Don't turn a live token, a prepend or an eviction into a
+  // destination. A work run may own several entries behind one header.
+  const heldCount = messageCount - messages.length;
+  const firstIndex = messages.length - (pending - heldCount);
+  const firstNew = count > 1 && !evictedBottom && firstIndex >= 0
+    ? messages[firstIndex]?.sourceEntryId : undefined;
+  const catchUp = () => {
+    const el = scrollRef.current;
+    if (!el || !firstNew || busyRef.current || navigationActive()) return;
+    const targets = new Set(messages.slice(firstIndex).map(row => row.sourceEntryId).filter(Boolean));
+    const row = Array.from(el.querySelectorAll<HTMLElement>("[data-entry-id], [data-reading-id]"))
+      .find(node => targets.has(node.dataset.entryId) || targets.has(node.dataset.readingId));
+    if (!row) {
+      showToast("These messages are folded. Open the steps to read them.");
+      return;
+    }
+    haptic("light");
+    setPending(0);
+    void scrollToTarget(viewport, row);
+  };
 
   const busyRef = useRef(false);
   const [jumping, setJumping] = useState(false);
@@ -166,7 +188,7 @@ export function ThumbNav({ controller, messageCount, hidden }: ThumbNavProps): J
   // Always mounted while allowed, so it can fade both ways instead of popping.
   // Hidden while following: on open the scroller reads far from the end for a frame before the
   // viewport has placed it there, and the button flashed on every open.
-  const shown = (far && !following) || jumping;
+  const shown = evictedBottom > 0 || (far && !following) || jumping;
   const round = "pointer-events-none flex items-center justify-center rounded-full glass-pill text-foreground outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:opacity-50";
   return (
     <div
@@ -209,8 +231,14 @@ export function ThumbNav({ controller, messageCount, hidden }: ThumbNavProps): J
         >
           {jumping ? <Spinner size={16} label={null} /> : <ArrowDownIcon className="size-5" aria-hidden />}
         </button>
-        {count > 0 ? (
-          // The count belongs to Down: it is what Down reaches.
+        {firstNew ? (
+          <button type="button" data-testid="catch-up" tabIndex={shown ? 0 : -1}
+            aria-label={`Catch up from the first of ${count} new messages`} disabled={jumping}
+            className={cn(round, "absolute right-full top-0 mr-2 h-11 gap-2 whitespace-nowrap px-4 text-ui font-medium", shown && "pointer-events-auto")}
+            onClick={catchUp}>
+            Catch up <span data-testid="latest-messages-count" className="text-meta tabular-nums text-primary-text">{count > 99 ? "99+" : count} new</span>
+          </button>
+        ) : count > 0 ? (
           <span
             data-testid="latest-messages-count"
             aria-hidden

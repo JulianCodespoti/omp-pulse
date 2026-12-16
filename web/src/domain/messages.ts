@@ -1138,6 +1138,16 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
       : durationMs !== undefined && (completedAt ?? createdAt)
         ? Math.round((completedAt ?? createdAt)!.getTime() - durationMs)
         : undefined;
+  const rawError =
+    typeof message?.errorMessage === "string" && message.errorMessage.trim()
+      ? message.errorMessage
+      : typeof message?.error === "string" && message.error.trim()
+        ? message.error
+        : isJsonObject(message?.error) && typeof message.error.message === "string" && message.error.message.trim()
+          ? message.error.message
+          : typeof message?.errorMessage === "string"
+            ? message.errorMessage
+            : undefined;
   const uiMessage: UiMessage = {
     id: messageId(entry, message ?? {}, index),
     // Execution turns render on the assistant side; UiRole has no separate kind
@@ -1150,8 +1160,7 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
     completedAt,
     sourceEntryId: entry.id,
     model: typeof message?.model === "string" ? message.model : undefined,
-    errorMessage:
-      typeof message?.errorMessage === "string" ? message.errorMessage : undefined,
+    errorMessage: rawError,
     stopReason: typeof message?.stopReason === "string" ? message.stopReason : undefined,
     responseKey,
     ...(usage ? { usage } : {}),

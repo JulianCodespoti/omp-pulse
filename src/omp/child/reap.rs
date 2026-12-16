@@ -133,6 +133,9 @@ pub(super) fn try_retire_child(
         } => {
             // The hub's visibility lock is a leaf (it never reaches back into
             // the registry or a child gate), so asking under the gate is safe.
+            // Keep the always-on Director warm when you switch to another chat
+            // (it still honours idle TTL, memory pressure and RSS limits).
+            let director = crate::sessions::jsonl::is_director_session(std::path::Path::new(path));
             let watched = viewers.is_none_or(|watching| watching(path));
             if watched {
                 child.last_viewed.store(now, Ordering::SeqCst);
@@ -142,7 +145,8 @@ pub(super) fn try_retire_child(
                 watched,
                 ..view
             };
-            maintenance_decision(rules, view, idle, unwatched, pressure)
+            let effective_unwatched = if director { 0 } else { unwatched };
+            maintenance_decision(rules, view, idle, effective_unwatched, pressure)
         }
     }?;
     gate.phase = ChildPhase::Terminating;

@@ -606,6 +606,8 @@ export interface StretchUiState {
   openSteps: Set<string>;
   /** Last observed `live` flag so `true -> false` resets an untouched/live override to collapse cleanly. */
   wasLive: boolean;
+  /** The first thought of a live response is already visible above the prose. */
+  readInPlace?: boolean;
   /** First wall-clock time this device saw the stretch (for honest live elapsed display). */
   firstSeenAt: number;
 }
@@ -643,7 +645,7 @@ export function readStretchState(key: string, live: boolean): StretchUiState {
     const inspecting = [...state.openSteps].some((entry) => !entry.startsWith("closed:"));
     if (inspecting) {
       state.userOpen = true;
-    } else {
+    } else if (!state.readInPlace) {
       state.userOpen = null;
       state.showAll = false;
     }

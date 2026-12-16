@@ -1,3 +1,4 @@
+import { useMachineSwitch } from "./use-machine-switch";
 import { useState } from "react";
 import type { JSX } from "react";
 import { createPortal } from "react-dom";
@@ -31,14 +32,19 @@ export function ConnectComputer({ bridge }: { bridge: OmpLocalBridge }): JSX.Ele
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  const submit = (value: string): boolean => {
+  const changeMachine = useMachineSwitch();
+  const submit = (value: string) => {
     const trimmed = value.trim();
-    const refusal = isPairingLink(trimmed)
-      ? connectLaptop(bridge, trimmed)
-      : "That isn\u2019t a pairing link. Copy the link omp-pulse pair prints, or scan its code.";
-    setError(refusal);
-    setBusy(!refusal);
-    return !refusal;
+    if (!isPairingLink(trimmed)) {
+      setError("That isn’t a pairing link. Copy the link omp-pulse pair prints, or scan its code.");
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    changeMachine(() => connectLaptop(bridge, trimmed), (refusal) => {
+      setError(refusal);
+      setBusy(false);
+    });
   };
 
   if (scanning) {

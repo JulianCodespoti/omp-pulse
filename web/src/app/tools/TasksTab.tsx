@@ -12,6 +12,7 @@ import {
   GitForkIcon,
   ListChecksIcon,
   LocateFixedIcon,
+  PencilIcon,
   PlusIcon,
   TagIcon,
   XIcon,
@@ -71,6 +72,7 @@ type ResumeTarget = { id: string; text: string };
 
 type TreeRow = {
   id: string;
+  endOffset: number | null;
   text: string;
   connector: string | null;
   active: boolean;
@@ -106,6 +108,7 @@ function parseTreeRows(raw: unknown): TreeRow[] | null {
     }
     out.push({
       id: o.id,
+      endOffset: num(o.endOffset),
       text: o.text,
       ...(o.kind === "ask" ? { kind: "ask" as const, answer: String(o.answer) } : { kind: "user" as const, answer: null }),
       connector: typeof o.connector === "string" ? o.connector : null,
@@ -895,6 +898,27 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
     setBranchingId(null);
   }, []);
 
+  const openPromptEditor = async (entryId: string, endOffset: number | null) => {
+    if (!host) return;
+    const current = beginRowAction(entryId);
+    if (!current) return;
+    try {
+      const prompt = await host.controller.readEditablePrompt(sessionPath, entryId, endOffset);
+      if (!current()) return;
+      if (!prompt) {
+        setRewindNote({ id: entryId, text: "Couldn’t load this message. Reopen Tasks and try again.", tone: "danger" });
+        return;
+      }
+      setActionsId(null);
+      closePanels();
+      host.editMessage(prompt);
+    } catch (error) {
+      if (current()) setRewindNote({ id: entryId, text: humanizeDaemonError(error), tone: "danger" });
+    } finally {
+      if (current()) endRowAction();
+    }
+  };
+
   // Rewind confirms in a ConfirmSheet, never window.confirm: in the Android
   // WebView that draws a system dialog captioned with the origin.
   const handleBranch = useCallback(
@@ -1322,7 +1346,16 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
       </ScrollArea>
       <BottomSheet
         open={focused && actionsId !== null}
-        onOpenChange={(next) => { if (!next) { setActionsId(null); setLabelDraft(null); } }}
+        onOpenChange={(next) => {
+          if (next) return;
+          // Back during the one-entry read must not reopen the editor over chat.
+          if (actionsId && branchingId === actionsId && labelDraft === null) {
+            branchGeneration.current++;
+            endRowAction();
+          }
+          setActionsId(null);
+          setLabelDraft(null);
+        }}
         title={labelDraft !== null ? (actionRow?.label ? "Edit label" : "Add label") : actionRow?.kind === "ask" ? "Decision" : "Turn"}
         description={actionRow?.kind === "ask" ? undefined : actionText ? actionText.slice(0, 80) : undefined}
         testId="timeline-row-actions"
@@ -1362,11 +1395,22 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
           </form>
         ) : actionsId ? (
           <RowGroup inset="sheet">
+            {actionRow?.kind !== "ask" ? (
+              <Row
+                leadingSize="sm-tile"
+                leading={<RowTile><PencilIcon aria-hidden /></RowTile>}
+                title={branchingId === actionsId ? "Loading message…" : "Edit message"}
+                subtitle="Send a revision from this point in a new branch"
+                disabled={!host || branchingId !== null}
+                onClick={() => void openPromptEditor(actionsId, actionRow?.endOffset ?? null)}
+                testId="timeline-edit-message"
+              />
+            ) : null}
             <Row
               leadingSize="sm-tile"
               leading={<RowTile><CornerUpLeftIcon aria-hidden /></RowTile>}
-              title={actionRow?.kind === "ask" ? "Re-answer" : "Edit this prompt"}
-              subtitle={actionRow?.kind === "ask" ? "Answer differently and continue from this decision" : "Put this prompt back in the composer; keep later replies on their branch"}
+              title={actionRow?.kind === "ask" ? "Re-answer" : "Move back here"}
+              subtitle={actionRow?.kind === "ask" ? "Answer differently and continue from this decision" : "Move this chat to just before this message"}
               disabled={branchingId !== null || moveRestriction !== null}
               onClick={() => { setMovingId(actionsId); setActionsId(null); }}
               testId={actionRow?.kind === "ask" ? "timeline-reanswer" : "timeline-go-here"}
@@ -1388,7 +1432,7 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
                 leadingSize="sm-tile"
                 leading={<RowTile><GitForkIcon aria-hidden /></RowTile>}
                 title="Rewind into a new chat"
-                subtitle="This message goes back in the composer to edit"
+                subtitle="Open a copy with this prompt as a draft"
                 disabled={branchingId !== null}
                 onClick={() => askRewind(actionsId)}
                 testId="timeline-rewind-new"
@@ -1421,7 +1465,7 @@ export function TasksTab({ sessionPath, active, focused }: { sessionPath: string
       <BottomSheet
         open={focused && movingId !== null}
         onOpenChange={(next) => { if (!next) setMovingId(null); }}
-        title={moveRow && moveRow.id !== movingId ? "Continue after this answer?" : moveRow?.kind === "ask" ? "Re-answer this decision?" : "Edit this prompt?"}
+        title={moveRow && moveRow.id !== movingId ? "Continue after this answer?" : moveRow?.kind === "ask" ? "Re-answer this decision?" : "Move back here?"}
         description="Keep useful findings from the branch you’re leaving?"
         testId="timeline-move-options"
       >

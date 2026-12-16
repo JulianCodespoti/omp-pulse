@@ -191,3 +191,27 @@ test('surface rules declare one frame/scroll owner and one root-relative code si
   assert.equal('max-height' in declarations, false, 'native bounded height remains authoritative');
  }
 });
+
+test('long assistant code opens full screen without replacing the native block or changing its contents', async t => {
+ const raw = Array.from({length: 28}, (_, i) => `const line${i} = ${i};`).join('\n') + '\n';
+ const text = fence(raw, 'ts startLine=42');
+ const f = await fixture(t, {text, isStreaming: true});
+ const selector = '[data-testid="expand-reply-code"]';
+ const original = f.d.querySelector(block);
+ assert.equal(f.d.querySelector(selector).disabled, true);
+ await f.render({text, isStreaming:false});
+ await f.click(selector);
+ const reader = f.d.querySelector('[data-testid="reply-code-reader"]');
+ assert.ok(reader);
+ assert.equal(reader.querySelectorAll('[data-testid="reader-line"]').length,28);
+ assert.equal(reader.querySelector('[data-testid="reader-line"]').firstElementChild.dataset.line,'42');
+ assert.equal(reader.querySelector('[data-testid="reader-line"]').textContent, 'const line0 = 0;', 'line numbers are never selected');
+ assert.equal(reader.querySelector('[data-testid="code-reader-title"]').textContent, 'TypeScript');
+ await f.click('button[aria-label="Copy code"]');
+ assert.equal(f.writes.at(-1),raw);
+ await f.click('[data-testid="code-reader-done"]');
+ assert.equal(f.d.querySelector(block),original);
+ assert.equal(f.d.querySelector('[data-testid="reply-code-reader"]'),null);
+ await f.render({text,role:'user'});
+ assert.equal(f.d.querySelector(selector),null);
+});

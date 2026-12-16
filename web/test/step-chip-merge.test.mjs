@@ -10,7 +10,10 @@ const require = createRequire(resolve(root, "web/package.json"));
 const STUBS = {
   "./ImagePart": `export const ImagePart = () => null;`,
   "./QuickReplies": `export const QuickReplies = () => null;`,
-  "@/components/ai-elements/message": `export const MessageResponse = ({children}) => h('div',{'data-testid':'md'},children);`,
+  "@/components/ai-elements/message": `
+    export const simpleParagraph = () => false;
+    export const MessageResponse = ({children}) => h('div',{'data-testid':'md'},children);
+  `,
 };
 const code = await bundleDomFixture(`
   import { createElement, act } from ${JSON.stringify(require.resolve("react"))};

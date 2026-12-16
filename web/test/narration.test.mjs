@@ -29,12 +29,13 @@ const feedbackCode = await bundleDomFixture(`
 import {createElement as h,act} from ${JSON.stringify(require.resolve('react'))};
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {ExtensionFeedback} from ${source('app/chat/ExtensionFeedback.tsx')};
+const reader={current:null};
 async function renderFeedback(feedback){
   const el=document.createElement('div');document.body.append(el);
-  await act(async()=>createRoot(el).render(h(ExtensionFeedback,{feedback,placement:'aboveEditor'})));
+  await act(async()=>createRoot(el).render(h(ExtensionFeedback,{feedback,reader})));
   return el;
 }
-window.fixture={renderFeedback};
+window.fixture={renderFeedback,open:()=>act(async()=>reader.current.open())};
 `);
 const brief = (o = {}) => ({
   goal: 'Make freehand transcripts readable on the phone',
@@ -113,13 +114,17 @@ test('the brief lists stages, decisions with their alternative, and checks; Chan
   }
 });
 
-test('the narrator footer line from a terminal session is not drawn as a second pill', async () => {
+test('the narrator footer line from a terminal session is not drawn as a second status', async () => {
   const dom = createDomFixture(feedbackCode);
   try {
     const el = await dom.window.fixture.renderFeedback({ notices: [], statuses: [{ key: 'plain-english', text: 'PE 2/3 Build the mockup' }, { key: 'git', text: 'main' }], widgets: [{ key: 'plain-english', lines: payload(brief()), placement: 'aboveEditor' }] });
     assert.equal(el.querySelectorAll('[data-testid="narration-card"]').length, 1);
     assert.doesNotMatch(el.textContent, /PE 2\/3/);
-    assert.match(el.textContent, /main/);
+    assert.doesNotMatch(el.textContent, /main/);
+    await dom.window.fixture.open();
+    const panel = dom.window.document.querySelector('[data-testid="extension-sheet"]');
+    assert.match(panel.textContent, /main/);
+    assert.doesNotMatch(panel.textContent, /PE 2\/3/);
   } finally {
     dom.close();
   }

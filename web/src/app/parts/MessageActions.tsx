@@ -6,6 +6,9 @@ import type { JSX } from "react";
 import { createPortal } from "react-dom";
 
 import type { UiMessage } from "@/domain/messages";
+import { captureReply } from "../director/source";
+import { useDirector } from "../director/DirectorScope";
+import { isDirectorSessionPath } from "../director/director-state";
 import { showBanner, showToast } from "@/app/Notices";
 import { useLongPress } from "@/app/hooks/use-long-press";
 import { useBackLayer } from "@/app/back-layer";
@@ -24,11 +27,12 @@ import { LazyMount } from "@/app/ui/LazyMount";
 import { retryableLazy as lazy } from "@/app/ui/retryable-lazy";
 import { ConfirmSheet } from "@/app/ui/Sheet";
 
-const EditResendSheet = lazy(() =>
-  import("@/app/chat/EditResendSheet").then((module) => ({ default: module.EditResendSheet })),
+const EditMessageSheet = lazy(() =>
+  import("@/app/chat/EditMessageSheet").then((module) => ({ default: module.EditMessageSheet })),
 );
 import {
   CopyIcon,
+  CompassIcon,
   MessageSquareQuoteIcon,
   FileCodeIcon,
   GitBranchIcon,
@@ -36,7 +40,6 @@ import {
   RotateCcwIcon,
   ShareIcon,
   TextSelectIcon,
-  UndoIcon,
   SquareIcon,
   Volume2Icon,
 } from "lucide-react";
@@ -91,21 +94,13 @@ function boxFor(target: Element, row: Element): HTMLElement | null {
   return target.closest<HTMLElement>("[data-message-box]") ?? row.querySelector<HTMLElement>("[data-message-box]");
 }
 
-/**
- * The assistant box a reply's ⋯ button belongs to: the last assistant box
- * before the footer holding the button. `window.event` is the click being
- * dispatched (Safari does not focus a tapped button, so activeElement alone
- * is not enough); the rows carry no message ids to look the box up by.
- */
-function replyBox(): HTMLElement | null {
+/** The last box before a footer can be tool output rather than the reply.
+ * Use the reply id so the lift and Director always show the same evidence,
+ * even when a tapped button never takes focus (Safari). */
+function replyBox(id: string): HTMLElement | null {
   if (typeof document === "undefined") return null;
-  const clicked = window.event?.target;
-  const source = clicked instanceof Element ? clicked : document.activeElement;
-  const footer = source?.closest("[data-testid='turn-footer']");
-  if (!footer) return null;
-  const boxes = document.querySelectorAll<HTMLElement>(".is-assistant [data-message-box]");
-  for (let i = boxes.length - 1; i >= 0; i--) {
-    if (boxes[i]!.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING) return boxes[i]!;
+  for (const box of document.querySelectorAll<HTMLElement>(".is-assistant [data-message-box][data-reply-id]")) {
+    if (box.dataset.replyId === id) return box;
   }
   return null;
 }
@@ -125,8 +120,6 @@ export type MessageActionsOptions = {
   sessionPath?: string | null;
   onBranched?: (sessionPath: string) => void;
   onSendPrompt?: typeof sendPromptDurably;
-  /** The newest user message may be edited in the composer and its turn replaced (domain/turn-redo.ts). */
-  edit?: { messageId: string; disabled: boolean; onEdit: (message: UiMessage) => void };
 };
 
 export type MessageBindings = {
@@ -155,9 +148,11 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
    * `detail` is an optional quiet line for the sheet header: the latest reply's duration and speed, one tap deep.
    */
   open: (message: UiMessage, detail?: string) => void;
+  edit: (message: UiMessage) => void;
   sheet: JSX.Element;
 } {
-  const { messages, sessionPath, onBranched, onSendPrompt, edit } = options;
+  const { messages, sessionPath, onBranched, onSendPrompt } = options;
+  const director = useDirector();
   const token = readPairingToken() ?? "";
 
   const [active, setActive] = useState<UiMessage | null>(null);
@@ -178,11 +173,8 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
   const [editOpen, setEditOpen] = useState(false);
   const [editor, setEditor] = useState<{
     generation: number;
-    mode: "resend" | "rewind";
-    text: string;
-    images: Pick<UiMessage, "parts" | "localAttachmentCount">;
-    sourceEntryId: string | null;
-    sessionPath: string | null;
+    message: UiMessage;
+    sessionPath: string;
   } | null>(null);
   const editGeneration = useRef(0);
   const editTimer = useRef<number | null>(null);
@@ -261,7 +253,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
   // The ⋯ path: no press, so no haptic from the long-press hook.
   const openReply = useCallback((msg: UiMessage, detail?: string) => {
     haptic("medium");
-    fire(msg, detail, replyBox());
+    fire(msg, detail, replyBox(msg.id));
   }, [fire]);
 
   // 700ms, not the 500ms default. Android begins its text-selection gesture at
@@ -390,19 +382,13 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
     await copyAndClose(reqText, "Copied prompt");
   }, [active, messages, copyAndClose, selectionCurrent]);
 
-  const startEditor = useCallback((mode: "resend" | "rewind") => {
-    if (!active || !selectionCurrent() || actionPending.current) return;
+  const startEditor = useCallback((message: UiMessage) => {
+    if (actionPending.current || !sessionPath || sessionRef.current !== sessionPath ||
+        (readPairingToken() ?? "") !== token || message.role !== "user" || !message.sourceEntryId?.trim()) return;
     invalidateActions();
     actionView.current.open = false;
     cancelEditTransition();
-    const intent = {
-      generation: editGeneration.current,
-      mode,
-      text: active.text ?? "",
-      images: active,
-      sourceEntryId: active.sourceEntryId ?? null,
-      sessionPath: sessionPath ?? null,
-    };
+    const intent = { generation: editGeneration.current, message, sessionPath };
     setEditor(intent);
     setOpen(false);
     editTimer.current = window.setTimeout(() => {
@@ -411,9 +397,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
       editTimer.current = null;
       setEditOpen(true);
     }, 120);
-  }, [active, sessionPath, token, cancelEditTransition, selectionCurrent, invalidateActions]);
-  const handleEditResend = useCallback(() => startEditor("resend"), [startEditor]);
-  const handleEditRewind = useCallback(() => startEditor("rewind"), [startEditor]);
+  }, [sessionPath, token, cancelEditTransition, invalidateActions]);
   const performSend = useCallback(
     async (message: UiMessage) => {
       const attempt = beginAction("send");
@@ -550,21 +534,25 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
 
   const items: { key: string; icon: JSX.Element; label: string; onClick: () => void; disabled?: boolean }[] = [
     { key: "copy", icon: <CopyIcon aria-hidden />, label: "Copy text", onClick: () => void handleCopyText(), disabled: busy },
+    ...(director && active?.role === "assistant" && sessionPath && !isDirectorSessionPath(sessionPath) ? [{
+      key: "director", icon: <CompassIcon aria-hidden />, label: "Discuss with Director", disabled: busy,
+      onClick: () => {
+        if (!selectionCurrent() || director.destination.current?.origin.path !== sessionPath) return;
+        const source = captureReply(active, anchor);
+        closeMenu();
+        director.open(source);
+      },
+    }] : []),
     { key: "markdown", icon: <FileCodeIcon aria-hidden />, label: "Copy as markdown", onClick: () => void handleCopyMarkdown(), disabled: busy },
     ...(isUser ? [] : [{ key: "prompt", icon: <MessageSquareQuoteIcon aria-hidden />, label: "Copy prompt", onClick: () => void handleCopyRequest(), disabled: busy }]),
     ...(canSelect ? [{ key: "select", icon: <TextSelectIcon aria-hidden />, label: "Select text", onClick: handleSelectText }] : []),
     ...(isUser ? [
-      // The newest message has ONE Edit: it replaces the turn (rewind in place, or on a
-      // branch when the desktop owns the session). "Edit & resend" and "Edit & rewind from
-      // here" stay for older messages, where they send as a new message / branch from there.
-      ...(edit && active?.id === edit.messageId
-        ? [{ key: "edit-turn", icon: <PencilIcon aria-hidden />, label: "Edit", onClick: () => { closeMenu(); edit.onEdit(active); }, disabled: busy || edit.disabled }]
-        : [
-          { key: "edit", icon: <PencilIcon aria-hidden />, label: "Edit & resend", onClick: handleEditResend, disabled: busy },
-          { key: "rewind", icon: <UndoIcon aria-hidden />, label: "Edit & rewind from here", onClick: handleEditRewind, disabled: busy },
-        ]),
+      // A local echo has no position to rewrite. Only its outbox controls
+      // can withdraw it; never turn a missing entry id into a new prompt.
+      { key: "edit", icon: <PencilIcon aria-hidden />, label: "Edit", disabled: busy || !active?.sourceEntryId?.trim(),
+        onClick: () => { if (active && selectionCurrent()) startEditor(active); } },
       { key: "again", icon: <RotateCcwIcon aria-hidden />, label: "Send again", onClick: () => armConfirm("send"), disabled: busy },
-      { key: "branch", icon: <GitBranchIcon aria-hidden />, label: "Branch from here", onClick: () => armConfirm("branch"), disabled: busy },
+      { key: "branch", icon: <GitBranchIcon aria-hidden />, label: "Branch from here", onClick: () => armConfirm("branch"), disabled: busy || !active?.sourceEntryId?.trim() },
     ] : []),
     ...(!isUser && active && speechAvailable()
       ? [{ key: "speak", icon: speaking ? <SquareIcon aria-hidden /> : <Volume2Icon aria-hidden />, label: speaking ? "Stop reading aloud" : "Read aloud", onClick: handleSpeak }]
@@ -586,6 +574,7 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
       node.removeAttribute("id");
       node.removeAttribute("data-testid");
       node.removeAttribute("data-message-box");
+      node.removeAttribute("data-reply-id");
     }
     clone.setAttribute("inert", "");
     holder.replaceChildren(clone);
@@ -747,24 +736,21 @@ export function useMessageActions(options: MessageActionsOptions = {}): {
       ) : null}
 
       <LazyMount open={editOpen} onClose={cancelEditTransition}>
-        <EditResendSheet
-          key={editor?.generation ?? "closed"}
-          open={editOpen}
-          onOpenChange={(next) => {
-            if (editor?.generation !== editGeneration.current) return;
-            if (!next) cancelEditTransition();
-            else setEditOpen(true);
-          }}
-          initialText={editor?.text ?? ""}
-          initialImages={editor?.images}
-          sessionPath={editor?.sessionPath ?? null}
-          rewind={editor?.mode === "rewind"}
-          branchFromEntryId={editor?.mode === "rewind" ? editor.sourceEntryId : null}
-          onBranched={onBranched}
-        />
+        {editor ? (
+          <EditMessageSheet
+            key={editor.generation}
+            open={editOpen}
+            onOpenChange={next => {
+              if (!next && editor.generation === editGeneration.current) cancelEditTransition();
+            }}
+            message={editor.message}
+            sessionPath={editor.sessionPath}
+            onBranched={onBranched}
+          />
+        ) : null}
       </LazyMount>
     </>
   );
 
-  return { bind, open: openReply, sheet };
+  return { bind, open: openReply, edit: startEditor, sheet };
 }

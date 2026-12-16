@@ -1,4 +1,4 @@
-import { CheckIcon, MinusIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import { CheckIcon, ChevronRightIcon, MinusIcon, TriangleAlertIcon, XIcon } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { cn } from "@/lib/utils";
@@ -22,7 +22,7 @@ function clock(at: number): string {
 /**
  * Whether the narrator has anything worth the reader's space above the
  * composer. A finished run hands over to the agent's reply and the recap note
- * in the transcript, so the pill leaves; a question or a stall keeps it.
+ * in the transcript, so the row leaves; a question or a stall keeps it.
  */
 export function narrationVisible(narration: NarrationData): boolean {
   const b = narration.brief;
@@ -33,14 +33,7 @@ export function narrationVisible(narration: NarrationData): boolean {
 
 // ── Shared pieces ────────────────────────────────────────────────────────────
 
-const PILL = cn(
-  "relative flex h-8 w-fit min-w-0 max-w-full items-center gap-2 rounded-full pl-3 pr-3.5 text-left text-meta outline-none",
-  "shadow-[var(--shadow-float)] ring-1 ring-inset transition-colors duration-[var(--dur-fast)] motion-reduce:transition-none",
-  // A 32px pill with a 44px touch area.
-  "after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring",
-);
-const PILL_QUIET = "bg-surface-2 text-muted-foreground ring-hairline active:bg-surface-3";
-const PILL_WARN = "bg-warning-tint text-foreground ring-warning/30 active:bg-warning-tint/80";
+const ROW = "mx-4 flex min-h-11 min-w-0 items-center gap-2 rounded-lg text-left text-meta text-muted-foreground outline-none active:bg-surface-1 focus-visible:ring-2 focus-visible:ring-ring";
 
 /** Stage progress as a row of short bars: done, the one in hand (breathing while live), still to do. */
 function Segments({ stages, live }: { stages: NarrationStage[]; live: boolean }) {
@@ -83,7 +76,7 @@ function TextAction({ children, onClick, testId }: { children: ReactNode; onClic
       type="button"
       onClick={onClick}
       data-testid={testId}
-      className="relative shrink-0 rounded text-meta font-medium text-muted-foreground outline-none after:absolute after:-inset-x-2 after:-inset-y-3 after:content-[''] active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+      className="min-h-11 min-w-11 shrink-0 rounded text-meta font-medium text-muted-foreground outline-none active:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
     >
       {children}
     </button>
@@ -110,16 +103,17 @@ function TimelineSheet({ narration, open, onOpenChange }: { narration: Narration
   );
 }
 
-function TimelinePill({ narration }: { narration: NarrationData }) {
+function TimelineRow({ narration }: { narration: NarrationData }) {
   const [open, setOpen] = useState(false);
   const latest = narration.entries.at(-1);
   if (!latest) return null;
   const warn = latest.state === "waiting" || latest.state === "stuck";
   return (
     <>
-      <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-label={`${latest.now}. Open the summary`} className={cn(PILL, warn ? PILL_WARN : PILL_QUIET)} data-testid="narration-card" data-state={latest.state}>
+      <button type="button" onClick={() => setOpen(true)} aria-haspopup="dialog" aria-label={`${latest.now}. Open the summary`} className={ROW} data-testid="narration-card" data-state={latest.state}>
         {warn ? <NewDot /> : null}
         <span className="min-w-0 truncate">{latest.now}</span>
+        <ChevronRightIcon aria-hidden className="size-3.5 shrink-0" />
       </button>
       <TimelineSheet narration={narration} open={open} onOpenChange={setOpen} />
     </>
@@ -272,7 +266,7 @@ function BriefSheet({ narration, b, seenAt, open, onOpenChange }: { narration: N
   );
 }
 
-function BriefPill({ narration, b }: { narration: NarrationData; b: NarrationBrief }) {
+function BriefRow({ narration, b }: { narration: NarrationData; b: NarrationBrief }) {
   const [open, setOpen] = useState(false);
   const key = narration.session ?? narration.project;
   const [seenAt, setSeenAt] = useState(() => readSeen(key));
@@ -309,7 +303,7 @@ function BriefPill({ narration, b }: { narration: NarrationData; b: NarrationBri
         onClick={() => onOpenChange(true)}
         aria-haspopup="dialog"
         aria-label={`${spoken}. Open what's going on`}
-        className={cn(PILL, needs || stuck ? PILL_WARN : PILL_QUIET)}
+        className={ROW}
         data-testid="narration-card"
         data-state={needs ? "waiting" : b.state}
       >
@@ -317,6 +311,7 @@ function BriefPill({ narration, b }: { narration: NarrationData; b: NarrationBri
         {lead ? <span className="shrink-0 font-medium text-warning">{lead}</span> : null}
         <span className={cn("min-w-0 truncate", needs || stuck ? "text-foreground" : "text-foreground/90")}>{text}</span>
         {unseen && !needs ? <span data-testid="narration-new" className="flex"><NewDot /></span> : null}
+        <ChevronRightIcon aria-hidden className="size-3.5 shrink-0" />
       </button>
       <BriefSheet narration={narration} b={b} seenAt={sheetSeenAt} open={open} onOpenChange={onOpenChange} />
     </>
@@ -324,7 +319,7 @@ function BriefPill({ narration, b }: { narration: NarrationData; b: NarrationBri
 }
 
 /**
- * The narrator above the composer: one quiet pill with the stage the agent is
+ * The narrator above the composer: one quiet row with the stage the agent is
  * on, or what it needs from the reader. Tapping opens what's going on (goal,
  * progress with what it is doing now, approach, decisions made without the
  * reader, checks run) with one-tap steering. It replaces the raw extension
@@ -332,5 +327,5 @@ function BriefPill({ narration, b }: { narration: NarrationData; b: NarrationBri
  */
 export function NarrationCard({ narration }: { narration: NarrationData }) {
   if (!narrationVisible(narration)) return null;
-  return narration.brief ? <BriefPill narration={narration} b={narration.brief} /> : <TimelinePill narration={narration} />;
+  return narration.brief ? <BriefRow narration={narration} b={narration.brief} /> : <TimelineRow narration={narration} />;
 }

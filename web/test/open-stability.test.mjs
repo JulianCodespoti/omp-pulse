@@ -25,11 +25,13 @@ const viewportCode = await bundleDomFixture(`
     currentState = state;
     return h(TranscriptViewportRoot, { streaming: state.streaming },
       h(TranscriptViewportContent, { scrollClassName: 'chat-scroll' },
-        Array.from({ length: state.rows }, (_, i) => h('div', { key: i, 'data-entry-id': 'e-' + i }, 'row ' + i)),
+        Array.from({ length: state.rows }, (_, i) => h('div', { key: i, 'data-entry-id': 'e-' + i, 'data-static-paragraph': i < state.plain ? '' : undefined }, 'row ' + i)),
         h(Probe),
       ),
       h(OpenReveal, {
         rowsReady: state.rowsReady,
+        plainRows: state.plainRows,
+        restoring: state.restoring,
         hasEarlier: state.hasEarlier,
         revealed: state.revealed,
         onReveal: (opts) => setState((cur) => ({ ...cur, revealed: true, fade: opts?.fade === true })),
@@ -162,6 +164,29 @@ test('non-streaming layout growth (idle LoadEarlier prepend, Shiki code highligh
   assert.ok(Math.round(f.viewport().distanceFromBottom()) <= 1, 'streaming spring reaches targetTop (~1 px from the new bottom)');
 });
 
+test('a full screen of settled text pins before reveal, without waiting for markdown or a resize', async t => {
+  const f = await mountViewport(t, { scrollHeight: 2000, clientHeight: 600 });
+  await f.act(async () => f.w.fixture.setState({ rows: 10, plainRows: 10, plain: 10, rowsReady: true }));
+  assert.equal(f.scroller.scrollTop, 1400);
+  assert.equal(f.w.fixture.state().revealed, true);
+  assert.equal(f.w.fixture.state().fade, false);
+});
+
+for (const [condition, overrides] of [
+  ['one rich row', { plain: 9 }],
+  ['a tool in the timeline', { plainRows: 0 }],
+  ['an interrupted read', { restoring: true }],
+  ['rows still arriving', { rowsReady: false }],
+]) {
+  test(`the instant opening path never bypasses ${condition}`, async t => {
+    const f = await mountViewport(t, { scrollHeight: 2000, clientHeight: 600 });
+    f.scroller.scrollTop = 720;
+    await f.act(async () => f.w.fixture.setState({ rows: 10, plainRows: 10, plain: 10, rowsReady: true, ...overrides }));
+    assert.equal(f.scroller.scrollTop, 720);
+    assert.equal(f.w.fixture.state().revealed, false);
+  });
+}
+
 test('OpenReveal waits until scrollHeight and clientHeight stop shifting across two consecutive frames before revealing', async (t) => {
   const f = await mountViewport(t, { scrollHeight: 2000, clientHeight: 600 });
   await f.act(async () => {
@@ -275,6 +300,11 @@ test('OpenReveal shows a full-height 4-turn conversation skeleton after ~120 ms 
     `skeleton must span top-to-bottom of the conversation area instead of compacting at bottom: class=${skel.className}`,
   );
   assert.equal(skel.children.length, 4, 'full-height skeleton renders 4 balanced conversation turns across the viewport');
+  await act(async () => w.fixture.setState({ rows: 1, rowsReady: true, restoring: true }));
+  const capped = () => timers.some(entry => !entry.cleared && entry.ms === 800);
+  assert.equal(capped(), false, 'a slow restoration must not reveal the wrong screen at 800ms');
+  await act(async () => w.fixture.setState({ restoring: false }));
+  assert.equal(capped(), true, 'the ordinary reveal ceiling returns after restoration');
 });
 
 test('peekHotTail synchronously returns saved and loaded tails in memory and clears on clearTail / clearAllCachedHistory', async () => {
@@ -339,6 +369,7 @@ test('LoadEarlier stops unattended IntersectionObserver chaining while following
             revealed: state.revealed,
             messageCount: state.count,
             onLoadEarlier: () => { calls += 1; return true; },
+            onPrefetchEarlier: () => {},
           }),
           Array.from({ length: state.count }, (_, i) => h('div', { key: i, 'data-entry-id': 'r-' + i }, 'row ' + i)),
           h(Probe),
@@ -449,6 +480,7 @@ test('non-overflowing tool-heavy session (scrollHeight === clientHeight) keeps c
             revealed: true,
             messageCount: state.count,
             onLoadEarlier: () => { calls += 1; return true; },
+            onPrefetchEarlier: () => {},
           }),
           Array.from({ length: state.count }, (_, i) => h('div', { key: i, 'data-entry-id': 'r-' + i }, 'Folded run ' + i)),
         ),

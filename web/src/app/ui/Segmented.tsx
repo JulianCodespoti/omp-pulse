@@ -115,8 +115,8 @@ export function Segmented<T extends string>({
               "relative flex min-w-0 flex-1 items-center justify-center px-2 text-meta outline-none [-webkit-tap-highlight-color:transparent]",
               itemRadius,
               "after:absolute after:inset-x-0 after:content-[''] transition-colors duration-[var(--dur-control)] ease-[var(--ease-control)] focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-              // 32px segment + 6px, or 28px compact segment + 8px, either side = 44px.
-              size === "compact" ? "after:-inset-y-2" : "after:-inset-y-1.5",
+              // Track padding takes 4px: 28px + 2 × 8px, or 24px + 2 × 10px.
+              size === "compact" ? "after:-inset-y-2.5" : "after:-inset-y-2",
               checked
                 ? accent
                   ? "font-semibold text-primary-foreground"

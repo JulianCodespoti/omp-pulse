@@ -1,12 +1,12 @@
 "use client";
 
 import { ExternalLinkIcon, GlobeIcon, RefreshCwIcon } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { JSX } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
-import type { PageLink } from "../../domain/page-link";
+import { previewAddress, type PageLink } from "../../domain/page-link";
 import { readPairingToken } from "../../platform/browser-storage";
 import { DaemonApi } from "../../runtime/rpc-client";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
@@ -44,28 +44,31 @@ export function PagePreviewSheet({
   const [detectedPorts, setDetectedPorts] = useState<number[]>([]);
   const [loadingPorts, setLoadingPorts] = useState(false);
   const [portInput, setPortInput] = useState(target?.kind === "port" ? String(target.port) : "5173");
-  const [active, setActive] = useState<{ title: string; url: string; nonce: number } | null>(null);
+  const [active, setActive] = useState<{ page: PageLink; title: string; url: string; nonce: number } | null>(null);
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A late answer for a page the sheet has moved on from must not replace it.
   const generation = useRef(0);
+  const edited = useRef(false);
 
   const loadPorts = useCallback(async () => {
     const token = readPairingToken();
     if (!token) return;
+    const current = generation.current;
     setLoadingPorts(true);
     try {
       const ports = await new DaemonApi(token).previewPorts();
+      if (current !== generation.current || token !== readPairingToken()) return;
       setDetectedPorts(ports);
-      if (ports.length > 0) {
-        setPortInput((current) => (active ? current : String(ports[0])));
+      if (ports.length > 0 && !edited.current) {
+        setPortInput(String(ports[0]));
       }
     } catch {
       // Non-fatal: user can still type any port manually.
     } finally {
-      setLoadingPorts(false);
+      if (current === generation.current) setLoadingPorts(false);
     }
-  }, [active]);
+  }, []);
 
   const openPage = useCallback(async (page: PageLink) => {
     if (page.kind === "port" && (!Number.isInteger(page.port) || page.port < 1024 || page.port > 65535)) {
@@ -82,20 +85,21 @@ export function PagePreviewSheet({
       return;
     }
     const current = ++generation.current;
+    setLoadingPorts(false);
     setOpening(true);
     setError(null);
     try {
       const api = new DaemonApi(token);
       if (page.kind === "port") {
         const session = await api.createPreviewSession(page.port);
-        if (current !== generation.current) return;
-        setPortInput(String(session.port));
+        if (current !== generation.current || token !== readPairingToken()) return;
+        setPortInput(String(session.port) + (page.path === "/" ? "" : page.path));
         // The capability path ends in `/`; the link's own path follows it.
-        setActive({ title: page.label, url: `${session.url}${page.path.slice(1)}`, nonce: Date.now() });
+        setActive({ page, title: page.label, url: session.url + page.path.slice(1), nonce: current });
       } else {
         const preview = await api.createFilePreview(sessionPath!, page.path);
-        if (current !== generation.current) return;
-        setActive({ title: preview.name || page.label, url: preview.url, nonce: Date.now() });
+        if (current !== generation.current || token !== readPairingToken()) return;
+        setActive({ page, title: preview.name || page.label, url: preview.url, nonce: current });
       }
     } catch (e: unknown) {
       if (current === generation.current) setError(humanizeDaemonError(e));
@@ -108,14 +112,19 @@ export function PagePreviewSheet({
     void openPage({ kind: "port", port, path: "/", label: `localhost:${port}` });
   }, [openPage]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    setActive(null);
+    setError(null);
+    setOpening(false);
+    setLoadingPorts(false);
+    setDetectedPorts([]);
+    setPortInput(target?.kind === "port" ? String(target.port) : "5173");
+    edited.current = false;
     if (!open) return;
     if (target) void openPage(target);
     else void loadPorts();
-    // Opening (or a new target) starts a page once; `loadPorts` changing
-    // with `active` must not rescan or reopen.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, target]);
+    return () => { generation.current++; };
+  }, [open, target, openPage, loadPorts]);
 
   const portMode = !target || target.kind === "port";
   const quickPorts = detectedPorts.length > 0 ? detectedPorts : COMMON_PORTS;
@@ -128,7 +137,8 @@ export function PagePreviewSheet({
         variant="ghost"
         size="icon"
         aria-label="Reload preview"
-        onClick={() => setActive((prev) => (prev ? { ...prev, nonce: Date.now() } : null))}
+        disabled={opening}
+        onClick={() => void openPage(active.page)}
       >
         <RefreshCwIcon className="size-4" aria-hidden />
       </Button>
@@ -157,20 +167,24 @@ export function PagePreviewSheet({
             className="flex shrink-0 items-center gap-2"
             onSubmit={(e) => {
               e.preventDefault();
-              openPort(Number(portInput.trim()));
+              const page = previewAddress(portInput);
+              if (page) void openPage(page);
+              else setError("Enter a local address or a port from 1024 to 65535.");
             }}
           >
             <div className="relative flex min-w-0 flex-1 items-center rounded-xl bg-surface-2 px-3">
-              <span className="shrink-0 text-meta text-muted-foreground">localhost:</span>
               <input
-                type="number"
-                inputMode="numeric"
-                min={1024}
-                max={65535}
+                type="text"
+                inputMode="url"
+                autoCapitalize="none"
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={2048}
+                disabled={opening}
                 value={portInput}
-                onChange={(e) => setPortInput(e.target.value)}
-                placeholder="5173"
-                aria-label="Localhost port"
+                onChange={(e) => { edited.current = true; setPortInput(e.target.value); setError(null); }}
+                placeholder="5173 or localhost URL"
+                aria-label="Localhost port or address"
                 data-testid="preview-port-input"
                 className="h-11 min-w-0 flex-1 bg-transparent pl-1 text-ui text-foreground outline-none"
               />
@@ -204,7 +218,7 @@ export function PagePreviewSheet({
                 key={port}
                 type="button"
                 onClick={() => openPort(port)}
-                className="pressable shrink-0 rounded-full bg-surface-2 px-3 py-1.5 text-meta font-medium text-foreground active:bg-surface-3"
+                className="pressable min-h-11 shrink-0 rounded-full bg-surface-2 px-3 py-1.5 text-meta font-medium text-foreground active:bg-surface-3"
               >
                 :{port}
               </button>

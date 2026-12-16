@@ -177,9 +177,32 @@ pub fn slim_thinking_signatures(message: &mut Value) -> bool {
 pub fn slim_entry(entry: &mut Value) {
     let kind = entry.get("type").and_then(Value::as_str);
     if kind == Some("model_usage") {
-        // `branch-view.ts` reads only tree linkage + `activeLeafId` on `model_usage`.
+        // An offered next reply is UI, not transcript text. Never forward the
+        // prediction prompt or unrelated side requests. The client checks
+        // the active leaf and the last assistant ID against its branch.
+        // Earlier omp versions journalled successful replies without `offered`.
+        let prediction = (entry.get("purpose").and_then(Value::as_str)
+            == Some("composer-prediction")
+            && entry.get("stopReason").and_then(Value::as_str) == Some("stop")
+            && entry
+                .get("activeLeafId")
+                .is_none_or(|id| id.as_str().is_some_and(|id| !id.is_empty()))
+            && entry
+                .pointer("/completion/offered")
+                .is_none_or(|offered| offered == true))
+        .then(|| {
+            entry
+                .pointer("/completion/reply")
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty() && text.len() <= 4000)
+                .map(str::to_owned)
+        })
+        .flatten();
         if let Some(obj) = entry.as_object_mut() {
             obj.retain(|k, _| matches!(k.as_str(), "type" | "id" | "parentId" | "activeLeafId"));
+            if let Some(text) = prediction {
+                obj.insert("composerPrediction".into(), Value::String(text));
+            }
         }
         return;
     }
@@ -250,6 +273,52 @@ pub fn slim_state(reply: &mut Value) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn composer_prediction_exports_only_a_bounded_successful_offer() {
+        let offer = json!({"type":"model_usage","id":"id","parentId":"reply",
+            "purpose":"composer-prediction","stopReason":"stop","provider":"local",
+            "completion":{"reply":"Show me the diff","prompt":"not for the phone","offered":true}});
+        for key in ["offered", "legacy"] {
+            let mut item = offer.clone();
+            if key == "legacy" {
+                item["completion"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("offered");
+            }
+            slim_entry(&mut item);
+            assert_eq!(
+                item,
+                json!({"type":"model_usage","id":"id","parentId":"reply","composerPrediction":"Show me the diff"})
+            );
+        }
+        for (pointer, value) in [
+            ("/purpose", json!("precise-prediction")),
+            ("/stopReason", json!("aborted")),
+            ("/completion/offered", json!(false)),
+            ("/completion/offered", json!("true")),
+            ("/completion/reply", json!("x".repeat(4001))),
+            ("/completion/reply", json!({"data":"bogus"})),
+        ] {
+            let mut item = offer.clone();
+            *item.pointer_mut(pointer).unwrap() = value;
+            slim_entry(&mut item);
+            assert_eq!(
+                item,
+                json!({"type":"model_usage","id":"id","parentId":"reply"})
+            );
+        }
+        for marker in [json!(null), json!(false), json!("")] {
+            let mut item = offer.clone();
+            item["activeLeafId"] = marker.clone();
+            slim_entry(&mut item);
+            assert_eq!(
+                item,
+                json!({"type":"model_usage","id":"id","parentId":"reply","activeLeafId":marker})
+            );
+        }
+    }
 
     #[test]
     fn a_tool_results_trace_is_dropped_and_its_output_is_kept() {

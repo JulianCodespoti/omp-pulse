@@ -22,6 +22,7 @@ const code = await bundleDomFixture(`
   } from ${JSON.stringify(resolve(root, 'web/src/runtime/extension-feedback.ts'))};
 
   const drawerChanges = [];
+  const reader={current:null};
   let setFeedbackState, setCompactPhase;
   function App() {
     const [leftOpen, setLeftOpen] = useState(false);
@@ -52,17 +53,12 @@ const code = await bundleDomFixture(`
         keepMounted: true,
       }, h('p', null, 'workspace')),
       h(ExtensionFeedback, {
-        feedback,
-        placement: 'aboveEditor',
+        feedback, reader,
         onDismissNotice: (id) => setFeedback((cur) => dismissExtensionNotice(cur, id)),
         onDismissStatus: (key) => setFeedback((cur) => dismissExtensionStatus(cur, key)),
         onDismissWidget: (key) => setFeedback((cur) => dismissExtensionWidget(cur, key)),
       }),
-      h(ExtensionFeedback, {
-        feedback,
-        placement: 'belowEditor',
-        onDismissWidget: (key) => setFeedback((cur) => dismissExtensionWidget(cur, key)),
-      }),
+      h('button', {id:'open-reader', onClick:()=>reader.current.open()}),
       h(CompactPill, {
         phase: phase === hiddenPhase ? null : phase,
         offer: null,
@@ -188,18 +184,16 @@ test('extension/hook notices, statuses, and widgets can be dismissed and stay di
   const widgetFrame = { type: 'extension_ui_request', id: 'w-1', method: 'setWidget', widgetKey: 'Hook summary', widgetLines: ['line 1'], widgetPlacement: 'belowEditor' };
 
   await act(() => {
-    f.receiveFeedback(infoNotice, 1000);
     f.receiveFeedback(warnNotice, 1000);
+    f.receiveFeedback(infoNotice, 1000);
     f.receiveFeedback(statusFrame, 1000);
     f.receiveFeedback(widgetFrame, 1000);
   });
 
   assert.match(w.document.body.textContent, /subagent-spawn-log: EACCES/);
-  assert.match(w.document.body.textContent, /Lint hook: 2 warnings/);
-  assert.match(w.document.body.textContent, /Hook summary/);
-
-  // Dismiss warning notice, status, and widget explicitly.
-  await act(() => w.document.querySelector('[data-testid="extension-feedback-aboveEditor"] [aria-label="Dismiss"]').click());
+  assert.doesNotMatch(w.document.body.textContent, /Hook loaded|Lint hook|Hook summary/);
+  assert.equal(w.document.querySelectorAll('[data-testid="extension-notice"]').length, 1);
+  await act(() => w.document.querySelector('[data-testid="extension-notice"] [aria-label="Dismiss notice"]').click());
   assert.doesNotMatch(w.document.body.textContent, /subagent-spawn-log: EACCES/);
 
   // Info notice now surfaces; auto-expiry clears quiet info notices after their TTL.
@@ -207,6 +201,9 @@ test('extension/hook notices, statuses, and widgets can be dismissed and stay di
   await act(() => f.expireFeedback(10_000));
   assert.doesNotMatch(w.document.body.textContent, /Hook loaded/);
 
+  await act(() => w.document.getElementById('open-reader').click());
+  assert.match(w.document.body.textContent, /Lint hook: 2 warnings/);
+  assert.match(w.document.body.textContent, /Hook summary/);
   await act(() => w.document.querySelector('[aria-label="Dismiss status lint"]').click());
   assert.doesNotMatch(w.document.body.textContent, /Lint hook: 2 warnings/);
 
@@ -217,7 +214,8 @@ test('extension/hook notices, statuses, and widgets can be dismissed and stay di
   await act(() => {
     f.receiveFeedback({ type: 'extension_ui_snapshot', requests: [infoNotice, warnNotice, statusFrame, widgetFrame] }, 11_000);
   });
-  assert.equal(w.document.querySelector('[aria-label="Extension feedback"]'), null);
+  assert.match(w.document.querySelector('[data-testid="extension-sheet"]').textContent, /No extension updates/);
+  assert.equal(w.document.querySelector('[data-testid="extension-notice"]'), null);
 
   // A genuinely changed status text or widget body with the same key DOES appear again.
   await act(() => {

@@ -111,7 +111,7 @@ function formatDayLabel(
  * INVARIANT: prose, provider errors and timeline furniture never disappear into a run.
  */
 export function isRunMessage(message: UiMessage): boolean {
-  return message.role === "assistant" && message.customType === undefined && !message.errorMessage && !message.parts.some((part) => part.kind === "text");
+  return message.role === "assistant" && message.customType === undefined && !message.errorMessage && message.stopReason !== "error" && !message.parts.some((part) => part.kind === "text");
 }
 
 /**
@@ -198,7 +198,7 @@ export function buildTimeline(
       ? atIndex : previous.find((item) => item.kind === kind && item.key === key);
     const next = kind === "run" ? nextShown(end) : undefined;
     // A retry that follows is the agent going on, not the turn ending here.
-    const continued = !!next && next.role === "assistant" && (!!next.retry || !next.errorMessage && next.stopReason !== "aborted");
+    const continued = !!next && next.role === "assistant" && (!!next.retry || !next.errorMessage && next.stopReason !== "aborted" && next.stopReason !== "error");
     // The reply that continued the run names the screenshots it relied on.
     const reply = continued && next && !next.retry ? next.text : "";
     // Only a run that swallowed a hidden step pays for a filtered copy.
@@ -239,7 +239,7 @@ export function buildTimeline(
         const entry = messages[j]!;
         if (entry.role !== "assistant" || isHiddenStep(entry)) continue;
         lastAssistant = j;
-        if (entry.text.trim() && !entry.errorMessage) editReply = j;
+        if (entry.text.trim() && !entry.errorMessage && entry.stopReason !== "error") editReply = j;
         // Same rule as messages.ts landedEdits; a value import would break the plain-node tests that load this file.
         if (entry.parts.some((part) => part.kind === "tool" && part.state !== "running" && !!part.edits?.some((edit) => !edit.error)
           && (part.state !== "error" || !!part.edits?.some((edit) => edit.error)))) edited = true;
@@ -291,7 +291,7 @@ export function buildTimeline(
         end++;
       }
       const after = nextShown(end);
-      if (after?.role === "assistant" && !after.errorMessage) recovered = true;
+      if (after?.role === "assistant" && !after.errorMessage && after.stopReason !== "error") recovered = true;
       emit({ kind: "retry", key: `retry:${message.id}`, messages: attempts, recovered });
       i = end - 1;
       continue;

@@ -40,6 +40,7 @@ mod bootstrap;
 mod control;
 mod desktop;
 mod dialog;
+mod director;
 mod export;
 mod files;
 mod history;
@@ -711,6 +712,12 @@ pub fn router(state: Arc<AppState>) -> Router {
                 .layer(DefaultBodyLimit::max(MAX_BASE64_JSON_BODY)),
         )
         .route("/transcribe/warm", post(transcribe_warm))
+        .route(
+            "/director/session",
+            get(director::get_session).post(director::ensure_session),
+        )
+        .route("/director/reset", post(director::reset_session))
+        .route("/director/fleet", get(director::fleet))
         .route(
             "/prompt",
             post(prompt)

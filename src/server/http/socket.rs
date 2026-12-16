@@ -2,6 +2,7 @@
 //! socket.
 
 use super::*;
+use crate::server::ws::checkpoint::Snapshot;
 use crate::{
     server::assets, server::ws::ClientCaps, sessions::index, sessions::jsonl, types::Config,
 };
@@ -66,7 +67,13 @@ fn raw_deflate(data: &[u8]) -> Vec<u8> {
 /// client's first poll revalidate, and the ~51 KB command list is
 /// deliberately omitted (a live child broadcasts it itself; a client that
 /// needs it can still fetch /api/commands).
-fn bundle_frame(state: &Arc<AppState>, session: &str, history_limit: usize) -> String {
+fn bundle_frame(
+    state: &Arc<AppState>,
+    session: &str,
+    history_limit: usize,
+    snapshot: Option<Snapshot>,
+    lean: bool,
+) -> String {
     let mut history = json!({ "entries": [], "endOffset": 0, "fileSize": 0, "nextBefore": null });
     let path = FsPath::new(session);
     if path.is_file() {
@@ -104,6 +111,7 @@ fn bundle_frame(state: &Arc<AppState>, session: &str, history_limit: usize) -> S
     let turn = turn_state(state, session);
     json!({
         "type": "bundle",
+        "live": snapshot.and_then(|cut| cut.wire(&turn.authority, lean)),
         "history": history,
         "state": state_json,
         "etag": index::current_etag(),
@@ -360,10 +368,14 @@ fn attach_viewer(
     state: &AppState,
     session: &str,
     caps: ClientCaps,
-) -> (crate::server::ws::ClientId, crate::server::ws::ClientRx) {
+) -> (
+    crate::server::ws::ClientId,
+    crate::server::ws::ClientRx,
+    Option<Snapshot>,
+) {
     let attached = {
         let _viewers = SESSION_VIEWERS.lock().unwrap_or_else(|p| p.into_inner());
-        state.hub.attach(session.to_owned(), caps)
+        state.hub.attach_with_checkpoint(session.to_owned(), caps)
     };
     // INVARIANT: outside the lock is safe because the attach above is
     // visible to any detach that runs after it, so no later `unwatch` can
@@ -389,7 +401,7 @@ async fn handle_ws(
     context: AuthContext,
     history_limit: usize,
 ) {
-    let (client_id, mut hub_rx) = attach_viewer(&state, &session, caps);
+    let (client_id, mut hub_rx, snapshot) = attach_viewer(&state, &session, caps);
     // Capture before the first await: subsequent live frames queue behind this
     // authoritative replay rather than a slow history bundle's newer snapshot.
     let feedback = crate::omp::desktop::feedback_snapshot(&session)
@@ -423,7 +435,8 @@ async fn handle_ws(
         // worker-holding read as a history page (see `off_runtime`).
         let built = {
             let (state, session) = (Arc::clone(&state), session.clone());
-            off_runtime(move || bundle_frame(&state, &session, history_limit)).await
+            off_runtime(move || bundle_frame(&state, &session, history_limit, snapshot, caps.lean))
+                .await
         };
         let delivered = match built {
             Some(frame) => {

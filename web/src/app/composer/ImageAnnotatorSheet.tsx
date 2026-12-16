@@ -289,7 +289,7 @@ export function ImageAnnotatorSheet({
       <div className="flex flex-col gap-3 pb-2">
         {/* Toolbar: pen/arrow + 4 ink colours + undo/clear */}
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1 rounded-full bg-surface-2 p-1">
+          <div className="flex items-center gap-1 rounded-full border border-border-subtle bg-surface-2 p-1">
             <button
               type="button"
               aria-pressed={tool === "pen"}
@@ -300,7 +300,7 @@ export function ImageAnnotatorSheet({
                 setTool("pen");
               }}
               className={cn(
-                "flex h-8 items-center gap-1.5 rounded-full px-3 text-meta font-medium transition-colors",
+                "relative flex h-9 items-center gap-1.5 rounded-full px-3.5 text-meta font-medium transition-colors after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']",
                 tool === "pen"
                   ? "bg-primary text-primary-foreground"
                   : "text-muted-foreground active:bg-surface-3",
@@ -319,7 +319,7 @@ export function ImageAnnotatorSheet({
                 setTool("arrow");
               }}
               className={cn(
-                "flex h-8 items-center gap-1.5 rounded-full px-3 text-meta font-medium transition-colors",
+                "relative flex h-9 items-center gap-1.5 rounded-full px-3.5 text-meta font-medium transition-colors after:absolute after:-inset-y-1 after:inset-x-0 after:content-['']",
                 tool === "arrow"
                   ? "bg-primary text-primary-foreground"
                   : "text-muted-foreground active:bg-surface-3",
@@ -345,8 +345,8 @@ export function ImageAnnotatorSheet({
                     setColor(swatch.value);
                   }}
                   className={cn(
-                    "grid size-8 place-items-center rounded-full border transition-transform active:scale-95",
-                    selected ? "border-foreground ring-2 ring-ring" : "border-hairline",
+                    "relative grid size-9 place-items-center rounded-full border transition-transform after:absolute after:-inset-1 after:content-[''] active:scale-95",
+                    selected ? "border-foreground ring-2 ring-ring" : "border-border-subtle",
                   )}
                 >
                   <span

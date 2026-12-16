@@ -118,3 +118,9 @@ test('a cost cap stop tells the user where to raise it, with or without the type
   }
   assert.match(w.receipt('cost_cap'), /Raise the cap.*Session settings/i);
 });
+
+test('nested provider JSON and HTML bodies surface the provider message instead of a generic failure', () => {
+  assert.equal(h('429 {"type":"error","error":{"type":"rate_limit_error","message":"Rate limit exceeded"}}'), 'Rate limit exceeded.');
+  assert.equal(h('{"type":"error","error":{"message":"Model not found"}}'), 'Model not found.');
+  assert.equal(h('502 <html><body>Bad Gateway</body></html>'), 'The provider sent back an error page.');
+});

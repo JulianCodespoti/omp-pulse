@@ -101,9 +101,11 @@ function Welcome({
 }): JSX.Element {
   const supported = state?.supported === true;
   const download = !resuming && state && state.downloadBytes > 0 ? formatDownloadSize(state.downloadBytes) : null;
-  // Only the stopped-phone screen offers computers the phone already knows;
-  // a first run has nothing to continue.
-  const saved = resuming ? (state?.computers ?? []) : [];
+  // Show saved computers on the stopped-phone screen, or whenever more than one
+  // computer is already paired so a failed machine never traps a multi-machine
+  // user who hasn't installed phone mode.
+  const computers = state?.computers ?? [];
+  const saved = resuming || computers.length > 1 ? computers : [];
   return (
     <>
       <div className="flex flex-col gap-5">

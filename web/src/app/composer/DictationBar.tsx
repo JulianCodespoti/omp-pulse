@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUpIcon, CheckIcon, XIcon } from "lucide-react";
+import { CheckIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -76,26 +76,15 @@ function Waveform({ level }: { level: number }) {
   );
 }
 
-/**
- * Recording owns the composer's toolbar row so the state cannot be missed and
- * the three ways out are one tap each: throw it away (X), put the words in the
- * draft (check), or put them in and send (arrow). The text field above stays
- * visible and editable.
- */
-export function DictationBar({ dictation, onInsert, onInsertAndSend, sendDisabled = false }: {
-  dictation: UseDictationReturn;
-  onInsert: () => void;
-  onInsertAndSend: () => void;
-  sendDisabled?: boolean;
-}) {
-  const { status, elapsedMs, remainingMs, level, interimText } = dictation;
+/** The tick finishes a draft. Nothing in this bar is a submit control. */
+export function DictationBar({ dictation }: { dictation: UseDictationReturn }) {
+  const { status, elapsedMs, remainingMs, level } = dictation;
   const recording = status === "recording";
-  const nearLimit = recording && remainingMs > 0 && remainingMs <= 15_000;
-  const totalMs = elapsedMs + remainingMs;
-  const progress = totalMs > 0 ? elapsedMs / totalMs : 0;
+  const nearLimit = remainingMs !== null && remainingMs > 0 && remainingMs <= 15_000;
   return (
     <div className="flex min-h-11 items-center gap-1" data-testid="dictation-bar">
       <Button
+        type="button"
         variant="ghost"
         size="icon"
         // While transcribing the X stops the upload; the recording is kept for Retry.
@@ -117,20 +106,15 @@ export function DictationBar({ dictation, onInsert, onInsertAndSend, sendDisable
       >
         {recording ? (
           <>
-            {interimText ? (
-              <span
-                className="min-w-0 flex-1 truncate text-ui text-foreground/90"
-                data-testid="dictation-interim"
-              >
-                {interimText}
-              </span>
-            ) : (
-              <Waveform level={level} />
-            )}
-            <DictationProgressRing progress={progress} nearLimit={nearLimit} />
+            {dictation.elsewhere ? (
+              <span className="min-w-0 flex-1 truncate text-meta">Dictating for another chat</span>
+            ) : <Waveform level={level} />}
+            {remainingMs !== null ? (
+              <DictationProgressRing progress={elapsedMs / (elapsedMs + remainingMs)} nearLimit={nearLimit} />
+            ) : null}
             <span className="shrink-0"><span className="sr-only">Recording </span>{formatElapsed(elapsedMs)}</span>
             {nearLimit ? (
-              <span className="shrink-0 text-meta text-warning">{Math.ceil(remainingMs / 1000)}s left</span>
+              <span className="shrink-0 text-meta text-warning max-[360px]:sr-only">{Math.ceil(remainingMs / 1000)}s left</span>
             ) : null}
           </>
         ) : (
@@ -143,33 +127,19 @@ export function DictationBar({ dictation, onInsert, onInsertAndSend, sendDisable
         )}
       </div>
       {recording ? (
-        <>
-          <Button
-            variant="secondary"
-            size="icon"
-            aria-label="Insert transcript"
-            data-testid="dictation-insert"
-            onClick={() => {
-              haptic("light");
-              onInsert();
-            }}
-          >
-            <CheckIcon aria-hidden />
-          </Button>
-          <Button
-            variant="primary"
-            size="icon"
-            aria-label="Finish dictation and send"
-            data-testid="dictation-send"
-            disabled={sendDisabled}
-            onClick={() => {
-              haptic("success");
-              onInsertAndSend();
-            }}
-          >
-            <ArrowUpIcon aria-hidden />
-          </Button>
-        </>
+        <Button
+          type="button"
+          variant="primary"
+          size="md"
+          aria-label="Finish dictation and insert into draft"
+          data-testid="dictation-insert"
+          onClick={() => {
+            haptic("light");
+            dictation.stop();
+          }}
+        >
+          <CheckIcon aria-hidden />Done
+        </Button>
       ) : null}
     </div>
   );

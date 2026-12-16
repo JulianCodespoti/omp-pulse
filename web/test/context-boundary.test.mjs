@@ -5,13 +5,38 @@ import { bundleDomFixture, createDomFixture, root } from './support/react-dom.mj
 
 const code = await bundleDomFixture(`
  import {newestCompactionBoundary} from ${JSON.stringify(resolve(root,'web/src/domain/messages.ts'))};
- import {createOmpStore,selectContextPercent,selectContextTokens} from ${JSON.stringify(resolve(root,'web/src/runtime/omp-store.ts'))};
+ import {parseSessionModel,createOmpStore,selectContextPercent,selectContextTokens} from ${JSON.stringify(resolve(root,'web/src/runtime/omp-store.ts'))};
  import {rowUsage} from ${JSON.stringify(resolve(root,'web/src/app/sessions/RowUsage.tsx'))};
- window.fixture={newestCompactionBoundary,createOmpStore,selectContextPercent,selectContextTokens,rowUsage};
+ window.fixture={newestCompactionBoundary,parseSessionModel,createOmpStore,selectContextPercent,selectContextTokens,rowUsage};
 `);
 const at=Date.parse('2026-10-25T10:00:00Z');
 const compact=(id,stamp,tokensAfter)=>({type:'compaction',id,timestamp:new Date(stamp).toISOString(),tokensBefore:99000,...(tokensAfter!==undefined?{tokensAfter}:{})});
 function fixture(t){const dom=createDomFixture(code);t.after(()=>{assert.deepEqual(dom.blocked,[]);dom.close()});return dom.window.fixture;}
+
+test('a session limit beats catalogue capacity without contaminating another chat',t=>{
+ const f=fixture(t),store=f.createOmpStore();
+ const patch=(contextUsage)=>f.parseSessionModel({model:{id:'limited',contextWindow:1000000},contextUsage});
+ const read=()=>f.selectContextTokens(store.getState());
+ const update=(contextUsage,source='live')=>store.getState().setSessionModel(patch(contextUsage),source);
+ const snapshot={tokens:68123,contextWindow:200000,percent:34};
+ store.getState().beginSession('/synthetic/a');
+ update(snapshot);
+ const current=store.getState().sessionModel;
+ update(snapshot);
+ assert.equal(store.getState().sessionModel,current);
+ update({tokens:1,contextWindow:100,percent:1},'file');
+ assert.deepEqual({...read()},{used:68123,window:200000});
+ update({percent:34});
+ assert.deepEqual({...read()},{used:340000,window:1000000},'a new percent-only sample retires the old count');
+ update({tokens:0,contextWindow:200000});
+ assert.deepEqual({...read()},{used:0,window:200000});
+ store.getState().setContextBoundary({entryId:'compact',at});
+ update(snapshot);
+ assert.equal(read(),undefined,'a pre-compaction read cannot leak the old count');
+ store.getState().beginSession('/synthetic/b');
+ store.getState().setSessionModel({model:'limited',ctxPercent:20});
+ assert.deepEqual({...read()},{used:200000,window:1000000});
+});
 
 test('compaction boundary uses only reduced reported context and rejects older pages',t=>{
  const f=fixture(t),current=f.newestCompactionBoundary([compact('old',at-1000,500),compact('current',at,0)],0);

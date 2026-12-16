@@ -24,9 +24,12 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import type { ReplyOffer } from "../../domain/reply-offer";
 import type { AgentDiscussionReference } from "../../domain/agent-discussion";
 import {
   appendAgentDraftReference,
+  excerptReference,
+  type DraftReference,
   removeAgentDraftReference,
   replaceAgentDraftPrefix,
   validAgentDraftProjection,
@@ -40,12 +43,12 @@ import {
   type PromptDelivery,
   type SendMode,
 } from "../../domain/send-mode";
+import { prefersReducedMotion } from "@/platform/appearance";
 import { COMPOSER_CARD_CLASS } from "./composer-card";
 import { ContextChip, ModelChip } from "./ComposerChips";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { DropdownMenu, DropdownMenuChoice, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HighlightedPromptInput } from "./HighlightedPromptInput";
-import type { OmpStoreApi } from "../../runtime/omp-store";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -91,14 +94,16 @@ import {
   restoredDraftText,
   seedDraft,
   useDraft,
+  useDraftPosition
 } from "./use-draft";
 import { VoiceButton } from "./VoiceButton";
-import { composerAction, findCatalogueCommand, leadsWithCommand } from "../../domain/composer-route";
+import { saveVoiceRecovery, VoiceRecovery } from "./VoiceRecovery";
+import { dictatedText, type TranscriptQuality } from "../../domain/voice-intent";
+import { composerAction, findCatalogueCommand, leadsWithCommand, voiceReviewReason } from "../../domain/composer-route";
 import { applyMention, mentionAtCaret, type MentionEntry } from "../../domain/file-mention";
 import { stepPromptHistory } from "../../domain/prompt-history";
-import { createEditStash } from "../../domain/turn-redo";
 import { HistorySheet } from "./HistorySheet";
-import { MentionPicker, useMentionEntries } from "./MentionPicker";
+import { MentionPicker, useProjectFiles } from "./MentionPicker";
 import { readPromptHistory, recordPromptHistory } from "./prompt-history-store";
 import { usePromptKeywords } from "../../runtime/prompt-config";
 import { applyModelMention, modelMentionAtCaret, type ModelMentionEntry } from "../../domain/model-mention";
@@ -107,16 +112,14 @@ import { insertSkill } from "../../domain/skill-insertion";
 import { SkillPicker } from "./SkillPicker";
 import { ImageAnnotatorSheet } from "./ImageAnnotatorSheet";
 
-const COMPACT_COMMAND_ERROR = "Remove the agent reference or edit the full draft before running a command.";
+const COMPACT_COMMAND_ERROR = "Remove the reference or edit the full draft before running a command.";
 
 export type ComposerDraftActions = {
+  insertBrief: (sessionPath: string, text: string) => string | null;
+  quote: (sessionPath: string, text: string, source: "reply" | "change") => string | null;
   prepareAgentResponse: (sessionPath: string, context: AgentDiscussionReference) => string | null;
   /** Put a prompt back for editing, ahead of any draft. Never sends. Returns a problem or null. */
   placeForEdit: (sessionPath: string, text: string) => string | null;
-  /** Edit chip: stash the draft and show the message in its place. Never sends. Returns a problem or null. */
-  beginEdit: (sessionPath: string, text: string) => string | null;
-  /** Edit chip ×: put the stashed draft back, text and agent references. */
-  cancelEdit: (sessionPath: string) => void;
 };
 
 /**
@@ -140,6 +143,9 @@ export interface ComposerProps {
   draftActionsRef?: Ref<ComposerDraftActions>;
   sessionPath: string | null;
   agent?: AgentComposerMode;
+  /** Simplified ChatGPT SimpleDotComposer presentation for the Director room. */
+  directorMode?: boolean;
+  replyOffer?: ReplyOffer | null;
   extensionDraft?: ExtensionEditorDraft | null;
   onConsumeExtensionDraft?: (id: string) => void;
   busy: boolean;
@@ -179,20 +185,12 @@ export interface ComposerProps {
   onSlashOpenChange?: (open: boolean) => void;
   /** Opens the model picker (the queue stack's "choose a model" recovery). */
   onOpenModelPicker?: () => void;
-  /** Feeds the model and thinking chips; without it the card has no chips. */
-  store?: OmpStoreApi;
-  /** The listing row's model, until the session state names one. */
-  fallbackModel?: string | null;
   /** Context window fill (0-100) for the ring; null or absent hides it. */
   contextPercent?: number | null;
-  /** Opens the session's usage and settings (the ring's tap). */
-  onOpenUsage?: () => void;
-  /** After the chip's model switch is accepted, so the transcript can show it. */
-  onModelChanged?: () => void;
   /** Banners that sit on the composer (interruption, a waiting question, extension notices). They float with it, so it never covers them. */
   above?: ReactNode;
-  /** Surfaces anchored beneath the composer card (e.g. `belowEditor` extension widgets), measured inside `--composer-height`. */
-  below?: ReactNode;
+  /** Session-specific actions inside the + menu, not beneath the input. */
+  menuActions?: ReactNode;
   /** With a controller the composer hosts the queue stack above its card. */
   controller?: OmpSessionController;
   /** Durable sends for this session that have no transcript bubble. */
@@ -203,10 +201,10 @@ export interface ComposerProps {
   sendBlockedReason?: string | null;
 }
 
-/** What a dictation stop asked for, captured when the button was pressed. */
-type VoiceIntent = { send: boolean; path: string | null; namespace: string };
-/** The live composer of each open chat, so a late transcript reaches its own chat's editor. */
-const dictationTargets = new Map<string, (words: string) => void>();
+// A screen can be replaced while the microphone stays open. Only a mounted
+// editor for the original path may merge the final result into a live draft.
+type InsertVoice = (words: string, quality: TranscriptQuality, prefix?: string) => void;
+const dictationTargets = new Map<string, InsertVoice>();
 
 const MAX_TEXT_FILE_BYTES = 256 * 1024;
 const TEXT_FILE_EXTS = new Set([
@@ -248,6 +246,8 @@ export function Composer({
   draftActionsRef,
   sessionPath: sessionPathProp,
   agent,
+  directorMode = false,
+  replyOffer = null,
   extensionDraft = null,
   onConsumeExtensionDraft,
   busy,
@@ -267,13 +267,9 @@ export function Composer({
   onOpenPicker,
   onSlashOpenChange,
   onOpenModelPicker,
-  store,
-  fallbackModel,
   contextPercent,
-  onOpenUsage,
-  onModelChanged,
   above,
-  below,
+  menuActions,
   controller,
   pendingSends = [],
   stopping = false,
@@ -282,9 +278,9 @@ export function Composer({
   // `sessionPath` is the draft identity throughout; `apiPath` is the session
   // the daemon calls (files, history, models) are made against. They differ
   // only for an agent, whose draft must not share the main chat's slot.
-  const sessionPath = agent?.draftKey ?? sessionPathProp;
+  const sessionPath = agent?.draftKey ?? sessionPathProp ?? (directorMode ? "__director__" : null);
   const apiPath = sessionPathProp;
-  const { text, setText, clearDraft, draftPath, flush: flushDraft, restoreText, remapReferences } = useDraft(sessionPath);
+  const { text, setText, clearDraft, draftPath, flush: flushDraft, restoreText, remapReferences, storageError } = useDraft(sessionPath);
   const promptKeywords = usePromptKeywords(apiPath);
   const persistenceNamespaceRef = useRef(getDraftNamespace());
   const draftRevision = useRef(0);
@@ -368,7 +364,6 @@ export function Composer({
   const fileRef = useRef<HTMLInputElement | null>(null);
   const cameraRef = useRef<HTMLInputElement | null>(null);
   const prewarmLastRef = useRef(0);
-  const editStash = useRef(createEditStash<{ text: string; projection: AgentDraftProjection | null }>());
   const [slashDismissed, setSlashDismissed] = useState(false);
   const handleSlashClose = useCallback(() => setSlashDismissed(true), []);
   // Where the caret is, for the `@` file picker; null while the field is blurred.
@@ -391,6 +386,7 @@ export function Composer({
   const skillTarget = useRef<{ node: HTMLTextAreaElement; text: string; caret: number; revision: number; path: string | null; namespace: string } | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
   const getEditor = useCallback(() => composerRef.current?.querySelector<HTMLTextAreaElement>('textarea[name="message"]') ?? null, []);
+  useDraftPosition(sessionPath, draftPath === sessionPath, getEditor);
   const getReferenceEditor = useCallback(() => sessionPathRef.current === sessionPath
     && getDraftNamespace() === persistenceNamespaceRef.current ? getEditor() : null,
     [getEditor, sessionPath]);
@@ -429,52 +425,18 @@ export function Composer({
     refreshProjection((version) => version + 1);
     if (getAttachmentOwner().getSnapshot().error === COMPACT_COMMAND_ERROR) setInlineError(null);
   }, [currentProjection, getAttachmentOwner, preserveSelection, setInlineError]);
-  useImperativeHandle(draftActionsRef, () => ({
-    prepareAgentResponse(target, context) {
-      if (!target || target !== sessionPathRef.current || getDraftNamespace() !== persistenceNamespaceRef.current || !context.text || !context.identity) return "The main session changed. Reopen this agent and try again.";
-      const current = textRef.current;
-      // Appending context to a `/` or `!` command would change the command's
-      // arguments (or add a shell line) and could execute it through the
-      // ordinary Send boundary.
-      if (leadsWithCommand(current)) return "Your draft starts with a command. Finish or clear it before discussing this agent.";
-      if (current.includes(context.identity)) return null;
-      const next = appendAgentDraftReference(currentProjection(), current, getDraftNamespace(), target, context);
-      preserveSelection(next.text);
-      setDraftText(next.text, next);
-      return null;
-    },
-    placeForEdit(target, payload) {
-      if (target !== sessionPathRef.current || getDraftNamespace() !== persistenceNamespaceRef.current) return "The conversation changed. Open it again to edit this message.";
-      const node = getEditor();
-      if (node) setVisibleDraftText(node.value);
-      const next = restoredDraftText(payload, textRef.current);
-      setDraftText(next);
-      requestAnimationFrame(() => {
-        if (!node?.isConnected || node.value !== next || target !== sessionPathRef.current) return;
-        node.focus();
-        node.setSelectionRange(payload.length, payload.length);
-      });
-      return null;
-    },
-    beginEdit(target, payload) {
-      if (target !== sessionPathRef.current || getDraftNamespace() !== persistenceNamespaceRef.current) return "The conversation changed. Open it again to edit this message.";
-      const node = getEditor();
-      if (node) setVisibleDraftText(node.value);
-      editStash.current.hold(target, { text: textRef.current, projection: currentProjection() });
-      setDraftText(payload);
-      requestAnimationFrame(() => {
-        if (!node?.isConnected || node.value !== payload || target !== sessionPathRef.current) return;
-        node.focus();
-        node.setSelectionRange(payload.length, payload.length);
-      });
-      return null;
-    },
-    cancelEdit(target) {
-      const saved = editStash.current.take(target);
-      if (!saved || target !== sessionPathRef.current || getDraftNamespace() !== persistenceNamespaceRef.current) return;
-      setDraftText(saved.text, saved.projection);
-    },
-  }), [currentProjection, getEditor, preserveSelection, setDraftText, setVisibleDraftText]);
+  const addReference = useCallback((target: string, context: DraftReference) => {
+    if (!target || target !== sessionPathRef.current || getDraftNamespace() !== persistenceNamespaceRef.current || !context.text || !context.identity) return "The conversation changed. Open it again and try again.";
+    const current = textRef.current;
+    const active = currentProjection();
+    // Appending a reference to `!` could turn the next line into a shell command.
+    if (leadsWithCommand(current)) return "Your draft starts with a command. Finish or clear it before adding a reference.";
+    if (context.excerpt ? active?.references.some(item => item.identity === context.identity) : current.includes(context.identity)) return null;
+    const next = appendAgentDraftReference(active, current, getDraftNamespace(), target, context);
+    preserveSelection(next.text);
+    setDraftText(next.text, next);
+    return null;
+  }, [currentProjection, preserveSelection, setDraftText]);
   useLayoutEffect(() => {
     const capture = () => {
       if (sessionPathRef.current !== sessionPath || getDraftNamespace() !== persistenceNamespaceRef.current) return;
@@ -562,7 +524,7 @@ export function Composer({
   const appendToDraft = useCallback((addition: string, separator: string, focus: boolean) => {
     const current = currentProjection();
     const cur = current?.prefix ?? textRef.current;
-    const next = !cur
+    const next = separator === " " ? dictatedText(cur, addition) : !cur
       ? addition
       : cur.endsWith(" ") || cur.endsWith("\n")
         ? cur + addition
@@ -585,6 +547,11 @@ export function Composer({
   }, [currentProjection, getEditor, setDraftText]);
 
   const [composing, setComposing] = useState(false);
+  const composingNow = useRef(false);
+  useLayoutEffect(() => {
+    composingNow.current = false;
+    setComposing(false);
+  }, [sessionPath]);
   // ChatGPT's expanded composer: a long draft can take most of the screen instead of scrolling in 10rem.
   const [expanded, setExpanded] = useState(false);
   const [overflowing, setOverflowing] = useState(false);
@@ -593,7 +560,9 @@ export function Composer({
     const node = getEditor();
     // Measured only while compact: expanded, the field is at its tallest and says nothing about the draft.
     // shortcut: re-measured on edits only, not on rotation or text-size changes; the next keystroke fixes it.
-    if (node && !expanded) setOverflowing(node.scrollHeight > node.clientHeight + 1);
+    // An empty editor never needs Expand. Measuring it during the initial
+    // commit forced layout of the new transcript as well.
+    if (node && !expanded) setOverflowing(visibleText !== "" && node.scrollHeight > node.clientHeight + 1);
   }, [expanded, getEditor, visibleText]);
   const reviewDraftId = useRef<string | null>(null);
   const extensionReady = sendAllowed && !composing && !attachmentsLoading
@@ -642,21 +611,12 @@ export function Composer({
     if (reviewDraftId.current !== extensionDraft.id) applyExtensionDraft("empty");
   }, [applyExtensionDraft, currentProjection, extensionDraft, extensionReady, flushDraft, images.length, sessionPath, setInlineError, text]);
   const mountedRef = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
   }, []);
-  useEffect(() => {
-    if (!sessionPath) return;
-    const insert = (words: string) => appendToDraft(words, " ", true);
-    dictationTargets.set(sessionPath, insert);
-    return () => {
-      if (dictationTargets.get(sessionPath) === insert) dictationTargets.delete(sessionPath);
-    };
-  }, [appendToDraft, sessionPath]);
-
   const credentialNamespace = getDraftNamespace();
   const dictationApi = useMemo(() => {
     try {
@@ -666,57 +626,113 @@ export function Composer({
     }
   }, [credentialNamespace]);
 
-  const voiceIntentRef = useRef<VoiceIntent | null>(null);
-  const handleSendRef = useRef<() => Promise<void>>(async () => { });
+  const [voiceReview, setVoiceReview] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    setVoiceReview(null);
+    if (!sessionPath) return;
+    const insert: InsertVoice = (words, quality, prefix) => {
+      if (prefix !== undefined && prefix !== textRef.current) {
+        saveVoiceRecovery(sessionPath, credentialNamespace, dictatedText(prefix, words));
+        return;
+      }
+      const message = dictatedText(currentProjection()?.prefix ?? textRef.current, words);
+      // The user may still be inspecting an image, file or another sheet.
+      // Inserting words must never steal focus or open the keyboard.
+      appendToDraft(words, " ", false);
+      setVoiceReview(voiceReviewReason(message, quality));
+    };
+    dictationTargets.set(sessionPath, insert);
+    return () => {
+      if (dictationTargets.get(sessionPath) === insert) dictationTargets.delete(sessionPath);
+    };
+  }, [appendToDraft, credentialNamespace, currentProjection, sessionPath]);
   const dictation = useDictation({
     daemonApi: dictationApi,
     scope: sessionPath,
-    onTranscribed: useCallback(
-      (words: string, origin: string | null) => {
-        const intent = voiceIntentRef.current;
-        voiceIntentRef.current = null;
-        const path = intent ? intent.path : origin;
-        const namespace = intent?.namespace ?? persistenceNamespaceRef.current;
-        if (!mountedRef.current || path !== sessionPathRef.current || namespace !== getDraftNamespace()) {
-          // The chat changed (or this composer was replaced by another chat's)
-          // while the words were transcribing: they belong to the draft they
-          // were spoken for, and are never sent elsewhere.
-          if (!path) return;
-          const live = namespace === getDraftNamespace() ? dictationTargets.get(path) : undefined;
-          if (live) live(words);
-          else seedDraft(path, restoredDraftText(words, readDraft(path, namespace)), namespace);
-          return;
-        }
-        appendToDraft(words, " ", !intent?.send);
-        // "Insert and send" uses the whole draft. Discovery may omit valid
-        // templates; only a lone slash has no invocation to submit.
-        if (intent?.send && textRef.current.trim() !== "/") {
-          void handleSendRef.current();
-        }
-      },
-      [appendToDraft],
-    ),
-    onError: () => {
-      voiceIntentRef.current = null;
+    readPrefix: () => mountedRef.current && sessionPathRef.current === sessionPath
+      ? textRef.current : readDraft(sessionPath, credentialNamespace),
+    onTranscribed: (words, path, quality, prefix) => {
+      if (!path || credentialNamespace !== getDraftNamespace()) return;
+      const live = dictationTargets.get(path);
+      if (live) { live(words, quality, prefix); return; }
+      const stored = readDraft(path, credentialNamespace);
+      const message = dictatedText(prefix ?? stored, words);
+      if ((prefix !== undefined && prefix !== stored) || !seedDraft(path, message, credentialNamespace)) {
+        saveVoiceRecovery(path, credentialNamespace, message);
+      }
     },
   });
-  const stopDictation = useCallback((send: boolean) => {
-    voiceIntentRef.current = { send, path: sessionPathRef.current, namespace: getDraftNamespace() };
-    dictation.stop();
-  }, [dictation]);
+  const interim = dictation.interimText ?? "";
+  const editorText = dictatedText(visibleText, interim);
+  const dictating = dictation.status === "requesting" || dictation.status === "recording" || dictation.status === "transcribing";
+  useImperativeHandle(draftActionsRef, () => ({
+    prepareAgentResponse: addReference,
+    quote(target, selection, source) {
+      const editor = getReferenceEditor();
+      if (!editor || composingNow.current || editor.value !== (currentProjection()?.prefix ?? textRef.current)
+        || getAttachmentOwner().getSnapshot().sending) return "Wait for the composer to finish, then try again.";
+      if (!selection.trim()) return "Select some text first.";
+      if (selection.length > 8000) return source === "change"
+        ? "This change exceeds 8,000 characters. Copy the lines you want into your draft."
+        : "Choose a shorter excerpt (up to 8,000 characters).";
+      const problem = addReference(target, excerptReference(source, selection));
+      if (!problem) {
+        window.getSelection()?.removeAllRanges();
+        editor.focus({ preventScroll: true });
+      }
+      return problem;
+    },
+    insertBrief(target, payload) {
+      // The editor can look empty while the browser uploads a recording.
+      if (dictating || dictation.canRetry) return "Finish or dismiss the chat dictation first.";
+      const node = getReferenceEditor();
+      const attachment = getAttachmentOwner().getSnapshot();
+      if (!node || target !== sessionPathRef.current || target !== draftPath || composingNow.current
+        || attachment.loading || attachment.sending || attachment.pending || attachment.cleanupPending) {
+        return "Wait for the chat composer to finish, then try again.";
+      }
+      if (!payload.trim() || leadsWithCommand(payload) || /^@/.test(payload.trimStart())) return "Start the brief with a request, not a command or mention.";
+      // Never merge private discussions with existing text, photos or hidden
+      // references. Check the IME and another tab as well as React's value.
+      if (node.value || textRef.current || readDraft(target) || currentProjection() || attachment.images.length) {
+        return "Your chat already has a draft. Finish it first or copy this brief.";
+      }
+      setDraftText(payload);
+      try { flushDraft(); }
+      catch { return "The brief is in the chat but could not be saved. Keep a copy."; }
+      return null;
+    },
+    placeForEdit(target, payload) {
+      if (target !== sessionPathRef.current || getDraftNamespace() !== persistenceNamespaceRef.current) return "The conversation changed. Open it again to edit this message.";
+      const node = getEditor();
+      if (node) setVisibleDraftText(node.value);
+      const next = restoredDraftText(payload, textRef.current);
+      setDraftText(next);
+      requestAnimationFrame(() => {
+        if (!node?.isConnected || node.value !== next || target !== sessionPathRef.current) return;
+        node.focus();
+        node.setSelectionRange(payload.length, payload.length);
+      });
+      return null;
+    },
+  }), [addReference, currentProjection, dictating, dictation.canRetry, draftPath, flushDraft, getAttachmentOwner, getEditor, getReferenceEditor, setDraftText, setVisibleDraftText]);
+  useLayoutEffect(() => {
+    const editor = getEditor();
+    if (editor && interim && document.activeElement !== editor) editor.scrollTop = editor.scrollHeight;
+  }, [getEditor, interim]);
 
   const compactCommand = !!projection && leadsWithCommand(visibleText);
   const slashVisible = isSlashListVisible(visibleText, commands);
   const showSlash =
-    slashVisible && !slashDismissed && (commands?.length ?? 0) > 0;
+    !dictating && slashVisible && !slashDismissed && (commands?.length ?? 0) > 0;
   // The `@` token at the caret. Only one popover at a time: the slash list
   // needs a bare `/word`, a mention needs whitespace before `@`, and the
   // command warning below yields to an open file list.
-  const rawMention = !showSlash && sessionPath && caret !== null && caret <= visibleText.length
+  const rawMention = !dictating && !showSlash && sessionPath && caret !== null && caret <= visibleText.length
     ? mentionAtCaret(visibleText, caret)
     : null;
   const mention = rawMention && rawMention.start !== mentionDismissed ? rawMention : null;
-  const mentionListing = useMentionEntries(dictationApi, apiPath, mention);
+  const mentionListing = useProjectFiles(dictationApi, apiPath, mention ? (mention.dir ? `${mention.dir}/${mention.leaf}` : mention.leaf) : null);
   const mentionEntries = mentionListing.entries;
   const showMention = !!mention && !!mentionEntries && mentionEntries.length > 0;
   const mentionOpen = rawMention !== null;
@@ -728,7 +744,7 @@ export function Composer({
     setMentionSelected(0);
   }, [mentionKey]);
   // An agent's model is fixed, so there is nothing to mention it into.
-  const rawModelMention = !agent && !showSlash && !rawMention && sessionPath && caret !== null && caret <= visibleText.length
+  const rawModelMention = !dictating && !agent && !showSlash && !rawMention && sessionPath && caret !== null && caret <= visibleText.length
     ? modelMentionAtCaret(visibleText, caret) : null;
   const modelMention = rawModelMention && rawModelMention.start !== modelMentionDismissed ? rawModelMention : null;
   const modelMentionEntries = useModelMentionEntries(dictationApi, apiPath, modelMention);
@@ -740,7 +756,7 @@ export function Composer({
   // Mount the palette for the warning too. `showSlash` stays false there, so
   // Enter still sends and the arrow keys are not hijacked.
   const mountSlash =
-    (showSlash || hasCommandToken(visibleText)) &&
+    !dictating && (showSlash || hasCommandToken(visibleText)) &&
     !slashDismissed &&
     !showMention &&
     !showModelMention &&
@@ -770,10 +786,6 @@ export function Composer({
       dictation.lastError !== dismissedDictationError
       ? dictation.lastError
       : null;
-  const dictating =
-    dictation.status === "requesting" ||
-    dictation.status === "recording" ||
-    dictation.status === "transcribing";
   // A failed or cancelled transcription keeps its recording: offer Retry.
   const dictationNotice =
     dictationError ?? (dictation.status === "idle" && dictation.canRetry ? "Transcription cancelled." : null);
@@ -803,11 +815,15 @@ export function Composer({
   const handleInput = useCallback(
     (e: React.ChangeEvent<HTMLTextAreaElement>) => {
       const node = e.currentTarget;
+      // The first correction accepts the visible hypothesis and ends capture.
+      // Later recogniser finals cannot overwrite the corrected words.
+      if (interim) dictation.cancel();
+      setVoiceReview(null);
       setVisibleDraftText(node.value);
       setCaret(node.selectionStart === node.selectionEnd ? node.selectionStart : null);
       setInlineError(null);
     },
-    [setVisibleDraftText, setInlineError],
+    [setVisibleDraftText, setInlineError, interim, dictation.cancel],
   );
   const handleSelect = useCallback((e: React.SyntheticEvent<HTMLTextAreaElement>) => {
     const node = e.currentTarget;
@@ -955,6 +971,7 @@ export function Composer({
         e.preventDefault();
         const pastedText = e.clipboardData?.getData("text/plain") ?? "";
         if (pastedText) {
+          if (interim) dictation.cancel();
           const field = e.currentTarget;
           const start = field.selectionStart ?? field.value.length;
           const end = field.selectionEnd ?? start;
@@ -969,7 +986,7 @@ export function Composer({
         await addFiles(files);
       }
     },
-    [addFiles, agent, setVisibleDraftText],
+    [addFiles, agent, setVisibleDraftText, interim, dictation.cancel],
   );
 
   const handleRemoveImage = useCallback((idx: number) => {
@@ -1046,20 +1063,12 @@ export function Composer({
   // While a turn runs a plain send carries the remembered Steer/Queue mode;
   // `interrupt` comes only from the long-press sheet and is never remembered.
   const handleSend = useCallback(async (interrupt = false) => {
-    if (!sendAllowed) return;
+    if (!sendAllowed || composingNow.current || dictating) return;
     const focusedEditor = getEditor();
     const restoreFocus = focusedEditor !== null && document.activeElement === focusedEditor;
     const attachmentDraft = getAttachmentOwner();
     const retry = attachmentDraft.retryCleanup();
     if (retry) { await retry; return; }
-    try {
-      if (attachmentDraft.path) await assertNoPendingEdit(attachmentDraft.path, attachmentDraft.namespace);
-    } catch (error) {
-      attachmentDraft.setError(humanizeDaemonError(error));
-      return;
-    }
-    if (!mountedRef.current || attachmentDraft.path !== sessionPathRef.current ||
-      attachmentDraft.namespace !== getDraftNamespace()) return;
     try { attachmentDraft.settleRecoveryText(); }
     catch (error) {
       attachmentDraft.setError(humanizeDaemonError(error));
@@ -1071,19 +1080,32 @@ export function Composer({
       return;
     }
     const payloadText = textRef.current;
-    if (!payloadText.trim() && !attachmentDraft.getSnapshot().images.length) return;
-    if (imagesTooLargeToSend(attachmentDraft.getSnapshot().images)) {
+    const photos = attachmentDraft.getSnapshot().images;
+    if (!payloadText.trim() && !photos.length) return;
+    if (imagesTooLargeToSend(photos)) {
       setInlineError(PAYLOAD_TOO_LARGE_COPY);
       return;
     }
     const sendPath = attachmentDraft.path;
     const namespace = attachmentDraft.namespace;
+    // Lock and snapshot the exact tap before any async storage check. Otherwise
+    // a second tap could submit the next draft, even as a shell command.
     const lease = attachmentDraft.beginSend(attachmentDraft.captureTextCleanup(
       payloadText,
       () => removeDraft(sendPath, namespace, payloadText),
       () => readDraft(sendPath, namespace),
     ));
     if (!lease) return;
+    try {
+      if (sendPath) await assertNoPendingEdit(sendPath, namespace);
+    } catch (error) {
+      lease.fail(humanizeDaemonError(error));
+      return;
+    }
+    if (composingNow.current || !mountedRef.current || sendPath !== sessionPathRef.current || namespace !== getDraftNamespace()) {
+      lease.fail("Message not sent. Check your draft before sending again.");
+      return;
+    }
     // Sending moves on from a failed dictation; its kept recording goes.
     discardDictationRetry();
     // The message is on its way: the next draft starts compact.
@@ -1111,8 +1133,7 @@ export function Composer({
         focusedEditor.focus({ preventScroll: true });
       }
     }
-  }, [busy, canQueue, currentProjection, discardDictationRetry, getAttachmentOwner, getEditor, onSend, sendAllowed, sendMode, setInlineError]);
-  handleSendRef.current = handleSend;
+  }, [busy, canQueue, currentProjection, dictating, discardDictationRetry, getAttachmentOwner, getEditor, onSend, sendAllowed, sendMode, setInlineError]);
 
   const handlePromptSubmit = useCallback(
     async (e: React.FormEvent) => {
@@ -1183,6 +1204,40 @@ export function Composer({
     preparedSelection.current = { node, start: shown.length, end: shown.length, direction: "none", text: shown };
     return true;
   }, [setDraftText]);
+
+  const linkKind = useLinkIndicator().kind;
+  const linkDown = linkKind === "unreachable" || linkKind === "offline" || linkKind === "daemon-down";
+  const [dismissedReply, setDismissedReply] = useState<ReplyOffer | null>(null);
+  const offered = replyOffer && replyOffer.sessionPath === sessionPath
+    && !(dismissedReply?.sessionPath === sessionPath && dismissedReply?.id === replyOffer.id)
+    && !agent && !busy && !stopping && !extensionDraft && !sendBlockedReason && !linkDown && !pendingSends.length && extensionReady
+    && !dictating && !dictation.canRetry && !interim && !editorText && !text && !images.length && !pendingFiles.length && !projection
+    ? replyOffer : null;
+
+  const [alternative, setAlternative] = useState<{ offer: ReplyOffer; index: number } | null>(null);
+  const replyIndex = alternative?.offer === offered ? alternative.index : 0;
+  const reply = offered?.choices[replyIndex];
+  const insertReply = useCallback((spaceInEditor = false) => {
+    // The IME and an attachment owner can change between pointerdown and
+    // click. Keep this a guarded draft edit, never an alternate send path.
+    if (!reply || !offered || !sessionPath || offered.sessionPath !== sessionPathRef.current || composingNow.current
+      || persistenceNamespaceRef.current !== getDraftNamespace()) return false;
+    const node = getEditor();
+    const attachment = getAttachmentOwner().getSnapshot();
+    if (!node || node.value !== (spaceInEditor ? " " : "") || textRef.current || currentProjection() || attachment.images.length
+      || attachment.loading || attachment.pending || attachment.sending || attachment.cleanupPending) return false;
+    try { flushDraft(); } catch { return false; }
+    if (readDraft(sessionPath)) return false;
+    setDraftText(reply);
+    preparedSelection.current = { node, start: reply.length, end: reply.length, direction: "none", text: reply };
+    setCaret(reply.length);
+    setDismissedReply(offered);
+    node.focus({ preventScroll: true });
+    try { flushDraft(); }
+    catch { setInlineError("The reply is in your draft but could not be saved. Keep a copy."); }
+    haptic("selection");
+    return true;
+  }, [reply, offered, sessionPath, getEditor, getAttachmentOwner, currentProjection, flushDraft, setDraftText, setInlineError]);
 
   const handleTextareaKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -1269,20 +1324,17 @@ export function Composer({
   const openCommands = useCallback(() => openPalette(null, "/"), []);
 
 
+  const hasExcerpt = projection?.references.some(item => item.excerpt);
   const hasContent = text.trim().length > 0 || images.length > 0;
   // An agent only ever receives a message: `!cmd` and `/btw` are the main chat's routes.
   const action = agent
     ? { label: "Send" as const, description: null }
     : composerAction(text, commands, images.length > 0 || intakePending, !!projection?.references.length);
   const sendable = hasContent || intakePending || cleanupPending;
-  // The one action slot: Send whenever there is something to send, Stop when
-  // a turn runs and the box is empty.
+  // Stop belongs to the running turn, never to the submit slot. In particular,
+  // a second tap after sending a follow-up must not abort the agent.
   const stopVisible = busy && stopAllowed;
-  const stopOnly = stopVisible && !(sendable && sendAllowed);
   const [focused, setFocused] = useState(false);
-  const linkKind = useLinkIndicator().kind;
-  const linkDown = linkKind === "unreachable" || linkKind === "offline" || linkKind === "daemon-down";
-
   // Ghost-text predictive completion powered by omp's live `predict_word` RPC.
   // The daemon short-circuits to null when no warm child is attached, so typing
   // in cold/desktop chats stays zero-cost without ever spawning a 280 MiB child.
@@ -1291,6 +1343,7 @@ export function Composer({
     setPrediction(null);
     if (
       !focused ||
+      dictating ||
       !controller ||
       agent ||
       !apiPath ||
@@ -1330,6 +1383,7 @@ export function Composer({
     agent,
     apiPath,
     linkDown,
+    dictating,
     composing,
     showMention,
     showModelMention,
@@ -1386,9 +1440,23 @@ export function Composer({
   const [stopAndSendOpen, setStopAndSendOpen] = useState(false);
   const sendPress = useLongPress(() => setStopAndSendOpen(true));
   const sendRef = useRef<HTMLButtonElement | null>(null);
-  const sendDisabled = !sendAllowed || !sendable || attachmentsLoading || intakePending
+  const sendDisabled = composing || !sendAllowed || !sendable || attachmentsLoading || intakePending
     || (!cleanupPending && blockedCommand) || sendPending;
   const formRef = useRef<HTMLFormElement | null>(null);
+  const compactHeight = useRef(0);
+  useLayoutEffect(() => {
+    const card = formRef.current;
+    if (!expanded || !card || !compactHeight.current || prefersReducedMotion()) return;
+    // Animating the editor's height ran ResizeObserver and moved the entire
+    // transcript every frame. Lay it out once and reveal from the toolbar up.
+    const growth = card.offsetHeight - compactHeight.current;
+    if (growth <= 0) return;
+    const animation = card.animate([
+      { clipPath: `inset(${growth}px 0 0 round 28px)` },
+      { clipPath: "inset(0 0 0 round 28px)" },
+    ], { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)" });
+    return () => animation.cancel();
+  }, [expanded]);
 
   // Keep --composer-clearance reflecting the real height so the toast stack
   // (fixed bottom: calc(var(--composer-clearance)+safe-area)) never paints
@@ -1466,6 +1534,16 @@ export function Composer({
             }}>Dismiss prepared text</Button>
           </div>
         </details> : null}
+        {storageError ? (
+          <Notice tone="warning" testId="draft-storage-warning" className="mb-2"
+            action={{
+              label: "Retry save", onClick: () => {
+                try { flushDraft(); } catch { /* The warning stays until the write succeeds. */ }
+              }
+            }}>
+            Draft not saved. Copy it before closing Pulse, or free up space and try again.
+          </Notice>
+        ) : null}
         {inlineError ? (
           <Notice
             tone="danger"
@@ -1481,6 +1559,10 @@ export function Composer({
           >
             {inlineError}
           </Notice>
+        ) : null}
+        {sessionPath && !dictating ? (
+          <VoiceRecovery path={sessionPath} namespace={credentialNamespace} reason={voiceReview} onDismiss={() => setVoiceReview(null)}
+            onInsert={words => appendToDraft(words, "\n\n", true)} />
         ) : null}
         {dictationNotice ? (
           <DictationNotice
@@ -1538,22 +1620,42 @@ export function Composer({
             <span>{sendBlockedReason}</span>
           </p>
         ) : null}
-        {showSendModes ? (
-          <Segmented
-            aria-label="When to send"
-            testId="send-mode"
-            options={SEND_MODE_OPTIONS}
-            value={sendMode}
-            onChange={(mode) => onSendModeChange?.(mode)}
-            // Compact 32px track; each segment's hit area still reaches 44px.
-            className="mb-1.5 h-8 w-fit [&>button]:px-4 [&>button]:after:-inset-y-1.5"
-          />
+        {showSendModes || stopVisible ? (
+          <div className="mb-1 flex min-h-11 items-center justify-between gap-2">
+            {showSendModes ? (
+              <Segmented
+                aria-label="When to send"
+                testId="send-mode"
+                options={SEND_MODE_OPTIONS}
+                value={sendMode}
+                onChange={(mode) => onSendModeChange?.(mode)}
+                className="h-8 w-40 max-w-full [&>button]:px-2"
+              />
+            ) : null}
+            {stopVisible ? (
+              <Button
+                type="button"
+                variant="ghost"
+                className="ml-auto min-h-11 shrink-0 gap-2 rounded-full px-3 text-meta font-medium"
+                aria-busy={stopping}
+                disabled={stopping}
+                data-testid="composer-stop-btn"
+                onPointerDown={(event) => event.preventDefault()}
+                onClick={onStop}
+              >
+                {stopping ? <Spinner size={14} label={null} /> : <SquareIcon aria-hidden className="size-3 fill-current" />}
+                {stopping ? "Stopping" : "Stop"}
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+        {agent ? (
+          <div className="flex min-w-0 items-center justify-between px-1">
+            <ModelChip readOnly={{ model: agent.model, level: agent.level }} sessionPath={apiPath} />
+            <ContextChip percent={contextPercent} readOnly />
+          </div>
         ) : null}
 
-        {/* ChatGPT's composer: one rounded surface, no border or ring, two rows.
-          The field on top; below it the + menu, the model chip, the context
-          ring, then mic and the round Send/Stop. Focus and a running turn
-          change nothing about the surface. */}
         <form
           ref={formRef}
           onSubmit={handlePromptSubmit}
@@ -1566,8 +1668,6 @@ export function Composer({
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
           }}
           data-testid="composer-card"
-          // `@container`: the chips drop words by the card's width in rem, so a
-          // smaller system font (which shrinks rem) keeps them.
           className={COMPOSER_CARD_CLASS}
         >
           {images.length > 0 || pendingFiles.length > 0 ? (
@@ -1591,7 +1691,7 @@ export function Composer({
             onEditFullDraft={editFullDraft}
             getEditor={getReferenceEditor}
           />
-          {action.description ? <p role="status" data-testid="composer-action" className="px-4 pt-2.5 text-meta text-muted-foreground">
+          {!dictating && action.description && !(compactCommand && hasExcerpt) ? <p role="status" data-testid="composer-action" className="px-4 pt-2.5 text-meta text-muted-foreground">
             <strong>{action.label === "Run" ? "Run command. " : action.label === "Ask" ? "Side question. " : ""}</strong>{action.description}
           </p> : null}
           {activePrediction ? (
@@ -1602,175 +1702,193 @@ export function Composer({
                 onPointerDown={(event) => event.preventDefault()}
                 onClick={acceptPrediction}
                 aria-label={`Insert suggestion ${activePrediction.suggestion}`}
-                className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-hairline bg-surface-2 px-2.5 py-1 text-meta text-muted-foreground active:bg-surface-3"
+                className="relative inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-full border border-border-subtle bg-surface-2 px-3 py-1 text-meta text-muted-foreground after:absolute after:-inset-y-1.5 after:inset-x-0 after:content-[''] active:bg-surface-3"
               >
-                <CornerDownRightIcon aria-hidden className="size-3.5 shrink-0 text-primary" />
+                <CornerDownRightIcon aria-hidden className="size-3.5 shrink-0 text-primary-text" />
                 <span className="truncate font-medium text-foreground">{activePrediction.suggestion}</span>
               </button>
             </div>
           ) : null}
-          <div className={cn("relative px-2 pt-1.5", (overflowing || expanded) && "pr-10")}>
-            <HighlightedPromptInput
-              keywords={promptKeywords}
-              className="block max-h-40 min-h-11 min-w-0 px-2 py-[0.6875rem] text-body caret-primary placeholder:text-tertiary transition-[min-height,max-height] duration-[200ms] ease-[var(--ease-position)] motion-reduce:transition-none"
-              // About 60% of what the reader can see: dvh already drops an Android keyboard, the inset drops iOS's.
-              style={expanded ? { minHeight: `calc((100dvh - ${keyboardInset}px) * 0.6)`, maxHeight: `calc((100dvh - ${keyboardInset}px) * 0.6)` } : undefined}
-              aria-label="Message"
-              aria-autocomplete="list"
-              aria-controls={showMention ? mentionListId : showModelMention ? "model-mention-list" : undefined}
-              aria-activedescendant={showMention ? `${mentionListId}-${Math.min(mentionSelected, mentionEntries!.length - 1)}` : showModelMention ? `model-mention-list-${Math.min(modelMentionSelected, (modelMentionEntries?.length ?? 1) - 1)}` : undefined}
-              data-composer-input=""
-              data-testid="composer-input"
-              onChange={handleInput}
-              onCompositionStart={() => setComposing(true)}
-              onCompositionEnd={() => setComposing(false)}
-              onFocus={maybePrewarm}
-              onBlur={() => setCaret(null)}
-              onSelect={handleSelect}
-              onKeyDown={handleTextareaKeyDown}
-              onPaste={handlePaste}
-              // Offline the box says what happens to a message, so sending
-              // without a connection never feels like shouting into a void.
-              placeholder={agent ? agent.placeholder : sendBlockedReason ? "Can’t send from here" : linkDown ? "Message omp (sent when online)" : "Message omp"}
-              rows={1}
-              value={visibleText}
-            />
-            {overflowing || expanded ? (
-              <button
-                type="button"
-                onClick={() => setExpanded((open) => !open)}
-                // Keep the field focused (and the keyboard up) through the tap.
-                onPointerDown={(event) => event.preventDefault()}
-                aria-expanded={expanded}
-                aria-label={expanded ? "Collapse composer" : "Expand composer"}
-                data-testid="composer-expand"
-                className="press-bounce absolute right-2.5 top-2 flex size-8 items-center justify-center rounded-full text-muted-foreground outline-none after:absolute after:-inset-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
+          <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-end p-1">
+            {!dictating ? (
+              <ComposerPlusMenu
+                images={{ disabled: !!agent, onAdd: () => fileRef.current?.click(), onTake: () => cameraRef.current?.click() }}
+                onHistory={() => setHistoryOpen(true)}
+                onInsertSkill={agent ? undefined : openSkillPicker}
+                onCommands={agent ? undefined : openCommands}
               >
-                {expanded ? <Minimize2Icon aria-hidden className="size-4" /> : <Maximize2Icon aria-hidden className="size-4" />}
-              </button>
+                {runAction ? (
+                  <DropdownMenuItem
+                    data-testid={runAction.kind === "continue" ? "composer-continue" : "composer-deliver-queue"}
+                    disabled={runAction.pending}
+                    onClick={runAction.onClick}
+                  >
+                    <PlayIcon aria-hidden />
+                    {runAction.kind === "continue" ? "Continue" : "Stop and send queued"}
+                  </DropdownMenuItem>
+                ) : null}
+                {onStopAndFork ? (
+                  <DropdownMenuItem data-testid="composer-stop-and-fork" onClick={onStopAndFork}>
+                    <GitForkIcon aria-hidden />Stop and fork
+                  </DropdownMenuItem>
+                ) : null}
+                {menuActions}
+              </ComposerPlusMenu>
             ) : null}
-          </div>
-          {/* The toolbar. While dictating, the recording bar owns this row and is
-            the only send. 16px text: Android zooms into any smaller focused field. */}
-          <div className="flex items-center gap-0.5 px-1.5 pb-1.5">
+            <div className={cn(
+              "relative min-w-0",
+              (dictating || expanded) && "col-span-full row-start-1 pl-2 pt-1",
+              (overflowing || expanded) && "pr-10",
+            )}>
+              <HighlightedPromptInput
+                keywords={promptKeywords}
+                ghost={offered && reply ? {
+                  id: offered.id,
+                  text: reply,
+                  accept: () => insertReply(),
+                  cycle: offered.choices.length > 1 ? (delta) => {
+                    const length = offered.choices.length;
+                    setAlternative({ offer: offered, index: (replyIndex + delta + length) % length });
+                  } : undefined,
+                } : undefined}
+                className="block max-h-40 min-h-11 min-w-0 px-1 py-2.5 text-body caret-primary placeholder:text-tertiary"
+                // About 60% of what the reader can see: dvh already drops an Android keyboard, the inset drops iOS's.
+                style={expanded ? { minHeight: `calc((100dvh - ${keyboardInset}px) * 0.6)`, maxHeight: `calc((100dvh - ${keyboardInset}px) * 0.6)` } : undefined}
+                aria-label="Message"
+                aria-autocomplete="list"
+                aria-controls={showMention ? mentionListId : showModelMention ? "model-mention-list" : undefined}
+                aria-activedescendant={showMention ? `${mentionListId}-${Math.min(mentionSelected, mentionEntries!.length - 1)}` : showModelMention ? `model-mention-list-${Math.min(modelMentionSelected, (modelMentionEntries?.length ?? 1) - 1)}` : undefined}
+                data-composer-input=""
+                data-testid="composer-input"
+                onChange={event => {
+                  // Android keyboards often commit a space through InputConnection
+                  // with no useful keydown (229). Ignore paste, speech replacement
+                  // and composing text even if they happen to contain a space.
+                  const input = event.nativeEvent;
+                  if (reply && event.currentTarget.value === " " && input instanceof InputEvent
+                    && input.inputType === "insertText" && input.data === " " && !input.isComposing
+                    && insertReply(true)) return;
+                  handleInput(event);
+                }}
+                onCompositionStart={() => { composingNow.current = true; setComposing(true); }}
+                onCompositionEnd={() => { composingNow.current = false; setComposing(false); }}
+                onFocus={maybePrewarm}
+                onBlur={() => setCaret(null)}
+                onSelect={handleSelect}
+                onKeyDown={event => {
+                  if (offered && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey
+                    && !event.nativeEvent.isComposing && !event.currentTarget.value
+                    && [" ", "Tab", "ArrowRight", "Escape", "Backspace"].includes(event.key)) {
+                    event.preventDefault();
+                    if (event.repeat) return;
+                    if (event.key === "Escape" || event.key === "Backspace") setDismissedReply(offered);
+                    else insertReply();
+                    return;
+                  }
+                  handleTextareaKeyDown(event);
+                }}
+                onPaste={handlePaste}
+                // Offline the box says what happens to a message, so sending
+                // without a connection never feels like shouting into a void.
+                placeholder={
+                  reply
+                    ? ""
+                    : agent
+                      ? agent.placeholder
+                      : sendBlockedReason
+                        ? "Can’t send from here"
+                        : directorMode
+                          ? linkDown
+                            ? "Message Director (sent when online)"
+                            : busy && canQueue && sendMode === "queue"
+                              ? "Queue for Director"
+                              : "Message Director"
+                          : linkDown
+                            ? "Message omp (sent when online)"
+                            : busy && canQueue && sendMode === "queue"
+                              ? "Queue a message"
+                              : hasExcerpt
+                                ? "Ask about this"
+                                : "Message omp"
+                }
+                rows={1}
+                value={editorText}
+              />
+              {overflowing || expanded ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!expanded) compactHeight.current = formRef.current?.offsetHeight ?? 0;
+                    setExpanded(!expanded);
+                  }}
+                  // Keep the field focused (and the keyboard up) through the tap.
+                  onPointerDown={(event) => event.preventDefault()}
+                  aria-expanded={expanded}
+                  aria-label={expanded ? "Collapse composer" : "Expand composer"}
+                  data-testid="composer-expand"
+                  className="press-bounce absolute right-2.5 top-2 flex size-8 items-center justify-center rounded-full text-muted-foreground outline-none after:absolute after:-inset-1.5 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {expanded ? <Minimize2Icon aria-hidden className="size-4" /> : <Maximize2Icon aria-hidden className="size-4" />}
+                </button>
+              ) : null}
+            </div>
             {dictating ? (
-              <div className="min-w-0 flex-1">
-                <DictationBar
-                  dictation={dictation}
-                  onInsert={() => stopDictation(false)}
-                  onInsertAndSend={() => stopDictation(true)}
-                />
+              <div className="col-span-full min-w-0">
+                <DictationBar dictation={dictation} />
               </div>
             ) : (
-              <>
-                <ComposerPlusMenu
-                  images={{ disabled: !!agent, onAdd: () => fileRef.current?.click(), onTake: () => cameraRef.current?.click() }}
-                  onHistory={() => setHistoryOpen(true)}
-                  onInsertSkill={agent ? undefined : openSkillPicker}
-                  onCommands={agent ? undefined : openCommands}
+              <div className="col-start-3 flex items-center gap-1">
+                <VoiceButton dictation={dictation} disabled={sendPending} />
+                <Button
+                  type="submit"
+                  variant={sendDisabled ? "secondary" : "primary"}
+                  // Something to send: the filled accent circle grows in (0.85 → 1).
+                  // The animation restarts each time this class is re-added.
+                  className={cn(
+                    "rounded-full transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none",
+                    action.label === "Send" && "size-[40px] after:-inset-[2px]",
+                    !sendDisabled && "animate-[send-in_var(--dur-base)_var(--ease-spring)_both]",
+                    directorMode && !sendDisabled && "dot-send-btn",
+                  )}
+                  size={action.label === "Send" ? "icon" : "sm"}
+                  aria-label={intakePending ? "Preparing images" : cleanupPending ? "Retry saved draft cleanup" : action.label}
+                  aria-busy={intakePending || sendPending}
+                  data-testid="composer-send-btn"
+                  ref={sendRef}
+                  disabled={sendDisabled}
+                  // Long-press is wired only where a send option exists, so an
+                  // ordinary hold elsewhere can never swallow the tap.
+                  {...(canStopAndSend ? {
+                    "aria-haspopup": "menu" as const,
+                    onPointerDown: (e: React.PointerEvent) => { e.preventDefault(); sendPress.onPointerDown(e); },
+                    onPointerMove: sendPress.onPointerMove,
+                    onPointerUp: sendPress.onPointerUp,
+                    onPointerCancel: sendPress.onPointerCancel,
+                    onPointerLeave: sendPress.onPointerLeave,
+                    onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
+                    onClick: (e: React.MouseEvent) => {
+                      // The release after a long-press is not a send.
+                      if (sendPress.shouldSuppressClick()) {
+                        e.preventDefault();
+                        sendPress.consumeFired();
+                      }
+                    },
+                  } : { onPointerDown: (e: React.PointerEvent) => e.preventDefault() })}
                 >
-                  {runAction ? (
-                    <DropdownMenuItem
-                      data-testid={runAction.kind === "continue" ? "composer-continue" : "composer-deliver-queue"}
-                      disabled={runAction.pending}
-                      onClick={runAction.onClick}
-                    >
-                      <PlayIcon aria-hidden />
-                      {runAction.kind === "continue" ? "Continue" : "Stop and send queued"}
-                    </DropdownMenuItem>
-                  ) : null}
-                  {onStopAndFork ? (
-                    <DropdownMenuItem data-testid="composer-stop-and-fork" onClick={onStopAndFork}>
-                      <GitForkIcon aria-hidden />Stop and fork
-                    </DropdownMenuItem>
-                  ) : null}
-                </ComposerPlusMenu>
-                {agent ? (
-                  <ModelChip
-                    readOnly={{ model: agent.model, level: agent.level }}
-                    store={store}
-                    sessionPath={apiPath}
-                  />
-                ) : store ? <ModelChip store={store} sessionPath={apiPath} fallbackModel={fallbackModel} onOpenModelPicker={onOpenModelPicker} onModelChanged={onModelChanged} /> : null}
-                <ContextChip percent={contextPercent} onOpen={onOpenUsage} readOnly={!!agent} />
-                <span className="min-w-0 flex-1" />
-                <VoiceButton dictation={dictation} />
-                {stopVisible ? (
-                  // Stopping is not destructive: a neutral control, as in Paseo. With a draft
-                  // Send holds the slot and Stop sits beside it, so a running agent can be
-                  // stopped without clearing what was typed.
-                  <Button
-                    type="button"
-                    variant={stopOnly ? "primary" : "secondary"}
-                    className={cn(
-                      "rounded-full transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none",
-                      stopOnly ? "animate-[send-in_var(--dur-base)_var(--ease-spring)_both]" : "relative !size-9 bg-surface-3 after:absolute after:-inset-1 after:content-['']",
-                    )}
-                    size="icon"
-                    aria-label={stopping ? "Stopping" : "Stop"}
-                    aria-busy={stopping}
-                    disabled={stopping}
-                    data-testid="composer-stop-btn"
-                    // Keep the field focused (and the keyboard up) through the tap.
-                    onPointerDown={(event) => event.preventDefault()}
-                    // The haptic is fired where the stop is owned (ChatScreen).
-                    onClick={onStop}
-                  >
-                    {stopping ? (
-                      <Spinner size={16} label={null} />
-                    ) : (
-                      <SquareIcon aria-hidden className={cn("size-3.5 fill-current step-crossfade", stopOnly ? "text-primary-foreground" : "text-foreground")} />
-                    )}
-                  </Button>
-                ) : null}
-                {!stopOnly ? (
-                  <Button
-                    type="submit"
-                    variant={sendDisabled ? "secondary" : "primary"}
-                    // Something to send: the filled accent circle grows in (0.85 → 1).
-                    // The animation restarts each time this class is re-added.
-                    className={cn("rounded-full transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none", !sendDisabled && "animate-[send-in_var(--dur-base)_var(--ease-spring)_both]")}
-                    size={action.label === "Send" ? "icon" : "sm"}
-                    aria-label={intakePending ? "Preparing images" : cleanupPending ? "Retry saved draft cleanup" : action.label}
-                    aria-busy={intakePending || sendPending}
-                    data-testid="composer-send-btn"
-                    ref={sendRef}
-                    disabled={sendDisabled}
-                    // Long-press is wired only where a send option exists, so an
-                    // ordinary hold elsewhere can never swallow the tap.
-                    {...(canStopAndSend ? {
-                      "aria-haspopup": "menu" as const,
-                      onPointerDown: (e: React.PointerEvent) => { e.preventDefault(); sendPress.onPointerDown(e); },
-                      onPointerMove: sendPress.onPointerMove,
-                      onPointerUp: sendPress.onPointerUp,
-                      onPointerCancel: sendPress.onPointerCancel,
-                      onPointerLeave: sendPress.onPointerLeave,
-                      onContextMenu: (e: React.MouseEvent) => e.preventDefault(),
-                      onClick: (e: React.MouseEvent) => {
-                        // The release after a long-press is not a send.
-                        if (sendPress.shouldSuppressClick()) {
-                          e.preventDefault();
-                          sendPress.consumeFired();
-                        }
-                      },
-                    } : { onPointerDown: (e: React.PointerEvent) => e.preventDefault() })}
-                  >
-                    {sendPending || intakePending ? (
-                      <Spinner size={20} label={null} />
-                    ) : action.label === "Run" ? (
-                      <><TerminalIcon aria-hidden className="size-4" />Run</>
-                    ) : action.label === "Ask" ? (
-                      "Ask"
-                    ) : (
-                      <ArrowUpIcon aria-hidden className="size-5" />
-                    )}
-                  </Button>
-                ) : null}
-              </>
+                  {sendPending || intakePending ? (
+                    <Spinner size={20} label={null} />
+                  ) : action.label === "Run" ? (
+                    <><TerminalIcon aria-hidden className="size-4" />Run</>
+                  ) : action.label === "Ask" ? (
+                    "Ask"
+                  ) : (
+                    <ArrowUpIcon aria-hidden className="size-5" />
+                  )}
+                </Button>
+              </div>
             )}
           </div>
         </form>
-        {below ? <div className="-mx-3 mt-1.5 flex flex-col">{below}</div> : null}
         {/* A bubble off the Send button it was held on; the row says what stopping costs before the reader commits. */}
         <DropdownMenu open={stopAndSendOpen} onOpenChange={setStopAndSendOpen}>
           <DropdownMenuContent anchor={sendRef} side="top" align="end" sideOffset={10} data-testid="stop-and-send-sheet">
@@ -1811,6 +1929,6 @@ export function Composer({
 }
 
 const SEND_MODE_OPTIONS = [
-  { value: "steer", label: "Send now" },
-  { value: "queue", label: "After this reply" },
+  { value: "steer", label: "Steer" },
+  { value: "queue", label: "Queue" },
 ] as const satisfies readonly { value: SendMode; label: string }[];

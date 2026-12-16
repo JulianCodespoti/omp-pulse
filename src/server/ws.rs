@@ -29,6 +29,7 @@
 //! module is [`ClientRx::recv`], which touches nothing but the client's own
 //! queue. No lock is held across an `.await`.
 
+pub(crate) mod checkpoint;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -650,6 +651,7 @@ type ClientEntry = (String, Arc<ClientQueue>, ClientCaps);
 /// State guarded by a single mutex; every method holds it only for the
 /// duration of its own synchronous work.
 struct Inner {
+    live: checkpoint::Checkpoints,
     /// client id -> (session path, queue, caps). `detach` must remove from
     /// BOTH maps to keep them consistent.
     clients: HashMap<ClientId, ClientEntry>,
@@ -708,6 +710,7 @@ impl WsHub {
     pub fn new(config: SharedConfig) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(Inner {
+                live: checkpoint::Checkpoints::default(),
                 clients: HashMap::new(),
                 by_session: HashMap::new(),
                 seqs: HashMap::new(),
@@ -736,6 +739,44 @@ impl WsHub {
     /// Register a new client for `session_path` and hand back its frame
     /// receiver. The caller owns the receiver and pumps it to the socket.
     pub fn attach(&self, session_path: String, caps: ClientCaps) -> (ClientId, ClientRx) {
+        let (id, rx, _) = self.attach_with_checkpoint(session_path, caps);
+        (id, rx)
+    }
+
+    /// Called by the serial router only after accepting the source stamp.
+    /// Publish the cut before checking client_count: a racing viewer either
+    /// sees the snapshot or is already registered for the upcoming full frame.
+    pub fn observe_stream(
+        &self,
+        session: &str,
+        state: &crate::authority::session_state::SessionState,
+        sequence: u64,
+        event: &Arc<serde_json::Value>,
+    ) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .live
+            .record(session, state, sequence, event);
+    }
+    /// A missed terminal event can invalidate any cached in-flight answer.
+    pub fn forget_streams(&self) {
+        self.inner.lock().unwrap_or_else(|p| p.into_inner()).live =
+            checkpoint::Checkpoints::default();
+    }
+    pub fn forget_stream(&self, session: &str) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .live
+            .clear(session);
+    }
+
+    pub(crate) fn attach_with_checkpoint(
+        &self,
+        session_path: String,
+        caps: ClientCaps,
+    ) -> (ClientId, ClientRx, Option<checkpoint::Snapshot>) {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let queue = Arc::new(ClientQueue::new(self.queue_cap, self.queue_bytes));
         let rx = ClientRx {
@@ -745,7 +786,7 @@ impl WsHub {
             counters: Arc::clone(&self.counters),
             audience_wake: Arc::clone(&self.audience_wake),
         };
-        {
+        let snapshot = {
             let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
             inner
                 .clients
@@ -755,12 +796,17 @@ impl WsHub {
                 .entry(session_path.clone())
                 .or_default()
                 .insert(id);
-        }
+            if caps.bundle {
+                inner.live.get(&session_path)
+            } else {
+                None
+            }
+        };
         // A new client is visible until it says otherwise: wake a parked
         // watcher (outside the hub lock, like every other wake).
         fire(&self.audience_wake);
         self.viewers_changed(&session_path);
-        (id, rx)
+        (id, rx, snapshot)
     }
 
     /// Remove a client from the registry and the per-session index. No-op for

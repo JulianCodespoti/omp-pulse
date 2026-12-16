@@ -59,6 +59,30 @@ no need to copy the URL. If you use Pulse in a browser on a different device
 and the localhost page does not load, paste the full redirect URL into the
 still-open provider setup.
 
+### Director
+
+Open **Director** in the drawer to talk through an idea. To start with a specific
+answer, open **More actions** on that reply and choose **Discuss with Director**.
+Tap a screenshot to inspect it. Tick the images you want to share, even while
+dictating. **Done** only finishes dictation. You can also type or use keyboard
+dictation.
+
+**Ask Director** sends your question, the discussion so far, the chosen reply
+and any selected images to omp's default model. **Draft a brief** asks the same
+model to summarise what you agreed. The provider may charge for each request.
+This requires a control or admin pairing and an omp version that supports
+`--output-schema`. The model may differ from the one in the chat.
+
+Review the wording before tapping **Add to chat draft**. This copies only the
+brief into the original chat's empty composer. If you already have text or
+photos there, finish that draft first or copy the brief instead. You still need
+to press **Send**. A discussion started without an open chat offers copy only.
+
+Close Director and reopen it from the drawer to resume. Pulse keeps one
+discussion in memory. Starting a new discussion, reloading the app, clearing
+offline data or changing the pairing clears it. A brief already added to a chat
+follows the usual draft rules.
+
 ### Model speed
 
 Open the model picker in a new or existing chat. The speed menu beside
@@ -237,8 +261,8 @@ honoured. `OMP_BIN` names an external binary. omp's own variables also affect
 | `OMP_PULSE_SAVED_IMAGE_MAX_CONCURRENT` | `2` | simultaneous imports, up to 64 (`saved_image_max_concurrent`) |
 | `OMP_PULSE_SAVED_IMAGE_STORE_MAX_BYTES` | `268435456` | total storage budget for saved images (`saved_image_store_max_bytes`) |
 
-Dictation is available only when both an interpreter and a model directory
-resolve; `omp-pulse asr install` puts both under the state directory and
+Android uses its speech recogniser when available. Browser dictation and the
+Android fallback need both a Python interpreter and a model directory. `omp-pulse asr install` puts both under the state directory and
 `omp-pulse asr status` says what is missing. How it works:
 [docs/internals/dictation.md](../internals/dictation.md).
 

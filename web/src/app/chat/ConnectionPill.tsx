@@ -20,7 +20,7 @@ export interface PillContent {
   text: string;
   /** Show the Retry action. */
   retry: boolean;
-  /** A tap on the text opens Settings › Computer, where the advice lives. */
+  /** A tap on the text opens Settings › Diagnostics, where connection status and recovery live. */
   opensSettings: boolean;
 }
 
@@ -149,7 +149,7 @@ export function ConnectionPill({
       className="pointer-events-auto"
       role="status"
       action={content.retry ? { label: retrying ? "Retrying…" : "Retry", onClick: retry, testId: "chat-offline-retry" } : undefined}
-      onBodyClick={content.opensSettings ? () => openSettingsPage("computer") : undefined}
+      onBodyClick={content.opensSettings ? () => openSettingsPage("diagnostics") : undefined}
     >
       {content.text}
     </NoticePill>

@@ -1,7 +1,7 @@
-import { ChevronDownIcon, CircleAlertIcon, InfoIcon, TriangleAlertIcon, XIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ChevronRightIcon, CircleAlertIcon, InfoIcon, PuzzleIcon, TriangleAlertIcon, XIcon } from "lucide-react";
+import { useEffect, useImperativeHandle, useMemo, useState, type Ref } from "react";
 
-import { cn } from "@/lib/utils";
+import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import {
   EXTENSION_INFO_NOTICE_TTL_MS,
   EXTENSION_NOTICE_TTL_MS,
@@ -9,252 +9,172 @@ import {
   type ExtensionNotice,
 } from "../../runtime/extension-feedback";
 import { parseNarration, NARRATION_WIDGET_KEY } from "../../runtime/narration";
-import { Notice } from "../ui/Notice";
-import { NarrationCard, narrationVisible } from "./Narration";
 import { PluginNodeView } from "../plugins/NodeView";
 import { usePluginSlot } from "../plugins/use-plugin-host";
+import { LazyMount } from "../ui/LazyMount";
+import { BottomSheet } from "../ui/Sheet";
+import { NarrationCard, narrationVisible } from "./Narration";
 
-const MINI_DISMISS =
-  "relative -mr-1 flex size-7 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none after:absolute after:-inset-2 after:content-[''] hover:text-foreground active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring";
+export type ExtensionReader = { open: () => void };
 
-function firstNoticeLine(text: string): { summary: string; multiline: boolean } {
-  const trimmed = text.trim();
-  const nl = trimmed.indexOf("\n");
-  if (nl < 0) return { summary: trimmed, multiline: trimmed.length > 96 };
-  return { summary: trimmed.slice(0, nl).trim(), multiline: true };
+const severity = { error: 2, warning: 1, info: 0 };
+
+function useUpdates(feedback: FeedbackState, retain: boolean) {
+  // Only the chat retains the slot. Opening the + menu must not start another poller.
+  const plugin = usePluginSlot("composer.status", retain);
+  const { statuses, widgets, narration } = useMemo(() => {
+    const narrator = feedback.widgets.find(widget => widget.key === NARRATION_WIDGET_KEY);
+    const narration = narrator ? parseNarration(narrator.lines) : null;
+    return {
+      narration,
+      // The terminal's stage caption repeats the brief. An unknown widget format
+      // still belongs in the reader as plain text, never as raw JSON in chat.
+      statuses: feedback.statuses.filter(status => status.key !== NARRATION_WIDGET_KEY),
+      widgets: feedback.widgets.filter(widget => !narration || widget !== narrator),
+    };
+  }, [feedback.statuses, feedback.widgets]);
+  const count = feedback.notices.length + statuses.length + widgets.length + plugin.views.length;
+  return { count, statuses, widgets, narration, plugin };
 }
 
-function CompactExtensionNotice({
-  notice,
-  onDismiss,
-}: {
-  notice: ExtensionNotice;
-  onDismiss?: (id: string) => void;
-}) {
-  const [expanded, setExpanded] = useState(false);
-  const { summary, multiline } = firstNoticeLine(notice.message);
-  const urgent = notice.severity === "warning" || notice.severity === "error";
-  const Icon = notice.severity === "error" ? CircleAlertIcon : notice.severity === "warning" ? TriangleAlertIcon : InfoIcon;
-  const iconTone = notice.severity === "error" ? "text-danger" : notice.severity === "warning" ? "text-warning" : "text-muted-foreground";
+export function ExtensionMenuItem({ feedback, onOpen }: { feedback: FeedbackState; onOpen: () => void }) {
+  const { count } = useUpdates(feedback, false);
+  if (!count) return null;
   return (
-    <div
-      role={urgent ? "alert" : "status"}
-      data-testid="extension-notice"
-      data-severity={notice.severity}
-      className="flex min-w-0 max-w-full flex-col rounded-xl bg-surface-2 px-3 py-1.5 text-muted-foreground shadow-[var(--shadow-float)] ring-1 ring-inset ring-hairline"
-    >
-      <div className="flex min-h-7 min-w-0 items-center gap-2">
-        <Icon aria-hidden className={cn("size-3.5 shrink-0", iconTone)} />
-        {multiline ? (
-          <button
-            type="button"
-            aria-expanded={expanded}
-            data-testid="extension-notice-toggle"
-            onClick={() => setExpanded((open) => !open)}
-            className="relative flex min-w-0 flex-1 items-center gap-1.5 text-left outline-none after:absolute after:inset-x-0 after:-inset-y-2 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            <span className="min-w-0 flex-1 truncate text-foreground">{summary}</span>
-            <ChevronDownIcon aria-hidden className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none", expanded && "rotate-180")} />
-          </button>
-        ) : (
-          <span className="min-w-0 flex-1 truncate text-foreground">{notice.message}</span>
-        )}
-        {onDismiss ? (
-          <button
-            type="button"
-            aria-label="Dismiss"
-            onClick={() => onDismiss(notice.id)}
-            className={MINI_DISMISS}
-          >
-            <XIcon aria-hidden className="size-3.5" />
-          </button>
-        ) : null}
-      </div>
-      {expanded ? (
-        <pre
-          data-testid="extension-notice-detail"
-          className="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap break-words border-t border-hairline pt-1.5 font-sans text-meta text-muted-foreground"
-        >
-          {notice.message}
-        </pre>
-      ) : null}
-    </div>
+    <DropdownMenuItem data-testid="composer-extensions" onClick={onOpen}>
+      <PuzzleIcon aria-hidden />Extensions
+      <span className="ml-auto text-meta text-muted-foreground tabular-nums">{count}</span>
+    </DropdownMenuItem>
   );
 }
 
-/**
- * Text-only extension surfaces, separate from turn activity and reply
- * requests. Every hook notice above the composer renders as a single compact
- * 1-line pill (expanding only when tapped) and informational/warning notices
- * auto-expire so noisy hooks never claim permanent bottom-of-chat space.
- */
-function narrationHidden(widget: { key: string; lines: string[] }): boolean {
-  if (widget.key !== NARRATION_WIDGET_KEY) return false;
-  const narration = parseNarration(widget.lines);
-  return narration !== null && !narrationVisible(narration);
+function NoticeIcon({ kind }: { kind: ExtensionNotice["severity"] }) {
+  if (kind === "error") return <CircleAlertIcon aria-hidden className="size-4 shrink-0 text-danger" />;
+  if (kind === "warning") return <TriangleAlertIcon aria-hidden className="size-4 shrink-0 text-warning" />;
+  return <InfoIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />;
 }
 
+function Dismiss({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button" aria-label={label} onClick={onClick}
+      className="-mr-2 flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <XIcon aria-hidden className="size-4" />
+    </button>
+  );
+}
+
+/** One live line, never a stack of banners. Reading the full text happens in
+ * a sheet so even a 32 KB hook report cannot move the input or hide Send. */
 export function ExtensionFeedback({
-  feedback,
-  placement,
-  onDismissNotice,
-  onDismissAllNotices,
-  onDismissStatus,
-  onDismissWidget,
-  onExpireInfoNotices,
+  feedback, reader, onDismissNotice, onDismissAllNotices, onDismissStatus, onDismissWidget, onExpireInfoNotices,
 }: {
   feedback: FeedbackState;
-  placement: "aboveEditor" | "belowEditor";
+  reader?: Ref<ExtensionReader>;
   onDismissNotice?: (id: string) => void;
   onDismissAllNotices?: () => void;
   onDismissStatus?: (key: string) => void;
   onDismissWidget?: (key: string) => void;
   onExpireInfoNotices?: () => void;
 }) {
-  // A narrator with nothing to say (its run finished cleanly) takes no space at all.
-  const widgets = feedback.widgets.filter(widget => widget.placement === placement && !narrationHidden(widget));
-  const latest = placement === "aboveEditor" ? feedback.notices.at(-1) : undefined;
-  const older = placement === "aboveEditor" ? feedback.notices.slice(0, -1) : [];
-  // The narrator's terminal footer line repeats its pill, so the phone only shows the pill.
-  const statuses = placement === "aboveEditor" ? feedback.statuses.filter(status => status.key !== NARRATION_WIDGET_KEY) : [];
-  // The hook returns the slot's views whether or not it retains the slot; only
-  // the pill above the composer shows them, or the chip would be drawn twice.
-  const slot = usePluginSlot("composer.status", placement === "aboveEditor");
-  const plugin = placement === "aboveEditor" ? slot : { ...slot, views: [] };
-
-  // Informational and warning hook notices expire automatically once read.
-  const nextExpiryMs = placement === "aboveEditor"
-    ? feedback.notices.reduce<number | null>((soonest, n) => {
-      if (n.severity === "error") return soonest;
-      const ttl = n.severity === "info" ? EXTENSION_INFO_NOTICE_TTL_MS : EXTENSION_NOTICE_TTL_MS;
-      const dueAt = n.receivedAt + ttl;
-      return soonest === null ? dueAt : Math.min(soonest, dueAt);
-    }, null)
-    : null;
+  const [open, setOpen] = useState(false);
+  useImperativeHandle(reader, () => ({ open: () => setOpen(true) }), []);
+  const { count, statuses, widgets, narration, plugin } = useUpdates(feedback, true);
+  // A successful hook that fires after a failure must not bury the error.
+  // Within each severity show the most recent first, including after replay.
+  const notices = useMemo(() => [...feedback.notices].reverse().sort((a, b) =>
+    severity[b.severity] - severity[a.severity]), [feedback.notices]);
+  const first = notices[0];
+  const nextExpiry = notices.reduce((soonest, n) => {
+    if (n.severity === "error") return soonest;
+    const ttl = n.severity === "info" ? EXTENSION_INFO_NOTICE_TTL_MS : EXTENSION_NOTICE_TTL_MS;
+    return Math.min(soonest, n.receivedAt + ttl);
+  }, Infinity);
   useEffect(() => {
-    if (nextExpiryMs === null || !onExpireInfoNotices) return;
-    const wait = Math.max(0, nextExpiryMs - Date.now());
-    const timer = window.setTimeout(onExpireInfoNotices, wait);
+    // Don't pull text out from under a reader. Keep the original deadline on close.
+    if (open || !Number.isFinite(nextExpiry) || !onExpireInfoNotices) return;
+    const timer = window.setTimeout(onExpireInfoNotices, Math.max(0, nextExpiry - Date.now()));
     return () => window.clearTimeout(timer);
-  }, [nextExpiryMs, onExpireInfoNotices]);
+  }, [open, nextExpiry, onExpireInfoNotices]);
 
-  if (!latest && !older.length && !statuses.length && !widgets.length && !plugin.views.length) return null;
-  const loud = latest && latest.severity !== "info" ? latest : undefined;
-  const quiet = latest && latest.severity === "info" ? latest : undefined;
   return (
-    <section
-      aria-label="Extension feedback"
-      className="mx-4 mb-1.5 max-h-48 space-y-1.5 overflow-y-auto text-meta"
-      data-testid={`extension-feedback-${placement}`}
-    >
-      {loud ? (
-        <CompactExtensionNotice key={loud.id} notice={loud} onDismiss={onDismissNotice} />
-      ) : null}
-      {quiet || statuses.length || plugin.views.length ? (
-        <div
-          data-testid="extension-status"
-          className="flex w-fit min-w-0 max-w-full flex-wrap items-center gap-x-2.5 gap-y-0.5 rounded-full bg-surface-2 py-1 pl-3 pr-2 text-muted-foreground shadow-[var(--shadow-float)] ring-1 ring-inset ring-hairline"
+    <>
+      {narration && narrationVisible(narration) ? <NarrationCard narration={narration} /> : null}
+      {first ? (
+        <div key={first.id} role={first.severity === "info" ? "status" : "alert"}
+          data-testid="extension-notice" data-severity={first.severity}
+          className="mx-4 flex min-w-0 items-center gap-1 text-meta"
         >
-          {quiet ? (
-            <div role="status" className="flex min-w-0 max-w-full items-center gap-1.5">
-              <InfoIcon aria-hidden className="size-3.5 shrink-0" />
-              <span className="min-w-0 flex-1 truncate">{firstNoticeLine(quiet.message).summary}</span>
-              {onDismissNotice ? (
-                <button
-                  type="button"
-                  aria-label="Dismiss notice"
-                  onClick={() => onDismissNotice(quiet.id)}
-                  className={MINI_DISMISS}
-                >
-                  <XIcon aria-hidden className="size-3.5" />
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          {statuses.map(status => (
-            <div key={status.key} role="status" className="flex min-w-0 max-w-full items-center gap-1">
-              <span className="min-w-0 truncate">{status.text}</span>
-              {onDismissStatus ? (
-                <button
-                  type="button"
-                  aria-label={`Dismiss status ${status.key}`}
-                  onClick={() => onDismissStatus(status.key)}
-                  className={MINI_DISMISS}
-                >
-                  <XIcon aria-hidden className="size-3.5" />
-                </button>
-              ) : null}
-            </div>
-          ))}
-          {plugin.views.length ? (
-            <span data-testid="plugin-slot-composer.status" className="flex min-w-0 flex-wrap items-center gap-1.5">
-              {plugin.views.map(entry => (
-                <span key={entry.pluginId} data-testid="plugin-view" data-plugin={entry.pluginId} className="min-w-0">
-                  <PluginNodeView node={entry.view} onAction={(action, item) => plugin.onAction(entry.pluginId, action, item)} />
-                </span>
-              ))}
-            </span>
-          ) : null}
+          <button
+            type="button" aria-haspopup="dialog" data-testid="extension-notice-toggle" onClick={() => setOpen(true)}
+            className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-lg text-left outline-none active:bg-surface-1 focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <NoticeIcon kind={first.severity} />
+            <span className="min-w-0 truncate">{first.message.trim().split("\n", 1)[0]}</span>
+            {notices.length > 1 ? <span className="shrink-0 text-muted-foreground">+{notices.length - 1}</span> : null}
+            <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+          </button>
+          {onDismissNotice ? <Dismiss label="Dismiss notice" onClick={() => onDismissNotice(first.id)} /> : null}
         </div>
       ) : null}
-      {older.length ? (
-        <details className="text-muted-foreground">
-          <summary className="flex min-h-11 w-fit cursor-pointer items-center gap-2 rounded-full bg-surface-2 px-3 leading-6 ring-1 ring-inset ring-hairline">
-            <span>Earlier extension notices ({older.length})</span>
-            {onDismissAllNotices ? (
-              <button
-                type="button"
-                aria-label="Clear extension notices"
-                onClick={(event) => {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onDismissAllNotices();
-                }}
-                className={MINI_DISMISS}
-              >
-                <XIcon aria-hidden className="size-3.5" />
-              </button>
+      <LazyMount open={open} onClose={() => setOpen(false)}>
+        <BottomSheet title="Extensions" open={open} onOpenChange={setOpen} testId="extension-sheet">
+          <div className="divide-y divide-hairline pb-2 text-ui [overflow-wrap:anywhere]">
+            {!count ? <p className="py-4 text-muted-foreground">No extension updates.</p> : null}
+            {notices.length ? (
+              <section className="pb-3">
+                <div className="flex min-h-11 items-center justify-between text-meta font-medium text-muted-foreground">
+                  <h3>Notices</h3>
+                  {onDismissAllNotices && notices.length > 1 ? (
+                    <button type="button" className="min-h-11 px-2 text-primary-text" onClick={onDismissAllNotices}>Clear notices</button>
+                  ) : null}
+                </div>
+                {notices.map(notice => (
+                  <div key={notice.id} className="flex items-start gap-2.5">
+                    <span className="mt-3.5"><NoticeIcon kind={notice.severity} /></span>
+                    <p data-testid="extension-notice-detail" className="min-w-0 flex-1 whitespace-pre-wrap py-2.5 leading-6">{notice.message}</p>
+                    {onDismissNotice ? <Dismiss label="Dismiss notice" onClick={() => onDismissNotice(notice.id)} /> : null}
+                  </div>
+                ))}
+              </section>
             ) : null}
-          </summary>
-          <div className="mt-1 space-y-1">
-            {older.map(notice => (
-              <Notice
-                key={notice.id}
-                tone={notice.severity === "error" ? "danger" : notice.severity}
-                onDismiss={onDismissNotice ? () => onDismissNotice(notice.id) : undefined}
-              >
-                <span className="whitespace-pre-wrap">{notice.message}</span>
-              </Notice>
+            {statuses.length ? (
+              <section data-testid="extension-statuses" className="py-3">
+                <h3 className="mb-1 text-meta font-medium text-muted-foreground">Status</h3>
+                {statuses.map(status => (
+                  <div key={status.key} data-testid="extension-status-item" className="flex items-start gap-2">
+                    <p className="min-w-0 flex-1 whitespace-pre-wrap py-2.5 leading-6">{status.text}</p>
+                    {onDismissStatus ? <Dismiss label={`Dismiss status ${status.key}`} onClick={() => onDismissStatus(status.key)} /> : null}
+                  </div>
+                ))}
+              </section>
+            ) : null}
+            {widgets.map(widget => (
+              <section key={widget.key} data-testid="extension-widget" data-placement={widget.placement} className="py-3">
+                <div className="flex items-center gap-2">
+                  <h3 className="min-w-0 flex-1 text-meta font-medium text-muted-foreground">{widget.key}</h3>
+                  {onDismissWidget ? <Dismiss label={`Dismiss widget ${widget.key}`} onClick={() => onDismissWidget(widget.key)} /> : null}
+                </div>
+                <pre className="whitespace-pre-wrap font-sans leading-6">{widget.lines.join("\n")}</pre>
+              </section>
             ))}
+            {plugin.views.length ? (
+              <div data-testid="plugin-slot-composer.status" className="space-y-4 py-4">
+                {plugin.views.map(entry => (
+                  <section key={entry.pluginId} data-testid="plugin-view" data-plugin={entry.pluginId}>
+                    <h3 className="mb-2 text-meta font-medium text-muted-foreground">{entry.pluginName}</h3>
+                    <PluginNodeView node={entry.view} onAction={(action, item) => {
+                      setOpen(false);
+                      plugin.onAction(entry.pluginId, action, item);
+                    }} />
+                  </section>
+                ))}
+              </div>
+            ) : null}
           </div>
-        </details>
-      ) : null}
-      {widgets.map(widget => {
-        const narration = widget.key === NARRATION_WIDGET_KEY ? parseNarration(widget.lines) : null;
-        if (narration) return <NarrationCard key={widget.key} narration={narration} />;
-        return (
-          <details key={widget.key} className="rounded-lg bg-surface-1 px-3 text-muted-foreground">
-            <summary className="flex min-h-11 cursor-pointer items-center justify-between gap-2 break-words py-2 leading-6">
-              <span className="min-w-0 flex-1">{widget.key}</span>
-              {onDismissWidget ? (
-                <button
-                  type="button"
-                  aria-label={`Dismiss widget ${widget.key}`}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    onDismissWidget(widget.key);
-                  }}
-                  className={MINI_DISMISS}
-                >
-                  <XIcon aria-hidden className="size-4" />
-                </button>
-              ) : null}
-            </summary>
-            <pre className="mb-2 mt-1 whitespace-pre-wrap break-words font-sans text-foreground">{widget.lines.join("\n")}</pre>
-          </details>
-        );
-      })}
-    </section>
+        </BottomSheet>
+      </LazyMount>
+    </>
   );
 }

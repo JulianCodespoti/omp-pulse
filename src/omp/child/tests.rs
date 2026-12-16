@@ -242,5 +242,7 @@ pub(super) fn fixture_manager() -> ChildManager {
         busy_wake: Arc::new(Notify::new()),
         busy_rx: tokio::sync::watch::channel(BusyState::default()).1,
         child_added: Notify::new(),
+        director_token: String::new(),
+        director_loopback: std::sync::OnceLock::new(),
     }
 }

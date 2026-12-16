@@ -70,27 +70,30 @@ try {
   page.on("pageerror", (e) => pageErrors.push(String(e).slice(0, 140)));
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+  // The drawer itself is also a dialog. A long press opens a short menu;
+  // only More opens the full sheet, the same route as verify-plugin-slots.
   const openSheet = async (titleFragment) => {
-    await page.evaluate((frag) => {
-      const rows = Array.from(document.querySelectorAll("[data-testid='session-row']"));
-      const row = rows.find((r) => (r.textContent || "").includes(frag)) || rows[0];
-      if (!(row instanceof HTMLElement)) return;
-      const b = row.getBoundingClientRect();
-      row.dispatchEvent(new PointerEvent("pointerdown", {
+    await showSessionsList(page);
+    const row = await page.waitForSelector(`[data-testid='session-row'][data-session-path="${file}"]`, { visible: true });
+    await row.evaluate(el => el.scrollIntoView({ block: "center" }));
+    await row.evaluate(el => {
+      const b = el.getBoundingClientRect();
+      el.dispatchEvent(new PointerEvent("pointerdown", {
         bubbles: true, cancelable: true, clientX: b.x + 40, clientY: b.y + 20, pointerType: "touch",
       }));
-    }, titleFragment);
-    await wait(1100);
-    await page.evaluate(() => {
-      const row = document.querySelector("[data-testid='session-row']");
-      if (row instanceof HTMLElement) row.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true }));
     });
-    await wait(1200);
-    return page.evaluate(() => document.querySelector("[role='dialog']") !== null);
+    const more = await page.waitForSelector("[data-testid='drawer-action-more']", { visible: true, timeout: 5000 });
+    await row.evaluate(el => {
+      el.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, pointerType: "touch" }));
+      el.click(); // release click after a long press, swallowed by the row
+    });
+    await more.evaluate(el => el.click());
+    const sheet = await page.waitForSelector("[data-testid='action-sheet']", { visible: true, timeout: 5000 });
+    return sheet.evaluate((el, title) => el.textContent.includes(title), titleFragment);
   };
   const tapAction = (label) =>
     page.evaluate((l) => {
-      const dlg = document.querySelector("[role='dialog']");
+      const dlg = document.querySelector("[data-testid='action-sheet']");
       if (!dlg) return false;
       const hit = Array.from(dlg.querySelectorAll("button")).find((b) =>
         (b.textContent || "").trim().toLowerCase().startsWith(l),
@@ -108,7 +111,7 @@ try {
   check("long-press opens the session actions sheet", await openSheet(ORIGINAL_TITLE));
 
   const labels = await page.evaluate(() => {
-    const dlg = document.querySelector("[role='dialog']");
+    const dlg = document.querySelector("[data-testid='action-sheet']");
     return dlg ? Array.from(dlg.querySelectorAll("button")).map((b) => (b.textContent || "").trim()).filter(Boolean) : [];
   });
   for (const want of ["Pin", "Rename", "Duplicate", "Open on computer", "Model & thinking", "Copy path"]) {
@@ -119,28 +122,38 @@ try {
   // Copy actions must reach the clipboard path; the row acknowledges only on
   // a successful write (writeClipboard returns false on empty text).
   const copiedPath = await tapAction("copy path");
-  await wait(700);
-  check("Copy path responds", copiedPath);
-  await page.keyboard.press("Escape");
-  await wait(900);
+  const responded = await page.waitForFunction(path =>
+    document.body.textContent.includes("Copied path") || document.querySelector("#copy-recovery-value")?.value === path,
+    { timeout: 5000 }, file).then(() => true, () => false);
+  check("Copy path responds", copiedPath && responded);
+  if (await page.$("[data-testid='copy-recovery']")) await page.keyboard.press("Escape");
+  await page.waitForSelector("[data-testid='action-sheet']", { hidden: true, timeout: 5000 });
 
 
-  // Open on computer: the harness gives the daemon a herdr session with no
-  // server (e2e/with-test-daemon.sh), or the host has no herdr at all, so the
-  // honest outcome is the daemon's refusal shown inline — not a silent no-op,
-  // not a success toast (herdr installed but unable to start its server reads
-  // "Could not start herdr"). The real move is verify-laptop-handoff.mjs.
+  // A stopped herdr server is no longer a reliable refusal: the daemon
+  // can start one. Exercise the real button and payload with a fixed refusal
+  // here. e2e/omp/verify-laptop-handoff.mjs owns the actual terminal move.
+  const reason = "herdr is not installed on the computer, so there is nowhere to open this conversation.";
+  const opens = [];
+  await page.setRequestInterception(true);
+  page.on("request", request => {
+    if (new URL(request.url()).pathname !== "/api/desktop/open" || request.method() !== "POST") {
+      void request.continue();
+      return;
+    }
+    opens.push(JSON.parse(request.postData() || "{}"));
+    void request.respond({
+      status: 200, contentType: "application/json",
+      body: JSON.stringify({ ok: false, code: "herdr_missing", error: reason }),
+    });
+  });
   check("sheet reopens for Open on computer", await openSheet(ORIGINAL_TITLE));
   check("Open on computer is tappable", await tapAction("open on computer"));
-  let refusal = "";
-  for (let i = 0; i < 20 && !refusal; i++) {
-    await wait(300);
-    refusal = await page.evaluate(() => {
-      const text = document.querySelector("[role='dialog']")?.textContent || "";
-      return /herdr is not (running|installed)|could not start herdr|not running on (the laptop|your computer)/i.test(text) ? text : "";
-    });
-  }
-  check("Open on computer shows why it could not open", Boolean(refusal));
+  const refusal = await page.waitForFunction(message =>
+    document.querySelector("[data-testid='action-sheet']")?.textContent.toLowerCase().includes(message.toLowerCase()),
+    { timeout: 5000 }, reason).then(() => true, () => false);
+  check("Open on computer requests only this conversation, once", opens.length === 1 && opens[0].sessionPath === file && opens[0].waitForIdle === true);
+  check("Open on computer shows the refusal in the action sheet", refusal);
   await page.keyboard.press("Escape");
   await wait(900);
 

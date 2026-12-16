@@ -36,7 +36,7 @@
 import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
-import { backToSessions, showSessionsList } from "../lib/chat-nav.mjs";
+import { showSessionsList } from "../lib/chat-nav.mjs";
 
 
 import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
@@ -83,7 +83,7 @@ const filler = (n) =>
 
 const entries = [
   { type: "title", title: "Warm tail fixture" },
-  { type: "session", id: "019ff400-0000-7000-0000-0000000000f1", cwd: "/tmp/verify-warm-tail", title: "Warm tail fixture" },
+  { type: "session", id: "019ff400-0000-7000-0000-0000000000f1", cwd: `${SESSIONS}/${DIR}`, title: "Warm tail fixture" },
 ];
 for (let i = 1; i <= TURNS; i++) {
   const t = String(i).padStart(2, "0");
@@ -206,25 +206,30 @@ try {
         first,
       };
     });
+  const drawer = "[data-testid='session-switcher'][data-open]";
   const openRow = async () => {
-    await page.evaluate(() => {
-      const rows = Array.from(document.querySelectorAll("[data-testid='session-row']"));
-      const t = rows.find((r) => (r.textContent || "").includes("Warm tail")) || rows[0];
-      if (t instanceof HTMLElement) t.click();
-    });
+    await page.evaluate((selector) => {
+      const row = [...document.querySelectorAll(selector + " [data-testid='session-row']")]
+        .find((r) => (r.textContent || "").includes("Warm tail"));
+      if (!(row instanceof HTMLElement)) throw new Error("Warm tail missing from the open drawer");
+      row.click();
+    }, drawer);
   };
+  // Opening the switcher alone leaves the chat mounted. Selecting that row
+  // again merely dismisses it, yielding a bogus 10ms paint and no page read.
   const backToList = async () => {
-    await backToSessions(page);
-    await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
+    await page.click("[data-testid='session-new-chat']");
+    await page.waitForSelector("[data-screen='home']:not([inert]) [data-testid='new-session-menu']");
+    await page.waitForSelector(".chat-scroll", { hidden: true });
+    await showSessionsList(page);
+    await page.waitForSelector(drawer + " [data-testid='session-row']", { visible: true });
     await sleep(400);
   };
-  // Tap to first rendered transcript row. Polled rather than slept: the whole
-  // point of the warm paint is WHEN it happens.
   const timeToPaint = async (budgetMs) => {
     const t0 = Date.now();
     await openRow();
     for (let i = 0; i < budgetMs / 25; i++) {
-      if ((await rendered()) > 0) return Date.now() - t0;
+      if (await page.$(".chat-scroll:not(.opacity-0) [data-entry-id]")) return Date.now() - t0;
       await sleep(25);
     }
     return Infinity;
@@ -288,8 +293,7 @@ try {
   await page.waitForSelector("[data-testid='jump-next']", { timeout: 20000 });
   for (let i = 0; i < 200 && earlierResponses === 0; i++) await sleep(100);
   await sleep(1500); // let saveTail land
-  // The cold open's whole window: the first page plus the page the idle
-  // prefetch adds above it.
+  // The idle page should be ready to consume but not mounted above the reader.
   const authoritativeRows = await rendered();
   check(
     "cold open paints the authoritative page",
@@ -297,6 +301,9 @@ try {
     `${authoritativeRows} rows in ${coldPaint}ms`,
   );
   const cached = await readCache();
+  check("prefetch reads the cursor without adding offscreen rows",
+    earlierResponses === 1 && authoritativeRows === 20,
+    `${earlierResponses} backward reads, ${authoritativeRows} rows`);
   check("the open wrote a cached tail", !!cached && cached.count > 0, `cache=${JSON.stringify(cached)}`);
 
   // --- warm open on a slow network. The cache now holds exactly what the page
@@ -320,6 +327,7 @@ try {
   const parked = await viewState();
   for (let i = 0; i < 300 && tailResponses === resBefore; i++) await sleep(50);
   await sleep(1800);
+  check("the delayed authoritative page landed", tailResponses > resBefore);
   const after = await viewState();
   check(
     "the parked reader keeps the same content in view",
@@ -364,6 +372,11 @@ try {
   await backToList();
   const staleCount = await staleCache(PROBE);
   check("cache replaced with a mismatching tail", staleCount === 3, `${staleCount} cached messages`);
+  // A page reload also drops this process's hot copy and its reading place.
+  // Only the IndexedDB copy was changed by the fixture above.
+  await page.reload({ waitUntil: "networkidle0" });
+  await showSessionsList(page);
+  await page.waitForSelector(drawer + " [data-testid='session-row']", { visible: true });
   historyDelayMs = 4000;
   const resBeforeStale = tailResponses;
   const stalePaint = await timeToPaint(20000);
@@ -375,8 +388,7 @@ try {
     `paint=${stalePaint}ms with ${staleRows} rows, probe=${probeOnPaint}`,
   );
   for (let i = 0; i < 300 && tailResponses === resBeforeStale; i++) await sleep(50);
-  // A cold open's window includes the idle prefetch, so release it once the
-  // page has landed and give it the time a loaded machine needs.
+  check("the page correcting the stale tail landed", tailResponses > resBeforeStale);
   historyDelayMs = 0;
   let staleAfterRows = 0;
   let probeAfter = true;

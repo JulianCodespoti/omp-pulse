@@ -152,22 +152,22 @@ export function FloatingNeedsYouCard({
     <div
       role="status"
       data-testid="floating-needs-you"
-      className="pointer-events-auto w-full rounded-2xl border border-warning/35 bg-surface-2/95 p-3 shadow-[var(--shadow-float)] backdrop-blur-md motion-safe:animate-[fade-in_var(--dur-fast)_var(--ease-smooth)]"
+      className="pointer-events-auto w-full rounded-xl border border-warning/30 bg-surface-2/95 p-3.5 shadow-[var(--shadow-float)] backdrop-blur-md motion-safe:animate-[fade-in_var(--dur-fast)_var(--ease-smooth)]"
     >
-      <div className="flex items-start gap-2">
+      <div className="flex items-start gap-2.5">
         <span className="mt-1.5 shrink-0">
           <StatusDot tone="warning" size={8} />
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <span className="min-w-0 truncate text-meta font-semibold text-foreground">
+            <span className="min-w-0 truncate text-ui font-medium text-foreground">
               {current.title}
             </span>
             {current.project ? (
               <span className="shrink-0 text-meta text-muted-foreground">· {current.project}</span>
             ) : null}
             {extraCount > 0 ? (
-              <span className="ml-auto shrink-0 rounded-full bg-warning/15 px-1.5 py-0.5 text-[0.6875rem] font-semibold text-warning tabular-nums">
+              <span className="ml-auto shrink-0 rounded-full bg-warning-tint px-2 py-0.5 text-meta font-medium text-warning tabular-nums">
                 +{extraCount}
               </span>
             ) : null}
@@ -179,7 +179,7 @@ export function FloatingNeedsYouCard({
           aria-label="Dismiss waiting chat alert"
           data-testid="floating-needs-you-dismiss"
           onClick={snoozeCurrent}
-          className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground active:bg-surface-3"
+          className="relative flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground after:absolute after:-inset-1.5 after:content-[''] active:bg-surface-3"
         >
           <XIcon aria-hidden className="size-4" />
         </button>

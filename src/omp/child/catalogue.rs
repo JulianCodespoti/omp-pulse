@@ -682,6 +682,8 @@ mod tests {
             busy_wake: Arc::new(Notify::new()),
             busy_rx: tokio::sync::watch::channel(BusyState::default()).1,
             child_added: Notify::new(),
+            director_token: String::new(),
+            director_loopback: std::sync::OnceLock::new(),
         };
         let child = super::super::tests::stand_in_child();
         child.streaming.store(true, Ordering::SeqCst);

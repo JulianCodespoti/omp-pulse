@@ -15,6 +15,8 @@ export interface OmpSettingSchema {
   unit?: string;
   label: string;
   description: string;
+  tab?: string;
+  group?: string;
   projectScope: boolean;
 }
 

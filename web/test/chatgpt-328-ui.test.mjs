@@ -50,6 +50,31 @@ test('EffortGaugeSlider renders gauge icon, gliding indicator, and fires onSelec
   assert.deepEqual(picked, ['max']);
 });
 
+test('the effort slider previews on drag, cancels without a write and commits only on release', async t => {
+  const { f, host, w, r } = mount(t);
+  const picked = [];
+  const choices = ['off', 'low', 'medium', 'high', 'max'];
+  await f.act(async () => r.render(f.h(f.EffortGaugeSlider, { choices, value: 'medium', onSelect: v => picked.push(v) })));
+  const rail = host.querySelector('[data-testid="effort-slider-indicator"]').parentElement.parentElement;
+  rail.getBoundingClientRect = () => ({ left: 40, width: 244 });
+  const pointer = (type, x) => f.act(async () => {
+    rail.dispatchEvent(new w.MouseEvent(type, { bubbles: true, clientX: x, button: 0 }));
+  });
+  const preview = () => host.querySelector('[data-testid="effort-slider-popup"]')?.textContent;
+  await pointer('pointerdown', 162);
+  await pointer('pointermove', 262);
+  assert.equal(preview(), 'Max');
+  await pointer('pointercancel', 262);
+  assert.equal(preview(), undefined);
+  assert.deepEqual(picked, []);
+  await pointer('pointerdown', 162);
+  await pointer('pointermove', 110);
+  assert.equal(preview(), 'Low');
+  assert.deepEqual(picked, []);
+  await pointer('pointerup', 110);
+  assert.deepEqual(picked, ['low']);
+});
+
 test('WorkFold shows calm live status with elapsed timer and collapses inline on tap', async (t) => {
   const { f, host, r } = mount(t);
   f.resetStretchStates();
@@ -86,21 +111,23 @@ test('WorkFold shows calm live status with elapsed timer and collapses inline on
   assert.equal(host.querySelector('[data-testid="work-steps"]') === null, true, 'tapping header collapses inline steps');
 });
 
-test('DictationBar renders DictationProgressRing while recording and keeps finish-and-send action', async (t) => {
+test('DictationBar shows a ring only for bounded capture and can only finish to draft', async (t) => {
   const { f, host, r } = mount(t);
-  let sent = 0;
-  await f.act(async () => {
+  let stopped = 0;
+  const render = remainingMs => f.act(async () => {
     r.render(f.h(f.DictationBar, {
-      dictation: { status: 'recording', elapsedMs: 12_000, remainingMs: 48_000, level: 0.4, cancel() {} },
-      onInsert() {},
-      onInsertAndSend() { sent++; },
+      dictation: { status: 'recording', elapsedMs: 12_000, remainingMs, level: 0.4, cancel() {}, stop() { stopped++; } },
     }));
   });
-  assert.ok(host.querySelector('[data-testid="dictation-progress-ring"]'), 'progress ring renders during recording');
-  const sendBtn = host.querySelector('[data-testid="dictation-send"]');
-  assert.equal(sendBtn.getAttribute('aria-label'), 'Finish dictation and send');
-  await f.act(async () => { sendBtn.click(); });
-  assert.equal(sent, 1);
+  await render(48_000);
+  assert.ok(host.querySelector('[data-testid="dictation-progress-ring"]'));
+  await render(null);
+  assert.equal(host.querySelector('[data-testid="dictation-progress-ring"]'), null);
+  assert.equal(host.querySelector('[data-testid="dictation-send"]'), null);
+  const done = host.querySelector('[data-testid="dictation-insert"]');
+  assert.equal(done.type, 'button');
+  await f.act(async () => { done.click(); });
+  assert.equal(stopped, 1);
 });
 
 test('DrawerSessionRow applies deep-purple wash on working sessions and stays flat on idle sessions', async (t) => {

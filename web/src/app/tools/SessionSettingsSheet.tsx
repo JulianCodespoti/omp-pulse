@@ -157,7 +157,7 @@ type Props = {
 
 export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project, cwd, initialPage, compactionEvidence, onStateChanged, sessionModelHint, planMode, onSetPlanMode, onOpenModelPicker }: Props) {
   const [data, setData] = useState<SettingsData | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(open && sessionPath));
   const [error, setError] = useState<string | null>(null);
   const [isOwned, setIsOwned] = useState(false);
   const [ownershipInfo, setOwnershipInfo] = useState<string | null>(null);
@@ -194,6 +194,10 @@ export function SessionSettingsSheet({ open, onOpenChange, sessionPath, project,
   useLayoutEffect(() => {
     mounted.current = true;
     invalidate();
+    // Leave the last frame in place while the sheet slides out. Clearing it
+    // on close swapped live rows for an error/retry state during the exit.
+    // A new visit still resets synchronously before its first paint.
+    if (!open) return () => { mounted.current = false; };
     setData(null);
     setError(null);
     setIsOwned(false);

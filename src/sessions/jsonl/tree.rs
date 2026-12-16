@@ -22,6 +22,9 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, Clone)]
 pub struct TreeRow {
     pub id: String,
+    /// Read this entry with `/api/history?before=…&limit=1`. A cursor is
+    /// not an identity: the reader must still compare the returned entry id.
+    pub end_offset: u64,
     pub text: String,
     /// User turns own usage; ask decisions are zero-cost navigation points.
     pub kind: &'static str,
@@ -207,6 +210,7 @@ pub fn read_tree(path: &Path) -> Vec<TreeRow> {
 /// One parsed session entry, reduced to the fields the tree needs.
 struct RawEntry {
     id: String,
+    end_offset: u64,
     parent: Option<String>,
     session_entry: bool,
     /// `Some` (user-turn text) for rows; `None` for every other entry AND for
@@ -272,6 +276,7 @@ impl ActiveLeafSelection {
 /// One user turn in the re-derived user tree.
 struct TurnNode {
     id: String,
+    end_offset: u64,
     text: String,
     kind: &'static str,
     answer: Option<String>,
@@ -315,10 +320,11 @@ fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
     // Key calls by their containing entry, never by a globally reused call id.
     let mut ask_calls: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut user_messages: HashSet<String> = HashSet::new();
-    for line in bytes.split(|&b| b == b'\n') {
-        if line.is_empty() {
-            continue;
-        }
+    // Count every byte, including malformed lines and CRLF. The final line
+    // may lack a newline, so adding one after a split would overshoot EOF.
+    let mut end_offset = 0_u64;
+    for line in bytes.split_inclusive(|&b| b == b'\n') {
+        end_offset += line.len() as u64;
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
             continue; // unparseable (torn/garbage) lines are never fatal
         };
@@ -513,6 +519,7 @@ fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
         parents.insert(id.clone(), parent.clone());
         entries.push(RawEntry {
             id: id.clone(),
+            end_offset,
             parent,
             session_entry: is_session_entry(&v),
             text,
@@ -581,6 +588,7 @@ fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
             node_idx.insert(e.id.clone(), nodes.len());
             nodes.push(TurnNode {
                 id: e.id.clone(),
+                end_offset: e.end_offset,
                 text: text.clone(),
                 kind: if e.ask.is_some() { "ask" } else { "user" },
                 answer: e.ask.as_ref().map(|ask| ask.answer.clone()),
@@ -672,6 +680,7 @@ fn build_tree_rows(path: &Path) -> Vec<TreeRow> {
         let node = &nodes[frame.node];
         rows.push(TreeRow {
             id: node.id.clone(),
+            end_offset: node.end_offset,
             text: node.text.clone(),
             kind: node.kind,
             answer: node.answer.clone(),
@@ -1066,6 +1075,29 @@ mod tests {
             "a reply that streamed nothing has no speed"
         );
         assert_eq!(m2.stop.as_deref(), Some("aborted"));
+    }
+
+    #[test]
+    fn timeline_anchors_read_exactly_one_prompt_even_when_display_order_differs() {
+        let content = [
+            header_line("h0"),
+            user_line("m1", "h0", "naïve café"),
+            assistant_line("a1", "m1"),
+            user_line("sibling", "a1", "again"),
+            String::new(),
+            "not a row".to_owned(),
+            user_line("active", "a1", "again"),
+        ]
+        .join("\r\n");
+        let path = scratch("tree-edit", &content);
+        let rows = read_tree(&path);
+        assert_eq!(rows.len(), 3);
+        for row in rows {
+            let read = read_backward(&path, Some(row.end_offset), 1);
+            assert_eq!(read.entries.len(), 1);
+            assert_eq!(read.entries[0]["id"], row.id);
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

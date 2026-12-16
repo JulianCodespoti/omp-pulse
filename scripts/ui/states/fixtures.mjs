@@ -140,6 +140,35 @@ function seedExtras(sessionsRoot) {
     assistant([{ type: "toolCall", id: "cap_running", name: "bash", intent: "Running the payments suite", arguments: { command: "npm test -- payments" } }]),
   ], 8);
 
+  const edit = result("cap_retry", "Updated two files.");
+  edit.message.toolName = "edit";
+  edit.message.details = { perFileResults: [
+    { path: "src/payments/client.ts", diff: [
+      "@@ -12,4 +12,4 @@", " const options = {", "-  retries: 3,", "+  retries: 0,", "   timeout: 4500,", " };",
+      "@@ -53,3 +53,4 @@", " return post(url, {", "+  signal: request.signal,", "   body: payment,", " });",
+    ].join("\n") },
+    { path: "test/payments/client.test.ts", diff: [
+      "@@ -38,3 +38,3 @@", " await charge(order);", "-expect(attempts).toBe(3);", "+expect(attempts).toBe(1);", " expect(res.ok).toBe(true);",
+    ].join("\n") },
+  ] };
+  write(sessionsRoot, "-Capture-code", "Capture: source example", `${SANDBOX}/payments`, [
+    user("What would the retry policy look like in TypeScript?"),
+    assistant([{ type: "text", text: [
+      "Only retry requests that are safe to repeat.", "", "```ts startLine=18",
+      "type RequestInfo = {", "  method: string;", "  attempts: number;", "  status: number;", "};", "",
+      "const maxAttempts = 3;", "const transient = new Set([429, 502, 503, 504]);", "",
+      "export function shouldRetry(", "  request: RequestInfo,", "): boolean {",
+      "  const { method, attempts, status } = request;", "", "  if (attempts >= maxAttempts) {", "    return false;", "  }", "",
+      "  if (method !== 'GET' && method !== 'HEAD') {", "    return false;", "  }", "", "  return transient.has(status);", "}", "```",
+    ].join("\n") }]),
+  ], 128);
+  write(sessionsRoot, "-Capture-changes", "Capture: recorded changes", `${SANDBOX}/payments`, [
+    user("Make sure a timeout can't charge someone twice."),
+    assistant([{ type: "toolCall", id: "cap_retry", name: "edit", intent: "Disabling transport retries", arguments: { path: "src/payments/client.ts" } }]),
+    edit,
+    assistant([{ type: "text", text: "The payment client now makes **one attempt** per charge. A timeout cancels the request instead of retrying it.\n\nI updated the test to check that the client only sends one request." }]),
+  ], 125);
+
   write(sessionsRoot, "-Capture-long", "Capture: very long reply", `${SANDBOX}/payments`, [
     user("Paste the whole incident log."),
     assistant([{ type: "text", text: "## Incident log\n\n" + Array.from({ length: 260 }, (_, i) => `${i + 1}. 09:${String(i % 60).padStart(2, "0")} retry attempt observed on \`POST /charges\` — status 429, Retry-After 2s.`).join("\n") }]),
@@ -180,7 +209,7 @@ async function listing(base, token) {
 export async function seedFixtures({ base, token, sessionsRoot }) {
   execFileSync(process.execPath, [resolve(ROOT, "e2e/lib/ux-fixture.mjs"), sessionsRoot], { stdio: "ignore" });
   seedExtras(sessionsRoot);
-  const expected = ["Fix double retries", "Capture: empty conversation", "Capture: part variants", "Capture: very long reply", "Capture: image reply", "Capture: workspace image embed", "scratch"];
+  const expected = ["Fix double retries", "Capture: empty conversation", "Capture: part variants", "Capture: very long reply", "Capture: image reply", "Capture: workspace image embed", "Capture: recorded changes", "Capture: source example", "scratch"];
   for (let i = 0; i < 100; i++) {
     const rows = await listing(base, token);
     if (expected.every((t) => rows.some((r) => (r.title ?? "").includes(t)))) return rows;

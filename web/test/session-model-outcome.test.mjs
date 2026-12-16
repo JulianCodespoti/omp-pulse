@@ -288,6 +288,7 @@ test('Standard → Fast → Slow updates just the speed without reloading search
     const option = f.$(`[data-testid="model-speed-${tier}"]`);
     assert.ok(option, `${tier} appears when Speed opens`);
     await f.act(async () => { option.click(); });
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false', 'choosing a speed dismisses its menu, not the picker');
     assert.ok(f.$('button[data-model="p/model-one"]') === row, 'the pending write keeps the model row mounted');
     assert.equal(row.disabled, false);
     await f.ack(index, { modelSpeed: speed(tier).modelSpeed });

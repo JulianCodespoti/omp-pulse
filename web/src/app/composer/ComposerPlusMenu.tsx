@@ -31,11 +31,11 @@ export function ComposerPlusMenu({ images, onHistory, onInsertSkill, onCommands,
             size="icon"
             aria-label="More actions"
             data-testid="composer-plus-btn"
-            className="shrink-0 rounded-full text-foreground"
+            className="size-[40px] shrink-0 rounded-full text-foreground after:-inset-[2px]"
           />
         }
       >
-        <PlusIcon aria-hidden className="size-6" strokeWidth={1.75} />
+        <PlusIcon aria-hidden className={`size-[24px] transition-transform duration-150 motion-reduce:transition-none ${open ? "rotate-45" : ""}`} strokeWidth={1.75} />
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" sideOffset={10} className="w-72" data-testid="composer-plus-sheet">
         <DropdownMenuGroup>

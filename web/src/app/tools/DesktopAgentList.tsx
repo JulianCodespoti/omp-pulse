@@ -1,6 +1,9 @@
-import type { JSX } from "react";
+import { useMemo, useState, type JSX } from "react";
+import { Button } from "@/components/ui/button";
+import { SearchField } from "@/app/ui/SearchField";
 
 import { Row, RowGroup } from "@/app/ui/Row";
+import { humanizeAgentName } from "@/domain/agents-from-transcript";
 import type { DesktopAgent } from "@/domain/desktop-agents";
 
 import {
@@ -8,6 +11,7 @@ import {
   AgentTile,
   AgentTitle,
   AgentTrailing,
+  agentDisplayName,
   agentRing,
   agentRowClass,
   desktopAgentState,
@@ -70,6 +74,43 @@ function desktopTiming(
   return { time: runTime ?? age };
 }
 
+function rosterRows(agents: readonly DesktopAgent[], grouped: boolean) {
+  const ordered = runningAgentsFirst(agents, agent => desktopAgentState(agent.status), agent => agent.lastActivity ?? agent.createdAt);
+  const byId = new Map(agents.map(agent => [agent.id, agent]));
+  const children = new Map<string, typeof ordered>();
+  const roots: typeof ordered = [];
+  for (const row of ordered) {
+    const parent = row.agent.parentId;
+    if (!parent || !byId.has(parent) || parent === row.agent.id) roots.push(row);
+    else {
+      const siblings = children.get(parent);
+      if (siblings) siblings.push(row);
+      else children.set(parent, [row]);
+    }
+  }
+  const rows: { row: typeof ordered[number]; depth: number; parent?: string }[] = [];
+  const tree = grouped && children.size > 0;
+  const seen = new Set<string>();
+  // A snapshot can contain a missing parent or even a cycle. Show every worker
+  // once, and keep the remaining controls usable regardless of nesting depth.
+  function visit(first: typeof ordered[number]) {
+    const stack = [{ row: first, depth: 0 }];
+    while (stack.length) {
+      const { row, depth } = stack.pop()!;
+      const { id, parentId } = row.agent;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const parent = parentId && id !== parentId ? byId.get(parentId) : undefined;
+      rows.push({ row, depth, parent: parent?.displayName ?? parent?.id });
+      const items = tree ? children.get(id) : undefined;
+      if (items) for (let i = items.length - 1; i >= 0; i--) stack.push({ row: items[i], depth: depth + 1 });
+    }
+  }
+  if (tree) for (const row of roots) visit(row);
+  for (const row of ordered) if (!seen.has(row.agent.id)) visit(row);
+  return { rows, hasChildren: children.size > 0 };
+}
+
 /**
  * The computer's roster; each row opens that agent's conversation. Running
  * agents lead in framed, live-timed cards inside one stable RowGroup so a
@@ -83,44 +124,58 @@ export function DesktopAgentList({
   hints,
   now = Date.now(),
 }: DesktopAgentListProps): JSX.Element {
+  const [grouped, setGrouped] = useState(false);
+  const [search, setSearch] = useState("");
+  const { rows, hasChildren } = useMemo(() => rosterRows(agents, grouped), [agents, grouped]);
+  const needle = search.trim().toLowerCase();
+  const visible = needle ? rows.filter(({ row: { agent, state }, parent }) => {
+    const hint = hintFor(agent, hints);
+    const title = humanizeAgentName(agentDisplayName(agent.displayName ?? agent.id));
+    return [agent.id, agent.displayName, title, parent, hint?.agentType, hint?.intent, AGENT_STATE_LABEL[state]]
+      .some(value => value?.toLowerCase().includes(needle));
+  }) : rows;
   return (
-    <RowGroup aria-label="Agents on your computer">
-      {runningAgentsFirst(
-        agents,
-        (agent) => desktopAgentState(agent.status),
-        (agent) => agent.lastActivity ?? agent.createdAt,
-      ).map(({ agent, state }) => {
-        const name = agent.displayName ?? agent.id;
-        const label = AGENT_STATE_LABEL[state];
-        const ring = agentRing(state);
-        const hint = hintFor(agent, hints);
-        const running = state === "working";
-        const { time, detail } = desktopTiming(agent, running, now);
-        const subtitle =
-          hint?.intent ||
-          (agent.hasSessionFile === false
-            ? "No transcript"
-            : running
-              ? "Working on your computer"
-              : undefined);
-        return (
-          <Row
-            key={agent.id}
-            data-desktop-agent={agent.id}
-            data-ring={ring}
-            className={agentRowClass(state)}
-            aria-label={`Open ${name} conversation, ${label}`}
-            selected={selectedId === agent.id}
-            onClick={(event) => onOpen(agent, event.currentTarget)}
-            leading={<AgentTile kind={hint?.agentType ?? name} state={state} />}
-            leadingSize="tile"
-            title={<AgentTitle name={name} role={hint?.agentType} />}
-            subtitle={subtitle}
-            trailing={<AgentTrailing state={state} time={time} detail={detail} />}
-            chevron
-          />
-        );
-      })}
-    </RowGroup>
+    <>
+      {(agents.length > 1 || search) && <div className="mb-2 flex min-w-0 items-center gap-2">
+        <SearchField value={search} onChange={setSearch} placeholder="Find an agent" testId="agent-search" className="min-w-0 flex-1" />
+        {hasChildren && <Button variant="secondary" aria-pressed={grouped} onClick={() => setGrouped(!grouped)}>By parent</Button>}
+      </div>}
+      {!visible.length && <p role="status" className="py-4 text-center text-meta text-muted-foreground">No matching agents</p>}
+      <RowGroup aria-label="Agents on your computer">
+        {visible.map(({ row: { agent, state }, depth, parent }) => {
+          const name = agent.displayName ?? agent.id;
+          const label = AGENT_STATE_LABEL[state];
+          const ring = agentRing(state);
+          const hint = hintFor(agent, hints);
+          const running = state === "working";
+          const { time, detail } = desktopTiming(agent, running, now);
+          const subtitle =
+            hint?.intent ||
+            (agent.hasSessionFile === false
+              ? "No transcript"
+              : running
+                ? "Working on your computer"
+                : undefined);
+          return (
+            <Row
+              key={JSON.stringify([agent.id, agent.createdAt])}
+              style={depth && !needle ? { paddingInlineStart: (1 + Math.min(depth, 3)) + "rem" } : undefined}
+              data-desktop-agent={agent.id}
+              data-ring={ring}
+              className={agentRowClass(state)}
+              aria-label={`Open ${name} conversation, ${label}${parent ? ", under " + parent : ""}`}
+              selected={selectedId === agent.id}
+              onClick={(event) => onOpen(agent, event.currentTarget)}
+              leading={<AgentTile kind={hint?.agentType ?? name} state={state} />}
+              leadingSize="tile"
+              title={<AgentTitle name={name} role={hint?.agentType} />}
+              subtitle={parent ? [parent, subtitle].filter(Boolean).join(" · ") : subtitle}
+              trailing={<AgentTrailing state={state} time={time} detail={detail} />}
+              chevron
+            />
+          );
+        })}
+      </RowGroup>
+    </>
   );
 }

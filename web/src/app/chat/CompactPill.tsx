@@ -15,8 +15,9 @@ import { useStoreValue } from "../store-hooks";
 import { ShimmerText } from "../parts/ShimmerText";
 import { contextFill } from "../ui/ContextMeter";
 
-/** Fill at which the offer appears: early enough that compacting is a choice, not a rescue. */
-const OFFER_AT = 40;
+// The header already shows usage and opens Compact at any fill. A second
+// prompt at 40% occupied the input area for most of a long conversation.
+const OFFER_AT = 80;
 /** How long the result stays before the row folds away. */
 const RESULT_MS = 4_000;
 
@@ -178,14 +179,7 @@ function Condense(): JSX.Element {
   );
 }
 
-/**
- * The compaction row above the composer: an offer once the window is 40%
- * full, then the compaction itself while it runs, then what it freed.
- *
- * It sits beside the composer's context meter rather than at the top of the
- * chat: it is about the next message you send, the thumb is already there,
- * and the header and tab row above the transcript are navigation.
- */
+/** A late reminder, progress during compaction and the result share one line. */
 export function CompactPill({
   phase,
   offer,
@@ -205,11 +199,11 @@ export function CompactPill({
     return startVisibleInterval(() => setNow(Date.now()), 1000, { tickOnShow: true });
   }, [running]);
 
-  const shell = "relative flex h-9 min-w-0 items-center gap-2.5 rounded-full bg-surface-2 ring-1 ring-inset ring-hairline text-meta tabular-nums";
+  const shell = "flex min-h-11 w-full min-w-0 items-center gap-2 text-meta tabular-nums";
   let body: JSX.Element | null = null;
   if (phase?.kind === "running" || phase?.kind === "uncertain") {
     body = (
-      <div role="status" aria-live="polite" className={cn(shell, "px-3.5")} data-testid="compact-pill" data-state="compacting">
+      <div role="status" aria-live="polite" className={cn(shell, "px-1")} data-testid="compact-pill" data-state="compacting">
         <Condense />
         <ShimmerText className="font-medium text-foreground">{phase.kind === "uncertain" ? "Checking compaction" : "Compacting context"}</ShimmerText>
         {/* `now` is stale until the first tick; a fresh start must read 0s. */}
@@ -219,7 +213,7 @@ export function CompactPill({
   } else if (phase?.kind === "done") {
     const { before, after } = phase;
     body = (
-      <div role="status" aria-live="polite" className={cn(shell, "px-3.5")} data-testid="compact-pill" data-state="done">
+      <div role="status" aria-live="polite" className={cn(shell, "px-1")} data-testid="compact-pill" data-state="done">
         <CheckIcon aria-hidden className="size-4 shrink-0 text-success" />
         {after !== null ? <Gauge percent={after} /> : null}
         <span className="font-medium text-foreground">{phase.shake ? "Context trimmed" : "Compacted"}</span>
@@ -235,7 +229,7 @@ export function CompactPill({
       <div
         role="status"
         aria-live={phase.kind === "refused" ? "polite" : undefined}
-        className={cn(shell, "pl-3.5 text-muted-foreground", onDismissOutcome ? "pr-0.5" : "pr-3.5")}
+        className={cn(shell, "pl-1 text-muted-foreground")}
         data-testid="compact-pill"
         data-state={phase.kind}
       >
@@ -244,7 +238,7 @@ export function CompactPill({
           <button
             type="button"
             onClick={onDismissOutcome}
-            className="relative flex size-9 shrink-0 items-center justify-center rounded-full text-tertiary outline-none after:absolute after:-inset-1 after:content-[''] press-bounce focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none active:bg-surface-1 focus-visible:ring-2 focus-visible:ring-ring"
             aria-label="Dismiss"
             data-testid="compact-pill-dismiss"
           >
@@ -256,24 +250,21 @@ export function CompactPill({
   } else if (offer) {
     const { tone } = contextFill(offer.percent);
     body = (
-      <div className={cn(shell, "pr-0.5")} data-testid="compact-pill" data-state="offer">
+      <div className={shell} data-testid="compact-pill" data-state="offer">
         <button
           type="button"
           onClick={onCompact}
-          className="relative flex h-full min-w-0 items-center gap-2.5 rounded-l-full pl-3.5 pr-1 outline-none [-webkit-tap-highlight-color:transparent] after:absolute after:inset-x-0 after:-inset-y-1 after:content-[''] active:opacity-85 focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-1 rounded-lg px-1 outline-none active:bg-surface-1 focus-visible:ring-2 focus-visible:ring-ring"
           aria-label={`Context ${Math.round(offer.percent)}% full. Choose compaction`}
           data-testid="compact-pill-run"
         >
           <span className={tone}>Context {Math.round(offer.percent)}% full</span>
-          <span aria-hidden className="text-tertiary">·</span>
           <span className="font-medium text-primary-text">Compact</span>
         </button>
         <button
           type="button"
           onClick={offer.dismiss}
-          // `relative` anchors the 44px hit area to this button; unanchored it
-          // covered the whole pill and every tap on Compact dismissed it.
-          className="relative flex size-9 shrink-0 items-center justify-center rounded-full text-tertiary outline-none after:absolute after:-inset-1 after:content-[''] press-bounce focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground outline-none active:bg-surface-1 focus-visible:ring-2 focus-visible:ring-ring"
           aria-label="Not now"
           data-testid="compact-pill-dismiss"
         >
@@ -282,6 +273,5 @@ export function CompactPill({
       </div>
     );
   }
-  if (!body) return null;
-  return <div className="flex min-w-0 motion-safe:animate-[pop-in_var(--dur-slow)_var(--ease-spring)]">{body}</div>;
+  return body;
 }

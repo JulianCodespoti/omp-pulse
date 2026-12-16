@@ -120,3 +120,36 @@ test('server conflict acknowledged after dismissal cannot clear the retained fil
  assert.ok(f.w.document.querySelector('[role="alert"]').textContent.includes('Your draft is kept'));
  assert.equal(f.timers.size, 0);
 });
+
+for (const [name, before, typed, expected] of [
+ ['CRLF', 'first\r\nsecond\r\n', 'first\nsecond!\n', 'first\r\nsecond!\r\n'],
+ ['CR', 'first\rsecond', 'first\nnew\nsecond', 'first\rnew\rsecond'],
+ ['mixed', 'a\nb\r\nc\nd', 'a\nb!\nc\nd', 'a\nb!\r\nc\nd'],
+ ['mixed insertion', 'a\r\nb\r\nc\nd', 'a\nb\nnew\nc\nd', 'a\r\nb\r\nnew\r\nc\nd'],
+ ['LF', 'a\nb\n', 'a\nb', 'a\nb'],
+]) test(`textarea saves ${name} endings without touching other lines or the baseline`, async t => {
+ const f = await fixture(t);
+ await f.read(0, before); await f.edit(typed); await f.save();
+ await f.response(0, { ok: true, content: before });
+ assert.deepEqual(JSON.parse(f.posts()[0].options.body), {
+  sessionPath: '/synthetic', path: 'src/a.txt', content: expected, expectedContent: before,
+ });
+ await f.response(1, { ok: true });
+});
+
+test('entering Edit cannot move the reader’s chosen caret to the end a frame later', async t => {
+  const f = await fixture(t);
+  await f.read(0, 'first line\r\nsecond line\r\n');
+  const delayed = [];
+  const timeout = f.w.setTimeout.bind(f.w);
+  f.w.setTimeout = (fn, ms, ...args) => {
+    if (ms === 60) return delayed.push(fn);
+    return timeout(fn, ms, ...args);
+  };
+  await f.act(async () => f.el('file-edit').click());
+  const editor = f.el('file-editor');
+  editor.focus();
+  editor.setSelectionRange(2, 5);
+  await f.act(async () => { for (const fn of delayed) fn(); });
+  assert.deepEqual([editor.selectionStart, editor.selectionEnd], [2, 5]);
+});

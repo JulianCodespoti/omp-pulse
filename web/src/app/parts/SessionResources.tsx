@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { showToast } from "@/app/Notices";
 import type { PageLink } from "@/domain/page-link";
@@ -8,9 +8,9 @@ import { retryableLazy as lazy } from "../ui/retryable-lazy";
 import { LazyMount } from "../ui/LazyMount";
 
 // Static import would pull the reader/editor sheet into every eager chat chunk.
-const FileViewer = lazy(async () => ({ default: (await import("@/app/tools/FileViewer")).FileViewer }));
+export const LazyFileViewer = lazy(async () => ({ default: (await import("@/app/tools/FileViewer")).FileViewer }));
 // The same for the page preview a tapped localhost or HTML link opens.
-const PagePreviewSheet = lazy(async () => ({ default: (await import("@/app/chat/PagePreviewSheet")).PagePreviewSheet }));
+export const LazyPagePreviewSheet = lazy(async () => ({ default: (await import("@/app/chat/PagePreviewSheet")).PagePreviewSheet }));
 const ResourceContext = createContext<((uri: string) => void) | null>(null);
 const PageContext = createContext<((page: PageLink) => void) | null>(null);
 
@@ -47,6 +47,10 @@ export function SessionResources({ sessionPath, children }: { sessionPath?: stri
   }, [sessionPath]);
   const [page, setPage] = useState<PageLink | null>(null);
   const [pageOpen, setPageOpen] = useState(false);
+  useLayoutEffect(() => {
+    setPage(null);
+    setPageOpen(false);
+  }, [sessionPath]);
   const openPage = useCallback((link: PageLink) => {
     setPage(link);
     setPageOpen(true);
@@ -56,13 +60,17 @@ export function SessionResources({ sessionPath, children }: { sessionPath?: stri
       <ResourceSessionContext.Provider value={sessionPath ?? null}>{children}</ResourceSessionContext.Provider>
     </PageContext.Provider>
     {selection ? <LazyMount open={open} onClose={() => setOpen(false)}>
-      <FileViewer open={open} onOpenChange={setOpen} path={selection.uri} sessionPath={selection.sessionPath} />
+      <LazyFileViewer open={open} onOpenChange={setOpen} path={selection.uri} sessionPath={selection.sessionPath} />
     </LazyMount> : null}
     {page ? <LazyMount open={pageOpen} onClose={() => setPageOpen(false)}>
-      <PagePreviewSheet open={pageOpen} onOpenChange={setPageOpen} target={page} sessionPath={sessionPath ?? null} />
+      <LazyPagePreviewSheet open={pageOpen} onOpenChange={setPageOpen} target={page} sessionPath={sessionPath ?? null} />
     </LazyMount> : null}
   </ResourceContext.Provider>;
 }
+
+// Keep links on the prose baseline. The same invisible padding as PathChip
+// lets a thumb hit an inline preview without making every line 44px tall.
+const RESOURCE_LINK = "relative inline min-w-11 break-all text-left underline decoration-primary/30 underline-offset-2 after:absolute after:inset-x-0 after:-inset-y-3 after:content-['']";
 
 /**
  * A link to a page on the computer: a button that opens the page preview,
@@ -72,7 +80,7 @@ export function PageLinkButton({ page, children }: { page: PageLink; children: R
   const openPage = useContext(PageContext);
   return <button
     type="button"
-    className="inline break-all text-left underline decoration-primary/30 underline-offset-2"
+    className={RESOURCE_LINK}
     data-testid="page-link"
     onClick={() => openPage?.(page)}
     title={page.kind === "port" ? `Open ${page.label} from your computer` : `Open ${page.label} as a page`}
@@ -87,5 +95,5 @@ export function SessionResourceLink({ uri, children }: { uri: string; children: 
   }, [activate, uri]);
   // No custom-scheme href can reach browser/system URL dispatch, including
   // modifier clicks, context menus, and a missing originating conversation.
-  return <button type="button" className="inline break-all text-left underline decoration-primary/30 underline-offset-2" onClick={onClick} title={uri}>{children}</button>;
+  return <button type="button" className={RESOURCE_LINK} onClick={onClick} title={uri}>{children}</button>;
 }

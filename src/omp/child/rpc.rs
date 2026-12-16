@@ -146,9 +146,8 @@ impl ChildManager {
             child.busy_may_have_changed();
             (token, line)
         };
-        // Boot cancellation deliberately keeps its old pending entry and
-        // lifecycle behavior. Ephemeral cancellation cleanup is a separate
-        // policy from this registered-child fence.
+        // BootGuard and ephemeral request scopes retire unpublished children
+        // on cancellation. Only a routed RPC needs a separate waiter fence.
         let _waiter = (!matches!(access, RpcAccess::Boot)).then(|| RpcWaiter {
             child: Arc::clone(child),
             id: id.to_string(),

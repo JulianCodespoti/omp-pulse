@@ -11,6 +11,7 @@ import type { WorkspaceChangedFile } from "@/runtime/api-types";
 import { getAppearance } from "@/platform/appearance";
 
 import { CodeReaderPage } from "./CodeReaderPage";
+import { EXTENSION_GRAMMAR, SyntaxLine, useHighlightedTokens, type SyntaxTokens } from "./SyntaxLine";
 import { CopyButton } from "./CopyButton";
 
 /** Lines shown before "Show all": a 5000-line `git diff` must not mount at once. */
@@ -159,19 +160,41 @@ const ROW: Record<LineKind, string> = {
 };
 const SIGN: Record<LineKind, string> = { add: "+", del: "−", hunk: "", context: "" };
 
-function LineText({ line }: { line: DiffLine }) {
+function LineText({ line, tokens }: { line: DiffLine; tokens?: SyntaxTokens }) {
+  const tint = line.kind === "add"
+    ? "bg-[color-mix(in_oklab,var(--success)_30%,var(--background))] text-foreground"
+    : "bg-[color-mix(in_oklab,var(--danger)_30%,var(--background))] text-foreground";
+  // The highlighter is an enhancement, never a different source of text.
+  if (tokens && tokens.map(token => token.content).join("") === line.text) {
+    return <SyntaxLine tokens={tokens} change={line.word} tint={tint} />;
+  }
   if (!line.word) return <>{line.text}</>;
   const [start, end] = line.word;
   return (
     <>
       {line.text.slice(0, start)}
-      <span className={cn("rounded-sm", line.kind === "add" ? "bg-success/40" : "bg-danger/35")}>{line.text.slice(start, end)}</span>
+      <span className={tint}>{line.text.slice(start, end)}</span>
       {line.text.slice(end)}
     </>
   );
 }
 
-function DiffLines({ lines, wrap }: { lines: readonly DiffLine[]; wrap: boolean }) {
+function DiffLines({ lines, wrap, path }: { lines: readonly DiffLine[]; wrap: boolean; path?: string }) {
+  // Only mounted file reviews opt in. Never rebuild a transcript's log or a
+  // large patch into a second copy just to colour it. Use the raw anchor
+  // numbers so omitted context and no-newline markers cannot shift the gutter.
+  const language = path && lines.length <= 500
+    ? EXTENSION_GRAMMAR.get(path.split(".").at(-1)?.toLowerCase() ?? "") ?? null : null;
+  const code = useMemo(() => {
+    if (!language || lines.some(line => line.text.length > 2048)) return "";
+    return lines.map(line => line.anchor ? line.text : "").join("\n");
+  }, [language, lines]);
+  const tokens = useHighlightedTokens(code, code ? language : null);
+  const digits = useMemo(() => {
+    let max = 0;
+    if (path) for (const { anchor } of lines) max = Math.max(max, anchor?.newLine ?? 0, anchor?.oldLine ?? 0);
+    return max ? Math.max(2, String(max).length) : 0;
+  }, [path, lines]);
   const chunks: DiffLine[][] = [];
   for (let i = 0; i < lines.length; i += CHUNK_LINES) chunks.push(lines.slice(i, i + CHUNK_LINES));
   return (
@@ -185,12 +208,22 @@ function DiffLines({ lines, wrap }: { lines: readonly DiffLine[]; wrap: boolean 
               data-kind={line.kind}
               className={cn("flex", wrap ? "min-w-0 whitespace-pre-wrap" : "whitespace-pre", ROW[line.kind])}
             >
+              {digits && line.kind !== "hunk" ? (
+                <span
+                  aria-hidden
+                  data-testid="diff-gutter"
+                  data-old={line.anchor?.oldLine}
+                  data-new={line.anchor?.newLine}
+                  style={{ gridTemplateColumns: `repeat(2, ${digits}ch)` }}
+                  className="sticky left-0 z-[1] grid shrink-0 select-none gap-1.5 bg-surface-1 px-1.5 text-right text-[0.75rem] text-muted-foreground before:content-[attr(data-old)] after:content-[attr(data-new)]"
+                />
+              ) : null}
               <span aria-hidden className={cn("w-5 shrink-0 select-none text-center", line.kind === "add" ? "text-success" : line.kind === "del" ? "text-danger" : "text-tertiary")}>
                 {SIGN[line.kind]}
               </span>
               <span data-testid="diff-line-content" className={cn("flex-1 pr-3", wrap && "min-w-0 [overflow-wrap:anywhere]")}>
                 {line.kind === "add" || line.kind === "del" ? <span className="sr-only">{line.kind === "add" ? "Added: " : "Removed: "}</span> : null}
-                <LineText line={line} />
+                <LineText line={line} tokens={tokens?.[index * CHUNK_LINES + offset]} />
               </span>
             </div>
           ))}
@@ -206,8 +239,9 @@ function DiffLines({ lines, wrap }: { lines: readonly DiffLine[]; wrap: boolean 
  * each around it. Git's `diff --git`/index/mode preamble is hidden; hunk
  * headers stay as quiet separators.
  */
-export function DiffView({ patch, wrap = false, onAnnotate }: {
+export function DiffView({ patch, wrap = false, onAnnotate, path }: {
   patch: string;
+  path?: string;
   wrap?: boolean;
   /** Opt-in only: transcript diffs keep their compact, read-only behavior. */
   onAnnotate?: (line: ReviewLineAnchor) => void;
@@ -245,7 +279,7 @@ export function DiffView({ patch, wrap = false, onAnnotate }: {
         </div>
       ) : null}
       <div role="region" aria-label="Code diff" tabIndex={0} className={cn("min-w-0 max-w-full outline-none focus-visible:ring-2 focus-visible:ring-ring", !wrap && "edge-fade-x overflow-x-auto [overscroll-behavior-x:contain]")}>
-        <DiffLines lines={lines} wrap={wrap} />
+        <DiffLines lines={lines} wrap={wrap} path={path} />
       </div>
     </>
   );

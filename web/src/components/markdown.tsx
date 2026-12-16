@@ -3,8 +3,9 @@
 import * as React from "react";
 import { lazy, memo, Suspense } from "react";
 
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, Maximize2Icon } from "lucide-react";
 
+import { CodeReaderPage } from "@/app/parts/CodeReaderPage";
 import { showToast } from "@/app/Notices";
 import { cn } from "@/lib/utils";
 import { ClipboardAttempt } from "@/platform/clipboard";
@@ -940,6 +941,52 @@ async function buildHeavyMarkdown() {
     return isSvgFence(language) && typeof code === "string" ? <SvgFence code={code}>{block}</SvgFence> : block;
   }
 
+  // Keep Streamdown in charge of the highlighted block, metadata and Copy.
+  // A second action is worth the space only for assistant code that will
+  // otherwise need a long scroll inside the transcript's 400px window.
+  function AssistantPre(props: { children?: React.ReactNode; node?: unknown }) {
+    const { children } = props;
+    const block = MarkdownPre(props);
+    if (!React.isValidElement<{ className?: string; children?: unknown; node?: HastElement }>(children)) return block;
+    const { className, children: code, node } = children.props;
+    if (typeof code !== "string" || (!/[^\n]{96}/.test(code) && code.split("\n", 22).length < 22)) return block;
+    const language = /language-(\S+)/.exec(className ?? "")?.[1] ?? "";
+    if (language === "mermaid" || isSvgFence(language) || isUnifiedDiff(language, code)) return block;
+    const meta = String(node?.properties?.metastring ?? "");
+    const start = Number(/startLine=(\d+)/.exec(meta)?.[1]);
+    return (
+      <LongCode code={code} language={language} start={Number.isSafeInteger(start) && start > 0 ? start : 1}>
+        {block}
+      </LongCode>
+    );
+  }
+
+  function LongCode({ children, code, language, start }: { children: React.ReactNode; code: string; language: string; start: number }) {
+    const [open, setOpen] = React.useState(false);
+    const live = React.useContext(TableStreaming);
+    return (
+      <div className="relative [&_[data-streamdown=code-block-header]]:pr-11">
+        {children}
+        <button
+          type="button"
+          className="press-bounce absolute -top-1.5 right-14 z-raised flex size-11 items-center justify-center rounded-full text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+          data-testid="expand-reply-code"
+          disabled={live}
+          aria-label="Open code full screen"
+          onClick={() => setOpen(true)}
+        >
+          <Maximize2Icon aria-hidden className="size-4" />
+        </button>
+        {open ? (
+          <CodeReaderPage
+            open onOpenChange={setOpen} mode="code" title={language || "Code"}
+            startLine={start} text={code} copyLabel="Copy code" testId="reply-code-reader"
+          />
+        ) : null}
+      </div>
+    );
+  }
+
   function ProgressiveBlock(props: React.ComponentProps<typeof Block>) {
     const schedule = React.useContext(RevealContext);
     const [visible, setVisible] = React.useState(() => props.index === 0);
@@ -1016,7 +1063,7 @@ async function buildHeavyMarkdown() {
     // one stable callback, so this memoizes to a constant in practice.
     const components = React.useMemo(
       () =>
-        ({ ...makePathChipComponents(onOpenPath, readableTables), pre: MarkdownPre }) as React.ComponentProps<
+        ({ ...makePathChipComponents(onOpenPath, readableTables), pre: readableTables ? AssistantPre : MarkdownPre }) as React.ComponentProps<
           typeof Streamdown
         >["components"],
       [onOpenPath, readableTables],

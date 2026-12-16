@@ -9,6 +9,8 @@ import { useNavigationOwnership } from "@/components/ai-elements/navigation-owne
 
 /** How far above the viewport the next page starts loading, in CSS pixels (~1.3 phone screenfuls). */
 const PRELOAD_PX = 1200;
+/** Opening needs room for a swipe. Only a reader moving up needs the larger preload margin. */
+const FILL_PX = 120;
 /**
  * Pages fetched back to back on a single touch/wheel gesture once the screen
  * already overflows (`MAX_UNATTENDED_PAGES = 4`), plus a higher safety ceiling
@@ -29,7 +31,7 @@ const NEAR_TOP_PX = 160;
  * Scroll-up pagination for the transcript. It is automatic: the reader never
  * presses anything, and the only visible state is "Loading earlier messages".
  *
- * Four things make this correct rather than merely functional:
+ * Five things make this correct rather than merely functional:
  *
  * 1. A SENTINEL, NOT A SCROLL LISTENER. The loader watches a one-pixel element
  *    at the top of the thread with an IntersectionObserver. A scroll listener
@@ -80,6 +82,7 @@ export function LoadEarlier({
   revealed = true,
   messageCount,
   onLoadEarlier,
+  onPrefetchEarlier,
 }: {
   hasEarlier: boolean;
   /** The computer is unreachable: nothing is requested, and the top says why. */
@@ -90,6 +93,8 @@ export function LoadEarlier({
   messageCount: number;
   /** Resolves false when the page could not be loaded. */
   onLoadEarlier: () => Promise<boolean> | void;
+  /** Fetch only. A normal heading/sentinel request consumes it. */
+  onPrefetchEarlier: () => void;
 }) {
   const viewport = useTranscriptViewport();
   const { scrollRef, heading, onHeading } = viewport;
@@ -186,15 +191,21 @@ export function LoadEarlier({
     };
   }, [armed, failed, onHeading, request, scrollRef]);
 
-  // IDLE PREFETCH. A chat opens on a short first page (the controller's
-  // FIRST_HISTORY_PAGE) so its first rows render sooner. The page above is
-  // fetched once the thread is armed and the main thread is idle, through
-  // `request()`, so it lands anchored like any scroll-up page and the reader
-  // who scrolls up right away finds history already there. Once per thread:
-  // if the sentinel already paged, there is nothing to prefetch.
+  // An idle callback is permission to start a read, not to mount fifty rows
+  // when it returns. On a long first page those rows are several screens out
+  // of sight. Keep the usual fill for short, folded pages and small screens.
   useEffect(() => {
     if (!getPerformance().profile.prefetchEarlier || requestedAny.current || !armed || !hasEarlier || paused || loading || failed || navigating) return;
-    const run = () => { if (!requestedAny.current) request(); };
+    const run = () => {
+      const element = scrollRef.current;
+      if (!element || requestedAny.current || navigationActive()) return;
+      if (element.scrollHeight <= element.clientHeight + FILL_PX) {
+        request();
+        return;
+      }
+      requestedAny.current = true;
+      onPrefetchEarlier();
+    };
     const w = window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
       cancelIdleCallback?: (handle: number) => void;
@@ -205,7 +216,7 @@ export function LoadEarlier({
     }
     const timer = window.setTimeout(run, 200);
     return () => window.clearTimeout(timer);
-  }, [armed, failed, hasEarlier, loading, navigating, paused, request]);
+  }, [armed, failed, hasEarlier, loading, navigating, navigationActive, onPrefetchEarlier, paused, request, scrollRef]);
 
   useEffect(() => {
     const root = scrollRef.current;
@@ -218,11 +229,11 @@ export function LoadEarlier({
     // history requests on open once the screen is already full. While the
     // screen has NOT overflowed yet (`!overflows`), keep chaining until the
     // reader actually has a scrollable screenful!
-    if (viewport.following && root.scrollHeight > root.clientHeight + 120) return;
+    if (viewport.following && root.scrollHeight > root.clientHeight + FILL_PX) return;
     const observer = new IntersectionObserver(
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
-        if (viewport.isFollowing() && root.scrollHeight > root.clientHeight + 120) return;
+        if (viewport.isFollowing() && root.scrollHeight > root.clientHeight + FILL_PX) return;
         if (heading() === "down") return;
         request();
       },

@@ -8,6 +8,7 @@ import {
   parseInboxSnapshot,
   unreadCount,
   unreadForChat,
+  repliesSeenInChat,
   visibleInbox,
   withAckState,
 } from '../src/domain/notification-inbox.ts';
@@ -61,7 +62,15 @@ test('only rows on screen long enough are due, and only those ids', () => {
 });
 
 test('the chat renders unread rows of its own conversation only, newest first, bounded', () => {
-  const visible = visibleInbox([item(1), item(2, { sessionPath: '/b' }), item(3), item(4, { read: true }), item(5), item(6), item(7)], new Map());
+  const q = (n, extra = {}) => item(n, { kind: 'needs_input', ...extra });
+  const visible = visibleInbox([q(1), q(2, { sessionPath: '/b' }), q(3), q(4, { read: true }), q(5), q(6), q(7)], new Map());
   assert.deepEqual(unreadForChat(visible, '/a').map((n) => n.notificationId), ['d1-7', 'd1-6', 'd1-5']);
   assert.deepEqual(unreadForChat(visible, null), []);
+});
+
+test('a finished reply is never a chat row; it is read when the chat is seen, a question is drawn', () => {
+  const visible = visibleInbox([item(1), item(2, { kind: 'needs_input' }), item(3, { sessionPath: '/b' }), item(4, { read: true })], new Map());
+  assert.deepEqual(unreadForChat(visible, '/a').map((n) => n.notificationId), ['d1-2']);
+  assert.deepEqual(repliesSeenInChat(visible, '/a').map((n) => n.notificationId), ['d1-1']);
+  assert.deepEqual(repliesSeenInChat(visible, null), []);
 });

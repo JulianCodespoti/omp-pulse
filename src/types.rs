@@ -1255,6 +1255,9 @@ mod tests {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SessionInfo {
     pub path: String,
+    /// A branch can return to its source only if it is still in this catalogue.
+    #[serde(rename = "parentSession", skip_serializing_if = "Option::is_none")]
+    pub parent_session: Option<String>,
     pub id: String,
     pub title: String,
     pub cwd: String,

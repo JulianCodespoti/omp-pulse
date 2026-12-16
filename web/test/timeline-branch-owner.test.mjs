@@ -16,12 +16,13 @@ import {createOmpStore} from ${JSON.stringify(resolve(root,'web/src/runtime/omp-
 import {handleNativeBack} from ${JSON.stringify(resolve(root,'web/src/platform/native-back.ts'))};
 const jumped=[],branched=[],moved=[],panel={workspace:null};const store=createOmpStore();store.setState({sessionPath:'/synthetic/a'});
 // One stable host, published the way ChatScreen does.
-const host={controller:{getStore:()=>store},jumpTo:id=>jumped.push(id),onBranched:path=>branched.push(path),onMovedHere:(path,text,ask=false)=>moved.push([path,text??null,ask])};
+const edits=[];
+const host={controller:{getStore:()=>store,readEditablePrompt:(...args)=>{const pending=Promise.withResolvers();calls.push({method:'readEditablePrompt',args,...pending});return pending.promise}},editMessage:m=>edits.push(m),jumpTo:id=>jumped.push(id),onBranched:path=>branched.push(path),onMovedHere:(path,text,ask=false)=>moved.push([path,text??null,ask])};
 function Harness(props){useProvideWorkspaceHost(host);return h(TasksTab,{focused:props.active,...props})}
 function PanelProbe(){panel.workspace=usePanels().workspace;return null}
 const mountTasks=()=>{openWorkspace('tasks');const r=createRoot(document.getElementById('root'));const render=(active=true,sessionPath='/synthetic/a')=>{store.setState({sessionPath});r.render(h(Fragment,null,h(PanelProbe),h(Harness,{active,sessionPath})))};render();return{render,unmount:()=>r.unmount()}};
 const calls=[];DaemonApi.prototype.getBranchMessages=async()=>[{entryId:'u1',text:'continue'},{entryId:'u2',text:'continue'}];for(const method of ['branch','treeGoto','treeLabel','runCommand'])DaemonApi.prototype[method]=(...args)=>{const pending=Promise.withResolvers();calls.push({method,args,...pending});return pending.promise};
-window.fixture={act,calls,jumped,branched,moved,panel,readDraft,store,back:()=>handleNativeBack('commit'),mount(){seedDraft('/synthetic/a','Unsent original');return mountTasks()}};
+window.fixture={act,edits,calls,jumped,branched,moved,panel,readDraft,store,back:()=>handleNativeBack('commit'),mount(){seedDraft('/synthetic/a','Unsent original');return mountTasks()}};
 `);
 const ROWS=[{id:'u1',text:'continue',active:true},{id:'u2',text:'continue',active:true},{id:'u9',text:'continue',active:false}];
 async function fixture(t,rows=ROWS){const dom=createDomFixture(code),w=dom.window,{act,calls,branched,moved,panel,readDraft}=w.fixture;w.Element.prototype.getAnimations=()=>[];w.fetch=async url=>{assert.ok(url.startsWith('/api/tree?'));return{ok:true,status:200,json:async()=>({ok:true,rows,nextBefore:null})}};let r,unmounted=false;await act(async()=>{r=w.fixture.mount()});const unmount=async()=>{if(!unmounted){unmounted=true;await act(async()=>r.unmount())}};t.after(async()=>{try{await unmount();assert.deepEqual(dom.blocked,[])}finally{dom.close()}});
@@ -172,4 +173,25 @@ for(const action of ['done','drop','rm'])test('duplicate task '+action+' refuses
   assert.equal(f.calls.length,0);
   assert.equal(f.text().includes('Several tasks have this name'),true);
   assert.deepEqual([...f.w.document.querySelectorAll('[data-testid="todo-task"]')].map(row=>row.dataset.status),['pending','pending']);
+});
+
+test('Edit opens the full selected prompt without moving the conversation, branching or touching the draft', async t => {
+  const f = await fixture(t, [{...ROWS[2], endOffset: 921}]);
+  await f.choose('u9', 'timeline-edit-message');
+  assert.equal(f.calls[0].method, 'readEditablePrompt');
+  assert.deepEqual(Array.from(f.calls[0].args), ['/synthetic/a', 'u9', 921]);
+  await f.finish(0, { role:'user', sourceEntryId:'u9', text:'Unabridged question', parts:[] });
+  assert.equal(f.w.fixture.edits[0].text, 'Unabridged question');
+  assert.equal(f.readDraft('/synthetic/a'), 'Unsent original');
+  assert.equal(f.branched.length + f.moved.length, 0);
+  assert.equal(f.panelOpen(), false);
+});
+
+test('Back while reading the prompt cancels a timeline edit', async t => {
+  const f = await fixture(t);
+  await f.choose('u2', 'timeline-edit-message');
+  await f.act(async () => f.w.fixture.back());
+  await f.finish(0, { role:'user', sourceEntryId:'u2', text:'Old prompt', parts:[] });
+  assert.equal(f.w.fixture.edits.length, 0);
+  assert.equal(f.panelOpen(), true);
 });

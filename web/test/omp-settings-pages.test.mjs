@@ -42,13 +42,14 @@ const code = await bundleDomFixture(`
     {name:"lint",description:"Checks source quality",source:"native:user",enabled:true,removable:true},
     {name:"format",description:"Rewrites prose",source:"native:project",enabled:false,removable:false},
   ];
-  let failNext, release, delayNext=false;
+  let failNext, release, delayNext=false, customSettings=null;
   const api=new DaemonApi("");
   api.fetchJson=async (endpoint,init={})=>{
     const url=new URL(endpoint,location.origin);
     const parts=url.pathname.split("/").filter(Boolean);
     const resource=parts.slice(2).join("/");
     const cwd=url.searchParams.get("cwd");
+    const activeSettings=customSettings??settings;
     if(init.method==="DELETE") {
       const body=JSON.parse(init.body);
       calls.deletes.push({resource,...body});
@@ -59,7 +60,7 @@ const code = await bundleDomFixture(`
     }
     if(init.method!=="POST") {
       calls.reads.push({resource,cwd});
-      if(resource==="config") return {ok:true,settings:structuredClone(settings)};
+      if(resource==="config") return {ok:true,settings:structuredClone(activeSettings)};
       if(resource==="plugins") return {ok:true,plugins:structuredClone(cwd===project?plugins:[plugins[0]])};
       if(resource==="skills") return {ok:true,skills:structuredClone(skills)};
       if(resource==="skills/content") {
@@ -73,8 +74,8 @@ const code = await bundleDomFixture(`
     if(failNext) { const message=failNext; failNext=undefined; throw Error(message); }
     if(delayNext) { delayNext=false; await new Promise(resolve=>{release=resolve;}); }
     if(resource==="config") {
-      const current=settings.find(row=>row.key===body.key);
-      current.value=body.reset?2000:body.value;
+      const current=activeSettings.find(row=>row.key===body.key);
+      current.value=body.reset?(current.schema.type==="boolean"?false:2000):body.value;
       current.source=body.reset?"default":"global";
       return {ok:true,setting:structuredClone(current)};
     }
@@ -91,7 +92,7 @@ const code = await bundleDomFixture(`
     throw Error("Unexpected request: "+endpoint);
   };
   const pages={config:OmpSettingsPage,plugins:PluginsPage,skills:SkillsPage};
-  window.fixture={act,calls,fail(message){failNext=message},delay(){delayNext=true},release(){release()},mount(page,canManage,cwd){
+  window.fixture={act,calls,setSettings(next){customSettings=next},fail(message){failNext=message},delay(){delayNext=true},release(){release()},mount(page,canManage,cwd){
     const root=createRoot(document.getElementById("root"));
     root.render(h(pages[page],{api,canManage,cwd,onCompaction:()=>calls.links.push("compaction")}));
     return ()=>root.unmount();
@@ -108,10 +109,11 @@ const code = await bundleDomFixture(`
   ` : null,
 }]);
 
-async function fixture(t, page, { canManage = true, cwd = project } = {}) {
+async function fixture(t, page, { canManage = true, cwd = project, settingsOverride = null } = {}) {
   const dom = createDomFixture(code);
   const { window: w } = dom;
   const f = w.fixture;
+  if (settingsOverride) f.setSettings(settingsOverride);
   let unmount;
   await f.act(async () => { unmount = f.mount(page, canManage, cwd); });
   t.after(async () => {
@@ -291,4 +293,36 @@ test("skills uses SearchField, toggles globally, reads SKILL.md and deletes remo
   await x.click('[data-testid="confirm-sheet-confirm"]');
   assert.deepEqual(x.deletes(), [{ resource: "skills", name: "lint", cwd: project }]);
   assert.equal(x.query(lint), null);
+});
+
+test("full omp catalog groups into searchable categories, surfaces modified overrides and resets inline", async (t) => {
+  const large = [
+    { key: "defaultThinkingLevel", value: "high", source: "default", schema: { type: "enum", enum: ["auto", "high"], label: "Default thinking", description: "Reasoning effort", tab: "model", group: "Thinking", projectScope: false } },
+    { key: "composer.tokenRate", value: true, source: "global", schema: { type: "boolean", label: "Generation rate", description: "Show live tok/s readout", tab: "appearance", group: "Composer", projectScope: false } },
+    { key: "task.isolation.mode", value: "auto", source: "default", schema: { type: "enum", enum: ["auto", "worktree", "none"], label: "Isolation Backend", description: "Worktree backend for isolated subagents", tab: "tasks", group: "Isolation", projectScope: false } },
+    ...Array.from({ length: 28 }, (_, i) => ({
+      key: `tools.sample${i}`,
+      value: false,
+      source: "default",
+      schema: { type: "boolean", label: `Sample tool ${i}`, description: `Tool option ${i}`, tab: "tools", group: "General", projectScope: false },
+    })),
+  ];
+  const x = await fixture(t, "config", { settingsOverride: large });
+  // Full catalog opens directly on the top tab bar (Model active, Customised tab available)
+  assert.ok(x.query('[data-testid="omp-settings-tabs"]'));
+  assert.ok(x.query('[data-testid="omp-settings-tab-modified"]'));
+  assert.ok(x.query(row("defaultThinkingLevel")));
+  assert.equal(x.query(row("task.isolation.mode")), null);
+
+  // Switch to TUI tab via top tab bar and reset a modified boolean inline
+  await x.click('[data-testid="omp-settings-tab-appearance"]');
+  assert.ok(x.query(row("composer.tokenRate")));
+  await x.click('[data-testid="omp-setting-reset-composer.tokenRate"]');
+  assert.deepEqual(x.writes(), [{ resource: "config", key: "composer.tokenRate", scope: "global", reset: true }]);
+
+  // Search finds settings across any category immediately without leaving the screen
+  await x.change('[data-testid="omp-settings-search"]', "isolation");
+  assert.ok(x.query('[data-testid="omp-settings-search-results"]'));
+  assert.ok(x.query(row("task.isolation.mode")));
+  assert.equal(x.query(row("composer.tokenRate")), null);
 });

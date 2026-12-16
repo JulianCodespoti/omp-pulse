@@ -48,10 +48,13 @@ export const UI_PROBE = `(() => {
     return r.width < 4 || r.height < 4;
   };
   const visible = (el) => {
+    // A drawer scales the inactive page to 95%. Its controls are not targets
+    // until dismissal, when the page returns to full size.
+    if (el.closest("[inert], [hidden]")) return false;
     const cs = getComputedStyle(el);
     if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity) < 0.05) return false;
     const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight;
+    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
   };
 
   const contrast = [], small = [], clipped = [];

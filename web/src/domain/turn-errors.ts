@@ -78,6 +78,8 @@ export function providerErrorSummary(raw: string): string {
   if (lower.includes("rate_limit") || lower.includes("rate limit") || /\b429\b/.test(lower)) return "Too many requests. Try again shortly.";
   const quoted = raw.match(/"message"\s*:\s*"((?:[^"\\]|\\.)+)"/);
   if (quoted) return quoted[1]!.replace(/\\"/g, '"').replace(/\\n/g, " ");
+  const quotedError = raw.match(/"error"\s*:\s*"((?:[^"\\]|\\.)+)"/);
+  if (quotedError) return quotedError[1]!.replace(/\\"/g, '"').replace(/\\n/g, " ");
   const stripped = raw.replace(/^(?:\s*(?:error|provider error)\s*:?\s*)+/i, "").replace(/^\d{3}\s+/, "").trim();
   if (/^<(?:!doctype|html|head|body)\b/i.test(stripped)) return "The provider sent back an error page.";
   return stripped || raw;
@@ -94,7 +96,15 @@ export function looksLikeProviderBody(raw: string): boolean {
  */
 export function classifyTurnError(message: TurnErrorSource): TurnErrorView | null {
   const raw = message.errorMessage ?? "";
-  if (!raw && message.stopReason !== "aborted") return null;
+  if (!raw && message.stopReason !== "aborted" && message.stopReason !== "error") return null;
+  if (!raw && message.stopReason === "error") {
+    return {
+      label: "Provider error",
+      tone: "danger",
+      summary: "The provider returned an error without details.",
+      retryable: true,
+    };
+  }
   // A rule match aborts the step and omp re-runs it: the turn never stopped.
   if (isInternalRerun(raw)) return { label: "", tone: "muted", hidden: true };
   if (/previous omp process exited/i.test(raw)) return { label: "Interrupted by a restart", tone: "muted" };
@@ -106,13 +116,14 @@ export function classifyTurnError(message: TurnErrorSource): TurnErrorView | nul
   }
   const exhausted = raw.match(EXHAUSTED);
   if (exhausted) {
-    const cause = exhausted[2] ?? "";
+    const cause = (exhausted[2] ?? "").trim();
     const network = isNetworkError(cause);
+    const causeSummary = !network && cause ? providerErrorSummary(cause) : "";
     return {
       label: network ? "Network issue" : "Provider error",
       tone: "danger",
       summary: `Gave up after ${exhausted[1]} retries`,
-      hint: network ? "Check your connection, then send again." : undefined,
+      hint: network ? "Check your connection, then send again." : causeSummary || undefined,
       retryable: true,
     };
   }

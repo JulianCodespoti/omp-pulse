@@ -28,9 +28,20 @@ function loopbackLink(href: string): PageLink | null {
   if (!match?.[1]) return null;
   const port = Number(match[1]);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) return null;
-  const rest = match[2] ?? "/";
-  const path = rest.startsWith("/") ? rest : `/${rest}`;
+  // Resolve dot segments against the server root, never against the
+  // capability prefix. A pasted ../ must stay inside the preview.
+  if (!URL.canParse(href)) return null;
+  const address = new URL(href);
+  const path = address.pathname + address.search + address.hash;
   return { kind: "port", port, path, label: `localhost:${port}${path === "/" ? "" : path}` };
+}
+
+/** Accept a port, a port and path, or a copied loopback URL. */
+export function previewAddress(input: string) {
+  const value = input.trim();
+  const href = /^\d/.test(value) && !/^127\.|^0\./.test(value) ? "localhost:" + value : value;
+  const page = pageLinkFromHref(/^https?:\/\//i.test(href) ? href : "http://" + href);
+  return page?.kind === "port" ? page : null;
 }
 
 /** The file part of a path or `file://` URL when it names an HTML page. */

@@ -9,8 +9,8 @@ import { startVisibleInterval } from "@/runtime/visible-interval";
 
 /**
  * What the transcript may offer: switching model and editing only change
- * local UI, and a declined prompt goes back to the composer for the user to
- * send. `stopTurn` is the composer's Stop (same abort, same queued-message
+ * local UI. A declined prompt opens the same editor as its message menu.
+ * `stopTurn` is the composer's Stop (same abort, same queued-message
  * restore), for a running agent command that cannot be stopped on its own.
  * `dropOptimisticEcho` removes a discarded send's `local:<commandId>` bubble
  * once its outbox entry is really gone.
@@ -18,6 +18,8 @@ import { startVisibleInterval } from "@/runtime/visible-interval";
 export interface TranscriptActions {
   switchModel(): void;
   editPrompt(text: string): void;
+  /** Prepare an unsent follow-up in this chat. False leaves the source open. */
+  quote?: (text: string, source: "reply" | "change") => boolean;
   stopTurn(): Promise<unknown>;
   dropOptimisticEcho(commandId: string): void;
 }
@@ -42,7 +44,7 @@ export function SwitchModelButton() {
  * A refusal is never written to the transcript, so after a reload the prompt
  * would sit unanswered. This stands where the reply would be.
  */
-export function RefusalNote({ text }: { text: string }) {
+export function RefusalNote({ onEdit }: { onEdit?: () => void }) {
   const actions = useContext(TranscriptActionsContext);
   return (
     <div className="flex min-w-0 flex-col gap-1 text-meta text-muted-foreground" data-testid="refusal-note" role="status">
@@ -50,8 +52,8 @@ export function RefusalNote({ text }: { text: string }) {
       {actions ? (
         <div className="-ml-2 flex flex-wrap items-center gap-1">
           <SwitchModelButton />
-          {text ? (
-            <button type="button" className={noticeAction} onClick={() => actions.editPrompt(text)}>
+          {onEdit ? (
+            <button type="button" className={noticeAction} onClick={onEdit}>
               <PencilIcon aria-hidden className="size-3.5 shrink-0" />
               Edit
             </button>
@@ -80,7 +82,7 @@ export function RetryNotice({ messages, recovered, live, onCancel }: {
 }) {
   const network = messages.some((message) => isNetworkError(message.errorMessage));
   const [now, setNow] = useState(() => Date.now());
-  const [errorOpenFor, setErrorOpenFor] = useState<RetryStatus | null>(null);
+  const [errorOpenFor, setErrorOpenFor] = useState<RetryStatus | string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const resumeAt = live?.resumeAt ?? null;
   // Ticks only while a countdown is pending and the page is visible.
@@ -98,8 +100,12 @@ export function RetryNotice({ messages, recovered, live, onCancel }: {
   // countdown measured from an older render.
   const countdown = live ? retryCountdown(live, Math.max(now, Date.now())) : null;
   const caption = retryCaption(messages.length, network, { live, countdown, recovered });
-  const detail = live ? humanizeProviderError(live.error) : null;
-  const errorOpen = detail !== null && errorOpenFor === live;
+  // When retries finish without recovery, keep the last attempt's provider error
+  // one tap away so the failure reason never disappears once backoff ends.
+  const lastError = !live && !recovered ? messages.findLast((message) => !!message.errorMessage)?.errorMessage ?? null : null;
+  const detail = live ? humanizeProviderError(live.error) : lastError ? humanizeProviderError(lastError) : null;
+  const detailKey: RetryStatus | string = live ?? (lastError ?? "");
+  const errorOpen = detail !== null && errorOpenFor === detailKey;
   const cancel = async (): Promise<void> => {
     if (!onCancel) return;
     setCancelling(true);
@@ -113,7 +119,7 @@ export function RetryNotice({ messages, recovered, live, onCancel }: {
     <div className="flex min-h-11 min-w-0 flex-col justify-center text-meta tabular-nums text-muted-foreground" data-testid="retry-notice" role="status">
       <div className="flex min-w-0 items-center gap-3">
         {detail ? (
-          <button type="button" aria-expanded={errorOpen} data-testid="retry-error-toggle" onClick={() => setErrorOpenFor(errorOpen ? null : live)}
+          <button type="button" aria-expanded={errorOpen} data-testid="retry-error-toggle" onClick={() => setErrorOpenFor(errorOpen ? null : detailKey)}
             className="pressable relative min-w-0 text-left after:absolute after:inset-x-0 after:-inset-y-3 after:content-[''] focus-visible:outline-2 focus-visible:outline-ring">
             {caption}
           </button>

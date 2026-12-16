@@ -745,6 +745,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     let addr = listener
         .local_addr()
         .map_err(|e| format!("local_addr: {e}"))?;
+    state.children.set_director_loopback(addr);
     // Loopback verdict from the ACTUAL bound address, never the configured
     // string, so the log cannot diverge from what the listener accepted.
     let loopback = addr.ip().is_loopback();
@@ -1096,6 +1097,7 @@ fn handle_child_event(
                     .session_states
                     .release_source(&session, &source.identity)
                 {
+                    hub.forget_stream(&session);
                     omp_pulse::authority::activity::publish_idle(&session);
                 }
                 omp_pulse::sessions::index::trigger_refresh(state);
@@ -1106,18 +1108,19 @@ fn handle_child_event(
                 &event,
             )
             .is_some();
-            if !state
+            let Some(accepted) = state
                 .session_states
-                .observe_event(&session, &source, &event)
-            {
+                .observe_frame(&session, &source, &event)
+            else {
                 if roster_changed {
                     // A newer HTTP snapshot can fence this event, but then
                     // the cached listing and open chat still need its count.
                     publish_roster_projection(state, &session);
                 }
                 return;
-            }
-            if event.get("bridgeLost").and_then(serde_json::Value::as_bool) == Some(true) {
+            };
+            let lost = event.get("bridgeLost").and_then(serde_json::Value::as_bool) == Some(true);
+            if lost {
                 if event
                     .get("reconnectGrace")
                     .and_then(serde_json::Value::as_bool)
@@ -1138,12 +1141,21 @@ fn handle_child_event(
             if roster_changed && let Some(fields) = event.as_object_mut() {
                 fields.remove("activeAgents");
             }
-            let authority = state.session_states.current(&session);
+            let authority = if lost {
+                hub.forget_stream(&session);
+                state.session_states.current(&session)
+            } else {
+                Some(accepted)
+            };
+            clip_tool_update(&mut event);
+            let event = Arc::new(event);
+            if let Some(current) = authority.as_ref() {
+                hub.observe_stream(&session, current, source.sequence, &event);
+            }
             // Skip O(N^2) wire serialization and delta work on the single router
             // task when nobody is attached to this session; authority, activity,
             // turn journal, listing refresh and push notifications still run below.
             if hub.client_count(&session) > 0 {
-                clip_tool_update(&mut event);
                 let wire = trim_for_wire(&event);
                 let envelope = EventEnvelope {
                     kind: "event",
@@ -1437,6 +1449,7 @@ fn handle_child_event(
                 .session_states
                 .release_source(&session, &source.identity)
             {
+                hub.forget_stream(&session);
                 omp_pulse::authority::activity::publish_idle(&session);
                 omp_pulse::sessions::index::trigger_refresh(state);
             }
@@ -1536,6 +1549,7 @@ async fn router_task(
                     // (paged/compressed) and delta chains reset via seq 0.
                     warn!(lagged = n, "child event channel lagged; forcing resync");
                     omp_pulse::metrics::inc("router_lagged_child");
+                    hub.forget_streams();
                     hub.resync_all("lagged");
                 }
                 Err(broadcast::error::RecvError::Closed) => {

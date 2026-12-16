@@ -1,4 +1,5 @@
 import {
+  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -42,12 +43,16 @@ import { launchTarget } from "../domain/launch-target";
 import { pluginPromptRefusal } from "../domain/composer-route";
 import { getNewSessionDraft } from "../runtime/new-session-draft";
 import { consumeNewChatLink, readDeepLink, readNewChatLink } from "./deep-link";
+import { DirectorScope, type DirectorScopeProps } from "./director/DirectorScope";
+import { isDirectorSessionPath } from "./director/director-state";
+import { DictationScope } from "./composer/DictationScope";
+import { MainTabBar } from "./nav/MainTabBar";
+import { useKeyboardInset } from "./hooks/use-keyboard-inset";
 import { Notices, showToast } from "./Notices";
 import { updateClientNow } from "./update-client";
 import { importChatScreen, preloadChat } from "./chat-chunk";
 import { getPerformance } from "../platform/performance";
 import { useStoreValue } from "./store-hooks";
-import { useOpenChatReadState } from "./read-state";
 import { NativeUpgradeBoundary } from "./NativeUpgradeBoundary";
 import { useBackLayer } from "./back-layer";
 import { activeTime, sessionTitle } from "./session-format";
@@ -58,13 +63,13 @@ import { closePalette, usePaletteOpen, type CommandSelection } from "./commands/
 import { navigate } from "./nav/navigate";
 import { setOpenConversation } from "./nav/open-conversation";
 import {
-  closeInbox,
   closePanels,
   closePluginPage,
   closeProjects,
   closeSettings,
   openPluginPage,
   openSettingsPage,
+  isSwitcherOpen,
   openSwitcher,
   openSwitcherProject,
   resetPanels,
@@ -72,7 +77,6 @@ import {
   setPanelsSession,
   usePanels,
 } from "./nav/panels";
-import { InboxScreen } from "./inbox/InboxScreen";
 import { PushedScreen, previewBack, resetBackPreview } from "./nav/PushedScreen";
 import { openChatSender } from "./plugins/open-chat";
 import { ScreenActivityContext } from "./nav/screen-activity";
@@ -108,10 +112,6 @@ const GlobalPalette = lazy(() =>
 // cannot run (reduced motion, no API): the push/pop in nav/navigate.ts is the
 // real motion.
 const SCREEN_FADE = "animate-[fade-in_var(--dur-base)_var(--ease-smooth)_both]";
-
-// The switcher's close starts before the chat remounts on the new session,
-// so the exit reads as motion rather than an 811 ms dead gap.
-const SWITCH_DELAY_MS = 80;
 
 // A cold start with no cached listing holds a quiet frame until the first
 // listing says whether to reopen the last chat. A daemon slower than this
@@ -152,6 +152,19 @@ function dropChatEntry(): void {
   }
 }
 
+// Both survive switching between the home screen and a conversation. A new
+// pairing must release the microphone and discard the previous discussion.
+function PairingScope({
+  children,
+  ...directorProps
+}: DirectorScopeProps) {
+  return (
+    <DictationScope>
+      <DirectorScope {...directorProps}>{children}</DirectorScope>
+    </DictationScope>
+  );
+}
+
 export function App() {
   // Capture notification targets before removing a single-use enrollment code.
   const [initialDeepLink] = useState(() => readDeepLink());
@@ -161,6 +174,14 @@ export function App() {
   // A captured boot destination never owns a temporary sessions subscription.
   // Readiness and the cancellable effect below still own opening its transport.
   const [screen, setScreen] = useState<"home" | "chat">(initialDeepLink ? "chat" : "home");
+  const [directorMode, setDirectorMode] = useState(() =>
+    Boolean(initialDeepLink && isDirectorSessionPath(initialDeepLink.sessionPath)),
+  );
+  const lastRegularPathRef = useRef<string | null>(
+    initialDeepLink && !isDirectorSessionPath(initialDeepLink.sessionPath)
+      ? initialDeepLink.sessionPath
+      : null,
+  );
   // Home is the new-chat screen, never a list. Without a notification target
   // the first listing decides between it and the most recent chat.
   const [launching, setLaunching] = useState(!initialDeepLink);
@@ -172,7 +193,7 @@ export function App() {
   );
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
-  const pendingSwitch = useRef<{ controller: OmpSessionController; path: string } | null>(null);
+  const pendingSwitch = useRef<{ controller: OmpSessionController; path: string; entryId?: string } | null>(null);
   const startedCommand = useRef<{ controller: OmpSessionController; path: string; selection: CommandSelection } | null>(null);
   const takeStartedCommand = useCallback((path: string) => {
     const pending = startedCommand.current;
@@ -191,6 +212,8 @@ export function App() {
   const [leftChatByBack, setLeftChatByBack] = useState(false);
   const backOpening = useRef(false);
   const paletteOpen = usePaletteOpen();
+  const kbInset = useKeyboardInset();
+  const directorSessionPath = useRef<string | null>(null);
 
   // The native shell keeps its own durable credential for background delivery,
   // so a paired UI is not usable until that hand-off is acknowledged. A browser
@@ -288,6 +311,9 @@ export function App() {
     if (!nativeReady || !getPerformance().profile.preloadChunks) return;
     const preload = () => {
       preloadChat();
+      // The chunk promise alone does not prime retryableLazy's synchronous
+      // component. A cold React.lazy would still suspend on an idle download.
+      void ChatScreen.preload().catch(() => undefined);
       void SettingsScreen.preload().catch(() => undefined);
       void NewSessionScreen.preload().catch(() => undefined);
       void importWorkspacePages().catch(() => undefined);
@@ -649,6 +675,7 @@ export function App() {
     // later, and a second back (or dropChatEntry's own history.back) in that
     // gap must not pop the stack twice.
     screenRef.current = "home";
+    setDirectorMode(false);
     navigate("pop", () => {
       controller.closeSession();
       resetPanels();
@@ -709,6 +736,7 @@ export function App() {
   }, [popToHome, store]);
   useEffect(() => {
     if (!panels.switcher) return;
+    pendingSwitch.current = null;
     if (backOpening.current) backOpening.current = false;
     else setLeftChatByBack(false);
   }, [panels.switcher]);
@@ -767,7 +795,7 @@ export function App() {
   // inside a chat it replaces the open conversation (the URL effect below
   // keeps the hash on it); from home it pushes a chat entry.
   const handleOpen = useCallback(
-    (path: string, entryId?: string, selection?: CommandSelection) => {
+    (path: string, entryId?: string, selection?: CommandSelection, fromDrawer = false) => {
       repairRestore.current = null;
       pendingSwitch.current = null;
       const fromChat = screenRef.current === "chat";
@@ -776,12 +804,20 @@ export function App() {
       // View Transitions API snapshots the outgoing All Chats layer — otherwise
       // `beginSession` mutates the covered `ChatScreen` underneath before the
       // old snapshot is taken and renders into the outgoing scroller.
-      navigate(fromChat ? "pop" : "push", () => {
+      const open = () => {
         startedCommand.current = selection ? { controller, path, selection } : null;
+        const isDir = isDirectorSessionPath(path);
+        setDirectorMode(isDir);
+        if (!isDir) lastRegularPathRef.current = path;
         void controller.openSession(path);
         resetPanels();
         setScreen("chat");
-      });
+      };
+      // The drawer already owns its exit. A document transition here captured
+      // a still-hidden transcript and held that blank frame over the real one
+      // until the slide finished. Keep the live viewport under the drawer.
+      if (fromDrawer || isSwitcherOpen()) open();
+      else navigate(fromChat ? "pop" : "push", open);
       try {
         // `jumpToEntry`: ChatScreen scrolls to that message once it loads
         // (a Messages search hit), then drops it from the entry.
@@ -813,7 +849,6 @@ export function App() {
   useEffect(() => {
     setLeftChatByBack(false);
   }, [openPath]);
-  useOpenChatReadState(store, screen === "chat");
   useEffect(() => {
     setPanelsSession(screen === "chat" ? openPath : null);
   }, [screen, openPath]);
@@ -902,26 +937,76 @@ export function App() {
     dropChatEntry();
   }, [popToHome]);
 
+  const handleEnterDirector = useCallback(
+    (directorPath: string | null) => {
+      repairRestore.current = null;
+      pendingSwitch.current = null;
+      const current = controller.getStore().getState().sessionPath;
+      if (current && !isDirectorSessionPath(current)) {
+        lastRegularPathRef.current = current;
+      }
+      screenRef.current = "chat";
+      setDirectorMode(true);
+      resetPanels();
+      setScreen("chat");
+      if (directorPath) {
+        if (directorPath !== current) void controller.openSession(directorPath);
+      } else if (current && !isDirectorSessionPath(current)) {
+        controller.closeSession();
+      }
+    },
+    [controller],
+  );
+
+  const handleSelectChatsTab = useCallback(() => {
+    if (screenRef.current === "chat" && directorMode) {
+      const target = lastRegularPathRef.current;
+      setDirectorMode(false);
+      if (target) {
+        handleOpen(target);
+      } else {
+        popToHome();
+      }
+      return;
+    }
+    openSwitcher();
+  }, [directorMode, handleOpen, popToHome]);
+
   const handleSwitch = useCallback(
     (path: string, entryId?: string) => {
-      // On home or with an entryId jump, open/update the chat with history state.
+      repairRestore.current = null;
+      pendingSwitch.current = null;
+      const isDir = isDirectorSessionPath(path);
+      setDirectorMode(isDir);
+      if (!isDir) lastRegularPathRef.current = path;
       if (screenRef.current !== "chat" || entryId) {
         handleOpen(path, entryId);
-        return;
-      }
-      closePanels();
-      repairRestore.current = null;
-      if (path === controller.getStore().getState().sessionPath) return;
-      const intent = { controller, path };
-      pendingSwitch.current = intent;
-      window.setTimeout(() => {
-        if (pendingSwitch.current !== intent || controllerRef.current !== controller) return;
-        pendingSwitch.current = null;
+      } else if (path !== controller.getStore().getState().sessionPath) {
         void controller.openSession(path);
-      }, SWITCH_DELAY_MS);
+      }
     },
     [controller, handleOpen],
   );
+
+  // Let the old chat come back into focus with the closing glass. Replacing
+  // its DOM mid-spring stalls the animation on long chats. The drawer (not a
+  // guessed timeout) owns this hand-off, even when motion is disabled.
+  const selectFromDrawer = useCallback((path: string, entryId?: string) => {
+    if (!isSwitcherOpen()) return;
+    repairRestore.current = null;
+    pendingSwitch.current = { controller, path, entryId };
+    closePanels();
+  }, [controller]);
+  const finishSwitch = useCallback(() => {
+    const intent = pendingSwitch.current;
+    pendingSwitch.current = null;
+    if (!intent || isSwitcherOpen() || intent.controller !== controllerRef.current) return;
+    if (screenRef.current !== "chat" || intent.entryId) {
+      handleOpen(intent.path, intent.entryId, undefined, true);
+    } else {
+      handleSwitch(intent.path);
+    }
+  }, [handleOpen, handleSwitch]);
 
   // The delete flow leaves the open conversation before deleting it and calls
   // reopen on Undo (nav/open-conversation.ts), so it needs no props from here.
@@ -940,6 +1025,9 @@ export function App() {
     (path: string) => {
       repairRestore.current = null;
       pendingSwitch.current = null;
+      const isDir = isDirectorSessionPath(path);
+      setDirectorMode(isDir);
+      if (!isDir) lastRegularPathRef.current = path;
       if (screenRef.current === "chat") {
         if (path !== controller.getStore().getState().sessionPath) void controller.openSession(path);
         return;
@@ -1059,7 +1147,7 @@ export function App() {
   const inChat = screen === "chat";
   // A pushed screen covers everything beneath it; the screen under it keeps
   // its state (scroll, draft) but must not take focus or announce itself.
-  const covered = panels.settings || panels.projects || panels.inbox || panels.pluginPage !== null;
+  const covered = panels.settings || panels.projects || panels.pluginPage !== null;
   // SidePanel portals above the screen; mark the pushed screen inert while a
   // drawer is out so hidden/scaled controls never take focus or pointer hits.
   const chatInert = covered || panels.switcher || panels.workspace !== null;
@@ -1078,18 +1166,6 @@ export function App() {
         testId="projects-layer"
       >
         <ProjectsScreen controller={controller} onOpen={openSwitcherProject} onClose={closeProjects} />
-      </PushedScreen>
-      <PushedScreen open={panels.inbox} covered={panels.settings || panels.pluginPage !== null} onClose={closeInbox} title="Inbox" testId="inbox-layer">
-        <InboxScreen
-          controller={controller}
-          onClose={closeInbox}
-          onOpen={(item) => {
-            // Opening a row reads only that row: the tap names it exactly.
-            controller.notificationInbox.noteTap(item.notificationId);
-            resetPanels();
-            handlePaletteSession(item.sessionPath);
-          }}
-        />
       </PushedScreen>
       <PushedScreen open={panels.settings} covered={panels.pluginPage !== null} onClose={closeSettings} title="Settings" testId="settings-layer">
         <SettingsScreen
@@ -1155,6 +1231,7 @@ export function App() {
       // SessionSwitcher fetches only while `active`, so this adds no requests.
       keepMounted
       open={panels.switcher}
+      onClosed={finishSwitch}
       onOpenChange={(open) => {
         if (!open) setSwitcherSearching(false);
         if (open) openSwitcher();
@@ -1166,15 +1243,42 @@ export function App() {
         controller={controller}
         active={panels.switcher && !covered && !paletteOpen}
         currentPath={inChat ? openPath : null}
-        onSwitch={handleSwitch}
+        onSwitch={selectFromDrawer}
         onSearchOpenChange={setSwitcherSearching}
       />
     </SidePanel>
   );
 
+  const openIsDirector = Boolean(openPath && isDirectorSessionPath(openPath));
+  const inDirector = inChat && (directorMode || openIsDirector);
+  if (openPath && !openIsDirector) {
+    lastRegularPathRef.current = openPath;
+  }
+  if (openIsDirector && openPath) {
+    directorSessionPath.current = openPath;
+  }
+
+  const mainTabBar = (
+    <MainTabBar
+      activeTab={inDirector ? "director" : "chats"}
+      hidden={kbInset > 0}
+      onSelectChats={handleSelectChatsTab}
+      onSelectDirector={() => handleEnterDirector(directorSessionPath.current)}
+    />
+  );
+
   if (inChat) {
     return (
-      <>
+      <PairingScope
+        key={pairingGeneration}
+        activeSessionPath={openPath}
+        directorActive={inDirector}
+        onEnterDirector={(path) => {
+          if (path) directorSessionPath.current = path;
+          handleEnterDirector(path ?? directorSessionPath.current);
+        }}
+        onOpenChat={(path) => handleOpen(path)}
+      >
         <Notices />
         <ScreenBoundary title="Conversation" onBack={backFromChat}
           loading={
@@ -1203,29 +1307,47 @@ export function App() {
           <ScreenActivityContext.Provider value={!covered}>
             <div key="chat" ref={chatSurfaceRef} data-screen="chat" className={entrance} inert={chatInert}>
               <NativeUpgradeBoundary key={`${pairingGeneration}:${openPath}`} token={token} sessionPath={openPath} onBack={handleBack}>
-                <ChatScreen controller={controller} onBack={handleBack} takeStartedCommand={takeStartedCommand} />
+                <ChatScreen
+                  controller={controller}
+                  onBack={handleBack}
+                  takeStartedCommand={takeStartedCommand}
+                  directorMode={inDirector}
+                  bottomBar={mainTabBar}
+                />
               </NativeUpgradeBoundary>
             </div>
           </ScreenActivityContext.Provider>
         </ScreenBoundary>
         {switcher}
         {layers}
-      </>
+        </PairingScope>
     );
   }
 
   return (
-    <>
+    <PairingScope
+      key={pairingGeneration}
+      activeSessionPath={null}
+      directorActive={false}
+      onEnterDirector={(path) => {
+        if (path) directorSessionPath.current = path;
+        handleEnterDirector(path ?? directorSessionPath.current);
+      }}
+      onOpenChat={(path) => handleOpen(path)}
+    >
       <Notices />
       <ScreenActivityContext.Provider value={!covered}>
-        <div key="home" ref={homeSurfaceRef} data-screen="home" className={cn("h-dvh", entrance)} inert={homeInert}>
-          <ScreenBoundary title="New chat">
-            <NewSessionScreen key={pairingGeneration} controller={controller} onStarted={handleStarted} onOpenSession={handleOpen} />
-          </ScreenBoundary>
+        <div key="home" ref={homeSurfaceRef} data-screen="home" className={cn("flex h-dvh flex-col", entrance)} inert={homeInert}>
+          <div className="min-h-0 flex-1">
+            <ScreenBoundary title="New chat">
+              <NewSessionScreen key={pairingGeneration} controller={controller} onStarted={handleStarted} onOpenSession={handleOpen} />
+            </ScreenBoundary>
+          </div>
+          {mainTabBar}
         </div>
       </ScreenActivityContext.Provider>
       {switcher}
       {layers}
-    </>
+      </PairingScope>
   );
 }

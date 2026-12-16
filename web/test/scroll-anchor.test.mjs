@@ -122,7 +122,7 @@ const pillCode=await bundleDomFixture(`
   window.render();return r;
  }};
 `,[{name:'synthetic-scroll-context',resolveId:id=>id==='@/components/ai-elements/transcript-viewport'?'\0viewport':id==='@/components/ai-elements/navigation-ownership'?'\0ownership':null,
- load:id=>id==='\0viewport'?'export const NEAR_BOTTOM_PX=70;export const useTranscriptViewport=()=>({following:window.atBottom,nearBottom:window.atBottom,follow:async()=>true,release(){},scrollRef:{get current(){return window.scroller}}})':id==='\0ownership'?'const isActive=()=>false,setActive=()=>{};export const useNavigationOwnership=()=>({isActive,setActive})':null}]);
+ load:id=>id==='\0viewport'?'export const NEAR_BOTTOM_PX=70;export const useTranscriptViewport=()=>({following:window.atBottom,nearBottom:window.atBottom,follow:async()=>true,release(){},scrollTo(){},hold(el){window.landed=el.dataset.entryId;return{done:Promise.resolve()}},scrollRef:{get current(){return window.scroller}}})':id==='\0ownership'?'const isActive=()=>false,setActive=()=>{};export const useNavigationOwnership=()=>({isActive,setActive})':null}]);
 
 async function pill(t){
   const dom=createDomFixture(pillCode),w=dom.window,{act}=w.fixture;
@@ -198,4 +198,28 @@ test('arrivals while the reader is at the bottom are not unseen',async t=>{
   await p.arrive(4);
   await p.scrollTo(false,100);
   assert.equal(p.label(),'');
+});
+
+test('Catch up lands at the first new held reply, not the latest, and ignores a prepend',async t=>{
+  const p=await pill(t);
+  const {w}=p;
+  const scroller=w.scroller;
+  const append=async ids=>{
+    w.fixture.state.messages=ids.map(id=>({id,role:'assistant',sourceEntryId:id}));
+    scroller.firstElementChild.replaceChildren(...ids.map((id,i)=>{
+      const row=w.document.createElement('div');row.dataset.entryId=id;
+      row.getBoundingClientRect=()=>({top:i*120+20});return row;
+    }));
+    await p.arrive(ids.length);
+  };
+  await append(['a']);await append(['older','a']);
+  assert.equal(w.document.querySelector('[data-testid="catch-up"]'),null);
+  await append(['older','a','first','second','last']);
+  const catchUp=w.document.querySelector('[data-testid="catch-up"]');
+  assert.ok(catchUp);
+  assert.equal(p.button().getAttribute('aria-label'),'Jump to latest, 3 new');
+  await p.act(async()=>catchUp.click());
+  assert.equal(w.landed,'first');
+  assert.equal(w.document.querySelector('[data-testid="catch-up"]'),null);
+  assert.equal(p.button().getAttribute('aria-label'),'Jump to latest');
 });

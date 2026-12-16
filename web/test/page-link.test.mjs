@@ -4,7 +4,7 @@ import { resolve } from 'node:path';
 import { root } from './support/react-dom.mjs';
 import { importBundled } from './support/bundle-module.mjs';
 
-const { pageLinkFromHref, pageLinkFromText } = await importBundled(resolve(root, 'web/src/domain/page-link.ts'));
+const { pageLinkFromHref, pageLinkFromText, previewAddress } = await importBundled(resolve(root, 'web/src/domain/page-link.ts'));
 
 test('loopback dev-server URLs open as port previews', () => {
   assert.deepEqual(pageLinkFromHref('http://localhost:5173'), { kind: 'port', port: 5173, path: '/', label: 'localhost:5173' });
@@ -37,4 +37,11 @@ test('bare text needs a folder or a URL', () => {
   assert.equal(pageLinkFromText(' http://localhost:5173/ ')?.port, 5173);
   assert.equal(pageLinkFromText('see out/index.html'), null);
   assert.equal(pageLinkFromText('src/main.ts'), null);
+});
+
+test('preview accepts a pasted local route without escaping its capability or changing host', () => {
+  for (const prefix of ['5173', 'localhost:5173', '127.0.0.1:5173', 'http://[::1]:5173']) {
+    assert.deepEqual(previewAddress(prefix + '/../../demo?q=42#nav'), { kind: 'port', port: 5173, path: '/demo?q=42#nav', label: 'localhost:5173/demo?q=42#nav' });
+  }
+  for (const bad of ['file:///tmp/index.html', 'https://example.com:8080', '127.0.0.999:5173', '80', '65536', 'localhost:8080@remote.example']) assert.equal(previewAddress(bad), null, bad);
 });

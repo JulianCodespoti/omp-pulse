@@ -1,13 +1,6 @@
 /**
- * "Try again" and "Edit" on the newest turn: which message, and which mechanism.
- *
- * Only the LAST user message qualifies, and only once the daemon has echoed it
- * with its session-file entry id (a `local:` echo has none, and a rewind needs
- * a real entry). A session the daemon's own omp writes is rewound IN PLACE
- * (`tree_goto`: the conversation ends just before that message, so the re-run
- * replaces the turn). A session someone else writes (the desktop) must not be
- * written, so the same cut is made on a copy (`branch`) and the work continues
- * there; the caller says so, never silently duplicating the prompt in a thread.
+ * Try again belongs only to the newest confirmed turn at the live end of
+ * history. Editing is independent: any saved user entry can start a branch.
  */
 import type { UiMessage } from "./messages";
 
@@ -30,8 +23,9 @@ export function redoKind(canWriteInPlace: boolean): RedoKind {
 
 export function planRedo(
   messages: readonly UiMessage[],
-  ctx: { running: boolean; sendAllowed: boolean; offline: boolean; canWriteInPlace: boolean },
+  ctx: { atHead: boolean; running: boolean; sendAllowed: boolean; offline: boolean; canWriteInPlace: boolean },
 ): RedoPlan | null {
+  if (!ctx.atHead) return null;
   let at = messages.length - 1;
   while (at >= 0 && messages[at]!.role !== "user") at--;
   const prompt = messages[at];
@@ -65,21 +59,4 @@ export function editPlacementProblem(
 ): string | null {
   if (!composer) return "The composer isn’t ready yet. Try again.";
   return composer.placeForEdit(sessionPath, text);
-}
-
-/**
- * Holds the draft an Edit displaced so cancelling can put it back exactly.
- * `take` is one-shot and path-checked: a stash from another conversation, or
- * one already used, restores nothing.
- */
-export function createEditStash<D>() {
-  let held: { sessionPath: string; draft: D } | null = null;
-  return {
-    hold(sessionPath: string, draft: D): void { held = { sessionPath, draft }; },
-    take(sessionPath: string): D | null {
-      const hit = held && held.sessionPath === sessionPath ? held.draft : null;
-      held = null;
-      return hit;
-    },
-  };
 }

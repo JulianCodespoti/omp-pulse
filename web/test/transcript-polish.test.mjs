@@ -66,10 +66,12 @@ test('failed activity retains visible failure text and danger tone on the header
   assert.equal(toggle.classList.contains('text-danger'), true);
 });
 
-test('active work keeps a calm header and fluid inline live tool row open without a drawer', async t => {
+test('one live tool stays behind its own title and opens inline without a drawer', async t => {
   const f = await fixture(t, { toolsLive: true, liveMessageId: 'm1', messages: [message([tool('bash', 'running')])] });
   assert.ok(f.el('turn-work-title'), 'the header is there while live too');
-  assert.equal(f.el('work-steps') !== null, true, 'live run opens fluidly inline');
+  assert.equal(f.el('work-steps'), null);
+  await f.toggle();
+  assert.ok(f.el('work-steps'), 'live run opens inline');
   assert.equal(f.w.document.querySelector('[data-testid="work-activity-sheet"]') === null, true, 'never pops out a drawer');
   const row = f.el('turn-work').querySelector('[data-testid="work-step"][data-now="true"] [data-testid="tool-row"]');
   assert.equal(row.dataset.state, 'running');

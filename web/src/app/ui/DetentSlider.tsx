@@ -236,7 +236,7 @@ export function DetentSlider<T extends string>({
           ) : null}
         </div>
 
-        <div className="absolute inset-x-0 -inset-y-1 flex items-stretch">
+        <div className="absolute inset-x-0 -inset-y-1.5 flex items-stretch">
           {options.map((option, idx) => (
             <button
               key={option.value}

@@ -760,6 +760,17 @@ public class OmpShellActivity extends BridgeActivity {
                 if (original != null) {
                     try { original.onReceivedHttpError(view, request, errorResponse); } catch (Throwable ignore) {}
                 }
+                if (!ownsView(view) || request == null || !request.isForMainFrame() || errorResponse == null) return;
+                // A Tailscale Serve or reverse-proxy 502/503/504 (when the host
+                // is up but omp-pulse stopped) fires onReceivedHttpError, never
+                // onReceivedError. Fall back to offline.html so the user is not
+                // stranded on a bare error page and can switch to another machine.
+                int status = errorResponse.getStatusCode();
+                if (status >= 500 || status == 404) {
+                    String url = request.getUrl() == null ? "" : request.getUrl().toString();
+                    handleLoadFailure(view, url,
+                            "configured app load returned HTTP " + status + ", falling back to bundled assets: ", status);
+                }
             }
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {

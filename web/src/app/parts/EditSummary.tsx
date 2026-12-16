@@ -1,6 +1,6 @@
 "use client";
 
-import { FilePenLineIcon, WrapTextIcon } from "lucide-react";
+import { ChevronRightIcon, FilePenLineIcon, WrapTextIcon } from "lucide-react";
 import { memo, useMemo, useState } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -36,7 +36,7 @@ function EditedFileDiffs({ file, wrap, preview }: { file: EditedFile; wrap: bool
                 preview && countLines(change.diff) > INLINE_LINES && "max-h-[23rem] [mask-image:linear-gradient(to_bottom,black_calc(100%-24px),transparent)]",
               )}
             >
-              <DiffView patch={change.diff} wrap={wrap} />
+              <DiffView patch={change.diff} wrap={wrap} path={file.path} />
             </div>
             {change.truncated ? <p className="pt-1 text-meta text-muted-foreground">Diff shortened; the counts cover the whole change.</p> : null}
           </div>
@@ -96,8 +96,7 @@ export const EditSummary = memo(function EditSummary({ messages }: { messages: r
   const added = files.reduce((total, file) => total + file.added, 0);
   const removed = files.reduce((total, file) => total + file.removed, 0);
   const readerFiles = useMemo<CodeReaderDiffFile[]>(
-    () =>
-      files.map((file) => ({
+    () => !reader ? [] : files.map((file) => ({
         path: file.path,
         added: file.added,
         removed: file.removed,
@@ -106,23 +105,35 @@ export const EditSummary = memo(function EditSummary({ messages }: { messages: r
           ? "Diff shortened; the counts cover the whole change."
           : undefined,
       })),
-    [files],
+    [files, reader],
   );
   if (!files.length) return null;
   return (
     <div className="min-w-0" data-testid="edit-summary">
-      <button
-        type="button"
-        className="relative flex h-8 w-full min-w-0 items-center gap-2 rounded-md text-left text-ui text-muted-foreground outline-none after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] press-bounce focus-visible:ring-2 focus-visible:ring-ring"
-        aria-expanded={expanded}
-        aria-label={`${expanded ? "Hide" : "Show"} edits: ${plural(files.length)}, ${added} added, ${removed} removed`}
-        onClick={() => setExpanded((value) => !value)}
-        data-testid="edit-summary-toggle"
-      >
-        <FilePenLineIcon aria-hidden className="size-4 shrink-0" />
-        <span className="min-w-0 truncate">Edited {plural(files.length)}</span>
-        <ChangeCounts added={added} removed={removed} className="text-meta" />
-      </button>
+      <div className="flex min-h-11 items-center gap-1">
+        <button
+          type="button"
+          className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-md text-left text-ui text-muted-foreground outline-none press-bounce focus-visible:ring-2 focus-visible:ring-ring"
+          aria-expanded={expanded}
+          aria-label={`${expanded ? "Hide" : "Show"} edits: ${plural(files.length)}, ${added} added, ${removed} removed`}
+          onClick={() => setExpanded((value) => !value)}
+          data-testid="edit-summary-toggle"
+        >
+          <FilePenLineIcon aria-hidden className="size-4 shrink-0" />
+          <span className="min-w-0 truncate">Edited {plural(files.length)}</span>
+          <ChangeCounts added={added} removed={removed} className="text-meta" />
+          <ChevronRightIcon aria-hidden className={cn("size-4 shrink-0 transition-transform motion-reduce:transition-none", expanded && "rotate-90")} />
+        </button>
+        {files.some(file => file.changes.some(change => change.diff)) ? (
+          <button
+            type="button"
+            data-testid="edit-summary-review"
+            aria-label="Review changes from this reply"
+            onClick={() => setReader(true)}
+            className="press-bounce min-h-11 shrink-0 rounded-full px-2 text-meta font-medium text-primary-text outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >Review</button>
+        ) : null}
+      </div>
       {expanded ? (
         <div className="disclosure min-w-0 pt-1">
           <EditedFiles files={files} preview onShowAll={() => setReader(true)} />

@@ -113,7 +113,7 @@ test("a plugin prompt sends messages only, by one rule on both send routes", () 
     assert.equal(pluginPromptRefusal("see /tmp/x and !this", target), null, "a command only leads");
   }
   // The open conversation: sheets, app screens and builtins are refused whatever the spacing.
-  for (const text of ["/btw why", " /btw why", "/goal ship it", "/plan on", "/plan", "/settings", "/tree", " /new"]) {
+  for (const text of ["/btw why", " /btw why", "/next", "/next prove it", "/goal ship it", "/plan on", "/plan", "/settings", "/tree", " /new"]) {
     assert.match(pluginPromptRefusal(text, open), /open app screens/, text);
   }
   assert.match(pluginPromptRefusal("/compact keep tests", open), /session\.rpc/);

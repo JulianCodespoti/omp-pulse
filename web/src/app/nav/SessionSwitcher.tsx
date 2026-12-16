@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { JSX, UIEvent } from "react";
 import {
   ArrowLeftIcon,
@@ -49,11 +49,13 @@ import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { retryableLazy as lazy } from "../ui/retryable-lazy";
 import { SearchField } from "../ui/SearchField";
 import { DrawerComputerRow } from "./DrawerComputerRow";
-import { DrawerInboxRow } from "./DrawerInboxRow";
+import { useDirector } from "../director/DirectorScope";
+import { DotOrb } from "../director/DotOrb";
+import { fleetSubtitle, getDotAccent } from "../director/director-state";
 import { DrawerRowActions, type RowActionsTarget } from "./DrawerRowActions";
 import { DrawerSessionRow, markMatches } from "./DrawerSessionRow";
 import { warmTail } from "../../runtime/offline-cache";
-import { openNewSession, openProjects, openSettings, openSwitcherProject, usePanels } from "./panels";
+import { openNewSession, openProjects, openSettings, openSwitcherProject, useSwitcherProject } from "./panels";
 import { PluginSlot } from "../plugins/PluginSlot";
 
 // Code-split: AnswerSheet loads only when a session with a pending question is tapped.
@@ -90,7 +92,7 @@ const featureNavRow =
  * spacious borderless rows floating on full-screen frosted glass (with deep-purple
  * glow behind working sessions), and bottom-anchored SidebarActions ([New] + Search + Settings).
  */
-export function SessionSwitcher({
+export const SessionSwitcher = memo(function SessionSwitcher({
   controller,
   active,
   currentPath,
@@ -103,14 +105,13 @@ export function SessionSwitcher({
   onSwitch: (path: string, entryId?: string) => void;
   onSearchOpenChange?: (open: boolean) => void;
 }): JSX.Element {
-  const panels = usePanels();
-  const project = panels.switcherProject;
+  const director = useDirector();
+  const project = useSwitcherProject();
   const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
   const [attempt, setAttempt] = useState(0);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
-  const searchInputRef = useRef<HTMLInputElement>(null);
   const topFadeRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -280,15 +281,21 @@ export function SessionSwitcher({
   }, [active, visible, activeQuery, project, controller, currentPath, publish]);
 
   // Re-read while open so chats started on the computer appear automatically.
-  // When /ws/sessions is already open and pushing live updates, relax the HTTP
-  // fallback poll from 5s to 30s to save battery and tailnet requests.
+  // The socket refreshes the main list, not the drawer's separate twelve-row
+  // page. Coalesce its revisions on the five-second tick. Only skip a read
+  // if the main page is unchanged: a 304 touches the time but keeps the array.
+  // Never install the main page here: its scope and pins may be different.
   useEffect(() => {
     if (!active || !visible || activeQuery) return;
     let abort: AbortController | null = null;
+    const listing = () => controller.getStore?.().getState().sessions;
+    let lastListing = listing();
     let ticks = 0;
     const timer = window.setInterval(() => {
       ticks += 1;
+      const currentListing = listing();
       if (
+        currentListing === lastListing &&
         typeof controller.isSessionsSocketOpen === "function" &&
         controller.isSessionsSocketOpen() &&
         ticks % 6 !== 0
@@ -314,7 +321,9 @@ export function SessionSwitcher({
       void run
         .then(
           (page) => {
-            if (isCurrent()) publish(request, page.sessions, page.nextCursor ?? null);
+            if (!isCurrent()) return;
+            lastListing = currentListing;
+            publish(request, page.sessions, page.nextCursor ?? null);
           },
           () => undefined,
         )
@@ -648,7 +657,7 @@ export function SessionSwitcher({
               </Button>
               <div className="pointer-events-auto min-w-0 flex-1" data-testid="session-search-toolbar">
                 <SearchField
-                  inputRef={searchInputRef}
+                  autoFocus
                   ariaLabel="Search chats and messages"
                   testId="session-search"
                   clearTestId="clear-search"
@@ -691,7 +700,43 @@ export function SessionSwitcher({
         {!searchOpen && project === null ? (
           <nav aria-label="Shortcuts" className="flex flex-col">
             <DrawerComputerRow className={computerRow} />
-            <DrawerInboxRow controller={controller} className={featureNavRow} />
+            {director && (
+              <button
+                type="button"
+                data-testid="switcher-director"
+                aria-current={director.active ? "page" : undefined}
+                className={cn(
+                  "pressable mx-3.5 my-0.5 flex min-h-[56px] w-[calc(100%-1.75rem)] items-center gap-3.5 rounded-[16px] px-3.5 py-2 text-left outline-none transition-colors duration-[var(--dur-fast)] active:bg-foreground/[0.07] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
+                  director.active && "bg-foreground/[0.08] ring-1 ring-inset ring-border-subtle",
+                )}
+                onClick={() => director.open()}
+              >
+                <DotOrb size="md" accent={director.accent} working={director.working} />
+                <span className="flex min-w-0 flex-1 flex-col leading-tight">
+                  <span className="truncate text-[1.125rem] font-semibold tracking-[-0.015em] text-foreground">
+                    Director
+                  </span>
+                  <span className="mt-0.5 flex items-center gap-1.5 truncate text-[0.78rem] text-muted-foreground">
+                    <span
+                      aria-hidden
+                      className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        director.working && "animate-pulse",
+                      )}
+                      style={{
+                        backgroundColor:
+                          director.fleet.awaiting > 0 && !director.working
+                            ? "var(--warning)"
+                            : getDotAccent(director.accent).accent,
+                      }}
+                    />
+                    <span className="truncate">
+                      {fleetSubtitle(director.fleet, director.working)}
+                    </span>
+                  </span>
+                </span>
+              </button>
+            )}
             {projects.length > 0 ? (
               <section aria-label="Projects" className="flex flex-col">
                 {projects.map((item) => (
@@ -961,10 +1006,15 @@ export function SessionSwitcher({
                 data-testid="switcher-search-toggle"
                 variant="ghost"
                 size="icon"
-                className="size-10 shrink-0 rounded-full text-foreground hover:bg-foreground/[0.08] active:scale-[0.92] transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none"
-                onClick={() => {
+                className="size-11 shrink-0 rounded-full text-foreground hover:bg-foreground/[0.08] active:scale-[0.92] transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none"
+                onClick={event => {
+                  // The trigger unmounts on open. If it still owns focus, the
+                  // dialog restores focus to the popup one frame later, stealing
+                  // the keyboard and the first keystrokes from the search field.
+                  if (document.activeElement === event.currentTarget) {
+                    event.currentTarget.closest<HTMLElement>("[role=dialog]")?.focus({ preventScroll: true });
+                  }
                   setSearchOpen(true);
-                  window.requestAnimationFrame(() => searchInputRef.current?.focus());
                 }}
               >
                 <SearchIcon className="size-[21px]" strokeWidth={2} aria-hidden />
@@ -974,7 +1024,7 @@ export function SessionSwitcher({
                 data-testid="switcher-settings"
                 variant="ghost"
                 size="icon"
-                className="size-10 shrink-0 rounded-full text-foreground hover:bg-foreground/[0.08] active:scale-[0.92] transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none"
+                className="size-11 shrink-0 rounded-full text-foreground hover:bg-foreground/[0.08] active:scale-[0.92] transition-transform duration-[var(--dur-fast)] motion-reduce:transition-none"
                 onClick={openSettings}
               >
                 <SettingsIcon className="size-[21px]" strokeWidth={1.9} aria-hidden />
@@ -1011,4 +1061,4 @@ export function SessionSwitcher({
       </LazyMount>
     </div>
   );
-}
+});

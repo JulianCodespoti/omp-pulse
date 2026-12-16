@@ -62,7 +62,7 @@ const TURNS = 300;
 
 const entries = [
   { type: "title", title: "Windowing fixture" },
-  { type: "session", id: "019ff400-0000-7000-0000-0000000000d2", cwd: "/tmp/verify-windowing", title: "Windowing fixture" },
+  { type: "session", id: "019ff400-0000-7000-0000-0000000000d2", cwd: SESSIONS, title: "Windowing fixture" },
 ];
 for (let i = 1; i <= TURNS; i++) {
   const t = String(i).padStart(3, "0");
@@ -165,11 +165,9 @@ try {
   await page.waitForSelector("[data-testid='jump-next']", { timeout: 20000 });
   await sleep(1500);
 
-  // An open shows a short first page (FIRST_HISTORY_PAGE, 20) and the idle
-  // prefetch adds one page above it (HISTORY_PAGE, 50): never the whole file.
+  // The idle read must not grow a window the reader hasn't scrolled.
   const initial = await rows();
-  check("tail opens bounded (first page plus one prefetched page)", initial > 0 && initial <= 70, `rows=${initial}`);
-
+  check("tail opens with just the first page", initial === 20, `rows=${initial}`);
 
   // Page to the very top: the window must hold the oldest 400 while the
   // dropped 200-newest surface in the jump pill.

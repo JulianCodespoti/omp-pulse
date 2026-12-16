@@ -34,6 +34,7 @@ import { DaemonApi } from "../../runtime/rpc-client";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { startVisibleInterval } from "../../runtime/visible-interval";
 import { contextWindowFor, parsePassiveSessionModel, rememberContextWindows, selectSessionTurn, type ConnectionState, type OmpStoreApi } from "../../runtime/omp-store";
+import { ContextChip, ModelChip } from "../composer/ComposerChips";
 import { useBackLayer } from "../back-layer";
 import { openSwitcher } from "../nav/panels";
 import { NeedsYouDot } from "../sessions/NeedsYouDot";
@@ -95,19 +96,14 @@ export interface SessionHeaderProps {
   tracking?: SessionTracking;
   onOpenWorkspace?: () => void;
   onNewChat: () => void;
-  /** The folder this chat runs in; the heading's second line. */
+  /** The folder this chat runs in, also shown in the menu beneath the title. */
   project?: string | null;
-  /** Goal/plan chips shown under the pills. */
+  /** Optional goal and plan rows under the header. */
   children?: ReactNode;
 }
 
-/**
- * The chat's floating chrome: a round drawer button and a pill of workspace,
- * new chat and ⋮, over the transcript with nothing behind them (no title, no
- * bar). ⋮ opens a floating menu with everything about this session. The
- * workspace pages sit beside the chat in a drawer from the right (swipe, or
- * the grid button; SessionPager).
- */
+/** The title and folder give way to the model once known, but remain in the
+ * session menu. Keep space for the context gauge even on narrow screens. */
 export function SessionHeader({
   sessionPath,
   store,
@@ -229,6 +225,8 @@ export function SessionHeader({
   };
 
   const needsYouHint = useId();
+  const fallbackModel = typeof summary?.model === "string" ? summary.model : null;
+  const hasModel = !!(modelName ?? fallbackModel);
   const percent = contextPercent === null ? null : Math.round(contextPercent);
   const usageWords = [
     percent !== null ? `context ${percent}% used` : null,
@@ -253,16 +251,12 @@ export function SessionHeader({
     return () => scroller.removeEventListener("scroll", update);
   }, [sessionPath]);
 
-  // Clear-glass floating pills (ChatGPT 1.2026.328 ControlMaterial): frosted
-  // translucency with a subtle specular edge in Dark and clean glass in Light.
-  const pill = "flex items-center rounded-full glass-pill pointer-events-auto";
-  const pillBtn = "relative size-10 shrink-0 rounded-full text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] after:absolute after:-inset-0.5 after:content-[''] motion-reduce:transition-none";
+  // The scroll fade already separates the icons from the transcript. Keep
+  // each 44px target without drawing another surface around the whole group.
+  const headerButton = "pointer-events-auto relative size-[44px] shrink-0 rounded-full text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] after:absolute after:inset-0 after:content-[''] motion-reduce:transition-none";
 
   return (
-    // Absolutely over the transcript (ChatScreen's <main> is the positioned
-    // parent): no bar, no fade, so the conversation shows between and behind
-    // the pills. The wrapper ignores pointer events; only the pills take taps.
-    // The transcript's top padding starts its first line clear of them.
+    // Leave the spaces between controls available for scrolling the transcript.
     <div className="pointer-events-none absolute inset-x-0 top-0 z-sticky pt-[env(safe-area-inset-top)]">
       {working ? (
         <div
@@ -280,12 +274,12 @@ export function SessionHeader({
         className="absolute inset-x-0 top-0 -z-10 h-[calc(env(safe-area-inset-top)+5.5rem)] bg-background transition-opacity duration-[var(--dur-fast)] motion-reduce:transition-none"
         style={{ maskImage: "linear-gradient(to top, #0000 0%, #0000001a 8%, #00000066 16%, #000000d9 28%, #000 36%, #000 100%)" }}
       />
-      <header className="relative flex h-14 items-center justify-between gap-1.5 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))]">
+      <header className="relative flex h-14 items-center justify-between gap-1 pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))]">
         <Button
           aria-label="Open sessions"
           aria-describedby={needsYouHint}
           data-testid="session-back"
-          className={cn(pill, pillBtn, "size-11")}
+          className={headerButton}
           onClick={openSwitcher}
           size="icon"
           type="button"
@@ -294,11 +288,9 @@ export function SessionHeader({
           <MenuIcon className="size-[22px]" strokeWidth={1.9} aria-hidden />
           {controller ? <NeedsYouDot controller={controller} currentPath={sessionPath} hintId={needsYouHint} /> : null}
         </Button>
-        {/* The title, the way ChatGPT and DeepSeek show it: what this chat is,
-            and the folder it runs in, which is the thing that tells two chats
-            apart. The pills used to be the only header, so a chat with messages
-            named neither. */}
-        <h1 data-testid="chat-heading" className="pointer-events-none min-w-0 flex-1 px-1 text-center">
+        {/* Keep the document heading stable when the model arrives. The menu
+            names both the chat and folder even on a narrow phone. */}
+        <h1 data-testid="chat-heading" className={hasModel ? "sr-only" : "min-w-0 flex-1 px-1 text-center"}>
           <span key={title || "empty"} className={cn("block truncate text-ui font-semibold text-foreground", title && "step-crossfade")}>
             {title || (
               <>
@@ -310,12 +302,18 @@ export function SessionHeader({
           </span>
           {project ? <span data-testid="chat-heading-project" className="mt-0.5 block truncate text-meta font-normal text-muted-foreground">{project}</span> : null}
         </h1>
-        <div className={pill}>
+        {hasModel ? (
+          <div className="flex min-w-0 flex-1 justify-center">
+            <ModelChip store={store} sessionPath={sessionPath} fallbackModel={fallbackModel} onOpenModelPicker={onOpenModelPicker} />
+          </div>
+        ) : null}
+        <div className="pointer-events-auto flex shrink-0 items-center">
+          <ContextChip percent={percent} onOpen={onOpenUsage} />
           {onOpenWorkspace ? (
             <Button
               aria-label={`Workspace: agents, tasks, changes, files and terminal${badge ? `, ${badge.words}` : ""}`}
               data-testid="open-workspace"
-              className={pillBtn}
+              className={headerButton}
               onClick={onOpenWorkspace}
               size="icon"
               type="button"
@@ -337,7 +335,7 @@ export function SessionHeader({
               ) : null}
             </Button>
           ) : null}
-          <Button aria-label="New chat" data-testid="session-new-chat" className={pillBtn} onClick={onNewChat} size="icon" type="button" variant="ghost">
+          <Button aria-label="New chat" data-testid="session-new-chat" className={cn(headerButton, "max-[380px]:hidden")} onClick={onNewChat} size="icon" type="button" variant="ghost">
             <SquarePenIcon className="size-5" strokeWidth={1.9} aria-hidden />
           </Button>
           <DropdownMenu open={actionsOpen} onOpenChange={setActionsOpen}>
@@ -347,7 +345,7 @@ export function SessionHeader({
                   data-testid="session-actions"
                   title={title || undefined}
                   aria-label={`Session actions${usageWords ? `, ${usageWords}` : ""}`}
-                  className={pillBtn}
+                  className={headerButton}
                   size="icon"
                   type="button"
                   variant="ghost"
@@ -362,6 +360,15 @@ export function SessionHeader({
               sideOffset={8}
               data-testid="session-actions-sheet"
             >
+              {title || project ? (
+                <div className="max-w-64 px-3 py-2 text-ui font-medium">
+                  <div className="line-clamp-2 break-words">{title}</div>
+                  {project ? <div className="truncate text-meta font-normal text-muted-foreground">{project}</div> : null}
+                </div>
+              ) : null}
+              <div className="min-[380px]:hidden">
+                <DropdownMenuChoice data-testid="session-menu-new-chat" onClick={onNewChat} icon={<SquarePenIcon />} title="New chat" />
+              </div>
               {/* One vocabulary with the session list's action sheet and the drawer's row menu: same words, same relative order. */}
               <DropdownMenuChoice data-testid="session-model" disabled={!sessionPath} onClick={onOpenModelPicker} icon={<SparklesIcon />} title="Model & thinking" subtitle={modelLabel || "Choose a model"} />
               {/* Usage shows the numbers (context, spend, limits); Session settings holds the controls. */}
@@ -407,9 +414,7 @@ export function SessionHeader({
           </DropdownMenu>
         </div>
       </header>
-      {/* Goal/plan chips ride under the pills on their own surface; an empty
-          render collapses the wrapper. */}
-      <div className="pointer-events-auto mx-3 rounded-xl bg-surface-2 empty:hidden">{children}</div>
+      <div className="pointer-events-auto flex items-center bg-background px-2 empty:hidden">{children}</div>
     </div>
   );
 }
