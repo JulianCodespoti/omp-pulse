@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-16
+## [0.4.1] - 2026-12-16
 
 ### Added
 
@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - The message box stays above the keyboard without flickering or appearing twice. Chats and Director hide while you type, including in **Describe a task**.
+- On Android, the keyboard could cover the input and the status bar could overlap the header. Install the updated APK for this fix.
+- Opening a chat notification from Director now switches the header, input and active tab to that chat. Director also stops repeatedly requesting chat status while idle.
 - Confirming a word with an input method no longer starts a chat by mistake.
 - Opening a chat on a small screen could leave the latest reply partly hidden when syntax highlighting loaded.
 
@@ -1296,8 +1298,8 @@ on the phone itself.
 - Aggressive OEM battery optimisation can still stop background delivery or
   the phone-mode daemon.
 
-[Unreleased]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.4.0...HEAD
-[0.4.0]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.3.1...v0.4.0
+[Unreleased]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.3.1...v0.4.1
 [0.3.1]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.2.1...v0.3.1
 [0.2.1]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/JulianCodespoti/omp-pulse/compare/v0.1.0...v0.2.0
