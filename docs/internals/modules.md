@@ -50,7 +50,7 @@ Last verified: 2026-12-16
 | `omp/child/registered.rs` | 161 | Durable physical ownership for registered child admission, separate from routing. |
 | `omp/child/retarget.rs` | 382 | Re-keying a live child to another file: retargeting an idle child at the cap or following omp's fork, with an explicit stop before a busy fork. |
 | `omp/child/rpc.rs` | 455 | Sending RPC requests to a child: request ids, framing, timeouts, and waiting for the correlated response. |
-| `omp/child/spawn.rs` | 982 | Spawning and opening children: the boot handshake, registration, the command line and settings overlay, and the monitor task's start. |
+| `omp/child/spawn.rs` | 1013 | Spawning and opening children: the boot handshake, registration, the command line and settings overlay, and the monitor task's start. |
 | `omp/child/teardown.rs` | 381 | Teardown helpers: killing and gracefully terminating children, submitting signals, and recording how a child exited. |
 | `omp/desktop.rs` | 1412 | Desktop link: every interactive omp on this machine dials the daemon and streams its OWN agent events here. |
 | `omp/desktop/agents.rs` | 404 | A linked desktop omp's subagents, as a phone lists, reads and talks to them. |
@@ -150,7 +150,7 @@ Last verified: 2026-12-16
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1352 | Shared types for the omp-pulse daemon. |
 
-Totals: 141 module files, 82829 lines (test-only files excluded).
+Totals: 141 module files, 82860 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

@@ -31,6 +31,18 @@ fn unrestorable_model(error: &str) -> Option<&str> {
     Some(model.trim_end_matches(['.', ',', ';']))
 }
 
+// An assistant entry without model metadata makes omp report literal
+// `undefined/undefined`. It still needs the retry, but isn't a model name.
+fn model_restore_notice(saved: &str, provider: &str, model_id: &str) -> String {
+    if saved
+        .split('/')
+        .any(|part| matches!(part, "" | "undefined" | "null"))
+    {
+        return format!("This chat has incomplete model details. Using {provider}/{model_id}.");
+    }
+    format!("{saved} isn't available here. Using {provider}/{model_id}.")
+}
+
 /// `(provider, modelId)` from a get_state `model` object.
 fn current_model(state: &Value) -> Option<(&str, &str)> {
     let model = state.get("model")?;
@@ -349,9 +361,7 @@ impl ChildManager {
                         return Err(e);
                     };
                     let sw = switch(json!({ "provider": provider, "modelId": model_id })).await?;
-                    *notice = Some(format!(
-                        "{saved} isn't available here — using {provider}/{model_id}"
-                    ));
+                    *notice = Some(model_restore_notice(saved, provider, model_id));
                     sw
                 }
             };
@@ -884,6 +894,27 @@ mod tests {
                 assert!(args.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn missing_assistant_metadata_still_retries_without_showing_placeholder_model_names() {
+        for id in [
+            "undefined/undefined",
+            "null/fixture",
+            "provider/undefined",
+            "/x",
+        ] {
+            let error = format!("Could not restore model {id}.");
+            let saved = unrestorable_model(&error).unwrap();
+            assert_eq!(
+                model_restore_notice(saved, "local", "current"),
+                "This chat has incomplete model details. Using local/current."
+            );
+        }
+        assert_eq!(
+            model_restore_notice("host/team/fixture", "local", "current"),
+            "host/team/fixture isn't available here. Using local/current."
+        );
     }
 
     #[test]
