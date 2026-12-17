@@ -214,7 +214,7 @@ import { canCancelRetry } from "../domain/run-status";
 // For chat-chunk.ts: warming the chat chunk also warms its rich markdown layer.
 export { preloadMarkdown } from "@/components/markdown";
 import { preloadCodePlugin } from "@/components/markdown";
-import { getPerformance } from "@/platform/performance";
+import { getPerformance, usePerformance } from "@/platform/performance";
 
 // The daemon names a dead agent process "agent process <why>" (exited, open
 // failure, terminated…). That is the one signal the child is gone, whatever
@@ -324,10 +324,14 @@ const LiveWorkFold = memo(function LiveWorkFold({
 // file echo and commit. Only that slot subscribes to token publications.
 const noUpdates = () => () => { };
 const TranscriptMessage = memo(function TranscriptMessage({
-  stream, message: base, ...props
-}: ComponentProps<typeof ChatMessageRow> & { stream?: OmpStoreApi }) {
+  stream, message: base, timing, ...props
+}: ComponentProps<typeof ChatMessageRow> & { stream?: OmpStoreApi; timing?: OmpSessionController["promptTiming"] }) {
   const live = useSyncExternalStore(stream?.subscribe ?? noUpdates, () => stream?.getState().streamingMessage ?? null);
   const message = !live ? base : base.sourceEntryId && base.id !== live.id ? projectReply(base, live) : live;
+  const reply = live ?? message;
+  const response = reply.role === "assistant" && reply.text ? reply.responseKey ?? reply.id : null;
+  // React commit of the matching text row, not an estimate of screen paint.
+  useLayoutEffect(() => { if (response) timing?.rendered(response); }, [timing, response]);
   return <ChatMessageRow {...props} message={message} isStreaming={!!stream} />;
 });
 
@@ -999,18 +1003,17 @@ export const ChatScreen = memo(function ChatScreen({
     setRecipient(agent && sessionPath ? { path: sessionPath, generation: openGeneration, agent } : null);
   }, [sessionPath, openGeneration]);
 
-  // Idle speculative warmup for the active chat: populate root Files, Changes
-  // (in max mode) and the model catalogue into L1 RAM while the user reads, so
-  // tapping Workspace or the model pill paints at 0 ms with zero skeletons.
+  // Require dwell time *before* asking for idle time. An idle callback can
+  // otherwise fire between rapid swipes, launching reads for every chat.
+  const warmupLevel = usePerformance().level;
   useEffect(() => {
     if (!sessionPath) return;
-    const perf = getPerformance();
-    if (perf.level === "saver") return;
+    if (warmupLevel === "saver") return;
     const token = readPairingToken();
     if (!token) return;
     const controller = new AbortController();
     const run = () => {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || document.hidden || readPairingToken() !== token) return;
       const api = new DaemonApi(token);
       if (!peekResource(token, resourceKeys.files(sessionPath, ""))) {
         const qs = new URLSearchParams({ session: sessionPath });
@@ -1028,7 +1031,7 @@ export const ChatScreen = memo(function ChatScreen({
           })
           .catch(() => undefined);
       }
-      if (perf.level === "max" && !peekResource(token, resourceKeys.changes(sessionPath))) {
+      if (warmupLevel === "max" && !peekResource(token, resourceKeys.changes(sessionPath))) {
         void api
           .getChanges(sessionPath, controller.signal)
           .then((data) => {
@@ -1040,7 +1043,7 @@ export const ChatScreen = memo(function ChatScreen({
       }
       if (!peekResource(token, resourceKeys.models())) {
         void api
-          .getAvailableModels(sessionPath, controller.signal)
+          .getAvailableModels(sessionPath, controller.signal, true)
           .then((models) => {
             if (!controller.signal.aborted && models.length > 0) {
               seedResource(token, resourceKeys.models(), models, { persist: true });
@@ -1049,19 +1052,17 @@ export const ChatScreen = memo(function ChatScreen({
           .catch(() => undefined);
       }
     };
-    if (typeof window.requestIdleCallback === "function") {
-      const id = window.requestIdleCallback(run, { timeout: 2500 });
-      return () => {
-        window.cancelIdleCallback(id);
-        controller.abort();
-      };
-    }
-    const id = window.setTimeout(run, 800);
+    let idle: number | undefined;
+    const timer = window.setTimeout(() => {
+      if (typeof window.requestIdleCallback === "function") idle = window.requestIdleCallback(run, { timeout: 2500 });
+      else run();
+    }, 800);
     return () => {
-      window.clearTimeout(id);
+      window.clearTimeout(timer);
+      if (idle !== undefined) window.cancelIdleCallback(idle);
       controller.abort();
     };
-  }, [sessionPath]);
+  }, [sessionPath, warmupLevel]);
   // Each conversation's transcript stays hidden until its opening has settled (OpenReveal).
   const revealKey = `${sessionPath ?? "none"}:${openGeneration}`;
   // The composer's Stop, also offered by a running agent command (BashTool):
@@ -2453,6 +2454,7 @@ export const ChatScreen = memo(function ChatScreen({
           {head}
           {preSteps}
           <TranscriptMessage
+            timing={controller.promptTiming}
             stream={liveProse && item.message === occupied ? store : undefined}
             animate={!item.message.eagerMarkdown && arrivingIds.has(slotOf(item.message))}
             nearTail={index >= timeline.length - 3}
@@ -2564,7 +2566,7 @@ export const ChatScreen = memo(function ChatScreen({
           <div key={slot} className="flex flex-col" style={{ marginTop: scaledGap(tailIsUser ? 16 : 4) }}>
             {head}
             {null}
-            <TranscriptMessage stream={store} message={liveProse} bindings={{}} animate={false}
+            <TranscriptMessage timing={controller.promptTiming} stream={store} message={liveProse} bindings={{}} animate={false}
               sessionPath={sessionPath} nearTail toolsLive finalReply latestThought onOpenPath={handleOpenTranscriptPath} />
           </div>
           {null}
@@ -2573,7 +2575,7 @@ export const ChatScreen = memo(function ChatScreen({
     }
     return rows;
   }, [
-    liveProse, occupied, tailOpen, tailModel, tailIsUser,
+    controller, liveProse, occupied, tailOpen, tailModel, tailIsUser,
     timeline, stepFolds, toggleFold, turnSummaries, tailLive, tailTurnIndex, tailUnsettled, workedTurns,
     turnModels, bubbles, turnStarts, preWorkSteps, workSteps, workHidden, workFolded, sessionPath,
     latestThoughtId, arrivingIds, bindMessage, userRowStatus, localEntries, handleOpenTranscriptPath,
@@ -3102,6 +3104,7 @@ export const ChatScreen = memo(function ChatScreen({
                 controller={controller}
                 pendingSends={pendingSends}
                 busy={agentWorking}
+                predictionAllowed={ownerKind === "child"}
                 sendAllowed={isDirector && !sessionPath ? true : sendAllowed}
                 stopAllowed={stopAllowed}
                 runAction={canDeliverQueue && !stopping ? {

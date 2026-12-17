@@ -56,6 +56,7 @@ import { DrawerRowActions, type RowActionsTarget } from "./DrawerRowActions";
 import { DrawerSessionRow, markMatches } from "./DrawerSessionRow";
 import { warmTail } from "../../runtime/offline-cache";
 import { openNewSession, openProjects, openSettings, openSwitcherProject, useSwitcherProject } from "./panels";
+import { usePerformance } from "../../platform/performance";
 import { PluginSlot } from "../plugins/PluginSlot";
 
 // Code-split: AnswerSheet loads only when a session with a pending question is tapped.
@@ -106,6 +107,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   onSearchOpenChange?: (open: boolean) => void;
 }): JSX.Element {
   const director = useDirector();
+  const { pollScale, lean } = usePerformance().profile;
   const project = useSwitcherProject();
   const [visible, setVisible] = useState(() => document.visibilityState !== "hidden");
   const [attempt, setAttempt] = useState(0);
@@ -189,14 +191,14 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   // as soon as the drawer opens, so switching between recent chats paints in 1 frame.
   const switcherSessions = result?.sessions;
   useEffect(() => {
-    if (!active || !visible || !switcherSessions?.length) return;
+    if (lean || !active || !visible || !switcherSessions?.length) return;
     let warmed = 0;
     for (const session of switcherSessions) {
       if (session.path === currentPath) continue;
       warmTail(session.path);
       if (++warmed >= 5) break;
     }
-  }, [active, visible, switcherSessions, currentPath]);
+  }, [active, visible, switcherSessions, currentPath, lean]);
 
   // Subscribe to the live /ws/sessions stream while the drawer is open so
   // activity updates and new conversations appear immediately, and close the
@@ -330,35 +332,51 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         .finally(() => {
           if (abort === pending) abort = null;
         });
-    }, 5_000);
+    }, 5_000 * pollScale);
     return () => {
       window.clearInterval(timer);
       abort?.abort();
     };
-  }, [request, activeQuery, controller, currentPath, active, visible, publish]);
+  }, [request, activeQuery, controller, currentPath, active, visible, publish, pollScale]);
 
-  // Poll awaiting ask_user questions while the drawer is open.
+  // Socket revisions invalidate dialog status. Some desktop dialogs have no
+  // listing row: still reconcile periodically, or every tick on a stale link.
   const [awaiting, setAwaiting] = useState<ReadonlySet<string>>(NO_AWAITING);
-  const fetchAwaiting = useCallback(async () => {
-    const token = readPairingToken();
-    if (!token || typeof DaemonApi.prototype.awaiting !== "function") return;
-    try {
-      const paths = await new DaemonApi(token).awaiting();
-      setAwaiting((prev) => {
-        const next = new Set(paths);
-        if (next.size === prev.size && [...next].every((p) => prev.has(p))) return prev;
-        return next;
-      });
-    } catch {
-      // ignore transient poll failures
-    }
-  }, []);
   useEffect(() => {
-    if (!active || !visible) return;
-    void fetchAwaiting();
-    const timer = window.setInterval(() => void fetchAwaiting(), 5_000);
-    return () => window.clearInterval(timer);
-  }, [active, visible, fetchAwaiting]);
+    if (!active || !visible || typeof DaemonApi.prototype.awaiting !== "function") return;
+    const token = readPairingToken();
+    if (!token) return;
+    const api = new DaemonApi(token);
+    let disposed = false;
+    let pending = false;
+    let ticks = 0;
+    const listing = () => controller.getStore?.().getState().sessions;
+    let last = listing();
+    const refresh = async () => {
+      if (pending || disposed || document.hidden || token !== readPairingToken()) return;
+      const revision = listing();
+      pending = true;
+      try {
+        const paths = await api.awaiting();
+        if (disposed || token !== readPairingToken()) return;
+        last = revision;
+        ticks = 0;
+        setAwaiting((prev) => {
+          const next = new Set(paths);
+          return next.size === prev.size && [...next].every((p) => prev.has(p)) ? prev : next;
+        });
+      } catch {
+        ticks = 6; // retry even if the listing hasn't changed
+      } finally {
+        pending = false;
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => {
+      if (++ticks >= 6 || last !== listing() || !controller.isSessionsSocketOpen?.()) void refresh();
+    }, 5_000 * pollScale);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, [active, visible, controller, pollScale]);
 
   // Message search across transcripts when searching inside the drawer.
   const [transcriptRequest] = useState(() => new TranscriptSearch<MessageSearch>());

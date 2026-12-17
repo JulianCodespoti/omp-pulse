@@ -7,7 +7,7 @@ process.env.OMP_PULSE_DIRECTOR_TOKEN = 'fixture';
 const { default: install } = await import('../omp-pulse-director.ts');
 
 function fixture(t) {
-  const handlers = new Map(), calls = [], entries = new Map();
+  const handlers = new Map(), calls = [], entries = new Map(), tools = new Map();
   const state = { chats: [], offline: false, leaf: undefined };
   t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
     calls.push({ url, signal });
@@ -18,11 +18,11 @@ function fixture(t) {
   install({
     typebox: { Type: new Proxy({}, { get: () => () => ({}) }) },
     on: (name, callback) => handlers.set(name, callback),
-    registerTool() {},
+    registerTool(tool) { tools.set(tool.name, tool); },
   });
   const sessionManager = { getLeafEntry: () => state.leaf, getEntry: id => entries.get(id) };
   return {
-    state, calls,
+    state, calls, tools,
     start: (systemPrompt = ['Runtime', 'Project rules'], reason = 'prompt') =>
       handlers.get('before_agent_start')({ systemPrompt, reason }, { sessionManager }),
     commit(entry) {
@@ -89,4 +89,15 @@ test('Director supports string policy, skips revival fetches and keeps failures 
   const empty = await start('Runtime rules');
   assert.equal(empty.systemPrompt, systemPrompt);
   assert.match(empty.message.content, /0 recent/);
+});
+
+test('parallel Director tools share only identical pending listings', async t => {
+  const { tools, calls } = fixture(t);
+  const run = (name, params) => tools.get(name).execute('test', params, new AbortController().signal);
+  await Promise.all([run('pulse_list_chats', {limit:50}), run('pulse_search_chats', {query:'progress'}),
+    run('pulse_read_chat', {sessionPath:'/tmp/test.jsonl'})]);
+  assert.equal(calls.length, 7);
+  assert.equal(calls.filter(c => c.url.endsWith('/api/sessions?limit=50')).length, 1);
+  await run('pulse_list_chats', {limit:50});
+  assert.equal(calls.length, 9, 'later reads must see fresh state');
 });

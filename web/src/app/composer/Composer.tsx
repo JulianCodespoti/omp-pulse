@@ -1,6 +1,7 @@
 "use client";
 
 import type { JSX, ReactNode, Ref } from "react";
+import { usePerformance } from "../../platform/performance";
 import {
   ArrowUpIcon,
   CornerDownRightIcon,
@@ -150,6 +151,7 @@ export interface ComposerProps {
   extensionDraft?: ExtensionEditorDraft | null;
   onConsumeExtensionDraft?: (id: string) => void;
   busy: boolean;
+  predictionAllowed?: boolean;
   sendAllowed?: boolean;
   stopAllowed?: boolean;
   commands?: OmpCommand[];
@@ -252,6 +254,7 @@ export function Composer({
   extensionDraft = null,
   onConsumeExtensionDraft,
   busy,
+  predictionAllowed = false,
   sendAllowed = true,
   stopAllowed = true,
   commands,
@@ -366,7 +369,7 @@ export function Composer({
 
   const fileRef = useRef<HTMLInputElement | null>(null);
   const cameraRef = useRef<HTMLInputElement | null>(null);
-  const prewarmLastRef = useRef(0);
+  const prewarmLastRef = useRef(new Map<string, number>());
   const [slashDismissed, setSlashDismissed] = useState(false);
   const handleSlashClose = useCallback(() => setSlashDismissed(true), []);
   // Where the caret is, for the `@` file picker; null while the field is blurred.
@@ -808,8 +811,11 @@ export function Composer({
     if (!onPrewarm) return;
     if (!sessionPath) return;
     const now = Date.now();
-    if (now - prewarmLastRef.current < 60_000) return;
-    prewarmLastRef.current = now;
+    const recent = prewarmLastRef.current;
+    const key = JSON.stringify([getDraftNamespace(), sessionPath]);
+    if (now - (recent.get(key) ?? -Infinity) < 60_000) return;
+    for (const [path, at] of recent) if (now - at >= 60_000) recent.delete(path);
+    recent.set(key, now);
     onPrewarm();
   }, [onPrewarm, sessionPath]);
 
@@ -1341,11 +1347,15 @@ export function Composer({
   // Ghost-text predictive completion powered by omp's live `predict_word` RPC.
   // The daemon short-circuits to null when no warm child is attached, so typing
   // in cold/desktop chats stays zero-cost without ever spawning a 280 MiB child.
-  const [prediction, setPrediction] = useState<{ text: string; cursor: number; suggestion: string } | null>(null);
+  const saver = usePerformance().profile.lean;
+  const predictionBackoff = useRef(0);
+  useEffect(() => { predictionBackoff.current = 0; }, [apiPath, predictionAllowed]);
+  const [prediction, setPrediction] = useState<{ path: string; text: string; cursor: number; suggestion: string } | null>(null);
   useEffect(() => {
     setPrediction(null);
     if (
       !focused ||
+      saver || !predictionAllowed || busy ||
       dictating ||
       !controller ||
       agent ||
@@ -1363,25 +1373,30 @@ export function Composer({
       return;
     }
     const cursor = caret ?? visibleText.length;
-    if (cursor < 4 || cursor > visibleText.length) return;
+    if (cursor < 4 || cursor > visibleText.length || /\s/.test(visibleText[cursor - 1]!)) return;
     const abort = new AbortController();
     const timer = window.setTimeout(() => {
+      if (document.visibilityState === "hidden" || apiPath !== sessionPathRef.current) return;
       void dictationApi
         .predictWord(apiPath, visibleText, cursor, abort.signal)
         .then((res) => {
-          if (abort.signal.aborted || !res.suggestion) return;
-          setPrediction({ text: visibleText, cursor, suggestion: res.suggestion });
+          if (abort.signal.aborted) return;
+          predictionBackoff.current = res.suggestion ? 0 : Math.min(1200, predictionBackoff.current + 300);
+          if (res.suggestion) setPrediction({ path: apiPath, text: visibleText, cursor, suggestion: res.suggestion });
         })
         .catch(() => {
-          // Autocomplete is purely opportunistic; never surface errors.
+          if (!abort.signal.aborted) predictionBackoff.current = 3000;
         });
-    }, 300);
+    }, (visibleText.length > 1024 ? 650 : 300) + predictionBackoff.current);
     return () => {
       window.clearTimeout(timer);
       abort.abort();
     };
   }, [
     focused,
+    saver,
+    busy,
+    predictionAllowed,
     controller,
     agent,
     apiPath,
@@ -1397,7 +1412,7 @@ export function Composer({
   ]);
 
   const activePrediction =
-    prediction && prediction.text === visibleText && prediction.suggestion.length > 0
+    prediction && prediction.path === apiPath && prediction.cursor === (caret ?? visibleText.length) && prediction.text === visibleText && prediction.suggestion.length > 0
       ? prediction
       : null;
 
@@ -1422,7 +1437,7 @@ export function Composer({
     setPrediction(null);
     haptic("selection");
     if (apiPath) {
-      void dictationApi.predictWordFeedback(apiPath, true, suggestion);
+      void dictationApi.predictWordFeedback(apiPath, visibleText, cursor, true, suggestion);
     }
   }, [activePrediction, visibleText, setVisibleDraftText, getEditor, apiPath, dictationApi]);
 

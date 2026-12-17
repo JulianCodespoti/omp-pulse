@@ -26,7 +26,7 @@ use omp_pulse::server::delta::DeltaEncoder;
 use omp_pulse::server::device_auth::{DeviceRegistry, DeviceRole};
 use omp_pulse::server::http::AppState;
 use omp_pulse::server::push::{self, Push};
-use omp_pulse::server::ws::{Collapse, WsHub};
+use omp_pulse::server::ws::{Collapse, FrameText, WsHub};
 use omp_pulse::service::ServiceState;
 use omp_pulse::sessions::watcher::Watcher;
 use omp_pulse::types::{ChildEvent, CliOverrides, Config, SharedConfig, WatchEvent};
@@ -1059,16 +1059,16 @@ fn trim_for_wire(event: &serde_json::Value) -> Option<serde_json::Value> {
     Some(serde_json::Value::Object(out))
 }
 
-/// Wire envelope serialized directly from borrowed `&Value` / `&SessionState`
+/// Wire envelope shares the immutable event and authority with the router
 /// so streaming tokens never deep-clone the accumulating `event` tree into an
 /// intermediate `serde_json::Value`.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct EventEnvelope<'a> {
+struct EventEnvelope {
     #[serde(rename = "type")]
     kind: &'static str,
-    event: &'a serde_json::Value,
-    session_state: Option<&'a omp_pulse::authority::session_state::SessionState>,
+    event: Arc<serde_json::Value>,
+    session_state: Option<Arc<omp_pulse::authority::session_state::SessionState>>,
     now: Option<serde_json::Value>,
     at: u64,
 }
@@ -1146,7 +1146,8 @@ fn handle_child_event(
                 state.session_states.current(&session)
             } else {
                 Some(accepted)
-            };
+            }
+            .map(Arc::new);
             clip_tool_update(&mut event);
             let event = Arc::new(event);
             if let Some(current) = authority.as_ref() {
@@ -1159,16 +1160,18 @@ fn handle_child_event(
                 let wire = trim_for_wire(&event);
                 let envelope = EventEnvelope {
                     kind: "event",
-                    event: wire.as_ref().unwrap_or(&event),
-                    session_state: authority.as_ref(),
+                    event: wire.map(Arc::new).unwrap_or_else(|| Arc::clone(&event)),
+                    session_state: authority.clone(),
                     now: authority.as_ref().map(|state| state.legacy_now()),
                     at: omp_pulse::authority::activity::now_ms(),
                 };
-                let frame = Arc::<str>::from(
-                    serde_json::to_string(&envelope).expect("event envelope serializes"),
+                let mut out = delta.encode_event(
+                    hub,
+                    &session,
+                    |defer| FrameText::json(envelope, defer),
+                    &event,
                 );
-                let mut out = delta.encode_event(hub, &session, frame, &event);
-                delta.stamp_delta_authority(&session, &mut out, authority.as_ref());
+                delta.stamp_delta_authority(&session, &mut out, authority.as_deref());
                 hub.broadcast_frame(&session, out);
             } else if matches!(
                 event.get("type").and_then(|t| t.as_str()),

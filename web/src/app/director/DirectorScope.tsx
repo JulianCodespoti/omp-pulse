@@ -10,6 +10,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { usePerformance } from "../../platform/performance";
 import { readPairingToken } from "../../platform/browser-storage";
 import { closePanels } from "../nav/panels";
 import type { Source } from "./source";
@@ -124,16 +125,34 @@ export function DirectorScope({
     setAccentState(next);
   }, []);
 
+  const pollScale = usePerformance().profile.pollScale;
+  const pending = useRef<AbortController | null>(null);
+  const validator = useRef<{ token: string; etag?: string } | null>(null);
+  const invalidate = useCallback(() => {
+    pending.current?.abort();
+    pending.current = null;
+    validator.current = null;
+  }, []);
   const refresh = useCallback(async () => {
     const token = readPairingToken();
-    if (!token) return;
+    if (!token || pending.current) return;
+    const request = new AbortController();
+    pending.current = request;
+    const timeout = window.setTimeout(() => request.abort(), 12_000);
     try {
-      const info = await fetchDirectorSession(token);
-      if (info.sessionPath) setSessionPath(info.sessionPath);
+      const tag = validator.current?.token === token ? validator.current.etag : undefined;
+      const result = await fetchDirectorSession(token, request.signal, tag);
+      if (!result || request.signal.aborted || token !== readPairingToken()) return;
+      const { info, etag } = result;
+      validator.current = { token, etag };
+      setSessionPath(info.sessionPath ?? null);
       setWorking(Boolean(info.running));
       if (info.fleet) setFleet(info.fleet);
     } catch {
       // Best-effort background refresh; keep last known state while offline.
+    } finally {
+      window.clearTimeout(timeout);
+      if (pending.current === request) pending.current = null;
     }
   }, []);
 
@@ -141,23 +160,25 @@ export function DirectorScope({
   // link. Doing this in open() too raced two responses on every tab switch.
   useEffect(() => {
     if (!directorActive) return;
-    void refresh();
     const onVisible = () => {
       if (document.visibilityState === "visible") void refresh();
     };
+    onVisible();
     document.addEventListener("visibilitychange", onVisible);
     const interval = window.setInterval(() => {
       if (document.visibilityState === "visible") void refresh();
-    }, 20_000);
+    }, 20_000 * pollScale);
     return () => {
       document.removeEventListener("visibilitychange", onVisible);
       window.clearInterval(interval);
+      invalidate();
     };
-  }, [directorActive, refresh]);
+  }, [directorActive, refresh, pollScale, invalidate]);
 
   useLayoutEffect(() => {
     const token = readPairingToken();
     const clear = () => {
+      invalidate();
       setSessionPath(null);
       setWorking(false);
       setFleet(EMPTY_FLEET);
@@ -174,7 +195,7 @@ export function DirectorScope({
       window.removeEventListener("app:pairing-stored", check);
       window.removeEventListener("app:drafts-cleared", clear);
     };
-  }, []);
+  }, [invalidate]);
 
   const ensureSession = useCallback(async (prewarm = false): Promise<string> => {
     const token = readPairingToken() ?? "";
@@ -182,11 +203,12 @@ export function DirectorScope({
     if (!info.sessionPath) {
       throw new Error("Director session could not be created.");
     }
+    invalidate();
     setSessionPath(info.sessionPath);
     setWorking(Boolean(info.running));
     if (info.fleet) setFleet(info.fleet);
     return info.sessionPath;
-  }, []);
+  }, [invalidate]);
 
   const resetSession = useCallback(async (): Promise<string> => {
     const token = readPairingToken() ?? "";
@@ -194,13 +216,14 @@ export function DirectorScope({
     if (!info.sessionPath) {
       throw new Error("Could not start a fresh Director conversation.");
     }
+    invalidate();
     setSessionPath(info.sessionPath);
     setWorking(false);
     if (info.fleet) setFleet(info.fleet);
     setPendingContext(null);
     onEnterDirector?.(info.sessionPath);
     return info.sessionPath;
-  }, [onEnterDirector]);
+  }, [onEnterDirector, invalidate]);
 
   const clearPendingContext = useCallback(() => {
     setPendingContext(null);

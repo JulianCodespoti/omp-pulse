@@ -22,12 +22,7 @@ export function DirectorHero({
 }): JSX.Element {
   const director = useDirector();
   const accent = director?.accent ?? "blue";
-  const fleet = director?.fleet ?? { total: 0, running: 0, awaiting: 0 };
-
-  const statusLine =
-    fleet.total > 0
-      ? `Watching ${fleet.total} ${fleet.total === 1 ? "chat" : "chats"}. Ask about any of them, or tell me what to send.`
-      : "Always on across your chats. Ask for status, read progress, or send instructions to any agent.";
+  const statusLine = "Ask about a recent chat, check progress, or send instructions to an agent.";
 
   return (
     <div

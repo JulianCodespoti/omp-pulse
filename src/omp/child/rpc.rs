@@ -137,6 +137,18 @@ pub(super) fn rpc_timeout(command: &str) -> Duration {
     }
 }
 
+fn rpc_timer(command: &str, id: &str) -> &'static str {
+    match command {
+        "get_state" => "child_state_ms",
+        "prompt" | "abort_and_prompt" if id.starts_with("pulse-prompt:") => "child_prompt_ack_ms",
+        "prompt" | "abort_and_prompt" => "child_control_ack_ms",
+        "predict_word" => "child_predict_ms",
+        "get_available_models" | "get_available_commands" => "child_catalogue_ms",
+        "switch_session" => "child_switch_ms",
+        _ => "child_rpc_ms",
+    }
+}
+
 impl ChildManager {
     pub(super) fn next_rpc_id(&self) -> String {
         format!("r{}", self.next_id.fetch_add(1, Ordering::SeqCst))
@@ -289,12 +301,7 @@ impl ChildManager {
         }
         touch(child);
         let response = tokio::time::timeout(timeout.saturating_sub(started.elapsed()), rx).await;
-        let timer = match command {
-            "get_state" => "child_state_ms",
-            "prompt" | "abort_and_prompt" => "child_prompt_ack_ms",
-            _ => "child_rpc_ms",
-        };
-        metrics::observe_ms(timer, started.elapsed().as_millis() as u64);
+        metrics::observe_ms(rpc_timer(command, id), started.elapsed().as_millis() as u64);
         match response {
             Ok(Ok(v)) => v,
             Ok(Err(_)) => Err(DispatchError::Unconfirmed(
@@ -360,6 +367,23 @@ mod tests {
             assert!(lock_poisoned(&manager.opening).is_empty());
             assert_eq!(manager.next_id.load(Ordering::SeqCst), 0);
         }
+    }
+
+    #[test]
+    fn only_bound_user_prompts_count_as_prompt_acks() {
+        assert_eq!(
+            rpc_timer("prompt", "pulse-prompt:42"),
+            "child_prompt_ack_ms"
+        );
+        assert_eq!(
+            rpc_timer("abort_and_prompt", "pulse-prompt:43"),
+            "child_prompt_ack_ms"
+        );
+        assert_eq!(
+            rpc_timer("prompt", "pulse-command:42"),
+            "child_control_ack_ms"
+        );
+        assert_eq!(rpc_timer("prompt", "extension:42"), "child_control_ack_ms");
     }
 
     #[cfg(unix)]

@@ -1008,7 +1008,12 @@ impl ChildManager {
         }
         // A transcript reference belongs to the existing native owner; a new
         // child cannot recover it and must not be started merely for this read.
-        if !matches!(command, "get_subagents" | "get_subagent_messages") {
+        // Word prediction must also stay cold if the child retired between
+        // HTTP admission and this lookup.
+        if !matches!(
+            command,
+            "get_subagents" | "get_subagent_messages" | "predict_word" | "predict_word_feedback"
+        ) {
             self.ensure_child(session_path).await?;
         }
         let child = self
@@ -1116,7 +1121,17 @@ impl ChildManager {
         images: &[Value],
         delivery: PromptDelivery,
     ) -> Result<crate::authority::session_state::SourceIdentity, DispatchError> {
+        let warm = self.has_child(session_path);
+        let start = std::time::Instant::now();
         self.ensure_child(session_path).await?;
+        crate::metrics::observe_ms(
+            if warm {
+                "prompt_ready_warm_ms"
+            } else {
+                "prompt_ready_cold_ms"
+            },
+            start.elapsed().as_millis() as u64,
+        );
         let child = self
             .child(session_path)
             .ok_or_else(|| "agent process not running".to_string())?;

@@ -41,6 +41,7 @@ impl Fixture {
             ws_queue_bytes: 1 << 20,
             child_idle_secs: 900,
             child_unwatched_secs: 300,
+            child_recent_secs: 0,
             child_rss_mb: 0,
             child_lean_js: false,
             prewarm_on_attach: false,

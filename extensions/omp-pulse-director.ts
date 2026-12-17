@@ -118,6 +118,30 @@ function relativeAge(ts?: number): string {
   return `${days}d ago`;
 }
 
+// This extension runs in one daemon/credential scope. Share only overlapping
+// metadata reads; a write fences subsequent reads, even before the GET settles.
+const listings = new Map<string, Promise<Record<string, unknown>>>();
+
+async function sessionListing(path: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+  signal?.throwIfAborted();
+  let read = listings.get(path);
+  if (!read) {
+    const request = pulseFetch(path).finally(() => {
+      if (listings.get(path) === request) listings.delete(path);
+    });
+    listings.set(path, request);
+    read = request;
+  }
+  // One cancelled tool must not cancel another tool's snapshot. The shared
+  // request still has pulseFetch's deadline, and never holds up a cancelled tool.
+  if (!signal) return read;
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(signal.reason);
+    signal.addEventListener("abort", cancel, { once: true });
+    read.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+  });
+}
+
 async function pulseFetch(
   path: string,
   init: { method?: string; body?: unknown; signal?: AbortSignal } = {},
@@ -125,6 +149,7 @@ async function pulseFetch(
   if (!DAEMON_URL || !DAEMON_TOKEN) {
     throw new Error("Director daemon link is not configured for this session.");
   }
+  if (init.method && init.method !== "GET") listings.clear();
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
   const headers: Record<string, string> = {
@@ -170,7 +195,7 @@ async function resolveChatTarget(
 ): Promise<{ path: string; summary: SessionSummary | null }> {
   const raw = input.trim();
   if (!raw) throw new Error("sessionPath is required.");
-  const listRes = await pulseFetch("/api/sessions?limit=50", { signal }).catch(() => ({ sessions: [] }));
+  const listRes = await sessionListing("/api/sessions?limit=50", signal).catch(() => ({ sessions: [] }));
   const rows = Array.isArray(listRes.sessions) ? (listRes.sessions as SessionSummary[]) : [];
 
   const exact = rows.find((r) => r.path === raw);
@@ -459,7 +484,7 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
       if (params.query && !params.status) qs.set("limit", "50");
 
       const [listRes, awaitingRes] = await Promise.all([
-        pulseFetch(`/api/sessions?${qs.toString()}`, { signal }),
+        sessionListing(`/api/sessions?${qs.toString()}`, signal),
         pulseFetch("/api/awaiting", { signal }).catch(() => ({ sessions: [] })),
       ]);
       const awaiting = new Set<string>(
@@ -719,7 +744,7 @@ export default function ompPulseDirector(pi: ExtensionAPI): void {
 
       const [searchRes, listRes] = await Promise.all([
         pulseFetch(`/api/search?${searchQs.toString()}`, { signal }).catch(() => ({ hits: [] })),
-        pulseFetch("/api/sessions?limit=50", { signal }).catch(() => ({ sessions: [] })),
+        sessionListing("/api/sessions?limit=50", signal).catch(() => ({ sessions: [] })),
       ]);
 
       // /api/search returns { hits: [{ path, title, line, role, offset }] }.

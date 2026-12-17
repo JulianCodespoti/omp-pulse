@@ -213,13 +213,12 @@ async function parseJson<T>(res: Response): Promise<T> {
   return data as T;
 }
 
-export async function fetchDirectorSession(token: string, signal?: AbortSignal): Promise<DirectorSessionInfo> {
-  const res = await fetch("/api/director/session", {
-    method: "GET",
-    headers: authHeaders(token),
-    signal,
-  });
-  return parseJson<DirectorSessionInfo>(res);
+export async function fetchDirectorSession(token: string, signal: AbortSignal, etag?: string) {
+  const headers = authHeaders(token);
+  if (etag) headers["If-None-Match"] = etag;
+  const res = await fetch("/api/director/session", { headers, signal });
+  if (res.status === 304 && etag) return null;
+  return { info: await parseJson<DirectorSessionInfo>(res), etag: res.headers?.get("etag") ?? undefined };
 }
 
 export async function ensureDirectorSession(
@@ -261,9 +260,8 @@ export function fleetSubtitle(fleet: DirectorFleetSummary, working: boolean, act
     return cleaned || "Thinking…";
   }
   const parts: string[] = [];
-  if (fleet.awaiting > 0) parts.push(`${fleet.awaiting} needs you`);
+  if (fleet.awaiting > 0) parts.push(`${fleet.awaiting} ${fleet.awaiting === 1 ? "needs" : "need"} you`);
   if (fleet.running > 0) parts.push(`${fleet.running} running`);
   if (parts.length > 0) return parts.join(" · ");
-  if (fleet.total > 0) return `Watching ${fleet.total} ${fleet.total === 1 ? "chat" : "chats"}`;
-  return "Always on";
+  return "Ready";
 }
