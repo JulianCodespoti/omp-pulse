@@ -14,6 +14,7 @@ import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.webkit.GeolocationPermissions;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -34,6 +35,7 @@ import androidx.lifecycle.Lifecycle;
 import androidx.webkit.ScriptHandler;
 
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 import com.omppulse.app.bridge.LocalModeBridge;
 import com.omppulse.app.runtime.LocalRuntime;
 import com.omppulse.app.runtime.RuntimeStatus;
@@ -204,6 +206,22 @@ public class OmpShellActivity extends BridgeActivity {
                 // MainActivity, so the bubble (which shares this shell)
                 // renders the same.
                 s.setTextZoom(100);
+                // Capacitor normally honours an existing Android location grant
+                // for any requesting origin. Restrict it to this Pulse document,
+                // including the return from a system permission dialog.
+                wv.setWebChromeClient(new BridgeWebChromeClient(getBridge()) {
+                    @Override
+                    public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+                        long navigation = navigationGeneration;
+                        if (!allowsLocation(wv, origin)) {
+                            callback.invoke(origin, false, false);
+                            return;
+                        }
+                        super.onGeolocationPermissionsShowPrompt(origin, (request, allowed, retain) ->
+                                callback.invoke(origin, allowed && navigation == navigationGeneration
+                                        && allowsLocation(wv, origin), false));
+                    }
+                });
                 injectFallbackClient(wv);
                 wv.stopLoading();
                 // Include the cold intent in the first document URL. A hash
@@ -1036,6 +1054,13 @@ public class OmpShellActivity extends BridgeActivity {
     private static boolean isHttp(android.net.Uri u) {
         String s = u.getScheme();
         return "http".equalsIgnoreCase(s) || "https".equalsIgnoreCase(s);
+    }
+
+    private boolean allowsLocation(WebView view, String origin) {
+        if (origin == null || !ownsStartedView(view) || view.getUrl() == null) return false;
+        Uri configured = Uri.parse(NativeConfig.appUrl(this));
+        return isHttp(configured) && sameOrigin(Uri.parse(origin), configured)
+                && sameOrigin(Uri.parse(view.getUrl()), configured);
     }
 
     private static boolean sameOrigin(android.net.Uri a, android.net.Uri b) {

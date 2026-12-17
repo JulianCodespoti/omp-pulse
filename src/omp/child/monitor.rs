@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{ChildStderr, ChildStdout};
 use tokio::sync::broadcast;
 use tracing::{debug, warn};
@@ -126,7 +126,7 @@ pub(super) fn start_ui_response_to_child(
     let id = id.to_owned();
     let tx = tx.clone();
     Ok(tokio::spawn(async move {
-        let result = child.stdin.lock().await.write_all(line.as_bytes()).await;
+        let result = write_ui_line(&child, &line).await;
         let phase = if result.is_ok() {
             DialogDelivery::Handoff
         } else {
@@ -200,12 +200,8 @@ fn consume_tree_cancel(
 /// oversized, unterminated line. The diagnostic and its path lead the line.
 const STDERR_LINE_BYTES: usize = 8 * 1024;
 
-fn capture_stderr_line(
-    tx: &broadcast::Sender<ChildEvent>,
-    child: &Child,
-    tail: &mut VecDeque<String>,
-    raw: &[u8],
-) {
+// Diagnostics are not lifecycle events. Only teardown may report a dead worker.
+fn capture_stderr_line(tail: &mut VecDeque<String>, raw: &[u8]) {
     let text = String::from_utf8_lossy(raw);
     let clean = crate::omp::ansi::strip(&text);
     let text = clean.trim();
@@ -224,13 +220,7 @@ fn capture_stderr_line(
     if tail.len() == STDERR_TAIL_LINES {
         tail.pop_front();
     }
-    tail.push_back(message.clone());
-    let (session, source) = child_bound_stamp(child);
-    let _ = tx.send(ChildEvent::Notice {
-        session,
-        message,
-        source: Some(source),
-    });
+    tail.push_back(message);
 }
 
 pub(super) async fn monitor_loop(
@@ -245,6 +235,7 @@ pub(super) async fn monitor_loop(
     let mut err = BufReader::new(stderr);
     // Caller-owned buffers keep partial lines across select iterations.
     let mut out_buf: Vec<u8> = Vec::new();
+    let mut discard_line = false;
     let mut err_buf: Vec<u8> = Vec::new();
     let mut out_open = true;
     let mut err_open = true;
@@ -255,16 +246,30 @@ pub(super) async fn monitor_loop(
     let mut err_tail: VecDeque<String> = VecDeque::new();
     while out_open || err_open {
         tokio::select! {
-            r = out.read_until(b'\n', &mut out_buf), if out_open => {
+            r = out.fill_buf(), if out_open => {
                 match r {
-                    Ok(0) => out_open = false, // stdout EOF
-                    Ok(_) => {
-                        let line = std::mem::take(&mut out_buf);
-                        dispatch_bytes(&tx, &children, &child, &line);
-                        // Any frame may flip busy (turn, prompt receipt,
-                        // background/btw, dialog, RPC response, plan
-                        // transition); the watcher coalesces the bursts.
-                        child.busy_may_have_changed();
+                    Ok(bytes) => {
+                        let newline = bytes.iter().position(|byte| *byte == b'\n');
+                        let consumed = newline.map_or(bytes.len(), |i| i + 1);
+                        out_open = !bytes.is_empty();
+                        // A single base64 chunk may encode the entire logical frame.
+                        if !discard_line && out_buf.len() + consumed > MAX_REASSEMBLED_BYTES * 4 / 3 + 4096 {
+                            warn!("oversized child stdout frame; discarding through newline");
+                            discard_line = true;
+                            out_buf = Vec::new();
+                        }
+                        if !discard_line { out_buf.extend_from_slice(&bytes[..consumed]); }
+                        out.consume(consumed);
+                        if newline.is_some() || !out_open {
+                            if !out_buf.is_empty() {
+                                dispatch_bytes(&tx, &children, &child, &out_buf);
+                                child.busy_may_have_changed();
+                                out_buf.clear();
+                                // Reuse ordinary frame storage, not a rare image-sized allocation.
+                                if out_buf.capacity() > 256 * 1024 { out_buf = Vec::new(); }
+                            }
+                            discard_line = false;
+                        }
                     }
                     Err(e) => { warn!("child stdout read error: {e}"); out_open = false; }
                 }
@@ -279,7 +284,7 @@ pub(super) async fn monitor_loop(
                         err_buf.extend_from_slice(&bytes[..keep]);
                         err.consume(consumed);
                         if newline.is_some() {
-                            capture_stderr_line(&tx, &child, &mut err_tail, &err_buf);
+                            capture_stderr_line(&mut err_tail, &err_buf);
                             err_buf.clear();
                         }
                     }
@@ -288,7 +293,7 @@ pub(super) async fn monitor_loop(
             }
         }
     }
-    capture_stderr_line(&tx, &child, &mut err_tail, &err_buf);
+    capture_stderr_line(&mut err_tail, &err_buf);
     // Drain both streams before logical finish, preserving final responses.
     // EOF is not physical-exit evidence; registered capacity remains charged.
     let why = if err_tail.is_empty() {
@@ -811,7 +816,7 @@ fn handle_response(child: &Arc<Child>, v: &Value) {
         pending
     };
     if let Some(rpc) = pending {
-        let _ = rpc.tx.send(result);
+        let _ = rpc.tx.send(result.map_err(DispatchError::Rejected));
     } else {
         debug!("response for unknown id {id} — ignoring");
     }
@@ -842,7 +847,14 @@ fn handle_chunk(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Valu
         warn!("rpc_chunk without data");
         return;
     };
-    if count == 0 || index >= count {
+    // Validate the declared allocation before decoding or allocating a parts vector.
+    if count == 0
+        || count > 4096
+        || index >= count
+        || chunk_id.len() > 256
+        || byte_len > MAX_REASSEMBLED_BYTES as u64
+        || data_b64.len() > MAX_REASSEMBLED_BYTES * 4 / 3 + 4
+    {
         warn!("rpc_chunk index {index} out of range for {chunk_id} (count {count})");
         return;
     }
@@ -854,23 +866,36 @@ fn handle_chunk(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Valu
         }
     };
     let mut chunks = lock_poisoned(&child.chunks);
+    let now = Instant::now();
+    chunks.retain(|_, acc| now.duration_since(acc.started) < Duration::from_secs(60));
+    if !chunks.contains_key(chunk_id)
+        && (chunks.len() >= 8
+            || chunks.values().map(|acc| acc.expected).sum::<usize>() + byte_len as usize
+                > MAX_REASSEMBLED_BYTES)
+    {
+        warn!("rpc_chunk: incomplete frame budget exhausted");
+        return;
+    }
     let acc = chunks
         .entry(chunk_id.to_string())
         .or_insert_with(|| ChunkAcc {
+            started: now,
+            expected: byte_len as usize,
             count: count as usize,
             parts: vec![None; count as usize],
             received: 0,
             bytes: 0,
         });
-    if acc.count != count as usize {
+    if acc.count != count as usize || acc.expected != byte_len as usize {
+        chunks.remove(chunk_id);
         warn!("rpc_chunk count mismatch for {chunk_id}");
         return;
     }
     if acc.parts[index as usize].is_some() {
         return; // duplicate chunk index — ignore
     }
-    if acc.bytes.saturating_add(decoded.len()) > MAX_REASSEMBLED_BYTES {
-        warn!("rpc_chunk reassembly for {chunk_id} exceeded 64MiB cap — dropping chunk set");
+    if acc.bytes.saturating_add(decoded.len()) > acc.expected {
+        warn!("rpc_chunk reassembly for {chunk_id} exceeded declared length — dropping chunk set");
         chunks.remove(chunk_id);
         return;
     }
@@ -881,6 +906,7 @@ fn handle_chunk(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Valu
         let total_bytes = acc.bytes;
         let parts = std::mem::take(&mut acc.parts);
         chunks.remove(chunk_id);
+        drop(chunks);
         let mut buf: Vec<u8> = Vec::with_capacity(total_bytes);
         for p in parts.iter().flatten() {
             buf.extend_from_slice(p);
@@ -949,6 +975,48 @@ mod tests {
     use super::*;
     use crate::omp::child::tests::stand_in_child;
     use std::process::Stdio;
+
+    #[tokio::test]
+    async fn explicit_rejection_is_not_a_transport_timeout() {
+        let child = stand_in_child();
+        let (tx, rx) = oneshot::channel();
+        lock_poisoned(&child.gate)
+            .admit_rpc("p", "prompt", 1, tx, RpcAccess::Boot)
+            .unwrap();
+        handle_response(
+            &child,
+            &json!({"id":"p","success":false,"error":"provider timed out"}),
+        );
+        assert!(
+            matches!(rx.await.unwrap(), Err(DispatchError::Rejected(reason)) if reason == "provider timed out")
+        );
+    }
+
+    #[tokio::test]
+    async fn incomplete_chunks_have_count_byte_and_age_limits() {
+        let child = stand_in_child();
+        let (tx, _) = broadcast::channel(2);
+        let send = |id, count, bytes| {
+            handle_chunk(
+                &tx,
+                &child,
+                &json!({
+                    "chunkId":id,"count":count,"index":0,"byteLength":bytes,"data":"YQ=="
+                }),
+            )
+        };
+        send("huge", 999_999, 2);
+        send("large", 2, MAX_REASSEMBLED_BYTES + 1);
+        assert!(lock_poisoned(&child.chunks).is_empty());
+        send("a", 2, MAX_REASSEMBLED_BYTES);
+        send("b", 2, 2);
+        assert_eq!(lock_poisoned(&child.chunks).len(), 1);
+        lock_poisoned(&child.chunks).get_mut("a").unwrap().started -= Duration::from_secs(61);
+        send("b", 2, 2);
+        assert!(lock_poisoned(&child.chunks).contains_key("b"));
+        send("b", 3, 2);
+        assert!(lock_poisoned(&child.chunks).is_empty());
+    }
 
     fn admit_command(child: &Arc<Child>, id: &str) {
         let (reply, _rx) = oneshot::channel();
@@ -1050,7 +1118,7 @@ mod tests {
         );
         // Teardown withdraws owner notices before announcing the exit.
         assert!(matches!(rx.try_recv().unwrap(), ChildEvent::Event { .. }));
-        let ChildEvent::Notice {
+        let ChildEvent::Exited {
             source: Some(source),
             ..
         } = rx.try_recv().unwrap()
@@ -2074,7 +2142,8 @@ mod tests {
         monitor_loop(tx, children, child, stdout, stderr, None).await;
         let mut last = None;
         while let Ok(event) = rx.try_recv() {
-            if let ChildEvent::Notice { message, .. } = event {
+            if let ChildEvent::Exited { message, .. } = event {
+                assert!(last.is_none(), "stderr lines must not masquerade as exits");
                 last = Some(message);
             }
         }

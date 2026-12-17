@@ -12,7 +12,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { ChatInboxStrip } from "./inbox/ChatInboxStrip";
+import { ChatInboxStrip, ChatReadObserver } from "./inbox/ChatInboxStrip";
 import { FloatingNeedsYouCard } from "./inbox/FloatingNeedsYouCard";
 import { GitBranchIcon, MoreHorizontalIcon, XIcon } from "lucide-react";
 import { Notice } from "./ui/Notice";
@@ -103,7 +103,8 @@ import { TurnFooter } from "./parts/TurnFooter";
 import { TurnModel } from "./parts/TurnModel";
 import { scaledGap, transcriptGap, TURN_FOOTER_GAP } from "./parts/spacing";
 import { pendingQuickQuestion, type PendingAsk } from "./parts/run-summary";
-import { selectActiveAgentCount, selectBackgroundWork, selectCanRetryInPlace, selectContextPercent, selectContextTokens, selectSessionAuthority, selectSessionCapability, selectSessionCost, selectSessionTurn } from "../runtime/omp-store";
+import { useRunningAgents } from "./chat/session-tracking";
+import { selectBackgroundWork, selectCanRetryInPlace, selectContextPercent, selectContextTokens, selectSessionAuthority, selectSessionCapability, selectSessionCost, selectSessionTurn } from "../runtime/omp-store";
 import type { OmpStore, OmpStoreApi } from "../runtime/omp-store";
 import { planToggleTarget, type PlanModeState } from "../runtime/plan-state";
 import { BottomSheet, ConfirmSheet, SheetFooter } from "./ui/Sheet";
@@ -213,7 +214,7 @@ import { canCancelRetry } from "../domain/run-status";
 // For chat-chunk.ts: warming the chat chunk also warms its rich markdown layer.
 export { preloadMarkdown } from "@/components/markdown";
 import { preloadCodePlugin } from "@/components/markdown";
-import { getPerformance } from "@/platform/performance";
+import { getPerformance, usePerformance } from "@/platform/performance";
 
 // The daemon names a dead agent process "agent process <why>" (exited, open
 // failure, terminated…). That is the one signal the child is gone, whatever
@@ -323,10 +324,14 @@ const LiveWorkFold = memo(function LiveWorkFold({
 // file echo and commit. Only that slot subscribes to token publications.
 const noUpdates = () => () => { };
 const TranscriptMessage = memo(function TranscriptMessage({
-  stream, message: base, ...props
-}: ComponentProps<typeof ChatMessageRow> & { stream?: OmpStoreApi }) {
+  stream, message: base, timing, ...props
+}: ComponentProps<typeof ChatMessageRow> & { stream?: OmpStoreApi; timing?: OmpSessionController["promptTiming"] }) {
   const live = useSyncExternalStore(stream?.subscribe ?? noUpdates, () => stream?.getState().streamingMessage ?? null);
   const message = !live ? base : base.sourceEntryId && base.id !== live.id ? projectReply(base, live) : live;
+  const reply = live ?? message;
+  const response = reply.role === "assistant" && reply.text ? reply.responseKey ?? reply.id : null;
+  // React commit of the matching text row, not an estimate of screen paint.
+  useLayoutEffect(() => { if (response) timing?.rendered(response); }, [timing, response]);
   return <ChatMessageRow {...props} message={message} isStreaming={!!stream} />;
 });
 
@@ -428,7 +433,7 @@ function EarlierPage(props: Omit<ComponentProps<typeof LoadEarlier>, "revealed">
 
 function OpenInbox({ atLatest, ...props }: ComponentProps<typeof ChatInboxStrip>) {
   const { revealed } = useContext(Opening);
-  return <ChatInboxStrip {...props} atLatest={revealed && atLatest} />;
+  return <ChatReadObserver {...props} atLatest={revealed && atLatest} />;
 }
 
 function TranscriptContent({ sessionPath, className, scrollClassName, ...props }: ConversationContentProps & { sessionPath: string | null }) {
@@ -456,25 +461,30 @@ function TranscriptContent({ sessionPath, className, scrollClassName, ...props }
 
 // Keep noisy hooks off ChatScreen's render path. The second subscriber
 // (the item count) only exists while the + menu is mounted.
-const ChatFeedback = memo(function ChatFeedback({ store, messages, reader, menu }: {
+const ChatFeedback = memo(function ChatFeedback({ store, messages, reader, menu, quiet, activity }: {
   store: OmpStoreApi;
   messages: readonly UiMessage[];
   reader: { current: ExtensionReader | null };
   menu?: boolean;
+  quiet?: boolean;
+  activity?: React.ReactNode;
 }) {
   const feedback = useStoreValue(store, (state) => state.extensionFeedback);
   const visible = useMemo(() => {
     // An extension can both notify and write a custom transcript entry. In
     // that case the entry owns the message and the floating notice is a copy.
     if (!feedback.notices.length) return feedback;
-    const notices = feedback.notices.filter((notice) =>
-      !messages.some((message) => message.customType !== undefined && message.text.trim() === notice.message.trim()));
+    const written = new Set<string>();
+    for (const message of messages) if (message.customType !== undefined) written.add(message.text.trim());
+    const notices = feedback.notices.filter(notice => !written.has(notice.message.trim()));
     return notices.length === feedback.notices.length ? feedback : { ...feedback, notices };
   }, [messages, feedback]);
   if (menu) return <ExtensionMenuItem feedback={visible} onOpen={() => reader.current?.open()} />;
   return (
     <ExtensionFeedback
       reader={reader}
+      quiet={quiet}
+      activity={activity}
       feedback={visible}
       onDismissNotice={(id) => store.getState().setExtensionFeedback((s) => dismissExtensionNotice(s, id))}
       onDismissAllNotices={() => store.getState().setExtensionFeedback(dismissAllExtensionNotices)}
@@ -798,7 +808,7 @@ export const ChatScreen = memo(function ChatScreen({
   const compactOffer = useCompactOffer(store, sessionPath, agentWorking || compaction.phase !== null);
   const autoRetry = useStoreValue(store, (state) => state.autoRetry);
   const backgroundWork = useStoreValue(store, selectBackgroundWork);
-  const activeAgentCount = useStoreValue(store, (s) => selectActiveAgentCount(s, s.sessionPath ?? "") ?? 0);
+  const agents = useRunningAgents(store, sessionPath);
   const openAgentsTab = useCallback(() => openWorkspace("agents"), []);
   const retryCancellable = useStoreValue(store, (state) => canCancelRetry(selectSessionAuthority(state, state.sessionPath ?? "")?.owner.kind));
   const cancelRetry = useCallback(async () => {
@@ -993,18 +1003,17 @@ export const ChatScreen = memo(function ChatScreen({
     setRecipient(agent && sessionPath ? { path: sessionPath, generation: openGeneration, agent } : null);
   }, [sessionPath, openGeneration]);
 
-  // Idle speculative warmup for the active chat: populate root Files, Changes
-  // (in max mode) and the model catalogue into L1 RAM while the user reads, so
-  // tapping Workspace or the model pill paints at 0 ms with zero skeletons.
+  // Require dwell time *before* asking for idle time. An idle callback can
+  // otherwise fire between rapid swipes, launching reads for every chat.
+  const warmupLevel = usePerformance().level;
   useEffect(() => {
     if (!sessionPath) return;
-    const perf = getPerformance();
-    if (perf.level === "saver") return;
+    if (warmupLevel === "saver") return;
     const token = readPairingToken();
     if (!token) return;
     const controller = new AbortController();
     const run = () => {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || document.hidden || readPairingToken() !== token) return;
       const api = new DaemonApi(token);
       if (!peekResource(token, resourceKeys.files(sessionPath, ""))) {
         const qs = new URLSearchParams({ session: sessionPath });
@@ -1022,7 +1031,7 @@ export const ChatScreen = memo(function ChatScreen({
           })
           .catch(() => undefined);
       }
-      if (perf.level === "max" && !peekResource(token, resourceKeys.changes(sessionPath))) {
+      if (warmupLevel === "max" && !peekResource(token, resourceKeys.changes(sessionPath))) {
         void api
           .getChanges(sessionPath, controller.signal)
           .then((data) => {
@@ -1034,7 +1043,7 @@ export const ChatScreen = memo(function ChatScreen({
       }
       if (!peekResource(token, resourceKeys.models())) {
         void api
-          .getAvailableModels(sessionPath, controller.signal)
+          .getAvailableModels(sessionPath, controller.signal, true)
           .then((models) => {
             if (!controller.signal.aborted && models.length > 0) {
               seedResource(token, resourceKeys.models(), models, { persist: true });
@@ -1043,19 +1052,17 @@ export const ChatScreen = memo(function ChatScreen({
           .catch(() => undefined);
       }
     };
-    if (typeof window.requestIdleCallback === "function") {
-      const id = window.requestIdleCallback(run, { timeout: 2500 });
-      return () => {
-        window.cancelIdleCallback(id);
-        controller.abort();
-      };
-    }
-    const id = window.setTimeout(run, 800);
+    let idle: number | undefined;
+    const timer = window.setTimeout(() => {
+      if (typeof window.requestIdleCallback === "function") idle = window.requestIdleCallback(run, { timeout: 2500 });
+      else run();
+    }, 800);
     return () => {
-      window.clearTimeout(id);
+      window.clearTimeout(timer);
+      if (idle !== undefined) window.cancelIdleCallback(idle);
       controller.abort();
     };
-  }, [sessionPath]);
+  }, [sessionPath, warmupLevel]);
   // Each conversation's transcript stays hidden until its opening has settled (OpenReveal).
   const revealKey = `${sessionPath ?? "none"}:${openGeneration}`;
   // The composer's Stop, also offered by a running agent command (BashTool):
@@ -1550,7 +1557,14 @@ export const ChatScreen = memo(function ChatScreen({
   // Without a routed request, keep the listing fallback for file-only questions.
   const laptopAsk = !nativeQuestionRoute && summary !== null && sessionStatus(summary) === "waiting";
   const localDecision = laptopAsk || hasExtensionDialog || !!summary?.sessionState?.pendingApproval;
-  const showElsewhereAsk = elsewhereAsk && elsewhereAskKey && !localDecision;
+  // The dock has one attention slot. Notification history and passive status
+  // belong in Activity; never let them compete with a live decision.
+  const showInterruption = !!interruption && !agentWorking && !localDecision;
+  const showAgents = !localDecision && !showInterruption && (agents.working > 0 || agents.needsYou > 0);
+  const showElsewhereAsk = elsewhereAsk && elsewhereAskKey && !localDecision && !showInterruption && !showAgents && !compaction.phase;
+  const showBackground = !showAgents && !showInterruption && !agentWorking && !elsewhereAsk
+    && !localDecision && !compaction.phase && backgroundWork && dismissedBackgroundWork !== `${sessionPath ?? ""}:${backgroundWork}`;
+  const dockBusy = !!(localDecision || showInterruption || showAgents || showElsewhereAsk || showBackground || compaction.phase);
   const laptopAskKey = laptopAsk && filePendingAsk
     ? `${summary.path}\u0000${filePendingAsk.id ?? filePendingAsk.question ?? ""}\u0000${filePendingAsk.index ?? 0}`
     : null;
@@ -2440,6 +2454,7 @@ export const ChatScreen = memo(function ChatScreen({
           {head}
           {preSteps}
           <TranscriptMessage
+            timing={controller.promptTiming}
             stream={liveProse && item.message === occupied ? store : undefined}
             animate={!item.message.eagerMarkdown && arrivingIds.has(slotOf(item.message))}
             nearTail={index >= timeline.length - 3}
@@ -2551,7 +2566,7 @@ export const ChatScreen = memo(function ChatScreen({
           <div key={slot} className="flex flex-col" style={{ marginTop: scaledGap(tailIsUser ? 16 : 4) }}>
             {head}
             {null}
-            <TranscriptMessage stream={store} message={liveProse} bindings={{}} animate={false}
+            <TranscriptMessage timing={controller.promptTiming} stream={store} message={liveProse} bindings={{}} animate={false}
               sessionPath={sessionPath} nearTail toolsLive finalReply latestThought onOpenPath={handleOpenTranscriptPath} />
           </div>
           {null}
@@ -2560,7 +2575,7 @@ export const ChatScreen = memo(function ChatScreen({
     }
     return rows;
   }, [
-    liveProse, occupied, tailOpen, tailModel, tailIsUser,
+    controller, liveProse, occupied, tailOpen, tailModel, tailIsUser,
     timeline, stepFolds, toggleFold, turnSummaries, tailLive, tailTurnIndex, tailUnsettled, workedTurns,
     turnModels, bubbles, turnStarts, preWorkSteps, workSteps, workHidden, workFolded, sessionPath,
     latestThoughtId, arrivingIds, bindMessage, userRowStatus, localEntries, handleOpenTranscriptPath,
@@ -2734,6 +2749,19 @@ export const ChatScreen = memo(function ChatScreen({
     [sessionPath],
   );
 
+  const feedbackReader = (
+    <ChatFeedback key={`updates:${sessionPath}`} store={store} messages={messages} reader={extensionReader}
+      quiet={!!targetSubagent || dockBusy || !!summary?.parentSession}
+      activity={<>
+        <ChatInboxStrip controller={controller} sessionPath={sessionPath} atLatest={false} />
+        <FloatingNeedsYouCard controller={controller} sessionPath={sessionPath} />
+        {compactOffer || compaction.phase ? <CompactPill phase={compaction.phase} offer={compactOffer}
+          onCompact={() => { extensionReader.current?.close(); openCompact(); }} onDismissOutcome={compaction.dismissOutcome} /> : null}
+        <NotificationNudge store={store} />
+      </>}
+    />
+  );
+
   const renderPagerHeader = useCallback(
     (tracking: Parameters<React.ComponentProps<typeof SessionPager>["header"]>[0]) =>
       isDirector ? (
@@ -2760,6 +2788,12 @@ export const ChatScreen = memo(function ChatScreen({
           onCloseOnComputer={handleCloseOnComputer}
           closeOnComputerDisabled={agentWorking || openingOnLaptop}
           onReload={handleReloadHistory}
+          onOpenActivity={() => extensionReader.current?.open()}
+          linkStatus={linkDown || staleHistory ? (
+            <HiddenUnderPanels>
+              <ConnectionPill inline indicator={link} staleHistory={staleHistory !== null} onRetry={() => void controller.reloadHistory()} />
+            </HiddenUnderPanels>
+          ) : null}
           onOpenContext={sessionPath ? handleOpenContext : undefined}
           onOpenPreview={!isPhoneMode() ? handleOpenPreview : undefined}
           modelLabel={headerModelLabel}
@@ -2795,6 +2829,8 @@ export const ChatScreen = memo(function ChatScreen({
       handleCloseOnComputer,
       agentWorking,
       handleReloadHistory,
+      link.kind,
+      staleHistory,
       handleOpenContext,
       handleOpenPreview,
       headerModelLabel,
@@ -2856,23 +2892,10 @@ export const ChatScreen = memo(function ChatScreen({
               streaming={streamingPresent}
               className="relative min-h-0 flex-1"
             >
-              {/* Floating notices: the chat's error, then the ONE offline
-            indicator, stacked over the top of the transcript instead of
-            pushing it down. In flow, an error arriving after a chat opened
-            shrank the scroller mid-pin and left the newest message 64px above
-            the edge (verify-switch-landing). The error steps aside while the
-            slash palette is open, so at 150% text the palette, the field and
-            its send button all stay on screen. The header and the turn footer
-            stay quiet about connection state. */}
+              {/* Recovery stays reachable without resizing a pinned transcript. */}
               <InNoticeSlot>
                 <HiddenUnderPanels>
                   <div className="pointer-events-none flex w-full flex-col items-center gap-2 empty:hidden">
-                    <FloatingNeedsYouCard
-                      controller={controller}
-                      sessionPath={sessionPath}
-                      excludeSessionPath={showElsewhereAsk ? elsewhereAsk.path : null}
-                      hidden={slashOpen}
-                    />
                     {capFailure && capFailure.key !== dismissedCap && !slashOpen ? (
                       <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)]">
                         <Notice tone="warning" testId="chat-cost-cap" action={{ label: "Spending caps", onClick: openSpending }}
@@ -2904,11 +2927,7 @@ export const ChatScreen = memo(function ChatScreen({
                         <Notice tone="info" testId="chat-exporting">Preparing export…</Notice>
                       </div>
                     ) : null}
-                    <ConnectionPill
-                      indicator={link}
-                      staleHistory={staleHistory !== null}
-                      onRetry={() => void controller.reloadHistory()}
-                    />
+                    {isDirector ? <ConnectionPill indicator={link} staleHistory={staleHistory !== null} onRetry={() => void controller.reloadHistory()} /> : null}
                   </div>
                 </HiddenUnderPanels>
               </InNoticeSlot>
@@ -3068,20 +3087,24 @@ export const ChatScreen = memo(function ChatScreen({
                 store={store}
                 sessionPath={sessionPath}
                 agent={targetSubagent}
-                above={<ActiveAgentsPill store={store} sessionPath={sessionPath} onOpenAgents={openAgentsTab} targetAgent={targetSubagent} onSelectTargetAgent={selectTarget} />}
+                above={<>
+                  <ActiveAgentsPill store={store} sessionPath={sessionPath} onOpenAgents={openAgentsTab} targetAgent={targetSubagent} onSelectTargetAgent={selectTarget} />
+                  {feedbackReader}
+                </>}
               />
             ) : (
               <Composer
                 draftActionsRef={composerDraftActions}
                 directorMode={isDirector}
                 replyOffer={atHead && !streamingPresent && !interruption && !hasNativeRequest && !filePendingAsk
-                  && !compaction.phase && !localDecision && !backgroundWork && !compactOffer
+                  && !compaction.phase && !localDecision && !backgroundWork
                   && !queuedMessages.steering.length && !queuedMessages.followUp.length ? replyOffer : null}
                 extensionDraft={extensionDraft}
                 onConsumeExtensionDraft={(id) => { if (sessionPath) controller.consumeEditorDraft(sessionPath, id); }}
                 controller={controller}
                 pendingSends={pendingSends}
                 busy={agentWorking}
+                predictionAllowed={ownerKind === "child"}
                 sendAllowed={isDirector && !sessionPath ? true : sendAllowed}
                 stopAllowed={stopAllowed}
                 runAction={canDeliverQueue && !stopping ? {
@@ -3130,7 +3153,7 @@ export const ChatScreen = memo(function ChatScreen({
                       </button>
                     </div>
                   ) : null}
-                  {summary?.parentSession ? (
+                  {summary?.parentSession && !dockBusy ? (
                     <div className="flex min-h-11 items-center gap-1.5 pl-4 pr-2 text-meta text-muted-foreground">
                       <GitBranchIcon className="size-4" aria-hidden />
                       <span className="min-w-0 flex-1 truncate">Branched chat</span>
@@ -3149,8 +3172,7 @@ export const ChatScreen = memo(function ChatScreen({
                       </Button>
                     </div>
                   ) : null}
-                  {!interruption && !elsewhereAsk && !backgroundWork && !agentWorking && !localDecision && !compactOffer && !compaction.phase ? <NotificationNudge store={store} /> : null}
-                  {interruption && !agentWorking ? (
+                  {interruption && showInterruption ? (
                     <InterruptedBanner
                       interruption={interruption}
                       canSend={canContinueInterrupted}
@@ -3159,14 +3181,14 @@ export const ChatScreen = memo(function ChatScreen({
                     />
                   ) : null}
                   <OpenInbox controller={controller} sessionPath={sessionPath} atLatest={!isOpening && !readerAway && !bottomDropped} />
-                  <ActiveAgentsPill
+                  {showAgents ? <ActiveAgentsPill
                     key={`agents:${sessionPath}`}
                     store={store}
                     sessionPath={sessionPath}
                     onOpenAgents={openAgentsTab}
                     onSelectTargetAgent={runOwner === "bridge" ? selectTarget : undefined}
-                  />
-                  {activeAgentCount === 0 && !agentWorking && !elsewhereAsk && !localDecision && backgroundWork && dismissedBackgroundWork !== `${sessionPath ?? ""}:${backgroundWork}` ? (
+                  /> : null}
+                  {showBackground ? (
                     <div role="status" data-testid="background-work" data-state={backgroundWork} className="flex min-h-11 shrink-0 items-center gap-2 pl-4 pr-2 text-meta text-muted-foreground">
                       <span className="min-w-0 flex-1 truncate">
                         {backgroundWork === "pending"
@@ -3214,7 +3236,7 @@ export const ChatScreen = memo(function ChatScreen({
                       </button>
                     </div>
                   ) : null}
-                  {summary?.sessionState?.pendingApproval ? (
+                  {summary?.sessionState?.pendingApproval && !hasExtensionDialog && !laptopAsk ? (
                     <div
                       role="status"
                       data-testid="pending-approval-banner"
@@ -3250,10 +3272,10 @@ export const ChatScreen = memo(function ChatScreen({
                         : null
                     }
                     compact={
-                      compaction.phase || (compactOffer && !localDecision && !showElsewhereAsk && !interruption) ? (
+                      compaction.phase && !localDecision && !showInterruption && !showAgents ? (
                         <CompactPill
                           phase={compaction.phase}
-                          offer={compactOffer}
+                          offer={null}
                           onCompact={() => openCompact()}
                           onDismissOutcome={compaction.dismissOutcome}
                         />
@@ -3261,7 +3283,7 @@ export const ChatScreen = memo(function ChatScreen({
                     }
                   />
 
-                  <ChatFeedback key={`updates:${sessionPath}`} store={store} messages={messages} reader={extensionReader} />
+                  {feedbackReader}
                 </>}
                 menuActions={<ChatFeedback menu store={store} messages={messages} reader={extensionReader} />}
                 onPrewarm={() => void controller.prewarm()}

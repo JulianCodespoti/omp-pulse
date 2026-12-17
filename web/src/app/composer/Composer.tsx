@@ -1,6 +1,7 @@
 "use client";
 
 import type { JSX, ReactNode, Ref } from "react";
+import { usePerformance } from "../../platform/performance";
 import {
   ArrowUpIcon,
   CornerDownRightIcon,
@@ -46,6 +47,8 @@ import {
 import { prefersReducedMotion } from "@/platform/appearance";
 import { COMPOSER_CARD_CLASS } from "./composer-card";
 import { ContextChip, ModelChip } from "./ComposerChips";
+import { useDeviceContext } from "./DeviceContext";
+import { withDeviceContext } from "../../platform/device-context";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { DropdownMenu, DropdownMenuChoice, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HighlightedPromptInput } from "./HighlightedPromptInput";
@@ -148,6 +151,7 @@ export interface ComposerProps {
   extensionDraft?: ExtensionEditorDraft | null;
   onConsumeExtensionDraft?: (id: string) => void;
   busy: boolean;
+  predictionAllowed?: boolean;
   sendAllowed?: boolean;
   stopAllowed?: boolean;
   commands?: OmpCommand[];
@@ -250,6 +254,7 @@ export function Composer({
   extensionDraft = null,
   onConsumeExtensionDraft,
   busy,
+  predictionAllowed = false,
   sendAllowed = true,
   stopAllowed = true,
   commands,
@@ -338,6 +343,8 @@ export function Composer({
     error: storedInlineError,
   } = attachmentState;
   const intakePending = attachmentState.pending > 0;
+  const credentialNamespace = getDraftNamespace();
+  const device = useDeviceContext(credentialNamespace, sessionPath, visibleText, !!agent || sendPending || cleanupPending);
   const inlineError = imagesTooLargeToSend(images) ? PAYLOAD_TOO_LARGE_COPY : storedInlineError;
   const setInlineError = useCallback(
     (error: string | null) => getAttachmentOwner().setError(error),
@@ -362,7 +369,7 @@ export function Composer({
 
   const fileRef = useRef<HTMLInputElement | null>(null);
   const cameraRef = useRef<HTMLInputElement | null>(null);
-  const prewarmLastRef = useRef(0);
+  const prewarmLastRef = useRef(new Map<string, number>());
   const [slashDismissed, setSlashDismissed] = useState(false);
   const handleSlashClose = useCallback(() => setSlashDismissed(true), []);
   // Where the caret is, for the `@` file picker; null while the field is blurred.
@@ -602,12 +609,12 @@ export function Composer({
       setInlineError("Could not save the current draft. Prepared text is kept for review.");
       return;
     }
-    if (textRef.current !== "" || readDraft(sessionPath) !== "" || images.length || currentProjection()) {
+    if (textRef.current !== "" || readDraft(sessionPath) !== "" || images.length || device.snapshot || currentProjection()) {
       reviewDraftId.current = extensionDraft.id;
       return;
     }
     if (reviewDraftId.current !== extensionDraft.id) applyExtensionDraft("empty");
-  }, [applyExtensionDraft, currentProjection, extensionDraft, extensionReady, flushDraft, images.length, sessionPath, setInlineError, text]);
+  }, [applyExtensionDraft, currentProjection, device.snapshot, extensionDraft, extensionReady, flushDraft, images.length, sessionPath, setInlineError, text]);
   const mountedRef = useRef(false);
   useLayoutEffect(() => {
     mountedRef.current = true;
@@ -615,7 +622,6 @@ export function Composer({
       mountedRef.current = false;
     };
   }, []);
-  const credentialNamespace = getDraftNamespace();
   const dictationApi = useMemo(() => {
     try {
       return new DaemonApi(readPairingToken(), window.location.origin);
@@ -805,8 +811,11 @@ export function Composer({
     if (!onPrewarm) return;
     if (!sessionPath) return;
     const now = Date.now();
-    if (now - prewarmLastRef.current < 60_000) return;
-    prewarmLastRef.current = now;
+    const recent = prewarmLastRef.current;
+    const key = JSON.stringify([getDraftNamespace(), sessionPath]);
+    if (now - (recent.get(key) ?? -Infinity) < 60_000) return;
+    for (const [path, at] of recent) if (now - at >= 60_000) recent.delete(path);
+    recent.set(key, now);
     onPrewarm();
   }, [onPrewarm, sessionPath]);
 
@@ -1023,7 +1032,7 @@ export function Composer({
       const cmd = findCommand(name);
       // Templates and skills stay editable in this draft, including photos.
       // Native command-name/alias precedence has already selected `cmd`.
-      if (attachmentDraft.getSnapshot().images.length > 0 || cmd?.source === "prompt" || cmd?.source === "skill" || cmd?.source === "skills") {
+      if (device.snapshot || attachmentDraft.getSnapshot().images.length > 0 || cmd?.source === "prompt" || cmd?.source === "skill" || cmd?.source === "skills") {
         const next = `/${(cmd?.name ?? name).replace(/^\/+/, "")} `;
         setDraftText(next);
         setSlashDismissed(true);
@@ -1054,7 +1063,7 @@ export function Composer({
       setSlashDismissed(false);
       requestAnimationFrame(() => getEditor()?.focus());
     },
-    [currentProjection, findCommand, getAttachmentOwner, getEditor, getReferenceEditor, onOpenPicker, onRunCommand, setDraftText, setInlineError],
+    [currentProjection, device.snapshot, findCommand, getAttachmentOwner, getEditor, getReferenceEditor, onOpenPicker, onRunCommand, setDraftText, setInlineError],
   );
 
   // The lease, tray and current text editor survive the App's keyed remount.
@@ -1078,6 +1087,7 @@ export function Composer({
       return;
     }
     const payloadText = textRef.current;
+    if (device.snapshot && leadsWithCommand(payloadText)) return;
     const photos = attachmentDraft.getSnapshot().images;
     if (!payloadText.trim() && !photos.length) return;
     if (imagesTooLargeToSend(photos)) {
@@ -1114,6 +1124,7 @@ export function Composer({
         saved = true;
         haptic("light");
         // Accepted, so it is history; a refused send is not.
+        device.clear();
         recordPromptHistory(payloadText, namespace);
         historyNav.current = null;
       }
@@ -1121,7 +1132,7 @@ export function Composer({
     };
     try {
       const delivery = interrupt ? "interrupt" : deliveryForSend(busy, sendMode, canQueue);
-      await onSend(payloadText, lease.images.map(({ data, mimeType }) => ({ data, mimeType })), sendPath, commit, delivery, !!current?.references.length);
+      await onSend(withDeviceContext(payloadText, device.snapshot), lease.images.map(({ data, mimeType }) => ({ data, mimeType })), sendPath, commit, delivery, !!current?.references.length);
       await commit();
     } catch (error) {
       lease.fail(humanizeDaemonError(error));
@@ -1131,7 +1142,7 @@ export function Composer({
         focusedEditor.focus({ preventScroll: true });
       }
     }
-  }, [busy, canQueue, currentProjection, dictating, discardDictationRetry, getAttachmentOwner, getEditor, onSend, sendAllowed, sendMode, setInlineError]);
+  }, [busy, canQueue, currentProjection, device.snapshot, device.clear, dictating, discardDictationRetry, getAttachmentOwner, getEditor, onSend, sendAllowed, sendMode, setInlineError]);
 
   const handlePromptSubmit = useCallback(
     async (e: React.FormEvent) => {
@@ -1208,7 +1219,7 @@ export function Composer({
   const [dismissedReply, setDismissedReply] = useState<ReplyOffer | null>(null);
   const offered = replyOffer && replyOffer.sessionPath === sessionPath
     && !(dismissedReply?.sessionPath === sessionPath && dismissedReply?.id === replyOffer.id)
-    && !agent && !busy && !stopping && !extensionDraft && !sendBlockedReason && !linkDown && !pendingSends.length && extensionReady
+    && !agent && !device.snapshot && !busy && !stopping && !extensionDraft && !sendBlockedReason && !linkDown && !pendingSends.length && extensionReady
     && !dictating && !dictation.canRetry && !interim && !editorText && !text && !images.length && !pendingFiles.length && !projection
     ? replyOffer : null;
 
@@ -1336,11 +1347,15 @@ export function Composer({
   // Ghost-text predictive completion powered by omp's live `predict_word` RPC.
   // The daemon short-circuits to null when no warm child is attached, so typing
   // in cold/desktop chats stays zero-cost without ever spawning a 280 MiB child.
-  const [prediction, setPrediction] = useState<{ text: string; cursor: number; suggestion: string } | null>(null);
+  const saver = usePerformance().profile.lean;
+  const predictionBackoff = useRef(0);
+  useEffect(() => { predictionBackoff.current = 0; }, [apiPath, predictionAllowed]);
+  const [prediction, setPrediction] = useState<{ path: string; text: string; cursor: number; suggestion: string } | null>(null);
   useEffect(() => {
     setPrediction(null);
     if (
       !focused ||
+      saver || !predictionAllowed || busy ||
       dictating ||
       !controller ||
       agent ||
@@ -1358,25 +1373,30 @@ export function Composer({
       return;
     }
     const cursor = caret ?? visibleText.length;
-    if (cursor < 4 || cursor > visibleText.length) return;
+    if (cursor < 4 || cursor > visibleText.length || /\s/.test(visibleText[cursor - 1]!)) return;
     const abort = new AbortController();
     const timer = window.setTimeout(() => {
+      if (document.visibilityState === "hidden" || apiPath !== sessionPathRef.current) return;
       void dictationApi
         .predictWord(apiPath, visibleText, cursor, abort.signal)
         .then((res) => {
-          if (abort.signal.aborted || !res.suggestion) return;
-          setPrediction({ text: visibleText, cursor, suggestion: res.suggestion });
+          if (abort.signal.aborted) return;
+          predictionBackoff.current = res.suggestion ? 0 : Math.min(1200, predictionBackoff.current + 300);
+          if (res.suggestion) setPrediction({ path: apiPath, text: visibleText, cursor, suggestion: res.suggestion });
         })
         .catch(() => {
-          // Autocomplete is purely opportunistic; never surface errors.
+          if (!abort.signal.aborted) predictionBackoff.current = 3000;
         });
-    }, 300);
+    }, (visibleText.length > 1024 ? 650 : 300) + predictionBackoff.current);
     return () => {
       window.clearTimeout(timer);
       abort.abort();
     };
   }, [
     focused,
+    saver,
+    busy,
+    predictionAllowed,
     controller,
     agent,
     apiPath,
@@ -1392,7 +1412,7 @@ export function Composer({
   ]);
 
   const activePrediction =
-    prediction && prediction.text === visibleText && prediction.suggestion.length > 0
+    prediction && prediction.path === apiPath && prediction.cursor === (caret ?? visibleText.length) && prediction.text === visibleText && prediction.suggestion.length > 0
       ? prediction
       : null;
 
@@ -1417,7 +1437,7 @@ export function Composer({
     setPrediction(null);
     haptic("selection");
     if (apiPath) {
-      void dictationApi.predictWordFeedback(apiPath, true, suggestion);
+      void dictationApi.predictWordFeedback(apiPath, visibleText, cursor, true, suggestion);
     }
   }, [activePrediction, visibleText, setVisibleDraftText, getEditor, apiPath, dictationApi]);
 
@@ -1439,7 +1459,7 @@ export function Composer({
   const sendPress = useLongPress(() => setStopAndSendOpen(true));
   const sendRef = useRef<HTMLButtonElement | null>(null);
   const sendDisabled = composing || !sendAllowed || !sendable || attachmentsLoading || intakePending
-    || (!cleanupPending && blockedCommand) || sendPending;
+    || (!cleanupPending && (blockedCommand || device.conflict)) || sendPending;
   const formRef = useRef<HTMLFormElement | null>(null);
   const compactHeight = useRef(0);
   useLayoutEffect(() => {
@@ -1638,6 +1658,7 @@ export function Composer({
           data-testid="composer-card"
           className={COMPOSER_CARD_CLASS}
         >
+          {device.chip}
           {images.length > 0 || pendingFiles.length > 0 ? (
             <div className="px-3 pt-3" data-testid="composer-attachments">
               <AttachmentStrip
@@ -1682,6 +1703,7 @@ export function Composer({
               <ComposerPlusMenu
                 images={{ disabled: !!agent, onAdd: () => fileRef.current?.click(), onTake: () => cameraRef.current?.click() }}
                 onHistory={() => setHistoryOpen(true)}
+                onDeviceContext={device.edit}
                 onInsertSkill={agent ? undefined : openSkillPicker}
                 onCommands={agent ? undefined : openCommands}
               >
@@ -1871,6 +1893,7 @@ export function Composer({
             />
           </DropdownMenuContent>
         </DropdownMenu>
+        {device.sheet}
         <HistorySheet
           open={historyOpen}
           onOpenChange={setHistoryOpen}

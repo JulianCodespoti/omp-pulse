@@ -41,7 +41,7 @@ import {
   type UiPart,
 } from "../domain/messages";
 import { addTimelineMarkers, clearTimelineMarkers } from "../domain/timeline";
-import { fetchWithDeadline, readJsonResponse } from "./request";
+import { fetchWithDeadline, readJsonResponse, readRequestSignal } from "./request";
 import { consumeReceiptAbsenceBody } from "./receipt-absence-body";
 import {
   decodeBinaryFrame,
@@ -105,6 +105,7 @@ import {
   maintainPendingSends,
 } from "./offline-queue";
 import { NO_QUEUED_MESSAGES, parsePassiveSessionModel, parseQueuedMessages, parseSessionModel, sameSessionBinding, selectActivity, selectSessionAuthority, selectSessionCapability, selectSessionTurn, selectCanPromoteQueuedMessage } from "./omp-store";
+import { PromptTiming } from "./prompt-timing";
 import type { OmpStoreApi, SessionStateEvidence } from "./omp-store";
 import type { OutboxDiagnostics, QueuedPrompt } from "./offline-queue";
 import type { PromptDelivery } from "../domain/send-mode";
@@ -580,6 +581,10 @@ export class OmpSessionController {
   private lastSend: { sessionPath: string; text: string; at: number } | null =
     null;
   private generation = 0;
+  private timing?: PromptTiming;
+  get promptTiming(): PromptTiming {
+    return (this.timing ??= new PromptTiming());
+  }
   private queueSeedTicket: object | null = null;
   private todoSeedTicket: object | null = null;
   private todoJournalEntry: string | undefined;
@@ -739,6 +744,7 @@ export class OmpSessionController {
         this.networkChangedWhileHidden = false;
         this.revalidatedWhileHidden = false;
       }
+      this.promptTiming.reset();
       this.reportVisibility();
       if (this.activeSession) {
         this.resyncPending = true;
@@ -1108,7 +1114,9 @@ export class OmpSessionController {
             ...(entry.delivery ? { delivery: entry.delivery } : {}),
           }),
         });
-        return validateBoundReceiptResponse(data, entry);
+        const response = validateBoundReceiptResponse(data, entry);
+        this.promptTiming.receipt(entry.commandId, !["failed", "uncertain"].includes(response.receipt.state));
+        return response;
       },
       {
         namespace,
@@ -1868,6 +1876,7 @@ export class OmpSessionController {
     this.resume();
     this.cancelOpeningHistoryPage();
     const generation = ++this.generation;
+    this.promptTiming.reset();
     this.historyAbort.abort();
     this.earlierPrefetch = null;
     this.historyAbort = new AbortController();
@@ -2222,6 +2231,7 @@ export class OmpSessionController {
   }
   closeSession(): void {
     ++this.generation;
+    this.promptTiming.reset();
     this.historyAbort.abort();
     this.earlierPrefetch = null;
     this.earlierInFlight = false;
@@ -2277,6 +2287,7 @@ export class OmpSessionController {
     onSaved?: () => Promise<boolean> | void,
     delivery?: PromptDelivery,
   ): Promise<CommandReceipt | null> {
+    const started = performance.now();
     const sessionPath = target ?? this.activeSession;
     const gen = this.generation;
     const trimmed = text.trim();
@@ -2304,6 +2315,15 @@ export class OmpSessionController {
       namespace,
       ...(delivery ? { delivery } : {}),
     });
+    // A steer, concurrent send or queued retry has no unambiguous first reply.
+    if (echoCurrent()) {
+      this.promptTiming.reset();
+      const state = this.store.getState();
+      if (!delivery && !state.agentWorking && !state.streamingMessage && entry.state === "saved" &&
+          document.visibilityState === "visible" && !trimmed.startsWith("/")) {
+        this.promptTiming.start(entry.commandId, started);
+      }
+    }
     const savedAt = entry.createdAt;
     const savedReceipt: CommandReceipt = {
       commandId: entry.commandId,
@@ -2333,7 +2353,12 @@ export class OmpSessionController {
     } else acknowledgeNativeSave(entry, namespace);
     await this.flushQueue();
     const delivered = await getQueued(entry.commandId, namespace);
-    if (!delivered?.receipt) return savedReceipt;
+    if (!delivered?.receipt) {
+      this.promptTiming.receipt(entry.commandId, false);
+      return savedReceipt;
+    }
+    // Native delivery can return its bound receipt without our HTTP callback.
+    this.promptTiming.receipt(entry.commandId, !["saved", "failed", "uncertain"].includes(delivered.receipt.state));
     if (this.isCurrent(gen, sessionPath)) {
       if (delivered.state === "uncertain") {
         this.store.getState().setError(UNCERTAIN_SEND_TOAST);
@@ -2646,8 +2671,28 @@ export class OmpSessionController {
     if (result.leaf !== null) this.branchView.leaf = result.leaf;
   }
 
+  private peekFlight?: { path: string; generation: number; auth: number; promise: Promise<JsonObject> };
+
+  /** Header and socket opens share only overlapping passive reads, never a
+   * cached reply. An explicit owner update must take a fresh measurement. */
+  peekSessionState(path: string, fresh = false): Promise<JsonObject> {
+    const generation = this.generation;
+    const auth = this.authenticationGeneration;
+    const current = this.peekFlight;
+    if (!fresh && current?.generation === generation && current.auth === auth && current.path === path) return current.promise;
+    const promise = this.request<JsonObject>("/api/rpc", {
+      method: "POST",
+      body: JSON.stringify({ sessionPath: path, command: "get_state", params: {}, peek: true }),
+      signal: readRequestSignal(),
+    }).then(data => isJsonObject(data.data) ? data.data : data).finally(() => {
+      if (this.peekFlight?.promise === promise) this.peekFlight = undefined;
+    });
+    this.peekFlight = { path, generation, auth, promise };
+    return promise;
+  }
+
   /** Peek seeds owner state on socket open without booting an idle child. */
-  private async seedQueuedMessages(generation: number, path: string): Promise<void> {
+  private async seedQueuedMessages(generation: number, path: string, fresh = true): Promise<void> {
     try {
       const startingState = this.store.getState();
       const queueBefore = startingState.queuedMessages;
@@ -2659,12 +2704,8 @@ export class OmpSessionController {
         this.todoSeedTicket = ticket;
       }
       const before = startingState.sessionModel;
-      const data = await this.request<JsonObject>("/api/rpc", {
-        method: "POST",
-        body: JSON.stringify({ sessionPath: path, command: "get_state", params: {}, peek: true }),
-      });
+      const snapshot = await this.peekSessionState(path, fresh);
       if (generation !== this.generation || path !== this.activeSession) return;
-      const snapshot = data.data ?? data;
       const queued = parseQueuedMessages(snapshot);
       if (queued && ticket !== null && this.queueSeedTicket === ticket
         && this.store.getState().queuedMessages === queueBefore
@@ -3356,7 +3397,7 @@ export class OmpSessionController {
       this.store.getState().setError(null);
       this.recordSuccess();
       this.persistCurrentTail(sessionPath);
-      void this.seedQueuedMessages(gen, sessionPath);
+      void this.seedQueuedMessages(gen, sessionPath, false);
       return true;
     } catch (error) {
       if (this.isCurrent(gen, sessionPath) && epoch === this.earlierEpoch)
@@ -3986,7 +4027,7 @@ export class OmpSessionController {
       reportLinkOk();
       void this.reconcileReceipts(path);
       void this.flushQueue();
-      void this.seedQueuedMessages(generation, path);
+      void this.seedQueuedMessages(generation, path, false);
       void this.recoverWithdrawnQueue(path);
       const opening = this.openingHistory;
       if (
@@ -4589,8 +4630,8 @@ export class OmpSessionController {
           const commandId = typeof event.commandId === "string" ? event.commandId : "";
           const tracked = commandId ? getOutboxSnapshot().some((entry) => entry.commandId === commandId) : false;
           if (!tracked) {
+            // The chat owns the recovery action. A second, global toast can outlive this session.
             this.store.getState().setError(reason);
-            showToast(humanizeReceiptError(reason), "error");
           }
         }
         return;
@@ -4737,15 +4778,14 @@ export class OmpSessionController {
     generation: number,
     path: string,
   ): void {
-    if (
-      this.responseChain !== frame.id ||
-      !this.store.getState().streamingMessage
-    ) {
+    const live = this.store.getState().streamingMessage;
+    if (this.responseChain !== frame.id || !live) {
       this.cancelStreamFlush();
       void this.reloadHistory();
       return;
     }
     const th = frame.th;
+    this.promptTiming.text(live.responseKey ?? live.id, frame.a);
     this.pendingDeltas.push({
       keep: typeof frame.k === "number" ? frame.k : null,
       text: frame.a,
@@ -4769,6 +4809,7 @@ export class OmpSessionController {
     const boundaries = getAssistantDisplayBoundaries(uiMessage);
     this.streamDisplay = streamDisplaySnapshot(this.streamRawText ?? uiMessage.text, uiMessage.text, boundaries);
     if (!liveId && uiMessage.responseKey) uiMessage.id = `live:${uiMessage.responseKey}`;
+    this.promptTiming.text(uiMessage.responseKey ?? uiMessage.id, uiMessage.text);
     this.responseChain = message.responseId ?? message.id ?? "live";
     this.streamText = uiMessage.text;
     this.pendingDeltas = [];

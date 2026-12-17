@@ -151,7 +151,12 @@ last activity (`child_idle_secs`), 60 s after the last visible viewer left
 (`child_unwatched_secs`; the web app sends `{type:"visibility", visible}` on `/ws` at
 every visibilitychange and on reopen while hidden, so a hidden page keeps its live events
 and notifications but stops pinning a child), and at once, oldest first,
-when host `MemAvailable` falls below 800 MiB. A child past `child_rss_mb` (700 MiB)
+when host `MemAvailable` or Linux cgroup v2 headroom falls below 800 MiB.
+The smaller of `memory.high` and `memory.max` applies at each level, discounting
+inactive file cache. With at least 1,312 MiB available and a spare slot, one
+recent coding chat can use `child_recent_secs` instead (180 s by default off
+Android unless an explicit unwatched timeout was set). Director is exempt from
+the unwatched timeout, not pressure or the idle limit. A child past `child_rss_mb` (700 MiB)
 is recycled, because `switch_session` accumulates memory and never gives it back.
 
 **Managed switching only.** `switch_session` is not a public `/api/rpc` command.

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **+ → Device context** previews a one-time snapshot of local time, time zone, platform, battery (where supported) or location for a message. Location starts off and supports rounded or precise coordinates.
+
+### Changed
+
+- Director now fetches one compact chat overview per prompt, outside the system prompt, and skips repeating unchanged snapshots in recent context.
+- Open **Activity** from the chat menu for notifications, extension updates and context suggestions. The composer prioritizes one action at a time, and a lost connection shows Retry in the header instead of covering the conversation.
+- Pulse skips redundant state requests and connection checks. It distinguishes rejected messages from missing acknowledgements and keeps recovery actions and Undo ahead of routine confirmations.
+- Director shows running and waiting chats instead of describing a page of recent results as watched chats.
+- Switching chats can reuse one recent worker when memory permits. Pulse shares concurrent model and Director lookups and defers building large WebSocket snapshots for receivers using deltas.
+
+### Fixed
+
+- Composer word suggestions now read omp's `suffix` response and send the original text and cursor with acceptance feedback. Data Saver skips predictions.
+
 ## [0.4.1] - 2026-12-16
 
 ### Added

@@ -6,6 +6,7 @@ export interface ExtensionNotice {
   message: string;
   severity: "info" | "warning" | "error";
   receivedAt: number;
+  commandOutput?: boolean;
 }
 export interface ExtensionWidget { key: string; lines: string[]; placement: "aboveEditor" | "belowEditor" }
 export interface ExtensionFeedback {
@@ -34,6 +35,17 @@ export const EXTENSION_NOTICE_TTL_MS = 10_000;
 const INTERNAL = /^(?:omp-pulse:|omp-pulse-out:)/;
 const MAX_TEXT = 32_768;
 const MAX_NOTICES = 24;
+
+// Enforce the budget at ingestion AND catch-up, before display sorting. An
+// informational burst must not push a pending error out of the reader.
+function boundedNotices(items: ExtensionNotice[]): ExtensionNotice[] {
+  while (items.length > MAX_NOTICES) {
+    let i = items.findIndex(item => item.severity === "info");
+    if (i < 0) i = items.findIndex(item => item.severity === "warning");
+    items.splice(Math.max(i, 0), 1);
+  }
+  return items;
+}
 const MAX_DISMISSED_NOTICES = 128;
 const MAX_DRAFT = 65_536;
 const STORAGE_PREFIX = "omp-extension-drafts:";
@@ -197,7 +209,7 @@ export function reduceExtensionFeedback(
     if (typeof message !== "string") return state;
     return reduceExtensionFeedback(state, {
       type: "extension_ui_request", method: "notify", id: typeof raw.feedbackId === "string" ? raw.feedbackId : crypto.randomUUID(),
-      message, notifyType: raw.type === "extension_error" ? "error" : "info",
+      message, commandOutput: raw.type === "command_output", notifyType: raw.type === "extension_error" ? "error" : "info",
     }, namespace, path, now);
   }
   if (raw.type === "extension_ui_snapshot") {
@@ -231,8 +243,9 @@ export function reduceExtensionFeedback(
         message: plain(raw.message),
         severity: raw.notifyType === "warning" || raw.notifyType === "error" ? raw.notifyType : "info",
         receivedAt: now,
+        ...(raw.commandOutput === true ? { commandOutput: true } : {}),
       };
-      return { ...state, notices: [...state.notices.filter(item => item.id !== id), notice].slice(-MAX_NOTICES) };
+      return { ...state, notices: boundedNotices([...state.notices.filter(item => item.id !== id), notice]) };
     }
     case "setStatus": {
       if (typeof raw.statusKey !== "string" || INTERNAL.test(raw.statusKey)) return state;
@@ -299,8 +312,8 @@ export function recoverExtensionNotices(state: ExtensionFeedback, raw: unknown, 
     && request.type === "extension_ui_request" && request.method === "notify"
     && (typeof request.id === "string" || typeof request.id === "number")
     && !protectedIds.has(String(request.id)));
-  const recovered = reduceExtensionFeedback(EMPTY_EXTENSION_FEEDBACK, { type: "extension_ui_snapshot", requests }, namespace, path);
+  const recovered = reduceExtensionFeedback({ ...EMPTY_EXTENSION_FEEDBACK, notices: before.notices }, { type: "extension_ui_snapshot", requests }, namespace, path);
   // Snapshot order precedes concurrent arrivals. Prepending only missed IDs
   // would discard the recovered failure whenever the old inbox was already full.
-  return { ...state, notices: [...recovered.notices, ...newer].slice(-MAX_NOTICES) };
+  return { ...state, notices: boundedNotices([...recovered.notices, ...newer]) };
 }

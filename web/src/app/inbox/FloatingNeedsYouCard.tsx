@@ -30,11 +30,8 @@ interface WaitingOtherChat {
 }
 
 /**
- * Tern-inspired "Bring to the middle" floating interruption card for mobile.
- *
- * Whenever *another* conversation blocks on an approval or question while you
- * are reading or prompting the active chat, this compact card floats over the
- * top of the transcript (without shifting layout or disturbing the composer).
+ * Activity can offer a quick answer to another conversation without
+ * covering this one's transcript or interrupting the draft.
  * If the prompt carries `quickActions` (Approve / Deny or 1-3 options), you
  * can answer it in one tap without leaving the chat you're in; otherwise Open
  * jumps straight there, and X snoozes that card for this visit.

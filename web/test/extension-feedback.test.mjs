@@ -10,7 +10,7 @@ import {createElement as h,act,useState} from ${JSON.stringify(require.resolve('
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {Composer} from ${JSON.stringify(resolve(root, 'web/src/app/composer/Composer.tsx'))};
 import {ExtensionFeedback} from ${JSON.stringify(resolve(root, 'web/src/app/chat/ExtensionFeedback.tsx'))};
-import {EMPTY_EXTENSION_FEEDBACK,reduceExtensionFeedback,readExtensionDraft,consumeExtensionDraft} from ${JSON.stringify(resolve(root, 'web/src/runtime/extension-feedback.ts'))};
+import {EMPTY_EXTENSION_FEEDBACK,reduceExtensionFeedback,recoverExtensionNotices,readExtensionDraft,consumeExtensionDraft} from ${JSON.stringify(resolve(root, 'web/src/runtime/extension-feedback.ts'))};
 import {getDraftNamespace,readDraft,flushAllDraftWrites} from ${JSON.stringify(resolve(root, 'web/src/app/composer/use-draft.ts'))};
 import {getAttachmentDraft} from ${JSON.stringify(resolve(root, 'web/src/runtime/attachment-draft.ts'))};
 import {DaemonApi} from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
@@ -23,7 +23,7 @@ window.photos=new Map();const sends=[];let update,currentView,catchUpController;
 function App(){const [view,setView]=useState({path:'/a',allowed:true,feedback:{...EMPTY_EXTENSION_FEEDBACK,editorDraft:readExtensionDraft(getDraftNamespace(),'/a')}});update=setView;currentView=view;
 const consume=id=>{if(catchUpController){catchUpController.consumeEditorDraft(view.path,id);return}consumeExtensionDraft(getDraftNamespace(),view.path,id);setView(v=>({...v,feedback:{...v.feedback,editorDraft:readExtensionDraft(getDraftNamespace(),v.path)}}))};
 return h('div',null,h(ExtensionFeedback,{feedback:view.feedback}),h(Composer,{sessionPath:view.path,busy:!!view.busy,replyOffer:view.offer,sendAllowed:view.allowed,draftActionsRef:actions,extensionDraft:view.feedback.editorDraft,onConsumeExtensionDraft:consume,onSend:(...args)=>sends.push(args),onStop:()=>{}}));}
-window.fixture={act,sends,actions,getDraftNamespace,readDraft,flushAllDraftWrites,
+window.fixture={act,sends,actions,EMPTY_EXTENSION_FEEDBACK,reduceExtensionFeedback,recoverExtensionNotices,getDraftNamespace,readDraft,flushAllDraftWrites,
 retainBeforeMount:event=>reduceExtensionFeedback(EMPTY_EXTENSION_FEEDBACK,event,getDraftNamespace(),'/a'),
 receive:event=>update(v=>({...v,feedback:reduceExtensionFeedback(v.feedback,event,getDraftNamespace(),v.path)})),
 startCatchUp:requests=>{
@@ -387,4 +387,50 @@ test('dismiss or type instead of accepting, and keep the next turn’s suggestio
   assert.equal(f.w.document.querySelector('[data-testid="composer-reply-hint"]'),null,'the hint was already taught today');
   await f.act(()=>key(f,'Backspace'));assert.equal(ghost(f),null);
   assert.equal(f.input().value,'');assert.equal(f.f.sends.length,0);
+});
+
+test('routine reports cannot evict a failure or reset expiry during concurrent replay', async t => {
+  const { f } = await fixture(t);
+  const notice = (id, notifyType) => ({ type: 'extension_ui_request', method: 'notify', id, message: id, notifyType });
+  const warning = notice('warning', 'warning');
+  const before = f.reduceExtensionFeedback(f.EMPTY_EXTENSION_FEEDBACK, warning, '', '/a', 100);
+  let state = f.reduceExtensionFeedback(before, notice('failure', 'error'), '', '/a', 200);
+  state = f.recoverExtensionNotices(state, { type: 'extension_ui_snapshot', requests: [warning] }, before, '', '/a');
+  assert.equal(state.notices.find(n => n.id === 'warning').receivedAt, 100);
+  for (let i = 0; i < 40; ++i) state = f.reduceExtensionFeedback(state, notice('n'+i, 'info'), '', '/a', 300+i);
+  assert.equal(state.notices.length, 24);
+  assert.ok(state.notices.some(n => n.id === 'failure'));
+  assert.ok(state.notices.some(n => n.id === 'warning'));
+});
+
+
+test('device snapshot is scoped to one chat and one accepted user turn, never a command', async t => {
+  const f = await fixture(t, 'Original');
+  const q = id => f.w.document.querySelector(`[data-testid="${id}"]`);
+  const tap = id => f.act(() => q(id).click());
+  const send = () => f.act(() => f.input().form.requestSubmit());
+  const attach = async () => {
+    await tap('composer-plus-btn'); await tap('composer-device-context');
+    const block = q('device-context-preview').textContent;
+    await tap('device-context-attach');
+    return block;
+  };
+  await attach();
+  await f.act(() => f.f.switch('/b'));
+  assert.equal(q('device-context-chip'), null);
+  await f.act(() => f.f.switch('/a'));
+  assert.equal(q('device-context-chip'), null);
+  const block = await attach();
+  assert.equal(f.input().value, 'Original');
+  for (const command of ['/compact', '!echo hello', '?aside']) {
+    await f.type(command); await send();
+    assert.equal(f.f.sends.length, 0);
+  }
+  await f.type('First'); await send();
+  assert.equal(f.f.sends[0][0], `First\n\n${block}`);
+  assert.equal(q('device-context-chip'), null);
+  await f.type('Second'); await send();
+  assert.equal(f.f.sends[1][0], 'Second');
+  assert.equal(f.f.sends[0][0], `First\n\n${block}`);
+  assert.ok(!JSON.stringify(f.w.localStorage).includes('device_context'));
 });

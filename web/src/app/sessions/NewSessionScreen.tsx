@@ -20,7 +20,7 @@ import { haptic } from "../../platform/haptic";
 import { projectName, recentProjects, type RecentProject } from "../../domain/recent-projects";
 import type { OmpSessionSummary } from "../../domain/protocol";
 import { insertSkill } from "../../domain/skill-insertion";
-import { slashCommandName } from "../../domain/composer-route";
+import { leadsWithCommand, slashCommandName } from "../../domain/composer-route";
 import type { BrowseResult } from "../../runtime/api-types";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { DaemonApi, startSession, StartSessionError } from "../../runtime/rpc-client";
@@ -32,6 +32,8 @@ import { buildComposerCommands, normalizeRawCommands, type OmpCommand } from "..
 import type { CommandSelection } from "../commands/palette";
 import { AttachmentStrip } from "../composer/AttachmentStrip";
 import { COMPOSER_CARD_CLASS } from "../composer/composer-card";
+import { useDeviceContext } from "../composer/DeviceContext";
+import { withDeviceContext } from "../../platform/device-context";
 import { ComposerPlusMenu } from "../composer/ComposerPlusMenu";
 import { DictationBar } from "../composer/DictationBar";
 import { HistorySheet } from "../composer/HistorySheet";
@@ -489,6 +491,7 @@ export function NewSessionScreen({
   // else home (a fresh install, where starting there is what "new session"
   // always did).
   const project = chosenProject ?? projects[0]?.cwd ?? home;
+  const device = useDeviceContext(draft.namespace, project, text, sending || transferredSessionPath !== null);
   const needHome = project === null;
   useEffect(() => {
     if (project !== null && draft.getSnapshot().value.project === null) draft.update({ project });
@@ -623,7 +626,7 @@ export function NewSessionScreen({
 
   const prompt = text.trim();
   const needsConversation = slashCommandName(prompt) === "next";
-  const canSend = project !== null && attachmentState.restored && !sending && !transferredSessionPath && !dictating && !intakePending && !needsConversation && (prompt.length > 0 || images.length > 0);
+  const canSend = project !== null && attachmentState.restored && !sending && !transferredSessionPath && !dictating && !intakePending && !needsConversation && !device.conflict && (prompt.length > 0 || images.length > 0);
 
   const start = async (empty: boolean, selection?: CommandSelection) => {
     if (project === null || !attachmentState.restored || pending.current || intakePending || dictating) return;
@@ -647,6 +650,7 @@ export function NewSessionScreen({
       return;
     }
     if (!empty && slashCommandName(textRef.current) === "next") return;
+    if (!empty && device.snapshot && (leadsWithCommand(textRef.current) || draft.namespace !== getDraftNamespace())) return;
     const lease = attachments.beginSend(() => draft.clearConsumed(submitted.revision));
     if (!lease) return;
     const message = empty ? "" : textRef.current.trim();
@@ -663,6 +667,7 @@ export function NewSessionScreen({
           draft.update({ createdSessionPath: null });
         }
       } else {
+        if (!empty) device.clear();
         draft.markTransferred(submitted.revision, path);
         const committed = lease.commit();
         // commit's lifetime promise survives failed cleanup. Await this attempt
@@ -682,7 +687,7 @@ export function NewSessionScreen({
         sessionPath: submitted.createdSessionPath ?? undefined,
         model: selected ? { provider: selected.model.provider, id: selected.model.id, speed } : undefined,
         thinkingLevel: selected?.thinkingLevel || undefined,
-        prompt: message,
+        prompt: empty || selection ? "" : withDeviceContext(message, device.snapshot),
         attachments: (empty ? [] : lease.images).map(({ data, mimeType }) => ({ data, mimeType })),
       });
       if (result.receipt && draft.namespace === getDraftNamespace()) recordPromptHistory(message, draft.namespace);
@@ -962,6 +967,7 @@ export function NewSessionScreen({
           data-testid="new-session-card"
           className={COMPOSER_CARD_CLASS}
         >
+          {device.chip}
           {images.length > 0 ? (
             <div className="px-3 pt-3">
               <AttachmentStrip images={images} onRemove={(index) => attachments.removeImage(index)} max={MAX_IMAGES} />
@@ -977,6 +983,7 @@ export function NewSessionScreen({
                   onTake: () => cameraRef.current?.click(),
                 }}
                 onHistory={() => setHistoryOpen(true)}
+                onDeviceContext={device.edit}
                 onInsertSkill={openSkills}
                 onCommands={() => setPicker("commands")}
               />
@@ -1026,6 +1033,7 @@ export function NewSessionScreen({
 
       <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={(event) => void addFiles(event)} />
       <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(event) => void addFiles(event)} />
+      {device.sheet}
       <HistorySheet open={historyOpen} onOpenChange={setHistoryOpen} api={api} sessionPath={null} prepareInsert={prepareHistoryInsert} />
       <SkillPicker
         open={picker === "skills"}
