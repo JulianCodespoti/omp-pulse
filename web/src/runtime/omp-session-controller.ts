@@ -41,7 +41,7 @@ import {
   type UiPart,
 } from "../domain/messages";
 import { addTimelineMarkers, clearTimelineMarkers } from "../domain/timeline";
-import { fetchWithDeadline, readJsonResponse } from "./request";
+import { fetchWithDeadline, readJsonResponse, readRequestSignal } from "./request";
 import { consumeReceiptAbsenceBody } from "./receipt-absence-body";
 import {
   decodeBinaryFrame,
@@ -2646,8 +2646,28 @@ export class OmpSessionController {
     if (result.leaf !== null) this.branchView.leaf = result.leaf;
   }
 
+  private peekFlight?: { path: string; generation: number; auth: number; promise: Promise<JsonObject> };
+
+  /** Header and socket opens share only overlapping passive reads, never a
+   * cached reply. An explicit owner update must take a fresh measurement. */
+  peekSessionState(path: string, fresh = false): Promise<JsonObject> {
+    const generation = this.generation;
+    const auth = this.authenticationGeneration;
+    const current = this.peekFlight;
+    if (!fresh && current?.generation === generation && current.auth === auth && current.path === path) return current.promise;
+    const promise = this.request<JsonObject>("/api/rpc", {
+      method: "POST",
+      body: JSON.stringify({ sessionPath: path, command: "get_state", params: {}, peek: true }),
+      signal: readRequestSignal(),
+    }).then(data => isJsonObject(data.data) ? data.data : data).finally(() => {
+      if (this.peekFlight?.promise === promise) this.peekFlight = undefined;
+    });
+    this.peekFlight = { path, generation, auth, promise };
+    return promise;
+  }
+
   /** Peek seeds owner state on socket open without booting an idle child. */
-  private async seedQueuedMessages(generation: number, path: string): Promise<void> {
+  private async seedQueuedMessages(generation: number, path: string, fresh = true): Promise<void> {
     try {
       const startingState = this.store.getState();
       const queueBefore = startingState.queuedMessages;
@@ -2659,12 +2679,8 @@ export class OmpSessionController {
         this.todoSeedTicket = ticket;
       }
       const before = startingState.sessionModel;
-      const data = await this.request<JsonObject>("/api/rpc", {
-        method: "POST",
-        body: JSON.stringify({ sessionPath: path, command: "get_state", params: {}, peek: true }),
-      });
+      const snapshot = await this.peekSessionState(path, fresh);
       if (generation !== this.generation || path !== this.activeSession) return;
-      const snapshot = data.data ?? data;
       const queued = parseQueuedMessages(snapshot);
       if (queued && ticket !== null && this.queueSeedTicket === ticket
         && this.store.getState().queuedMessages === queueBefore
@@ -3356,7 +3372,7 @@ export class OmpSessionController {
       this.store.getState().setError(null);
       this.recordSuccess();
       this.persistCurrentTail(sessionPath);
-      void this.seedQueuedMessages(gen, sessionPath);
+      void this.seedQueuedMessages(gen, sessionPath, false);
       return true;
     } catch (error) {
       if (this.isCurrent(gen, sessionPath) && epoch === this.earlierEpoch)
@@ -3986,7 +4002,7 @@ export class OmpSessionController {
       reportLinkOk();
       void this.reconcileReceipts(path);
       void this.flushQueue();
-      void this.seedQueuedMessages(generation, path);
+      void this.seedQueuedMessages(generation, path, false);
       void this.recoverWithdrawnQueue(path);
       const opening = this.openingHistory;
       if (
@@ -4589,8 +4605,8 @@ export class OmpSessionController {
           const commandId = typeof event.commandId === "string" ? event.commandId : "";
           const tracked = commandId ? getOutboxSnapshot().some((entry) => entry.commandId === commandId) : false;
           if (!tracked) {
+            // The chat owns the recovery action. A second, global toast can outlive this session.
             this.store.getState().setError(reason);
-            showToast(humanizeReceiptError(reason), "error");
           }
         }
         return;

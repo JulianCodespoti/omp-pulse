@@ -1,4 +1,5 @@
 import {
+  ActivityIcon,
   CopyIcon,
   EllipsisVerticalIcon,
   GaugeIcon,
@@ -37,6 +38,8 @@ import { contextWindowFor, parsePassiveSessionModel, rememberContextWindows, sel
 import { ContextChip, ModelChip } from "../composer/ComposerChips";
 import { useBackLayer } from "../back-layer";
 import { openSwitcher } from "../nav/panels";
+import { useInbox } from "../inbox/use-inbox";
+import { unreadForChat } from "../../domain/notification-inbox";
 import { NeedsYouDot } from "../sessions/NeedsYouDot";
 import { shareConversation } from "../share-conversation";
 import { showToast } from "../Notices";
@@ -60,6 +63,14 @@ function syncAskedWindowsScope(): void {
   askedWindowsToken = token;
 }
 
+// Subscribe here rather than recomputing the whole header for inbox polls.
+function ActivityDot({ controller, path }: { controller: OmpSessionController; path: string | null }) {
+  const { visible } = useInbox(controller);
+  const failed = useStoreValue(controller.getStore(), state => state.extensionFeedback.notices.some(n => n.severity === "error"));
+  if (!failed && !unreadForChat(visible, path).length) return null;
+  return <span className="absolute right-2 top-2 size-2 rounded-full bg-dot-warning ring-2 ring-surface-2" aria-hidden />;
+}
+
 export interface SessionHeaderProps {
   sessionPath: string | null;
   store: OmpStoreApi;
@@ -79,6 +90,8 @@ export interface SessionHeaderProps {
   onCloseOnComputer?: () => void;
   closeOnComputerDisabled?: boolean;
   onReload: () => void;
+  onOpenActivity?: () => void;
+  linkStatus?: ReactNode;
   /** Open the zero-cost Context Breakdown & Clear sheet. */
   onOpenContext?: () => void;
   /** Open the authenticated localhost dev-server preview sheet. */
@@ -118,6 +131,8 @@ export function SessionHeader({
   onCloseOnComputer,
   closeOnComputerDisabled,
   onReload,
+  onOpenActivity,
+  linkStatus,
   onOpenContext,
   onOpenPreview,
   modelLabel = "",
@@ -155,16 +170,17 @@ export function SessionHeader({
 
   useEffect(() => {
     if (!sessionPath) return;
+    const owner = controller;
     let cancelled = false;
     const path = sessionPath;
-    const api = new DaemonApi(readPairingToken());
     async function fetchState(): Promise<void> {
       try {
         // Passive peek never boots a child just because the phone viewed a chat.
         const before = store.getState().sessionModel;
-        const state = await api.getState(path, { peek: true });
+        const state = owner ? await owner.peekSessionState(path)
+          : await new DaemonApi(readPairingToken()).getState(path, { peek: true });
         if (cancelled || store.getState().sessionPath !== path) return;
-        const name = state.sessionName?.trim();
+        const name = typeof state.sessionName === "string" ? state.sessionName.trim() : "";
         if (name) setPeekedName({ path, name });
         const current = store.getState();
         if (current.sessionModel === before) current.setSessionModel(
@@ -175,17 +191,18 @@ export function SessionHeader({
         // Offline or owned by your computer: preserve the last known model.
       }
     }
-    void fetchState();
-    // Visible-only; `onVis` refetches on show.
+    // The live socket seeds the model. Only deep links without a listing
+    // need the extra name lookup. Reconnect churn must not restart polling.
+    if (!owner || !summary) void fetchState();
     const stopPolling = startVisibleInterval(() => void fetchState(), 30_000);
-    const onVis = (): void => { if (document.visibilityState === "visible") void fetchState(); };
-    document.addEventListener("visibilitychange", onVis);
+    const onVisible = () => { if (document.visibilityState === "visible") void fetchState(); };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
       stopPolling();
-      document.removeEventListener("visibilitychange", onVis);
+      document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [sessionPath, connection, store]);
+  }, [sessionPath, controller, store, !!summary]);
 
   // An idle session's state names its model but not the window, and the window
   // is what turns a turn's prompt size into a percentage. Ask the catalogue
@@ -290,7 +307,8 @@ export function SessionHeader({
         </Button>
         {/* Keep the document heading stable when the model arrives. The menu
             names both the chat and folder even on a narrow phone. */}
-        <h1 data-testid="chat-heading" className={hasModel ? "sr-only" : "min-w-0 flex-1 px-1 text-center"}>
+        {linkStatus ? <div className="pointer-events-auto min-w-0 flex-1">{linkStatus}</div> : null}
+        <h1 data-testid="chat-heading" className={hasModel || linkStatus ? "sr-only" : "min-w-0 flex-1 px-1 text-center"}>
           <span key={title || "empty"} className={cn("block truncate text-ui font-semibold text-foreground", title && "step-crossfade")}>
             {title || (
               <>
@@ -302,13 +320,13 @@ export function SessionHeader({
           </span>
           {project ? <span data-testid="chat-heading-project" className="mt-0.5 block truncate text-meta font-normal text-muted-foreground">{project}</span> : null}
         </h1>
-        {hasModel ? (
+        {hasModel && !linkStatus ? (
           <div className="flex min-w-0 flex-1 justify-center">
             <ModelChip store={store} sessionPath={sessionPath} fallbackModel={fallbackModel} onOpenModelPicker={onOpenModelPicker} />
           </div>
         ) : null}
         <div className="pointer-events-auto flex shrink-0 items-center">
-          <ContextChip percent={percent} onOpen={onOpenUsage} />
+          {!linkStatus ? <ContextChip percent={percent} onOpen={onOpenUsage} /> : null}
           {onOpenWorkspace ? (
             <Button
               aria-label={`Workspace: agents, tasks, changes, files and terminal${badge ? `, ${badge.words}` : ""}`}
@@ -351,6 +369,7 @@ export function SessionHeader({
                   variant="ghost"
                 >
                   <EllipsisVerticalIcon className="size-5" strokeWidth={1.9} aria-hidden />
+                  {controller && onOpenActivity ? <ActivityDot controller={controller} path={sessionPath} /> : null}
                 </Button>
               }
             />
@@ -395,6 +414,7 @@ export function SessionHeader({
                   ) : undefined}
                 />
               ) : null}
+              {onOpenActivity ? <DropdownMenuChoice data-testid="session-activity" onClick={onOpenActivity} icon={<ActivityIcon />} title="Activity" subtitle="Notifications and extension updates" /> : null}
               <DropdownMenuChoice data-testid="session-settings" disabled={!sessionPath} onClick={onOpenSessionSettings} icon={<SlidersHorizontalIcon />} title="Session settings" />
               <DropdownMenuSeparator className="my-1.5" />
               <DropdownMenuChoice data-testid="session-rename" disabled={!sessionPath} onClick={onRename} icon={<PencilIcon />} title="Rename" />

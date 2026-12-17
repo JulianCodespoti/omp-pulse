@@ -455,3 +455,47 @@ test('many running agents have one recipient picker, including workers beyond th
  await c.click(c.q('composer-agent-target'));
  assert.equal(c.q('composer-input').value, 'For the parent');
 });
+
+test('Activity keeps routine updates out of a busy dock without disturbing the draft', async t => {
+ const c = await fixture(t, { draft: 'Still typing' });
+ const { store, path } = c.f;
+ await c.act(async () => {
+  store.setState({ sessionModel: { ctxPercent: 89 } });
+  store.getState().setExtensionFeedback(previous => ({ ...previous,
+   statuses: [{ key: 'cron', text: '16 of 16 jobs' }],
+   notices: [{ id: 'n', severity: 'info', message: 'Background checks complete', receivedAt: Date.now() }],
+  }));
+ });
+ assert.equal(c.q('compact-pill'), null);
+ assert.doesNotMatch(c.w.document.body.textContent, /16 of 16 jobs|Background checks complete/);
+ await c.act(async () => {
+  store.getState().reconcileSessionState(path, { sessionState: { ...authority(1, true), activeAgents: 2 } }, 1);
+  store.getState().setExtensionFeedback(previous => ({ ...previous, notices: [...previous.notices,
+   { id: 'err', severity: 'error', message: 'Hook failed', receivedAt: Date.now() }] }));
+ });
+ assert.ok(c.q('active-agents'));
+ assert.equal(c.q('extension-notice'), null);
+ await c.click(c.q('session-actions'));
+ await c.click(c.q('session-activity'));
+ const sheet = c.q('extension-sheet');
+ assert.match(sheet.textContent, /Hook failed/);
+ assert.match(sheet.textContent, /16 of 16 jobs/);
+ assert.equal(c.q('composer-input').value, 'Still typing');
+});
+
+test('overlapping passive peeks share one POST; forced and later reads do not reuse it', async t => {
+ const { f: { controller, path } } = await fixture(t);
+ const requests = [];
+ controller.request = async (url, init) => {
+  requests.push(JSON.parse(init.body));
+  return { data: { n: requests.length } };
+ };
+ const reads = Array.from({ length: 10 }, () => controller.peekSessionState(path));
+ assert.equal(requests.length, 1);
+ const forced = controller.peekSessionState(path, true);
+ assert.equal(requests.length, 2);
+ for (const value of await Promise.all(reads)) assert.equal(value.n, 1);
+ assert.equal((await forced).n, 2);
+ assert.equal((await controller.peekSessionState(path)).n, 3);
+ assert.ok(requests.every(r => r.peek && r.sessionPath === path && r.command === 'get_state'));
+});

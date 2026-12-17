@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Open **Activity** from the chat menu for notifications, extension updates and context suggestions. The composer prioritizes one action at a time, and a lost connection shows Retry in the header instead of covering the conversation.
+- Pulse skips redundant state requests and connection checks. It distinguishes rejected messages from missing acknowledgements and keeps recovery actions and Undo ahead of routine confirmations.
+
 ## [0.4.1] - 2026-12-16
 
 ### Added

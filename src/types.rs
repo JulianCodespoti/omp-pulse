@@ -1305,7 +1305,7 @@ pub enum ChildEvent {
         text: String,
         source: Option<crate::authority::session_state::SourceStamp>,
     },
-    Notice {
+    Exited {
         session: String,
         message: String,
         source: Option<crate::authority::session_state::SourceStamp>,

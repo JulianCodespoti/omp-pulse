@@ -66,6 +66,7 @@ pub use install::{
     EXTENSION_SOURCE, MANAGED_MARKER, extension_status, install_extension, refresh_extension,
 };
 pub use rpc::call;
+pub(crate) use rpc::{CallError, send_prompt};
 
 /// The link protocol this daemon speaks. The extension states its own in the
 /// hello; an older or newer one is refused with the command that fixes it,

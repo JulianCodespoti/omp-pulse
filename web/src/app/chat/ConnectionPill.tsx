@@ -113,10 +113,12 @@ export function ConnectionPill({
   indicator,
   staleHistory,
   onRetry,
+  inline,
 }: {
   indicator: LinkIndicator;
   staleHistory: boolean;
   onRetry: () => void;
+  inline?: boolean;
 }): JSX.Element | null {
   const content = useConnectionPill(indicator, staleHistory);
   const [retrying, setRetrying] = useState(false);
@@ -140,6 +142,25 @@ export function ConnectionPill({
       });
   };
   if (!content) return null;
+  if (inline) {
+    // In the header keep the whole cause and Retry legible even at 320 px.
+    // A long machine name and the complete explanation remain accessible.
+    const cause = indicator.kind === "daemon-down" ? "Pulse unavailable"
+      : indicator.kind === "unreachable" ? "Can’t reach Pulse"
+      : indicator.kind === "offline" ? "You’re offline"
+      : indicator.kind === "connecting" ? "Connecting…" : "Saved copy";
+    return (
+      <div data-testid="chat-offline-hint" data-link={indicator.kind} role="status" className="flex min-w-0 items-center gap-1 text-meta">
+        <button type="button" className="min-h-11 min-w-0 flex-1 truncate text-left text-muted-foreground"
+          aria-label={`${content.text}. Open diagnostics`} onClick={() => openSettingsPage("diagnostics")}>
+          <span className="block truncate">{cause}</span>
+          {staleHistory && indicator.kind !== "ok" ? <span className="block truncate text-xs">Saved copy</span> : null}
+        </button>
+        {content.retry ? <button type="button" data-testid="chat-offline-retry" className="min-h-11 min-w-11 shrink-0 font-medium text-primary-text"
+          disabled={retrying} onClick={retry}>{retrying ? "Retrying…" : "Retry"}</button> : null}
+      </div>
+    );
+  }
   return (
     <NoticePill
       tone={content.tone}

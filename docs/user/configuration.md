@@ -309,6 +309,11 @@ in the daemon's `config.toml` to always use Tern for new tabs.
 
 ## Notifications
 
+In a chat, open **⋮ → Activity** to see notifications for the conversation,
+recent extension updates and suggestions to compact long chats. Reading a
+question there does not answer it. Use **Answer** above the message box for
+a live question. If the connection drops, **Retry** appears in the header.
+
 Push needs a secure context, so it works over Tailscale Serve, a tunnel or
 `localhost`, but not over a plain-http LAN address. After pairing, check the
 whole chain with:

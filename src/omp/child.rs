@@ -49,6 +49,7 @@ use admission::*;
 use gate::*;
 use monitor::*;
 use reap::*;
+pub use rpc::DispatchError;
 use rpc::*;
 pub(crate) use teardown::HandoffRetirement;
 use teardown::*;
@@ -399,6 +400,8 @@ fn child_bound_stamp(child: &Child) -> (String, crate::authority::session_state:
 
 /// Accumulator for one `rpc_chunk` frame train.
 struct ChunkAcc {
+    started: Instant,
+    expected: usize,
     count: usize,
     parts: Vec<Option<Vec<u8>>>,
     received: usize,
@@ -913,6 +916,15 @@ impl ChildManager {
             .collect()
     }
 
+    /// Sending a prompt or querying state already has its own RPC. Going through
+    /// open's UI refresh first serialized a second state read ahead of both.
+    async fn ensure_child(&self, path: &str) -> Result<(), String> {
+        if self.has_child(path) {
+            return Ok(());
+        }
+        self.open(path).await
+    }
+
     /// Lazy spawn/reuse. Coalesces concurrent opens for the same path so only
     /// one child is ever spawned for it (server.ts `opening` map). Sequence:
     /// spawn → negotiate_protocol{protocolVersion:2} (60s: includes the cold boot) →
@@ -997,7 +1009,7 @@ impl ChildManager {
         // A transcript reference belongs to the existing native owner; a new
         // child cannot recover it and must not be started merely for this read.
         if !matches!(command, "get_subagents" | "get_subagent_messages") {
-            self.open(session_path).await?;
+            self.ensure_child(session_path).await?;
         }
         let child = self
             .child(session_path)
@@ -1103,8 +1115,8 @@ impl ChildManager {
         text: &str,
         images: &[Value],
         delivery: PromptDelivery,
-    ) -> Result<crate::authority::session_state::SourceIdentity, String> {
-        self.open(session_path).await?;
+    ) -> Result<crate::authority::session_state::SourceIdentity, DispatchError> {
+        self.ensure_child(session_path).await?;
         let child = self
             .child(session_path)
             .ok_or_else(|| "agent process not running".to_string())?;
@@ -1112,7 +1124,9 @@ impl ChildManager {
             let _gate = lock_poisoned(&child.gate);
             let binding = lock_poisoned(&child.session);
             if binding.as_str() != session_path {
-                return Err("agent process session binding changed".to_string());
+                return Err(DispatchError::Unsent(
+                    "agent process session binding changed".to_string(),
+                ));
             }
             child_identity(&child)
         };
@@ -1139,7 +1153,7 @@ impl ChildManager {
                 Value::String(behavior.to_string()),
             );
         }
-        let result = Self::rpc_with_id(
+        let result = Self::dispatch_rpc(
             &child,
             &format!("pulse-prompt:{command_id}"),
             command,
@@ -1168,7 +1182,7 @@ impl ChildManager {
         exclude_from_context: bool,
         stream: Option<&str>,
     ) -> Result<BashResult, String> {
-        self.open(session_path).await?;
+        self.ensure_child(session_path).await?;
         let child = self
             .child(session_path)
             .ok_or_else(|| "agent process not running".to_string())?;
@@ -1207,7 +1221,7 @@ impl ChildManager {
         control: PhoneControl,
         payload: Value,
     ) -> Result<Value, String> {
-        self.open(session_path).await?;
+        self.ensure_child(session_path).await?;
         let child = self
             .child(session_path)
             .ok_or_else(|| "agent process not running".to_string())?;
@@ -1546,7 +1560,7 @@ impl ChildManager {
     /// command went on to start a model turn (some do), which then streams like
     /// any other.
     pub async fn run_command(&self, session_path: &str, text: &str) -> Result<CommandRun, String> {
-        self.open(session_path).await?;
+        self.ensure_child(session_path).await?;
         let child = self
             .child(session_path)
             .ok_or_else(|| "agent process not running".to_string())?;

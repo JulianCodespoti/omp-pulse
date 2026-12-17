@@ -10,6 +10,84 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::oneshot;
 
+/// A prompt can be retried safely only when we know it was never dispatched.
+#[derive(Debug)]
+pub enum DispatchError {
+    Unsent(String),
+    Rejected(String),
+    Unconfirmed(String),
+}
+
+impl DispatchError {
+    fn reason(self) -> String {
+        match self {
+            Self::Unsent(s) | Self::Rejected(s) | Self::Unconfirmed(s) => s,
+        }
+    }
+}
+
+// Admission, binding and serialisation failures precede the pipe write.
+impl From<String> for DispatchError {
+    fn from(reason: String) -> Self {
+        Self::Unsent(reason)
+    }
+}
+
+/// If cancellation interrupts a line, a later writer must never append its
+/// frame to the truncated JSON. Retire only that exact child, before releasing
+/// the stdin lock. The monitor remains responsible for the actual wait.
+struct PartialLine<'a> {
+    child: &'a Child,
+    partial: bool,
+}
+impl Drop for PartialLine<'_> {
+    fn drop(&mut self) {
+        if self.partial {
+            retire_stalled_writer(self.child);
+        }
+    }
+}
+
+fn retire_stalled_writer(child: &Child) {
+    let mut gate = lock_poisoned(&child.gate);
+    if child.alive.load(Ordering::SeqCst) && gate.phase != ChildPhase::Terminating {
+        gate.phase = ChildPhase::Terminating;
+        let _ = term_proc(child);
+    }
+}
+
+async fn write_line(
+    child: &Child,
+    stdin: &mut ChildStdin,
+    mut bytes: &[u8],
+) -> std::io::Result<()> {
+    let mut guard = PartialLine {
+        child,
+        partial: false,
+    };
+    while !bytes.is_empty() {
+        let n = stdin.write(bytes).await?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        bytes = &bytes[n..];
+        guard.partial = !bytes.is_empty();
+    }
+    Ok(())
+}
+
+pub(super) async fn write_ui_line(child: &Child, line: &str) -> std::io::Result<()> {
+    tokio::time::timeout(RPC_TIMEOUT, async {
+        let mut stdin = child.stdin.lock().await;
+        if lock_poisoned(&child.gate).phase == ChildPhase::Terminating {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        write_line(child, &mut stdin, line.as_bytes()).await
+    })
+    .await
+    .map_err(|_| std::io::ErrorKind::TimedOut)?
+}
+
 // The child can close stdin before its stderr reason reaches the monitor.
 // Bound the wait in case a descendant still holds a copy of its pipes.
 const BOOT_STDERR_DRAIN: Duration = Duration::from_secs(1);
@@ -95,9 +173,6 @@ impl ChildManager {
         Self::rpc_with_id(child, &self.next_rpc_id(), command, params, timeout, access).await
     }
 
-    /// Own a registered request before awaiting stdin. Dropping its caller is
-    /// not remote completion, even if no bytes completed locally. Unregistered
-    /// boot retains its earlier failure policy; neither path replays a request.
     pub(super) async fn rpc_with_id(
         child: &Arc<Child>,
         id: &str,
@@ -106,30 +181,62 @@ impl ChildManager {
         timeout: Duration,
         access: RpcAccess<'_>,
     ) -> Result<Value, String> {
+        Self::dispatch_rpc(child, id, command, params, timeout, access)
+            .await
+            .map_err(DispatchError::reason)
+    }
+
+    pub(super) async fn dispatch_rpc(
+        child: &Arc<Child>,
+        id: &str,
+        command: &str,
+        params: Value,
+        timeout: Duration,
+        access: RpcAccess<'_>,
+    ) -> Result<Value, DispatchError> {
+        let started = tokio::time::Instant::now();
         let frame = rpc_frame(id, command, params);
+        // Large image payloads must not block stream updates under the gate.
+        let mut line =
+            serde_json::to_vec(&frame).map_err(|e| format!("serialize rpc frame: {e}"))?;
+        line.push(b'\n');
+        drop(frame);
+        // Admission and the binding check happen *after* waiting for stdin.
+        // An expired queue wait has sent no bytes and owns no pending slot.
+        let deadline = started + timeout.min(RPC_TIMEOUT);
+        let mut stdin = tokio::time::timeout_at(deadline, child.stdin.lock())
+            .await
+            .map_err(|_| {
+                DispatchError::Unsent("Timed out waiting for the agent input pipe".into())
+            })?;
+        if tokio::time::Instant::now() >= deadline {
+            return Err(DispatchError::Unsent(
+                "Agent input deadline elapsed before dispatch".into(),
+            ));
+        }
         let (tx, rx) = oneshot::channel();
-        let (token, line) = {
+        let token = {
             let mut gate = lock_poisoned(&child.gate);
             if !child.alive.load(Ordering::SeqCst) {
-                return Err(child
-                    .boot_failure
-                    .get()
-                    .cloned()
-                    .unwrap_or_else(|| "agent process not running".to_string()));
+                return Err(DispatchError::Unsent(
+                    child
+                        .boot_failure
+                        .get()
+                        .cloned()
+                        .unwrap_or_else(|| "agent process not running".to_string()),
+                ));
             }
             if let RpcAccess::Bound(path, epoch) = access
                 && (child.binding_epoch.load(Ordering::SeqCst) != epoch
                     || lock_poisoned(&child.session).as_str() != path)
             {
-                return Err("agent process session binding changed".to_string());
+                return Err(DispatchError::Unsent(
+                    "agent process session binding changed".to_string(),
+                ));
             }
             let prompt_id = (command == "prompt")
                 .then(|| id.strip_prefix("pulse-prompt:"))
                 .flatten();
-            // Serialization failure must not create phantom remote ownership.
-            let mut line =
-                serde_json::to_string(&frame).map_err(|e| format!("serialize rpc frame: {e}"))?;
-            line.push('\n');
             let token = gate.admit_rpc(
                 id,
                 command,
@@ -144,7 +251,7 @@ impl ChildManager {
             }
             touch_locked(child);
             child.busy_may_have_changed();
-            (token, line)
+            token
         };
         // BootGuard and ephemeral request scopes retire unpublished children
         // on cancellation. Only a routed RPC needs a separate waiter fence.
@@ -153,10 +260,17 @@ impl ChildManager {
             id: id.to_string(),
             token,
         });
-        let write_result = {
-            let mut stdin = child.stdin.lock().await;
-            stdin.write_all(line.as_bytes()).await
-        };
+        let write_result =
+            tokio::time::timeout_at(deadline, write_line(child, &mut stdin, &line)).await;
+        if write_result.is_err() {
+            // Even a pipe that made no progress cannot produce a reply. Do
+            // not leave an abandoned request fencing this worker forever.
+            retire_stalled_writer(child);
+        }
+        drop(stdin);
+        drop(line);
+        let write_result =
+            write_result.unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()));
         if let Err(e) = write_result {
             // Leave the waiter registered until the monitor has drained stderr
             // and rejected it. An early EPIPE otherwise hides the boot error.
@@ -165,22 +279,34 @@ impl ChildManager {
                     return Err(reason);
                 }
                 if let Some(reason) = child.boot_failure.get() {
-                    return Err(reason.clone());
+                    return Err(DispatchError::Unsent(reason.clone()));
                 }
             }
             record_rpc_failure(child, id, token, access);
-            return Err(format!("stdin write failed: {e}"));
+            return Err(DispatchError::Unconfirmed(format!(
+                "stdin write failed: {e}"
+            )));
         }
         touch(child);
-        match tokio::time::timeout(timeout, rx).await {
+        let response = tokio::time::timeout(timeout.saturating_sub(started.elapsed()), rx).await;
+        let timer = match command {
+            "get_state" => "child_state_ms",
+            "prompt" | "abort_and_prompt" => "child_prompt_ack_ms",
+            _ => "child_rpc_ms",
+        };
+        metrics::observe_ms(timer, started.elapsed().as_millis() as u64);
+        match response {
             Ok(Ok(v)) => v,
-            Ok(Err(_)) => Err("rpc channel closed (agent process terminated)".to_string()),
+            Ok(Err(_)) => Err(DispatchError::Unconfirmed(
+                "rpc channel closed (agent process terminated)".to_string(),
+            )),
             Err(_) => {
+                metrics::inc("child_rpc_timeout");
                 record_rpc_failure(child, id, token, access);
-                Err(format!(
+                Err(DispatchError::Unconfirmed(format!(
                     "rpc {command} timed out after {}ms",
                     timeout.as_millis()
-                ))
+                )))
             }
         }
     }
@@ -189,6 +315,27 @@ impl ChildManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn pipe_wait_is_unsent_but_missing_ack_is_unconfirmed() {
+        let child = super::super::tests::stand_in_child();
+        let call = || {
+            ChildManager::dispatch_rpc(
+                &child,
+                "pulse-prompt:deadline",
+                "prompt",
+                Value::Null,
+                Duration::from_secs(2),
+                RpcAccess::Bound("/synthetic/turn.jsonl", 1),
+            )
+        };
+        let blocked = child.stdin.lock().await;
+        assert!(matches!(call().await, Err(DispatchError::Unsent(_))));
+        assert!(lock_poisoned(&child.gate).pending.is_empty());
+        drop(blocked);
+        assert!(matches!(call().await, Err(DispatchError::Unconfirmed(_))));
+    }
 
     #[tokio::test]
     async fn raw_switch_is_refused_before_open_for_every_destination_shape() {
@@ -213,6 +360,25 @@ mod tests {
             assert!(lock_poisoned(&manager.opening).is_empty());
             assert_eq!(manager.next_id.load(Ordering::SeqCst), 0);
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn warm_dispatch_does_not_send_a_preflight_state_rpc() {
+        let manager = super::super::tests::fixture_manager();
+        let child = super::super::tests::stand_in_child();
+        let path = lock_poisoned(&child.session).clone();
+        lock_poisoned(&manager.children).insert(path.clone(), child.clone());
+        let send = manager.prompt(&path, "warm", "hello", &[], PromptDelivery::Steer);
+        tokio::pin!(send);
+        assert!(futures_util::poll!(&mut send).is_pending());
+        let mut gate = lock_poisoned(&child.gate);
+        assert_eq!(gate.pending.len(), 1);
+        let request = gate
+            .complete_rpc("pulse-prompt:warm")
+            .expect("no get_state before prompt");
+        assert_eq!(request.command, "prompt");
+        request.tx.send(Ok(Value::Null)).unwrap();
     }
 
     #[cfg(unix)]

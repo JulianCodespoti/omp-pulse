@@ -41,7 +41,7 @@
 Everything you would check at your desk, from wherever you are. Pulse shows the agent's real work as it happens, laid out for one thumb.
 
 - **See what it's doing, as it does it.** Every file it reads, change it makes and test it runs appears the moment it happens; step in mid-task or stop it.
-- **Get a tap when it needs you.** Pulse notifies you when a reply is ready or the agent is waiting on you, even when the app is closed.
+- **Get a tap when it needs you.** Pulse notifies you when a reply is ready or the agent is waiting on you, even when the app is closed. Open **Activity** in the chat menu to review notifications and extension updates.
 - **Answer in one tap.** When the agent needs a decision, pick a choice and it carries on, with no typing.
 - **Check the work before it lands.** See exactly what changed, open any file, run a command in a terminal, and watch helper agents and the to-do list.
 - **Every conversation, one swipe away.** Sessions are grouped by project, and you can search every conversation by title or by what was said.

@@ -236,10 +236,9 @@ pub(super) async fn watch_child_receipt(
                 let (event_session, event) = match event {
                     crate::types::ChildEvent::Event { session, event, source: Some(source) }
                         if source.identity == expected_source => (session, event),
-                    crate::types::ChildEvent::Notice { session: notice_session, message, source: Some(source) }
+                    crate::types::ChildEvent::Exited { session: notice_session, message, source: Some(source) }
                         if source.identity == expected_source
                             && notice_session == session
-                            && message.starts_with("agent process ")
                             && receipt_source_is_current(&session_states, &session, &expected_source) =>
                     {
                         // The agent process exited (or was restarted) after it

@@ -1370,7 +1370,7 @@ fn handle_child_event(
             let out = delta.encode_plain(hub, &session, frame, Collapse::None);
             hub.broadcast_frame(&session, out);
         }
-        ChildEvent::Notice {
+        ChildEvent::Exited {
             session,
             message,
             source,
@@ -1387,25 +1387,16 @@ fn handle_child_event(
             // this death notice included, and the dead child then stayed its
             // active source for good: the desktop never got the session back.
             // `retire_source` only touches the record's current source.
-            if message.starts_with("agent process ")
-                && state
-                    .session_states
-                    .retire_source(&session, &source.identity)
+            if state
+                .session_states
+                .retire_source(&session, &source.identity)
             {
                 publish_roster_projection(state, &session);
             }
             if !accepted {
                 return;
             }
-            // A child-death notice (child.rs `finish_child` formats it as
-            // "agent process <why>") is the one daemon-side death signal that
-            // reaches the router — a crashed agent strands a phone user just
-            // as surely as a failed prompt. The "agent process " prefix is
-            // owned solely by finish_child's format string (the other Notice
-            // producer, child stderr, is arbitrary text); the empty-session
-            // guard skips the never-registered catalogue-query children.
-            let child_died = !session.is_empty() && message.starts_with("agent process ");
-            if child_died {
+            if !session.is_empty() {
                 // A dead turn is over whatever the event stream last said.
                 omp_pulse::authority::activity::end(&session);
                 // Notify-only-on-agent-end: child_died pushes are disabled per

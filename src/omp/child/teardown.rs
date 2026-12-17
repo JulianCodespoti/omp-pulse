@@ -79,7 +79,7 @@ pub(super) enum Exit {
 }
 
 /// Mark dead, reject every pending rpc, deregister from the registry, and
-/// broadcast the exit: `ChildEvent::Stopped` when planned, else a Notice.
+/// broadcast the exit: `ChildEvent::Stopped` when planned, else Exited.
 /// Idempotent (the alive flag is the guard).
 pub(super) fn finish_child(
     tx: &broadcast::Sender<ChildEvent>,
@@ -113,7 +113,9 @@ pub(super) fn finish_child(
         crate::authority::owner::release(&session, child.pid);
     }
     for (_, rpc) in pending {
-        let _ = rpc.tx.send(Err(format!("agent process {why}")));
+        let _ = rpc.tx.send(Err(DispatchError::Unconfirmed(format!(
+            "agent process {why}"
+        ))));
     }
     if !session.is_empty() {
         let mut map = lock_poisoned(children);
@@ -139,7 +141,7 @@ pub(super) fn finish_child(
             why: why.to_string(),
             source,
         },
-        Exit::Unexpected => ChildEvent::Notice {
+        Exit::Unexpected => ChildEvent::Exited {
             session: session.clone(),
             message: format!("agent process {why}"),
             source,
@@ -374,8 +376,8 @@ mod tests {
             other => panic!("expected feedback reset, got {other:?}"),
         }
         match rx.try_recv().unwrap() {
-            ChildEvent::Notice { message, .. } => assert_eq!(message, "agent process exited"),
-            other => panic!("expected Notice, got {other:?}"),
+            ChildEvent::Exited { message, .. } => assert_eq!(message, "agent process exited"),
+            other => panic!("expected Exited, got {other:?}"),
         }
     }
 }
