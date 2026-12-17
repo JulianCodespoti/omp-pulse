@@ -402,3 +402,35 @@ test('routine reports cannot evict a failure or reset expiry during concurrent r
   assert.ok(state.notices.some(n => n.id === 'failure'));
   assert.ok(state.notices.some(n => n.id === 'warning'));
 });
+
+
+test('device snapshot is scoped to one chat and one accepted user turn, never a command', async t => {
+  const f = await fixture(t, 'Original');
+  const q = id => f.w.document.querySelector(`[data-testid="${id}"]`);
+  const tap = id => f.act(() => q(id).click());
+  const send = () => f.act(() => f.input().form.requestSubmit());
+  const attach = async () => {
+    await tap('composer-plus-btn'); await tap('composer-device-context');
+    const block = q('device-context-preview').textContent;
+    await tap('device-context-attach');
+    return block;
+  };
+  await attach();
+  await f.act(() => f.f.switch('/b'));
+  assert.equal(q('device-context-chip'), null);
+  await f.act(() => f.f.switch('/a'));
+  assert.equal(q('device-context-chip'), null);
+  const block = await attach();
+  assert.equal(f.input().value, 'Original');
+  for (const command of ['/compact', '!echo hello', '?aside']) {
+    await f.type(command); await send();
+    assert.equal(f.f.sends.length, 0);
+  }
+  await f.type('First'); await send();
+  assert.equal(f.f.sends[0][0], `First\n\n${block}`);
+  assert.equal(q('device-context-chip'), null);
+  await f.type('Second'); await send();
+  assert.equal(f.f.sends[1][0], 'Second');
+  assert.equal(f.f.sends[0][0], `First\n\n${block}`);
+  assert.ok(!JSON.stringify(f.w.localStorage).includes('device_context'));
+});

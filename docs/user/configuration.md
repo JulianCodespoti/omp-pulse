@@ -307,6 +307,20 @@ headless Tern, and starts herdr if none is running. Set `terminal = "tern"`
 in the daemon's `config.toml` to always use Tern for new tabs.
 **Close on computer** asks the desktop agent to exit if it is idle.
 
+## Device context
+
+In a chat or a new session, choose **+ → Device context**. Only local date/time
+and time zone are selected initially. Platform, battery (if available) and
+location are optional. Location needs a secure connection and permission.
+Approximate rounds coordinates to 0.1° before attaching; Precise includes the
+reported accuracy. Pulse requests a single fix, not a background feed.
+
+Review the exact text, then tap **Attach snapshot**. Tap the chip to review or
+refresh the time, or **×** to remove it. Unsent snapshots are not restored after
+reload. Sending puts the preview in that user message, including the offline
+outbox and conversation history. Retries reuse it unchanged. Nothing is added
+to the system prompt, earlier messages or future sends.
+
 ## Notifications
 
 In a chat, open **⋮ → Activity** to see notifications for the conversation,

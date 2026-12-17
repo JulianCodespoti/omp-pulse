@@ -46,6 +46,8 @@ import {
 import { prefersReducedMotion } from "@/platform/appearance";
 import { COMPOSER_CARD_CLASS } from "./composer-card";
 import { ContextChip, ModelChip } from "./ComposerChips";
+import { useDeviceContext } from "./DeviceContext";
+import { withDeviceContext } from "../../platform/device-context";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { DropdownMenu, DropdownMenuChoice, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HighlightedPromptInput } from "./HighlightedPromptInput";
@@ -338,6 +340,8 @@ export function Composer({
     error: storedInlineError,
   } = attachmentState;
   const intakePending = attachmentState.pending > 0;
+  const credentialNamespace = getDraftNamespace();
+  const device = useDeviceContext(credentialNamespace, sessionPath, visibleText, !!agent || sendPending || cleanupPending);
   const inlineError = imagesTooLargeToSend(images) ? PAYLOAD_TOO_LARGE_COPY : storedInlineError;
   const setInlineError = useCallback(
     (error: string | null) => getAttachmentOwner().setError(error),
@@ -602,12 +606,12 @@ export function Composer({
       setInlineError("Could not save the current draft. Prepared text is kept for review.");
       return;
     }
-    if (textRef.current !== "" || readDraft(sessionPath) !== "" || images.length || currentProjection()) {
+    if (textRef.current !== "" || readDraft(sessionPath) !== "" || images.length || device.snapshot || currentProjection()) {
       reviewDraftId.current = extensionDraft.id;
       return;
     }
     if (reviewDraftId.current !== extensionDraft.id) applyExtensionDraft("empty");
-  }, [applyExtensionDraft, currentProjection, extensionDraft, extensionReady, flushDraft, images.length, sessionPath, setInlineError, text]);
+  }, [applyExtensionDraft, currentProjection, device.snapshot, extensionDraft, extensionReady, flushDraft, images.length, sessionPath, setInlineError, text]);
   const mountedRef = useRef(false);
   useLayoutEffect(() => {
     mountedRef.current = true;
@@ -615,7 +619,6 @@ export function Composer({
       mountedRef.current = false;
     };
   }, []);
-  const credentialNamespace = getDraftNamespace();
   const dictationApi = useMemo(() => {
     try {
       return new DaemonApi(readPairingToken(), window.location.origin);
@@ -1023,7 +1026,7 @@ export function Composer({
       const cmd = findCommand(name);
       // Templates and skills stay editable in this draft, including photos.
       // Native command-name/alias precedence has already selected `cmd`.
-      if (attachmentDraft.getSnapshot().images.length > 0 || cmd?.source === "prompt" || cmd?.source === "skill" || cmd?.source === "skills") {
+      if (device.snapshot || attachmentDraft.getSnapshot().images.length > 0 || cmd?.source === "prompt" || cmd?.source === "skill" || cmd?.source === "skills") {
         const next = `/${(cmd?.name ?? name).replace(/^\/+/, "")} `;
         setDraftText(next);
         setSlashDismissed(true);
@@ -1054,7 +1057,7 @@ export function Composer({
       setSlashDismissed(false);
       requestAnimationFrame(() => getEditor()?.focus());
     },
-    [currentProjection, findCommand, getAttachmentOwner, getEditor, getReferenceEditor, onOpenPicker, onRunCommand, setDraftText, setInlineError],
+    [currentProjection, device.snapshot, findCommand, getAttachmentOwner, getEditor, getReferenceEditor, onOpenPicker, onRunCommand, setDraftText, setInlineError],
   );
 
   // The lease, tray and current text editor survive the App's keyed remount.
@@ -1078,6 +1081,7 @@ export function Composer({
       return;
     }
     const payloadText = textRef.current;
+    if (device.snapshot && leadsWithCommand(payloadText)) return;
     const photos = attachmentDraft.getSnapshot().images;
     if (!payloadText.trim() && !photos.length) return;
     if (imagesTooLargeToSend(photos)) {
@@ -1114,6 +1118,7 @@ export function Composer({
         saved = true;
         haptic("light");
         // Accepted, so it is history; a refused send is not.
+        device.clear();
         recordPromptHistory(payloadText, namespace);
         historyNav.current = null;
       }
@@ -1121,7 +1126,7 @@ export function Composer({
     };
     try {
       const delivery = interrupt ? "interrupt" : deliveryForSend(busy, sendMode, canQueue);
-      await onSend(payloadText, lease.images.map(({ data, mimeType }) => ({ data, mimeType })), sendPath, commit, delivery, !!current?.references.length);
+      await onSend(withDeviceContext(payloadText, device.snapshot), lease.images.map(({ data, mimeType }) => ({ data, mimeType })), sendPath, commit, delivery, !!current?.references.length);
       await commit();
     } catch (error) {
       lease.fail(humanizeDaemonError(error));
@@ -1131,7 +1136,7 @@ export function Composer({
         focusedEditor.focus({ preventScroll: true });
       }
     }
-  }, [busy, canQueue, currentProjection, dictating, discardDictationRetry, getAttachmentOwner, getEditor, onSend, sendAllowed, sendMode, setInlineError]);
+  }, [busy, canQueue, currentProjection, device.snapshot, device.clear, dictating, discardDictationRetry, getAttachmentOwner, getEditor, onSend, sendAllowed, sendMode, setInlineError]);
 
   const handlePromptSubmit = useCallback(
     async (e: React.FormEvent) => {
@@ -1208,7 +1213,7 @@ export function Composer({
   const [dismissedReply, setDismissedReply] = useState<ReplyOffer | null>(null);
   const offered = replyOffer && replyOffer.sessionPath === sessionPath
     && !(dismissedReply?.sessionPath === sessionPath && dismissedReply?.id === replyOffer.id)
-    && !agent && !busy && !stopping && !extensionDraft && !sendBlockedReason && !linkDown && !pendingSends.length && extensionReady
+    && !agent && !device.snapshot && !busy && !stopping && !extensionDraft && !sendBlockedReason && !linkDown && !pendingSends.length && extensionReady
     && !dictating && !dictation.canRetry && !interim && !editorText && !text && !images.length && !pendingFiles.length && !projection
     ? replyOffer : null;
 
@@ -1439,7 +1444,7 @@ export function Composer({
   const sendPress = useLongPress(() => setStopAndSendOpen(true));
   const sendRef = useRef<HTMLButtonElement | null>(null);
   const sendDisabled = composing || !sendAllowed || !sendable || attachmentsLoading || intakePending
-    || (!cleanupPending && blockedCommand) || sendPending;
+    || (!cleanupPending && (blockedCommand || device.conflict)) || sendPending;
   const formRef = useRef<HTMLFormElement | null>(null);
   const compactHeight = useRef(0);
   useLayoutEffect(() => {
@@ -1638,6 +1643,7 @@ export function Composer({
           data-testid="composer-card"
           className={COMPOSER_CARD_CLASS}
         >
+          {device.chip}
           {images.length > 0 || pendingFiles.length > 0 ? (
             <div className="px-3 pt-3" data-testid="composer-attachments">
               <AttachmentStrip
@@ -1682,6 +1688,7 @@ export function Composer({
               <ComposerPlusMenu
                 images={{ disabled: !!agent, onAdd: () => fileRef.current?.click(), onTake: () => cameraRef.current?.click() }}
                 onHistory={() => setHistoryOpen(true)}
+                onDeviceContext={device.edit}
                 onInsertSkill={agent ? undefined : openSkillPicker}
                 onCommands={agent ? undefined : openCommands}
               >
@@ -1871,6 +1878,7 @@ export function Composer({
             />
           </DropdownMenuContent>
         </DropdownMenu>
+        {device.sheet}
         <HistorySheet
           open={historyOpen}
           onOpenChange={setHistoryOpen}

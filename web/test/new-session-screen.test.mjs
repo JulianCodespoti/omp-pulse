@@ -738,7 +738,7 @@ test('the draft plus opens without creating a chat and opens separate image and 
  await s.act(async () => s.q('[data-testid="composer-plus-btn"]').click());
  const menu = s.q('[data-testid="composer-plus-sheet"]');
  assert.deepEqual(Array.from(menu.querySelectorAll('[role="menuitem"]'), row => row.textContent), [
-  'Add image', 'Take photo', 'History', 'Insert skill', 'Commands',
+  'Add image', 'Take photo', 'Device context', 'History', 'Insert skill', 'Commands',
  ]);
  assert.deepEqual(s.routes(), []);
  await s.act(async () => s.f.back());
@@ -879,4 +879,66 @@ test('a background transcript returns to the new-chat draft without opening anyt
  await s.act(async () => s.f.transcripts[0].resolve('review this'));
  assert.equal(s.routes().includes('/api/new'), false);
  assert.equal(s.q('[data-testid="new-session-input"]').value, 'Please review this');
+});
+
+
+test('device context previews only the chosen precision and stays frozen across a failed start', async t => {
+ const s = await screen(t);
+ const positions = [];
+ Object.defineProperty(s.w, 'isSecureContext', { value: true, configurable: true });
+ Object.defineProperty(s.w.navigator, 'geolocation', { value: {
+  getCurrentPosition: (ok, fail, opts) => positions.push({ ok, fail, opts }),
+ } });
+ const choose = value => s.act(async () => s.q(`[data-testid="device-context-location"] [data-value="${value}"]`).click());
+ const preview = () => s.q('[data-testid="device-context-preview"]').textContent;
+ await s.type('Plan a walk');
+ await pickMenu(s, 'device-context');
+ assert.equal(positions.length, 0);
+ assert.match(preview(), /^<device_context>\nLocal time: .*T.*[+-]\d\d:\d\d\nTime zone: .+\n<\/device_context>$/);
+ await choose('precise');
+ assert.equal(positions[0].opts.enableHighAccuracy, true);
+ assert.ok(s.q('[data-testid="device-context-attach"]').disabled);
+ await choose('approximate');
+ assert.equal(positions[1].opts.enableHighAccuracy, false);
+ const coords = { latitude: 12.345678, longitude: -23.456789, accuracy: 9.5 };
+ await s.act(async () => positions[1].ok({ coords }));
+ await s.act(async () => positions[0].ok({ coords }));
+ const block = preview();
+ assert.match(block, /Location \(approximate\): 12\.3, -23\.5\n/);
+ assert.doesNotMatch(block, /345|456|±/);
+ await s.act(async () => s.q('[data-testid="device-context-attach"]').click());
+ assert.equal(s.q('[data-testid="new-session-input"]').value, 'Plan a walk');
+ assert.ok(!JSON.stringify(s.save()).includes('device_context'));
+ await s.type('  !echo test');
+ assert.ok(s.q('[data-testid="new-session-send"]').disabled);
+ await s.type('Plan a walk');
+ s.f.failOn('set_model');
+ await s.tap(s.q('[data-testid="new-session-send"]')); await s.release();
+ assert.ok(s.q('[data-testid="device-context-chip"]'));
+ s.f.failOn(null);
+ await s.tap(s.q('[data-testid="new-session-send"]'));
+ assert.equal(s.f.calls.find(c => c.path === '/api/prompt').body.text, `Plan a walk\n\n${block}`);
+ assert.equal(positions.length, 2);
+ assert.equal(s.q('[data-testid="device-context-chip"]'), null);
+});
+
+test('location denial, Off, and removing a snapshot never send coordinates', async t => {
+ const s = await screen(t);
+ let pending;
+ Object.defineProperty(s.w, 'isSecureContext', { value: true, configurable: true });
+ Object.defineProperty(s.w.navigator, 'geolocation', { value: {
+  getCurrentPosition: (ok, fail) => { pending = { ok, fail } },
+ } });
+ await pickMenu(s, 'device-context');
+ const select = value => s.act(async () => s.q(`[data-testid="device-context-location"] [data-value="${value}"]`).click());
+ await select('precise'); await s.act(async () => pending.fail({ code: 1 }));
+ assert.match(s.q('[data-testid="device-context-sheet"]').textContent, /permission denied/);
+ await select('precise'); await s.act(async () => pending.ok({ coords: { latitude: 12.345678, longitude: -23.456789, accuracy: 9.5 } }));
+ assert.match(s.q('[data-testid="device-context-preview"]').textContent, /12\.34568, -23\.45679 \(±10 m\)/);
+ await select('off');
+ assert.doesNotMatch(s.q('[data-testid="device-context-preview"]').textContent, /Location/);
+ await s.act(async () => s.q('[data-testid="device-context-attach"]').click());
+ await s.act(async () => s.q('[aria-label="Remove device context"]').click());
+ await s.type('Plain'); await s.tap(s.q('[data-testid="new-session-send"]')); await s.release();
+ assert.equal(s.f.calls.find(c => c.path === '/api/prompt').body.text, 'Plain');
 });
