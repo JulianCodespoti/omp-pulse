@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The notification inbox keeps recent alerts on each computer and shares read and dismissed state with its paired devices. Switching back to a computer no longer treats its recent notifications as new.
 
+### Fixed
+
+- Android trusts user-installed CAs alongside system CAs, so a private-CA HTTPS origin such as a LAN server works in the WebView and native HTTP clients.
+
 ## [0.3.1] - 2026-12-04
 
 ### Added
