@@ -237,7 +237,7 @@ honoured. `OMP_BIN` names an external binary. omp's own variables also affect
 | `OMP_PULSE_WS_QUEUE_BYTES` (`OMP_REMOTE_WS_QUEUE_BYTES`) | `1048576` | per-client WebSocket queue byte budget |
 | `OMP_PULSE_CHILD_IDLE_SECS` (`OMP_REMOTE_CHILD_IDLE_SECS`) | `900` | reap a child idle this long |
 | `OMP_PULSE_CHILD_UNWATCHED_SECS` | `60` | reap sooner when there is no running turn, open dialog or visible viewer for this long (`0` disables); idle unwatched children are reclaimed oldest first below 800 MiB of host or Linux cgroup v2 headroom |
-| `OMP_PULSE_CHILD_RECENT_SECS` | `180` | extend the unwatched timeout for one recent coding chat with spare capacity and memory. Defaults to `0` on Android or when the unwatched timeout is explicitly configured. `0` disables the extension. |
+| `OMP_PULSE_CHILD_RECENT_SECS` | `900` | keep the agent of the coding chat you left last ready for this long, so returning to it needs no start-up. Costs one idle omp (about 280 MiB); it is let go early when another chat needs the slot or memory runs low. Defaults to `0` on Android or when the unwatched timeout is explicitly configured. `0` disables the extension. |
 | `OMP_PULSE_CHILD_RSS_MB` (`OMP_REMOTE_CHILD_RSS_MB`) | `700` | recycle a child past this resident + swapped size (MiB) |
 | `OMP_PULSE_CHILD_LEAN_JS` | `true` | start children with JavaScriptCore unlinked-code jettisoning: ~23 MiB less per child, ~50 ms more CPU per turn |
 | `OMP_PULSE_PREWARM_ON_ATTACH` (`OMP_REMOTE_PREWARM_ON_ATTACH`) | `false` | spawn a child as soon as a socket attaches |

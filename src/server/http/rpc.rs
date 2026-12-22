@@ -65,7 +65,6 @@ const ALLOWED_RPC_COMMANDS: &[&str] = &[
     "predict_word",
     "predict_word_feedback",
     "get_subagents",
-    "get_subagent_messages",
     "get_messages",
     "get_messages_page",
     "get_branch_messages",
@@ -268,7 +267,6 @@ fn desktop_rpc_capability(cmd: &str) -> Option<&'static str> {
         | "get_messages"
         | "get_messages_page"
         | "get_subagents"
-        | "get_subagent_messages"
         | "set_subagent_subscription" => Some("session_queries"),
         _ => None,
     }

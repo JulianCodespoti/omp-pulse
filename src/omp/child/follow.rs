@@ -367,6 +367,14 @@ impl ChildManager {
         self.running(chat).is_some()
     }
 
+    /// The transcript omp named for a subagent of this chat. It is not always
+    /// beside the chat's own file: an agent started before omp went on in a
+    /// copy stays beside the original.
+    pub fn subagent_file(&self, chat: &Chat, agent_id: &str) -> Option<String> {
+        let ready = self.running(chat)?;
+        lock_poisoned(&ready.child.retained_agents).file(agent_id)
+    }
+
     /// The file whose agent [`Self::running`] finds, else the chat's own.
     pub fn working_file(&self, chat: &Chat) -> String {
         self.running(chat)

@@ -49,6 +49,9 @@ function byRun(rows) {
 
 const percent = (part, whole) => (whole ? Math.round((part / whole) * 100) : 0);
 
+/** Android's sender asks whether a message is known before it sends it. "Not found" is the usual answer. */
+const LOOKS_FIRST = /\/receipts\//;
+
 /**
  * What counts as a problem. `weight` is how much one occurrence disrupts:
  * 10 breaks trust in what the screen says, 5 stops someone, 2 is noticed.
@@ -73,21 +76,34 @@ const PROBLEMS = [
   { title: "Error in the server's log", weight: 4, find: ({ rows }) => rows.filter((r) => r.k === "log" && r.level === "error"), what: (r) => `${r.at}: ${r.message}` },
   { title: "Warning in the server's log", weight: 1, find: ({ rows }) => rows.filter((r) => r.k === "log" && r.level === "warn"), what: (r) => `${r.at}: ${r.message}` },
   { title: "Problem shown to the reader", weight: 4, find: ({ rows }) => rows.filter((r) => (r.k === "toast" || r.k === "banner") && r.text), what: (r) => r.text },
-  { title: "Request failed", weight: 3, find: ({ rows }) => rows.filter((r) => r.k === "api" && (r.status >= 500 || (r.failed && r.failed !== "cancelled"))), what: (r) => `${r.path}${r.op ? ` ${r.op}` : ""}: ${r.failed ?? r.status}` },
-  { title: "Request refused", weight: 2, find: ({ rows }) => rows.filter((r) => r.k === "http" && r.refused), what: (r) => `${r.route}${r.op ? ` ${r.op}` : ""}: ${r.refused}` },
+  // A chat no laptop omp holds has no roster, and says so with a 503.
+  { title: "Request failed", weight: 3, find: ({ rows }) => rows.filter((r) => r.k === "api" && !(r.path === "/api/agents/roster" && r.status === 503) && (r.status >= 500 || (r.failed && r.failed !== "cancelled"))), what: (r) => `${r.path}${r.op ? ` ${r.op}` : ""}: ${r.failed ?? r.status}` },
+  { title: "Asked the computer the same thing over and over", weight: 2, find: hammered, what: (r) => `${r.route}${r.op ? ` ${r.op}` : ""}, ${r.times} times in a minute`, group: (r) => `${r.route}${r.op ? ` ${r.op}` : ""}` },
+  { title: "Request refused", weight: 2, find: ({ rows }) => rows.filter((r) => r.k === "http" && r.refused && !LOOKS_FIRST.test(r.route)), what: (r) => `${r.route}${r.op ? ` ${r.op}` : ""}: ${r.refused}` },
 
   // Waiting.
   { title: "Chat took over 3 s to show its messages", weight: 5, find: ({ rows }) => rows.filter((r) => r.k === "open.ready" && !r.hadCopy && r.ms > 3_000), what: (r) => `${r.ms} ms via ${r.via}`, group: (r) => `via ${r.via}` },
   { title: "Chat could not be loaded", weight: 7, kind: "open.failed", what: (r) => r.error },
-  { title: "Message not accepted", weight: 8, find: ({ rows }) => rows.filter((r) => r.k === "send" && ["failed", "uncertain", "waiting"].includes(r.stage)), what: (r) => `${r.stage}${r.code ? ` (${r.code})` : ""}` },
-  { title: "Message took over 3 s to be accepted", weight: 5, find: ({ rows }) => rows.filter((r) => r.k === "send" && r.stage !== "saved" && !["failed", "uncertain", "waiting"].includes(r.stage) && r.ms > 3_000), what: (r) => `${r.ms} ms`, group: () => "" },
+  { title: "Message not accepted", weight: 8, find: ({ rows }) => {
+    const taken = reachedAgent(rows);
+    return rows.filter((r) => r.k === "send" && ["failed", "uncertain", "waiting"].includes(r.stage) && !taken.has(r.cmd));
+  }, what: (r) => `${r.stage}${r.code ? ` (${r.code})` : ""}` },
+  { title: "Message took over 3 s to reach the agent", weight: 5, find: ({ rows }) => sends(rows).filter((r) => r.ms > 3_000), what: (r) => `${r.ms} ms`, group: () => "" },
   { title: "Catching up failed", weight: 4, find: ({ rows }) => rows.filter((r) => r.k === "sync" && r.result === "failed"), what: (r) => `${r.why}: ${r.error}` },
   { title: "Connection went silent or never answered", weight: 3, find: ({ rows }) => rows.filter((r) => r.k === "socket" && (r.event === "silent" || r.event === "no answer")), what: (r) => r.event },
   { title: "Phone told to fetch again", weight: 1, kind: "resync", what: (r) => r.why },
 
   // Movement.
-  { title: "Screen jumped by itself", weight: 4, kind: "scroll.jump", what: (r) => `${r.px} px${r.shrank ? ", content shrank" : ""}`, group: (r) => (r.following ? "while following" : "while reading") + (r.shrank ? ", content shrank" : "") },
-  { title: "Content moved without a touch", weight: 3, find: ({ rows }) => rows.filter((r) => r.k === "shift" && !r.afterInput && r.score >= 0.05), what: (r) => r.moved?.map((m) => `${m.el}${m.holds ? ` (holds ${m.holds})` : ""} by ${m.by} px`).join(", "), group: (r) => [r.moved?.[0]?.el, r.moved?.[0]?.holds].filter(Boolean).join(", holding ") },
+  { title: "Text jumped while reading", weight: 6, kind: "scroll.seen", what: (r) => `drawn ${r.px} px from where the finger left it`, group: () => "" },
+  // The next two are where to look, not what was seen: a place put back, and a
+  // shift Chrome reports, can both be over before the frame is drawn.
+  { title: "Reading place corrected again and again", weight: 1, find: placeBursts, what: (r) => `put back ${r.times} times in ${r.ms} ms, by up to ${r.px} px`, group: () => "" },
+  { title: "Opening a chat dropped messages it already showed", weight: 4, find: droppedOnOpening, what: (r) => `${r.before} held, ${r.held} after`, group: () => "" },
+  // While a chat opens the position is still being set, and content replaced
+  // above a view at the end moves the position without moving what is seen.
+  { title: "Position moved while a chat was opening", weight: 1, find: (context) => jumps(context, true), what: (r) => `${r.px} px`, group: () => "" },
+  { title: "Screen jumped by itself", weight: 4, find: (context) => jumps(context, false), what: (r) => `${r.px} px${r.shrank ? ", content shrank" : ""}`, group: (r) => (r.following ? "while following" : "while reading") + (r.shrank ? ", content shrank" : "") },
+  { title: "Layout moved without a touch", weight: 1, find: ({ rows }) => rows.filter((r) => r.k === "shift" && !r.afterInput && r.score >= 0.05), what: (r) => r.moved?.map((m) => `${m.el}${m.holds ? ` (holds ${m.holds})` : ""} by ${m.by} px`).join(", "), group: (r) => [r.moved?.[0]?.el, r.moved?.[0]?.holds].filter(Boolean).join(", holding ") },
   { title: "Screen froze (over 200 ms)", weight: 3, find: ({ rows }) => rows.filter((r) => r.k === "freeze" && r.ms >= 200), what: (r) => `${r.ms} ms, layout ${r.layoutMs ?? "?"} ms, ${r.by?.map((b) => `${b.what ?? b.fn ?? b.at} ${b.ms} ms`).join("; ")}`, group: (r) => r.by?.[0]?.at ?? r.by?.[0]?.what ?? "layout or paint" },
   { title: "Scrolling stuttered", weight: 2, find: ({ rows }) => rows.filter((r) => r.k === "scroll" && r.slow / r.frames > 0.1), what: (r) => `${percent(r.slow, r.frames)}% slow frames, worst ${r.worst} ms, ${r.el}`, group: (r) => r.el },
   { title: "Tap answered late (over 200 ms)", weight: 3, find: ({ rows }) => rows.filter((r) => r.k === "slow.input" && r.ms >= 200), what: (r) => `${r.el}: ${r.ms} ms (waited ${r.waitedMs}, ran ${r.ranMs})`, group: (r) => r.el },
@@ -101,6 +117,75 @@ const PROBLEMS = [
   { title: "Opened the same chat again within 30 s", weight: 3, find: reopened, what: (r) => `after ${Math.round(r.ms / 1000)} s`, group: () => "" },
   { title: "Laptop chat runs an old add-on", weight: 2, find: ({ rows }) => latest(rows.filter((r) => r.k === "link.hello"), (r) => r.pid).filter((r) => !r.current), what: (r) => `omp ${r.omp ?? "unknown"}, process ${r.pid}`, group: () => "" },
 ];
+
+/** When the daemon handed each message to an agent, by command id. The phone's own word for it can come from before that. */
+function reachedAgent(rows) {
+  const taken = new Map();
+  for (const row of rows) if (row.k === "prompt" && ["received", "running", "completed", "forwarded"].includes(row.state) && !taken.has(row.cmd)) taken.set(row.cmd, row.t);
+  return taken;
+}
+
+/** Messages that reached an agent, timed from the tap on Send. */
+function sends(rows) {
+  const taken = reachedAgent(rows);
+  return rows.filter((row) => row.k === "send" && row.stage === "saved" && taken.has(row.cmd)).map((row) => ({ ...row, ms: taken.get(row.cmd) - row.t + row.ms }));
+}
+
+const OPENING_MS = 1_000;
+
+function jumps({ runs }, opening) {
+  return runs.flatMap((run) => {
+    let began = -Infinity;
+    return run.filter((row) => {
+      if (row.k === "open" || row.k === "app.start") began = row.t;
+      return row.k === "scroll.jump" && row.t - began < OPENING_MS === opening;
+    });
+  });
+}
+
+/** One correction is a late image. Several within half a second of each other is a page that cannot decide where it is. */
+function placeBursts({ runs }) {
+  const found = [];
+  for (const run of runs) {
+    let burst = [];
+    const settle = () => {
+      if (burst.length >= 4) found.push({ ...burst[0], times: burst.length, ms: burst.at(-1).t - burst[0].t, px: Math.max(...burst.map((row) => Math.abs(row.px))) });
+      burst = [];
+    };
+    for (const row of run) {
+      if (row.k !== "scroll.fix") continue;
+      if (burst.length && row.t - burst.at(-1).t > 500) settle();
+      burst.push(row);
+    }
+    settle();
+  }
+  return found;
+}
+
+function droppedOnOpening({ runs }) {
+  return runs.flatMap((run) => {
+    let copy = null;
+    return run.flatMap((row) => {
+      if (row.k === "open") copy = null;
+      else if (row.k === "open.copy") copy = row;
+      else if (row.k === "open.ready" && copy?.chat === row.chat && row.held < copy.held) return [{ ...row, before: copy.held }];
+      return [];
+    });
+  });
+}
+
+/** A route asked forty times within one minute for one chat. Images are many files behind one route. */
+function hammered({ rows }) {
+  const minutes = new Map();
+  for (const row of rows) {
+    if (row.k !== "http" || /\/(blob|image)/.test(row.route)) continue;
+    const key = `${Math.floor(row.t / MINUTE)} ${row.chat} ${row.route} ${row.op}`;
+    const seen = minutes.get(key);
+    if (seen) seen.times++;
+    else minutes.set(key, { ...row, times: 1 });
+  }
+  return [...minutes.values()].filter((row) => row.times >= 40);
+}
 
 function latest(rows, key) {
   return [...new Map(rows.map((row) => [key(row), row])).values()];
@@ -204,7 +289,8 @@ export function analyse(rows) {
       ...timings(pick("open.ready"), (r) => `up to date (${r.via}${r.hadCopy ? ", had a copy" : ""})`, (r) => r.ms),
     ],
     "Sending": [
-      ...timings(pick("send"), (r) => (r.stage === "saved" ? "kept on the phone" : `computer said ${r.stage}`), (r) => r.ms),
+      ...timings(sends(rows), () => "reached the agent", (r) => r.ms),
+      ...timings(pick("send"), (r) => (r.stage === "saved" ? "kept on the phone" : `phone heard ${r.stage}`), (r) => r.ms),
       ...timings(pick("send.timing"), (r) => ({ ack: "accepted", text: "first words received", commit: "first words on screen" })[r.stage] ?? r.stage, (r) => r.ms),
     ],
     "Agent": timings(rows.filter((r) => r.k === "omp" && r.event === "message_end"), (r) => `first token, ${r.model ?? "?"}`, (r) => r.ttft),

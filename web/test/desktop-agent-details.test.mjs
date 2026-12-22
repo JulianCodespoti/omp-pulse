@@ -50,7 +50,7 @@ DaemonApi.prototype.getSubagents = async (...args) => {
   if (Array.isArray(rpc)) return { agents: rpc };
   return { agents: [{ id: 'rpc-id', name: 'RPC worker', status: 'running' }] };
 };
-for (const method of ['getSubagentMessages', 'steerSubagent', 'cancelSubagent', 'prompt', 'abort', 'cancelTool']) {
+for (const method of ['steerSubagent', 'cancelSubagent', 'prompt', 'abort', 'cancelTool']) {
   DaemonApi.prototype[method] = async (...args) => { calls.push({ method, args }); return {}; };
 }
 window.setInterval = (fn, ms) => { intervals.set(++timer, { fn, ms }); return timer; };

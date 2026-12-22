@@ -344,11 +344,18 @@ function watchErrors(): Stop {
   const events = new AbortController();
   const note = limited(30);
   const report = (where: string, error: unknown, extra: Fields = {}) => {
-    const stack = error instanceof Error ? error.stack?.split("\n").filter((line) => /^\s*at /.test(line)).slice(0, 6).map((line) => line.trim().slice(0, 160)) : undefined;
+    const stack = error instanceof Error ? error.stack?.split("\n").filter((line) => /^\s*at /.test(line)).slice(0, 6).map((line) => noticeText(line.trim()).slice(0, 160)) : undefined;
     note("error", { where, text: errorText(error), stack, ...extra });
   };
   window.addEventListener("error", (event) => {
-    if (event.error || event.message) report("page", event.error ?? event.message, { at: `${event.filename?.split("/").pop()}:${event.lineno}:${event.colno}` });
+    // Layout that changed inside a resize callback is left for the next frame.
+    // The browser says so as an error; it is a count of layout churn.
+    if (event.message?.startsWith("ResizeObserver loop")) return tally("resizeLoops");
+    if (!event.error && !event.message) return;
+    // Without a script to name, this is the page's own address, and the part
+    // after # is the open chat's file.
+    const script = event.filename?.split("#")[0]!.split("/").pop();
+    report("page", event.error ?? event.message, { at: script ? `${script}:${event.lineno}:${event.colno}` : undefined });
   }, { signal: events.signal });
   window.addEventListener("unhandledrejection", (event) => report("promise", event.reason), { signal: events.signal });
   // React reports what a boundary caught here, and so do libraries.
