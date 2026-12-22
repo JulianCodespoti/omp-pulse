@@ -477,6 +477,7 @@ impl CommandLedger {
                 inner.receipts.insert(id, old);
                 return Err(SubmitError::Persistence(e));
             }
+            note_receipt(&receipt);
             return Ok(Submission::New(receipt));
         }
         inner.receipts.insert(
@@ -491,6 +492,7 @@ impl CommandLedger {
             inner.receipts.remove(command_id);
             return Err(SubmitError::Persistence(e));
         }
+        note_receipt(&receipt);
         Ok(Submission::New(receipt))
     }
 
@@ -537,6 +539,7 @@ impl CommandLedger {
         if matches!(receipt.state, ReceiptState::Uncertain) {
             self.uncertain_wake.notify_one();
         }
+        note_receipt(&receipt);
         Ok(receipt)
     }
 
@@ -728,6 +731,19 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Where a message sent from a phone has got to, under the id the phone gave it.
+fn note_receipt(receipt: &CommandReceipt) {
+    crate::telemetry::record("prompt", || {
+        serde_json::json!({
+            "cmd": receipt.command_id,
+            "chat": crate::telemetry::chat_id(&receipt.session_path),
+            "state": receipt.state.as_str(),
+            "code": receipt.code,
+            "sinceSendMs": receipt.updated_at.saturating_sub(receipt.created_at),
+        })
+    });
 }
 
 #[cfg(test)]

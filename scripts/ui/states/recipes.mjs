@@ -2304,8 +2304,9 @@ export const RECIPES = [
     run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-performance']"); await ui.el("[data-testid='performance-settings']"); }
   },
   {
-    id: "settings-performance-report", group: "Settings pages", title: "Performance: a local recording",
-    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-performance']"); await ui.click("[data-testid='capture-start']"); await ui.click("[data-testid='capture-stop']"); await ui.el("[data-testid='capture-copy']"); }
+    id: "settings-recording", group: "Settings pages", title: "Diagnostics: recording on",
+    setup: { stubs: [{ method: "GET", path: "/api/telemetry", body: { ok: true, telemetry: { enabled: true, bytes: 12_900_000, limitBytes: 209_715_200, since: now - 9 * 86_400_000 } } }] },
+    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-diagnostics']"); await ui.el("[data-testid='recording'] [data-testid='recording-delete']"); }
   },
   {
     id: "settings-omp", group: "Settings pages", title: "Settings › omp settings",

@@ -125,6 +125,7 @@ The state directory holds:
 | `daemon.json` | written while the daemon runs, so `doctor` and `pair` can find it whatever flags it was started with |
 | `commands.json`, `command-receipts/` | the command ledger and archived delivery receipts |
 | `turns-in-flight.json` | turns running when the daemon stopped, so the phone can say they were interrupted |
+| `telemetry.json`, `telemetry/` | whether **Record how Pulse behaves** is on, and what it recorded (at most 200 MB, 30 days) |
 | `child-extension/`, `queue-recovery/` | the child extension the daemon's omp children load, and the withdrawn-queue recovery journal |
 | `logs/` | service logs |
 | `catalogues/`, `exports/`, `omp-child-settings.yml`, `doctor-version.json` | caches and scratch files the daemon regenerates |

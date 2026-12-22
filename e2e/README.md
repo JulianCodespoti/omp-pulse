@@ -214,6 +214,7 @@ says what it proves and why; exit code is the number of failures.
 | `verify-plugin-slots.mjs` | browser | plugin slots and tap rules: review facts, options, row chips, conversation menus, composer actions, tool and message cards, host action refusals | no |
 | `verify-plugins.mjs` | browser | plugins: review and enable, drawer and page slots, sandbox isolation probes, runaway and changed plugins | no |
 | `verify-queue.mjs` | browser | queued follow-ups show as removable chips | yes |
+| `verify-recording.mjs` | browser | the opt-in recording: off until asked, both sides arrive, no message text in it, the report reads it, off and delete work | no |
 | `verify-reliability-transitions.mjs` | browser | cross-layer reliability transitions | yes |
 | `verify-resync-turn.mjs` | browser | a turn whose end frames were dropped still ends on screen | yes |
 | `verify-send.mjs` | browser | the primary journey: create a session, send, get a reply | yes |

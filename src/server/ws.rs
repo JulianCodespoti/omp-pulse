@@ -952,8 +952,7 @@ impl WsHub {
                 .collapsed
                 .fetch_add(out.superseded, Ordering::Relaxed);
             if out.resynced {
-                self.counters.resyncs.fetch_add(1, Ordering::Relaxed);
-                metrics::inc("ws_resync");
+                self.note_resync(session_path, "queue full");
             }
             self.counters
                 .queue_peak
@@ -980,6 +979,18 @@ impl WsHub {
         );
     }
 
+    /// Every resync order goes through here: a client that gets one refetches
+    /// history, so how often and why is the first question about a chat that
+    /// falls behind.
+    fn note_resync(&self, session: &str, why: &str) {
+        self.counters.resyncs.fetch_add(1, Ordering::Relaxed);
+        metrics::inc("ws_resync");
+        crate::telemetry::record(
+            "resync",
+            || serde_json::json!({ "chat": crate::telemetry::chat_id(session), "why": why }),
+        );
+    }
+
     /// Force every attached client to resynchronise.
     ///
     /// INVARIANT: `broadcast::Lagged` means `n` events are gone forever.
@@ -1003,8 +1014,7 @@ impl WsHub {
         };
         for q in targets {
             q.force_resync(reason);
-            self.counters.resyncs.fetch_add(1, Ordering::Relaxed);
-            metrics::inc("ws_resync");
+            self.note_resync("every chat", reason);
             self.counters.queue_peak.fetch_max(1, Ordering::Relaxed);
         }
     }
@@ -1050,8 +1060,7 @@ impl WsHub {
         };
         // Outside the hub lock, like every other wake.
         if let Some(len) = owed.and_then(|queue| queue.request_resync("hidden")) {
-            self.counters.resyncs.fetch_add(1, Ordering::Relaxed);
-            metrics::inc("ws_resync");
+            self.note_resync(&session, "shown again");
             self.counters
                 .queue_peak
                 .fetch_max(len as u64, Ordering::Relaxed);
@@ -1127,8 +1136,7 @@ impl WsHub {
         // Outside the hub lock, like every other wake.
         for queue in full {
             if queue.resync_if_full() {
-                self.counters.resyncs.fetch_add(1, Ordering::Relaxed);
-                metrics::inc("ws_resync");
+                self.note_resync(session_path, "queue full, tail skipped");
             }
         }
         false
@@ -1164,8 +1172,7 @@ impl WsHub {
         };
         for queue in visible {
             if let Some(len) = queue.request_resync("hidden") {
-                self.counters.resyncs.fetch_add(1, Ordering::Relaxed);
-                metrics::inc("ws_resync");
+                self.note_resync(session_path, "tail skipped");
                 self.counters
                     .queue_peak
                     .fetch_max(len as u64, Ordering::Relaxed);

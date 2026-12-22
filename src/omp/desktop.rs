@@ -66,9 +66,9 @@ pub use install::{
     EXTENSION_SOURCE, MANAGED_MARKER, extension_status, install_extension, refresh_extension,
 };
 pub use rpc::call;
-pub(crate) use rpc::{CallError, send_prompt};
 #[cfg(test)]
 pub(crate) use rpc::method_capability;
+pub(crate) use rpc::{CallError, send_prompt};
 
 /// The link protocol this daemon speaks. The extension states its own in the
 /// hello; an older or newer one is refused with the command that fixes it,
@@ -107,6 +107,13 @@ pub(crate) struct Hello {
     /// The owner's subagents, as `live_agents` rows.
     #[serde(default)]
     agents: Value,
+    /// Which build of the extension this omp loaded, and which omp it is. An
+    /// omp keeps the extension it started with, so after an update the phone
+    /// can be talking to old code; owners from before these fields say nothing.
+    #[serde(default)]
+    extension: Option<String>,
+    #[serde(default)]
+    omp: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -846,6 +853,16 @@ pub(crate) fn bind(
         .ok()
         .and_then(|p| p.to_str().map(str::to_owned))
         .unwrap_or(hello.session_path);
+    crate::telemetry::record("link.hello", || {
+        let current = install::extension_id(&state.cfg.state_dir);
+        json!({
+            "chat": crate::telemetry::chat_id(&session),
+            "pid": pid,
+            "omp": hello.omp,
+            "extension": hello.extension,
+            "current": hello.extension.is_some() && hello.extension == current,
+        })
+    });
     let run = if hello.awaiting_async_work {
         RunState::AwaitingWork
     } else if hello.is_streaming {

@@ -48,6 +48,7 @@ mod teardown;
 use admission::*;
 use gate::*;
 use monitor::*;
+pub(crate) use reap::mem_mb;
 use reap::*;
 pub use rpc::DispatchError;
 use rpc::*;

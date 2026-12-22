@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import { navigate } from "./navigate";
+import { track } from "../../platform/telemetry";
 
 // Spatial navigation state: the workspace drawer over the chat (null is
 // closed, a tab is open on that page), the session switcher drawer (the sole
@@ -79,6 +80,14 @@ function set(patch: Partial<PanelsState>): void {
     return;
   }
   state = next;
+  track("view", () => ({
+    screen: state.pluginPage !== null ? `plugin ${state.pluginPage}`
+      : state.settings ? `settings ${state.settingsRequest?.page ?? "root"}`
+        : state.projects ? "projects"
+          : state.switcher ? "chats"
+            : state.workspace ? `workspace ${state.workspace}`
+              : activeSession !== null ? "chat" : "home",
+  }));
   for (const listener of listeners) listener();
 }
 

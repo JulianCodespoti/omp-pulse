@@ -32,8 +32,14 @@ use omp_pulse::sessions::watcher::Watcher;
 use omp_pulse::types::{ChildEvent, CliOverrides, Config, SharedConfig, WatchEvent};
 
 fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    tracing_subscriber::fmt().with_env_filter(filter).init();
+    use tracing_subscriber::Layer as _;
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
+    let journal = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::registry()
+        .with(tracing_subscriber::fmt::layer().with_filter(journal))
+        .with(omp_pulse::telemetry::log_layer())
+        .init();
 }
 
 /// Runtime workers: `OMP_PULSE_WORKER_THREADS`, else at most 2. The default
@@ -529,6 +535,10 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     init_tracing();
     std::panic::set_hook(Box::new(|info| {
         eprintln!("panic: {info}");
+        omp_pulse::telemetry::record(
+            "panic",
+            || serde_json::json!({ "at": info.location().map(ToString::to_string) }),
+        );
     }));
 
     let overrides = args.overrides();
@@ -536,6 +546,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         Ok(cfg) => Arc::new(cfg),
         Err(e) => return Err(format!("config error: {e}")),
     };
+    omp_pulse::telemetry::init(&cfg.state_dir);
     // Developer override: serve the web app from a live directory instead of
     // the embedded copy (http.rs reads through `assets::read`, which consults
     // this), so UI iteration needs no rebuild.
@@ -703,6 +714,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     let app = omp_pulse::server::http::router(Arc::clone(&state));
     omp_pulse::server::http::spawn_export_sweeper(&cfg.state_dir);
     omp_pulse::server::http::spawn_admin_warmup(Arc::clone(&state));
+    omp_pulse::server::http::spawn_telemetry_sampler(Arc::clone(&state));
 
     tokio::spawn(supervise_router(
         Arc::clone(&children),
@@ -833,6 +845,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     omp_pulse::omp::desktop::clear_endpoint(&cfg.state_dir);
     paths::clear_runtime(&cfg.paths);
     info!("omp-pulse stopped");
+    omp_pulse::telemetry::flush();
     Ok(())
 }
 
@@ -1119,6 +1132,15 @@ fn handle_child_event(
                 }
                 return;
             };
+            omp_pulse::telemetry::omp_event(
+                &session,
+                match source.identity.kind {
+                    omp_pulse::authority::session_state::SourceKind::Desktop => "laptop",
+                    omp_pulse::authority::session_state::SourceKind::Child => "pulse",
+                },
+                hub.client_count(&session),
+                &event,
+            );
             let lost = event.get("bridgeLost").and_then(serde_json::Value::as_bool) == Some(true);
             if lost {
                 if event
@@ -1488,6 +1510,15 @@ fn handle_watch_event(
             // audience policy in `cmd_serve`), and per-client queues are byte-capped.
             // `Value::Array` moves the batch into the frame; `json!(entries)`
             // deep-cloned every entry (tool outputs included) just to print it.
+            omp_pulse::telemetry::record("tail", || {
+                serde_json::json!({
+                    "chat": omp_pulse::telemetry::chat_id(&session),
+                    "from": from,
+                    "to": to,
+                    "entries": entries.len(),
+                    "viewers": hub.client_count(&session),
+                })
+            });
             let frame = Arc::<str>::from(format!(
                 r#"{{"type":"entries","from":{from},"to":{to},"entries":{}}}"#,
                 serde_json::Value::Array(entries)

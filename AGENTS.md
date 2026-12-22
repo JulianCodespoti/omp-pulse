@@ -222,6 +222,15 @@ cargo check --target x86_64-pc-windows-gnu --all-targets
   `scripts/release/set-repo.sh <owner> [name]`.
 - User-facing strings: British/neutral English, no emoji.
 
+## Deciding what to fix
+
+When someone reports that Pulse misbehaved, or asks what to improve, read the
+recording before the code: `node scripts/telemetry/report.mjs` ranks what went
+wrong on their devices, and `--around <time>` shows the phone's and the daemon's
+side of one moment in order. It is opt-in, so it may be empty. A feature that can
+fail without anyone noticing should add a row for it. Rows, limits and what must
+never be recorded: [docs/internals/telemetry.md](docs/internals/telemetry.md).
+
 ## Commands with real side effects
 
 - `omp-pulse push-test` sends real notifications to subscribed devices.

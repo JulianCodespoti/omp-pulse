@@ -20,6 +20,7 @@ import { acknowledgeNativeSave, usesNativeOutbox } from "./native-outbox";
 import { startVisibleInterval } from "./visible-interval";
 import { noteLive } from "../platform/data-meter";
 import { getPerformance, subscribePerformance } from "../platform/performance";
+import { noticeText, setTelemetry, setTelemetryChat, setTelemetryStore, tally, track, type Fields } from "../platform/telemetry";
 import { deliveryFailed } from "./receipt-outcome";
 import {
   createUserMessage,
@@ -367,6 +368,7 @@ interface OpeningHistoryPage {
   pageApplied: boolean;
   bundleSeen: boolean;
   fallbackStarted: boolean;
+  startedAt: number;
   settled: boolean;
   warmTimer: number | null;
   fallbackTimer: number | null;
@@ -837,6 +839,7 @@ export class OmpSessionController {
     baseUrl = window.location.origin,
   ) {
     this.store = store;
+    setTelemetryStore(store);
     this.token = token;
     this.baseUrl = baseUrl.replace(/\/$/, "");
     setLinkOrigin(this.baseUrl);
@@ -1813,6 +1816,7 @@ export class OmpSessionController {
                 ? obj.minClientProtocolVersion
                 : undefined;
             this.heartbeatAt = Date.now();
+            setTelemetry(obj.telemetry === true);
             this.checkHeartbeatVersion(release, protocol, minimum);
           } else if (obj && obj.type === "activity" && typeof obj.path === "string") {
             this.applyActivity(obj.path, obj.now, obj.at, obj.sessionState);
@@ -1899,6 +1903,8 @@ export class OmpSessionController {
     this.closeSocket();
     this.cancelStreamFlush();
     this.activeSession = path;
+    setTelemetryChat(path);
+    track("open");
     void this.maintainLocalPendingSends();
     // A fresh window opens at the live edge; the scroller reports again on mount.
     this.atBottom = true;
@@ -1986,6 +1992,7 @@ export class OmpSessionController {
       pageApplied: false,
       bundleSeen: false,
       fallbackStarted: false,
+      startedAt: performance.now(),
       settled: false,
       warmTimer: null,
       fallbackTimer: null,
@@ -2004,6 +2011,7 @@ export class OmpSessionController {
       if (cached.contextBoundary !== undefined) this.store.getState().setContextBoundary(cached.contextBoundary);
       this.store.getState().setHistory(cached.messages);
       this.store.getState().setOpening(false);
+      track("open.copy", { ms: Math.round(performance.now() - opening.startedAt), held: cached.messages.length, savedMs: Date.now() - cached.savedAt });
       opening.painted.source = "cache";
       opening.painted.key = tailKey(cached.messages);
       opening.painted.historyCursor = cached.historyCursor;
@@ -2119,6 +2127,14 @@ export class OmpSessionController {
     void this.reconcileReceipts(opening.path);
     void this.flushQueue();
     this.finishOpeningHistoryPage(opening);
+    track("open.ready", () => ({
+      via: opening.bundleSeen ? "socket" : "http",
+      ms: Math.round(performance.now() - opening.startedAt),
+      hadCopy: alreadyPainted !== undefined,
+      // Set against `held`: a page full of messages that shows none looks like a new chat.
+      messages: page.entries?.filter((entry) => entry.type === "message").length,
+      held: this.store.getState().messages.length,
+    }));
     // A resync/restore can arrive before this older initial snapshot. Defer
     // until the bundle's remaining state/cursors have also been applied.
     void Promise.resolve().then(() => {
@@ -2208,6 +2224,7 @@ export class OmpSessionController {
         this.finishOpeningHistoryPage(opening);
         return;
       }
+      track("open.failed", { ms: Math.round(performance.now() - opening.startedAt), hadCopy: !!cached?.messages.length, error: noticeText(this.errorMessage(error, "")) });
       if (cached && cached.messages.length > 0) {
         if (opening.painted.source === "none") {
           if (cached.contextBoundary !== undefined) this.store.getState().setContextBoundary(cached.contextBoundary);
@@ -2256,6 +2273,8 @@ export class OmpSessionController {
     reportChatSocket("none");
     this.cancelStreamFlush();
     this.activeSession = null;
+    track("close");
+    setTelemetryChat(null);
     this.atBottom = true;
     this.responseChain = null;
     this.streamText = "";
@@ -2331,10 +2350,14 @@ export class OmpSessionController {
       this.promptTiming.reset();
       const state = this.store.getState();
       if (!delivery && !state.agentWorking && !state.streamingMessage && entry.state === "saved" &&
-          document.visibilityState === "visible" && !trimmed.startsWith("/")) {
+        document.visibilityState === "visible" && !trimmed.startsWith("/")) {
         this.promptTiming.start(entry.commandId, started);
       }
     }
+    track("send", {
+      cmd: entry.commandId, stage: "saved", ms: Math.round(performance.now() - started),
+      chars: trimmed.length, images: images.length, delivery, working: this.store.getState().agentWorking,
+    });
     const savedAt = entry.createdAt;
     const savedReceipt: CommandReceipt = {
       commandId: entry.commandId,
@@ -2364,6 +2387,10 @@ export class OmpSessionController {
     } else acknowledgeNativeSave(entry, namespace);
     await this.flushQueue();
     const delivered = await getQueued(entry.commandId, namespace);
+    track("send", {
+      cmd: entry.commandId, stage: delivered?.receipt?.state ?? "waiting", code: delivered?.receipt?.code,
+      ms: Math.round(performance.now() - started),
+    });
     if (!delivered?.receipt) {
       this.promptTiming.receipt(entry.commandId, false);
       return savedReceipt;
@@ -3287,6 +3314,7 @@ export class OmpSessionController {
     if (!sessionPath || st.evictedBottom === 0) return false;
     const gen = this.generation;
     const epoch = ++this.earlierEpoch;
+    track("history", { read: "latest" });
     try {
       const page = await this.fetchHistory(sessionPath, {
         limit: HISTORY_PAGE,
@@ -3319,6 +3347,7 @@ export class OmpSessionController {
     const gen = this.generation;
     const epoch = this.earlierEpoch;
     this.laterInFlight = true;
+    track("history", { read: "later", dropped: start.evictedBottom });
     try {
       const page = await this.fetchHistory(sessionPath, { after: cursor });
       if (!this.isCurrent(gen, sessionPath) || epoch !== this.earlierEpoch) return false;
@@ -3382,6 +3411,7 @@ export class OmpSessionController {
     const gen = this.generation;
     const epoch = ++this.earlierEpoch;
     const resyncVersion = this.resyncVersion;
+    track("history", { read: "branch" });
     const modelBefore = this.store.getState().sessionModel;
     try {
       const page = await this.fetchHistory(sessionPath, { limit: HISTORY_PAGE });
@@ -3439,16 +3469,21 @@ export class OmpSessionController {
       this.resyncPending = true;
       this.resyncVersion++;
     }
-    if (document.visibilityState === "hidden") return false;
+    if (document.visibilityState === "hidden") {
+      track("sync", { why: reason, skipped: "hidden" });
+      return false;
+    }
     if (this.catchUpInFlight) {
       // The running fetch may predate what this frame reports: run once more
       // when it lands. A resync outranks a poll.
       if (owes && this.catchUpOwed !== "resync") this.catchUpOwed = owes;
+      track("sync", { why: reason, skipped: "one running" });
       return false;
     }
     const opening = this.openingHistory;
     if (opening && opening.generation === this.generation && !opening.pageApplied) {
       if (owes && this.catchUpOwed !== "resync") this.catchUpOwed = owes;
+      track("sync", { why: reason, skipped: "still opening" });
       // Retry and Reload are the reader asking for the page that never came;
       // its one automatic read has already failed.
       if (reason === "manual") {
@@ -3470,6 +3505,7 @@ export class OmpSessionController {
         }, cooldown);
         this.catchUpTimer = timer;
       }
+      track("sync", { why: reason, skipped: "too soon", retry: owes !== null });
       return false;
     }
     // Cancel scheduling, not the recovery debt. Only a successful page can
@@ -3483,8 +3519,11 @@ export class OmpSessionController {
     const epoch = this.earlierEpoch;
     this.lastCatchUpAt = now;
     this.catchUpInFlight = true;
+    const began = performance.now();
+    const note: Fields = { why: reason, result: "superseded" };
     try {
       const offset = this.store.getState().endOffset;
+      note.after = offset;
       const feedbackSequence = this.feedbackIngressSequence;
       const feedbackReset = this.feedbackResetSequence;
       const feedbackBefore = this.store.getState().extensionFeedback;
@@ -3503,7 +3542,11 @@ export class OmpSessionController {
       const entries = [...(page.entries ?? [])];
       for (let pages = 1; page.more; pages++) {
         const reached = normalizeOffset(page.endOffset);
-        if (pages === CATCH_UP_PAGES || reached === null) return await this.reloadBranch();
+        note.pages = pages + 1;
+        if (pages === CATCH_UP_PAGES || reached === null) {
+          note.result = "reloaded";
+          return await this.reloadBranch();
+        }
         page = await this.fetchHistory(sessionPath, { after: reached, feedback: true });
         if (!this.isCurrent(gen, sessionPath) || epoch !== this.earlierEpoch) return false;
         entries.push(...(page.entries ?? []));
@@ -3553,7 +3596,10 @@ export class OmpSessionController {
       this.adoptHistoryConfiguration(page);
       // Diverted to a fresh seed, which moves the cursor and settles this debt
       // when it lands. Claiming the gap was read hid it for good if it failed.
-      if (!this.mergeHistory(entries, false, page.sessionModel !== undefined)) return false;
+      if (!this.mergeHistory(entries, false, page.sessionModel !== undefined)) {
+        note.result = "reloaded";
+        return false;
+      }
       // A `resync` lands here, and it discarded the turn's `agent_end` and
       // idle `activity` frames along with everything else queued: without the
       // `fetchHistory` reconciles the page snapshot at request-generation time;
@@ -3575,9 +3621,14 @@ export class OmpSessionController {
       if (entries.length > 0 || offset === 0) {
         this.persistCurrentTail(sessionPath);
       }
+      note.result = "done";
+      note.entries = entries.length;
+      note.end = end;
       return true;
     } catch (error) {
       if (!this.isCurrent(gen, sessionPath)) return false;
+      note.result = "failed";
+      note.error = noticeText(this.errorMessage(error, ""));
       const ejected = this.recordFailure();
       if (ejected) return false;
       this.store
@@ -3603,6 +3654,8 @@ export class OmpSessionController {
       }
       return false;
     } finally {
+      note.ms = Math.round(performance.now() - began);
+      track("sync", note);
       if (this.isCurrent(gen, sessionPath)) {
         this.catchUpInFlight = false;
         const owed = this.catchUpOwed;
@@ -3983,6 +4036,7 @@ export class OmpSessionController {
     if (this.socket?.readyState === WebSocket.CONNECTING && !forceReconnect) return;
     if (this.socket?.readyState === WebSocket.OPEN && !forceReconnect) return;
     if (this.socket) {
+      track("socket", { event: "replaced", forced: forceReconnect, state: this.socket.readyState, silentMs: Date.now() - this.lastFrameAt });
       this.closeSocket();
       this.store.getState().setConnection("reconnecting");
     }
@@ -4030,6 +4084,8 @@ export class OmpSessionController {
       url.searchParams.set("limit", String(FIRST_HISTORY_PAGE));
 
     const socket = new WebSocket(url);
+    const dialled = performance.now();
+    track("socket", { event: "dial", attempt: this.reconnectAttempt, lean });
     socket.binaryType = "arraybuffer";
     this.socket = socket;
     // A handshake gets its own liveness window, even before onopen. Pending
@@ -4046,6 +4102,7 @@ export class OmpSessionController {
         this.handshakeTimer = null;
       }
       if (!this.isCurrent(generation, path) || this.socket !== socket) return;
+      track("socket", { event: "open", ms: Math.round(performance.now() - dialled) });
       this.reconnectAttempt = 0;
       this.lastFrameAt = Date.now();
       this.startLivenessProbe();
@@ -4097,12 +4154,16 @@ export class OmpSessionController {
         this.store.getState().setConnection("reconnecting");
       }
     };
-    const handleClose = () => {
+    const handleClose = (event?: CloseEvent) => {
       if (this.handshakeTimer !== null) {
         window.clearTimeout(this.handshakeTimer);
         this.handshakeTimer = null;
       }
       if (!this.isCurrent(generation, path) || this.socket !== socket) return;
+      track("socket", {
+        event: event ? "closed" : "no answer", code: event?.code, clean: event?.wasClean,
+        ms: Math.round(performance.now() - dialled), silentMs: Date.now() - this.lastFrameAt,
+      });
       this.socket = null;
       reportChatSocket("down");
       void probeLink();
@@ -4175,18 +4236,21 @@ export class OmpSessionController {
   }
 
   private handleFrame(frame: OmpFrame, generation: number, path: string): void {
+    tally(frame.type);
     if (frame.sessionState !== undefined) {
       const incoming = parseSessionAuthority(frame.sessionState);
-      if (!incoming) return;
+      if (!incoming) return tally(`${frame.type} refused: no owner`);
       this.reconcileSessionState(path, frame);
       const current = this.store.getState().sessionAuthorities[path];
-      if (!current || current.daemonInstanceId !== incoming.daemonInstanceId || current.bindingEpoch !== incoming.bindingEpoch) return;
+      if (!current || current.daemonInstanceId !== incoming.daemonInstanceId || current.bindingEpoch !== incoming.bindingEpoch)
+        return tally(`${frame.type} refused: other owner`);
       // A stale snapshot can carry valid-looking owner events (including starts
       // and tool updates), so fence every side effect, not just terminal commits.
-      if (incoming.revision < current.revision) return;
+      if (incoming.revision < current.revision) return tally(`${frame.type} refused: older`);
     }
     switch (frame.type) {
       case "bundle": {
+        setTelemetry(frame.telemetry === true);
         const opening = this.openingHistory;
         const firstBundle =
           opening !== null &&
@@ -4270,11 +4334,13 @@ export class OmpSessionController {
         // chat opened with, it made every return re-read the whole session
         // since. Beyond a gap they must not, or the gap is never read.
         const held = this.store.getState().endOffset;
+        if (frame.from > held) track("gap", { end: held, from: frame.from, to: frame.to });
         if (frame.from <= held && frame.to > held) this.store.getState().setEndOffset(frame.to);
         this.persistCurrentTail(path);
         return;
       }
       case "resync":
+        track("told", { to: "resync", reason: frame.reason });
         this.resyncRetryUsed = false;
         this.runningAgentCount.invalidate();
         this.lastCatchUpAt = 0;
@@ -4285,6 +4351,7 @@ export class OmpSessionController {
         this.store.getState().setCompacting(null);
         return;
       case "poll":
+        track("told", { to: "poll" });
         this.resyncRetryUsed = false;
         void this.catchUp("poll");
         return;
@@ -4342,6 +4409,7 @@ export class OmpSessionController {
             ? raw.minClientProtocolVersion
             : undefined;
         this.heartbeatAt = Date.now();
+        setTelemetry(raw.telemetry === true);
         this.checkHeartbeatVersion(served, protocol, minimum);
         return;
       }
@@ -5125,6 +5193,7 @@ export class OmpSessionController {
       if (!this.activeSession) return;
       if (Date.now() - this.lastFrameAt < STALE_SOCKET_MS) return;
       if (!this.socket || this.socket.readyState > WebSocket.OPEN) return;
+      track("socket", { event: "silent", silentMs: Date.now() - this.lastFrameAt });
       void probeLink();
       this.closeSocket();
       this.store.getState().setConnection("reconnecting");

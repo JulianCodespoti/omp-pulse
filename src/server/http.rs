@@ -60,6 +60,7 @@ mod saved_image;
 mod search;
 mod socket;
 mod status;
+mod telemetry;
 
 use auth::*;
 use control::*;
@@ -80,9 +81,11 @@ use saved_image::*;
 use search::*;
 use socket::*;
 use status::*;
+use telemetry::*;
 
 pub use bootstrap::spawn_admin_warmup;
 pub use export::spawn_export_sweeper;
+pub use telemetry::spawn_telemetry_sampler;
 
 const MAX_PROMPT_IMAGES: usize = 8;
 const MAX_IMAGE_BASE64_CHARS: usize = 5 * 1024 * 1024;
@@ -293,11 +296,20 @@ fn ok(v: Value) -> Response {
 /// Error bodies default to HTTP 200 with `ok:false` (mirrors server.ts,
 /// which only uses non-200 statuses for auth/validation failures).
 fn err(message: &str) -> Response {
-    ok(json!({ "ok": false, "error": message }))
+    let mut response = ok(json!({ "ok": false, "error": message }));
+    // The status says 200, so the recording could not tell it from a success.
+    response
+        .extensions_mut()
+        .insert(Refused(message.to_string()));
+    response
 }
 
 fn err_status(status: StatusCode, message: &str) -> Response {
-    json_response(status, json!({ "ok": false, "error": message }))
+    let mut response = json_response(status, json!({ "ok": false, "error": message }));
+    response
+        .extensions_mut()
+        .insert(Refused(message.to_string()));
+    response
 }
 
 /// A child-manager error as a response. The pool-full refusal is a 503 with
@@ -780,8 +792,20 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/preview/ports", get(preview::preview_ports))
         .route("/preview/session", post(preview::preview_create_session))
         .route("/preview/file", post(preview::preview_create_file_session))
+        .route(
+            "/telemetry",
+            get(get_telemetry)
+                .post(set_telemetry)
+                .delete(delete_telemetry),
+        )
+        .route(
+            "/telemetry/rows",
+            post(upload_telemetry).layer(DefaultBodyLimit::max(MAX_BATCH_BODY)),
+        )
         .route("/blob/{hash}", get(blob))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
+        // Outside authentication, so a refused device is recorded too.
+        .route_layer(middleware::from_fn(observe_request))
         // Compress every /api/* response (measured: session listing 0.128x,
         // history page 0.0151x — docs/internals/performance.md F3). The layer sits on the api
         // router only, so the WS upgrade routes below never see it — a
