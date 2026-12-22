@@ -89,6 +89,14 @@ test('hidden tick waits; visible resume expires locally even offline',async t=>{
  assert.equal(f.calls.filter(c=>c.method==='POST').length,0);
 });
 
+test('back in the app, the computer is asked at once how messages in chats that are not open stand', async t => {
+ const { w, f, settle } = await fixture(t); await f.seed(); await f.queue.update('recover', { state: 'received' }, f.namespace);
+ f.store.setState({ sessionPath: '/synthetic/idle-chat' });
+ const show = value => { Object.defineProperty(w.document, 'visibilityState', { value, configurable: true }); w.document.dispatchEvent(new w.Event('visibilitychange')) };
+ show('hidden'); await settle(); f.calls.length = 0; show('visible'); await settle();
+ assert.equal(f.calls.filter(({ path }) => path.startsWith('/api/receipts/recover?')).length, 1);
+});
+
 for(const [label,change] of [
  ['renewed lease',r=>({...r,updatedAt:r.updatedAt+120000})],
  ['replacement token',r=>({...r,intentToken:'replacement-incarnation'})],
@@ -176,6 +184,8 @@ test('update recovery targets the pending conversation instead of an unrelated o
  const blocked=f.controller.getUpdateSafety();
  assert.equal(blocked.pendingWork,true);
  assert.equal(blocked.pendingSessionPath,'/synthetic/raw-alias');
+ await f.queue.update('recover', { state: 'received' }, f.namespace);
+ assert.equal(f.controller.getUpdateSafety().pendingWork, false, 'the computer has it: a reload loses nothing');
  await f.controller.clearOutbox();
  assert.equal(f.controller.getUpdateSafety().pendingWork,false);
  assert.equal(f.controller.getUpdateSafety().pendingSessionPath,null);

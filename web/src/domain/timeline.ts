@@ -83,6 +83,11 @@ export function clearTimelineMarkers(): void {
   _markers = [];
 }
 
+/** The markers from `since` on, to keep with a saved copy of the chat. */
+export function timelineMarkers(since: number): TimelineMarkerInput[] {
+  return _markers.filter(({ at }) => at >= since);
+}
+
 
 /**
  * Pure, allocation-light day-label formatter. Receives the pre-computed

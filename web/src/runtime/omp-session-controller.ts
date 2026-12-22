@@ -40,7 +40,7 @@ import {
   withAgents,
   type UiMessage,
 } from "../domain/messages";
-import { addTimelineMarkers, clearTimelineMarkers } from "../domain/timeline";
+import { addTimelineMarkers, clearTimelineMarkers, timelineMarkers } from "../domain/timeline";
 import { fetchWithDeadline, readJsonResponse, readRequestSignal } from "./request";
 import { consumeReceiptAbsenceBody } from "./receipt-absence-body";
 import {
@@ -788,6 +788,8 @@ export class OmpSessionController {
     this.syncOffline();
     this.flushHiddenStreamNow();
     void this.flushQueue();
+    // Turns of other chats can have ended since. On Android the line above asks.
+    if (!usesNativeOutbox()) void this.reconcileReceipts();
     void this.refreshSessions();
 
     const stale =
@@ -941,7 +943,8 @@ export class OmpSessionController {
     };
   }
   getUpdateSafety(): UpdateSafetyStatus {
-    const pendingSessionPath = pendingAll(this.queueNamespace)[0]?.sessionPath ?? null;
+    // What the computer has runs there, and its receipt is found again after a reload.
+    const pendingSessionPath = pendingAll(this.queueNamespace).find(isPendingIntent)?.sessionPath ?? null;
     return {
       loadedReleaseId: LOADED_RELEASE_ID,
       serverReleaseId: this.serverReleaseId,
@@ -2064,6 +2067,7 @@ export class OmpSessionController {
     const state = this.store.getState();
     if (cached.contextBoundary !== undefined) state.setContextBoundary(cached.contextBoundary);
     state.apply({ type: "page", page });
+    this.addMarkers(cached.place?.markers ?? []);
     state.setOpening(false, true);
     track("open.copy", { ms: Math.round(performance.now() - opening.startedAt), held: cached.messages.length, savedMs: Date.now() - cached.savedAt });
     opening.painted = true;
@@ -3618,7 +3622,9 @@ export class OmpSessionController {
 
   private persistCurrentTail(sessionPath: string): void {
     const tail = tailOf(this.transcript);
-    if (tail) void saveTail(sessionPath, tail.messages, this.cacheNamespace, this.store.getState().contextBoundary, tail.place);
+    if (!tail) return;
+    const markers = timelineMarkers(tail.messages[0]?.createdAt?.getTime() ?? 0);
+    void saveTail(sessionPath, tail.messages, this.cacheNamespace, this.store.getState().contextBoundary, markers.length > 0 ? { ...tail.place, markers } : tail.place);
   }
 
   // Model usage isn't a chat message. Resolve it only at the active end,
@@ -3649,8 +3655,17 @@ export class OmpSessionController {
   private takeTail(page: OmpHistoryPage, alone = false): boolean {
     this.earlierPrefetch = null;
     this.adoptHistoryConfiguration(page);
-    return this.takePage(page.entries ?? [], { from: normalizeOffset(page.nextBefore), to: normalizeOffset(page.endOffset) ?? 0 },
+    const { lines, to } = this.transcript, from = normalizeOffset(page.nextBefore);
+    // Nobody has read the lines between, and one of them can have turned plan mode on or off.
+    const isPlanUnknown = alone && lines.length > 0 && from !== null && from > to;
+    if (isPlanUnknown) {
+      this.planEntryAt = 0;
+      this.planFromReply = false;
+    }
+    const joined = this.takePage(page.entries ?? [], { from, to: normalizeOffset(page.endOffset) ?? 0 },
       { tail: true, alone, configured: page.sessionModel !== undefined });
+    if (isPlanUnknown && this.activeSession && this.store.getState().planMode === null) void this.seedQueuedMessages(this.generation, this.activeSession);
+    return joined;
   }
 
   /**

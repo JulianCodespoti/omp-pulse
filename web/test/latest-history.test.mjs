@@ -20,7 +20,8 @@ const bundle = await rolldown({
     load: (id) => id === "\0history-fixture" ? `
       export { OmpSessionController } from ${JSON.stringify(resolve(root, "web/src/runtime/omp-session-controller.ts"))};
       export { createOmpStore } from ${JSON.stringify(resolve(root, "web/src/runtime/omp-store.ts"))};
-      export { pageOfTail, tailOf } from ${JSON.stringify(resolve(root, "web/src/runtime/offline-cache.ts"))};
+      export { pageOfTail, peekHotTail, tailOf } from ${JSON.stringify(resolve(root, "web/src/runtime/offline-cache.ts"))};
+      export { clearTimelineMarkers, timelineMarkers } from ${JSON.stringify(resolve(root, "web/src/domain/timeline.ts"))};
     ` : null,
   }],
   platform: "node",
@@ -29,7 +30,7 @@ const bundle = await rolldown({
 });
 await bundle.write({ file: resolve(directory, "controller.mjs"), format: "esm", codeSplitting: false });
 await bundle.close();
-const { OmpSessionController, createOmpStore, pageOfTail, tailOf } = await import(pathToFileURL(resolve(directory, "controller.mjs")).href);
+const { OmpSessionController, clearTimelineMarkers, createOmpStore, pageOfTail, peekHotTail, tailOf, timelineMarkers } = await import(pathToFileURL(resolve(directory, "controller.mjs")).href);
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 const path = "/tmp/synthetic.jsonl";
 const entry = (n) => ({ type: "message", id: `u${n}`, parentId: n ? `u${n - 1}` : null, message: { role: "user", content: [{ type: "text", text: `u${n}` }] } });
@@ -659,6 +660,33 @@ for (const [who, view, rowsHeld] of [
     await f.controller.closeGap(newest);
     assert.deepEqual(ids(f.store), rowsHeld);
   });
+
+for (const [what, from, known] of [["lines nobody has read", 48, false], ["nothing", 10, true]])
+  test(`plan mode is ${known ? "still known" : "asked for again"} after a jump over ${what}`, () => {
+    const { store, controller, span } = fixture({ cap: 60 });
+    let asked = 0;
+    delete controller.adoptPlanEntries;
+    Object.assign(controller, { planEntryAt: 5, planFromReply: false, seedQueuedMessages: async () => { asked += 1; } });
+    store.getState().setPlanMode({ enabled: true });
+    controller.takeTail(span(from, from + 1), true);
+    assert.deepEqual(store.getState().planMode, known ? { enabled: true } : null);
+    assert.equal(asked, known ? 0 : 1);
+  });
+
+test("a chat opened on its saved copy has the lines between its messages", (t) => {
+  t.after(clearTimelineMarkers);
+  const { controller } = fixture(), marker = { key: "marker:model:e1", label: "Switched to Opus", at: 5, icon: "model" };
+  delete controller.persistCurrentTail;
+  controller.addMarkers([marker]);
+  controller.persistCurrentTail(path);
+  clearTimelineMarkers();
+  const copy = peekHotTail(path);
+  assert.deepEqual(copy.messages.map((message) => message.id), rows(8, 9));
+  const again = fixture();
+  again.store.getState().beginSession(path);
+  again.controller.paintCachedTail({ startedAt: 0, painted: false }, copy);
+  assert.deepEqual(timelineMarkers(0), [marker]);
+});
 
 test("a message that waited long for its turn stays when the newest page comes without its line yet", () => {
   const { store, controller } = fixture({ cap: 60 });
