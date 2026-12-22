@@ -651,7 +651,13 @@ class ViewportEngine {
       // end is what is left of what they read. It stays where it was if they could see it, and so does the text after it.
       const ended = anchor.offset + anchor.height;
       if (ended > 0 && anchor.offset + tall <= 0) anchor.goal = anchor.offset = (ended <= height ? ended : height * READING_LINE) - tall;
-      still = Math.max(0, scrolled + at - anchor.offset);
+      still = scrolled + at - anchor.offset;
+      if (still < 0) {
+        // Too near the top for that much. What is missing is not made up for later: a tapped fold went on sinking.
+        anchor.offset += still;
+        anchor.goal += still;
+        still = 0;
+      }
       // How far the text had been pushed before it was put back.
       const pushed = taller === 0 && !turned ? Math.abs(still - scrolled) : 0;
       if (pushed >= 24) track("scroll.fix", { px: Math.round(still - scrolled) });
