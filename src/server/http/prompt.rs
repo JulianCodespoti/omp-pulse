@@ -324,10 +324,13 @@ async fn prompt_route(
             };
         }
         WritePath::Desktop(pid) => {
+            let supports_interrupt = crate::omp::desktop::owners(&session)
+                .iter()
+                .any(|o| o.pid == pid && o.has("interrupt_prompt"));
             let params = json!({
                 "text": text,
                 "images": images,
-                "deliverAs": delivery.bridge_deliver_as(),
+                "deliverAs": delivery.bridge_deliver_as_for(supports_interrupt),
             });
             let outcome = crate::omp::desktop::call(&session, pid, "prompt", params).await;
             // The owner answers only after omp accepted the message into its

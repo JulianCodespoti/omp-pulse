@@ -515,21 +515,23 @@ export function selectSessionCapability(
   return null;
 }
 
-/** A desktop bridge can change settings too. Only a confirmed local child
- * should receive an in-place retry. Otherwise use a separate branch. */
+/** Both confirmed local children and linked desktop bridges support in-place
+ * retry (via `tree_goto` and `set_model`). Otherwise use a separate branch. */
 export function selectCanRetryInPlace(state: OmpStore): boolean {
   const path = state.sessionPath;
   if (!path) return false;
   const authority = selectSessionAuthority(state, path);
-  return authority?.confidence === "confirmed" && authority.owner.kind === "child" &&
+  return authority?.confidence === "confirmed" &&
+    (authority.owner.kind === "child" || authority.owner.kind === "bridge") &&
     authority.connection === "connected" && selectSessionCapability(state, path, "settings") === true;
 }
 
-/** Promotion exists only on the child RPC route, not the desktop bridge. */
+/** Promotion works on both daemon children and linked desktop bridges. */
 export function selectCanPromoteQueuedMessage(state: OmpStore, path: string): boolean {
   const authority = selectSessionAuthority(state, path);
-  return authority?.confidence === "confirmed" && authority.owner.kind === "child"
-    && selectSessionCapability(state, path, "queue") !== false;
+  return authority?.confidence === "confirmed" &&
+    (authority.owner.kind === "child" || authority.owner.kind === "bridge") &&
+    selectSessionCapability(state, path, "queue") !== false;
 }
 
 /** Background work is separate from the main turn and never disables sending.

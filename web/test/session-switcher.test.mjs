@@ -195,6 +195,49 @@ test('closed panels do not fetch and pre-close responses cannot replace a reopen
  assert.deepEqual(f.paths(), ['/synthetic/s2.jsonl']); assert.equal(listingSnapshot(f.store), before);
  assert.equal(f.store.getState().sessionAuthorities['/synthetic/s1.jsonl'], undefined);
 });
+/** An open drawer whose five-second refresh runs when the test says so. */
+async function refreshable(t) {
+ const f = await fixture(t, [], null, { manual: true, active: false }), interval = f.w.setInterval.bind(f.w), ticks = [];
+ f.w.setInterval = (run, ms) => ms === 5000 ? -ticks.push(run) : interval(run, ms);
+ await f.act(async () => f.setActive(true));
+ const last = () => f.requests.findLastIndex(request => request.params.has('cursor') || request.params.get('limit') === '12');
+ return {
+  ...f, last,
+  tick: () => f.act(async () => { for (const run of ticks) run() }),
+  more: () => f.act(async () => Array.from(f.w.document.querySelectorAll('button')).find(b => /Load older/.test(b.textContent)).click()),
+ };
+}
+test('a refresh keeps the older chats a reader loaded, and only drops the ones that are gone', async t => {
+ const f = await refreshable(t);
+ const page = (from, to) => Array.from({ length: to - from }, (_, i) => session(from + i));
+ const path = i => `/synthetic/s${i}.jsonl`;
+ const refresh = async (sessions, nextCursor) => {
+  await f.tick();
+  await f.reply(f.last(), { sessions, nextCursor });
+ };
+ await f.reply(f.last(), { sessions: page(0, 12), nextCursor: 'after-11' });
+ await f.more();
+ assert.equal(f.requests[f.last()].params.get('cursor'), 'after-11');
+ await f.reply(f.last(), { sessions: page(12, 24), nextCursor: 'after-23' });
+ assert.equal(f.rows().length, 24);
+ // Chat 20 gets a message, which pushes 11 off the first page; chat 5 is deleted elsewhere.
+ const woken = session(20, { activeAt: 1700000001000 });
+ await refresh([woken, ...page(0, 5), ...page(6, 11)], 'after-10');
+ assert.deepEqual(f.paths(), [20, 0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 22, 23].map(path));
+ await f.more();
+ assert.equal(f.requests[f.last()].params.get('cursor'), 'after-23', 'loading continues from the oldest chat shown');
+});
+test('older chats read from an end the list has moved on from are asked for again', async t => {
+ const f = await refreshable(t);
+ await f.reply(f.last(), { sessions: [session(1), session(2)], nextCursor: 'after-2' });
+ await f.more(); const late = f.last();
+ await f.tick();
+ await f.reply(f.last(), { sessions: [session(0), session(1)], nextCursor: 'after-1' });
+ await f.reply(late, { sessions: [session(3)], nextCursor: null });
+ assert.deepEqual(f.paths(), ['/synthetic/s0.jsonl', '/synthetic/s1.jsonl'], 'chat 2 is not silently skipped');
+ await f.more();
+ assert.equal(f.requests[f.last()].params.get('cursor'), 'after-1');
+});
 test('hidden document fences in-flight reads and resume requests a fresh page', async t => {
  const f = await fixture(t, [], null, { manual: true }), before = listingSnapshot(f.store);
  await f.visibility('hidden'); assert.equal(f.requests[0].init.signal.aborted, true);

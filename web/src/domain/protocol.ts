@@ -274,6 +274,8 @@ export interface OmpProjectSummary {
 export interface OmpHistoryPage extends JsonObject {
   entries: OmpEntry[];
   endOffset?: number;
+  /** A forward (`after`) page that stopped at the daemon's limit: read on from `endOffset`. */
+  more?: boolean;
   fileSize?: number;
   nextBefore?: number | string | null;
   /** `/api/history` only: the daemon's word on the turn (src/server/http.rs `turn_state`). */
@@ -319,6 +321,9 @@ export interface OmpDeltaFrame extends JsonObject {
 
 export interface OmpEntriesFrame extends JsonObject {
   type: "entries";
+  /** The bytes of the session file these entries are. */
+  from: number;
+  to: number;
   entries: OmpEntry[];
 }
 

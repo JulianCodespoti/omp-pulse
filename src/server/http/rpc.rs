@@ -215,6 +215,40 @@ fn rpc_ownership_refusal(command: &str, path: WritePath) -> Option<Response> {
     }
 }
 
+/// Capability required on a linked desktop owner to execute an `/api/rpc`
+/// command directly inside that owner. Single source of truth used by both
+/// routing and the parity guardrail test.
+fn desktop_rpc_capability(cmd: &str) -> Option<&'static str> {
+    match cmd {
+        "get_available_commands" => Some("commands"),
+        "resume" => Some("resume"),
+        "abort_and_deliver_queue" => Some("abort_and_deliver_queue"),
+        "set_todos" => Some("set_todos"),
+        "abort_bash" => Some("abort_bash"),
+        "tree_label" => Some("tree_label"),
+        "tree_goto" => Some("tree_goto"),
+        "btw" | "btw_cancel" | "get_btw_history" => Some("btw"),
+        "goal" => Some("goal"),
+        "plan_mode" => Some("plan_mode"),
+        "set_steering_mode" | "set_follow_up_mode" | "set_interrupt_mode" | "set_auto_retry"
+        | "set_fast_mode" | "set_slow_mode" => Some("session_settings"),
+        "abort_retry" => Some("abort_retry"),
+        "abort_branch_summary" => Some("abort_branch_summary"),
+        "clear_context" => Some("clear_context"),
+        "get_model_picker" => Some("model_picker"),
+        "steer_subagent" | "cancel_subagent" => Some("agents"),
+        "get_session_stats"
+        | "get_available_thinking_levels"
+        | "get_last_assistant_text"
+        | "get_messages"
+        | "get_messages_page"
+        | "get_subagents"
+        | "get_subagent_messages"
+        | "set_subagent_subscription" => Some("session_queries"),
+        _ => None,
+    }
+}
+
 /// The `/api/rpc` commands served by the child extension rather than omp.
 fn phone_control_for(command: &str) -> Option<PhoneControl> {
     match command {
@@ -531,40 +565,66 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
     }
     // Discovery reflects extensions loaded in the linked TUI, not ones a
     // session-less child happened to load. Never pick one of several owners.
-    // Run controls and todo changes belong to that same writer.
-    let desktop_capability = match cmd {
-        "get_available_commands" => Some("commands"),
-        "resume" | "abort_and_deliver_queue" => Some(cmd),
-        "set_todos" => Some("set_todos"),
-        "abort_bash" => Some("abort_bash"),
-        "tree_label" => Some("tree_label"),
-        "tree_goto" => Some("tree_goto"),
-        _ => None,
-    };
+    // Run controls, side questions, goals, plan mode, settings, tree ops and
+    // live queries belong to that same writer.
+    if cmd == "tree_goto"
+        && let Err(message) = tree_move_payload(&params)
+    {
+        return err_status(StatusCode::BAD_REQUEST, message);
+    }
+    if cmd == "tree_label" {
+        if params
+            .get("entryId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .is_none()
+        {
+            return err_status(StatusCode::BAD_REQUEST, "entryId required");
+        }
+        let valid_label = match params.get("label") {
+            None | Some(Value::Null) => true,
+            Some(Value::String(label)) => label.chars().count() <= TREE_LABEL_MAX,
+            Some(_) => false,
+        };
+        if !valid_label {
+            return err_status(
+                StatusCode::BAD_REQUEST,
+                "label must be a short string or null",
+            );
+        }
+    }
+    if cmd == "plan_mode" && params.get("enabled").and_then(Value::as_bool).is_none() {
+        return err_status(StatusCode::BAD_REQUEST, "enabled must be true or false");
+    }
+    if cmd == "get_model_picker"
+        && params
+            .get("limit")
+            .is_some_and(|limit| !matches!(limit.as_u64(), Some(1..=200)))
+    {
+        return err("The model picker limit must be between 1 and 200.");
+    }
+    let desktop_capability = desktop_rpc_capability(cmd);
     if let Some(capability) = desktop_capability
         && let [owner] = crate::omp::desktop::owners(&session).as_slice()
-        && owner.has(capability)
     {
-        return match crate::omp::desktop::call(&session, owner.pid, cmd, params).await {
-            Ok(response) => ok(response),
-            Err(e) => err(&e),
-        };
+        if owner.has(capability) {
+            return match crate::omp::desktop::call(&session, owner.pid, cmd, params).await {
+                Ok(response) => ok(response),
+                Err(e) => err(&e),
+            };
+        }
+        if !CATALOGUE_RPC_COMMANDS.contains(&cmd) && cmd != "get_model_picker" {
+            return extension_outdated_body();
+        }
     }
     if cmd == "get_model_picker" {
-        // The desktop extension has no picker query API; an isolated child
-        // cannot answer contextual rows for that owner. Only its ordinary
-        // model catalogue is a truthful fallback.
+        // Only an owner without `model_picker` (foreign or outdated bridge)
+        // falls back to the ordinary model catalogue.
         if !matches!(
             session_authority(&state, &session).owner.kind.as_str(),
             "child" | "none"
         ) {
             return model_picker_unavailable();
-        }
-        if params
-            .get("limit")
-            .is_some_and(|limit| !matches!(limit.as_u64(), Some(1..=200)))
-        {
-            return err("The model picker limit must be between 1 and 200.");
         }
     }
     // `peek`: a passive read (the chat header polls this on every open and
@@ -637,9 +697,14 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
     // empty merely because the daemon has no child for the conversation.
     if matches!(cmd, "remove_queued_message" | "promote_queued_message") {
         let owner = write_path(&state, &session).await;
-        if let WritePath::Desktop(pid) = owner
-            && cmd == "remove_queued_message"
-        {
+        if let WritePath::Desktop(pid) = owner {
+            if cmd == "promote_queued_message"
+                && !crate::omp::desktop::owners(&session)
+                    .iter()
+                    .any(|o| o.pid == pid && o.has("promote_queued_message"))
+            {
+                return extension_outdated_body();
+            }
             return match crate::omp::desktop::call(&session, pid, cmd, params).await {
                 Ok(response) => ok(response),
                 Err(e) => err(&e),
@@ -934,9 +999,23 @@ async fn fork_rpc(state: &Arc<AppState>, path: PathBuf, session: &str, params: &
         };
     }
     if stop {
-        // Ownership can change between rendering the action and the tap.
-        // Do not silently replace an interrupt with a partial file copy.
-        return err("Only a response controlled by Pulse can be stopped and forked.");
+        if let WritePath::Desktop(pid) = write_path(state, session).await {
+            let method = if crate::omp::desktop::owners(session)
+                .iter()
+                .any(|o| o.pid == pid && o.has("abort_and_restore_queue"))
+            {
+                "abort_and_restore_queue"
+            } else {
+                "abort"
+            };
+            if let Err(e) = crate::omp::desktop::call(session, pid, method, json!({})).await {
+                return err(&e);
+            }
+        } else {
+            // Ownership can change between rendering the action and the tap.
+            // Do not silently replace an interrupt with a partial file copy.
+            return err("Only a response controlled by Pulse can be stopped and forked.");
+        }
     }
     match tokio::task::spawn_blocking(move || crate::sessions::branch::fork_whole(&path)).await {
         Ok(Ok(forked)) => {
@@ -1407,5 +1486,62 @@ mod tests {
         }
         assert!(ALLOWED_RPC_COMMANDS.contains(&"get_btw_history"));
         assert!(rpc_ownership_refusal("get_btw_history", WritePath::Desktop(42)).is_none());
+    }
+
+    /// Guardrail: every command in `ALLOWED_RPC_COMMANDS` must be accounted for
+    /// on linked desktop (`bridge`) sessions — routed via desktop link, served
+    /// from file/journal/catalogue, or in the explicit tiny exclusion list.
+    #[test]
+    fn every_allowed_rpc_command_is_accounted_for_on_desktop() {
+        const DIRECT_DESKTOP_ROUTES: &[&str] = &[
+            "get_state",
+            "get_prompt_config",
+            "get_model_mention_choices",
+            "get_session_controls",
+            "set_cost_caps",
+            "set_auto_compaction",
+            "set_cache_warming",
+            "set_model",
+            "set_model_speed",
+            "set_thinking_level",
+            "set_session_name",
+            "compact",
+            "remove_queued_message",
+            "promote_queued_message",
+            "get_desktop_agent_follow_up",
+            "desktop_agent_follow_up",
+        ];
+        const OWNER_AGNOSTIC_ROUTES: &[&str] = &[
+            "get_queue_recovery",
+            "acknowledge_queue_recovery",
+            "get_available_models",
+            "get_branch_messages",
+            "branch",
+            "fork",
+        ];
+        // Intentionally child-only or no-op on desktop (autocomplete never
+        // wakes a child; lease queries are internal child-pool state).
+        const INTENTIONALLY_EXCLUDED: &[&str] =
+            &["predict_word", "predict_word_feedback", "get_session_lease"];
+        for &cmd in ALLOWED_RPC_COMMANDS {
+            let cap = desktop_rpc_capability(cmd);
+            let handled = cap.is_some()
+                || DIRECT_DESKTOP_ROUTES.contains(&cmd)
+                || OWNER_AGNOSTIC_ROUTES.contains(&cmd)
+                || INTENTIONALLY_EXCLUDED.contains(&cmd);
+            assert!(
+                handled,
+                "ALLOWED_RPC_COMMANDS entry `{cmd}` has no desktop-link route or explicit exclusion"
+            );
+            if let Some(expected_cap) = cap {
+                let rpc_cap = crate::omp::desktop::method_capability(cmd)
+                    .unwrap_or_else(|| panic!("desktop::rpc::Method::parse({cmd:?}) missing"));
+                assert_eq!(
+                    rpc_cap,
+                    Some(expected_cap),
+                    "desktop_rpc_capability({cmd:?}) must match desktop::rpc::Method::requirement"
+                );
+            }
+        }
     }
 }

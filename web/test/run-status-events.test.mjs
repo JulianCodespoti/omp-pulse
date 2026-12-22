@@ -282,13 +282,19 @@ test('live turn: the provider error rides on the retry step and Cancel calls abo
   assert.equal(s.step(), 'Retrying in 2s · attempt 1 of 3', 'no error, no suffix');
 });
 
-test('live turn: desktop-owned sessions get no Cancel', async t => {
-  const authority = { daemonInstanceId: 'd', revision: 1, bindingEpoch: 1, owner: { kind: 'bridge', pid: 1 }, confidence: 'confirmed',
+test('live turn: linked desktop sessions get Cancel; unlinked desktop sessions do not', async t => {
+  const bridge = { daemonInstanceId: 'd', revision: 1, bindingEpoch: 1, owner: { kind: 'bridge', pid: 1 }, confidence: 'confirmed',
     connection: 'connected', turn: 'running', observedAt: 1, activity: null, capabilities: { read: true } };
-  const s = await statusFixture(t, { sessionAuthorities: { '/synthetic/a': authority } });
+  const s = await statusFixture(t, { sessionAuthorities: { '/synthetic/a': bridge } });
   await s.retry();
   assert.equal(s.q('[data-testid="live-turn"]').getAttribute('data-state'), 'retrying');
-  assert.equal(s.q('[data-testid="live-turn-action"]') === null, true);
+  assert.equal(s.q('[data-testid="live-turn-action"]').textContent, 'Cancel');
+  await s.click('[data-testid="live-turn-action"]');
+  assert.equal(s.cancels.join(), '/synthetic/a');
+
+  const foreign = { ...bridge, owner: { kind: 'foreign', pid: 2 } };
+  await s.set({ sessionAuthorities: { '/synthetic/a': foreign } });
+  assert.equal(s.q('[data-testid="live-turn-action"]') === null, true, 'unlinked foreign owners cannot abort retries');
 });
 
 test('live turn: a lost link never reports the turn as working', async t => {
@@ -364,14 +370,14 @@ test('retry row: error is one tap deep and Cancel ends the wait', async t => {
   await s.advance(2000);
 });
 
-test('retry row: no Cancel unless the daemon child runs the session', async t => {
+test('retry row: Cancel works on daemon children and linked desktop bridges', async t => {
   const s = await noticeFixture(t, { cancellable: false });
   await s.retry();
   assert.ok(s.text().startsWith('Provider error · retrying in 8s'));
   assert.equal(s.q('[data-testid="retry-cancel"]') === null, true);
   await s.advance(8000);
   const { f } = domFixture(t);
-  assert.deepEqual(['child', 'bridge', 'host', undefined].map(f.canCancelRetry), [true, false, false, true]);
+  assert.deepEqual(['child', 'bridge', 'host', undefined].map(f.canCancelRetry), [true, true, false, true]);
 });
 
 test('auto_retry_start folds the failed attempt into the retry row at once', t => {

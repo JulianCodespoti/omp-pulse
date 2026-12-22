@@ -66,6 +66,8 @@ pub use install::{
     EXTENSION_SOURCE, MANAGED_MARKER, extension_status, install_extension, refresh_extension,
 };
 pub use rpc::call;
+#[cfg(test)]
+pub(crate) use rpc::method_capability;
 
 /// The link protocol this daemon speaks. The extension states its own in the
 /// hello; an older or newer one is refused with the command that fixes it,
@@ -1240,6 +1242,24 @@ fn forward_event(
         .and_then(|fields| fields.remove("linkSeq"))
         .and_then(|seq| seq.as_u64());
     let etype = event.get("type").and_then(Value::as_str).unwrap_or("");
+    if etype == "bash_output" {
+        if let (Some(id), Some(text)) = (
+            event.get("id").and_then(Value::as_str),
+            event.get("text").and_then(Value::as_str),
+        ) {
+            let Some(source) = next_source_stamp(binding) else {
+                return false;
+            };
+            let _ = tx.send(ChildEvent::BashOutput {
+                session: binding.session.clone(),
+                id: id.to_owned(),
+                text: text.to_owned(),
+                source: Some(source),
+            });
+            return true;
+        }
+        return registry_is_current(binding);
+    }
     if etype == "live_agents" {
         let mut reg = registry();
         if !is_current(&reg, binding) {

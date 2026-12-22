@@ -49,6 +49,8 @@ const DIR = "-tmp-verify-commands";
 const FILE = "2026-08-20T12-30-00-000Z_019ff400-0000-7000-0000-0000000000c1.jsonl";
 const dir = `${SESSIONS}/${DIR}`;
 mkdirSync(dir, { recursive: true });
+// The daemon starts no agent for a chat whose folder is gone.
+mkdirSync("/tmp/verify-commands", { recursive: true });
 const sessionFile = `${dir}/${FILE}`;
 writeFileSync(
   sessionFile,

@@ -103,12 +103,12 @@ test('agents keep the chat indicator running without taking Send or giving the p
  const update = record => c.act(async () => c.f.store.getState().reconcileSessionState(c.f.path, { sessionState: record }, record.revision));
  await update({ ...authority(1, true), capabilities: { send: true, stop: true }, activeAgents: 2 });
  assert.equal(c.q('active-agents')?.textContent.trim(), '2 agents running');
- assert.equal(c.q('background-work'), null, 'the same work is not announced twice');
+ assert.equal(c.q('background-work') === null, true, 'the same work is not announced twice');
  assert.equal(c.q('composer-send-btn').disabled, false);
- assert.equal(c.q('composer-stop-btn'), null);
+ assert.equal(c.q('composer-stop-btn') === null, true);
  assert.equal(c.f.store.getState().agentWorking, false);
  await update(authority(2, false));
- assert.equal(c.q('active-agents'), null);
+ assert.equal(c.q('active-agents') === null, true);
  assert.equal(c.q('composer-send-btn').disabled, false);
 });
 
@@ -188,8 +188,8 @@ test('the chat and Agents list use the live count instead of four pending transc
  assert.equal(c.w.document.querySelectorAll('[data-ring="live"] [data-rpc-agent]').length, 2);
  c.w.agentRoster = [];
  await update(2);
- assert.equal(c.q('active-agents'), null, 'a child omits activeAgents for zero, not for unknown');
- assert.equal(c.q('tab-badge-agents'), null);
+ assert.equal(c.q('active-agents') === null, true, 'a child omits activeAgents for zero, not for unknown');
+ assert.equal(c.q('tab-badge-agents') === null, true);
  await c.click(c.q('workspace-close'));
  await c.click(c.q('open-workspace'));
  assert.doesNotMatch(c.q('agents-summary')?.textContent ?? '', /running/, 'historical spawns do not become live when the roster is empty');
@@ -212,16 +212,16 @@ test('run actions follow the live owner, turn and queued input', async t => {
  await c.act(async () => c.f.controller.mergeHistory([message('first', null, 1000, 'A real prompt')]));
  await ownedTurn(1, 'idle', { thinkingLevels: ['auto'], messageCount: 1 });
  await openActions();
- assert.equal(c.q('composer-deliver-queue'), null);
- assert.equal(c.q('composer-stop-and-fork'), null);
+ assert.equal(c.q('composer-deliver-queue') === null, true);
+ assert.equal(c.q('composer-stop-and-fork') === null, true);
  assert.equal(c.q('composer-continue')?.textContent, 'Continue');
  await c.click(c.q('composer-continue'));
  assert.equal(c.f.runCalls.at(-1)?.command, 'resume');
 
  await ownedTurn(2, 'running', { thinkingLevels: ['auto'], messageCount: 1 });
  await openActions();
- assert.equal(c.q('composer-continue'), null);
- assert.equal(c.q('composer-deliver-queue'), null);
+ assert.equal(c.q('composer-continue') === null, true);
+ assert.equal(c.q('composer-deliver-queue') === null, true);
  assert.ok(c.q('composer-stop-and-fork'));
  await c.act(async () => c.f.store.getState().setQueuedMessages({ steering: [], followUp: ['Queued input'], liveSteered: 0 }));
  await c.click(c.q('composer-deliver-queue'));
@@ -230,13 +230,15 @@ test('run actions follow the live owner, turn and queued input', async t => {
 
  await ownedTurn(3, 'running', { messageCount: 1 }); // omp 18: no run controls.
  await openActions();
- assert.equal(c.q('composer-deliver-queue'), null);
+ assert.equal(c.q('composer-deliver-queue') === null, true);
  await ownedTurn(4, 'idle', { thinkingLevels: [], messageCount: 0 });
- assert.equal(c.q('composer-continue'), null);
+ assert.equal(c.q('composer-continue') === null, true);
  await ownedTurn(5, 'running', { runControls: { resume: true, deliverQueue: true } }, { kind: 'bridge' });
  await c.act(async () => c.f.store.getState().setQueuedMessages({ steering: ['Queued on desktop'], followUp: [], liveSteered: 0 }));
  assert.ok(c.q('composer-deliver-queue'));
- assert.equal(c.q('composer-stop-and-fork'), null, 'the desktop fork leaves its running writer alone');
+ assert.ok(c.q('composer-stop-and-fork'), 'a linked desktop bridge can stop and fork');
+ await ownedTurn(6, 'running', { runControls: { resume: true, deliverQueue: true } }, { kind: 'foreign' });
+ assert.equal(c.q('composer-stop-and-fork') === null, true, 'an unlinked foreign owner cannot stop and fork');
 });
 
 test('a busy managed conversation requires an explicit stop before fork', async t => {
@@ -432,7 +434,7 @@ test('a burst of hook messages shows one error first and clears notices without 
  await c.click(c.q('extension-notice-toggle'));
  assert.deepEqual(Array.from(c.q('extension-sheet').querySelectorAll('[data-testid="extension-notice-detail"]'), el => el.textContent), notices.map(n => n.message));
  await c.click(Array.from(c.q('extension-sheet').querySelectorAll('button')).find(el => el.textContent === 'Clear notices'));
- assert.equal(c.q('extension-notice'), null);
+ assert.equal(c.q('extension-notice') === null, true);
  assert.match(c.q('extension-statuses').textContent, /main/);
 });
 

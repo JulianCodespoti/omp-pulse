@@ -146,7 +146,16 @@ function dropChatEntry(): void {
   try {
     const st = window.history.state as Record<string, unknown> | null;
     if (st && st.ompChat) window.history.back();
-    else window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    else forgetChatInUrl();
+  } catch {
+    // history unavailable in some embedded contexts — ignore
+  }
+}
+
+/** The address names no chat, so a reload starts at home. */
+function forgetChatInUrl(): void {
+  try {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
   } catch {
     // history unavailable in some embedded contexts — ignore
   }
@@ -971,6 +980,10 @@ export function App() {
         handleOpen(target);
       } else {
         popToHome();
+        // Entering Director rewrites home's own history entry rather than
+        // pushing one, so there is nothing to go back past. Left in the
+        // address, Director reopened on the next reload instead of home.
+        forgetChatInUrl();
       }
       return;
     }

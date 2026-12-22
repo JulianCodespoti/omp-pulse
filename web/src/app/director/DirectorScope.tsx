@@ -49,8 +49,8 @@ export interface DirectorPort {
   setAccent: (accent: DotAccentId) => void;
   /** Pending quoted reply attached via "Discuss with Director" from another chat. */
   pendingContext: QuotedDirectorContext | null;
-  clearPendingContext: () => void;
-  consumePendingContext: () => QuotedDirectorContext | null;
+  /** Drop the quote; given the one a message was sent with, only while it is still that one. */
+  clearPendingContext: (sent?: QuotedDirectorContext) => void;
   /** Open the persistent Director conversation (optionally carrying a quoted reply). */
   open: (source?: Source) => void;
   /** Ensure a Director session exists on the daemon (called before sending the first message). */
@@ -107,8 +107,6 @@ export function DirectorScope({
   const [fleet, setFleet] = useState<DirectorFleetSummary>(EMPTY_FLEET);
   const [accent, setAccentState] = useState<DotAccentId>(readDotAccent);
   const [pendingContext, setPendingContext] = useState<QuotedDirectorContext | null>(null);
-  const pendingRef = useRef<QuotedDirectorContext | null>(null);
-  pendingRef.current = pendingContext;
   const sessionPathRef = useRef<string | null>(sessionPath);
   sessionPathRef.current = sessionPath;
 
@@ -202,14 +200,8 @@ export function DirectorScope({
     return info.sessionPath;
   }, [onEnterDirector]);
 
-  const clearPendingContext = useCallback(() => {
-    setPendingContext(null);
-  }, []);
-
-  const consumePendingContext = useCallback((): QuotedDirectorContext | null => {
-    const current = pendingRef.current;
-    if (current) setPendingContext(null);
-    return current;
+  const clearPendingContext = useCallback((sent?: QuotedDirectorContext) => {
+    setPendingContext((current) => sent && current !== sent ? current : null);
   }, []);
 
   const open = useCallback(
@@ -243,7 +235,6 @@ export function DirectorScope({
       setAccent,
       pendingContext,
       clearPendingContext,
-      consumePendingContext,
       open,
       ensureSession,
       resetSession,
@@ -259,7 +250,6 @@ export function DirectorScope({
       setAccent,
       pendingContext,
       clearPendingContext,
-      consumePendingContext,
       open,
       ensureSession,
       resetSession,

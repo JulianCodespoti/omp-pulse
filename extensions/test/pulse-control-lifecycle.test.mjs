@@ -21,16 +21,47 @@ test('the desktop extension never imports removed @oh-my-pi/pi-tui subpaths that
   );
 });
 
-test('the desktop bridge only accepts the exact session-only slash commands', () => {
-  for (const command of ['/advisor on', '/advisor off', '/advisor status', '/prewalk', '/prewalk off', '/prewalk openrouter/org/model']) {
+test('the desktop bridge accepts safe slash commands and rejects internal or session-hijacking ones', () => {
+  for (const command of [
+    '/advisor on',
+    '/advisor off',
+    '/advisor status',
+    '/prewalk',
+    '/prewalk off',
+    '/prewalk openrouter/org/model',
+    '/mcp list',
+    '/mcp enable github',
+    '/context',
+    '/stats',
+    '/jobs',
+    '/fast status',
+  ]) {
     assert.equal(validConversationSlash(command), true, command);
   }
-  for (const command of [null, '/jobs', '/reload', '/advisor', '/advisor reload', '/prewalk bogus', '/prewalk /id', '/prewalk p/', '/prewalk p/m trailing', '/advisor on\n/prewalk off']) {
+  for (const command of [
+    null,
+    '',
+    'not-a-slash',
+    '/pulse-plan',
+    '/pulse-bash ls',
+    '/switch',
+    '/fresh',
+    '/cd /tmp',
+    '/move /tmp',
+    '/exit',
+    '/quit',
+    '/new',
+    '/resume',
+    '/session delete',
+    '/session new',
+    '/session switch',
+    '/advisor on\n/prewalk off',
+  ]) {
     assert.equal(validConversationSlash(command), false, command);
   }
 });
 
-async function fixture(t, configure = () => { }, loadSpeed) {
+async function fixture(t, configure = () => { }, loadSpeed, loaders) {
   const root = await mkdtemp(join(tmpdir(), 'pulse-owner-lifecycle-'));
   const previousSocket = globalThis.WebSocket;
   const previousSetTimeout = globalThis.setTimeout;
@@ -283,7 +314,7 @@ async function fixture(t, configure = () => { }, loadSpeed) {
     sendUserMessage() { throw new Error('bypasses normal prompt processing'); },
   };
   configure({ api, context, owner, commandSubscribers });
-  install(api, undefined, loadSpeed);
+  install(api, undefined, loadSpeed, loaders);
   const emit = (type, event = {}) => handlers.get(type)?.({ type, ...event }, context);
   t.after(async () => {
     await emit('session_shutdown');
@@ -648,6 +679,89 @@ test('a desktop role model selection applies through the owner and reports its n
   assert.equal(data.model.id, model.id);
   assert.equal(data.configuredThinkingLevel, 'auto');
   assert.deepEqual(data.thinkingLevels, ['off', 'auto']);
+});
+
+test('Stop and state reads reach a desktop turn or compaction the phone itself started', async (t) => {
+  const f = await fixture(t, undefined, undefined, {
+    loadAcpBuiltins: async () => ({ executeAcpBuiltinSlashCommand: async () => ({ prompt: 'Commit the changes' }) }),
+  });
+  // The turn is accepted at once and never finishes on its own.
+  f.setSubmission((_text, options) => { options.onPromptAdmitted(); return new Promise(() => {}); });
+  const commit = await (await f.request('session_command', { text: '/commit' })).json();
+  assert.deepEqual(commit.data, { output: '', agentInvoked: true });
+  assert.equal((await f.request('abort')).status, 200);
+  assert.equal(f.aborts, 1);
+
+  const compaction = Promise.withResolvers();
+  f.context.getContextUsage = () => undefined;
+  f.context.compact = () => compaction.promise;
+  const compacted = f.request('compact');
+  assert.equal((await f.request('get_state')).status, 200);
+  assert.equal((await f.request('abort')).status, 200);
+  assert.equal(f.aborts, 2);
+  compaction.resolve();
+  assert.equal((await compacted).status, 200);
+});
+
+test('clearing context and rewinding wait on the owner events they raise without blocking them', async (t) => {
+  const f = await fixture(t);
+  f.owner.resetSessionContext = async () => { await f.emit('session_clear'); return true; };
+  assert.equal((await (await f.request('clear_context')).json()).data.cleared, true);
+
+  f.context.sessionManager.getEntry = (id) => ({ id });
+  f.context.sessionManager.appendCustomEntry = (type, data) => f.entries.push({ type, data });
+  f.owner.navigateTree = async () => {
+    // omp asks this extension before it moves, and tells it after.
+    if ((await f.emit('session_before_tree'))?.cancel) return { cancelled: true };
+    await f.emit('session_tree');
+    return { cancelled: false, editorText: 'Fix the tests' };
+  };
+  assert.deepEqual((await (await f.request('tree_goto', { entryId: 'entry-1' })).json()).data,
+    { cancelled: false, editorText: 'Fix the tests' });
+});
+
+test('a long-running desktop omp offers and accepts a model released after it started', async (t) => {
+  const old = { provider: 'fixture', id: 'old', name: 'Old' };
+  const released = { provider: 'fixture', id: 'released', name: 'Released', reasoning: true, thinking: { efforts: ['low'] } };
+  const later = { ...released, id: 'later', name: 'Later' };
+  let loaded = [old];
+  const calls = [];
+  const registry = {
+    find: (provider, id) => loaded.find(model => model.provider === provider && model.id === id),
+    async refresh(strategy, options) { calls.push([strategy, options.keepSuppressedSelectors]); loaded = [old, released]; },
+    async refreshProvider(provider) { calls.push([provider]); loaded = [old, released, later]; },
+  };
+  const f = await fixture(t, ({ owner, context }) => { owner.modelRegistry = registry; context.modelRegistry = registry; }, undefined, {
+    loadPicker: async () => ({ RpcModelPicker: class { query() { return { rows: loaded, recent: 0, total: loaded.length }; } } }),
+  });
+  const ids = async () => (await (await f.request('get_model_picker', { query: '' })).json()).data.rows.map(({ id }) => id);
+  assert.deepEqual(await ids(), ['old', 'released'], 'the first answer already includes it');
+  await ids();
+  assert.deepEqual(calls, [['online-if-uncached', true]], 'searching does not refresh on every keystroke');
+
+  f.owner.setModel = async (model) => { f.setModel(model); return { switched: true }; };
+  const choose = (modelId) => f.request('set_model', { provider: 'fixture', modelId, role: 'slow' });
+  assert.equal((await (await choose('later')).json()).data.model.id, 'later', 'a model this omp had not heard of is fetched, then set');
+  assert.deepEqual(calls.at(-1), ['fixture']);
+  const missing = await choose('never');
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).code, 'model_not_found');
+});
+
+test('a model refresh that hangs or fails still answers with the models already loaded', async (t) => {
+  for (const refresh of [() => new Promise(() => {}), async () => { throw new Error('offline'); }]) {
+    const registry = { refresh };
+    const f = await fixture(t, ({ owner }) => { owner.modelRegistry = registry; }, undefined, {
+      loadPicker: async () => ({ RpcModelPicker: class { query() { return { rows: [{ provider: 'p', id: 'm', name: 'M' }], recent: 0, total: 1 }; } } }),
+    });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const answer = f.request('get_model_picker', { query: '' });
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    await new Promise(setImmediate);
+    t.mock.timers.tick(4_000);
+    assert.equal((await (await answer).json()).data.rows.length, 1);
+    t.mock.timers.reset();
+  }
 });
 
 test('desktop Stop withdraws both queues with original photos before awaiting owner abort', async (t) => {
@@ -1822,4 +1936,162 @@ test('watching a paused desktop restores the last unwatched update without anoth
   await new Promise(resolve=>setTimeout(resolve,12));
   await f.emit('agent_end',{messages:[],willContinue:false});
   assert.equal((await stream.next()).type,'agent_end');
+});
+
+test('desktop /btw asks, streams btw_record, reads history, and cancels while streaming', async (t) => {
+  const records = [];
+  let cancelledId;
+  let closed = 0;
+  class FakeBtwController {
+    constructor(_session, emit) { this.emit = emit; }
+    async ask(question, recordId) {
+      const record = { id: recordId ?? 'btw-1', question, answer: '', status: 'running', createdAt: 1, updatedAt: 1 };
+      records.push(record);
+      this.emit({ type: 'btw_record', record });
+      return record;
+    }
+    cancel(recordId) { cancelledId = recordId; return true; }
+    async history() { return records; }
+    async close() { closed++; }
+  }
+  const f = await fixture(t, () => {}, undefined, {
+    loadBtw: async () => ({ RpcBtwController: FakeBtwController }),
+  });
+  const stream = await f.connect();
+  assert.ok(stream.hello.capabilities.includes('btw'));
+  const askRes = await (await f.request('btw', { question: 'what changed?' })).json();
+  assert.equal(askRes.ok, true);
+  assert.equal(askRes.data.record.id, 'btw-1');
+  const evt = await stream.next();
+  assert.equal(evt.type, 'btw_record');
+  assert.equal(evt.record.question, 'what changed?');
+  const histRes = await (await f.request('get_btw_history', {})).json();
+  assert.equal(histRes.ok, true);
+  assert.equal(histRes.data.records.length, 1);
+  const cancelRes = await (await f.request('btw_cancel', { recordId: 'btw-1' })).json();
+  assert.equal(cancelRes.ok, true);
+  assert.equal(cancelRes.data.cancelled, true);
+  assert.equal(cancelledId, 'btw-1');
+  await f.emit('session_shutdown');
+  assert.equal(closed, 1);
+});
+
+test('desktop full parity: goal, plan_mode, settings, export_html, clear_context, picker, stats, slash /mcp, interrupt prompt', async (t) => {
+  const calls = [];
+  let goalState = null;
+  let planState = undefined;
+  let steeringMode = 'all';
+  let followUpMode = 'all';
+  let interruptMode = 'wait';
+  let autoRetry = true;
+  let fast = false;
+  let slow = false;
+  class FakeGoalController {
+    async handle(params) {
+      calls.push(['goal', params.op]);
+      if (params.op === 'create') goalState = { enabled: true, goal: { objective: params.objective, status: 'active' } };
+      else if (params.op === 'pause' && goalState) goalState = { enabled: false, goal: { ...goalState.goal, status: 'paused' } };
+      else if (params.op === 'drop') goalState = null;
+      return { goal: goalState?.goal ?? null, state: goalState };
+    }
+    observe() {}
+    stopForHostAbort() { calls.push(['goal_abort']); }
+    async settled() {}
+  }
+  class FakeModelPicker {
+    query(query, limit) { return { rows: [{ provider: 'p', id: 'm', current: true }], recent: 1, total: 1, query, limit }; }
+  }
+  const f = await fixture(t, ({ owner, context, api }) => {
+    api.getSessionName = () => 'Desktop Session';
+    context.getContextUsage = () => ({ tokens: 1200, contextWindow: 100_000, percent: 1.2 });
+    Object.assign(owner, {
+      get steeringMode() { return steeringMode; },
+      get followUpMode() { return followUpMode; },
+      get interruptMode() { return interruptMode; },
+      get autoRetryEnabled() { return autoRetry; },
+      setSteeringMode: (m) => { steeringMode = m; calls.push(['steering', m]); },
+      setFollowUpMode: (m) => { followUpMode = m; calls.push(['followUp', m]); },
+      setInterruptMode: (m) => { interruptMode = m; calls.push(['interrupt', m]); },
+      setAutoRetryEnabled: (v) => { autoRetry = v; calls.push(['autoRetry', v]); },
+      abortRetry: () => calls.push(['abortRetry']),
+      abortBranchSummary: () => calls.push(['abortBranchSummary']),
+      isFastModeEnabled: () => fast,
+      isFastModeActive: () => fast,
+      isUltrafastModeEnabled: () => false,
+      setFastMode: (v) => { fast = v; return true; },
+      isSlowModeSupported: () => true,
+      isSlowModeEnabled: () => slow,
+      getSlowModeScope: () => 'session',
+      setSlowMode: (v) => { slow = v; return true; },
+      resetSessionContext: async () => { calls.push(['clear_context']); return true; },
+      exportToHtml: async (outputPath) => { calls.push(['export_html', outputPath]); return outputPath; },
+      getSessionStats: () => ({ tokens: { total: 42 } }),
+      getAvailableThinkingLevels: () => ['low', 'high'],
+      getLastAssistantText: () => 'done',
+      getGoalModeState: () => goalState ?? undefined,
+      goalRuntime: { createGoal: async () => goalState },
+      getPlanModeState: () => planState,
+      setPlanModeState: (s) => { planState = s; },
+      setActiveToolsByName: async () => {},
+      restoreNonMCPToolPresentation: async () => {},
+      getEnabledToolNames: () => ['read', 'write'],
+      getAllToolNames: () => ['read', 'write'],
+      hasBuiltInTool: () => true,
+      modelRegistry: { getAvailable: () => [], awaitBackgroundRefresh: async () => {} },
+      messages: [{ role: 'user', content: 'hi' }],
+    });
+  }, undefined, {
+    loadGoal: async () => ({ RpcGoalController: FakeGoalController }),
+    loadPicker: async () => ({ RpcModelPicker: FakeModelPicker, DEFAULT_MODEL_PICKER_LIMIT: 50 }),
+    loadAcpBuiltins: async () => ({
+      async executeAcpBuiltinSlashCommand(text, rt) {
+        if (text === '/mcp list') {
+          rt.output('github: enabled');
+          return { consumed: true };
+        }
+        return false;
+      },
+    }),
+  });
+
+  const stream = await f.connect();
+  for (const cap of ['btw', 'goal', 'plan_mode', 'session_settings', 'abort_retry', 'abort_branch_summary', 'clear_context', 'export_html', 'model_picker', 'slash_commands', 'interrupt_prompt']) {
+    assert.ok(stream.hello.capabilities.includes(cap), `missing capability ${cap}`);
+  }
+
+  const st = (await (await f.request('get_state')).json()).data;
+  assert.equal(st.isDesktop, true);
+  assert.equal(st.settingsReadOnly, false);
+  assert.equal(st.sessionName, 'Desktop Session');
+  assert.equal(st.contextUsage.tokens, 1200);
+  assert.equal(st.fastModeEnabled, false);
+  assert.equal(st.slowModeSupported, true);
+  assert.equal(st.autoRetryEnabled, true);
+  assert.equal(st.messageCount, 1);
+
+  assert.equal((await (await f.request('set_steering_mode', { mode: 'one-at-a-time' })).json()).ok, true);
+  assert.equal((await (await f.request('set_follow_up_mode', { mode: 'one-at-a-time' })).json()).ok, true);
+  assert.equal((await (await f.request('set_interrupt_mode', { mode: 'immediate' })).json()).ok, true);
+  assert.equal((await (await f.request('set_auto_retry', { enabled: false })).json()).ok, true);
+  assert.equal((await (await f.request('set_fast_mode', { enabled: true })).json()).data.enabled, true);
+  assert.equal((await (await f.request('set_slow_mode', { enabled: true })).json()).data.enabled, true);
+  assert.equal((await (await f.request('abort_retry')).json()).ok, true);
+  assert.equal((await (await f.request('abort_branch_summary')).json()).ok, true);
+  assert.equal((await (await f.request('clear_context')).json()).data.cleared, true);
+  assert.equal((await (await f.request('export_html', { outputPath: '/tmp/out.html' })).json()).data.path, '/tmp/out.html');
+  assert.equal((await (await f.request('get_model_picker', { query: 'm', limit: 10 })).json()).data.rows.length, 1);
+  assert.equal((await (await f.request('get_session_stats')).json()).data.tokens.total, 42);
+  assert.deepEqual((await (await f.request('get_available_thinking_levels')).json()).data.levels, ['off', 'low', 'high']);
+  assert.equal((await (await f.request('get_last_assistant_text')).json()).data.text, 'done');
+  assert.equal((await (await f.request('get_messages_page', { limit: 10 })).json()).data.total, 1);
+
+  assert.equal((await (await f.request('goal', { op: 'create', objective: 'ship parity' })).json()).data.goal.objective, 'ship parity');
+  assert.equal((await (await f.request('goal', { op: 'drop' })).json()).data.goal, null);
+
+  assert.equal((await (await f.request('plan_mode', { enabled: true })).json()).data.enabled, true);
+  assert.equal((await (await f.request('plan_mode', { enabled: false })).json()).data.enabled, false);
+
+  const mcp = await (await f.request('session_command', { text: '/mcp list' })).json();
+  assert.equal(mcp.ok, true);
+  assert.equal(mcp.data.output, 'github: enabled');
 });

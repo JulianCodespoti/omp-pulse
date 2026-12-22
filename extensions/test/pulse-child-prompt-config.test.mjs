@@ -71,6 +71,18 @@ test('model mention choices use scoped models before the registry and validate e
   assert.equal(f.modelCalls, 0);
 });
 
+test('refreshing models re-reads the list, or asks the one provider whose model omp could not find', async () => {
+  const f = fixture();
+  const calls = [];
+  f.session.modelRegistry = {
+    async refresh(strategy) { calls.push(strategy); },
+    async refreshProvider(provider) { calls.push(provider); throw new Error('offline'); },
+  };
+  assert.deepEqual(await f.request('pulse-refresh-models'), { ok: true });
+  assert.deepEqual(await f.request('pulse-refresh-models', { provider: 'anthropic' }), { ok: true });
+  assert.deepEqual(calls, ['online-if-uncached', 'anthropic']);
+});
+
 test('model mention choices use the current native resolver and hide unavailable models', async () => {
   const f = fixture();
   f.session.findMentionableModel = () => { throw new Error('legacy resolver should not be needed'); };

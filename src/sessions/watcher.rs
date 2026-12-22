@@ -743,7 +743,8 @@ impl Watcher {
             }
             crate::metrics::inc("watch_read_tail");
             let fr = jsonl::read_forward(Path::new(path), ps.offset, BATCH_LIMIT);
-            let progressed = fr.end_offset != ps.offset;
+            let from = ps.offset;
+            let progressed = fr.end_offset != from;
             ps.offset = fr.end_offset;
             if fr.entries.is_empty() {
                 break;
@@ -751,6 +752,8 @@ impl Watcher {
             let _ = self.tx.send(WatchEvent::Entries {
                 session: path.to_string(),
                 entries: fr.entries,
+                from,
+                to: ps.offset,
             });
             if !progressed {
                 // Defensive: end_offset did not move; never spin.

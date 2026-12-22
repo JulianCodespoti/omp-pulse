@@ -309,6 +309,7 @@ interface HistoryResponse extends JsonObject {
   entries?: OmpEntry[];
   endOffset?: number;
   nextBefore?: number | string | null;
+  more?: boolean;
   running?: boolean;
   now?: OmpActivity | null;
   at?: number;
@@ -438,6 +439,8 @@ const REVEAL_MAX_PAGES = 20;
 export type RevealResult = "revealed" | "off-branch" | "unreachable";
 /** Floor between forward catch-ups, so bursts of poll frames cost one fetch. */
 const CATCH_UP_COOLDOWN_MS = 1_500;
+/** Forward pages (200 entries each) read to close a gap; past them the tail is seeded afresh. */
+const CATCH_UP_PAGES = 5;
 /** Heartbeat is 20s; treat three missed beats as a dead socket. */
 const STALE_SOCKET_MS = 45_000;
 const WATCHDOG_TICK_MS = 15_000;
@@ -553,6 +556,16 @@ function opaqueSessionId(path: string | null): string | null {
   }
   return (hash >>> 0).toString(16).padStart(8, "0");
 }
+
+/**
+ * Monotonic ingress ordering, for old daemons without revisioned authority and
+ * for telling a restarted daemon from a late frame of the one it replaced.
+ * Shared by every controller, as the store that compares it is: counting from
+ * zero again after pairing again, a new controller's first thousands of frames
+ * read as older than the last daemon's, so chats opened late and never showed
+ * that they were working.
+ */
+let stateIngressSequence = 0;
 
 export class OmpSessionController {
   private readonly store: OmpStoreApi;
@@ -682,8 +695,6 @@ export class OmpSessionController {
    */
   private catchUpOwed: "resync" | "poll" | null = null;
   private catchUpTimer: number | null = null;
-  /** Monotonic ingress ordering for old daemons without revisioned authority. */
-  private stateIngressSequence = 0;
   /**
    * Tail of the in-order inbound frame queue; null when nothing is decoding.
    *
@@ -1687,7 +1698,7 @@ export class OmpSessionController {
   }
 
   private nextStateIngressSequence(): number {
-    return ++this.stateIngressSequence;
+    return ++stateIngressSequence;
   }
 
   private sessionStateEvidence(source: JsonObject): JsonObject {
@@ -3329,6 +3340,7 @@ export class OmpSessionController {
     if (!sessionPath) return false;
     const gen = this.generation;
     const epoch = ++this.earlierEpoch;
+    const resyncVersion = this.resyncVersion;
     const modelBefore = this.store.getState().sessionModel;
     try {
       const page = await this.fetchHistory(sessionPath, { limit: HISTORY_PAGE });
@@ -3354,6 +3366,8 @@ export class OmpSessionController {
       clearTimelineMarkers();
       this.applyTailPage(page);
       this.store.getState().setError(null);
+      this.store.getState().setStaleHistory(null);
+      if (resyncVersion === this.resyncVersion) this.resyncPending = false;
       this.recordSuccess();
       this.persistCurrentTail(sessionPath);
       void this.seedQueuedMessages(gen, sessionPath);
@@ -3394,6 +3408,13 @@ export class OmpSessionController {
     const opening = this.openingHistory;
     if (opening && opening.generation === this.generation && !opening.pageApplied) {
       if (owes && this.catchUpOwed !== "resync") this.catchUpOwed = owes;
+      // Retry and Reload are the reader asking for the page that never came;
+      // its one automatic read has already failed.
+      if (reason === "manual") {
+        opening.fallbackStarted = false;
+        this.startInitialHistoryFallback(opening);
+        this.reviveSocket(false, true);
+      }
       return false;
     }
     const now = Date.now();
@@ -3430,11 +3451,22 @@ export class OmpSessionController {
       const dialogLifecycle = this.dialogLifecycleSequence;
       const authorityBefore = this.store.getState().sessionAuthorities[sessionPath];
       const draftBefore = feedbackBefore.editorDraft;
-      const page =
+      let page =
         offset > 0
           ? await this.fetchHistory(sessionPath, { after: offset, feedback: true })
           : await this.fetchHistory(sessionPath, { limit: HISTORY_PAGE, feedback: true });
       if (!this.isCurrent(gen, sessionPath) || epoch !== this.earlierEpoch) return false;
+      // One full page is not the whole gap. Stopping there left the chat at an
+      // old point, looking finished, until the next message was written. Read
+      // it all before merging: the branch is judged from its newest entry.
+      const entries = [...(page.entries ?? [])];
+      for (let pages = 1; page.more; pages++) {
+        const reached = normalizeOffset(page.endOffset);
+        if (pages === CATCH_UP_PAGES || reached === null) return await this.reloadBranch();
+        page = await this.fetchHistory(sessionPath, { after: reached, feedback: true });
+        if (!this.isCurrent(gen, sessionPath) || epoch !== this.earlierEpoch) return false;
+        entries.push(...(page.entries ?? []));
+      }
       const authority = parseSessionAuthority(page.sessionState);
       const current = this.store.getState().sessionAuthorities[sessionPath];
       const feedback = page.extensionFeedback;
@@ -3478,7 +3510,9 @@ export class OmpSessionController {
       }
       // Set the pending/complete branch contract before inspecting page receipts.
       this.adoptHistoryConfiguration(page);
-      this.mergeHistory(page.entries ?? [], false, page.sessionModel !== undefined);
+      // Diverted to a fresh seed, which moves the cursor and settles this debt
+      // when it lands. Claiming the gap was read hid it for good if it failed.
+      if (!this.mergeHistory(entries, false, page.sessionModel !== undefined)) return false;
       // A `resync` lands here, and it discarded the turn's `agent_end` and
       // idle `activity` frames along with everything else queued: without the
       // `fetchHistory` reconciles the page snapshot at request-generation time;
@@ -3497,7 +3531,7 @@ export class OmpSessionController {
       if (resyncVersion === this.resyncVersion) this.resyncPending = false;
       this.resyncRetryUsed = false;
       this.recordSuccess();
-      if ((page.entries ?? []).length > 0 || offset === 0) {
+      if (entries.length > 0 || offset === 0) {
         this.persistCurrentTail(sessionPath);
       }
       return true;
@@ -3601,6 +3635,7 @@ export class OmpSessionController {
       entries: Array.isArray(data.entries) ? data.entries : [],
       endOffset: data.endOffset,
       nextBefore: data.nextBefore,
+      more: data.more,
       running: data.running,
       now: data.now,
       at: data.at,
@@ -4132,12 +4167,9 @@ export class OmpSessionController {
           if (opening.pageApplied) {
             // HTTP won the initial-page race; merge only unseen ids so the
             // late bundle cannot reset the reader's cursor or transcript.
-            this.mergeHistory(frame.history.entries ?? [], true, frame.history.sessionModel !== undefined);
-            this.adoptBundleCursors(frame);
-            this.noteSeedPage(normalizeOffset(frame.history.nextBefore));
+            this.mergeBundle(frame, path, true);
             this.store.getState().setOpening(false);
             this.recordSuccess();
-            this.persistCurrentTail(path);
           } else {
             if (!this.applyOpeningHistoryPage(opening, frame.history)) {
               this.finishOpeningHistoryPage(opening);
@@ -4146,17 +4178,13 @@ export class OmpSessionController {
             }
             this.adoptBundleCursors(frame);
             this.noteSeedPage(normalizeOffset(frame.history.nextBefore));
+            this.store.getState().setStaleHistory(null);
           }
-          this.store.getState().setStaleHistory(null);
           this.openingHistory = null;
         } else {
-          this.mergeHistory(frame.history.entries ?? [], false, frame.history.sessionModel !== undefined);
+          this.mergeBundle(frame, path, false);
           this.store.getState().setOpening(false);
-          this.adoptBundleCursors(frame);
-          this.noteSeedPage(normalizeOffset(frame.history.nextBefore));
           this.recordSuccess();
-          this.persistCurrentTail(path);
-          this.store.getState().setStaleHistory(null);
         }
         this.applyTurnState(path, { ...frame, ...frame.history, sessionState: frame.sessionState ?? frame.history.sessionState });
         // The cut and initial history travel together. Subsequent frames
@@ -4193,11 +4221,18 @@ export class OmpSessionController {
         this.handleDeltaFrame(frame, generation, path);
         this.store.getState().clearPartialLine();
         return;
-      case "entries":
-        this.mergeHistory(frame.entries);
+      case "entries": {
+        const merged = this.mergeHistory(frame.entries);
         this.store.getState().clearPartialLine();
+        if (!merged) return;
+        // Joined to what is held, they move the cursor: left at the page the
+        // chat opened with, it made every return re-read the whole session
+        // since. Beyond a gap they must not, or the gap is never read.
+        const held = this.store.getState().endOffset;
+        if (frame.from <= held && frame.to > held) this.store.getState().setEndOffset(frame.to);
         this.persistCurrentTail(path);
         return;
+      }
       case "resync":
         this.resyncRetryUsed = false;
         this.runningAgentCount.invalidate();
@@ -4912,11 +4947,21 @@ export class OmpSessionController {
     }
   }
 
+  /** Merge a reconnect's tail page into what is on screen, and take its cursors if it joined. */
+  private mergeBundle(frame: Extract<OmpFrame, { type: "bundle" }>, path: string, onlyUnseenMessages: boolean): void {
+    if (!this.mergeHistory(frame.history.entries ?? [], onlyUnseenMessages, frame.history.sessionModel !== undefined)) return;
+    this.adoptBundleCursors(frame);
+    this.noteSeedPage(normalizeOffset(frame.history.nextBefore));
+    this.persistCurrentTail(path);
+    this.store.getState().setStaleHistory(null);
+  }
+
+  /** False when the entries do not continue the transcript on screen, which is then seeded afresh. */
   private mergeHistory(
     raw: readonly OmpEntry[],
     onlyUnseenMessages = false,
     hasBranchConfiguration = false,
-  ): void {
+  ): boolean {
     // The branch is the chain back from the newest entry (branch-view.ts).
     // When the new entries leave the transcript's leaf behind, a tree move
     // (TUI `/tree`, phone "Go here") abandoned what is on screen, and
@@ -4925,7 +4970,7 @@ export class OmpSessionController {
     const onScreen = new Set(this.store.getState().messages.map((m) => m.id));
     if (branchMoved(branch, this.branchView.leaf, onScreen)) {
       void this.reloadBranch();
-      return;
+      return false;
     }
     this.noteBranch(branch);
     // A re-sent tail can still carry turns an earlier move abandoned.
@@ -4959,6 +5004,7 @@ export class OmpSessionController {
     this.handleToolExecutionStarts(entries);
     this.adoptReplyOffer(entries);
     this.enforceWindow();
+    return true;
   }
 
   /**

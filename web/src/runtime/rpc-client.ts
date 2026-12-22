@@ -175,7 +175,7 @@ function parseCompactionCompletion(value: unknown): CompactionCompletion | undef
 
 export function parseCompactionControls(state: unknown): CompactionControls {
   if (!isJsonObject(state) || state.source === "file") throw new Error("Compaction isn’t available for this conversation.");
-  const desktop = state.settingsReadOnly === true;
+  const desktop = state.isDesktop === true || state.settingsReadOnly === true;
   const model = state.model;
   const input = isJsonObject(model) ? model.input : undefined;
   return {

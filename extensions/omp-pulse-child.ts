@@ -5,6 +5,7 @@ import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext, Settings 
 import type { AnySetting } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { OwnerQueueAccess, type QueueOwner } from "./pulse-queue.ts";
 import { applyModelSpeed, loadModelSpeedApi, modelSpeedState, modelTierCapabilities, type ModelSpeedOwner } from "./pulse-model-speed.ts";
+import { refreshModels, refreshProviderModels, type ModelRegistryRefresh } from "./pulse-models.ts";
 
 /**
  * Phone-only TUI parity for omp children the omp-pulse daemon drives.
@@ -184,7 +185,7 @@ type LiveSession = QueueOwner & ModelSpeedOwner & {
   };
   scopedModels?: ReadonlyArray<{ model: PlanModel }>;
   getAvailableModels?: () => PlanModel[];
-  modelRegistry?: { getAvailable?: () => PlanModel[] };
+  modelRegistry?: ModelRegistryRefresh & { getAvailable?: () => PlanModel[] };
   resolveModelMention?: (selector: string) => { selector: string; name: string } | undefined;
   findMentionableModel?: (selector: string) => unknown;
   navigateTree?: (entryId: string, options: TreeOptions) => Promise<TreeResult>;
@@ -471,6 +472,7 @@ const READ_ONLY_CONTROLS: Record<string, true> = {
   "pulse-session-controls": true,
   "pulse-model-mention-choices": true,
   "pulse-model-speed-catalogue": true,
+  "pulse-refresh-models": true,
   "pulse-command-templates": true,
   "pulse-queue-state": true,
 };
@@ -1510,6 +1512,13 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
           speedChoices: modelTierCapabilities(session, model, api)?.choices ?? [],
         })),
       };
+    },
+    "pulse-refresh-models": async (args, ctx) => {
+      const registry = liveSession(ctx).modelRegistry;
+      // Named: the phone chose a model omp's own set_model could not find.
+      if (typeof args.provider === "string") await refreshProviderModels(registry, args.provider);
+      else await refreshModels(registry);
+      return {};
     },
     "pulse-set-model-speed": async (params, ctx) => {
       const sessionId = ctx.sessionManager.getSessionId();

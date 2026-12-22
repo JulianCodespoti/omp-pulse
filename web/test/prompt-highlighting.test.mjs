@@ -85,6 +85,17 @@ test('matching never changes editable or submitted bytes, selection, native scro
  assert.deepEqual(f.highlights('[data-sent]'),['ultrathink','workflowz','ultrathink','workflowz']);
 });
 
+test('Send stays ready while a word is being composed, and a tap commits and sends it',async t=>{
+ const f=await fixture(t),send=()=>f.get('[data-testid="composer-send-btn"]');
+ await f.type('fix the ');await f.act(()=>f.input().dispatchEvent(new f.w.CompositionEvent('compositionstart',{bubbles:true})));
+ await f.type('fix the bug');
+ assert.equal(send().disabled,false);
+ const events=[];for(const name of ['blur','focus'])f.input().addEventListener(name,()=>events.push(name));
+ await f.act(()=>send().click());
+ assert.deepEqual(events.slice(0,2),['blur','focus'],'the field gives up the composition and keeps the keyboard');
+ assert.deepEqual(Array.from(f.f.sends,({text})=>text),['fix the bug']);
+});
+
 test('sent markdown retains links and code while only raw OMP prose matches highlight',async t=>{
  const f=await fixture(t);await f.read(0,allKeywords);
  await f.change({sent:'**ultrathink** and [workflowz](https://example.test) and `ultrathink` and /tmp/ultrathink.ts and <note>jevify</note>'});

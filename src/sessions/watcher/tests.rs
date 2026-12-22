@@ -191,9 +191,16 @@ async fn tick_parks_without_audience_and_resumes_on_wake() {
     watcher.audience_changed();
     tokio::time::sleep(Duration::from_millis(1)).await;
     match rx.try_recv() {
-        Ok(WatchEvent::Entries { session, entries }) => {
+        Ok(WatchEvent::Entries {
+            session,
+            entries,
+            from,
+            to,
+        }) => {
             assert_eq!(session, p);
             assert_eq!(entries.len(), 1);
+            assert_eq!(to - from, 8, "the appended line, newline included");
+            assert_eq!(to, std::fs::metadata(&path).unwrap().len());
         }
         other => panic!("the wake must catch up at once, got {other:?}"),
     }

@@ -210,11 +210,12 @@ test('DirectorScope bootstraps persistent session, hands off quoted reply contex
   assert.equal(w.director.pendingContext.origin.title, 'Payments API');
   assert.equal(w.director.pendingContext.source.text, 'Timeout retry bug in checkout');
 
-  let consumed;
-  await act(async () => {
-    consumed = w.director.consumePendingContext();
-  });
-  assert.equal(consumed.source.text, 'Timeout retry bug in checkout');
+  // A send that is saved uses up its own quote, never one attached meanwhile.
+  const sent = w.director.pendingContext;
+  await act(async () => w.director.open({ ...source, text: 'A newer question' }));
+  await act(async () => w.director.clearPendingContext(sent));
+  assert.equal(w.director.pendingContext.source.text, 'A newer question');
+  await act(async () => w.director.clearPendingContext(w.director.pendingContext));
   assert.equal(w.director.pendingContext, null);
 
   // Reset creates a fresh Director session and navigates to it.

@@ -59,7 +59,8 @@ pub(super) async fn health(
         }).collect();
         Some(json!({
             "controlRoute": route,
-            "childRunning": state.children.is_streaming(&session),
+            "childRunning": state.children.is_streaming(&session)
+                || crate::omp::desktop::is_streaming(&session),
             "receipts": recent,
         }))
     } else {

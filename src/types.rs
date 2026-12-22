@@ -1326,6 +1326,10 @@ pub enum WatchEvent {
     Entries {
         session: String,
         entries: Vec<serde_json::Value>,
+        /// The file bytes these entries are: a client that holds everything
+        /// up to `from` holds everything up to `to` once it has them.
+        from: u64,
+        to: u64,
     },
     Partial {
         session: String,

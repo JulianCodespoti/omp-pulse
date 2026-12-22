@@ -194,14 +194,18 @@ impl PromptDelivery {
         }
     }
 
-    /// `deliverAs` for the desktop extension (extensions/omp-pulse-control.ts),
-    /// which can steer or queue but has no abort-and-prompt. Interrupt falls
-    /// back to queue there: the message is kept and the running work is not
-    /// touched. Session capabilities report `interrupt: false` for that owner,
-    /// so the phone does not offer it in the first place.
+    /// `deliverAs` for the desktop extension (extensions/omp-pulse-control.ts).
+    /// Newer extensions advertise `interrupt_prompt` and abort-and-prompt on
+    /// `"interrupt"`; older extensions fall back to `"followUp"` so the message
+    /// is kept without touching running work.
     pub fn bridge_deliver_as(self) -> &'static str {
+        self.bridge_deliver_as_for(false)
+    }
+
+    pub fn bridge_deliver_as_for(self, supports_interrupt: bool) -> &'static str {
         match self {
             Self::Steer => "steer",
+            Self::Interrupt if supports_interrupt => "interrupt",
             Self::Queue | Self::Interrupt => "followUp",
         }
     }
@@ -968,6 +972,25 @@ impl ChildManager {
         }
     }
 
+    /// omp reads its model list at startup and its RPC commands never ask
+    /// again, so a child kept busy or watched for hours neither listed nor
+    /// accepted a model released since. Best effort: whatever list the child
+    /// has is still an answer.
+    async fn refresh_models(&self, child: &Arc<Child>, session_path: &str, params: Value) {
+        if let Err(error) = self
+            .extension_call(
+                child,
+                session_path,
+                "pulse-refresh-models",
+                params,
+                EXTENSION_TIMEOUT,
+            )
+            .await
+        {
+            tracing::debug!(%error, "model list not refreshed");
+        }
+    }
+
     /// Auto-opens. Returns response `data`. Timeout per [`rpc_timeout`].
     pub async fn rpc(
         &self,
@@ -994,6 +1017,11 @@ impl ChildManager {
                 .extension_call(&child, session_path, name, params, EXTENSION_TIMEOUT)
                 .await;
         }
+        // A child booted for this request already has the current list.
+        let running_picker = command == "get_model_picker"
+            && params["query"].as_str().is_none_or(str::is_empty)
+            && self.has_child(session_path);
+        let model_provider = (command == "set_model").then(|| params["provider"].clone());
         // A transcript reference belongs to the existing native owner; a new
         // child cannot recover it and must not be started merely for this read.
         if !matches!(command, "get_subagents" | "get_subagent_messages") {
@@ -1005,9 +1033,22 @@ impl ChildManager {
         let epoch = child.binding_epoch.load(Ordering::SeqCst);
         let request_sequence = child.source_sequence.load(Ordering::SeqCst);
         let context_measured_after = (command == "get_state").then(now_ms);
-        let mut data = self
-            .rpc_on_bound(&child, session_path, command, params, rpc_timeout(command))
-            .await?;
+        if running_picker {
+            self.refresh_models(&child, session_path, json!({})).await;
+        }
+        let send =
+            |params| self.rpc_on_bound(&child, session_path, command, params, rpc_timeout(command));
+        let mut data = match model_provider {
+            None => send(params).await?,
+            Some(provider) => match send(params.clone()).await {
+                Err(error) if error.starts_with("Model not found:") => {
+                    self.refresh_models(&child, session_path, json!({ "provider": provider }))
+                        .await;
+                    send(params).await?
+                }
+                result => result?,
+            },
+        };
         if let Some(at) = context_measured_after
             && data.is_object()
         {
@@ -1262,6 +1303,7 @@ impl ChildManager {
                         | "pulse-session-controls"
                         | "pulse-command-templates"
                         | "pulse-model-speed-catalogue"
+                        | "pulse-refresh-models"
                         | "pulse-queue-state"
                 )
             {

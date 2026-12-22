@@ -1892,7 +1892,7 @@ export const ChatScreen = memo(function ChatScreen({
   }, [sessionPath, store, agentWorking, compacting, captureVisit, compaction.run, compactionEvidence]);
   const [forkConfirm, setForkConfirm] = useState<{ visit: typeof runVisit; current: () => boolean } | null>(null);
   const forkRequest = useRef<{ path: string } | null>(null);
-  const canStopAndFork = runOwner === "child" && agentWorking && stopAllowed && sendAllowed &&
+  const canStopAndFork = (runOwner === "child" || runOwner === "bridge") && agentWorking && stopAllowed && sendAllowed &&
     !hasExtensionDialog && !stopping && runPending !== runVisit;
   const requestStopAndFork = useCallback(() => {
     if (canStopAndFork) setForkConfirm({ visit: runVisit, current: captureVisit() });
@@ -2645,7 +2645,7 @@ export const ChatScreen = memo(function ChatScreen({
     if (isDirector) {
       let promptText = text;
       let promptImages = images;
-      const quoted = director?.consumePendingContext();
+      const quoted = director?.pendingContext;
       if (quoted) {
         const originLabel = quoted.origin?.title
           ? `"${quoted.origin.title}"${quoted.origin.path ? ` (${quoted.origin.path})` : ""}`
@@ -2671,7 +2671,13 @@ export const ChatScreen = memo(function ChatScreen({
         promptText,
         promptImages,
         resolvedTarget,
-        onSaved,
+        // Only a saved message has used the quote up: cleared before sending,
+        // it was lost when Director could not be reached, and the restored
+        // text went out on the next try without what it was asking about.
+        () => {
+          if (quoted) director?.clearPendingContext(quoted);
+          return onSaved();
+        },
         delivery,
       );
       return;
@@ -2761,7 +2767,7 @@ export const ChatScreen = memo(function ChatScreen({
           closeOnComputerDisabled={agentWorking || openingOnLaptop}
           onReload={handleReloadHistory}
           onOpenContext={sessionPath ? handleOpenContext : undefined}
-          onOpenPreview={!isPhoneMode() ? handleOpenPreview : undefined}
+          onOpenPreview={handleOpenPreview}
           modelLabel={headerModelLabel}
           contextPercent={headerContextPercent}
           contextTokens={headerContextTokens}

@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The model picker opens in its final layout. **Current** and **Recent** are there from the start, so rows no longer move under your finger as the list finishes loading. A search typed while it loads is kept.
+- New chat and the model picker reuse the model list until you sign in or out of a provider or change omp's configuration, instead of starting an omp process most times they open.
+
+### Fixed
+
+- A chat that has been open on your computer since before a model was released now lists that model and can switch to it. It used to need an omp restart.
+- Coming back to a chat after a long turn shows it up to the latest message. It could stop part-way, looking finished, until something new was written on the computer.
+- The chat list keeps the older chats you scrolled to when it refreshes. It used to jump back to the first twelve every few seconds while an agent was working.
+- Stop works while a turn or compaction you started with a slash command runs on the computer.
+- **Clear context** on a chat open on the computer no longer hangs and then reports failure, and rewinding such a chat to an earlier message is no longer cancelled.
+- On Android, **Send** stays available while you type the last word of a message, instead of waiting for a space.
+- A chat whose project folder has been deleted says so, instead of reporting that the agent stopped unexpectedly.
+- An error from a failed message no longer appears under the retry that succeeded.
+- **Retry** and **Reload** work when a chat could not be loaded at all.
+- After pairing again, chats open promptly and show when they are working.
+- A message to Director that cannot be sent keeps the reply you were asking about. Returning home from Director stays home after a reload.
+
 ## [0.4.1] - 2026-12-16
 
 ### Added

@@ -52,6 +52,8 @@ const check = (name, ok, detail = "") => {
 function writeSession(dirName, fileName, title, cwd, entries, ageMs = 2 * 60 * 1000) {
   const dir = `${SESSIONS}/${dirName}`;
   mkdirSync(dir, { recursive: true });
+  // The daemon starts no agent for a chat whose folder is gone.
+  mkdirSync(cwd, { recursive: true });
   const p = `${dir}/${fileName}`;
   writeFileSync(p, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
   const when = new Date(Date.now() - ageMs);

@@ -29,7 +29,7 @@ Object.assign(controller, {
  // This prototype fixture bypasses the controller constructor; keep its real
  // count lifecycle present while forbidding reads without desktop authority.
  runningAgentCount: new RunningAgentCountTracker(store, async path => { countReads.push(path); throw Error('Unexpected count read without desktop authority'); }),
- stateIngressSequence: 0, clockShift: 0, flushHandle: null, flushKind: null,
+ clockShift: 0, flushHandle: null, flushKind: null,
  pendingDeltas: [], responseChain: null, streamText: '', atBottom: true,
  modelEntryAt: 0, thinkingEntryAt: 0, openingHistory: null,
  historyAbort: new AbortController(), reconnectTimer: null, socket: null,

@@ -1474,7 +1474,12 @@ fn handle_watch_event(
     state: &Arc<omp_pulse::server::http::AppState>,
 ) {
     match ev {
-        WatchEvent::Entries { session, entries } => {
+        WatchEvent::Entries {
+            session,
+            entries,
+            from,
+            to,
+        } => {
             // Entries are ALWAYS forwarded. Two narrower rules were tried and
             // both were wrong: suppressing them whenever a child exists, and
             // suppressing them while it streams. Either way the phone lost
@@ -1490,7 +1495,7 @@ fn handle_watch_event(
             // `Value::Array` moves the batch into the frame; `json!(entries)`
             // deep-cloned every entry (tool outputs included) just to print it.
             let frame = Arc::<str>::from(format!(
-                r#"{{"type":"entries","entries":{}}}"#,
+                r#"{{"type":"entries","from":{from},"to":{to},"entries":{}}}"#,
                 serde_json::Value::Array(entries)
             ));
             let out = delta.encode_plain(hub, &session, frame, Collapse::None);

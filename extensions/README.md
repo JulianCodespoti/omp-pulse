@@ -24,6 +24,10 @@ labels and user shell commands as RPC `prompt` slash commands (`/pulse-plan`,
 - `/pulse-command-templates` exposes loaded project template metadata without
   copying template bodies. `/pulse-bash` uses the configured user shell for both
   context-including and context-excluding execution, with piped output.
+- omp loads its model list once, at startup. `/pulse-refresh-models` brings a
+  long-running child up to date before its picker or catalogue is read, and
+  asks a model's own provider when choosing one the child has not heard of.
+  The desktop extension does the same through the shared `pulse-models.ts`.
 - Exact queue snapshots, removal and promotion share `pulse-queue.ts`. The daemon
   materialises its content-addressed support file before the child entrypoint;
   unsupported owner methods fail explicitly rather than falling back to text.

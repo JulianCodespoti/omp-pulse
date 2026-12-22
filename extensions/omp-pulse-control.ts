@@ -30,6 +30,7 @@ type TodoPhase = {
 };
 import { OwnerQueueAccess, type QueueOwner } from "./pulse-queue.ts";
 import { applyModelSpeed, loadModelSpeedApi, modelSpeedState, type ModelSpeedOwner } from "./pulse-model-speed.ts";
+import { refreshModels, refreshProviderModels, type ModelRegistryRefresh } from "./pulse-models.ts";
 
 /**
  * The desktop link for omp-pulse: live events, prompt delivery and settings.
@@ -137,9 +138,18 @@ const CONTROL_METHODS = [
   "session_command",
   "set_model",
   "set_model_speed",
+  "set_fast_mode",
+  "set_slow_mode",
   "set_thinking_level",
   "set_session_name",
   "set_todos",
+  "set_steering_mode",
+  "set_follow_up_mode",
+  "set_interrupt_mode",
+  "set_auto_retry",
+  "abort_retry",
+  "abort_branch_summary",
+  "clear_context",
   "compact",
   "prompt",
   "abort",
@@ -147,13 +157,31 @@ const CONTROL_METHODS = [
   "abort_and_deliver_queue",
   "abort_and_restore_queue",
   "remove_queued_message",
+  "promote_queued_message",
   "close_if_idle",
   "answer_dialog",
   "agent_command",
+  "steer_subagent",
+  "cancel_subagent",
+  "get_subagents",
+  "get_subagent_messages",
+  "set_subagent_subscription",
   "execute_bash",
   "abort_bash",
   "tree_label",
   "tree_goto",
+  "btw",
+  "btw_cancel",
+  "get_btw_history",
+  "goal",
+  "plan_mode",
+  "export_html",
+  "get_model_picker",
+  "get_session_stats",
+  "get_available_thinking_levels",
+  "get_last_assistant_text",
+  "get_messages",
+  "get_messages_page",
 ] as const;
 type ControlMethod = (typeof CONTROL_METHODS)[number];
 
@@ -215,6 +243,42 @@ type OwnerSession = QueueOwner & ModelSpeedOwner & {
   readonly steeringMode?: "all" | "one-at-a-time";
   readonly followUpMode?: "all" | "one-at-a-time";
   readonly interruptMode?: "immediate" | "wait";
+  setSteeringMode?: (mode: "all" | "one-at-a-time") => void;
+  setFollowUpMode?: (mode: "all" | "one-at-a-time") => void;
+  setInterruptMode?: (mode: "immediate" | "wait") => void;
+  readonly autoRetryEnabled?: boolean;
+  setAutoRetryEnabled?: (enabled: boolean) => void;
+  abortRetry?: () => void;
+  abortBranchSummary?: () => void;
+  abortCompaction?: () => void;
+  resetSessionContext?: () => Promise<boolean>;
+  exportToHtml?: (outputPath: string) => Promise<string>;
+  isSlowModeSupported?: () => boolean;
+  getSessionStats?: () => Record<string, unknown>;
+  hydratePersistedSubagents?: () => Promise<void>;
+  getAvailableThinkingLevels?: () => readonly string[];
+  getLastAssistantText?: () => string | undefined;
+  getGoalModeState?: () => { enabled?: boolean; mode?: string; goal?: Record<string, unknown> } | undefined;
+  setGoalModeState?: (state: unknown) => void;
+  goalRuntime?: {
+    createGoal?: (opts: { objective: string; tokenBudget?: number }) => Promise<unknown>;
+    pauseGoal?: () => Promise<unknown>;
+    resumeGoal?: () => Promise<unknown>;
+    dropGoal?: () => Promise<unknown>;
+  };
+  sendGoalModeContext?: (opts: { deliverAs: "steer" }) => Promise<void>;
+  getPlanModeState?: () => { enabled: boolean; planFilePath: string; workflow?: string; reentry?: boolean } | undefined;
+  setPlanModeState?: (state: unknown) => void;
+  setActiveToolsByName?: (names: string[]) => Promise<void>;
+  restoreNonMCPToolPresentation?: (enabled: string[], mounted: string[], registered: readonly string[]) => Promise<void>;
+  getAllToolNames?: () => string[];
+  getMountedToolCommandNames?: () => string[];
+  hasBuiltInTool?: (name: string) => boolean;
+  sendPlanModeContext?: (opts: { deliverAs: "steer" }) => Promise<void>;
+  getPlanReferencePath?: () => string;
+  getVibeModeState?: () => { enabled?: boolean } | undefined;
+  refreshSkillsAndCommands?: () => Promise<void>;
+  reloadMCPServers?: () => Promise<void>;
   subscribe?: (listener: (event: unknown) => void) => () => void;
   configuredThinkingLevel?: () => string | undefined;
   getAvailableEffortSelectors?: () => readonly ThinkingSelector[];
@@ -239,13 +303,16 @@ type OwnerSession = QueueOwner & ModelSpeedOwner & {
     hasHandlers: (event: string) => boolean;
     emitInput: (text: string, images: QueuedImage[] | undefined, source: "rpc") => Promise<{ handled?: boolean; text?: string; images?: QueuedImage[] }>;
     getUIContext?: () => ExtensionContext["ui"];
+    getCommand?: (name: string) => { handler: (args: string, ctx: ExtensionContext) => Promise<void> | void } | undefined;
   };
   setThinkingLevel?: (level: string | undefined) => void;
   setModel?: (model: NonNullable<ExtensionContext["model"]>, role: string) => Promise<{ switched: boolean }>;
   settings?: { rawValue?: (setting: { segments: string[]; definition: object }) => unknown };
   getEnabledToolNames?: () => string[];
   scopedModels?: Array<{ model: { provider: string; id: string; name?: string } }>;
-  modelRegistry?: { getAvailable?: () => Array<{ provider: string; id: string; name?: string }> };
+  modelRegistry?: ModelRegistryRefresh & {
+    getAvailable?: () => Array<{ provider: string; id: string; name?: string }>;
+  };
   resolveModelMention?: (selector: string) => { selector: string; name: string } | undefined;
   findMentionableModel?: (selector: string) => unknown;
   skillsSettings?: { enableSkillCommands?: boolean };
@@ -478,6 +545,8 @@ function supportedRunControls(session: OwnerSession | undefined): RunControls {
 type RunState = "idle" | "running" | "awaiting";
 
 interface StateData {
+  isDesktop: true;
+  sessionName?: string;
   model: unknown;
   thinkingLevel: string | null;
   /** The owner's chosen selector, which can differ from the effective effort. */
@@ -485,22 +554,31 @@ interface StateData {
   thinkingLevels?: readonly ThinkingSelector[];
   /** Pulse bridge field: native get_state has a boolean that cannot tell ultrafast from fast. */
   fastModeTier?: "off" | "fast" | "ultrafast";
+  fastModeEnabled?: boolean;
+  slowModeSupported?: boolean;
+  slowModeEnabled?: boolean;
+  slowModeScope?: "session" | "global";
   modelFallback?: Record<string, unknown> | null;
   isStreaming: boolean;
   isCompacting?: boolean;
   autoCompactionEnabled?: boolean;
+  autoRetryEnabled?: boolean;
   compactionStyles?: boolean;
   shakeSupported?: boolean;
   hasPendingAsyncWork: boolean;
   runControls: RunControls;
   todoPhases?: TodoPhase[];
   todoEditingSupported: boolean;
+  contextUsage?: unknown;
   contextMeasuredAfter: number;
   queuedMessages?: QueueState;
   steeringMode: "all" | "one-at-a-time" | null;
   followUpMode: "all" | "one-at-a-time" | null;
   interruptMode: "immediate" | "wait" | null;
-  settingsReadOnly: true;
+  settingsReadOnly: boolean;
+  goal?: Record<string, unknown> | null;
+  planMode?: boolean;
+  messageCount?: number;
 }
 
 interface BridgeErrorOptions {
@@ -535,10 +613,48 @@ interface RetainedFeedback {
   notice: boolean;
 }
 
+type BtwControllerLike = {
+  ask(question: string, recordId?: string, inject?: boolean): Promise<unknown>;
+  cancel(recordId?: string): boolean;
+  history(): Promise<unknown[]>;
+  close(): Promise<void>;
+};
+type GoalControllerLike = {
+  handle(params: Record<string, unknown>): Promise<{ goal: unknown; state: unknown }>;
+  observe(event: unknown): void;
+  stopForHostAbort(): void;
+  settled(): Promise<void>;
+};
+type ModelPickerLike = {
+  query(query: string, limit: number): unknown;
+};
+type DesktopLoaders = {
+  loadBtw?: () => Promise<{ RpcBtwController: new (session: unknown, emit: (event: unknown) => void) => BtwControllerLike }>;
+  loadGoal?: () => Promise<{ RpcGoalController: new (session: unknown) => GoalControllerLike }>;
+  loadPicker?: () => Promise<{ RpcModelPicker: new (session: unknown) => ModelPickerLike; DEFAULT_MODEL_PICKER_LIMIT?: number }>;
+  loadSubagents?: () => Promise<{ readRpcSubagentTranscript: (path: string, fromByte?: number) => Promise<unknown> }>;
+  loadAcpBuiltins?: () => Promise<{ executeAcpBuiltinSlashCommand: (...args: unknown[]) => Promise<unknown> }>;
+};
+const defaultLoadBtw: NonNullable<DesktopLoaders["loadBtw"]> = () =>
+  import("@oh-my-pi/pi-coding-agent/modes/rpc/rpc-btw");
+const defaultLoadGoal: NonNullable<DesktopLoaders["loadGoal"]> = () =>
+  import("@oh-my-pi/pi-coding-agent/modes/rpc/rpc-goal");
+const defaultLoadPicker: NonNullable<DesktopLoaders["loadPicker"]> = () =>
+  import("@oh-my-pi/pi-coding-agent/modes/rpc/rpc-model-picker");
+const defaultLoadSubagents: NonNullable<DesktopLoaders["loadSubagents"]> = () =>
+  import("@oh-my-pi/pi-coding-agent/modes/rpc/rpc-subagents");
+const defaultLoadAcpBuiltins: NonNullable<DesktopLoaders["loadAcpBuiltins"]> = () =>
+  import("@oh-my-pi/pi-coding-agent/slash-commands/acp-builtins");
+
 interface BridgeState {
   api: ExtensionAPI;
   loadHandles: LoadSettingHandles;
   loadSpeed: typeof loadModelSpeedApi;
+  loaders: Required<DesktopLoaders>;
+  btwController?: { session: OwnerSession; controller: BtwControllerLike };
+  goalController?: { session: OwnerSession; controller: GoalControllerLike; startedByBridge: boolean };
+  modelPicker?: { session: OwnerSession; picker: ModelPickerLike; defaultLimit: number };
+  planSavedTools?: { session: OwnerSession; enabled: string[]; mounted: string[]; registered: readonly string[] };
   capOverrides?: { path: string; settings: Settings; warn: unknown; max: unknown; restore: () => void };
   context: ExtensionContext | undefined;
   /** The socket to the daemon, from dial to close; undefined between dials. */
@@ -809,27 +925,53 @@ function currentState(state: BridgeState): StateData {
   }
   const isCompacting = session?.isCompacting;
   const compactionStyles = typeof context.compact === "function" && typeof session?.compact === "function";
+  const sessionName = state.api.getSessionName?.();
+  const contextUsage = context.getContextUsage?.();
+  const fastModeEnabled = typeof session?.isFastModeEnabled === "function" ? session.isFastModeEnabled() : undefined;
+  const slowModeSupported = typeof session?.isSlowModeSupported === "function" ? session.isSlowModeSupported() : undefined;
+  const slowModeEnabled = typeof session?.isSlowModeEnabled === "function" ? session.isSlowModeEnabled() : undefined;
+  const slowModeScope = typeof session?.getSlowModeScope === "function" ? session.getSlowModeScope() : undefined;
+  const autoRetryEnabled = typeof session?.autoRetryEnabled === "boolean" ? session.autoRetryEnabled : undefined;
+  const goal = typeof session?.getGoalModeState === "function" ? (session.getGoalModeState()?.goal ?? null) : undefined;
+  const planMode = typeof session?.getPlanModeState === "function" ? session.getPlanModeState()?.enabled === true : undefined;
+  const messageCount = Array.isArray(session?.messages) ? session.messages.length : undefined;
+  const settingsReadOnly = !(
+    typeof session?.setSteeringMode === "function" &&
+    typeof session?.setFollowUpMode === "function" &&
+    typeof session?.setInterruptMode === "function"
+  );
   return {
+    isDesktop: true,
+    ...(typeof sessionName === "string" && sessionName ? { sessionName } : {}),
     model: sanitizeModel(context.model),
     thinkingLevel: typeof level === "string" ? level : null,
     ...(configuredThinkingLevel !== undefined ? { configuredThinkingLevel } : {}),
     ...(thinkingLevels !== undefined ? { thinkingLevels } : {}),
     ...(fastModeTier !== undefined ? { fastModeTier } : {}),
+    ...(fastModeEnabled !== undefined ? { fastModeEnabled } : {}),
+    ...(slowModeSupported !== undefined ? { slowModeSupported } : {}),
+    ...(slowModeEnabled !== undefined ? { slowModeEnabled } : {}),
+    ...(slowModeScope !== undefined ? { slowModeScope } : {}),
     ...(modelFallback !== undefined ? { modelFallback } : {}),
     isStreaming: isStreaming(state, context),
     ...(isCompacting !== undefined ? { isCompacting } : {}),
     autoCompactionEnabled: session?.autoCompactionEnabled,
+    ...(autoRetryEnabled !== undefined ? { autoRetryEnabled } : {}),
     compactionStyles,
     shakeSupported: typeof session?.shake === "function",
     hasPendingAsyncWork: state.runState === "awaiting",
     runControls,
     todoEditingSupported: typeof session?.getTodoPhases === "function" && typeof session.commitTodoPhases === "function",
     ...(todoPhases !== undefined ? { todoPhases } : {}),
+    ...(contextUsage !== undefined ? { contextUsage } : {}),
     contextMeasuredAfter,
     steeringMode,
     followUpMode,
     interruptMode,
-    settingsReadOnly: true,
+    settingsReadOnly,
+    ...(goal !== undefined ? { goal } : {}),
+    ...(planMode !== undefined ? { planMode } : {}),
+    ...(messageCount !== undefined ? { messageCount } : {}),
     ...(queuedMessages ? { queuedMessages } : {}),
   };
 }
@@ -916,8 +1058,13 @@ function parseModelParams(params: Record<string, unknown>): {
   return { provider, modelId, ...(role !== undefined ? { role } : {}), thinkingLevel, hasThinkingLevel };
 }
 
-function findModel(state: BridgeState, provider: string, modelId: string) {
-  return state.context?.modelRegistry.find(provider, modelId);
+/** A phone can choose a model this process has not loaded: its cached list came from a newer omp. */
+async function findModel(state: BridgeState, provider: string, modelId: string) {
+  const registry = state.context?.modelRegistry;
+  const known = registry?.find(provider, modelId);
+  if (known) return known;
+  await refreshProviderModels(registry, provider);
+  return registry?.find(provider, modelId);
 }
 
 function assertIdle(state: BridgeState, context: ExtensionContext, session?: OwnerSession): void {
@@ -1050,31 +1197,103 @@ function validUsd(value: unknown): value is number | null {
   return value === null || typeof value === "number" && Number.isFinite(value) && value > 0;
 }
 
-/** Only these session-only native builtins may run through the desktop link. */
+/**
+ * Slash commands refused over the desktop link because they are internal to
+ * Pulse or would switch/destroy the live terminal session behind the user's back.
+ */
+const BLOCKED_DESKTOP_SLASH = new Set([
+  "switch",
+  "fresh",
+  "cd",
+  "move",
+  "exit",
+  "quit",
+  "new",
+  "resume",
+]);
+
+function parseSlashCommand(text: string): { name: string; args: string } | undefined {
+  const rest = text.startsWith("/") ? text.slice(1) : "";
+  if (!rest) return undefined;
+  let cut = 0;
+  while (cut < rest.length && !/\s/.test(rest[cut]) && rest[cut] !== ":") cut++;
+  const name = rest.slice(0, cut).toLowerCase();
+  if (!name) return undefined;
+  const tail = rest.slice(cut);
+  const args = (tail.startsWith(":") ? tail.slice(1) : tail).trim();
+  return { name, args };
+}
+
+/** Validate a slash command allowed to run through the desktop link. */
 export function validConversationSlash(text: unknown): text is string {
-  if (typeof text !== "string" || text !== text.trim()) return false;
-  return /^\/advisor (?:on|off|status)$/.test(text) ||
-    /^\/prewalk(?: (?:off|[^\s/]+\/[^\s]+))?$/.test(text);
+  if (typeof text !== "string" || !text || text !== text.trim() || text.length > 4096) return false;
+  if (/[\r\n\0]/.test(text)) return false;
+  const parsed = parseSlashCommand(text);
+  if (!parsed) return false;
+  if (parsed.name.startsWith("pulse-")) return false;
+  if (BLOCKED_DESKTOP_SLASH.has(parsed.name)) return false;
+  if (parsed.name === "session") {
+    const sub = parsed.args.split(/\s+/, 1)[0]?.toLowerCase() ?? "";
+    if (sub === "delete" || sub === "new" || sub === "switch") return false;
+  }
+  return true;
 }
 
 async function runConversationSlash(state: BridgeState, request: ControlRequest): Promise<ControlReply> {
   const text = request.params.text;
   if (!validConversationSlash(text)) throw new BridgeError("This desktop command is not available by phone.");
-  // Resolved by omp’s compiled host; the Node extension tests have no omp package.
-  const { executeAcpBuiltinSlashCommand } = await import("@oh-my-pi/pi-coding-agent/slash-commands/acp-builtins");
   const context = assertBoundSession(state, request.sessionPath);
-  type Runtime = Parameters<typeof executeAcpBuiltinSlashCommand>[1];
-  const session = ownerSession(state) as unknown as Runtime["session"];
+  const session = ownerSession(state);
   let output = "";
-  const result = await executeAcpBuiltinSlashCommand(text, {
-    session, sessionManager: session.sessionManager, settings: session.settings, cwd: context.cwd,
-    output: (line) => { output += output ? `\n${line}` : line; },
-    refreshCommands() { throw new BridgeError("This command cannot reload settings."); },
-    async reloadPlugins() { throw new BridgeError("This command cannot reload plugins."); },
-  });
-  if (!result || "prompt" in result || result.agentInvoked) throw new BridgeError("This desktop command is not available by phone.");
-  if (result.failed) throw new BridgeError(output || "The desktop did not apply that setting.");
-  return jsonResponse({ ok: true, data: { output } });
+  const appendOutput = (line: string) => {
+    output += output ? `\n${line}` : line;
+  };
+  let acpResult: unknown = false;
+  try {
+    const { executeAcpBuiltinSlashCommand } = await state.loaders.loadAcpBuiltins();
+    acpResult = await executeAcpBuiltinSlashCommand(text, {
+      session,
+      sessionManager: (session as unknown as { sessionManager?: unknown }).sessionManager ?? context.sessionManager,
+      settings: session.settings,
+      cwd: context.cwd,
+      output: appendOutput,
+      async refreshCommands() {
+        await session.refreshSkillsAndCommands?.();
+        void publishCommands(state);
+      },
+      async reloadPlugins() {
+        await session.reloadMCPServers?.();
+        await session.refreshSkillsAndCommands?.();
+        void publishCommands(state);
+      },
+    });
+  } catch (error) {
+    if (error instanceof BridgeError) throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/Cannot find (?:package|module)/i.test(message)) {
+      throw new BridgeError(message || "The desktop could not run that command.");
+    }
+  }
+  if (acpResult && typeof acpResult === "object") {
+    const res = acpResult as { prompt?: unknown; agentInvoked?: unknown; failed?: unknown };
+    if (res.failed) throw new BridgeError(output || "The desktop did not apply that command.");
+    if (typeof res.prompt === "string" && res.prompt.trim()) {
+      const { prompt } = res;
+      if (typeof session.prompt !== "function") {
+        throw new BridgeError("This desktop omp cannot dispatch slash-command prompts.");
+      }
+      await admitTurn(state, (admission) => session.prompt!(prompt, { streamingBehavior: "steer", ...admission }));
+      return jsonResponse({ ok: true, data: { output, agentInvoked: true } });
+    }
+    return jsonResponse({ ok: true, data: { output, agentInvoked: res.agentInvoked === true } });
+  }
+  const parsed = parseSlashCommand(text);
+  const extCmd = parsed ? session.extensionRunner?.getCommand?.(parsed.name) : undefined;
+  if (extCmd && typeof extCmd.handler === "function") {
+    await extCmd.handler(parsed!.args, context);
+    return jsonResponse({ ok: true, data: { output, agentInvoked: false } });
+  }
+  throw new BridgeError("This desktop command is not available by phone.");
 }
 
 async function conversationControls(state: BridgeState, request: ControlRequest): Promise<ControlReply> {
@@ -1176,7 +1395,7 @@ async function compactSession(
 function parsePromptParams(params: Record<string, unknown>): {
   text: string;
   images: Array<{ type: "image"; data: string; mimeType: string }>;
-  deliverAs: "steer" | "followUp" | undefined;
+  deliverAs: "steer" | "followUp" | "interrupt" | undefined;
 } {
   const text = typeof params.text === "string" ? params.text : "";
   if (Buffer.byteLength(text, "utf8") > MAX_PROMPT_TEXT_BYTES) {
@@ -1213,10 +1432,40 @@ function parsePromptParams(params: Record<string, unknown>): {
     });
   }
   const deliverAs =
-    params.deliverAs === "steer" || params.deliverAs === "followUp"
+    params.deliverAs === "steer" || params.deliverAs === "followUp" || params.deliverAs === "interrupt"
       ? params.deliverAs
       : undefined;
   return { text, images, deliverAs };
+}
+
+/**
+ * Start a turn and return once omp has taken it. AgentSession.prompt resolves
+ * after the whole turn; its admission callback is the owner's queue/start
+ * boundary, not a reason to await model output. Deferred by one task so
+ * immediate validation/auth failures still reject delivery.
+ */
+function admitTurn(
+  state: BridgeState,
+  start: (admission: { onPromptAdmitted: () => void; throwOnDrop: true }) => unknown,
+): Promise<void> {
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  let admitted = false;
+  let timer: NodeJS.Timeout | undefined;
+  const onPromptAdmitted = () => {
+    timer ??= setTimeout(() => { admitted = true; resolve(); }, 0);
+  };
+  Promise.resolve(start({ onPromptAdmitted, throwOnDrop: true })).then(() => {
+    // Local extension/custom commands can finish without starting a turn.
+    if (timer === undefined) resolve();
+  }, (error) => {
+    clearTimeout(timer);
+    if (!admitted) reject(error);
+    else broadcastEvent(state, {
+      type: "notice", level: "error", source: "omp-pulse-control",
+      message: `Desktop prompt failed: ${error instanceof Error ? error.message : String(error)}`,
+    });
+  });
+  return promise;
 }
 
 /**
@@ -1289,35 +1538,21 @@ async function promptSession(
       }
     }
     assertBoundSession(state, boundPath ?? "");
-    // AgentSession.prompt resolves after the whole turn. Its admission callback
-    // is the owner's queue/start boundary, not a reason to await model output.
-    // Defer one task so immediate validation/auth failures still reject delivery.
-    await new Promise<void>((resolve, reject) => {
-      let admitted = false;
-      let timer: NodeJS.Timeout | undefined;
-      const onPromptAdmitted = () => {
-        timer ??= setTimeout(() => { admitted = true; resolve(); }, 0);
-      };
+    if (deliverAs === "interrupt" && streaming && typeof session.abort === "function") {
+      state.goalController?.controller.stopForHostAbort();
+      const reason = ownerHost(state)?.USER_INTERRUPT_LABEL ?? "Interrupted by user";
+      await session.abort({ reason, detachTools: true });
+      assertBoundSession(state, boundPath ?? "");
+    }
+    await admitTurn(state, (admission) => {
       const options = {
         ...(!custom && images.length ? { images } : {}),
-        streamingBehavior: deliverAs ?? "steer",
-        onPromptAdmitted,
-        throwOnDrop: true,
+        streamingBehavior: deliverAs === "followUp" ? "followUp" : "steer",
+        ...admission,
       };
-      const turn = custom
+      return custom
         ? session.promptCustomMessage!(custom, { ...options, queueChipText: text })
         : session.prompt!(text, options);
-      Promise.resolve(turn).then(() => {
-        // Local extension/custom commands can finish without starting a turn.
-        if (timer === undefined) resolve();
-      }, (error) => {
-        clearTimeout(timer);
-        if (!admitted) reject(error);
-        else broadcastEvent(state, {
-          type: "notice", level: "error", source: "omp-pulse-control",
-          message: `Desktop prompt failed: ${error instanceof Error ? error.message : String(error)}`,
-        });
-      });
     });
   } catch (error) {
     throw new BridgeError(
@@ -1445,6 +1680,152 @@ async function resumeSession(state: BridgeState, sessionPath: string): Promise<C
   return jsonResponse({ ok: true });
 }
 
+async function getBtwController(state: BridgeState, session: OwnerSession): Promise<BtwControllerLike> {
+  if (state.btwController && state.btwController.session === session) {
+    return state.btwController.controller;
+  }
+  await state.btwController?.controller.close().catch(() => undefined);
+  state.btwController = undefined;
+  let mod: { RpcBtwController: new (session: unknown, emit: (event: unknown) => void) => BtwControllerLike };
+  try {
+    mod = await state.loaders.loadBtw();
+  } catch {
+    throw new BridgeError("Side questions are unavailable in this omp version.", {
+      status: 502, code: "unsupported_owner_api",
+    });
+  }
+  if (typeof mod?.RpcBtwController !== "function") {
+    throw new BridgeError("Side questions are unavailable in this omp version.", {
+      status: 502, code: "unsupported_owner_api",
+    });
+  }
+  const controller = new mod.RpcBtwController(session, (event: unknown) => {
+    broadcastEvent(state, event);
+  });
+  state.btwController = { session, controller };
+  return controller;
+}
+
+async function getGoalController(state: BridgeState, session: OwnerSession): Promise<{ controller: GoalControllerLike; entry: NonNullable<BridgeState["goalController"]> }> {
+  if (state.goalController && state.goalController.session === session) {
+    return { controller: state.goalController.controller, entry: state.goalController };
+  }
+  let mod: { RpcGoalController: new (session: unknown) => GoalControllerLike };
+  try {
+    mod = await state.loaders.loadGoal();
+  } catch {
+    throw new BridgeError("Goal mode is unavailable in this omp version.", {
+      status: 502, code: "unsupported_owner_api",
+    });
+  }
+  if (typeof mod?.RpcGoalController !== "function") {
+    throw new BridgeError("Goal mode is unavailable in this omp version.", {
+      status: 502, code: "unsupported_owner_api",
+    });
+  }
+  const controller = new mod.RpcGoalController(session);
+  const entry = { session, controller, startedByBridge: false };
+  state.goalController = entry;
+  return { controller, entry };
+}
+
+async function getModelPicker(state: BridgeState, session: OwnerSession): Promise<{ picker: ModelPickerLike; defaultLimit: number }> {
+  if (state.modelPicker && state.modelPicker.session === session) {
+    return { picker: state.modelPicker.picker, defaultLimit: state.modelPicker.defaultLimit };
+  }
+  let mod: { RpcModelPicker: new (session: unknown) => ModelPickerLike; DEFAULT_MODEL_PICKER_LIMIT?: number };
+  try {
+    mod = await state.loaders.loadPicker();
+  } catch {
+    throw new BridgeError("The runtime that owns this conversation does not expose a model picker.", {
+      status: 502, code: "unsupported_rpc",
+    });
+  }
+  if (typeof mod?.RpcModelPicker !== "function") {
+    throw new BridgeError("The runtime that owns this conversation does not expose a model picker.", {
+      status: 502, code: "unsupported_rpc",
+    });
+  }
+  const picker = new mod.RpcModelPicker(session);
+  const defaultLimit = typeof mod.DEFAULT_MODEL_PICKER_LIMIT === "number" ? mod.DEFAULT_MODEL_PICKER_LIMIT : 50;
+  state.modelPicker = { session, picker, defaultLimit };
+  return { picker, defaultLimit };
+}
+
+async function runPlanMode(
+  state: BridgeState,
+  context: ExtensionContext,
+  params: Record<string, unknown>,
+): Promise<ControlReply> {
+  const enabled = params.enabled;
+  if (typeof enabled !== "boolean") {
+    throw new BridgeError("enabled must be true or false", { status: 400, code: "invalid_request" });
+  }
+  const session = ownerSession(state);
+  if (typeof session.getPlanModeState !== "function" || typeof session.setPlanModeState !== "function") {
+    throw new BridgeError("Plan mode is unavailable in this omp version.", {
+      status: 502, code: "unsupported_owner_api",
+    });
+  }
+  const sm = context.sessionManager as unknown as {
+    appendModeChange?: (mode: string, data?: Record<string, unknown>) => void;
+    buildSessionContext?: () => { mode?: string };
+    flush?: () => Promise<void>;
+  };
+  const current = session.getPlanModeState();
+  const isCurrentlyEnabled = current?.enabled === true;
+  if (enabled) {
+    if (isCurrentlyEnabled) {
+      return jsonResponse({ ok: true, data: { enabled: true, planFilePath: current?.planFilePath ?? "local://PLAN.md" } });
+    }
+    if (session.getGoalModeState?.()?.enabled || sm?.buildSessionContext?.()?.mode === "goal_paused") {
+      throw new BridgeError("Exit goal mode first.");
+    }
+    if (session.getVibeModeState?.()?.enabled) {
+      throw new BridgeError("Exit vibe mode first.");
+    }
+    const planFilePath = current?.planFilePath || session.getPlanReferencePath?.() || "local://PLAN.md";
+    const enabledTools = session.getEnabledToolNames?.() ?? [];
+    const mountedTools = session.getMountedToolCommandNames?.() ?? [];
+    const registeredTools = session.getAllToolNames?.() ?? enabledTools;
+    const planTools = enabledTools.filter((name) => name !== "write");
+    if (session.hasBuiltInTool?.("write")) planTools.push("write");
+    const previousState = current;
+    session.setPlanModeState({ enabled: true, planFilePath, workflow: "parallel", reentry: Boolean(current) });
+    if (typeof session.setActiveToolsByName === "function") {
+      try {
+        await session.setActiveToolsByName(planTools);
+      } catch (error) {
+        session.setPlanModeState(previousState);
+        throw error;
+      }
+    }
+    state.planSavedTools = { session, enabled: enabledTools, mounted: mountedTools, registered: registeredTools };
+    if (session.isStreaming && typeof session.sendPlanModeContext === "function") {
+      await session.sendPlanModeContext({ deliverAs: "steer" });
+    }
+    sm?.appendModeChange?.("plan", { planFilePath });
+    await sm?.flush?.().catch(() => undefined);
+    return jsonResponse({ ok: true, data: { enabled: true, planFilePath } });
+  }
+  if (!isCurrentlyEnabled) {
+    return jsonResponse({ ok: true, data: { enabled: false } });
+  }
+  session.setPlanModeState(undefined);
+  if (state.planSavedTools && state.planSavedTools.session === session) {
+    const saved = state.planSavedTools;
+    state.planSavedTools = undefined;
+    if (typeof session.restoreNonMCPToolPresentation === "function") {
+      await session.restoreNonMCPToolPresentation(saved.enabled, saved.mounted, saved.registered);
+    } else if (typeof session.setActiveToolsByName === "function") {
+      await session.setActiveToolsByName(saved.enabled);
+    }
+  }
+  sm?.appendModeChange?.("none");
+  await sm?.flush?.().catch(() => undefined);
+  return jsonResponse({ ok: true, data: { enabled: false } });
+}
+
 async function dispatch(
   state: BridgeState,
   request: ControlRequest,
@@ -1464,6 +1845,32 @@ async function dispatch(
   if (request.method === "agent_command") {
     return agentCommand(state, request.params);
   }
+  if (request.method === "steer_subagent") {
+    const subagentId = typeof request.params.subagentId === "string" ? request.params.subagentId : "";
+    const message = typeof request.params.message === "string" ? request.params.message : "";
+    return agentCommand(state, { cmd: "chat", agentId: subagentId, text: message });
+  }
+  if (request.method === "cancel_subagent") {
+    const subagentId = typeof request.params.subagentId === "string" ? request.params.subagentId : "";
+    return agentCommand(state, { cmd: "kill", agentId: subagentId });
+  }
+  if (request.method === "get_subagents") {
+    return jsonResponse({ ok: true, data: { subagents: agentRoster(state) } });
+  }
+  if (request.method === "get_subagent_messages") {
+    const subagentId = typeof request.params.subagentId === "string" ? request.params.subagentId : "";
+    const fromByte = typeof request.params.fromByte === "number" ? request.params.fromByte : 0;
+    const entry = agentRegistry(state)?.get?.(subagentId);
+    if (!entry || entry.kind !== "sub" || typeof entry.sessionFile !== "string" || !entry.sessionFile) {
+      throw new BridgeError("that agent has no transcript", { status: 404, code: "agent_missing" });
+    }
+    const { readRpcSubagentTranscript } = await state.loaders.loadSubagents();
+    const transcript = await readRpcSubagentTranscript(entry.sessionFile, fromByte);
+    return jsonResponse({ ok: true, data: transcript });
+  }
+  if (request.method === "set_subagent_subscription") {
+    return jsonResponse({ ok: true, data: {} });
+  }
   if (request.method === "get_state") {
     const api = await state.loadSpeed();
     const bound = assertBoundSession(state, request.sessionPath);
@@ -1476,10 +1883,124 @@ async function dispatch(
     return { status: 200, json: `{"ok":true,"data":{"commands":${commands}}}` };
   }
   if (request.method === "get_prompt_config") {
-    return jsonResponse({ ok: true, data: promptConfig(ownerSession(state), ownerHost(state)?.VERSION) });
+    const api = await state.loadSpeed();
+    const bound = assertBoundSession(state, request.sessionPath);
+    const session = ownerSession(state);
+    const base = promptConfig(session, ownerHost(state)?.VERSION);
+    const fastModeTier = typeof session.isFastModeEnabled === "function" && typeof session.isUltrafastModeEnabled === "function"
+      ? (session.isUltrafastModeEnabled() ? "ultrafast" : session.isFastModeEnabled() ? "fast" : "off")
+      : undefined;
+    const modelSpeed = modelSpeedState(session, bound.model, api);
+    return jsonResponse({
+      ok: true,
+      data: {
+        ...base,
+        ...(fastModeTier !== undefined ? { fastModeTier } : {}),
+        ...(modelSpeed !== undefined ? { modelSpeed } : {}),
+      },
+    });
   }
   if (request.method === "get_model_mention_choices") {
-    return jsonResponse({ ok: true, data: { choices: modelMentionChoices(ownerSession(state)) } });
+    const session = ownerSession(state);
+    // Typing "@" must not wait on the network behind the settings queue: the
+    // next mention sees whatever this finds.
+    void refreshModels(session.modelRegistry);
+    return jsonResponse({ ok: true, data: { choices: modelMentionChoices(session) } });
+  }
+  if (request.method === "get_model_picker") {
+    const session = ownerSession(state);
+    const { picker, defaultLimit } = await getModelPicker(state, session);
+    const limit = typeof request.params.limit === "number" ? request.params.limit : defaultLimit;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+      throw new BridgeError("The model picker limit must be between 1 and 200.");
+    }
+    const query = typeof request.params.query === "string" ? request.params.query : "";
+    await refreshModels(session.modelRegistry);
+    assertBoundSession(state, request.sessionPath);
+    return jsonResponse({ ok: true, data: picker.query(query, limit) });
+  }
+  if (request.method === "get_session_stats") {
+    const session = ownerSession(state);
+    if (typeof session.getSessionStats !== "function") {
+      throw new BridgeError("Session stats are unavailable in this omp version.", { code: "unsupported_owner_api" });
+    }
+    await session.hydratePersistedSubagents?.().catch(() => undefined);
+    return jsonResponse({ ok: true, data: session.getSessionStats() });
+  }
+  if (request.method === "get_available_thinking_levels") {
+    const session = ownerSession(state);
+    if (typeof session.getAvailableThinkingLevels !== "function") {
+      throw new BridgeError("Thinking levels are unavailable in this omp version.", { code: "unsupported_owner_api" });
+    }
+    return jsonResponse({ ok: true, data: { levels: ["off", ...session.getAvailableThinkingLevels()] } });
+  }
+  if (request.method === "get_last_assistant_text") {
+    const session = ownerSession(state);
+    const text = typeof session.getLastAssistantText === "function" ? (session.getLastAssistantText() ?? null) : null;
+    return jsonResponse({ ok: true, data: { text } });
+  }
+  if (request.method === "get_messages" || request.method === "get_messages_page") {
+    const session = ownerSession(state);
+    const messages = Array.isArray(session.messages) ? session.messages : [];
+    if (request.method === "get_messages") {
+      return jsonResponse({ ok: true, data: { messages } });
+    }
+    const limit = typeof request.params.limit === "number" && request.params.limit > 0
+      ? Math.min(Math.trunc(request.params.limit), 200)
+      : 50;
+    const offset = typeof request.params.offset === "number" && request.params.offset >= 0
+      ? Math.trunc(request.params.offset)
+      : Math.max(0, messages.length - limit);
+    return jsonResponse({
+      ok: true,
+      data: { messages: messages.slice(offset, offset + limit), total: messages.length, offset },
+    });
+  }
+  if (request.method === "btw") {
+    const session = ownerSession(state);
+    const question = typeof request.params.question === "string" ? request.params.question : "";
+    const recordId = typeof request.params.recordId === "string" ? request.params.recordId : undefined;
+    const inject = request.params.inject === true;
+    const controller = await getBtwController(state, session);
+    const record = await controller.ask(question, recordId, inject);
+    return jsonResponse({ ok: true, data: { record } });
+  }
+  if (request.method === "btw_cancel") {
+    const session = ownerSession(state);
+    const recordId = typeof request.params.recordId === "string" ? request.params.recordId : undefined;
+    const controller = await getBtwController(state, session);
+    return jsonResponse({ ok: true, data: { cancelled: controller.cancel(recordId) } });
+  }
+  if (request.method === "get_btw_history") {
+    const session = ownerSession(state);
+    const controller = await getBtwController(state, session);
+    return jsonResponse({ ok: true, data: { records: await controller.history() } });
+  }
+  if (request.method === "goal") {
+    const session = ownerSession(state);
+    const op = typeof request.params.op === "string" ? request.params.op : "";
+    if (op === "get" && !state.goalController) {
+      const current = session.getGoalModeState?.();
+      return jsonResponse({ ok: true, data: { goal: current?.goal ?? null, state: current ?? null } });
+    }
+    const { controller, entry } = await getGoalController(state, session);
+    if (op === "create" || op === "resume") entry.startedByBridge = true;
+    else if (op === "pause" || op === "drop") entry.startedByBridge = false;
+    const data = await controller.handle(request.params);
+    return jsonResponse({ ok: true, data });
+  }
+  if (request.method === "plan_mode") {
+    return runPlanMode(state, context, request.params);
+  }
+  if (request.method === "export_html") {
+    const session = ownerSession(state);
+    const outputPath = typeof request.params.outputPath === "string" ? request.params.outputPath : "";
+    if (!outputPath) throw new BridgeError("outputPath required");
+    if (typeof session.exportToHtml !== "function") {
+      throw new BridgeError("HTML export is unavailable in this omp version.", { code: "unsupported_owner_api" });
+    }
+    const path = await session.exportToHtml(outputPath);
+    return jsonResponse({ ok: true, data: { path } });
   }
   if (request.method === "get_session_controls" || request.method === "set_cost_caps") {
     return conversationControls(state, request);
@@ -1492,6 +2013,97 @@ async function dispatch(
     if (!session.setAutoCompactionEnabled) throw new BridgeError("This desktop omp does not support automatic compaction control.", { code: "unsupported_owner_api" });
     session.setAutoCompactionEnabled(enabled);
     return jsonResponse({ ok: true, data: { enabled: session.autoCompactionEnabled } });
+  }
+  if (request.method === "set_auto_retry") {
+    const session = ownerSession(state);
+    const enabled = request.params.enabled;
+    if (typeof enabled !== "boolean") throw new BridgeError("enabled must be true or false");
+    if (typeof session.setAutoRetryEnabled !== "function") {
+      throw new BridgeError("This desktop omp does not support automatic retry control.", { code: "unsupported_owner_api" });
+    }
+    session.setAutoRetryEnabled(enabled);
+    return jsonResponse({ ok: true, data: { enabled: session.autoRetryEnabled ?? enabled } });
+  }
+  if (request.method === "abort_retry") {
+    const session = ownerSession(state);
+    if (typeof session.abortRetry !== "function") {
+      throw new BridgeError("This desktop omp cannot cancel retries.", { code: "unsupported_owner_api" });
+    }
+    session.abortRetry();
+    return jsonResponse({ ok: true, data: {} });
+  }
+  if (request.method === "abort_branch_summary") {
+    const session = ownerSession(state);
+    if (typeof session.abortBranchSummary !== "function") {
+      throw new BridgeError("This desktop omp cannot cancel branch summaries.", { code: "unsupported_owner_api" });
+    }
+    session.abortBranchSummary();
+    return jsonResponse({ ok: true, data: {} });
+  }
+  if (request.method === "set_steering_mode") {
+    const session = ownerSession(state);
+    const mode = request.params.mode;
+    if (mode !== "all" && mode !== "one-at-a-time") throw new BridgeError('mode must be "all" or "one-at-a-time"');
+    if (typeof session.setSteeringMode !== "function") {
+      throw new BridgeError("This desktop omp does not support changing steering mode.", { code: "unsupported_owner_api" });
+    }
+    session.setSteeringMode(mode);
+    return jsonResponse({ ok: true, data: { mode } });
+  }
+  if (request.method === "set_follow_up_mode") {
+    const session = ownerSession(state);
+    const mode = request.params.mode;
+    if (mode !== "all" && mode !== "one-at-a-time") throw new BridgeError('mode must be "all" or "one-at-a-time"');
+    if (typeof session.setFollowUpMode !== "function") {
+      throw new BridgeError("This desktop omp does not support changing follow-up mode.", { code: "unsupported_owner_api" });
+    }
+    session.setFollowUpMode(mode);
+    return jsonResponse({ ok: true, data: { mode } });
+  }
+  if (request.method === "set_interrupt_mode") {
+    const session = ownerSession(state);
+    const mode = request.params.mode;
+    if (mode !== "immediate" && mode !== "wait") throw new BridgeError('mode must be "immediate" or "wait"');
+    if (typeof session.setInterruptMode !== "function") {
+      throw new BridgeError("This desktop omp does not support changing interrupt mode.", { code: "unsupported_owner_api" });
+    }
+    session.setInterruptMode(mode);
+    return jsonResponse({ ok: true, data: { mode } });
+  }
+  if (request.method === "set_fast_mode") {
+    const session = ownerSession(state);
+    const enabled = request.params.enabled;
+    if (typeof enabled !== "boolean") throw new BridgeError("enabled must be true or false");
+    if (typeof session.setFastMode !== "function") {
+      throw new BridgeError("Fast mode is unavailable in this omp version.", { code: "unsupported_owner_api" });
+    }
+    const applied = session.setFastMode(enabled);
+    if (enabled && !applied) {
+      throw new BridgeError("Fast mode is unavailable for the current model.");
+    }
+    return jsonResponse({
+      ok: true,
+      data: {
+        enabled: session.isFastModeEnabled?.() ?? enabled,
+        active: session.isFastModeActive?.() ?? false,
+      },
+    });
+  }
+  if (request.method === "set_slow_mode") {
+    const session = ownerSession(state);
+    const enabled = request.params.enabled;
+    if (typeof enabled !== "boolean") throw new BridgeError("enabled must be true or false");
+    if (typeof session.setSlowMode !== "function") {
+      throw new BridgeError("Slow mode is unavailable in this omp version.", { code: "unsupported_owner_api" });
+    }
+    const applied = session.setSlowMode(enabled);
+    if (enabled && !applied) {
+      throw new BridgeError("Slow mode is unavailable for the current model.");
+    }
+    return jsonResponse({
+      ok: true,
+      data: { enabled: session.isSlowModeEnabled?.() ?? enabled },
+    });
   }
   if (request.method === "set_cache_warming") {
     const session = ownerSession(state);
@@ -1507,6 +2119,7 @@ async function dispatch(
     return promptSession(state, context, request.params);
   }
   if (request.method === "abort") {
+    state.goalController?.controller.stopForHostAbort();
     context.abort();
     return jsonResponse({ ok: true, data: currentState(state) });
   }
@@ -1541,6 +2154,7 @@ async function dispatch(
       : jsonResponse({ ok: true, data: queue });
     // A redirect with recovered input lets Bash/eval background eligible
     // work. A plain Stop with nothing to recover stops the tools too.
+    state.goalController?.controller.stopForHostAbort();
     await session.abort({
       reason: ownerHost(state)?.USER_INTERRUPT_LABEL ?? "Interrupted by user",
       detachTools: recovered,
@@ -1560,6 +2174,18 @@ async function dispatch(
         removed: true, text: taken.text, ...(taken.images?.length ? { images: taken.images } : {}),
       }, itemId)
       : jsonResponse({ ok: true, data: { removed: false } });
+  }
+  if (request.method === "promote_queued_message") {
+    const session = ownerSession(state);
+    const { itemId, message } = request.params;
+    if (typeof itemId === "string" && itemId) {
+      const promoted = state.queueAccess.promote(session, itemId);
+      return jsonResponse({ ok: true, data: { promoted } });
+    }
+    if (typeof message === "string" && typeof session.promoteQueuedMessage === "function") {
+      return jsonResponse({ ok: true, data: { promoted: session.promoteQueuedMessage(message) } });
+    }
+    throw new BridgeError("itemId or message is required to promote a queued message.");
   }
   // Renaming writes a title entry through omp's own session API, the same
   // call `/rename` makes on the laptop; it is safe mid-turn, like a prompt.
@@ -1686,6 +2312,28 @@ async function dispatch(
 
   assertIdle(state, context);
 
+  if (request.method === "clear_context") {
+    const session = ownerSession(state);
+    if (typeof session.resetSessionContext !== "function") {
+      throw new BridgeError("This desktop omp cannot clear context over the desktop link.", {
+        status: 501, code: "unsupported_owner_api",
+      });
+    }
+    if (session.isCompacting && typeof session.abortCompaction === "function") {
+      session.abortCompaction();
+      for (let i = 0; i < 100 && session.isCompacting; i++) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+    }
+    const cleared = await session.resetSessionContext();
+    if (!cleared) {
+      throw new BridgeError("Could not clear context while the conversation is busy.", {
+        status: 409, code: "session_busy",
+      });
+    }
+    return jsonResponse({ ok: true, data: { cleared: true } });
+  }
+
   if (request.method === "tree_goto") {
     const entryId = typeof request.params.entryId === "string" ? request.params.entryId : "";
     const summarize = request.params.summarize === true;
@@ -1766,9 +2414,10 @@ async function dispatch(
 
   const { provider, modelId, thinkingLevel, hasThinkingLevel, role } =
     parseModelParams(request.params);
-  const model = findModel(state, provider, modelId);
+  const model = await findModel(state, provider, modelId);
+  assertBoundSession(state, request.sessionPath);
   if (!isRecord(model) || model.provider !== provider || model.id !== modelId) {
-    throw new BridgeError("requested model is not available", {
+    throw new BridgeError("omp on your computer does not have this model. Check that it is signed in to this provider there.", {
       status: 404,
       code: "model_not_found",
     });
@@ -2939,6 +3588,24 @@ async function readEndpoint(): Promise<LinkEndpoint | undefined> {
   return { port, token };
 }
 
+/**
+ * Requests that wait for the owner to finish something: a turn's admission, a
+ * compaction, or a move that omp completes only after awaiting this very
+ * extension's session handlers. Held in the control queue they waited on
+ * themselves: Clear context hung until omp gave up on the handler, every
+ * rewind was cancelled by the navigation guard, and Stop sat behind the
+ * `/commit` turn or compaction it was meant to end.
+ */
+const AWAITS_OWNER: ReadonlySet<ControlMethod> = new Set<ControlMethod>([
+  "prompt",
+  "resume",
+  "abort_and_deliver_queue",
+  "session_command",
+  "compact",
+  "clear_context",
+  "tree_goto",
+]);
+
 /** Run one request the daemon sent and serialise its answer. */
 async function control(
   state: BridgeState,
@@ -2952,10 +3619,10 @@ async function control(
       // that asks for confirmation), so its answer must not wait behind it.
       return await dispatch(state, request);
     }
-    if (request.method === "prompt" || request.method === "resume" || request.method === "abort_and_deliver_queue") {
-      // Native input handlers and local commands may await session lifecycle
-      // hooks. Do not hold the control queue those hooks must publish through,
-      // and do not mark settings as applying: that would cancel their navigation.
+    if (AWAITS_OWNER.has(request.method)) {
+      // Do not hold the control queue the owner's lifecycle hooks must publish
+      // through, and do not mark settings as applying: that would cancel the
+      // owner's navigation.
       // Track active admission so a racing `close_if_idle` sees busy and refuses.
       state.promptAdmitting += 1;
       try {
@@ -2965,8 +3632,29 @@ async function control(
         state.promptAdmitting = Math.max(0, state.promptAdmitting - 1);
       }
     }
-    if (request.method === "execute_bash" || request.method === "abort_bash") {
-      // Shell runs can take minutes and abort_bash must cancel them while running.
+    if (
+      request.method === "execute_bash" ||
+      request.method === "abort_bash" ||
+      request.method === "btw" ||
+      request.method === "btw_cancel" ||
+      request.method === "get_btw_history" ||
+      request.method === "abort_retry" ||
+      request.method === "abort_branch_summary" ||
+      request.method === "promote_queued_message" ||
+      request.method === "steer_subagent" ||
+      request.method === "cancel_subagent" ||
+      request.method === "get_subagents" ||
+      request.method === "get_subagent_messages" ||
+      request.method === "set_subagent_subscription" ||
+      request.method === "get_model_picker" ||
+      request.method === "get_session_stats" ||
+      request.method === "get_available_thinking_levels" ||
+      request.method === "get_last_assistant_text" ||
+      request.method === "get_messages" ||
+      request.method === "get_messages_page"
+    ) {
+      // Side questions, shell runs, aborts, queue promotion and read-only queries
+      // must run concurrently without waiting behind slow serialised mutations.
       return await dispatch(state, request);
     }
     return await enqueue(state, async () => {
@@ -3070,13 +3758,24 @@ function sayHello(state: BridgeState, socket: LinkSocket): void {
       ...(typeof state.api.getCommands === "function" ? ["commands"] : []),
       ...(controls.resume ? ["resume"] : []),
       ...(controls.deliverQueue ? ["abort_and_deliver_queue"] : []),
-      ...(session?.settings ? ["session_controls"] : []),
+      ...(session?.settings ? ["session_controls", "slash_commands"] : []),
       ...(typeof context.compact === "function" && typeof session?.compact === "function" ? ["compaction_styles"] : []),
       ...(typeof session?.getTodoPhases === "function" && typeof session.commitTodoPhases === "function" ? ["set_todos"] : []),
       ...(typeof session?.executeBash === "function" ? ["bash"] : []),
       ...(typeof session?.abortBash === "function" ? ["abort_bash"] : []),
       ...(typeof sm?.appendLabelChange === "function" ? ["tree_label"] : []),
       ...(typeof session?.navigateTree === "function" && typeof sm?.appendCustomEntry === "function" ? ["tree_goto"] : []),
+      ...(typeof session?.promoteQueuedMessage === "function" ? ["promote_queued_message"] : []),
+      ...(session ? ["btw", "session_queries"] : []),
+      ...(session?.goalRuntime || typeof session?.getGoalModeState === "function" ? ["goal"] : []),
+      ...(typeof session?.getPlanModeState === "function" && typeof session.setPlanModeState === "function" ? ["plan_mode"] : []),
+      ...(typeof session?.setSteeringMode === "function" || typeof session?.setAutoRetryEnabled === "function" || typeof session?.setFastMode === "function" ? ["session_settings"] : []),
+      ...(typeof session?.abortRetry === "function" ? ["abort_retry"] : []),
+      ...(typeof session?.abortBranchSummary === "function" ? ["abort_branch_summary"] : []),
+      ...(typeof session?.resetSessionContext === "function" ? ["clear_context"] : []),
+      ...(typeof session?.exportToHtml === "function" ? ["export_html"] : []),
+      ...(session?.modelRegistry ? ["model_picker"] : []),
+      ...(typeof session?.abort === "function" && typeof session?.prompt === "function" ? ["interrupt_prompt"] : []),
     ];
     socket.send(JSON.stringify({
       type: "hello",
@@ -3177,9 +3876,25 @@ function subscribeOwner(state: BridgeState, session: OwnerSession, binding: stri
       case "thinking_level_changed":
       case "model_changed":
       case "notice":
-        // `notice` never reaches pi.on(): both RPC and the TUI read it directly
-        // from AgentSession, preserving source and severity.
+      case "goal_updated":
+      case "btw_record":
+      case "config_update":
+      case "session_info_update":
+      case "extension_error":
+      case "command_output":
+      case "manual_compaction_start":
+      case "manual_compaction_end":
+        // Forward native AgentSession events directly to the phone.
         broadcastEvent(state, event);
+        if (state.goalController?.startedByBridge && event.type === "goal_updated") {
+          state.goalController.controller.observe(event);
+        }
+        break;
+      case "message_start":
+      case "agent_end":
+        if (state.goalController?.startedByBridge) {
+          state.goalController.controller.observe(event);
+        }
         break;
     }
   });
@@ -3214,6 +3929,11 @@ async function stopLink(state: BridgeState): Promise<void> {
     state.feedback.clear();
     state.feedbackBytes = 0;
     state.feedbackSessionPath = undefined;
+    await state.btwController?.controller.close().catch(() => undefined);
+    state.btwController = undefined;
+    state.goalController = undefined;
+    state.modelPicker = undefined;
+    state.planSavedTools = undefined;
     // After any control request already running, so its reply still goes out.
     await enqueue(state, () => {
       detachLink(state, "shutdown");
@@ -3223,11 +3943,23 @@ async function stopLink(state: BridgeState): Promise<void> {
   return state.stopping;
 }
 
-export default function ompPulseControl(pi: ExtensionAPI, loadHandles = loadSettingHandles, loadSpeed = loadModelSpeedApi): void {
+export default function ompPulseControl(
+  pi: ExtensionAPI,
+  loadHandles = loadSettingHandles,
+  loadSpeed = loadModelSpeedApi,
+  loaders: DesktopLoaders = {},
+): void {
   const state: BridgeState = {
     api: pi,
     loadHandles,
     loadSpeed,
+    loaders: {
+      loadBtw: loaders.loadBtw ?? defaultLoadBtw,
+      loadGoal: loaders.loadGoal ?? defaultLoadGoal,
+      loadPicker: loaders.loadPicker ?? defaultLoadPicker,
+      loadSubagents: loaders.loadSubagents ?? defaultLoadSubagents,
+      loadAcpBuiltins: loaders.loadAcpBuiltins ?? defaultLoadAcpBuiltins,
+    },
     context: undefined,
     socket: undefined,
     linkedAt: undefined,
@@ -3313,6 +4045,11 @@ export default function ompPulseControl(pi: ExtensionAPI, loadHandles = loadSett
       state.boundSessionPath = binding;
       const session = linkedOwnerSession(state);
       if (switched) {
+        await state.btwController?.controller.close().catch(() => undefined);
+        state.btwController = undefined;
+        state.goalController = undefined;
+        state.modelPicker = undefined;
+        state.planSavedTools = undefined;
         // Navigation retires a run even if omp abandons it without agent_end.
         resetStreamState(state);
         state.runState = session?.isRunActive && session.isStreaming === false && session.wakeSources !== undefined

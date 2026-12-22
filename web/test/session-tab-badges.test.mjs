@@ -27,7 +27,7 @@ const controller = Object.create(OmpSessionController.prototype);
 Object.assign(controller, {
  store, activeSession: '/synthetic', generation: 1, disposed: false,
  runningAgentCount: new RunningAgentCountTracker(store, async () => { throw Error('Unexpected count read'); }),
- stateIngressSequence: 0, clockShift: 0, flushHandle: null, flushKind: null,
+ clockShift: 0, flushHandle: null, flushKind: null,
  pendingDeltas: [], responseChain: null, streamText: '', atBottom: true,
  modelEntryAt: 0, thinkingEntryAt: 0, openingHistory: null,
  historyAbort: new AbortController(), reconnectTimer: null, socket: null,

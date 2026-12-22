@@ -211,7 +211,13 @@ fn scan_sessions(
         if listed && fresh && prompt.is_none() && hdr.chosen_title().is_none() {
             prompt = first_prompt_title(&path);
         }
-        next.insert(path.clone(), (mtime, st.len(), hdr.clone(), prompt.clone()));
+        // A header without an ID may be a read that failed (out of file
+        // descriptors, a busy disk), which parses like an empty file.
+        // Remembering it hid the conversation from the list until something
+        // else was written to its file; the few real sidecars cost a read.
+        if hdr.id.is_some() {
+            next.insert(path.clone(), (mtime, st.len(), hdr.clone(), prompt.clone()));
+        }
         if !listed {
             continue;
         }
@@ -451,9 +457,8 @@ mod tests {
             );
             write_memo_title_session(&file, "{\"type\":\"session\",", 2);
             assert!(list_sessions_with_memo(&root, &mut memo).is_empty());
-            assert!(memo[&file].2.id.is_none());
             assert!(
-                memo[&file].3.is_none(),
+                !memo.contains_key(&file),
                 "an unlisted identity must not retain a prompt"
             );
             write_memo_title_session(
@@ -466,6 +471,28 @@ mod tests {
             assert_eq!(rows[0].title, "Recovered prompt");
             let _ = std::fs::remove_dir_all(root);
         }
+    }
+
+    /// Unix only: permissions stand in for any read that fails on a file whose
+    /// size and time stay the same.
+    #[cfg(unix)]
+    #[test]
+    fn a_conversation_whose_header_could_not_be_read_is_listed_once_it_can() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = scratch_dir("header-unreadable");
+        let project = root.join("-proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let file = project.join("a.jsonl");
+        write_memo_title_session(&file, &memo_title_session("a", None, Some("Named")), 1);
+        let mode = |mode| {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let mut memo = HeaderMemo::new();
+        mode(0o000);
+        list_sessions_with_memo(&root, &mut memo);
+        mode(0o600);
+        assert_eq!(list_sessions_with_memo(&root, &mut memo)[0].title, "Named");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

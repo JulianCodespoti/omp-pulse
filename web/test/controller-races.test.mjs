@@ -110,13 +110,15 @@ class FakeWebSocket {
 globalThis.WebSocket = FakeWebSocket;
 
 // The daemon's truth, read when a request is SERVED; `hold` delays delivery.
-const daemon = { running: false, now: null, endOffset: 100, historyCalls: [], hold: null };
+const daemon = { running: false, now: null, endOffset: 100, historyCalls: [], hold: null, pages: null };
 globalThis.fetch = async (input, init = {}) => {
   const url = new URL(String(input));
   const json = (body, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
   if (url.pathname === "/api/history") {
     daemon.historyCalls.push(url.search);
+    const scripted = daemon.pages?.(url.searchParams);
+    if (scripted) return scripted instanceof Response ? scripted : json({ nextBefore: null, ...scripted });
     const body = {
       entries: [],
       endOffset: daemon.endOffset,
@@ -189,6 +191,7 @@ try {
     daemon.now = running ? writing() : null;
     daemon.historyCalls = [];
     daemon.hold = null;
+    daemon.pages = null;
     daemon.feedback = undefined;
     daemon.dialogs = undefined;
     const path = `/sessions/race-${++sessionSeq}.jsonl`;
@@ -877,6 +880,89 @@ try {
     chat.controller.reconcileSessionState("/sessions/another-chat.jsonl", { running: false, now: null });
     check("idle listing row cannot commit another chat response", chat.state().streamingMessage?.text === "Current live response");
     chat.controller.dispose();
+  }
+  // The phone was away while the agent wrote more than one page of history.
+  const chain = (from, to) => Array.from({ length: to - from }, (_, i) => ({
+    type: "message", id: `c${from + i}`, parentId: from + i === 0 ? "e39" : `c${from + i - 1}`,
+    timestamp: new Date().toISOString(),
+    message: { role: (from + i) % 2 === 0 ? "user" : "assistant", content: [{ type: "text", text: `caught up ${from + i}` }] },
+  }));
+  const newest = (chat) => chat.state().messages.at(-1)?.text;
+  daemon.endOffset = 100;
+  const caughtUp = async (chat, frames = 60) => { chat.ws.text({ type: "resync" }); await sleep(frames); };
+  {
+    const chat = await openChat({ running: false });
+    daemon.pages = (query) => ({
+      100: { entries: chain(0, 200), endOffset: 300, more: true },
+      300: { entries: chain(200, 230), endOffset: 330, more: false },
+    })[query.get("after")];
+    await caughtUp(chat);
+    check("a catch-up reads past the first full page to the newest message", newest(chat) === "caught up 229", newest(chat));
+    check("and resumes from the end of the file", chat.state().endOffset === 330, String(chat.state().endOffset));
+    chat.controller.dispose();
+  }
+  {
+    const chat = await openChat({ running: false });
+    daemon.pages = (query) => query.has("after")
+      ? { entries: chain(+query.get("after"), +query.get("after") + 200), endOffset: +query.get("after") + 200, more: true }
+      : { entries: chain(9_950, 10_000), endOffset: 9_999 };
+    await caughtUp(chat);
+    check("a gap of thousands of entries is seeded from the tail instead", newest(chat) === "caught up 9999", newest(chat));
+    check("after a bounded number of pages", daemon.historyCalls.length === 6, String(daemon.historyCalls.length));
+    chat.controller.dispose();
+  }
+  {
+    const chat = await openChat({ running: false });
+    chat.ws.text({ type: "entries", from: 100, to: 140, entries: chain(0, 2) });
+    chat.ws.text({ type: "entries", from: 180, to: 200, entries: chain(2, 3) });
+    await sleep(20);
+    check("live entries move the resume point, but never past a gap", chat.state().endOffset === 140, String(chat.state().endOffset));
+    chat.controller.dispose();
+  }
+  {
+    // A reconnect whose tail does not join the transcript, then a failed read.
+    const chat = await openChat({ running: false });
+    let failing = true;
+    daemon.pages = (query) => failing
+      ? new Response(JSON.stringify({ error: "synthetic outage" }), { status: 503, headers: { "content-type": "application/json" } })
+      : query.has("after") ? { entries: chain(300, 400), endOffset: 500, more: false } : { entries: chain(350, 400), endOffset: 500 };
+    chat.ws.text({ ...bundle(chat.path, false), history: { entries: chain(350, 400), endOffset: 500, nextBefore: 400 } });
+    await sleep(40);
+    check("a reconnect that could not be merged does not claim the gap was read", chat.state().endOffset === 100 && !!chat.state().error,
+      JSON.stringify([chat.state().endOffset, chat.state().error]));
+    failing = false;
+    await chat.controller.reloadHistory();
+    await sleep(40);
+    check("so Reload loads it", newest(chat) === "caught up 399" && chat.state().error === null, `${newest(chat)} ${chat.state().error}`);
+    chat.controller.dispose();
+  }
+  {
+    // Nothing answered while the chat was opening; the reader taps Retry.
+    let failing = true;
+    const opening = openChat({ running: false, deliverBundle: false });
+    daemon.pages = () => failing
+      ? new Response(JSON.stringify({ error: "synthetic outage" }), { status: 503, headers: { "content-type": "application/json" } })
+      : { entries: chain(0, 4), endOffset: 40 };
+    const chat = await opening;
+    await sleep(1_700);
+    check("an opening that failed says so", !!chat.state().error && chat.state().messages.length === 0);
+    failing = false;
+    await chat.controller.reloadHistory();
+    await sleep(40);
+    check("Retry reads the opening page again", newest(chat) === "caught up 3" && chat.state().error === null, `${newest(chat)} ${chat.state().error}`);
+    chat.controller.dispose();
+    daemon.pages = null;
+  }
+  {
+    // Pairing again gives the same store a new controller, and here a restarted daemon.
+    const store = createOmpStore();
+    const first = new OmpSessionController(store, "first-token", "http://daemon.test");
+    for (let i = 0; i < 20; i++) first.reconcileSessionState("/a.jsonl", { sessionState: authority(i + 1, "idle", "before-pairing") });
+    first.dispose();
+    const second = new OmpSessionController(store, "second-token", "http://daemon.test");
+    second.reconcileSessionState("/a.jsonl", { sessionState: authority(1, "running", "after-pairing") });
+    check("the first state after pairing again is accepted", store.getState().sessionAuthorities["/a.jsonl"]?.daemonInstanceId === "after-pairing");
+    second.dispose();
   }
   {
     const store = createOmpStore();

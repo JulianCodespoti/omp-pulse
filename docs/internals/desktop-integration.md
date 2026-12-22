@@ -101,8 +101,20 @@ differs, cannot rewrite the user's installed extension. Startup never installs
 one that is missing.
 `e2e/omp/verify-desktop-control.py` covers it.
 
-Delivery modes come from the active desktop session and are read-only on the
-phone. Unknown modes remain Unavailable; no default selection is invented.
+Delivery modes, auto-retry, fast/slow mode, side questions (`/btw`), goal mode,
+plan mode toggles, HTML export, model picker queries, session stats, context
+clearing (`clear_context`), queue promotion, retry/branch-summary cancellation,
+and safe slash commands (including `/mcp`) all ride the desktop link through
+the active desktop `AgentSession` when the installed extension advertises their
+capabilities (`session_settings`, `btw`, `goal`, `plan_mode`, `export_html`,
+`model_picker`, `session_queries`, `clear_context`, `promote_queued_message`,
+`abort_retry`, `abort_branch_summary`, `slash_commands`, `interrupt_prompt`).
+Older extensions without delivery-mode setters still report `settingsReadOnly: true`,
+and unknown modes remain Unavailable; no default selection is invented.
+Commands that wait for the owner to finish something (a prompt's admission,
+compaction, context clearing, a tree move, a slash command that starts a turn)
+run outside the extension's control queue: omp awaits this extension's own
+session handlers before those complete, and Stop must still get through.
 Context snapshots carry the native-clock start of their measurement so a response
 started before compaction cannot restore a stale percentage.
 

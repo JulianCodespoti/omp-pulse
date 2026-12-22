@@ -102,6 +102,24 @@ pub(super) async fn commands(
             let Some(path) = resolve_session_path(&state.cfg, raw) else {
                 return err("invalid session path");
             };
+            if let Ok(session) = session_str(&path)
+                && let [owner] = crate::omp::desktop::owners(&session).as_slice()
+                && owner.has("commands")
+                && let Ok(reply) = crate::omp::desktop::call(
+                    &session,
+                    owner.pid,
+                    "get_available_commands",
+                    json!({}),
+                )
+                .await
+                && reply.get("ok").and_then(Value::as_bool) == Some(true)
+            {
+                let cmds = reply
+                    .pointer("/data/commands")
+                    .cloned()
+                    .unwrap_or_else(|| json!([]));
+                return ok(json!({ "ok": true, "commands": cmds }));
+            }
             match files::project_cwd(&path) {
                 Ok(cwd) => cwd,
                 Err(response) => return *response,
@@ -232,7 +250,11 @@ pub(super) async fn history(
         else {
             return err_status(StatusCode::INTERNAL_SERVER_ERROR, "history read failed");
         };
-        let mut page = json!({ "entries": fr.entries, "endOffset": fr.end_offset });
+        // Said outright, because a phone that took a full page for the whole
+        // gap showed the chat as finished at its two-hundredth missed entry
+        // and stayed there until something new was written.
+        let more = fr.entries.len() >= HISTORY_FORWARD_LIMIT;
+        let mut page = json!({ "entries": fr.entries, "endOffset": fr.end_offset, "more": more });
         page["sessionModelPending"] = json!(configuration.is_none());
         if let Some(configuration) = configuration {
             page["sessionModel"] = json!(configuration);

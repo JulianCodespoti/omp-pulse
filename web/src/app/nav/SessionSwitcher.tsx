@@ -37,6 +37,7 @@ import {
 } from "../session-format";
 import { sessionStatus } from "../session-status";
 import { resolveAnswerSession } from "../sessions/answer-session";
+import { appendPage, firstPageOnly, refreshPages, type DrawerPages } from "../sessions/drawer-pages";
 import { useDeletedPaths } from "../sessions/pending-delete";
 import { sessionSearchPresentation } from "../sessions/search-presentation";
 import { TranscriptSearch } from "../sessions/transcript-search";
@@ -160,11 +161,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     nextCursor: string | null;
     error: string | null;
   } | null>(null);
-  const [good, setGood] = useState<{
-    scopeKey: string;
-    sessions: OmpSessionSummary[];
-    nextCursor: string | null;
-  } | null>(null);
+  const [good, setGood] = useState<DrawerPages | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const [failedCursor, setFailedCursor] = useState<string | null>(null);
   const [moreSentinel, setMoreSentinel] = useState<HTMLElement | null>(null);
@@ -173,7 +170,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
   const publish = useCallback(
     (from: typeof request, sessions: OmpSessionSummary[], nextCursor: string | null) => {
       const key = `${from.query}\u0000${from.project ?? ""}`;
-      setGood({ scopeKey: key, sessions, nextCursor });
+      setGood((previous) => refreshPages(previous, key, { sessions, nextCursor }, from.currentPath));
       setResult({ request: from, sessions, nextCursor, error: null });
     },
     [],
@@ -417,12 +414,7 @@ export const SessionSwitcher = memo(function SessionSwitcher({
         (page) => {
           if (!isCurrent()) return;
           setFailedCursor(null);
-          setGood((prev) => {
-            if (!prev || prev.scopeKey !== scopeKey) return prev;
-            const seen = new Set(prev.sessions.map((s) => s.path));
-            const merged = [...prev.sessions, ...page.sessions.filter((s) => !seen.has(s.path))];
-            return { scopeKey, sessions: merged, nextCursor: page.nextCursor ?? null };
-          });
+          setGood((prev) => appendPage(prev, scopeKey, cursor, { sessions: page.sessions, nextCursor: page.nextCursor ?? null }));
         },
         () => {
           if (isCurrent()) setFailedCursor(cursor);
@@ -430,6 +422,13 @@ export const SessionSwitcher = memo(function SessionSwitcher({
       )
       .finally(() => setLoadingMore(false));
   }, [good, scopeKey, loadingMore, controller, currentPath]);
+
+  // After the closing slide, so the rows on their way out do not jump.
+  useEffect(() => {
+    if (active) return;
+    const timer = window.setTimeout(() => setGood(firstPageOnly), 1_000);
+    return () => window.clearTimeout(timer);
+  }, [active]);
 
   const scopedGood = good?.scopeKey === scopeKey ? good : null;
   const nextCursor = scopedGood?.nextCursor ?? null;

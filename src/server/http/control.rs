@@ -52,7 +52,32 @@ pub(super) async fn bash(
                     "excludeFromContext": exclude_from_context,
                     "runId": run_id,
                 });
-                return match crate::omp::desktop::call(&session, pid, "execute_bash", params).await
+                let tx = state.children.event_sender();
+                let bash_session = session.clone();
+                let bash_cmd = command.to_string();
+                let bash_id = run_id.unwrap_or_default();
+                let run = tokio::spawn(async move {
+                    let reply =
+                        crate::omp::desktop::call(&bash_session, pid, "execute_bash", params).await;
+                    if let Ok(ref resp) = reply
+                        && resp.get("ok").and_then(Value::as_bool) == Some(true)
+                    {
+                        let result = resp.get("result").cloned().unwrap_or_else(|| json!({}));
+                        let source = crate::omp::desktop::authority_snapshot(&bash_session)
+                            .map(|(s, _, _)| s);
+                        let _ = tx.send(ChildEvent::BashResult {
+                            session: bash_session,
+                            id: bash_id,
+                            command: bash_cmd,
+                            result,
+                            source,
+                        });
+                    }
+                    reply
+                });
+                return match run
+                    .await
+                    .unwrap_or_else(|e| Err(format!("bash task failed: {e}")))
                 {
                     Ok(response) => ok(response),
                     Err(e) => err(&e),
@@ -416,14 +441,42 @@ fn conversation_slash(name: &str, text: &str) -> Option<String> {
     }
 }
 
+fn desktop_slash_capability(name: &str, text: &str) -> Option<(&'static str, String)> {
+    if let Some(canonical) = conversation_slash(name, text) {
+        return Some(("session_controls", canonical));
+    }
+    const BLOCKED: &[&str] = &[
+        "switch", "fresh", "cd", "move", "exit", "quit", "new", "resume",
+    ];
+    if BLOCKED.contains(&name) {
+        return None;
+    }
+    if name == "session" {
+        let sub = text
+            .find(|c: char| c == ':' || c.is_whitespace())
+            .and_then(|idx| text.get(idx..))
+            .unwrap_or_default()
+            .trim_start_matches(':')
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if matches!(sub.as_str(), "delete" | "new" | "switch") {
+            return None;
+        }
+    }
+    Some(("slash_commands", text.to_owned()))
+}
+
 async fn desktop_conversation_slash(
     session: &str,
     pid: i32,
+    capability: &str,
     text: String,
 ) -> Result<SlashCommandRun, Box<Response>> {
     if !crate::omp::desktop::owners(session)
         .iter()
-        .any(|owner| owner.pid == pid && owner.has("session_controls"))
+        .any(|owner| owner.pid == pid && owner.has(capability))
     {
         return Err(Box::new(extension_outdated_body()));
     }
@@ -437,9 +490,13 @@ async fn desktop_conversation_slash(
         .pointer("/data/output")
         .and_then(Value::as_str)
         .unwrap_or_default();
+    let agent_invoked = reply
+        .pointer("/data/agentInvoked")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Ok(SlashCommandRun {
         output: output.to_owned(),
-        agent_invoked: false,
+        agent_invoked,
         compaction: None,
     })
 }
@@ -500,9 +557,9 @@ pub(super) async fn run_slash_command(
             };
         }
         if let WritePath::Desktop(pid) = &owner
-            && let Some(text) = conversation_slash(&name, text)
+            && let Some((capability, text)) = desktop_slash_capability(&name, text)
         {
-            return desktop_conversation_slash(&session, *pid, text).await;
+            return desktop_conversation_slash(&session, *pid, capability, text).await;
         }
         if let Some(response) = ownership_refusal(owner) {
             return Err(Box::new(response));
@@ -669,7 +726,7 @@ pub(super) async fn abort(
                         "withdrawn": withdrawn_queue(v["data"].take()),
                     }))
                 } else {
-                    ok(json!({ "ok": true }))
+                    ok(json!({ "ok": true, "stopped": true }))
                 }
             }
             Ok(v) => err(v

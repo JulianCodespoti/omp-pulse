@@ -561,6 +561,31 @@ function AgentsPanel({
     [listVisit, isOwned, desktopSource, load, canUseRpc],
   );
 
+  const handleDesktopStop = useCallback(
+    async (agent: DesktopAgent) => {
+      if (currentListVisit.current !== listVisit || !listVisit.sessionPath || listVisit.action) return;
+      const request = {};
+      listVisit.action = request;
+      const isCurrent = () => currentListVisit.current === listVisit && listVisit.action === request;
+      setActionPending(true);
+      setActionError(null);
+      try {
+        await new DaemonApi(readPairingToken()).cancelSubagent(listVisit.sessionPath, agent.id);
+        if (!isCurrent()) return;
+        await probeRoster();
+      } catch (e) {
+        if (!isCurrent()) return;
+        setActionError(humanizeDaemonError(e));
+      } finally {
+        if (isCurrent()) {
+          listVisit.action = null;
+          setActionPending(false);
+        }
+      }
+    },
+    [listVisit, probeRoster],
+  );
+
   type Conversation = {
     visit: typeof listVisit;
     id: string;
@@ -770,6 +795,8 @@ function AgentsPanel({
       onOpen={(agent: DesktopAgent, trigger) => openConversation(agent, "desktop", agent.displayName ?? agent.id, AGENT_STATE_LABEL[desktopAgentState(agent.status)], trigger, agent.hasSessionFile === false)}
       hints={desktopHints}
       now={liveNow}
+      onStop={(agent) => void handleDesktopStop(agent)}
+      stopPending={actionPending}
     />
   ) : (
     <RowGroup aria-label="From this chat">

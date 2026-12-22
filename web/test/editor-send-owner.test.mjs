@@ -51,16 +51,17 @@ test('harmless rerender retains edit and its pending lifetime',async t=>{const f
 test('retry after branch creation and failed save reuses that branch',async t=>{const f=await fixture(t);await f.type('Edited');await f.click('Send');await f.finishBranch(0);await f.act(async()=>f.sends[0].reject(new Error('Synthetic save failure')));await f.click('Send');assert.equal(f.branches.length,1);assert.equal(f.sends.length,2);assert.equal(f.sends[1].path,'/synthetic/branch');assert.equal(f.w.document.querySelector('textarea').value,'Edited')});
 test('credential change while branching cannot enqueue or navigate',async t=>{const f=await fixture(t);await f.click('Send');f.w.localStorage.setItem('omp-remote-token','synthetic-replacement');await f.finishBranch(0);assert.equal(f.sends.length,0);assert.equal(f.navigated.length,0)});
 
-test('an uncommitted keyboard composition cannot start an edit branch', async t => {
+test('Send commits the word still being composed and sends it with the edit', async t => {
   const f = await fixture(t);
   const area = f.w.document.querySelector('textarea');
-  await f.act(async () => {
-    area.dispatchEvent(new f.w.CompositionEvent('compositionstart', { bubbles:true }));
-    f.button('Send').click();
-  });
-  assert.equal(f.branches.length, 0);
-  assert.equal(f.button('Send').disabled, true);
-  await f.act(async () => area.dispatchEvent(new f.w.CompositionEvent('compositionend', { bubbles:true })));
+  const committed = [];
+  area.addEventListener('blur', () => committed.push(area.value));
+  await f.act(async () => area.dispatchEvent(new f.w.CompositionEvent('compositionstart', { bubbles:true })));
+  await f.type('Edited wording');
+  assert.equal(f.button('Send').disabled, false);
+  await f.act(async () => area.focus());
   await f.click('Send');
-  assert.equal(f.branches.length, 1);
+  await f.finishBranch(0);
+  assert.deepEqual(committed, ['Edited wording'], 'leaving the field is what makes the keyboard commit');
+  assert.equal(f.sends[0].text, 'Edited wording');
 });

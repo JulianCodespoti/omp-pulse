@@ -8,6 +8,7 @@ import { readPairingToken } from "@/platform/browser-storage";
 import { MessageEdit } from "@/runtime/message-edit";
 import { isOwnershipError } from "@/runtime/rpc-client";
 import { showBanner, showToast } from "../Notices";
+import { commitComposition } from "../composer/composition";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { BottomSheet } from "../ui/Sheet";
 
@@ -26,14 +27,13 @@ export function EditMessageSheet({ open, onOpenChange, message, sessionPath, onB
   const busy = phase !== "ready";
   const pending = useRef(false);
   const composing = useRef(false);
-  const [isComposing, setIsComposing] = useState(false);
+  const input = useRef<HTMLTextAreaElement | null>(null);
   const owner = useRef<MessageEdit | null>(null);
   const token = readPairingToken() ?? "";
   useLayoutEffect(() => {
     owner.current = open ? new MessageEdit(sessionPath, message, token) : null;
     pending.current = false;
     composing.current = false;
-    setIsComposing(false);
     setPhase("ready");
     if (open) setText(message.text);
     return () => { owner.current = null; };
@@ -46,11 +46,15 @@ export function EditMessageSheet({ open, onOpenChange, message, sessionPath, onB
   };
   const imageCount = Math.max(message.parts.filter(part => part.kind === "image").length, message.localAttachmentCount ?? 0);
   const trimmed = text.trim();
-  const canSend = Boolean(open && !busy && !isComposing && sessionPath && message.sourceEntryId?.trim() && (trimmed || imageCount));
+  const canSend = Boolean(open && !busy && sessionPath && message.sourceEntryId?.trim() && (trimmed || imageCount));
   const handleSend = async () => {
     const edit = owner.current;
     const current = () => owner.current === edit && (readPairingToken() ?? "") === token;
-    if (!edit || !canSend || composing.current || pending.current || !current()) return;
+    if (!edit || !canSend || pending.current || !current()) return;
+    if (composing.current && input.current) {
+      commitComposition(input.current);
+      composing.current = false;
+    }
     pending.current = true;
     setPhase("sending");
     try {
@@ -96,13 +100,14 @@ export function EditMessageSheet({ open, onOpenChange, message, sessionPath, onB
         </p>
         {imageCount > 0 ? <p className="text-meta text-muted-foreground">{imageCount} {imageCount === 1 ? "photo" : "photos"} included</p> : null}
         <Textarea
+          ref={input}
           data-testid="edit-message-input"
           aria-label="Edited message"
           aria-describedby="edit-message-help"
           value={text}
           readOnly={busy}
-          onCompositionStart={() => { composing.current = true; setIsComposing(true); }}
-          onCompositionEnd={() => { composing.current = false; setIsComposing(false); }}
+          onCompositionStart={() => { composing.current = true; }}
+          onCompositionEnd={() => { composing.current = false; }}
           onChange={e => { if (!pending.current) setText(e.target.value); }}
           placeholder="Edit your message…"
           className="min-h-30 max-h-[32dvh] resize-none rounded-lg border-0 bg-surface-2 px-4 py-3 text-body shadow-none focus-visible:ring-2 focus-visible:ring-ring/40"

@@ -36,7 +36,7 @@ impl ChildManager {
     /// Any error falls back to evict+spawn — correctness beats the 444 ms.
     /// Only boot and this exclusive capability can switch; the generic RPC
     /// surface cannot move a child behind its registry key.
-    pub(super) async fn retarget_idle(&self, session_path: &str) -> bool {
+    pub(super) async fn retarget_idle(&self, session_path: &str, target_cwd: &str) -> bool {
         // INVARIANT: Director children carry the Director extension and internal
         // bearer token; ordinary children must never inherit them, and Director
         // sessions must never be hosted inside an ordinary child.
@@ -51,7 +51,6 @@ impl ChildManager {
         // `child.cwd` is immutable and fixes omp's process cwd, `.omp/` config,
         // local skills, command catalogue, and MCP servers. Retargeting across
         // projects silently ran Project B inside Project A's runtime context.
-        let target_cwd = self.session_cwd(session_path);
         // Selection and acquisition share registry -> gate ordering. Selection
         // is only a hint; recheck the winner before retaining its capability.
         let candidate = {

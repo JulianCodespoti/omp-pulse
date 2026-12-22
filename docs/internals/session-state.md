@@ -108,13 +108,11 @@ exists. Only a streaming owner applies it. A daemon-hosted child always gets
 `prompt{streamingBehavior:"steer"|"followUp"}` (our streaming flag lags omp's, and an
 idle omp ignores the field), or `abort_and_prompt` for an interrupt while we know a
 turn runs (same `pulse-prompt:<commandId>` id, so receipts correlate unchanged). A
-send held for a free agent keeps its mode until it dispatches. The desktop link
-gets `deliverAs` (`steer`, or `followUp` for queue and interrupt: it has no
-abort-and-prompt, so the message is kept rather than the turn killed). Session
-capabilities report `queue` and `interrupt` per owner (child both, desktop link
-queue only) and the phone hides what is unavailable. Both outboxes persist the mode
-with the durable
-intent so a replay keeps it.
+send held for a free agent keeps its mode until it dispatches. The desktop link gets `deliverAs` (`steer`, `followUp`, or `interrupt` when the
+extension advertises `interrupt_prompt`, falling back to `followUp` on older
+extensions). Session capabilities report `queue`, `bash`, and `interrupt` for
+both daemon children and linked desktop owners. Both outboxes persist the mode
+with the durable intent so a replay keeps it.
 
 ## The child pool
 

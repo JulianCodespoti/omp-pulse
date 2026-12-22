@@ -234,25 +234,6 @@ fn command_inputs(bin: &Path, agent: Option<&Path>, cwd: &Path, data_root: Optio
     fingerprint.finish()
 }
 
-/// Use metadata only: credentials may be committed to the WAL while a live
-/// omp holds the database open, then checkpointed into the DB on close.
-fn model_inputs(db: Option<&Path>) -> u64 {
-    let mut fingerprint = DefaultHasher::new();
-    db.hash(&mut fingerprint);
-    if let Some(db) = db {
-        let wal_path = db.with_extension("db-wal");
-        for (path, wal) in [(db, false), (wal_path.as_path(), true)] {
-            std::fs::metadata(path)
-                .ok()
-                // Opening a reader can create an empty WAL without a write.
-                .filter(|metadata| !wal || metadata.len() != 0)
-                .map(|metadata| (metadata.len(), metadata.modified().ok()))
-                .hash(&mut fingerprint);
-        }
-    }
-    fingerprint.finish()
-}
-
 fn stamp_plugin_inputs(plugins: &Path, add: &mut impl FnMut(&Path)) {
     for name in [
         "package.json",
@@ -332,8 +313,10 @@ fn merge_model_speeds(data: &mut Value, speeds: &Value) {
 impl ChildManager {
     pub(super) fn model_inputs(&self) -> u64 {
         let mut fingerprint = DefaultHasher::new();
-        model_inputs(crate::paths::omp_agent_db(&self.config.home).as_deref())
-            .hash(&mut fingerprint);
+        crate::omp::admin::cache::hash_auth_db(
+            crate::paths::omp_agent_db(&self.config.home).as_deref(),
+            &mut fingerprint,
+        );
         // Settings (enabledModels, providers.*, tier.*) and explicit Pulse writes
         // also change which models are exposed, not only the auth SQLite DB.
         if let Ok(agent) = crate::paths::omp_agent_dir(&self.config.home) {
@@ -447,6 +430,9 @@ impl ChildManager {
             .live_child(|c| c.cwd == cwd && (!models || c.model_inputs_at_spawn == cache.inputs))
         {
             let binding = lock_poisoned(&child.session).clone();
+            if models {
+                self.refresh_models(&child, &binding, json!({})).await;
+            }
             if let Ok(data) = self
                 .rpc_on_bound(&child, &binding, command, Value::Null, RPC_TIMEOUT)
                 .await
@@ -855,7 +841,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&db, "before login").unwrap();
         std::fs::write(&wal, "").unwrap();
-        let fingerprint = || Some(model_inputs(Some(&db)));
+        let fingerprint = || {
+            let mut hasher = DefaultHasher::new();
+            crate::omp::admin::cache::hash_auth_db(Some(&db), &mut hasher);
+            Some(hasher.finish())
+        };
         let before = fingerprint();
         let populated = "get_available_models\u{0}populated";
         let empty = "get_available_models\u{0}empty";

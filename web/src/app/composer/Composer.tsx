@@ -45,6 +45,7 @@ import {
 } from "../../domain/send-mode";
 import { prefersReducedMotion } from "@/platform/appearance";
 import { COMPOSER_CARD_CLASS } from "./composer-card";
+import { commitComposition } from "./composition";
 import { ContextChip, ModelChip } from "./ComposerChips";
 import { ComposerPlusMenu } from "./ComposerPlusMenu";
 import { DropdownMenu, DropdownMenuChoice, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
@@ -1140,9 +1141,16 @@ export function Composer({
       // An explicit tap submits the draft, even if discovery has suggestions.
       // Only the keyboard palette owns Enter; a lone slash has no invocation.
       if (!getAttachmentOwner().getSnapshot().cleanupPending && !currentProjection() && blockedCommand) return;
+      // Only a tap gets here mid-composition: the textarea keeps Enter.
+      const editor = getEditor();
+      if (composingNow.current && editor) {
+        commitComposition(editor);
+        composingNow.current = false;
+        setComposing(false);
+      }
       await handleSend();
     },
-    [blockedCommand, currentProjection, getAttachmentOwner, handleSend, sendAllowed],
+    [blockedCommand, currentProjection, getAttachmentOwner, getEditor, handleSend, sendAllowed],
   );
 
   const pickMention = useCallback((entry: MentionEntry) => {
@@ -1438,7 +1446,7 @@ export function Composer({
   const [stopAndSendOpen, setStopAndSendOpen] = useState(false);
   const sendPress = useLongPress(() => setStopAndSendOpen(true));
   const sendRef = useRef<HTMLButtonElement | null>(null);
-  const sendDisabled = composing || !sendAllowed || !sendable || attachmentsLoading || intakePending
+  const sendDisabled = !sendAllowed || !sendable || attachmentsLoading || intakePending
     || (!cleanupPending && blockedCommand) || sendPending;
   const formRef = useRef<HTMLFormElement | null>(null);
   const compactHeight = useRef(0);

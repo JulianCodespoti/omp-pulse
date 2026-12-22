@@ -160,11 +160,13 @@ async fn load_fleet(state: &Arc<AppState>, limit: usize) -> FleetOverview {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
+        // The listing sends milliseconds as a JSON float, which `as_u64`
+        // refuses: every chat reached the Director as last active in 1970.
         let active_at = row
             .get("activeAt")
             .or_else(|| row.get("mtime"))
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as u64;
         let snippet = row
             .get("snippet")
             .and_then(|v| v.as_str().or_else(|| v.get("text").and_then(Value::as_str)))

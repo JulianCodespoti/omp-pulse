@@ -262,6 +262,8 @@ impl ChildManager {
         if crate::terminal::handoff::in_progress(session_path) {
             return Err("session_owned_by_terminal: This conversation is opening on the computer. Send again once it is open there.".to_string());
         }
+        // Before a warm child is given up for it.
+        let cwd = self.session_cwd(session_path)?;
         // Reuse before spawn: when the pool is at the cap and an idle child
         // exists, retarget it to this session instead of evicting + booting —
         // switch_session on a warm child costs 59-444 ms vs a 1.3-2.7 s boot
@@ -274,7 +276,7 @@ impl ChildManager {
                 self.occupied.load(Ordering::SeqCst),
                 self.config.max_children,
             ) == 0
-            && self.retarget_idle(session_path).await
+            && self.retarget_idle(session_path, &cwd).await
         {
             return Ok(());
         }
@@ -290,7 +292,6 @@ impl ChildManager {
         let Some(reserved) = self.try_reserve().await else {
             return Err(self.busy_error());
         };
-        let cwd = self.session_cwd(session_path);
         let boot_started = Instant::now();
         let child = self.spawn(&cwd, session_path.to_string(), reserved)?;
         let _boot = BootGuard(&child);
@@ -808,12 +809,17 @@ impl ChildManager {
         });
     }
 
-    /// cwd for a child: the session header's `cwd` if that directory still
-    /// exists, else $HOME.
-    pub(super) fn session_cwd(&self, session_path: &str) -> String {
-        header_cwd(Path::new(session_path))
-            .filter(|c| Path::new(c).exists())
-            .unwrap_or_else(|| self.config.home.to_string_lossy().into_owned())
+    /// cwd for a child: the session header's `cwd`, or $HOME when it names
+    /// none. Refused when that folder is gone: omp will not switch to a
+    /// session recorded for another folder, so a child booted in $HOME instead
+    /// was killed half a second later, on every focus of the message box, and
+    /// the phone could only say that the agent had stopped unexpectedly.
+    pub(super) fn session_cwd(&self, session_path: &str) -> Result<String, String> {
+        match header_cwd(Path::new(session_path)) {
+            Some(cwd) if Path::new(&cwd).is_dir() => Ok(cwd),
+            Some(_) => Err("working directory no longer exists".to_string()),
+            None => Ok(self.config.home.to_string_lossy().into_owned()),
+        }
     }
 }
 
@@ -870,6 +876,26 @@ mod tests {
             assert_eq!(manager.occupied.load(Ordering::SeqCst), 0);
             assert!(!manager.any_busy());
         }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_chat_whose_folder_is_gone_says_so_without_booting_an_agent() {
+        let mut manager = super::super::tests::fixture_manager();
+        let root = crate::paths::testenv::scratch("gone-folder");
+        let cfg = Arc::make_mut(&mut manager.config);
+        cfg.max_children = 1;
+        cfg.home = root.clone();
+        cfg.omp_bin = root.join("must-not-spawn");
+        let path = root.join("chat.jsonl");
+        let header = json!({"type": "session", "id": "s1", "cwd": root.join("deleted-checkout")});
+        std::fs::write(&path, format!("{header}\n")).unwrap();
+        assert_eq!(
+            manager.open(path.to_str().unwrap()).await.unwrap_err(),
+            "working directory no longer exists"
+        );
+        assert_eq!(manager.occupied.load(Ordering::SeqCst), 0);
+        assert!(lock_poisoned(&manager.work_children).is_empty());
         std::fs::remove_dir_all(root).unwrap();
     }
 

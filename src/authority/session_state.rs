@@ -432,9 +432,9 @@ impl SessionStateRegistry {
                 stop: true,
                 answer: true,
                 settings: true,
-                bash: false,
+                bash: true,
                 queue: true,
-                interrupt: false,
+                interrupt: true,
             },
         }
     }
@@ -1137,9 +1137,9 @@ mod tests {
             ..source(1, 41)
         };
         let child = SessionStateRegistry::capabilities_for(&with_kind(SourceKind::Child));
-        assert!(child.queue && child.interrupt);
+        assert!(child.queue && child.interrupt && child.bash);
         let desktop = SessionStateRegistry::capabilities_for(&with_kind(SourceKind::Desktop));
-        assert!(desktop.queue && !desktop.interrupt);
+        assert!(desktop.queue && desktop.interrupt && desktop.bash);
         let unowned = Capabilities::default();
         assert!(!unowned.queue && !unowned.interrupt);
         let wire = serde_json::to_value(&child).unwrap();

@@ -63,12 +63,11 @@ export function parseEffectiveThinkingLevel(event: Readonly<Record<string, unkno
 
 /**
  * Whether the phone may cancel a backoff for a session with this owner kind.
- * Only the daemon's own child can: a desktop owner refuses abort_retry at the
- * ownership gate, and its Stop already cancels omp's retry. Unreported
- * ownership keeps the option (the daemon answers either way).
+ * Both daemon children and linked desktop bridges support `abort_retry`.
+ * Unreported ownership keeps the option (the daemon answers either way).
  */
 export function canCancelRetry(ownerKind: string | undefined): boolean {
-  return ownerKind === undefined || ownerKind === "child";
+  return ownerKind === undefined || ownerKind === "child" || ownerKind === "bridge";
 }
 
 /**

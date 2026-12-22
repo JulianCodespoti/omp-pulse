@@ -186,6 +186,7 @@ export interface SessionState {
   steeringMode?: "all" | "one-at-a-time" | null;
   followUpMode?: "all" | "one-at-a-time" | null;
   interruptMode?: "immediate" | "wait" | null;
+  isDesktop?: boolean;
   settingsReadOnly?: boolean;
   autoCompactionEnabled?: boolean;
   // Not emitted by current daemon get_state but accepted via set_auto_retry;

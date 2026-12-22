@@ -310,16 +310,17 @@ for(const boundary of ['same-path reopen','A-B-A','close','dispose'])test(`P2 or
   });
 });
 
-test('queued promotion follows confirmed owner transitions; bridge preserves Edit/Remove without resending',async t=>{
+test('queued promotion follows confirmed owner transitions; bridge and child can Send now, unlinked owners preserve Edit/Remove',async t=>{
   await withQueue(t,async c=>{
     await c.update(actionableQueue(0));
     const follow=()=>rows(c.w).at(-1);
     for(const [index,kind] of ['bridge','child','foreign','child','ambiguous'].entries()){
       await c.act(()=>c.store.getState().reconcileSessionState(TARGET,{sessionState:authority(kind,index+2)},index+2));
-      assert.equal(!!follow().querySelector('button[aria-label="Send now"]'),kind==='child');
+      const canPromote=kind==='child'||kind==='bridge';
+      assert.equal(!!follow().querySelector('button[aria-label="Send now"]'),canPromote);
       assert.equal(!!follow().querySelector('button[aria-label="Edit"]'),true);
       assert.equal(!!follow().querySelector('button[aria-label="Remove queued message"]'),true);
-      if(kind!=='child')await assert.rejects(c.controller.promoteQueuedMessage('later','held-follow-up'),/cannot send queued/);
+      if(!canPromote)await assert.rejects(c.controller.promoteQueuedMessage('later','held-follow-up'),/cannot send queued/);
     }
     assert.equal(c.commands().length,0);
   });
