@@ -275,7 +275,9 @@ export function judge(frames) {
       creep = 0;
       // A message sent in the very same frame was not there to be looked at yet. A finger that comes down in it stops what was
       // on its way to them, and what they saw go by has to stay in sight.
-      const reading = !p.follow && !latest && (asked && !touched ? byId(p.blocks, asked.id) : readingBlock(p, p));
+      // A fling goes on meanwhile, and what it scrolled cannot be told from what the new shape took away.
+      const coasting = p.reader !== 0;
+      const reading = !p.follow && !latest && !coasting && (asked && !touched ? byId(p.blocks, asked.id) : readingBlock(p, p));
       if (reading) {
         const turned = byId(c.blocks, reading[0]);
         const line = readingLine(c);
@@ -302,6 +304,8 @@ export function judge(frames) {
       const blank = Math.max(0, p.ch - p.end + c.reader);
       const moves = height < 0 ? Math.min(0, height + blank) : blank > STILL_PX ? 0 : height;
       const lift = !held && (!target || asked.kind === "fold") ? moves : 0;
+      // Whoever opens the keyboard has turned from the fold to the message box, and the title can go off the top with the rest.
+      if (asked && lift < 0) asked.left = true;
       let error = block[1] - reading[1] + c.reader - lift;
       const above = !target && Math.abs(error) > STILL_PX && blockBefore(p, reading);
       const stayed = above && byId(c.blocks, above[0]);
@@ -334,7 +338,7 @@ export function judge(frames) {
           if (!target && room) report("asked", c, Infinity, `${asked.id} is not on the screen`, i);
           else if (!target) continue;
           else if (rests !== undefined && !asked.edge && Math.abs(block[1] - rests) > 2) report("asked", c, block[1] - rests, `${asked.id} ended at ${block[1]} px instead of ${rests}`, i);
-          else if (rests === undefined && (block[1] < 0 || block[1] + block[2] > c.ch)) report("asked", c, block[1], `the title of the fold the reader tapped is at ${block[1]} px, off the screen`, i);
+          else if (rests === undefined && !asked.left && (block[1] < 0 || block[1] + block[2] > c.ch)) report("asked", c, block[1], `the title of the fold the reader tapped is at ${block[1]} px, off the screen`, i);
         }
         creep = 0;
       } else if (error < 0 && c.top <= 1) {
