@@ -14,11 +14,11 @@
 // Deterministic by construction: a WebSocket shim installed before the app
 // loads does to the conversation socket exactly what ws.rs does to a stalled
 // client (drop the turn-end frames, then deliver one resync order). The rest is
-// real: vite client, test daemon, phone-driven omp child, real model calls.
+// real: vite client, test daemon, phone-driven omp child, scripted model.
 // Checked against the old client: Stop stayed up 8 s after stopping and
 // through the next turn.
 //
-// Runs under e2e/with-test-daemon.sh; two short model calls. Run it alone.
+// Runs under e2e/with-test-daemon.sh.
 
 import { mkdirSync, writeFileSync, mkdtempSync } from "fs";
 import { openPairedPage } from "../lib/browser-pairing.mjs";

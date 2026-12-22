@@ -165,6 +165,14 @@ export function removeDraft(
   }
 }
 /**
+ * A chat went on in a copy of itself: what was being typed goes along, unless
+ * the copy has a draft of its own.
+ */
+export function carryDraft(from: string, to: string, namespace = getDraftNamespace()): void {
+  const { text } = readTextDraft(from, namespace);
+  if (text && !readTextDraft(to, namespace).text && writeDraft(to, text, namespace)) removeDraft(from, namespace, text);
+}
+/**
  * Text a refused send must put back. The payload stays first and anything
  * written while it was in flight is kept after it. A draft that already ends
  * with the payload is returned unchanged, so a retry cannot duplicate it.

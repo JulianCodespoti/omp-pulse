@@ -66,9 +66,9 @@ pub use install::{
     EXTENSION_SOURCE, MANAGED_MARKER, extension_status, install_extension, refresh_extension,
 };
 pub use rpc::call;
-pub(crate) use rpc::{CallError, send_prompt};
 #[cfg(test)]
 pub(crate) use rpc::method_capability;
+pub(crate) use rpc::{CallError, send_prompt};
 
 /// The link protocol this daemon speaks. The extension states its own in the
 /// hello; an older or newer one is refused with the command that fixes it,
@@ -107,6 +107,13 @@ pub(crate) struct Hello {
     /// The owner's subagents, as `live_agents` rows.
     #[serde(default)]
     agents: Value,
+    /// Which build of the extension this omp loaded, and which omp it is. An
+    /// omp keeps the extension it started with, so after an update the phone
+    /// can be talking to old code; owners from before these fields say nothing.
+    #[serde(default)]
+    extension: Option<String>,
+    #[serde(default)]
+    omp: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -149,6 +156,8 @@ struct Link {
     /// Whether the owner was last told that a phone watches this session. It
     /// starts true because a fresh hello makes the owner assume so.
     watching: bool,
+    /// It runs another build of the extension than this daemon installs.
+    outdated: bool,
     owner: rpc::Owner,
 }
 
@@ -318,6 +327,18 @@ pub fn link_state_summary() -> &'static str {
     } else {
         "none"
     }
+}
+
+/// Sessions whose omp still runs the extension it started with, from before an
+/// update. Nothing else on the phone shows it: fixes made in the extension stay
+/// absent from that chat until omp restarts, which has taken weeks.
+pub fn outdated_sessions() -> std::collections::HashSet<String> {
+    registry()
+        .links
+        .values()
+        .filter(|link| link.outdated)
+        .map(|link| link.session.clone())
+        .collect()
 }
 
 /// One omp process linked to a session, and what it said it can do.
@@ -846,6 +867,18 @@ pub(crate) fn bind(
         .ok()
         .and_then(|p| p.to_str().map(str::to_owned))
         .unwrap_or(hello.session_path);
+    // An owner from before the field existed says nothing, and is old for it.
+    let outdated = install::extension_id(&state.cfg.state_dir)
+        .is_some_and(|current| hello.extension.as_ref() != Some(&current));
+    crate::telemetry::record("link.hello", || {
+        json!({
+            "chat": crate::telemetry::chat_id(&session),
+            "pid": pid,
+            "omp": hello.omp,
+            "extension": hello.extension,
+            "current": !outdated,
+        })
+    });
     let run = if hello.awaiting_async_work {
         RunState::AwaitingWork
     } else if hello.is_streaming {
@@ -884,6 +917,7 @@ pub(crate) fn bind(
             session: session.clone(),
             run,
             watching: true,
+            outdated,
             identity,
             sequence: 0,
             feedback,
@@ -952,7 +986,10 @@ pub(crate) fn bind(
     }
     match was_streaming {
         Some(_) => tracing::debug!(pid, %session, streaming, "desktop link reconnected"),
-        None => tracing::info!(pid, %session, streaming, "desktop link connected"),
+        None => {
+            tracing::info!(pid, %session, streaming, "desktop link connected");
+            crate::authority::lease::warn_if_apart(pid);
+        }
     }
     BOUND.notify_waiters();
 
@@ -1430,4 +1467,4 @@ fn registry_is_current(binding: &Binding) -> bool {
     is_current(&registry(), binding)
 }
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

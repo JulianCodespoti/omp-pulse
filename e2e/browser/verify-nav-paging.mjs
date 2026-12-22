@@ -73,7 +73,6 @@ const filler = (n) =>
   ).join("\n\n");
 
 const entries = [
-  { type: "title", title: "Nav paging fixture" },
   { type: "session", id: "019ff400-0000-7000-0000-0000000000d1", cwd: "/tmp/verify-nav-paging", title: "Nav paging fixture" },
 ];
 for (let i = 1; i <= TURNS; i++) {

@@ -62,6 +62,16 @@ export function groupByAccount(provider: UsageProvider): AccountLimits[] {
 /** Only the account and amount line has a used counter; do not mistake a charge note for one. */
 const ACCOUNT_AMOUNT = /^(.+?):\s+(\d+(?:\.\d+)?)(%| [\w-]+) used(?: \((\d+(?:\.\d+)?)% left\))?(?:\s+← in use by this session)?$/;
 
+/**
+ * No provider reported a limit. omp then prints this conversation's own token
+ * counters instead, which the sheet already shows in full: drawn as limits they
+ * read "Provider limits: Input tokens: 0 ... couldn't read its layout" to
+ * everyone on a plain API key.
+ */
+export function reportsNoLimits(text: string): boolean {
+  return /^\s*(?:```\w*\s*)?(?:Usage\n)?Input tokens: /.test(text);
+}
+
 export function parseUsageReport(text: string): UsageProvider[] {
   const providers: UsageProvider[] = [];
   let provider: UsageProvider | null = null;

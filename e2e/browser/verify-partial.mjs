@@ -53,7 +53,6 @@ const FILE = "2026-08-20T12-10-00-000Z_019ff400-0000-7000-0000-0000000000d3.json
 
 const scratch = mkdtempSync(`${tmpdir()}/omp-partial-`);
 const entries = [
-  { type: "title", title: "Partial fixture" },
   { type: "session", id: "019ff400-0000-7000-0000-0000000000d3", cwd: scratch, title: "Partial fixture" },
   {
     id: "p-e-u-1", type: "message", timestamp: shiftTs("2026-08-20T12:00:00.000Z"),

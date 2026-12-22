@@ -29,7 +29,7 @@ const bundle = await rolldown({
   plugins: [{ name: "header-test-entry", resolveId: (id) => id === "header-test-entry" ? "\0header-test-entry" : null,
     load: (id) => id === "\0header-test-entry" ? source : null }],
 });
-await bundle.write({ file: resolve(directory, "header.mjs"), format: "esm" });
+await bundle.write({ file: resolve(directory, "header.mjs"), format: "esm", codeSplitting: false });
 await bundle.close();
 const { header, createOmpStore, OmpSessionController } = await import(pathToFileURL(resolve(directory, "header.mjs")).href);
 

@@ -185,10 +185,17 @@ export function sessionTurn(session: Pick<OmpSessionSummary, "sessionState" | "r
 
 export interface OmpSessionSummary extends JsonObject {
   path: string;
+  /** What this chat was branched or copied from. */
   parentSession?: string;
+  /** This is the copy omp went on in because `parentSession` was in use. */
+  continued?: boolean;
+  /** The copy that holds this chat's newer turns. */
+  continuedIn?: string;
   sessionState?: OmpSessionAuthority;
   now?: OmpActivity | null;
   bridge?: boolean;
+  /** The omp on the computer runs an older build of Pulse's extension than the daemon installs. */
+  linkOutdated?: boolean;
   id?: string;
   title?: string;
   cwd?: string;

@@ -182,8 +182,8 @@ pub(super) async fn watch_child_receipt(
     ledger: Arc<CommandLedger>,
     mut events: tokio::sync::broadcast::Receiver<crate::types::ChildEvent>,
     command_id: String,
-    session: String,
-    expected_source: crate::authority::session_state::SourceIdentity,
+    mut session: String,
+    mut expected_source: crate::authority::session_state::SourceIdentity,
     session_states: Arc<crate::authority::session_state::SessionStateRegistry>,
 ) {
     // An accepted turn may legitimately run for hours (agent work on a phone
@@ -234,6 +234,16 @@ pub(super) async fn watch_child_receipt(
                     }
                 };
                 let (event_session, event) = match event {
+                    // The same turn goes on in a copy of the chat, and ends there.
+                    crate::types::ChildEvent::Continued { session: original, copy, writer }
+                        if original == session
+                            && writer.kind == expected_source.kind
+                            && writer.source_id == expected_source.source_id =>
+                    {
+                        session = copy;
+                        expected_source = writer;
+                        continue;
+                    }
                     crate::types::ChildEvent::Event { session, event, source: Some(source) }
                         if source.identity == expected_source => (session, event),
                     crate::types::ChildEvent::Exited { session: notice_session, message, source: Some(source) }
@@ -355,6 +365,57 @@ pub(super) async fn watch_child_receipt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// omp moved the running turn to a copy of the chat. Its end is reported
+    /// under the copy, and the message sent to the original is done.
+    #[tokio::test]
+    async fn a_receipt_follows_its_turn_to_a_copy_of_the_chat() {
+        use crate::types::ChildEvent;
+        let root = crate::paths::testenv::scratch("receipt-copy");
+        let ledger = Arc::new(CommandLedger::open(&root).unwrap());
+        ledger.submit("mine", "/s/a.jsonl", "fingerprint").unwrap();
+        ledger
+            .update("mine", ReceiptState::Received, None, None)
+            .unwrap();
+        let writer = |binding_epoch| crate::authority::session_state::SourceIdentity {
+            kind: crate::authority::session_state::SourceKind::Child,
+            source_id: 1,
+            binding_epoch,
+            pid: Some(123),
+            process_start: Some(1),
+        };
+        let (tx, rx) = tokio::sync::broadcast::channel(16);
+        tx.send(ChildEvent::Continued {
+            session: "/s/a.jsonl".to_owned(),
+            copy: "/s/b.jsonl".to_owned(),
+            writer: writer(2),
+        })
+        .unwrap();
+        tx.send(ChildEvent::Event {
+            session: "/s/b.jsonl".to_owned(),
+            event: json!({"type": "prompt_result", "commandId": "mine", "status": "completed"}),
+            source: Some(crate::authority::session_state::SourceStamp {
+                identity: writer(2),
+                sequence: 9,
+            }),
+        })
+        .unwrap();
+        let watched = watch_child_receipt(
+            Arc::clone(&ledger),
+            rx,
+            "mine".to_owned(),
+            "/s/a.jsonl".to_owned(),
+            writer(1),
+            Arc::default(),
+        );
+        tokio::time::timeout(Duration::from_secs(2), watched)
+            .await
+            .expect("the turn's end settles the receipt");
+        let receipt = ledger.get("mine").unwrap().unwrap();
+        assert!(matches!(receipt.state, ReceiptState::Completed));
+        assert_eq!(receipt.session_path, "/s/a.jsonl");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     async fn receipt_after(events: &[Value]) -> crate::authority::command_ledger::CommandReceipt {
         let root = std::env::temp_dir().join(format!(

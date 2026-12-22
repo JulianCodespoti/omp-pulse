@@ -1,6 +1,9 @@
-// Local User Timing only. No prompt text, paths, identifiers or device clock
-// leave the page. A stream can beat the HTTP receipt, so record independent
-// offsets and publish only once a matching daemon receipt validates the send.
+import { track } from "../platform/telemetry";
+
+// Local User Timing. No prompt text or path is kept, and nothing leaves the page
+// unless recording is on. A stream can beat the HTTP receipt, so record
+// independent offsets and publish only once a matching daemon receipt validates
+// the send.
 type Sample = {
   id: string;
   start: number;
@@ -62,6 +65,7 @@ export class PromptTiming {
         performance.measure(`pulse.send.${key}`, { start: s.start, end });
         this.published++;
         s.reported++;
+        track("send.timing", { cmd: s.id, stage: key, ms: Math.round(end - s.start) });
       }
     } catch { /* Old WebViews may not support User Timing Level 3. */ }
     if (s.commit !== undefined) this.reset();

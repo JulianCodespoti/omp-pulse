@@ -29,22 +29,37 @@ fn submit_term(pid: i32, process: &mut TokioChild) -> bool {
 
 /// SIGKILL the group and the leader. Called only with the registered owner's
 /// handle/reap mutex held, so a reaped pid is never signalled.
-pub(super) fn submit_kill(pid: i32, process: &mut TokioChild) -> bool {
+fn submit_kill(process: &mut TokioChild) -> bool {
     #[cfg(unix)]
-    if pid > 0 {
+    if let Some(pid) = process.id() {
         // SAFETY: kill(2) takes plain integers and touches no memory.
-        unsafe { libc::kill(-pid, libc::SIGKILL) };
+        unsafe { libc::kill(-(pid as i32), libc::SIGKILL) };
     }
-    #[cfg(not(unix))]
-    let _ = pid;
     process.start_kill().is_ok()
 }
 
-/// How long a deleted session's child gets to exit on SIGTERM (omp flushes on
-/// exit; a ~300 MB child on a swapping phone is slow) before SIGKILL.
+/// How long a child gets to exit on SIGTERM when its session file is wanted
+/// (omp flushes on exit; a ~300 MB child on a swapping phone is slow) before
+/// SIGKILL.
 pub(super) const DELETED_EXIT_GRACE: Duration = Duration::from_secs(5);
 /// How long the reap may take after that SIGKILL.
-pub(super) const DELETED_KILL_GRACE: Duration = Duration::from_secs(2);
+const KILL_GRACE: Duration = Duration::from_secs(2);
+
+/// Wait for a stopped child to exit, and kill it when it does not within
+/// `grace`. `false` when no exit was observed even then.
+pub(super) async fn ensure_exited(owner: &registered::Owner<TokioChild>, grace: Duration) -> bool {
+    if tokio::time::timeout(grace, owner.wait_reaped())
+        .await
+        .is_ok()
+    {
+        return true;
+    }
+    warn!("a stopped omp child ignored SIGTERM; killing it");
+    owner.request_stop(submit_kill);
+    tokio::time::timeout(KILL_GRACE, owner.wait_reaped())
+        .await
+        .is_ok()
+}
 
 /// Wait up to `deadline` for the monitor's owned wait to reap `child`.
 /// Polls the owner's reaped mark instead of waiting on the handle itself: a
@@ -93,12 +108,13 @@ pub(super) fn finish_child(
         if !child.alive.load(Ordering::SeqCst) {
             return;
         }
+        let session = lock_poisoned(&child.session).clone();
         if let Some(owner) = &child.physical {
-            owner.finish();
+            let files = std::iter::once(session.clone()).chain(gate.take_lost_target());
+            owner.finish(files.collect());
         }
         child.alive.store(false, Ordering::SeqCst);
         gate.phase = ChildPhase::Finished;
-        let session = lock_poisoned(&child.session).clone();
         lock_poisoned(&child.pending_ui).clear();
         lock_poisoned(&child.feedback).clear();
         // Dropping the senders wakes every waiting phone control at once
@@ -127,8 +143,9 @@ pub(super) fn finish_child(
             map.remove(&session);
         }
     }
-    // Dead and deregistered: its work no longer holds the phone awake.
-    child.busy_may_have_changed();
+    // Dead and deregistered: its work no longer holds the phone awake, and a
+    // send that waited for it can boot another.
+    child.gate_changed();
     let _ = tx.send(ChildEvent::Event {
         session: session.clone(),
         event: json!({"type": "extension_ui_snapshot", "requests": []}),
@@ -247,6 +264,15 @@ impl ChildManager {
         );
     }
 
+    /// Stop a child whose session turned out to be another process's. It has
+    /// done no work, and on SIGTERM omp would still append its exit to the file.
+    pub(super) fn discard(&self, child: &Arc<Child>, why: &str) {
+        if let Some(owner) = &child.physical {
+            owner.request_stop(submit_kill);
+        }
+        self.kill(child, why, Exit::Planned);
+    }
+
     /// Stop a child WITHOUT leaving an unfinished turn in its session file.
     /// A raw SIGTERM mid-stream leaves the turn open, and the next process
     /// that opens the session writes "Previous OMP process exited before
@@ -261,13 +287,15 @@ impl ChildManager {
     /// the exit counts as unexpected whatever the caller planned.
     pub(super) async fn graceful_terminate(&self, child: &Arc<Child>, why: &str, mut exit: Exit) {
         if child.streaming.load(Ordering::SeqCst) && child.alive.load(Ordering::SeqCst) {
+            let session = lock_poisoned(&child.session).clone();
+            let epoch = child.binding_epoch.load(Ordering::SeqCst);
             let _ = Self::rpc_with_id(
                 child,
                 &self.next_rpc_id(),
                 "abort",
                 Value::Null,
                 Duration::from_secs(5),
-                RpcAccess::Operator,
+                RpcAccess::Stop(&session, epoch),
             )
             .await;
             for _ in 0..20 {
@@ -318,6 +346,41 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// omp appends to its session as it exits, so the next writer waits for the
+    /// process, not for the signal, and a stuck process cannot make it wait.
+    #[tokio::test]
+    async fn an_agent_that_ignores_its_stop_is_killed_before_its_file_is_free() {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        let manager = crate::omp::child::tests::fixture_manager();
+        let mut process = tokio::process::Command::new("sh")
+            .env("PATH", env!("PATH"))
+            .args(["-c", "trap '' TERM; echo ready; while :; do sleep 1; done"])
+            .stdout(std::process::Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut said = BufReader::new(process.stdout.take().unwrap()).lines();
+        assert_eq!(said.next_line().await.unwrap().as_deref(), Some("ready"));
+        let pid = process.id().unwrap() as i32;
+        let charge = manager.try_reserve().await.unwrap().retain();
+        let owner = manager.physical.insert(process, charge);
+        let registry = Arc::clone(&manager.physical);
+        let reaped = Arc::clone(&owner);
+        tokio::spawn(async move {
+            crate::omp::child::spawn::wait_registered(&registry, &reaped).await;
+        });
+
+        let chat = "/synthetic/chat.jsonl";
+        owner.finish(vec![chat.to_string()]);
+        assert!(owner.request_stop(|process| submit_term(pid, process)));
+        assert!(manager.physical.leaving("/synthetic/other.jsonl").is_none());
+        let leaving = manager.physical.leaving(chat).expect("it is still alive");
+        assert!(ensure_exited(&leaving, Duration::from_millis(100)).await);
+        assert!(manager.physical.leaving(chat).is_none());
+        assert_eq!(manager.occupied.load(Ordering::SeqCst), 0);
     }
 
     /// A planned stop says so on the event stream (no error), an unexpected

@@ -769,6 +769,16 @@ export const RECIPES = [
     }
   },
   {
+    id: "pair-notifications", group: "Pairing", title: "Paired: offer notifications", note: "the last step; a phone that cannot be asked skips it",
+    setup: (env) => ({ unpaired: true, hash: "#pair=483920", stubs: [{ method: "POST", path: "/api/pair", body: { ok: true, token: env.token } }], notificationPermission: "default" }),
+    run: async (ui) => { await ui.clickText("Connect", { exact: true }); await ui.el("[data-testid='paired-notifications']"); }
+  },
+  {
+    id: "pair-iphone-tab", group: "Pairing", title: "iPhone: Safari tab, before the code is used",
+    setup: { unpaired: true, hash: "#pair=483920", userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1" },
+    run: (ui) => ui.el("[data-testid='pair-home-screen']")
+  },
+  {
     id: "pair-lazy-splash", group: "Pairing", title: "Pairing chunk loading", note: "Suspense fallback while the PairScreen chunk is in flight",
     setup: { unpaired: true, hold: [/PairScreen/] },
     run: (ui) => ui.el("main svg")
@@ -1518,6 +1528,13 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await ui.click("[data-testid='chat-message'].is-user"); await ui.text("Edit"); }
   },
   {
+    id: "chat-continued-in-copy", group: "Conversation", title: "Original of a chat that went on in a copy", note: "omp copies a chat another omp has open; the newer turns are in the copy only",
+    setup: (env) => ({
+      hash: env.chatHash("tsconfig"), stubs: [env.listingStub((row) => row.path === env.path("tsconfig") ? { continuedIn: env.row(MAIN).path } : null)],
+    }),
+    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='view-copy']"); }
+  },
+  {
     id: "chat-branch-original", group: "Conversation", title: "Branch with a link to the original",
     setup: (env) => ({
       hash: env.chatHash(MAIN), stubs: [env.listingStub(r => r.title?.includes(MAIN) ? { parentSession: env.path("tsconfig") } : null)],
@@ -1541,6 +1558,12 @@ export const RECIPES = [
     id: "chat-jump-latest", group: "Conversation", title: "Jump to latest (scrolled up)",
     setup: (env) => ({ hash: env.chatHash(MAIN) }),
     run: async (ui) => { await ui.chat(); await ui.scroll(".chat-scroll", "middle"); await ui.el("[data-testid='jump-nav'][aria-hidden='false']"); }
+  },
+
+  {
+    id: "chat-outdated-extension", group: "Conversation", title: "Activity: omp on the computer runs an old Pulse extension", note: "a terminal omp keeps the extension it started with until it restarts",
+    setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [env.listingStub((row) => row.path === env.path("tsconfig") ? { bridge: true, linkOutdated: true } : null)] }),
+    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-activity"); await ui.el("[data-testid='extension-outdated']"); }
   },
 
   // ── Connection ────────────────────────────────────────────────────────────
@@ -2304,8 +2327,9 @@ export const RECIPES = [
     run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-performance']"); await ui.el("[data-testid='performance-settings']"); }
   },
   {
-    id: "settings-performance-report", group: "Settings pages", title: "Performance: a local recording",
-    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-performance']"); await ui.click("[data-testid='capture-start']"); await ui.click("[data-testid='capture-stop']"); await ui.el("[data-testid='capture-copy']"); }
+    id: "settings-recording", group: "Settings pages", title: "Diagnostics: recording on",
+    setup: { stubs: [{ method: "GET", path: "/api/telemetry", body: { ok: true, telemetry: { enabled: true, bytes: 12_900_000, limitBytes: 209_715_200, since: now - 9 * 86_400_000 } } }] },
+    run: async (ui) => { await openSettings(ui); await ui.click("[data-testid='settings-diagnostics']"); await ui.el("[data-testid='recording'] [data-testid='recording-delete']"); }
   },
   {
     id: "settings-omp", group: "Settings pages", title: "Settings › omp settings",

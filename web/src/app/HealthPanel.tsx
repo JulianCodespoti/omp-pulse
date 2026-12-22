@@ -20,6 +20,7 @@ import type {
   OmpSessionController,
 } from "@/runtime/omp-session-controller";
 import { showToast } from "./Notices";
+import { RecordingSettings } from "./RecordingSettings";
 
 interface HealthSnapshot {
   observedAt: number;
@@ -244,6 +245,7 @@ export function HealthPanel({
         />
         <Row title="Notifications" trailing={notifications} chevron onClick={onNotifications} testId="diagnostics-notifications" />
       </RowGroup>
+      <RecordingSettings />
       <RowGroup inset footer="The download leaves out messages, attachments, credentials and folder paths.">
         <Row
           title="Technical details"

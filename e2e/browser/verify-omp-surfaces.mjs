@@ -126,6 +126,11 @@ try {
   // A task's note lives in the todo call's own sheet. The Tasks tab below
   // shows omp's live board, and omp's todo snapshot drops task notes
   // (docs rpc.md, `set_todos`), so it cannot show them.
+  await page.evaluate(() => {
+    // Finished work is folded: open every group, as a reader looking for a step does.
+    for (const title of document.querySelectorAll("[data-testid='turn-work-title'][aria-expanded='false']")) title.click();
+  });
+  await wait(400);
   const todoNote = await page.evaluate(async () => {
     const row = Array.from(document.querySelectorAll("[data-testid='tool-row']")).find((r) => /tasks/i.test(r.textContent ?? ""));
     if (!(row instanceof HTMLElement)) return null;
@@ -190,7 +195,9 @@ try {
   }
   check("omp's provider quota loads without a button", limits !== null && !limits.error, JSON.stringify(limits));
   if (process.env.OMP_SURFACES_SHOTS) await page.screenshot({ path: `${process.env.OMP_SURFACES_SHOTS}/usage-limits.png` });
-  check("provider limits are drawn as bars, not a text dump", limits !== null && limits.bars > 0, JSON.stringify(limits));
+  // The scripted model has no plan, so omp prints this chat's own counters. A
+  // signed-in provider prints windows, and those are bars.
+  check("provider limits are bars, or a plain sentence when there are none", limits !== null && (limits.bars > 0 || /No plan limits reported/.test(limits.text)), JSON.stringify(limits));
   await page.keyboard.press("Escape");
   await wait(1500);
 

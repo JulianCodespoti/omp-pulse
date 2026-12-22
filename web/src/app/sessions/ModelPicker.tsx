@@ -13,6 +13,7 @@ import { shortModel } from "../session-format";
 import { ProviderLogo } from "../ui/ProviderLogo";
 import { EffortGaugeSlider } from "../composer/EffortGaugeSlider";
 import { haptic } from "../../platform/haptic";
+import { track } from "../../platform/telemetry";
 import { readPairingToken } from "../../platform/browser-storage";
 import { peekResource, resourceKeys, seedResource } from "../../runtime/resource-cache";
 import { DaemonApi, isOwnershipError, reportedModelSpeed, reportedThinkingLevels, type ModelPickerRow, type NativeModelPicker } from "../../runtime/rpc-client";
@@ -416,6 +417,14 @@ function ModelSheet({
       setSort("default");
     }
   }, [open]);
+  // For the recording: whoever searches for a model and leaves without one did not find it.
+  const visit = useRef({ query: "", rows: 0, chosen: "" });
+  useEffect(() => {
+    if (!open) return;
+    const seen = visit.current = { query: "", rows: 0, chosen: "" };
+    const opened = performance.now();
+    return () => track("picker", { ...seen, ms: Math.round(performance.now() - opened) });
+  }, [open]);
   const query = search?.query ?? draftQuery;
   const setQuery = search?.setQuery ?? setDraftQuery;
   const quickRoles = native !== undefined && query.trimStart().startsWith("@");
@@ -453,6 +462,11 @@ function ModelSheet({
     // omp already matched the query, including its provider/ search syntax.
     return groupModels(models, recentKeys, current, "", activeProviderFilter, activeSort);
   }, [native, picker, models, recent, selected, query, quickRoles, searching, activeProviderFilter, activeSort]);
+  useEffect(() => {
+    if (!searching) return;
+    visit.current.query = query.trim().slice(0, 60);
+    visit.current.rows = quickRoles ? native.rows.length : groups.reduce((total, group) => total + group.models.length, 0);
+  }, [searching, query, quickRoles, native, groups]);
   // Detect ambiguity against the whole catalogue so narrowing the search does
   // not make the exact version disappear from the one remaining result.
   const ambiguous = useMemo(() => {
@@ -506,6 +520,7 @@ function ModelSheet({
             className="min-w-0 flex-1"
             onClick={() => {
               haptic("selection");
+              visit.current.chosen = key;
               onSelectModel(model, row);
             }}
             // Show the maker rather than the host (one provider can mix makers).

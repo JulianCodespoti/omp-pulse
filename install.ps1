@@ -83,4 +83,4 @@ if (-not $OnPath) {
     Write-Host "For future sessions, add the installation directory to your user Path in Windows Environment Variables."
 }
 Write-Host ""
-Write-Host "next step: run  omp-pulse setup  then  omp-pulse service install  (or omp-pulse serve)."
+Write-Host "next step: run  omp-pulse setup"

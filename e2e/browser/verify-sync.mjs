@@ -42,7 +42,6 @@ mkdirSync(LONG_DIR, { recursive: true });
 const BASE_MS = Date.now() - 2 * 60 * 60 * 1000;
 const TURNS = 200;
 const lines = [
-  { type: "title", title: "Long transcript" },
   { type: "session", id: "019ff400-0000-7000-0000-0000000000aa", cwd: LONG_DIR, title: "Long transcript" },
 ];
 for (let i = 0; i < TURNS; i++) {
@@ -227,7 +226,6 @@ try {
   writeFileSync(
     `${newDir}/2026-08-12T00-00-00-000Z_019ff400-0000-7000-0000-0000000000bb.jsonl`,
     [
-      { type: "title", title: "Appeared without a tap" },
       { type: "session", id: "019ff400-0000-7000-0000-0000000000bb", cwd: newDir, title: "Appeared without a tap" },
       { type: "message", id: "new-entry", timestamp: new Date().toISOString(), message: { id: "new-user", role: "user", content: [{ type: "text", text: "Appeared without a tap" }] } },
     ]
@@ -260,7 +258,7 @@ try {
   // --- 5. optimistic echo reconciliation ------------------------------------
   // Driven through the real store module (vite serves the TS directly): the
   // send path is deliberately not exercised end to end because POST
-  // /api/prompt spawns a real omp child and bills a model call.
+  // /api/prompt spawns a real omp child.
   const echo = await page.evaluate(async () => {
     const { createOmpStore } = await import("/src/runtime/omp-store.ts");
     const store = createOmpStore();

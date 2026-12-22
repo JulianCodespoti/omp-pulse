@@ -437,6 +437,19 @@ async fn desktop_agent_follow_up_rpc(
 
 pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Value>>) -> Response {
     let body = body_value(body);
+    let operation = body
+        .get("command")
+        .and_then(Value::as_str)
+        .filter(|command| ALLOWED_RPC_COMMANDS.contains(command))
+        .map(str::to_owned);
+    let mut response = run_rpc(state, body).await;
+    if let Some(operation) = operation {
+        response.extensions_mut().insert(Operation(operation));
+    }
+    response
+}
+
+async fn run_rpc(state: Arc<AppState>, body: Value) -> Response {
     let Some(raw) = session_path_from_body(&body) else {
         return err("invalid session path");
     };

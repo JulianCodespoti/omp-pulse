@@ -9,6 +9,7 @@ import { createContext, useContext, useMemo, useState, useSyncExternalStore } fr
 import type { ComponentProps, MouseEvent, RefObject } from "react";
 
 import { prefersReducedMotion } from "@/platform/appearance";
+import { tally, track } from "@/platform/telemetry";
 
 import {
   addressOf, blockAt, blockAtAddress, draw, findAgain, layoutScale, offsetOf, ROW, scrollsItself, takeBearings, type Address, type Bearings,
@@ -64,6 +65,8 @@ const READING_LINE = 0.4;
  */
 const SPRING = { damping: 0.41, stiffness: 0.13 } as const;
 const SIXTY_FPS_INTERVAL_MS = 1000 / 60;
+/** How long a page coasts after a finger has thrown it, at most. */
+const COAST_MS = 1_500;
 
 /** What folds in place. A popup menu does not change the transcript. */
 const DISCLOSURE = "[aria-expanded]:not([aria-haspopup]), [data-testid='show-all']";
@@ -304,6 +307,8 @@ class ViewportEngine {
   private touches: AbortController | null = null;
   private drag: Drag | null = null;
   private mouseDown = false;
+  /** Until then the view may move with nobody touching it: a fling, or a wheel or key the browser smooths. */
+  private coastsUntil = 0;
   private headingValue: ReaderHeading = null;
   /** This drag has not reported a heading yet. */
   private headingFresh = false;
@@ -343,6 +348,7 @@ class ViewportEngine {
     }
     if (!changed) return;
     this.snapshot = { following: this.following, nearBottom };
+    track("follow", { following: this.following, near: nearBottom });
     for (const listener of this.subscribers) listener();
   }
 
@@ -411,7 +417,7 @@ class ViewportEngine {
     const { place } = back;
     const block = blockAtAddress(content, place);
     if (!block) return;
-    this.leave();
+    this.leave("place");
     draw(block, content);
     const { height: tall, top } = block.getBoundingClientRect();
     const same = el.clientHeight === place.view;
@@ -427,15 +433,14 @@ class ViewportEngine {
   }
 
   readonly release = (): void => {
-    if (this.following) this.leave();
+    if (this.following) this.leave("release");
   };
 
   readonly follow = (): Promise<boolean> => {
     if (!this.content) return Promise.resolve(false);
     this.halt();
     this.back = null;
-    this.following = true;
-    this.resting = false;
+    this.rejoin("follow");
     this.travelling = true;
     this.tell();
     return this.arrival();
@@ -445,7 +450,7 @@ class ViewportEngine {
     if (!this.content?.contains(target)) return Promise.resolve(false);
     const painted = this.painted(target);
     this.back = null;
-    this.leave();
+    this.leave("hold");
     draw(target, this.content);
     this.anchorTo(target, painted, { ...options, fromTop: true, opens: false, end: null }, offsetPx);
     return this.arrival();
@@ -464,7 +469,7 @@ class ViewportEngine {
     const painted = this.painted(trigger);
     this.openUntil = 0;
     this.back = null;
-    this.leave();
+    this.leave("fold");
     this.anchorTo(trigger, painted, { fromTop: false, opens, glide: true, end: null });
     this.arm();
   };
@@ -482,11 +487,19 @@ class ViewportEngine {
     this.relook = true;
   }
 
-  private leave(): void {
+  private leave(by: string): void {
     this.halt();
     if (!this.following) return;
     this.following = false;
+    track("scroll.lock", { to: "free", by });
     this.tell();
+  }
+
+  private rejoin(by: string): void {
+    this.resting = false;
+    if (this.following) return;
+    this.following = true;
+    track("scroll.lock", { to: "following", by });
   }
 
   private arrival(): Promise<boolean> {
@@ -571,6 +584,10 @@ class ViewportEngine {
       from = Math.max(Math.min(from, ends[0]), Math.min(from, ends[1], scrolled));
     }
     const by = scrolled - from;
+    // Nobody's finger, wheel or key: whoever was reading saw this as a jump.
+    if (Math.abs(by) > 200 && !this.finger && !this.mouseDown && now > this.coastsUntil) {
+      track("scroll.jump", { px: Math.round(by), shrank: Math.max(0, this.end - end), following: this.following });
+    }
     if (by !== 0) this.readerMoved(by);
 
     // What the layout did, and where the view has to be for the anchor to be where it was.
@@ -597,6 +614,10 @@ class ViewportEngine {
       // A long block that is now so short that it would be above the screen. Its end is what is left of what they read.
       if (anchor.offset + anchor.height > 0 && anchor.offset + tall <= 0) anchor.goal = anchor.offset = height * READING_LINE - tall;
       still = Math.max(0, scrolled + at - anchor.offset);
+      // How far the text had been pushed before it was put back.
+      const pushed = taller === 0 && !turned ? Math.abs(still - scrolled) : 0;
+      if (pushed >= 24) track("scroll.fix", { px: Math.round(still - scrolled) });
+      else if (pushed >= 0.5) tally("scroll.fix");
       if (anchor.asked?.opens && !this.finger) {
         anchor.asked.opens = false;
         anchor.goal -= hiddenByFold(anchor.node, at, height);
@@ -604,7 +625,7 @@ class ViewportEngine {
     }
 
     if (by > 0 && this.drift >= 1 && !turned && !this.following && end - height - still <= RELOCK_PX) {
-      this.following = true;
+      this.rejoin("scroll");
       this.resting = true;
       this.left = end - height - still;
     }
@@ -654,7 +675,7 @@ class ViewportEngine {
     if (Math.abs(this.drift) < 1) return;
     if (this.back?.there) this.back = null;
     this.setHeading(this.drift < 0 ? "up" : "down");
-    if (this.drift < 0 || !this.following) this.leave();
+    if (this.drift < 0 || !this.following) this.leave("scroll");
   }
 
   /** Where the view should be, given where it would be if it stayed. */
@@ -668,7 +689,7 @@ class ViewportEngine {
     if (anchor && asked?.thenFollow) {
       asked.end ??= end;
       if (end > asked.end && end > rest + height && asked.thenFollow()) {
-        this.following = true;
+        this.rejoin("reply");
         anchor.asked = null;
       }
     }
@@ -777,10 +798,11 @@ class ViewportEngine {
     const el = this.scrollRef.current;
     if (!el || event.deltaY === 0 || insideNestedScroller(event.target, el)) return;
     this.openUntil = 0;
+    this.coastsUntil = performance.now() + COAST_MS;
     this.setHeading(event.deltaY < 0 ? "up" : "down");
     // The browser may cancel a wheel scroll if the spring writes in the meantime,
     // so an upward wheel frees the view without waiting for the scroll event.
-    if (event.deltaY < 0) this.leave();
+    if (event.deltaY < 0) this.leave("wheel");
   };
 
   private readonly onTouchStart = (event: TouchEvent): void => {
@@ -820,7 +842,7 @@ class ViewportEngine {
     }
     // A finger moving DOWN scrolls the content UP: the reader is leaving the end. A chat too short to scroll has no scroll
     // event to say so, and the older page they are asking for would be answered by staying at the end.
-    if (this.following && down >= DRAG_ESCAPE_PX) this.leave();
+    if (this.following && down >= DRAG_ESCAPE_PX) this.leave("drag");
   };
 
   private readonly onTouchEnd = (event: TouchEvent): void => {
@@ -833,6 +855,7 @@ class ViewportEngine {
     this.drag = null;
     if (!this.finger) return;
     this.finger = false;
+    this.coastsUntil = performance.now() + COAST_MS;
     // What arrived under the finger is caught up with at a readable pace. Not before the next frame: the browser is still
     // working out which row the finger tapped.
     this.travelling = this.following && !this.resting;
@@ -849,8 +872,9 @@ class ViewportEngine {
     if (!inside && target !== document.body && target !== document.documentElement) return;
     if (inside && insideNestedScroller(target, el)) return;
     this.openUntil = 0;
+    this.coastsUntil = performance.now() + COAST_MS;
     this.setHeading(direction);
-    if (direction === "up") this.leave();
+    if (direction === "up") this.leave("key");
   };
 
   private readonly onMouseDown = (): void => {
@@ -864,7 +888,7 @@ class ViewportEngine {
   /** Text being selected, with a mouse or a long press, must not run away from the hand doing it. */
   private readonly onSelectionChange = (): void => {
     const el = this.scrollRef.current;
-    if (el && this.following && (this.mouseDown || this.finger) && selectionWithin(el)) this.leave();
+    if (el && this.following && (this.mouseDown || this.finger) && selectionWithin(el)) this.leave("selection");
   };
 
   private readonly onVisibilityChange = (): void => {

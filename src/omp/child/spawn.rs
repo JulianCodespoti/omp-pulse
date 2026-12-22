@@ -70,7 +70,7 @@ fn take_child_pipes(
 
 /// Tokio 1.53.1 wait is cancel-safe and caches completed status on Child.
 /// Each temporary wait future and mutex guard die before returning Pending.
-async fn wait_registered(
+pub(super) async fn wait_registered(
     registry: &registered::Registry<TokioChild>,
     owner: &Arc<registered::Owner<TokioChild>>,
 ) {
@@ -231,39 +231,99 @@ fn child_settings_overlay(state_dir: &Path) -> Option<std::path::PathBuf> {
     }
 }
 
+/// Refuse a session that a linked desktop drives, or that a handoff is moving
+/// there. No process scan shows either in time: a TUI that resumed the chat has
+/// neither an open fd nor the path in its argv.
+///
+/// WHY it is asked again up to the first write: a boot takes 1 to 3 s, and an
+/// agent used to be registered beside a desktop that linked in the meantime.
+/// A link publishes itself before it looks for an agent to retire, so with this
+/// asked under the `children` lock one of the two always sees the other.
+pub(super) fn refuse_linked(session: &str) -> Result<(), String> {
+    if let Some(pid) = crate::omp::desktop::live_pid(session) {
+        return Err(format!(
+            "session_owned_by_terminal: session is open in omp on the desktop (pid {pid}); the phone drives it through that process"
+        ));
+    }
+    // Our child has stopped and the TUI has not taken the file yet. A durable
+    // phone outbox retries sends on its own.
+    if crate::terminal::handoff::in_progress(session) {
+        return Err("session_owned_by_terminal: This conversation is opening on the computer. Send again once it is open there.".to_string());
+    }
+    Ok(())
+}
+
+/// How long a chat that another omp holds may take to come free, or its
+/// terminal to link. A terminal redials within 2 s of a daemon restart.
+const HOLDER_GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
+const HOLDER_POLL: Duration = Duration::from_millis(100);
+
 impl ChildManager {
-    pub(super) async fn do_open(&self, session_path: &str) -> Result<(), String> {
+    /// Before `child` opens a session, ask it whether another omp holds the
+    /// lease, and if so give that one a moment: an omp that is exiting lets go,
+    /// and one in a terminal links and can be given the message itself. After a
+    /// daemon restart such a message used to go on in a copy of the chat.
+    ///
+    /// Whoever still holds it then is no reason to refuse. omp goes on in a
+    /// copy by itself, and follow.rs takes the phone there.
+    pub(super) async fn await_holder(
+        &self,
+        child: &Arc<Child>,
+        session_path: &str,
+        access: RpcAccess<'_>,
+    ) {
+        let Some(id) = crate::sessions::jsonl::parse_header(Path::new(session_path)).id else {
+            return;
+        };
+        let asked = Instant::now();
+        while refuse_linked(session_path).is_ok() {
+            let answer = Self::rpc_with_id(
+                child,
+                &self.next_rpc_id(),
+                "get_session_lease",
+                json!({ "sessionIds": [id] }),
+                SUBSCRIBE_TIMEOUT,
+                access,
+            )
+            .await;
+            // No answer is no evidence: omp 18.10.4 does not know the command.
+            if !answer.is_ok_and(|report| crate::authority::lease::is_held(&report, &id)) {
+                return;
+            }
+            if asked.elapsed() >= HOLDER_GRACE {
+                info!("another omp still holds {session_path}");
+                return;
+            }
+            tokio::time::sleep(HOLDER_POLL).await;
+        }
+    }
+
+    /// Refuse a session another process may write. omp rewrites whole files
+    /// from memory, so a second writer destroys what the first one appended.
+    /// `booting` is a child of ours that is not registered yet.
+    pub(super) fn refuse_foreign(
+        &self,
+        session_path: &str,
+        booting: Option<i32>,
+    ) -> Result<(), String> {
+        let mut ours = self.live_pids();
+        ours.extend(booting);
+        match crate::authority::guard::foreign_session_owner(session_path, &ours) {
+            Some(owner) => Err(crate::authority::guard::refusal_message(&owner)),
+            None => refuse_linked(session_path),
+        }
+    }
+
+    pub(super) async fn do_open(&self, session_path: &str) -> Result<Ready, String> {
         // The browser owns these even when no current process can be found.
         if crate::sessions::jsonl::parse_header(Path::new(session_path)).is_chrome() {
             return Err("This conversation belongs to the Chrome side panel.".to_string());
         }
-        // Guard: refuse to spawn a NEW writer for a session file another omp
-        // process (typically the desktop TUI) has open — its whole-file
-        // rewrite would silently destroy entries we append. Our own live
-        // children are excluded by the guard (we already own the writer), and
-        // this path is only reached when no live child exists for the session.
-        if let Some(owner) =
-            crate::authority::guard::foreign_session_owner(session_path, &self.live_pids())
-        {
-            return Err(crate::authority::guard::refusal_message(&owner));
-        }
-        // The bridge layer: a desktop omp that published this exact session
-        // through its extension owns it even when no guard layer can see it
-        // (a TUI that /resume'd holds no fd and carries no path in argv).
         // Every write path (prompt, prewarm, open) funnels through here.
-        if let Some(pid) = crate::omp::desktop::live_pid(session_path) {
-            return Err(format!(
-                "session_owned_by_terminal: session is open in omp on the desktop (pid {pid}); the phone drives it through that process"
-            ));
-        }
-        // The laptop handoff is between stopping our child and the TUI taking
-        // the file: a child spawned now would be the second writer it waits
-        // out (a durable phone outbox retries sends on its own).
-        if crate::terminal::handoff::in_progress(session_path) {
-            return Err("session_owned_by_terminal: This conversation is opening on the computer. Send again once it is open there.".to_string());
-        }
+        self.refuse_foreign(session_path, None)?;
         // Before a warm child is given up for it.
         let cwd = self.session_cwd(session_path)?;
+        self.clear_of_writers(session_path).await?;
         // Reuse before spawn: when the pool is at the cap and an idle child
         // exists, retarget it to this session instead of evicting + booting —
         // switch_session on a warm child costs 59-444 ms vs a 1.3-2.7 s boot
@@ -276,10 +336,13 @@ impl ChildManager {
                 self.occupied.load(Ordering::SeqCst),
                 self.config.max_children,
             ) == 0
-            && self.retarget_idle(session_path, &cwd).await
+            && let Some(ready) = self.retarget_idle(session_path, &cwd).await
         {
-            return Ok(());
+            return Ok(ready);
         }
+        // The child that was to be switched may have landed here after all.
+        self.clear_of_writers(session_path).await?;
+        self.refuse_foreign(session_path, None)?;
         // Reservation taken here, after the ownership refusal (a refused open
         // must not consume a slot): counts this spawn against the cap while it
         // is still invisible to `children`; at most one retirement is attempted.
@@ -333,6 +396,11 @@ impl ChildManager {
                 Ok(_) => {}
                 Err(_) => warn!("set_subagent_subscription failed (non-fatal)"),
             }
+            self.await_holder(&child, session_path, RpcAccess::Boot)
+                .await;
+            // From here omp has the file open, and it writes to it even to say
+            // that it exits.
+            self.refuse_foreign(session_path, Some(child.pid))?;
             let switch = |extra: Value| {
                 let mut params = json!({ "sessionPath": session_path });
                 if let (Some(p), Value::Object(e)) = (params.as_object_mut(), extra) {
@@ -351,10 +419,6 @@ impl ChildManager {
                     let Some(saved) = unrestorable_model(&e) else {
                         return Err(e);
                     };
-                    // The failed switch latched the gate's unknown binding
-                    // (handle_response), which refuses every later RPC, so
-                    // without this the retry below could never run.
-                    lock_poisoned(&child.gate).release_boot_switch_failure();
                     let state = self
                         .rpc_on(&child, "get_state", Value::Null, GET_STATE_TIMEOUT)
                         .await?;
@@ -369,20 +433,27 @@ impl ChildManager {
             if sw.get("cancelled").and_then(|c| c.as_bool()) == Some(true) {
                 return Err("switch_session was cancelled".to_string());
             }
-            self.rpc_on(&child, "get_state", Value::Null, GET_STATE_TIMEOUT)
+            let state = self
+                .rpc_on(&child, "get_state", Value::Null, GET_STATE_TIMEOUT)
                 .await?;
-            Ok(())
+            follow::landing(&state, session_path).await
         }
         .await;
+        let outcome = outcome.and_then(|session| {
+            metrics::inc("child_spawn");
+            metrics::observe_ms("child_boot_ms", boot_started.elapsed().as_millis() as u64);
+            self.register_child(&child, &session).map(|()| session)
+        });
         match outcome {
-            Ok(()) => {
-                metrics::inc("child_spawn");
-                metrics::observe_ms("child_boot_ms", boot_started.elapsed().as_millis() as u64);
-                if let Err(error) = self.register_child(&child, session_path) {
-                    self.kill(&child, "open registration failure", Exit::Unexpected);
-                    return Err(error);
-                }
+            Ok(session) => {
                 touch(&child);
+                if session != session_path {
+                    follow::note_copy(&child, session_path, &session);
+                    crate::authority::owner::release(session_path, child.pid);
+                    let _ = crate::authority::owner::declare(&session, child.pid, "rpc");
+                    metrics::inc("child_opened_copy");
+                    info!("omp continued {session_path} in a copy: {session}");
+                }
                 if let Some(message) = model_notice {
                     let (session, source) = child_bound_stamp(&child);
                     let _ = self.tx.send(ChildEvent::Event {
@@ -393,14 +464,48 @@ impl ChildManager {
                 }
                 // Routing does not refund or reacquire the physical charge.
                 self.trim_to_cap().await;
-                info!("child ready: {session_path}");
-                Ok(())
+                info!("child ready: {session}");
+                Ok(Ready {
+                    child: Arc::clone(&child),
+                    session,
+                })
+            }
+            Err(e) if crate::authority::guard::owned_by_terminal(&e) => {
+                self.discard(&child, "the chat is open elsewhere");
+                Err(e)
             }
             Err(e) => {
                 self.kill(&child, "open failure", Exit::Unexpected);
                 Err(e)
             }
         }
+    }
+
+    /// Wait out every process of ours that may still write this file: one that
+    /// was told to stop and has not exited, or one whose switch to this file
+    /// went unanswered.
+    ///
+    /// INVARIANT: one writer per session file. omp appends to it as it exits,
+    /// so a replacement that was already writing could interleave with it.
+    async fn clear_of_writers(&self, session_path: &str) -> Result<(), String> {
+        let until = tokio::time::Instant::now() + settle::READY_TIMEOUT;
+        loop {
+            let undecided = lock_poisoned(&self.children)
+                .values()
+                .find(|child| lock_poisoned(&child.gate).may_be_on(session_path))
+                .cloned();
+            let Some(child) = undecided else { break };
+            let bound = lock_poisoned(&child.session).clone();
+            if settle::ready(&child, &bound, until).await == settle::Readiness::Unsettled {
+                return Err(UNAVAILABLE.to_string());
+            }
+        }
+        while let Some(owner) = self.physical.leaving(session_path) {
+            if !ensure_exited(&owner, DELETED_EXIT_GRACE).await {
+                return Err("agent process still shutting down; try again in a moment".to_string());
+            }
+        }
+        Ok(())
     }
 
     /// Opt extensions using `ui.askDialog` into one structured `ask` request
@@ -427,6 +532,7 @@ impl ChildManager {
     /// replacement route. Lock order: routes -> gate -> owner -> binding.
     pub(super) fn register_child(&self, child: &Arc<Child>, session: &str) -> Result<(), String> {
         let mut map = lock_poisoned(&self.children);
+        refuse_linked(session)?;
         let gate = lock_poisoned(&child.gate);
         if !child.alive.load(Ordering::SeqCst)
             || gate.phase != ChildPhase::Active
@@ -460,7 +566,7 @@ impl ChildManager {
         // The only path that grows the map from empty: wake a parked
         // maintenance ticker, and count the new child's work toward busy.
         self.child_added.notify_one();
-        child.busy_may_have_changed();
+        child.gate_changed();
         Ok(())
     }
 
@@ -665,7 +771,7 @@ impl ChildManager {
                 if let Some(owner) = physical {
                     // Existing setup-error immediate-kill policy; only a
                     // successful owned wait can return this slot afterward.
-                    owner.finish();
+                    owner.finish(Vec::new());
                     owner.request_stop(|process| process.start_kill().is_ok());
                     let registry = Arc::clone(&self.physical);
                     tokio::spawn(async move {
@@ -684,6 +790,7 @@ impl ChildManager {
         };
         let child = Arc::new(Child {
             session: Mutex::new(session.clone()),
+            copied_from: Mutex::new(Vec::new()),
             pid,
             source_id: self.next_source_id.fetch_add(1, Ordering::SeqCst),
             binding_epoch: AtomicU64::new(1),
@@ -694,7 +801,7 @@ impl ChildManager {
             model_inputs_at_spawn,
             proc: Mutex::new(proc),
             physical,
-            stdin: AsyncMutex::new(stdin),
+            stdin: Arc::new(AsyncMutex::new(stdin)),
             alive: AtomicBool::new(true),
             unrouted_work: AtomicBool::new(true),
             streaming: AtomicBool::new(false),
@@ -725,6 +832,8 @@ impl ChildManager {
             extension_ready: AtomicBool::new(false),
             chunks: Mutex::new(HashMap::new()),
             busy_wake: Arc::clone(&self.busy_wake),
+            doubt: Notify::new(),
+            settled: Notify::new(),
         });
         {
             let mut work = lock_poisoned(&self.work_children);
@@ -780,6 +889,11 @@ impl ChildManager {
             return;
         }
         let physical = Arc::clone(&self.physical);
+        tokio::spawn(settle::settler(
+            tx.clone(),
+            Arc::clone(&children),
+            Arc::clone(&child),
+        ));
         tokio::spawn(async move {
             // Panic guard: a monitor panic must never leak a live child.
             let fut = std::panic::AssertUnwindSafe(
@@ -859,11 +973,20 @@ mod tests {
                 if existing {
                     manager.open(session).await
                 } else {
-                    manager.new_session(root.to_str().unwrap()).await.map(drop)
+                    manager.new_session(root.to_str().unwrap()).await
                 }
             });
-            assert!(futures_util::poll!(&mut request).is_pending());
-            let child = lock_poisoned(&manager.work_children)[0].upgrade().unwrap();
+            let child = loop {
+                assert!(futures_util::poll!(&mut request).is_pending());
+                let started = lock_poisoned(&manager.work_children)
+                    .iter()
+                    .filter_map(std::sync::Weak::upgrade)
+                    .find(|child| child.alive.load(Ordering::SeqCst));
+                match started {
+                    Some(child) => break child,
+                    None => tokio::time::sleep(Duration::from_millis(5)).await,
+                }
+            };
             if existing {
                 assert_eq!(
                     crate::authority::owner::lookup(session).unwrap().pid,

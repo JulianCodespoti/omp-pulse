@@ -126,7 +126,7 @@ pub(super) fn start_ui_response_to_child(
     let id = id.to_owned();
     let tx = tx.clone();
     Ok(tokio::spawn(async move {
-        let result = write_ui_line(&child, &line).await;
+        let result = write_ui_line(&child, line).await;
         let phase = if result.is_ok() {
             DialogDelivery::Handoff
         } else {
@@ -366,7 +366,7 @@ fn dispatch_line(
     dispatch_value(tx, child, &v);
 }
 
-fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Value) {
+pub(super) fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Value) {
     let Some(t) = v.get("type").and_then(|t| t.as_str()) else {
         warn!("malformed frame from child (missing type)");
         return;
@@ -515,6 +515,19 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
             }
         }
         "rpc_chunk" => handle_chunk(tx, child, v),
+        // omp has left the file and writes a copy. The settler finds out which
+        // and tells the phone in words, not with two file paths. A boot or a
+        // move reads the file itself before anything is sent.
+        "notice"
+            if v.get("source").and_then(Value::as_str) == Some("session-persistence")
+                && v.get("level").and_then(Value::as_str) == Some("warning") =>
+        {
+            let mut gate = lock_poisoned(&child.gate);
+            if gate.phase == ChildPhase::Active && !child.unrouted_work.load(Ordering::SeqCst) {
+                gate.lose_binding(None);
+                child.gate_changed();
+            }
+        }
         // A control command's completion is not a conversation turn; the
         // receipt and turn tracking below must not see it.
         "prompt_result"
@@ -568,11 +581,17 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
             // from the prompt RPC, so a turn that ran longer than the idle TTL
             // was reaped on the first pass after it ended, while the user was
             // still reading the answer.
-            if matches!(t, "auto_compaction_start" | "auto_compaction_end") {
+            // The manual pair (omp >= 18.14.1) also covers RPC `compact`, which
+            // holds up every answer omp owes, so no state read can report it.
+            if let "auto_compaction_start"
+            | "auto_compaction_end"
+            | "manual_compaction_start"
+            | "manual_compaction_end" = t
+            {
                 gate.maintenance_generation = gate.maintenance_generation.wrapping_add(1);
                 child
                     .compacting
-                    .store(t == "auto_compaction_start", Ordering::SeqCst);
+                    .store(t.ends_with("_start"), Ordering::SeqCst);
             }
             if t == "agent_start" {
                 gate.stream_generation = gate.stream_generation.wrapping_add(1);
@@ -769,61 +788,63 @@ fn handle_response(child: &Arc<Child>, v: &Value) {
     };
     let pending = {
         let mut gate = lock_poisoned(&child.gate);
-        let request = gate.pending.get(id).map(|rpc| {
-            (
-                rpc.command == "get_state",
-                rpc.command == "switch_session",
-                rpc.binding_epoch,
-                rpc.stream_generation,
-                rpc.maintenance_generation,
-                rpc.maintenance_after_commands,
-            )
-        });
-        if let Some((
-            is_state,
-            is_switch,
-            epoch,
-            generation,
-            maintenance_generation,
-            after_commands,
-        )) = request
+        let state_read = gate
+            .pending
+            .get(id)
+            .filter(|rpc| rpc.command == "get_state")
+            .map(|rpc| {
+                (
+                    rpc.binding_epoch,
+                    rpc.stream_generation,
+                    rpc.maintenance_generation,
+                    rpc.maintenance_after_commands,
+                )
+            });
+        if let Some((epoch, generation, maintenance_generation, after_commands)) = state_read
+            && epoch == child.binding_epoch.load(Ordering::SeqCst)
+            && let Ok(data) = &mut result
         {
-            if is_state
-                && epoch == child.binding_epoch.load(Ordering::SeqCst)
-                && let Ok(data) = &mut result
+            // Apply in wire order. A snapshot admitted before a newer
+            // event or positive snapshot cannot overwrite its stream.
+            let apply_streaming = gate.accept_stream_snapshot(
+                generation,
+                data.get("isStreaming")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            );
+            apply_state_locked(child, data, apply_streaming);
+            if let Some(compacting) = data.get("isCompacting").and_then(Value::as_bool)
+                && gate.accept_maintenance_snapshot(
+                    maintenance_generation,
+                    compacting,
+                    after_commands,
+                )
             {
-                // Apply in wire order. A snapshot admitted before a newer
-                // event or positive snapshot cannot overwrite its stream.
-                let apply_streaming = gate.accept_stream_snapshot(
-                    generation,
-                    data.get("isStreaming")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false),
-                );
-                apply_state_locked(child, data, apply_streaming);
-                if let Some(compacting) = data.get("isCompacting").and_then(Value::as_bool)
-                    && gate.accept_maintenance_snapshot(
-                        maintenance_generation,
-                        compacting,
-                        after_commands,
-                    )
-                {
-                    child.compacting.store(compacting, Ordering::SeqCst);
-                }
-                if let Some(level) = lock_poisoned(&child.configured_thinking).as_ref() {
-                    data["configuredThinkingLevel"] = json!(level);
-                }
-                if let Some(fallback) = lock_poisoned(&child.model_fallback).as_ref() {
-                    data["modelFallback"] = fallback.clone();
-                }
+                child.compacting.store(compacting, Ordering::SeqCst);
             }
-            if is_switch && result.is_err() {
-                gate.unknown_binding = true;
+            if let Some(level) = lock_poisoned(&child.configured_thinking).as_ref() {
+                data["configuredThinkingLevel"] = json!(level);
+            }
+            if let Some(fallback) = lock_poisoned(&child.model_fallback).as_ref() {
+                data["modelFallback"] = fallback.clone();
+            }
+            // INVARIANT: the registry key is the file omp writes. Whatever
+            // moved the child, nothing more may be sent under this key
+            // until the settler has asked again.
+            if gate.phase == ChildPhase::Active
+                && !child.unrouted_work.load(Ordering::SeqCst)
+                && settle::other_file(data, lock_poisoned(&child.session).as_str()).is_some()
+            {
+                gate.lose_binding(None);
+                child.gate_changed();
             }
         }
         let pending = gate.complete_rpc(id);
         if pending.is_some() {
             busy::start_maintenance_probe(child, &mut gate);
+        }
+        if pending.as_ref().is_some_and(PendingRpc::overdue) {
+            child.gate_changed();
         }
         pending
     };

@@ -386,7 +386,7 @@ fn should_recycle(footprint_mb: u64, busy: bool, limit_mb: u64) -> bool {
 
 /// (VmRSS, VmSwap) of a pid in MiB. None when the pid is gone or /proc is
 /// unreadable — e.g. the child died between the alive check and this read.
-pub(super) fn mem_mb(pid: i32) -> Option<(u64, u64)> {
+pub(crate) fn mem_mb(pid: i32) -> Option<(u64, u64)> {
     if pid <= 0 {
         return None;
     }

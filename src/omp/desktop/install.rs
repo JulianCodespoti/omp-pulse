@@ -98,19 +98,12 @@ pub fn extension_status(cfg: &Config) -> Result<String, String> {
 /// The extension as installed for `state_dir`, and the hash naming the
 /// content-addressed directory its support imports point at.
 fn rendered_source(state_dir: &Path) -> Result<(String, String), String> {
-    use sha2::{Digest, Sha256};
-    use std::fmt::Write as _;
     let state_literal = serde_json::to_string(&state_dir.to_string_lossy().into_owned())
         .map_err(|e| format!("cannot encode the daemon state directory: {e}"))?;
-    let mut hash = Sha256::new();
-    for (name, source) in CONTROL_HELPERS {
-        hash.update(name.as_bytes());
-        hash.update(source.as_bytes());
-    }
-    let mut helper_hash = String::with_capacity(64);
-    for byte in hash.finalize() {
-        let _ = write!(helper_hash, "{byte:02x}");
-    }
+    let helpers = CONTROL_HELPERS
+        .iter()
+        .flat_map(|(name, source)| [name.as_bytes(), source.as_bytes()]);
+    let helper_hash = hex_digest(helpers);
     let mut source = replace_state_dir_placeholder(state_literal.as_str())?;
     for (name, _) in CONTROL_HELPERS {
         source = source.replace(
@@ -118,7 +111,34 @@ fn rendered_source(state_dir: &Path) -> Result<(String, String), String> {
             &format!("\"../pulse-support/{helper_hash}/{name}.ts\""),
         );
     }
+    // Of the text around the placeholder, helpers included through their path.
+    let id = hex_digest([source.as_bytes()]);
+    let source = source.replace(EXTENSION_ID_PLACEHOLDER, &id[..EXTENSION_ID_CHARS]);
     Ok((source, helper_hash))
+}
+
+const EXTENSION_ID_PLACEHOLDER: &str = "__OMP_PULSE_EXTENSION_ID__";
+const EXTENSION_ID_CHARS: usize = 12;
+
+/// The id a desktop omp reports when it runs the extension this daemon installs.
+pub(super) fn extension_id(state_dir: &Path) -> Option<String> {
+    let (source, _) = rendered_source(state_dir).ok()?;
+    let (_, rest) = source.split_once("const EXTENSION_ID = \"")?;
+    rest.get(..EXTENSION_ID_CHARS).map(str::to_owned)
+}
+
+fn hex_digest<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let mut hash = Sha256::new();
+    for part in parts {
+        hash.update(part);
+    }
+    let mut text = String::with_capacity(64);
+    for byte in hash.finalize() {
+        let _ = write!(text, "{byte:02x}");
+    }
+    text
 }
 
 fn install_at(agent_dir: &Path, state_dir: &Path) -> Result<PathBuf, String> {
@@ -318,6 +338,17 @@ fn set_private_file_mode(_file: &File) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A mismatch here would tell everyone that their omp needs a restart, always.
+    #[test]
+    fn an_installed_extension_reports_the_id_the_daemon_expects() {
+        let agent_dir = crate::paths::testenv::scratch("extension-id");
+        let state_dir = agent_dir.join("state");
+        let installed = fs::read_to_string(install_at(&agent_dir, &state_dir).unwrap()).unwrap();
+        let id = extension_id(&state_dir).unwrap();
+        assert!(installed.contains(&format!("const EXTENSION_ID = \"{id}\";")));
+        assert!(!installed.contains(EXTENSION_ID_PLACEHOLDER));
+    }
 
     #[test]
     fn refresh_updates_only_a_stale_managed_extension() {
