@@ -330,6 +330,26 @@ test('turning the phone does not cut off a short message with room under it', as
   assert.equal(f.at('e9.0'), 0, 'its end was 120 px above a reading line at 240, and is 60 px above one at 120');
 });
 
+test('between two messages the nearer one is held', async t => {
+  const f = await open(t);
+  const line = f.w.document.createElement('div');
+  line.dataset.h = 300;
+  f.block('e4.0').closest('[data-testid="chat-message"]').parentElement.after(line);
+  await f.layout.frame();
+  await f.layout.scrollTo(800);
+  assert.equal(f.at('e4.1'), 100, '40 px above the reading line, and the next message is 260 below it');
+  line.dataset.h = 40;
+  await f.layout.frame();
+  assert.equal(f.at('e4.1'), 100);
+  line.dataset.h = 300;
+  await f.layout.frame();
+  await f.layout.scrollTo(1000);
+  assert.equal(f.at('e5.0'), 300);
+  line.dataset.h = 40;
+  await f.layout.frame();
+  assert.equal(f.at('e5.0'), 300);
+});
+
 // ---- The finger ------------------------------------------------------------
 
 test('nothing moves under a finger: not the end, not the keyboard, not a jump', async t => {

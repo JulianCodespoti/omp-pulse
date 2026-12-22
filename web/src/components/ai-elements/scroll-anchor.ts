@@ -103,8 +103,10 @@ function firstBelow(children: HTMLCollection, y: number): number {
 }
 
 /**
- * The message at the line `y`, or the nearest one below it, or above it. What stands between and after messages comes and goes:
- * the date at the top of the page moves to the top of the page that arrives above it, "Working" is pushed down by new text.
+ * The message at the line `y`, or the nearer of the two around it. What stands between and after messages comes and goes: the
+ * date at the top of the page moves to the top of the page that arrives above it, "Working" is pushed down by new text, and the
+ * line of a turn's earlier steps goes with the last of them. With the next message below held by all means, 190 px away, such a
+ * line went and took the text right above the reading line along.
  *
  * A row that has not been drawn is only taken when nothing else is on the screen: its height is a guess, and the text next to
  * it would move when that is put right. Then it is the topmost, because rows grow downwards: with one further down held, a
@@ -126,7 +128,10 @@ function rowAt(content: Element, y: number): Element | null {
     }
     return null;
   };
-  return search(start, 1) ?? search(start - 1, -1) ?? undrawn;
+  const below = search(start, 1);
+  const gap = below ? below.getBoundingClientRect().top - y : Infinity;
+  const above = gap > 0 ? search(start - 1, -1) : null;
+  return above && y - above.getBoundingClientRect().bottom < gap ? above : below ?? undrawn;
 }
 
 /** An animation that has come to rest leaves the identity behind, and an open fold keeps its own for as long as it is open. */
