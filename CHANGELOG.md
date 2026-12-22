@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `omp-pulse setup` does the whole job on your computer. It asks once, then starts Pulse in the background, gives it a private HTTPS address through Tailscale and prints a QR code your phone can use. If Tailscale is missing, signed out or has HTTPS turned off, setup says which and what to do. Run it again at any time: it only does what is still missing. `--yes`, `--no-service` and `--no-tailscale` skip the question or a step.
 - Pairing a phone ends with an offer to turn on notifications.
+- `omp-pulse service restart` restarts the background service, for example after an update. It refuses while an agent is working.
 - On an iPhone, the pairing page says to add Pulse to the Home Screen before you use the code. Pairing in the Safari tab used up the code and left the Home Screen app unpaired.
 - **+ → Device context** previews a one-time snapshot of local time, time zone, platform, battery (where supported) or location for a message. Location starts off and supports rounded or precise coordinates.
 - A chat that is looping shows **Loop** under its header with the repeats or time left. Tap it to pause or end the loop. Needs omp 19.8.7.
@@ -36,7 +37,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Android stops saying "Thinking" about a chat where only a background job, such as a dev server, is still running.
-- The background service finds omp's files where your terminal does when you have moved them with `XDG_*` variables. omp could not see that a chat was open in the other place, so both could write to it. Run `omp-pulse service install` again to pick this up.
+- The background service finds omp's files where your terminal does when you have moved them with `XDG_*` variables or chosen an omp profile. omp could not see that a chat was open in the other place, so both could write to it. To pick this up, run `omp-pulse service install`, then `omp-pulse service restart` when no agent is working. Your phones stay paired, and the service keeps its address and anything you added to it.
+- Setup finishes on an ordinary Windows account. It used to end in `Access is denied` unless you were an administrator. In the background, Pulse no longer has a window you can close by mistake, keeps running on battery and past three days, starts again after a crash and writes a log.
+- Setup stops and names the port when another program already uses it. It could start a service that never came up, or put the other program on your Tailscale network. Only your own running Pulse is ever sent the owner credential.
+- Starting Pulse a second time says that it is already running and changes nothing. It used to break the link to chats you opened in a terminal afterwards, until Pulse restarted.
+- On Linux, setup says when Pulse will stop as you log out, and how to keep it running. A Homebrew install still starts after `brew upgrade`.
+- `omp-pulse setup --bind 0.0.0.0` prints your computer's address on the network. It used to draw a QR code for `0.0.0.0`, which no phone can open. Setup also remembers the address and port you give it.
+- A browser that you pair again is offered notifications. It got none, and nothing said so.
 - A pairing link for a Pulse served on another HTTPS port, such as `:8443`, keeps the port. It used to open whatever was on the default one.
 - Setup and `omp-pulse pair` no longer draw a QR code for an address only the computer itself can open. They say what is missing instead.
 - **/usage** says "No plan limits reported" when you use an API key. It showed the token counts a second time as provider limits it could not read.

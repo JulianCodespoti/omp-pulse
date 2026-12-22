@@ -14,10 +14,10 @@ indexed in [docs/README.md](../README.md).
 | Command | Purpose |
 |---|---|
 | `omp-pulse serve` | run the daemon in the foreground |
-| `omp-pulse setup [--bind HOST] [--port PORT] [--yes] [--no-service] [--no-tailscale]` | everything the computer needs: writes `config.toml`, creates the desktop owner credential, installs the desktop-control extension, then (after asking, or with `--yes`) starts the background service and creates the Tailscale HTTPS address, and prints a one-use enrollment QR. Safe to run again. Without a terminal and without `--yes` it changes only Pulse's own files |
+| `omp-pulse setup [--bind HOST] [--port PORT] [--yes] [--no-service] [--no-tailscale]` | everything the computer needs: writes `config.toml`, creates the desktop owner credential, installs the desktop-control extension, then (after asking, or with `--yes`) starts the background service and creates the Tailscale HTTPS address, and prints a one-use enrollment QR. Safe to run again. Without a terminal and without `--yes` it changes only Pulse's own files. `--bind` and `--port` are saved in `config.toml` |
 | `omp-pulse pair [--role admin\|control\|read] [--name NAME]` | ask the running daemon for a five-minute, single-use enrollment QR (default role `admin`) |
 | `omp-pulse doctor` | walk the live-sync chain and print one line per check, with a remedy on every failure |
-| `omp-pulse service install [--bind HOST] [--port PORT]` / `status` / `uninstall` | run as a background service: systemd user unit on Linux, launchd on macOS, Task Scheduler on Windows |
+| `omp-pulse service install [--bind HOST] [--port PORT]` / `status` / `restart [--force]` / `uninstall` | run as a background service: systemd user unit on Linux, launchd on macOS, Task Scheduler on Windows. Installing never stops a running Pulse; `restart` applies the change and refuses while an agent is working, unless you add `--force`. More in [the service environment](#the-daemons-service-environment) |
 | `omp-pulse push-test [--session PATH]` | send a real notification to every subscribed device |
 | `omp-pulse migrate-owner-token` | rotate the desktop owner credential while the daemon is stopped |
 | `omp-pulse desktop-control install` | install or update the bundled omp extension that links desktop sessions to the daemon |
@@ -25,7 +25,7 @@ indexed in [docs/README.md](../README.md).
 | `omp-pulse version` | print the version, paths and the detected omp binary |
 
 Flags on `serve`: `--bind HOST`, `--port PORT`, `--token TOKEN`,
-`--public-dir DIR`, `--omp-bin BIN`, `--config FILE`.
+`--state-dir DIR`, `--public-dir DIR`, `--omp-bin BIN`, `--config FILE`.
 
 ### Pairing roles
 
@@ -127,7 +127,7 @@ The state directory holds:
 | `turns-in-flight.json` | turns running when the daemon stopped, so the phone can say they were interrupted |
 | `telemetry.json`, `telemetry/` | whether **Record how Pulse behaves** is on, and what it recorded (at most 200 MB, 30 days) |
 | `child-extension/`, `queue-recovery/` | the child extension the daemon's omp children load, and the withdrawn-queue recovery journal |
-| `logs/` | service logs |
+| `logs/` | service logs on macOS and Windows; on Linux, run `journalctl --user -u omp-pulse.service` |
 | `catalogues/`, `exports/`, `omp-child-settings.yml`, `doctor-version.json` | caches and scratch files the daemon regenerates |
 
 If you have files from the older `omp-remote` daemon (`~/.omp/omp-remote.token`
@@ -148,6 +148,9 @@ host = "127.0.0.1"
 port = 7681
 max_children = 4
 ```
+
+`setup --bind` and `setup --port` write those two keys for you and leave the
+rest of the file, comments included, as it is.
 
 `public_dir` serves the web app from a directory instead of the copy embedded in
 the binary; leave it unset normally. A missing default config file means
@@ -196,8 +199,10 @@ By default Pulse follows omp's sessions folder:
 | `PI_CONFIG_DIR=cfg` | `~/cfg/agent/sessions`, or `~/cfg/profiles/<name>/agent/sessions` for a profile |
 | Linux or macOS, `XDG_DATA_HOME` set and `$XDG_DATA_HOME/omp` already exists | `$XDG_DATA_HOME/omp/sessions`, or `$XDG_DATA_HOME/omp/profiles/<name>/sessions` when that profile directory exists |
 
-Windows ignores `XDG_DATA_HOME`. Set omp's variables in the service environment
-so the daemon and its child processes agree with your terminal.
+Windows ignores `XDG_DATA_HOME`. `omp-pulse service install` copies omp's
+variables from your terminal into
+[the service](#the-daemons-service-environment), so the daemon and its child
+processes agree with it.
 
 If you have not selected a profile or custom omp directory and a folder used
 by an earlier Pulse release already holds chats, Pulse keeps reading that
@@ -261,6 +266,32 @@ Android fallback need both a Python interpreter and a model directory. `omp-puls
 [docs/internals/dictation.md](../internals/dictation.md).
 
 ### The daemon's service environment
+
+`omp-pulse setup` and `omp-pulse service install` copy the variables that decide
+where omp keeps its files: `OMP_PROFILE`, `PI_PROFILE`, `PI_CONFIG_DIR` and
+`PI_CODING_AGENT_DIR`, and on Linux and macOS also `XDG_CONFIG_HOME`,
+`XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME`. Run them in the terminal
+you use omp in. Run them again after an update, or when one of these variables
+changes:
+
+```sh
+omp-pulse service install
+omp-pulse service restart
+```
+
+The first command keeps the service's address and anything you added to the
+service yourself, and it never stops a running Pulse. The change waits for the
+second. A restart ends any turn that is running, so it refuses while an agent is
+working.
+
+The service also keeps the state folder it already has, so your phones stay
+paired when a new `XDG_STATE_HOME` points somewhere else. Only one Pulse can use
+a state folder. To run a second one, give it a folder and a port of its own:
+`omp-pulse serve --state-dir DIR --port PORT`.
+
+On Linux, a user service stops when you log out, and an ssh session counts. Run
+`loginctl enable-linger` to keep it running. On a Mac, the service runs while you
+are logged in at the Mac's own screen.
 
 Environment set for the daemon's service (for example a systemd
 `EnvironmentFile`) takes precedence over omp's own agent `.env` for the
@@ -418,6 +449,9 @@ settings does not grant permission or change a setting on the user's behalf.
 - **The phone cannot reach the daemon.** Check that `omp-pulse serve` (or the
   service) is running, and that your front door ([networking.md](networking.md))
   points at the right port.
+- **Setup says the port is already used.** Another program on the computer
+  listens there. Stop it, or run the command setup prints to give Pulse another
+  port.
 - **The app works but will not install, and no notifications arrive.** You are on
   plain-http LAN, which is not a secure context. Use Tailscale Serve or a tunnel.
 - **The session list is empty.** `omp-pulse doctor` prints the folder the daemon

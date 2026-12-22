@@ -58,10 +58,10 @@ your tailnet. The daemon detects this front door and uses it in pairing links.
 Binding the daemon to the tailnet IP instead does not give you HTTPS: the phone
 would reach it over plain HTTP, which is tier 3 with extra steps.
 
-To stop serving (all original flags are required, `off` replaces the target):
+To take the address down again (use its port if it isn't 443):
 
 ```sh
-tailscale serve --bg --set-path / off
+tailscale serve --https=443 --set-path / off
 ```
 
 To clear the whole serve configuration: `tailscale serve reset`.
@@ -109,14 +109,15 @@ On a trusted home network, no tunnel is needed, but the daemon must listen on
 the LAN interface rather than loopback:
 
 ```sh
-omp-pulse serve --bind 0.0.0.0
+omp-pulse setup --bind 0.0.0.0 --no-tailscale
 ```
 
-(Or set the bind address in `config.toml`; see the
-[configuration reference](configuration.md).) Find the laptop's LAN address with `ip addr` (Linux), `ifconfig`
-(macOS) or `ipconfig` (Windows), then run `omp-pulse pair` against the running
-daemon and open its `/app/#pair=<code>` URL on the phone. Submit the enrollment
-form before the five-minute, single-use code expires.
+`0.0.0.0` stands for every network the computer is on. Setup saves it in
+[`config.toml`](configuration.md#configtoml), and the QR code and link it prints
+carry the computer's address on your network. If that is the wrong address, find
+the right one with `ip addr` (Linux), `ifconfig` (macOS) or `ipconfig` (Windows)
+and give it to `--bind`. The code works once, for five minutes; `omp-pulse pair`
+prints a new one.
 
 Firewall note: open TCP 7681 on the laptop's firewall, and only on the
 interface/subnet you trust. On Linux with UFW:
