@@ -47,8 +47,8 @@ function isRoutine(t: ToastInput): boolean {
   return !t.action && t.kind !== "undo" && (t.tone === "info" || t.tone === "success");
 }
 
-function isPlainError(t: ToastInput): boolean {
-  return t.tone === "error" && !t.action;
+function protectedFromRoutine(t: ToastInput): boolean {
+  return t.tone === "error" || t.tone === "warn" || t.action !== undefined;
 }
 
 // An undo toast only coalesces with another undo toast of the same explicit
@@ -58,21 +58,19 @@ function sameToast(existing: Toast, incoming: ToastInput): boolean {
   if (existing.kind === "undo" || incoming.kind === "undo") {
     return existing.kind === incoming.kind && incoming.group !== undefined && existing.group === incoming.group;
   }
-  if (isRoutine(incoming) && isPlainError(existing)) return false;
-  return (incoming.group !== undefined && existing.group === incoming.group)
-    || (existing.message === incoming.message && existing.tone === incoming.tone);
+  if (isRoutine(incoming) && protectedFromRoutine(existing)) return false;
+  if (incoming.group !== undefined || existing.group !== undefined) return incoming.group === existing.group;
+  return !existing.action && !incoming.action && existing.message === incoming.message && existing.tone === incoming.tone;
 }
 
-// Who a newcomer may replace when the stack is full, oldest first: a toast
-// without an action, then one that is not an undo, then (only for a newcomer
-// with an action) the older undo. An undo is never replaced by a toast
-// without an action, and a routine toast never replaces an unread plain error.
+// A passive acknowledgement can never cost someone an action. In particular,
+// an unrelated reply-ready action must not evict a still-live Undo.
 function pickVictim(stack: readonly Toast[], incoming: ToastInput): Toast | undefined {
   const routine = isRoutine(incoming);
-  const eligible = stack.filter(t => (incoming.action !== undefined || t.kind !== "undo") && !(routine && isPlainError(t)));
-  return eligible.find(t => !t.action && t.kind !== "undo")
-    ?? eligible.find(t => t.kind !== "undo")
-    ?? eligible[0];
+  const eligible = stack.filter(t => (incoming.kind === "undo" || t.kind !== "undo")
+    && !(routine && protectedFromRoutine(t))
+    && !(t.tone === "error" && t.action && incoming.tone !== "error" && incoming.kind !== "undo"));
+  return eligible.find(isRoutine) ?? eligible.find(t => !t.action) ?? eligible.find(t => t.kind !== "undo") ?? eligible[0];
 }
 
 /**
@@ -81,7 +79,11 @@ function pickVictim(stack: readonly Toast[], incoming: ToastInput): Toast | unde
  * dropped (it may displace nothing).
  */
 export function admit(stack: readonly Toast[], incoming: ToastInput, now: number, id: number): readonly Toast[] {
-  const same = stack.findIndex(t => sameToast(t, incoming));
+  // Rapid copy/save confirmations update one line instead of covering more
+  // of the conversation. Named groups have their own update semantics.
+  const same = stack.findIndex(t => sameToast(t, incoming) || (
+    isRoutine(t) && isRoutine(incoming) && t.group === undefined && incoming.group === undefined
+  ));
   if (same >= 0) {
     const next = stack.slice();
     next[same] = { ...incoming, id: stack[same].id, revision: stack[same].revision + 1, startedAt: now };

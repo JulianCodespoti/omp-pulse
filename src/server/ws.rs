@@ -93,6 +93,74 @@ pub enum Lean {
     Delta(Arc<str>),
 }
 
+/// The queue accounts exact canonical wire bytes, even if every receiver
+/// takes a delta. Count without allocating a growing String; serialize a full
+/// fallback at most once, after releasing the queue lock. LazyLock drops the
+/// captured event on first use and also on eviction without a receiver.
+type FullEncoder = Box<dyn FnOnce() -> Arc<str> + Send + Sync>;
+pub struct FrameText {
+    bytes: usize,
+    full: FullText,
+}
+
+enum FullText {
+    Ready(Arc<str>),
+    Deferred(std::sync::LazyLock<Arc<str>, FullEncoder>),
+}
+
+impl From<Arc<str>> for FrameText {
+    fn from(text: Arc<str>) -> Self {
+        Self {
+            bytes: text.len(),
+            full: FullText::Ready(text),
+        }
+    }
+}
+
+#[derive(Default)]
+struct CountBytes(usize);
+impl std::io::Write for CountBytes {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl FrameText {
+    pub fn json<T: serde::Serialize + Send + Sync + 'static>(value: T, defer: bool) -> Self {
+        if !defer {
+            return Self::from(Arc::from(
+                serde_json::to_string(&value).expect("event serializes"),
+            ));
+        }
+        let mut count = CountBytes::default();
+        serde_json::to_writer(&mut count, &value).expect("event serializes");
+        let bytes = count.0;
+        let encode: FullEncoder = Box::new(move || {
+            let mut buf = Vec::with_capacity(bytes);
+            serde_json::to_writer(&mut buf, &value).expect("event serializes");
+            debug_assert_eq!(buf.len(), bytes);
+            Arc::from(String::from_utf8(buf).expect("JSON is UTF-8"))
+        });
+        Self {
+            bytes,
+            full: FullText::Deferred(std::sync::LazyLock::new(encode)),
+        }
+    }
+    pub(crate) fn len(&self) -> usize {
+        self.bytes
+    }
+    fn canonical(&self) -> &Arc<str> {
+        match &self.full {
+            FullText::Ready(s) => s,
+            FullText::Deferred(s) => s,
+        }
+    }
+}
+
 /// One broadcast frame. `text` is canonical and valid for EVERY client,
 /// always; `delta` is a smaller increment that is valid ONLY for a client
 /// whose last delivered seq equals `base_seq`.
@@ -100,7 +168,7 @@ pub struct OutFrame {
     /// from [`WsHub::next_seq`], monotone per session.
     pub seq: u64,
     /// canonical; valid for every client always.
-    pub text: Arc<str>,
+    pub text: FrameText,
     /// `(base_seq, smaller frame)` — valid iff this client's position in THIS
     /// frame's collapse chain is exactly `base_seq`.
     pub delta: Option<(u64, Arc<str>)>,
@@ -434,7 +502,7 @@ fn resync_frame(reason: &'static str) -> Arc<OutFrame> {
     Arc::new(OutFrame {
         seq: 0,
         // Fixed ASCII reasons only — never interpolate untrusted text here.
-        text: Arc::from(format!(r#"{{"type":"resync","reason":"{reason}"}}"#)),
+        text: Arc::<str>::from(format!(r#"{{"type":"resync","reason":"{reason}"}}"#)).into(),
         delta: None,
         collapse: Collapse::None,
         lean: Lean::Same,
@@ -496,7 +564,7 @@ fn resolve(entry: &Queued, caps: ClientCaps, chains: &ChainPos) -> Option<Resolv
             }
         } else {
             Resolved {
-                text: Arc::clone(&entry.frame.text),
+                text: Arc::clone(entry.frame.text.canonical()),
                 was_delta: false,
             }
         },
@@ -904,7 +972,7 @@ impl WsHub {
             session_path,
             OutFrame {
                 seq: self.next_seq(session_path),
-                text: Arc::from(msg),
+                text: Arc::<str>::from(msg).into(),
                 delta: None,
                 collapse: Collapse::None,
                 lean: Lean::Same,
@@ -1105,14 +1173,24 @@ impl WsHub {
         }
     }
 
-    /// True when at least one attached client advertises delta support — lets
-    /// producers skip delta computation entirely when nobody can use it.
-    pub fn any_delta_client(&self, session_path: &str) -> bool {
+    /// (any, all) under one lock. A legacy receiver always needs the full
+    /// snapshot, so a mixed audience shouldn't pay for a counting pass.
+    pub(crate) fn delta_audience(&self, session_path: &str) -> (bool, bool) {
         let inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        inner.by_session.get(session_path).is_some_and(|ids| {
-            ids.iter()
-                .any(|id| inner.clients.get(id).is_some_and(|(_, _, caps)| caps.delta))
-        })
+        let Some(ids) = inner.by_session.get(session_path) else {
+            return (false, false);
+        };
+        let mut any = false;
+        let mut all = true;
+        for id in ids {
+            let delta = inner.clients.get(id).is_some_and(|(_, _, caps)| caps.delta);
+            any |= delta;
+            all &= delta;
+            if any && !all {
+                break;
+            }
+        }
+        (any, any && all)
     }
 
     /// Observability for the whole conflation design (`/api/status` surfaces
@@ -1153,7 +1231,7 @@ mod tests {
     ) -> Arc<OutFrame> {
         Arc::new(OutFrame {
             seq,
-            text: Arc::from(text),
+            text: Arc::<str>::from(text).into(),
             delta: delta.map(|(base, d)| (base, Arc::from(d))),
             collapse,
             lean: Lean::Same,
@@ -1269,7 +1347,7 @@ mod tests {
         let texts: Vec<_> = guard
             .entries
             .iter()
-            .map(|entry| &*entry.frame.text)
+            .map(|entry| entry.frame.text.canonical().as_ref())
             .collect();
         assert_eq!(texts, ["agents-empty", "lifecycle", "message"]);
         assert_eq!(guard.bytes, guard.sum_entry_bytes());
@@ -1298,7 +1376,7 @@ mod tests {
         assert_eq!(pending(&q), vec![(0, false)]);
         let guard = q.q.lock().unwrap();
         assert_eq!(
-            &*guard.entries[0].frame.text,
+            guard.entries[0].frame.text.canonical().as_ref(),
             r#"{"type":"resync","reason":"queue overflow"}"#
         );
         assert_eq!(guard.bytes, guard.sum_entry_bytes());
@@ -1362,7 +1440,7 @@ mod tests {
         assert_eq!(pending(&q), vec![(0, false)]);
         let guard = q.q.lock().unwrap();
         assert_eq!(
-            &*guard.entries[0].frame.text,
+            guard.entries[0].frame.text.canonical().as_ref(),
             r#"{"type":"resync","reason":"queue overflow"}"#
         );
         assert_eq!(guard.bytes, guard.sum_entry_bytes());
@@ -1401,7 +1479,7 @@ mod tests {
         assert_eq!(accounted, summed, "the byte total drifted from the entries");
         let guard = q.q.lock().unwrap();
         assert_eq!(
-            &*guard.entries[0].frame.text,
+            guard.entries[0].frame.text.canonical().as_ref(),
             r#"{"type":"resync","reason":"queue overflow"}"#
         );
         // The cleared queue is charged for the resync order alone — a stale
@@ -1494,7 +1572,7 @@ mod tests {
     ) -> Arc<OutFrame> {
         Arc::new(OutFrame {
             seq,
-            text: Arc::from(full),
+            text: Arc::<str>::from(full).into(),
             delta: delta.map(|(base, d)| (base, Arc::from(d))),
             collapse: Collapse::Update(Arc::from(id)),
             lean,
@@ -1542,6 +1620,63 @@ mod tests {
             "PROGRESS",
             "everyone else still gets it"
         );
+    }
+
+    #[test]
+    fn deferred_snapshot_preserves_budget_and_shares_exact_fallback() {
+        let value = serde_json::json!({"text":"\n\"\\雪".repeat(2048)});
+        let expected = serde_json::to_string(&value).unwrap();
+        let frame = Arc::new(OutFrame {
+            seq: 5,
+            text: FrameText::json(value, true),
+            delta: Some((4, Arc::from("d"))),
+            collapse: Collapse::Update(Arc::from("m1")),
+            lean: Lean::Same,
+        });
+        let FullText::Deferred(lazy) = &frame.text.full else {
+            panic!()
+        };
+        let small = ClientQueue::new(8, expected.len() - 1);
+        assert!(small.push(frame.clone()).resynced);
+        assert_eq!(frame.text.len(), expected.len());
+        let (q, _) = queue(8);
+        q.push(frame.clone());
+        assert_eq!(rx(q, LEAN_CAPS, Some(4)).try_recv().as_deref(), Some("d"));
+        assert!(std::sync::LazyLock::get(lazy).is_none());
+        let (q, _) = queue(8);
+        q.push(update("m1", 4, "old", None));
+        q.push(frame.clone());
+        let full = rx(q, LEAN_CAPS, Some(4)).try_recv().unwrap();
+        assert_eq!(full.as_ref(), expected);
+        let (q, _) = queue(8);
+        q.push(frame.clone());
+        assert!(Arc::ptr_eq(
+            &full,
+            &rx(q, ClientCaps::default(), None).try_recv().unwrap()
+        ));
+    }
+
+    #[test]
+    #[ignore = "manual snapshot construction microbenchmark"]
+    fn snapshot_cost() {
+        let updates: Vec<_> = (1..=256).map(|i| Arc::new(serde_json::json!({
+            "type":"event", "event":{"type":"message_update", "message":{"role":"assistant",
+            "content":[{"type":"text", "text":"Streaming line of code and prose.\n".repeat(i * 8)}]}}
+        }))).collect();
+        for defer in [false, true, false, true] {
+            let start = std::time::Instant::now();
+            let mut bytes = 0;
+            for _ in 0..8 {
+                for update in &updates {
+                    let frame = FrameText::json(Arc::clone(update), defer);
+                    bytes += std::hint::black_box(&frame).len();
+                }
+            }
+            eprintln!(
+                "deferred={defer}, {bytes} canonical bytes, {:?}",
+                start.elapsed()
+            );
+        }
     }
 
     #[test]
@@ -1959,6 +2094,7 @@ mod tests {
             ws_queue_bytes: 1 << 20,
             child_idle_secs: 900,
             child_unwatched_secs: 300,
+            child_recent_secs: 0,
             child_rss_mb: 0,
             child_lean_js: false,
             prewarm_on_attach: false,
@@ -2219,7 +2355,7 @@ mod tests {
             "s1",
             OutFrame {
                 seq: hub.next_seq("s1"),
-                text: Arc::from("hello"),
+                text: Arc::<str>::from("hello").into(),
                 delta: None,
                 collapse: Collapse::None,
                 lean: Lean::Same,
@@ -2241,12 +2377,13 @@ mod tests {
             },
         );
         let (id2, mut r_plain) = hub.attach("s1".into(), ClientCaps::default());
+        assert_eq!(hub.delta_audience("s1"), (true, false));
         // First frame: no delta yet — both clients get the canonical full text.
         hub.broadcast_frame(
             "s1",
             OutFrame {
                 seq: 1,
-                text: Arc::from("F1"),
+                text: Arc::<str>::from("F1").into(),
                 delta: None,
                 collapse: Collapse::Update(Arc::from("m1")),
                 lean: Lean::Same,
@@ -2260,7 +2397,7 @@ mod tests {
             "s1",
             OutFrame {
                 seq: 2,
-                text: Arc::from("F1F2"),
+                text: Arc::<str>::from("F1F2").into(),
                 delta: Some((1, Arc::from("F2"))),
                 collapse: Collapse::Update(Arc::from("m1")),
                 lean: Lean::Same,

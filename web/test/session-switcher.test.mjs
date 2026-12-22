@@ -303,6 +303,12 @@ test('an active drawer follows a socket refresh without copying the main scope o
  const f = await fixture(t, sessions, null, {active:false});
  const controller = f.controllers[0];
  controller.isSessionsSocketOpen = () => true;
+ let dialogReads = 0;
+ f.w.localStorage.setItem('omp-remote-token', 'fixture');
+ f.w.fetch = async url => {
+  if (url === '/api/awaiting') dialogReads++;
+  return new Response('{"ok":true,"sessions":[]}', {headers:{'content-type':'application/json'}});
+ };
  const interval = f.w.setInterval.bind(f.w);
  const ticks = [];
  f.w.setInterval = (run, ms) => {
@@ -318,12 +324,21 @@ test('an active drawer follows a socket refresh without copying the main scope o
  await f.act(async () => f.store.getState().touchSessionsUpdatedAt());
  await poll();
  assert.equal(reads(), initial);
+ assert.equal(dialogReads, 1, 'no dialog poll for a 304');
  sessions.push(session(0));
  await f.act(async () => f.store.getState().setSessionPage([session(9)],null,'other-scope'));
  await poll();
  assert.equal(reads(), initial+1);
  assert.deepEqual(f.paths(), ['/synthetic/s0.jsonl','/synthetic/s1.jsonl']);
  assert.equal(f.store.getState().sessionsScope,'other-scope');
+ assert.equal(dialogReads, 2, 'socket revision invalidated dialog state');
  await poll();
  assert.equal(reads(), initial+1);
+ for (let i = 0; i < 4; i++) await poll();
+ assert.equal(dialogReads, 2, 'quiet socket skips five polls');
+ await poll();
+ assert.equal(dialogReads, 3, 'fallback covers dialogs outside the listing');
+ controller.isSessionsSocketOpen = () => false;
+ await poll();
+ assert.equal(dialogReads, 4, 'stale link reconciles on every tick');
 });

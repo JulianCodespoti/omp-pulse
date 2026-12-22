@@ -7,13 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **+ → Device context** previews a one-time snapshot of local time, time zone, platform, battery (where supported) or location for a message. Location starts off and supports rounded or precise coordinates.
+
 ### Changed
 
+- Director now fetches one compact chat overview per prompt, outside the system prompt, and skips repeating unchanged snapshots in recent context.
+- Open **Activity** from the chat menu for notifications, extension updates and context suggestions. The composer prioritizes one action at a time, and a lost connection shows Retry in the header instead of covering the conversation.
+- Pulse skips redundant state requests and connection checks. It distinguishes rejected messages from missing acknowledgements and keeps recovery actions and Undo ahead of routine confirmations.
+- Director shows running and waiting chats instead of describing a page of recent results as watched chats.
+- Switching chats can reuse one recent worker when memory permits. Pulse shares concurrent model and Director lookups and defers building large WebSocket snapshots for receivers using deltas.
 - The model picker opens in its final layout. **Current** and **Recent** are there from the start, so rows no longer move under your finger as the list finishes loading. A search typed while it loads is kept.
 - New chat and the model picker reuse the model list until you sign in or out of a provider or change omp's configuration, instead of starting an omp process most times they open.
 
 ### Fixed
 
+- Composer word suggestions now read omp's `suffix` response and send the original text and cursor with acceptance feedback. Data Saver skips predictions.
+- A first laptop connection no longer reloads to the home page when the origin had no service-worker controller at document start; stale-worker cleanup still reloads after app upgrades.
+- Android trusts user-installed CAs alongside system CAs, so a private-CA HTTPS origin such as a LAN server works in the WebView and native HTTP clients.
 - A chat that has been open on your computer since before a model was released now lists that model and can switch to it. It used to need an omp restart.
 - Coming back to a chat after a long turn shows it up to the latest message. It could stop part-way, looking finished, until something new was written on the computer.
 - The chat list keeps the older chats you scrolled to when it refreshes. It used to jump back to the first twelve every few seconds while an agent was working.

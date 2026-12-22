@@ -10,8 +10,7 @@ export interface TrackStripProps {
 }
 
 /**
- * A question replaces the optional compaction reminder. An actual compact
- * operation still has to report progress and its outcome, even mid-question.
+ * The chat chooses one active action; compaction details are also in Activity.
  */
 export function TrackStrip({ sessionPath, question, compact }: TrackStripProps): JSX.Element | null {
   if (!sessionPath || (!question && !compact)) return null;

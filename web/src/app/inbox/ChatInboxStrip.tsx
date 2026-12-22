@@ -56,6 +56,19 @@ function useSeenRows(
   }, [inbox, key, active, canMutate]);
 }
 
+/** Reading a reply requires the visible live edge, not opening Activity. */
+export function ChatReadObserver({ controller, sessionPath, atLatest }: {
+  controller: OmpSessionController; sessionPath: string | null; atLatest: boolean;
+}) {
+  const { inbox, state, visible } = useInbox(controller);
+  const active = useContext(ScreenActivityContext);
+  const foreground = useSyncExternalStore(subscribeVisibility, () => document.visibilityState === "visible", () => true);
+  useOpenChatReadState(controller.getStore(), active && atLatest);
+  const replies = useMemo(() => repliesSeenInChat(visible, sessionPath).map(item => item.notificationId), [visible, sessionPath]);
+  useSeenRows(inbox, replies, active && foreground && atLatest, state.canMutate);
+  return null;
+}
+
 /**
  * Notifications for this conversation that this device has not marked read:
  * the rows themselves, in the chat, so reading them is a thing that happened
@@ -68,7 +81,6 @@ export function ChatInboxStrip({ controller, sessionPath, atLatest }: { controll
   const { inbox, state, visible } = useInbox(controller);
   const sessions = useStoreValue(controller.getStore(), (s) => s.sessions);
   const screenActive = useContext(ScreenActivityContext);
-  useOpenChatReadState(controller.getStore(), screenActive && atLatest);
   const appVisible = useSyncExternalStore(subscribeVisibility, () => document.visibilityState === "visible", () => true);
   const [expanded, setExpanded] = useState(false);
   const [kept, setKept] = useState<readonly string[]>([]);
@@ -116,7 +128,7 @@ export function ChatInboxStrip({ controller, sessionPath, atLatest }: { controll
           >
             <StatusDot tone={row.kind === "needs_input" ? "warning" : "unread"} size={8} />
             <span className="min-w-0 flex-1">
-              <span className="font-medium">{kindLabel(row.kind)}</span>
+              <span className="font-medium">{question === "closed" ? "Earlier question" : kindLabel(row.kind)}</span>
               {row.body ? <span className="text-muted-foreground"> · {row.body}</span> : null}
               {question === "open" ? <span className="sr-only">. Still waiting for your answer</span> : null}
               {row.read ? <span className="sr-only">. Read</span> : null}

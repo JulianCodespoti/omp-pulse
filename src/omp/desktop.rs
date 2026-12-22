@@ -66,6 +66,7 @@ pub use install::{
     EXTENSION_SOURCE, MANAGED_MARKER, extension_status, install_extension, refresh_extension,
 };
 pub use rpc::call;
+pub(crate) use rpc::{CallError, send_prompt};
 #[cfg(test)]
 pub(crate) use rpc::method_capability;
 

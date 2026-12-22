@@ -106,3 +106,11 @@ test('a hidden app reads nothing, and a read-only device never reads', async t =
   assert.equal(readonly.f.acks.length, 0);
   assert.equal(readonly.q('[data-testid="chat-inbox-dismiss"]').length, 0);
 });
+
+test('a resolved question in Activity does not call for an answer', async t => {
+  const f = await fixture(t, { role: 'control', rows: [[1, { kind: 'needs_input' }]], sessions: [{ path: '/a', status: 'idle' }] });
+  await f.sync();
+  await f.act(async () => f.f.strip());
+  assert.match(f.text(), /Earlier question/);
+  assert.doesNotMatch(f.text(), /Needs you/);
+});

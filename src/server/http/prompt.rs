@@ -5,7 +5,10 @@ use super::*;
 use crate::{
     authority::command_ledger::{CommandLedger, ReceiptState},
     metrics,
-    omp::child::ChildManager,
+    omp::{
+        child::{ChildManager, DispatchError},
+        desktop::CallError,
+    },
     sessions::index,
     sessions::jsonl,
 };
@@ -332,7 +335,7 @@ async fn prompt_route(
                 "images": images,
                 "deliverAs": delivery.bridge_deliver_as_for(supports_interrupt),
             });
-            let outcome = crate::omp::desktop::call(&session, pid, "prompt", params).await;
+            let outcome = crate::omp::desktop::send_prompt(&session, pid, params).await;
             // The owner answers only after omp accepted the message into its
             // prompt flow, so a success is a real hand-off, not a socket
             // write. A transport error is ambiguous (the body may have been
@@ -357,7 +360,12 @@ async fn prompt_route(
                             .to_string(),
                     ),
                 ),
-                Err(e) => (
+                Err(CallError::Unsent(e)) => (
+                    ReceiptState::Failed,
+                    Some("desktop_unsent"),
+                    Some(e.clone()),
+                ),
+                Err(CallError::Unconfirmed(e)) => (
                     ReceiptState::Uncertain,
                     Some("desktop_transport_unacknowledged"),
                     Some(e.clone()),
@@ -421,23 +429,29 @@ async fn prompt_route(
                     receipt
                 }
                 // Held past AGENT_WAIT_MAX: never reached an agent.
-                Err(e) if crate::omp::child::agents_busy_message(&e).is_some() => ledger.update(
-                    &command_id,
-                    ReceiptState::Failed,
-                    Some(crate::omp::child::AGENTS_BUSY),
-                    crate::omp::child::agents_busy_message(&e),
-                ),
+                Err(DispatchError::Unsent(e))
+                    if crate::omp::child::agents_busy_message(&e).is_some() =>
+                {
+                    ledger.update(
+                        &command_id,
+                        ReceiptState::Failed,
+                        Some(crate::omp::child::AGENTS_BUSY),
+                        crate::omp::child::agents_busy_message(&e),
+                    )
+                }
                 Err(e) => {
-                    // A timeout/channel loss is ambiguous: the child may have accepted
-                    // the frame before the response disappeared. Provider rejections
-                    // are explicit failures and preserve their detail.
-                    let ambiguous = e.contains("timed out")
-                        || e.contains("channel closed")
-                        || e.contains("stdin write failed");
-                    let (state, code) = if ambiguous {
-                        (ReceiptState::Uncertain, "child_transport_unacknowledged")
-                    } else {
-                        (ReceiptState::Failed, "agent_rejected")
+                    let (state, code, e) = match e {
+                        DispatchError::Unsent(reason) => {
+                            (ReceiptState::Failed, "child_unsent", reason)
+                        }
+                        DispatchError::Rejected(reason) => {
+                            (ReceiptState::Failed, "agent_rejected", reason)
+                        }
+                        DispatchError::Unconfirmed(reason) => (
+                            ReceiptState::Uncertain,
+                            "child_transport_unacknowledged",
+                            reason,
+                        ),
                     };
                     ledger.update(&command_id, state, Some(code), Some(&e))
                 }
@@ -498,7 +512,7 @@ pub(super) async fn dispatch_child_prompt(
     images: &[Value],
     delivery: crate::omp::child::PromptDelivery,
 ) -> (
-    Result<crate::authority::session_state::SourceIdentity, String>,
+    Result<crate::authority::session_state::SourceIdentity, DispatchError>,
     tokio::sync::broadcast::Receiver<crate::types::ChildEvent>,
 ) {
     let gate = Arc::clone(
@@ -515,7 +529,7 @@ pub(super) async fn dispatch_child_prompt(
         if wake.is_none() || children.can_admit(session) {
             if wake.is_some() {
                 if let Err(e) = ledger.update(command_id, ReceiptState::Dispatching, None, None) {
-                    break Err(e);
+                    break Err(DispatchError::Unsent(e));
                 }
                 events = children.subscribe();
             }
@@ -523,7 +537,8 @@ pub(super) async fn dispatch_child_prompt(
                 .prompt(session, command_id, text, images, delivery)
                 .await
             {
-                Err(e) if crate::omp::child::agents_busy_message(&e).is_some() => {}
+                Err(DispatchError::Unsent(e))
+                    if crate::omp::child::agents_busy_message(&e).is_some() => {}
                 other => break other,
             }
             let waiting = crate::omp::child::agents_busy_waiting_sentence(children.cap());
@@ -533,7 +548,7 @@ pub(super) async fn dispatch_child_prompt(
                 Some(crate::omp::child::AGENTS_BUSY),
                 Some(&waiting),
             ) {
-                break Err(e);
+                break Err(DispatchError::Unsent(e));
             }
             if wake.is_none() {
                 tracing::info!(%session, %command_id, "every agent is busy; holding the send");
@@ -542,7 +557,7 @@ pub(super) async fn dispatch_child_prompt(
             }
         }
         if started.elapsed() >= AGENT_WAIT_MAX {
-            break Err(children.busy_error());
+            break Err(DispatchError::Unsent(children.busy_error()));
         }
         if let Some(wake) = wake.as_mut() {
             wait_for_free_agent(wake, AGENT_WAIT_RECHECK).await;
@@ -572,7 +587,7 @@ async fn wait_for_free_agent(
     let _ = tokio::time::timeout(recheck, async {
         loop {
             match wake.recv().await {
-                Ok(ChildEvent::Stopped { .. } | ChildEvent::Notice { .. }) => return,
+                Ok(ChildEvent::Stopped { .. } | ChildEvent::Exited { .. }) => return,
                 Ok(ChildEvent::Event { event, .. })
                     if matches!(
                         event.get("type").and_then(Value::as_str),

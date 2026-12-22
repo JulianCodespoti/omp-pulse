@@ -71,6 +71,10 @@ account at the level of its role.
   A Cloudflare tunnel works but puts the daemon behind Cloudflare's edge; protect it with Cloudflare
   Access. Binding to a LAN address sends credentials over plain HTTP and is a degraded mode for
   trusted networks only. See [docs/user/networking.md](docs/user/networking.md).
+- **Android private CAs:** the Android app trusts user-installed CAs alongside system CAs (as Chrome
+  does), so a private-CA HTTPS origin works in both the WebView and native HTTP clients. Any
+  user-installed CA can therefore authenticate any HTTPS origin the app contacts; install only CAs
+  you trust.
 - **Never expose the port to the public internet.** No router port forwarding, no `0.0.0.0` bind
   on an untrusted network. `tailscale funnel` is public internet exposure, not a private tailnet
   share.

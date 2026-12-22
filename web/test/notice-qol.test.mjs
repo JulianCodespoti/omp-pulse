@@ -196,8 +196,8 @@ test('extension/hook notices, statuses, and widgets can be dismissed and stay di
   await act(() => w.document.querySelector('[data-testid="extension-notice"] [aria-label="Dismiss notice"]').click());
   assert.doesNotMatch(w.document.body.textContent, /subagent-spawn-log: EACCES/);
 
-  // Info notice now surfaces; auto-expiry clears quiet info notices after their TTL.
-  assert.match(w.document.body.textContent, /Hook loaded/);
+  // Dismissing the warning must not promote routine information into the dock.
+  assert.doesNotMatch(w.document.body.textContent, /Hook loaded/);
   await act(() => f.expireFeedback(10_000));
   assert.doesNotMatch(w.document.body.textContent, /Hook loaded/);
 

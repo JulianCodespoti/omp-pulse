@@ -96,7 +96,7 @@ pub(super) struct PendingRpc {
     pub(super) maintenance_after_commands: bool,
     abandoned: bool,
     operator: bool,
-    pub(super) tx: oneshot::Sender<Result<Value, String>>,
+    pub(super) tx: oneshot::Sender<Result<Value, DispatchError>>,
 }
 
 #[derive(Default)]
@@ -144,7 +144,7 @@ impl ChildGate {
         id: &str,
         command: &str,
         binding_epoch: u64,
-        tx: oneshot::Sender<Result<Value, String>>,
+        tx: oneshot::Sender<Result<Value, DispatchError>>,
         access: RpcAccess<'_>,
     ) -> Result<u64, String> {
         // A bound request cannot change the file behind its registry key.

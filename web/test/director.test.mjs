@@ -101,6 +101,7 @@ function mockFetch(w, handler) {
     return {
       ok: (res.status ?? 200) >= 200 && (res.status ?? 200) < 300,
       status: res.status ?? 200,
+      headers: { get: () => res.etag },
       async text() {
         return JSON.stringify(res.body ?? { ok: true });
       },
@@ -135,8 +136,8 @@ test('director path detection and fleet subtitle formatting', async (t) => {
 
   assert.equal(f.fleetSubtitle({ total: 8, running: 2, awaiting: 1 }, true, 'Checking chats…'), 'Checking chats…');
   assert.equal(f.fleetSubtitle({ total: 8, running: 2, awaiting: 1 }, false), '1 needs you · 2 running');
-  assert.equal(f.fleetSubtitle({ total: 8, running: 0, awaiting: 0 }, false), 'Watching 8 chats');
-  assert.equal(f.fleetSubtitle({ total: 0, running: 0, awaiting: 0 }, false), 'Always on');
+  assert.equal(f.fleetSubtitle({ total: 8, running: 0, awaiting: 0 }, false), 'Ready');
+  assert.equal(f.fleetSubtitle({ total: 0, running: 0, awaiting: 0 }, false), 'Ready');
 
   assert.equal(f.DOT_ACCENTS.length, 7);
   const violet = f.dotAccentStyle('violet');
@@ -347,4 +348,18 @@ test('NativeUpgradeBoundary never hangs on null or Director session paths', asyn
     assert.equal(w.document.body.textContent.includes('Bringing over your saved work'), false);
     await act(async () => view.unmount());
   }
+});
+
+test('a conditional Director refresh retains state on 304 and coalesces overlapping checks', async t => {
+  const {w, f, act} = await createEnv(t);
+  const calls = mockFetch(w, () => calls.length === 1 ? {etag:'"snapshot"', body:{ok:true, fleet:{total:25,running:1,awaiting:0}}} : {status:304});
+  let view;
+  await act(async () => { view = f.mount({directorActive:true}); });
+  const fleet = w.director.fleet;
+  assert.equal(fleet.running, 1);
+  await act(async () => { await Promise.all([w.director.refresh(), w.director.refresh()]); });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].headers['If-None-Match'], '"snapshot"');
+  assert.equal(w.director.fleet, fleet);
+  await act(async () => view.unmount());
 });

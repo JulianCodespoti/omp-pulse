@@ -61,27 +61,18 @@ still-open provider setup.
 
 ### Director
 
-Open **Director** in the drawer to talk through an idea. To start with a specific
-answer, open **More actions** on that reply and choose **Discuss with Director**.
-Tap a screenshot to inspect it. Tick the images you want to share, even while
-dictating. **Done** only finishes dictation. You can also type or use keyboard
-dictation.
+Open **Director** to ask about your other chats or give another agent an
+instruction. Choose **Discuss with Director** on a reply to include it as
+context. Director has its own conversation and model settings. It can inspect
+files and changes, start and stop chats, answer questions and send messages.
 
-**Ask Director** sends your question, the discussion so far, the chosen reply
-and any selected images to omp's default model. **Draft a brief** asks the same
-model to summarise what you agreed. The provider may charge for each request.
-This requires a control or admin pairing and an omp version that supports
-`--output-schema`. The model may differ from the one in the chat.
-
-Review the wording before tapping **Add to chat draft**. This copies only the
-brief into the original chat's empty composer. If you already have text or
-photos there, finish that draft first or copy the brief instead. You still need
-to press **Send**. A discussion started without an open chat offers copy only.
-
-Close Director and reopen it from the drawer to resume. Pulse keeps one
-discussion in memory. Starting a new discussion, reloading the app, clearing
-offline data or changing the pairing clears it. A brief already added to a chat
-follows the usual draft rules.
+On each prompt, Director checks a summary of recent chats. It prioritises
+waiting and running chats and includes up to six titles, paths, statuses and
+short snippets. The model receives this as a hidden note in the conversation,
+not as part of the system prompt. Unchanged notes are skipped when still in
+recent context. Director can request more detail using its tools. Like other
+conversation history, these notes can be stored on disk and sent to the
+selected model provider.
 
 ### Model speed
 
@@ -147,7 +138,7 @@ across.
 `setup` writes a commented `config.toml`. Every key is optional and unknown keys
 are ignored: `host`, `port`, `sessions_root`, `omp_bin`, `public_dir`,
 `max_children`, `watch_interval_ms`, `ws_queue_cap`, `ws_queue_bytes`,
-`child_idle_secs`, `child_unwatched_secs`, `child_rss_mb`, `child_lean_js`,
+`child_idle_secs`, `child_unwatched_secs`, `child_recent_secs`, `child_rss_mb`, `child_lean_js`,
 `prewarm_on_attach`, `owner_cache_ms`, `ws_deflate_min`, `asr_python`,
 `asr_model_dir`, `asr_threads`, `terminal`, and the `saved_image_*` settings below.
 
@@ -239,7 +230,8 @@ honoured. `OMP_BIN` names an external binary. omp's own variables also affect
 | `OMP_PULSE_WS_QUEUE_CAP` (`OMP_REMOTE_WS_QUEUE_CAP`) | `64` | per-client WebSocket frame queue depth |
 | `OMP_PULSE_WS_QUEUE_BYTES` (`OMP_REMOTE_WS_QUEUE_BYTES`) | `1048576` | per-client WebSocket queue byte budget |
 | `OMP_PULSE_CHILD_IDLE_SECS` (`OMP_REMOTE_CHILD_IDLE_SECS`) | `900` | reap a child idle this long |
-| `OMP_PULSE_CHILD_UNWATCHED_SECS` | `60` | reap sooner when there is no running turn, open dialog or visible viewer for this long (`0` disables); idle unwatched children go at once when `MemAvailable` drops below 800 MiB |
+| `OMP_PULSE_CHILD_UNWATCHED_SECS` | `60` | reap sooner when there is no running turn, open dialog or visible viewer for this long (`0` disables); idle unwatched children are reclaimed oldest first below 800 MiB of host or Linux cgroup v2 headroom |
+| `OMP_PULSE_CHILD_RECENT_SECS` | `180` | extend the unwatched timeout for one recent coding chat with spare capacity and memory. Defaults to `0` on Android or when the unwatched timeout is explicitly configured. `0` disables the extension. |
 | `OMP_PULSE_CHILD_RSS_MB` (`OMP_REMOTE_CHILD_RSS_MB`) | `700` | recycle a child past this resident + swapped size (MiB) |
 | `OMP_PULSE_CHILD_LEAN_JS` | `true` | start children with JavaScriptCore unlinked-code jettisoning: ~23 MiB less per child, ~50 ms more CPU per turn |
 | `OMP_PULSE_PREWARM_ON_ATTACH` (`OMP_REMOTE_PREWARM_ON_ATTACH`) | `false` | spawn a child as soon as a socket attaches |
@@ -307,7 +299,26 @@ headless Tern, and starts herdr if none is running. Set `terminal = "tern"`
 in the daemon's `config.toml` to always use Tern for new tabs.
 **Close on computer** asks the desktop agent to exit if it is idle.
 
+## Device context
+
+In a chat or a new session, choose **+ → Device context**. Only local date/time
+and time zone are selected initially. Platform, battery (if available) and
+location are optional. Location needs a secure connection and permission.
+Approximate rounds coordinates to 0.1° before attaching; Precise includes the
+reported accuracy. Pulse requests a single fix, not a background feed.
+
+Review the exact text, then tap **Attach snapshot**. Tap the chip to review or
+refresh the time, or **×** to remove it. Unsent snapshots are not restored after
+reload. Sending puts the preview in that user message, including the offline
+outbox and conversation history. Retries reuse it unchanged. Nothing is added
+to the system prompt, earlier messages or future sends.
+
 ## Notifications
+
+In a chat, open **⋮ → Activity** to see notifications for the conversation,
+recent extension updates and suggestions to compact long chats. Reading a
+question there does not answer it. Use **Answer** above the message box for
+a live question. If the connection drops, **Retry** appears in the header.
 
 Push needs a secure context, so it works over Tailscale Serve, a tunnel or
 `localhost`, but not over a plain-http LAN address. After pairing, check the

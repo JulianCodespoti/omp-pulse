@@ -46,30 +46,30 @@ test('two deletions never merge: each keeps its own Undo', () => {
   assert.equal(stack[0].action !== stack[1].action, true);
 });
 
-test('the third toast replaces the oldest passive one, not an action toast', () => {
-  assert.deepEqual(messages(run(input('a'), input('b'), input('c'))), ['b', 'c']);
+test('passive confirmations share one line without displacing an action', () => {
+  assert.deepEqual(messages(run(input('a'), input('b'), input('c'))), ['c']);
   assert.deepEqual(messages(run(open('go'), input('b'), input('c'))), ['go', 'c']);
-  // The newcomer lands below the survivor.
-  assert.deepEqual(messages(run(input('a'), open('go'), input('c'))), ['go', 'c']);
+  // Updating in place keeps the action still under the finger.
+  assert.deepEqual(messages(run(input('a'), open('go'), input('c'))), ['c', 'go']);
 });
 
 test('two action toasts plus an Undo keep the Undo', () => {
   // Both visible have actions: the oldest that is not an undo goes.
   assert.deepEqual(messages(run(open('A1'), undo(), open('A2'))), ['Conversation deleted', 'A2']);
   assert.deepEqual(messages(run(open('A1'), open('A2'), undo())), ['A2', 'Conversation deleted']);
-  // A passive toast cannot displace the Undo even when the other slot is an action toast.
-  assert.deepEqual(messages(run(open('A1'), undo(), input('Copied'))), ['Conversation deleted', 'Copied']);
-  // With two Undos only an action toast can replace one, and it replaces the older.
+  // A passive toast cannot displace either action.
+  assert.deepEqual(messages(run(open('A1'), undo(), input('Copied'))), ['A1', 'Conversation deleted']);
+  // With two Undos only a new Undo can replace one, and it replaces the older.
   const two = run(undo('first'), undo('second'));
   assert.deepEqual(messages(admit(two, input('Copied'), 9, 9)), ['first', 'second']);
-  assert.deepEqual(messages(admit(two, open('Open'), 9, 9)), ['second', 'Open']);
+  assert.deepEqual(messages(admit(two, open('Open'), 9, 9)), ['first', 'second']);
   assert.deepEqual(messages(admit(two, undo('third'), 9, 9)), ['second', 'third']);
 });
 
 test('a routine info or success cannot replace an unread plain error; a warning, an error or an action can', () => {
   const full = run(input('Disk is full', { tone: 'error', durationMs: 4000 }), open('go'));
-  // The error is protected, so the routine toast takes the action toast's place, never the error's.
-  assert.deepEqual(messages(admit(full, input('Copied'), 9, 9)), ['Disk is full', 'Copied']);
+  // Both slots matter more than a passive acknowledgement.
+  assert.deepEqual(messages(admit(full, input('Copied'), 9, 9)), ['Disk is full', 'go']);
   const errors = run(input('Disk is full', { tone: 'error' }), input('Other failure', { tone: 'error' }));
   assert.equal(admit(errors, input('Copied', { tone: 'success' }), 9, 9), errors);
   assert.deepEqual(messages(admit(errors, input('Careful', { tone: 'warn' }), 9, 9)), ['Other failure', 'Careful']);
@@ -111,4 +111,11 @@ test('dragging down moves a third of the distance; up follows the finger', () =>
   assert.equal(dragOffsetY(90), 30);
   assert.equal(dragOffsetY(-90), -90);
   assert.equal(dragOffsetY(0), 0);
+});
+
+test('passive feedback cannot replace a recovery action and Undo', () => {
+  const stack = run(open('Finish setup', { tone: 'error' }), undo());
+  assert.equal(admit(stack, input('Copied'), 3, 3), stack);
+  assert.equal(admit(stack, input('Finish setup'), 3, 3), stack);
+  assert.equal(admit(stack, open('Reply ready'), 3, 3), stack);
 });

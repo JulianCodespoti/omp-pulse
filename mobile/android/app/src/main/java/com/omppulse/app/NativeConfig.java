@@ -337,6 +337,28 @@ public final class NativeConfig {
     }
 
     /**
+     * Record whether the navigation was already controlled by a service worker
+     * at document start. A fresh origin has no controller even if the page
+     * registers a worker during load, so stale-client cleanup must not treat
+     * that new worker as stale. Callers remove the handler with the WebView.
+     */
+    public static ScriptHandler installServiceWorkerProbe(Context context, WebView webView) {
+        if (webView == null) return null;
+        String origin = context == null ? null : originOf(serverUrl(context));
+        if (origin == null
+                || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return null;
+        String script = "(function(){try{window.__ompHadController="
+                + "!!(navigator.serviceWorker&&navigator.serviceWorker.controller);"
+                + "}catch(_){window.__ompHadController=false;}})()";
+        try {
+            return WebViewCompat.addDocumentStartJavaScript(
+                    webView, script, Collections.singleton(origin));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
      * Script used as a reload-on-success fallback on older Android WebViews.
      * Null while the bundled app is the app: it talks to no daemon, so it has
      * no business holding a daemon credential.

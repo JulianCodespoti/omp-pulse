@@ -1,5 +1,5 @@
 import { ChevronRightIcon, CircleAlertIcon, InfoIcon, PuzzleIcon, TriangleAlertIcon, XIcon } from "lucide-react";
-import { useEffect, useImperativeHandle, useMemo, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useMemo, useState, type Ref, type ReactNode } from "react";
 
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import {
@@ -15,7 +15,7 @@ import { LazyMount } from "../ui/LazyMount";
 import { BottomSheet } from "../ui/Sheet";
 import { NarrationCard, narrationVisible } from "./Narration";
 
-export type ExtensionReader = { open: () => void };
+export type ExtensionReader = { open: () => void; close: () => void };
 
 const severity = { error: 2, warning: 1, info: 0 };
 
@@ -68,10 +68,12 @@ function Dismiss({ label, onClick }: { label: string; onClick: () => void }) {
 /** One live line, never a stack of banners. Reading the full text happens in
  * a sheet so even a 32 KB hook report cannot move the input or hide Send. */
 export function ExtensionFeedback({
-  feedback, reader, onDismissNotice, onDismissAllNotices, onDismissStatus, onDismissWidget, onExpireInfoNotices,
+  feedback, reader, activity, quiet, onDismissNotice, onDismissAllNotices, onDismissStatus, onDismissWidget, onExpireInfoNotices,
 }: {
   feedback: FeedbackState;
   reader?: Ref<ExtensionReader>;
+  activity?: ReactNode;
+  quiet?: boolean;
   onDismissNotice?: (id: string) => void;
   onDismissAllNotices?: () => void;
   onDismissStatus?: (key: string) => void;
@@ -79,13 +81,15 @@ export function ExtensionFeedback({
   onExpireInfoNotices?: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  useImperativeHandle(reader, () => ({ open: () => setOpen(true) }), []);
+  useImperativeHandle(reader, () => ({ open: () => setOpen(true), close: () => setOpen(false) }), []);
   const { count, statuses, widgets, narration, plugin } = useUpdates(feedback, true);
   // A successful hook that fires after a failure must not bury the error.
   // Within each severity show the most recent first, including after replay.
   const notices = useMemo(() => [...feedback.notices].reverse().sort((a, b) =>
     severity[b.severity] - severity[a.severity]), [feedback.notices]);
-  const first = notices[0];
+  // Routine reports stay in Activity, but a requested command can finish
+  // asynchronously with its only result (including failure) in this stream.
+  const first = quiet ? undefined : notices.find(n => n.severity !== "info" || n.commandOutput);
   const nextExpiry = notices.reduce((soonest, n) => {
     if (n.severity === "error") return soonest;
     const ttl = n.severity === "info" ? EXTENSION_INFO_NOTICE_TTL_MS : EXTENSION_NOTICE_TTL_MS;
@@ -100,9 +104,9 @@ export function ExtensionFeedback({
 
   return (
     <>
-      {narration && narrationVisible(narration) ? <NarrationCard narration={narration} /> : null}
+      {!quiet && !first && narration && narrationVisible(narration) ? <NarrationCard narration={narration} /> : null}
       {first ? (
-        <div key={first.id} role={first.severity === "info" ? "status" : "alert"}
+        <div key={first.id} role="alert"
           data-testid="extension-notice" data-severity={first.severity}
           className="mx-4 flex min-w-0 items-center gap-1 text-meta"
         >
@@ -119,9 +123,11 @@ export function ExtensionFeedback({
         </div>
       ) : null}
       <LazyMount open={open} onClose={() => setOpen(false)}>
-        <BottomSheet title="Extensions" open={open} onOpenChange={setOpen} testId="extension-sheet">
+        <BottomSheet title={activity ? "Activity" : "Extensions"} open={open} onOpenChange={setOpen} testId="extension-sheet">
           <div className="divide-y divide-hairline pb-2 text-ui [overflow-wrap:anywhere]">
-            {!count ? <p className="py-4 text-muted-foreground">No extension updates.</p> : null}
+            {open ? activity : null}
+            {(quiet || first) && narration && narrationVisible(narration) ? <NarrationCard narration={narration} /> : null}
+            {!count ? <p className="hidden py-4 text-muted-foreground only:block">{activity ? "No recent activity." : "No extension updates."}</p> : null}
             {notices.length ? (
               <section className="pb-3">
                 <div className="flex min-h-11 items-center justify-between text-meta font-medium text-muted-foreground">

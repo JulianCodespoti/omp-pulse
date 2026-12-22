@@ -180,7 +180,8 @@ try {
       return {
         text: el ? (el.textContent || "").trim() : null,
         role: el ? el.getAttribute("role") : null,
-        header: (document.querySelector("[data-testid='session-back']")?.closest("header")?.textContent ?? "").toLowerCase(),
+        inHeader: !!el?.closest("header"),
+        count: document.querySelectorAll("[data-testid='chat-offline-hint']").length,
       };
     });
   // The VIEW, not the raw offset. The authoritative page legitimately reveals
@@ -411,7 +412,7 @@ try {
   const t0 = Date.now();
   await openRow();
   let offlineRows = 0;
-  let hint = { text: null, role: null, header: "" };
+  let hint = { text: null, role: null, inHeader: false, count: 0 };
   for (let i = 0; i < 120; i++) {
     offlineRows = await rendered();
     hint = await offlineHint();
@@ -427,13 +428,13 @@ try {
   check(
     "offline open names the cause and says it is showing a saved copy",
     hint.role === "status" &&
-      /^((Can.t reach [^·]*|You.re offline|Connecting…) · saved copy|Showing a saved copy)(Retry|Retrying…)?$/.test(hint.text ?? ""),
+      /^(Can.t reach Pulse|You.re offline|Connecting…|Pulse unavailable)?Saved copy(Retry|Retrying…)?$/.test(hint.text ?? ""),
     `hint="${hint.text}" role=${hint.role}`,
   );
   check(
-    "the header stays quiet about connection state",
-    !/\b(offline|reconnecting|connected)\b/.test(hint.header),
-    `header="${hint.header.slice(0, 80)}"`,
+    "one connection hint in the header, none floating over the transcript",
+    hint.inHeader && hint.count === 1,
+    `inHeader=${hint.inHeader} count=${hint.count}`,
   );
   await page.setOfflineMode(false);
 

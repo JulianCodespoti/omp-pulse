@@ -14,6 +14,7 @@ import android.util.Log;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.webkit.GeolocationPermissions;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -34,6 +35,7 @@ import androidx.lifecycle.Lifecycle;
 import androidx.webkit.ScriptHandler;
 
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 import com.omppulse.app.bridge.LocalModeBridge;
 import com.omppulse.app.runtime.LocalRuntime;
 import com.omppulse.app.runtime.RuntimeStatus;
@@ -79,6 +81,7 @@ public class OmpShellActivity extends BridgeActivity {
     private ConnectivityManager.NetworkCallback underlayNetworkCallback;
     private volatile Network activeUnderlayNetwork;
     private ScriptHandler tokenBootstrapScript;
+    private ScriptHandler serviceWorkerProbeScript;
     private boolean tokenMigrationRetryStarted = false;
     // True once a configured app document has finished loading, false from the
     // moment the next one starts. A hash route evaluated in between runs in the
@@ -181,6 +184,7 @@ public class OmpShellActivity extends BridgeActivity {
                 wv.addJavascriptInterface(localModeBridge, "OmpLocal");
                 NativeOutboxBridge.install(this, wv);
                 tokenBootstrapScript = NativeConfig.installPairingTokenBootstrap(this, wv);
+                serviceWorkerProbeScript = NativeConfig.installServiceWorkerProbe(this, wv);
                 WebSettings s = wv.getSettings();
                 // LOAD_DEFAULT, not LOAD_NO_CACHE. NO_CACHE was a fix for the
                 // legacy root client, whose unhashed index.html/qol.js were
@@ -204,6 +208,22 @@ public class OmpShellActivity extends BridgeActivity {
                 // MainActivity, so the bubble (which shares this shell)
                 // renders the same.
                 s.setTextZoom(100);
+                // Capacitor normally honours an existing Android location grant
+                // for any requesting origin. Restrict it to this Pulse document,
+                // including the return from a system permission dialog.
+                wv.setWebChromeClient(new BridgeWebChromeClient(getBridge()) {
+                    @Override
+                    public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+                        long navigation = navigationGeneration;
+                        if (!allowsLocation(wv, origin)) {
+                            callback.invoke(origin, false, false);
+                            return;
+                        }
+                        super.onGeolocationPermissionsShowPrompt(origin, (request, allowed, retain) ->
+                                callback.invoke(origin, allowed && navigation == navigationGeneration
+                                        && allowsLocation(wv, origin), false));
+                    }
+                });
                 injectFallbackClient(wv);
                 wv.stopLoading();
                 // Include the cold intent in the first document URL. A hash
@@ -339,8 +359,9 @@ public class OmpShellActivity extends BridgeActivity {
         }
         unregisterNetworkReload();
         unregisterUnderlayNetworkWatcher();
-        // The handle belongs to the dead WebView; the rebuilt Activity installs its own.
+        // The handles belong to the dead WebView; the rebuilt Activity installs its own.
         tokenBootstrapScript = null;
+        serviceWorkerProbeScript = null;
         NativeOutboxBridge.forgetPage(view);
         SHELLS.rendererGone(this);
         ViewParent parent = view.getParent();
@@ -441,6 +462,8 @@ public class OmpShellActivity extends BridgeActivity {
         removeTokenBootstrap();
         tokenMigrationRetryStarted = false;
         tokenBootstrapScript = NativeConfig.installPairingTokenBootstrap(this, wv);
+        removeServiceWorkerProbe();
+        serviceWorkerProbeScript = NativeConfig.installServiceWorkerProbe(this, wv);
         setFallback(false);
         String appUrl = NativeConfig.appUrl(this);
         // claimDaemonPort may have moved the daemon off a port another process
@@ -647,6 +670,7 @@ public class OmpShellActivity extends BridgeActivity {
         unregisterNetworkReload();
         unregisterUnderlayNetworkWatcher();
         removeTokenBootstrap();
+        removeServiceWorkerProbe();
         super.onDestroy();
     }
 
@@ -654,6 +678,12 @@ public class OmpShellActivity extends BridgeActivity {
         if (tokenBootstrapScript == null) return;
         try { tokenBootstrapScript.remove(); } catch (Throwable ignored) {}
         tokenBootstrapScript = null;
+    }
+
+    private void removeServiceWorkerProbe() {
+        if (serviceWorkerProbeScript == null) return;
+        try { serviceWorkerProbeScript.remove(); } catch (Throwable ignored) {}
+        serviceWorkerProbeScript = null;
     }
 
     private void handleDeepLinkIntent(Intent intent) {
@@ -894,22 +924,14 @@ public class OmpShellActivity extends BridgeActivity {
                     }
                 }
                 // Once per app version and origin, drop the page's service
-                // worker and its caches, then reload. A computer that changed
-                // builds (or a phone that last saw an older daemon there) kept
-                // serving the cached old client indefinitely: it showed a dead
-                // pairing page the new daemon refused. Credentials live in
-                // localStorage and TokenStore, which this does not touch.
+                // worker and its caches, reloading only when one existed. A
+                // computer that changed builds (or a phone that last saw an
+                // older daemon there) kept serving the cached old client
+                // indefinitely: it showed a dead pairing page the new daemon
+                // refused. Credentials live in localStorage and TokenStore,
+                // which this does not touch.
                 if (configured && resetStaleClient(view, url)) return;
-                // Cold-start intents must wait for the actual document,
-                // not an 800ms guess that loses targets on a slow connection.
-                if (configured && pendingDeepLink != null) {
-                    applyDeepLink(pendingDeepLink);
-                } else if (configured) {
-                    view.post(() -> clearVisibleConversationNotifications(view));
-                }
-                if (configured && PendingShare.hasPending()) {
-                    notifyShareReceived();
-                }
+                if (configured) finishConfiguredPage(view);
             }
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -976,7 +998,14 @@ public class OmpShellActivity extends BridgeActivity {
         return url != null && url.startsWith(NativeConfig.appUrl(this));
     }
 
-    /** @return true when a reset was started; the page reloads itself after it. */
+    /**
+     * Start the once-per-app-version/origin stale-client check. The JS returns
+     * before the async cleanup finishes, so no page-finished work runs here:
+     * the polled state reports whether a reload was started, or the callback
+     * runs the remaining work itself when it was not.
+     *
+     * @return true when the async check was started; false when no reset is due.
+     */
     private boolean resetStaleClient(WebView view, String url) {
         String origin = NativeConfig.originOf(url);
         if (origin == null) return false;
@@ -984,6 +1013,8 @@ public class OmpShellActivity extends BridgeActivity {
         String key = "client_reset:" + origin;
         int version = BuildConfig.VERSION_CODE;
         if (prefs.getInt(key, -1) == version) return false;
+        final long resetNavigation = navigationGeneration;
+        final boolean[] settled = {false};
         // Only run on a real app document (never on Chromium's error page, where
         // navigator.serviceWorker is absent and committing client_reset would
         // burn recovery). Never wipe omp-pulse-release-* caches while a worker
@@ -991,23 +1022,100 @@ public class OmpShellActivity extends BridgeActivity {
         // this client through location.reload(), so deleting its cache first
         // caused sw.js to reject navigation with net::ERR_FAILED (black screen
         // with the upside-down Android icon). The next worker's activate event
-        // prunes superseded release caches once it owns the page.
+        // prunes superseded release caches once it owns the page. The document
+        // start probe records whether an existing worker controlled the
+        // navigation: a fresh origin has no controller even if the page
+        // registers its first worker before onPageFinished, and that new worker
+        // must not be treated as stale (that reloaded the first laptop pairing
+        // after its fragment was consumed). A controlled document runs cleanup
+        // and reloads once per WebView session on cleanup failure, so a
+        // cleanup that keeps failing cannot loop; failures leave client_reset
+        // unset so a later document retries.
         view.evaluateJavascript("(function(){try{"
                 + "if(!document.getElementById('root')||!navigator.serviceWorker)return 'skip';"
+                + "var had=window.__ompHadController;"
+                + "if(had===false)return 'done';"
+                + "window.__ompReset='pending';"
                 + "(async()=>{try{"
+                + "let stale=had===true;"
                 + "const r=await navigator.serviceWorker.getRegistrations();"
-                + "await Promise.all(r.map(x=>x.unregister()));"
+                + "if(r.length){await Promise.all(r.map(x=>x.unregister()));stale=true;}"
                 + "const k=await caches?.keys?.()??[];"
-                + "await Promise.all(k.filter(n=>!n.startsWith('omp-pulse-release-')).map(x=>caches.delete(x)));"
-                + "}catch(e){}location.reload();})();"
-                + "return 'ok';"
+                + "const old=k.filter(n=>!n.startsWith('omp-pulse-release-'));"
+                + "if(old.length){await Promise.all(old.map(x=>caches.delete(x)));stale=true;}"
+                + "window.__ompReset=stale?'reload':'done';"
+                + "if(stale)location.reload();"
+                + "}catch(e){"
+                + "let retry=false;"
+                + "try{const s=window.sessionStorage;retry=had===true&&!s.getItem('ompResetRetried');"
+                + "if(retry)s.setItem('ompResetRetried','1');}catch(_){retry=false;}"
+                + "if(retry){window.__ompReset='reload-error';location.reload();}"
+                + "else window.__ompReset='error';"
+                + "}})();"
+                + "return 'started';"
                 + "}catch(e){return 'skip';}})()",
                 result -> {
-                    if ("\"ok\"".equals(result)) {
+                    if (settled[0] || !ownsView(view) || navigationGeneration != resetNavigation) return;
+                    if ("\"done\"".equals(result)) {
+                        settled[0] = true;
                         prefs.edit().putInt(key, version).apply();
+                        finishConfiguredPage(view);
+                        return;
                     }
+                    if (!"\"started\"".equals(result)) {
+                        settled[0] = true;
+                        finishConfiguredPage(view);
+                        return;
+                    }
+                    pollStaleReset(view, prefs, key, version, resetNavigation, settled, 0);
                 });
         return true;
+    }
+
+    private void pollStaleReset(WebView view, android.content.SharedPreferences prefs, String key,
+            int version, long resetNavigation, boolean[] settled, int attempts) {
+        if (settled[0] || !ownsView(view) || navigationGeneration != resetNavigation) return;
+        view.evaluateJavascript("window.__ompReset", result -> {
+            if (settled[0] || !ownsView(view) || navigationGeneration != resetNavigation) return;
+            if ("\"reload\"".equals(result)) {
+                settled[0] = true;
+                prefs.edit().putInt(key, version).apply();
+                return;
+            }
+            if ("\"done\"".equals(result)) {
+                settled[0] = true;
+                prefs.edit().putInt(key, version).apply();
+                finishConfiguredPage(view);
+                return;
+            }
+            if ("\"reload-error\"".equals(result)) {
+                // The page is reloading to retry cleanup; leave the marker unset.
+                settled[0] = true;
+                return;
+            }
+            if ("\"error\"".equals(result) || result == null || "null".equals(result) || attempts >= 100) {
+                // Leave client_reset unset so the next document retries cleanup.
+                settled[0] = true;
+                finishConfiguredPage(view);
+                return;
+            }
+            view.postDelayed(() -> pollStaleReset(view, prefs, key, version, resetNavigation, settled, attempts + 1), 50);
+        });
+    }
+
+    /** Finish work that must run once the configured document is loaded. */
+    private void finishConfiguredPage(WebView view) {
+        if (!ownsView(view) || !isConfiguredAppUrl(view.getUrl()) || !isConfiguredAppUrl(trackedPageUrl)) return;
+        // Cold-start intents must wait for the actual document, not an 800ms
+        // guess that loses targets on a slow connection.
+        if (pendingDeepLink != null) {
+            applyDeepLink(pendingDeepLink);
+        } else {
+            view.post(() -> clearVisibleConversationNotifications(view));
+        }
+        if (PendingShare.hasPending()) {
+            notifyShareReceived();
+        }
     }
 
     private static boolean isFallbackUrl(String url) {
@@ -1036,6 +1144,13 @@ public class OmpShellActivity extends BridgeActivity {
     private static boolean isHttp(android.net.Uri u) {
         String s = u.getScheme();
         return "http".equalsIgnoreCase(s) || "https".equalsIgnoreCase(s);
+    }
+
+    private boolean allowsLocation(WebView view, String origin) {
+        if (origin == null || !ownsStartedView(view) || view.getUrl() == null) return false;
+        Uri configured = Uri.parse(NativeConfig.appUrl(this));
+        return isHttp(configured) && sameOrigin(Uri.parse(origin), configured)
+                && sameOrigin(Uri.parse(view.getUrl()), configured);
     }
 
     private static boolean sameOrigin(android.net.Uri a, android.net.Uri b) {

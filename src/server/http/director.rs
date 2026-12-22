@@ -3,7 +3,7 @@
 
 use super::{AppState, RECENT_NEW, child_error, ok};
 use crate::sessions::{index, jsonl};
-use axum::{Json, extract::State, response::Response};
+use axum::{Json, extract::State, http::HeaderMap, response::Response};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+// Recent metadata page size, not a subscription or a count of all chats.
+// The index can also include live chats outside this page.
 const FLEET_LIMIT: usize = 25;
 
 /// Return the newest Director session path, preferring a freshly created or
@@ -66,12 +68,12 @@ struct FleetOverview {
     chats: Vec<Value>,
 }
 
-async fn load_fleet(state: &Arc<AppState>, limit: usize) -> FleetOverview {
+async fn load_fleet(state: &Arc<AppState>, include_chats: bool) -> FleetOverview {
     let awaiting = awaiting_set(state);
     let request = index::ListingRequest {
         q: String::new(),
         project: None,
-        limit,
+        limit: FLEET_LIMIT,
         cursor: None,
         pinned: Vec::new(),
         include_live: true,
@@ -95,20 +97,22 @@ async fn load_fleet(state: &Arc<AppState>, limit: usize) -> FleetOverview {
             chats: Vec::new(),
         };
     };
+    summarize_fleet(&parsed, &awaiting, include_chats)
+}
+
+fn summarize_fleet(
+    parsed: &Value,
+    awaiting: &HashSet<String>,
+    include_chats: bool,
+) -> FleetOverview {
     let rows = parsed
         .get("sessions")
         .and_then(Value::as_array)
-        .cloned()
+        .map(Vec::as_slice)
         .unwrap_or_default();
-    let total = parsed
-        .get("total")
-        .and_then(Value::as_u64)
-        .map(|n| n as usize)
-        .unwrap_or(rows.len());
-
+    let mut total = 0;
     let mut running_count = 0usize;
-    let mut awaiting_count = 0usize;
-    let mut chats = Vec::with_capacity(rows.len());
+    let mut chats = Vec::new();
 
     for row in rows {
         let Some(path) = row.get("path").and_then(Value::as_str) else {
@@ -123,8 +127,9 @@ async fn load_fleet(state: &Arc<AppState>, limit: usize) -> FleetOverview {
         if is_running {
             running_count += 1;
         }
-        if is_awaiting {
-            awaiting_count += 1;
+        total += 1;
+        if !include_chats {
+            continue;
         }
         let cwd = row
             .get("cwd")
@@ -190,7 +195,7 @@ async fn load_fleet(state: &Arc<AppState>, limit: usize) -> FleetOverview {
     FleetOverview {
         total,
         running: running_count,
-        awaiting: awaiting_count.max(awaiting.len()),
+        awaiting: awaiting.len(),
         chats,
     }
 }
@@ -208,23 +213,29 @@ fn director_meta(state: &AppState, session_path: Option<&str>) -> (bool, String)
 
 /// `GET /api/director/session`: locate the persistent Director session (if one
 /// exists yet) and return live Director + fleet status.
-pub(super) async fn get_session(State(state): State<Arc<AppState>>) -> Response {
+pub(super) async fn get_session(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
     let session_path = current_director_session(&state);
     let exists = session_path.is_some();
     let (running, model) = director_meta(&state, session_path.as_deref());
-    let fleet = load_fleet(&state, FLEET_LIMIT).await;
-    ok(json!({
-        "ok": true,
-        "sessionPath": session_path,
-        "exists": exists,
-        "running": running,
-        "model": model,
-        "fleet": {
-            "total": fleet.total,
-            "running": fleet.running,
-            "awaiting": fleet.awaiting,
-        },
-    }))
+    let fleet = load_fleet(&state, false).await;
+    super::bootstrap::etag_json_response(
+        &headers,
+        &json!({
+            "ok": true,
+            "sessionPath": session_path,
+            "exists": exists,
+            "running": running,
+            "model": model,
+            "fleet": {
+                "total": fleet.total,
+                "running": fleet.running,
+                "awaiting": fleet.awaiting,
+            },
+        }),
+    )
 }
 
 /// `POST /api/director/session`: return the existing Director session or
@@ -246,7 +257,7 @@ pub(super) async fn ensure_session(
             });
         }
         let (running, model) = director_meta(&state, Some(&session_path));
-        let fleet = load_fleet(&state, FLEET_LIMIT).await;
+        let fleet = load_fleet(&state, false).await;
         return ok(json!({
             "ok": true,
             "sessionPath": session_path,
@@ -265,7 +276,7 @@ pub(super) async fn ensure_session(
         Ok(session_path) => {
             record_recent_director(&session_path);
             let (running, model) = director_meta(&state, Some(&session_path));
-            let fleet = load_fleet(&state, FLEET_LIMIT).await;
+            let fleet = load_fleet(&state, false).await;
             ok(json!({
                 "ok": true,
                 "sessionPath": session_path,
@@ -295,7 +306,7 @@ pub(super) async fn reset_session(State(state): State<Arc<AppState>>) -> Respons
         Ok(session_path) => {
             record_recent_director(&session_path);
             let (running, model) = director_meta(&state, Some(&session_path));
-            let fleet = load_fleet(&state, FLEET_LIMIT).await;
+            let fleet = load_fleet(&state, false).await;
             ok(json!({
                 "ok": true,
                 "sessionPath": session_path,
@@ -316,7 +327,7 @@ pub(super) async fn reset_session(State(state): State<Arc<AppState>>) -> Respons
 /// `GET /api/director/fleet`: compact overview of active, awaiting and recent
 /// coding chats for Director's live header status and Fleet drawer.
 pub(super) async fn fleet(State(state): State<Arc<AppState>>) -> Response {
-    let overview = load_fleet(&state, FLEET_LIMIT).await;
+    let overview = load_fleet(&state, true).await;
     ok(json!({
         "ok": true,
         "total": overview.total,
@@ -329,6 +340,19 @@ pub(super) async fn fleet(State(state): State<Arc<AppState>>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_skips_chat_details_and_excludes_director() {
+        let listing = json!({"sessions": [
+            {"path":"/tmp/a.jsonl", "running":true}, {"path":"/tmp/b.jsonl"},
+            {"path":"/tmp/.pulse-director/self.jsonl", "running":true}
+        ]});
+        let awaiting = HashSet::from(["/tmp/b.jsonl".to_owned()]);
+        let header = summarize_fleet(&listing, &awaiting, false);
+        assert_eq!((header.total, header.running, header.awaiting), (2, 1, 1));
+        assert!(header.chats.is_empty());
+        assert_eq!(summarize_fleet(&listing, &awaiting, true).chats.len(), 2);
+    }
 
     #[test]
     fn director_sessions_are_isolated_from_regular_scan() {

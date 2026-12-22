@@ -9,8 +9,8 @@ import { createRoot } from 'react-dom/client';
 import { ConnectionPill, pillContent } from ${JSON.stringify(resolve(root, "web/src/app/chat/ConnectionPill.tsx"))};
 window.fixture = { act, pillContent, probes: [], settings: [], retries: 0, mount() {
   const root = createRoot(document.getElementById('root'));
-  return { render: (indicator, staleHistory = false) => root.render(h(ConnectionPill, {
-    indicator, staleHistory, onRetry: () => window.fixture.retries++,
+  return { render: (indicator, staleHistory = false, inline = false) => root.render(h(ConnectionPill, {
+    indicator, staleHistory, inline, onRetry: () => window.fixture.retries++,
   })), unmount: () => root.unmount() };
 } };
 `, [{
@@ -48,7 +48,7 @@ async function fixture(t) {
   return {
     w, f, act: f.act,
     pill: () => w.document.querySelector('[data-testid="chat-offline-hint"]'),
-    render: (kind, saved = false) => f.act(async () => mounted.render({ kind, lastLiveAt: null }, saved)),
+    render: (kind, saved = false, inline = false) => f.act(async () => mounted.render({ kind, lastLiveAt: null }, saved, inline)),
     advance: async ms => {
       now += ms;
       await f.act(async () => {
@@ -149,4 +149,14 @@ test('Retry is single-flight and text opens diagnostics settings without retryin
   assert.equal(f.f.retries, 1);
   assert.equal(retry.textContent, 'Retry');
   assert.equal(f.pill() === pill, true);
+});
+
+test('the header separates a short cause from saved history and keeps the full diagnostics label', async t => {
+  const c = await fixture(t);
+  await c.render('unreachable', true, true);
+  const hint = c.pill();
+  assert.equal(hint.querySelector('span').textContent, 'Can’t reach Pulse');
+  assert.match(hint.textContent, /Saved copy/);
+  assert.match(hint.querySelector('button').getAttribute('aria-label'), /saved copy.*diagnostics/);
+  assert.ok(hint.querySelector('[data-testid="chat-offline-retry"]'));
 });

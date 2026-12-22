@@ -167,5 +167,37 @@ const receipt = (entry, state) => ({
   );
 }
 
+// A pre-handoff disconnect must reuse the literal user turn, not refresh a
+// device snapshot or backfill it into any other turn in the cache prefix.
+{
+  const { withDeviceContext } = await import("../src/platform/device-context.ts");
+  const namespace = `snapshot-${crypto.randomUUID()}`;
+  queue.setOfflineQueueNamespace(namespace);
+  const sessionPath = "/tmp/snapshot";
+  const prior = "Past turn\n  unchanged";
+  const snapshot = { time: "2026-01-10T12:00:00+01:00", zone: "Europe/Paris" };
+  const text = withDeviceContext("Current turn", snapshot);
+  const observed = [];
+  const enqueue = (text) => queue.enqueue({ sessionPath, text, namespace });
+  await enqueue(prior);
+  const current = await enqueue(text);
+  const send = async entry => {
+    observed.push(entry.text);
+    if (entry.commandId === current.commandId && observed.length === 2)
+      throw new queue.UndispatchedError("Offline before handoff");
+    return receipt(entry, "completed");
+  };
+  const opts = { namespace, isTransient: () => false };
+  await queue.flush(send, opts);
+  snapshot.time = "different time";
+  const saved = await queue.getQueued(current.commandId, namespace);
+  check("offline snapshot is durable and frozen", saved?.state === "saved" && saved?.text === text);
+  await queue.flush(send, opts);
+  await enqueue(withDeviceContext("Next turn", null));
+  await queue.flush(send, opts);
+  check("retry preserves the exact snapshot and leaves adjacent turns byte-identical",
+    text.includes("12:00:00+01:00") && JSON.stringify(observed) === JSON.stringify([prior, text, text, "Next turn"]));
+}
+
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} check(s) failed`);
 process.exit(failures === 0 ? 0 : 1);
