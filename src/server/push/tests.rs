@@ -216,6 +216,8 @@ async fn an_answered_question_is_taken_back_from_a_browser() {
             taken_back.payload["notificationId"],
             alert.payload["notificationId"]
         );
+        assert_eq!(alert.headers["urgency"], "high");
+        assert_eq!(taken_back.headers["urgency"], "very-low");
         assert_eq!(taken_back.headers["ttl"], "3600");
         assert_eq!(taken_back.headers["topic"], alert.headers["topic"]);
     }

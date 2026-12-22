@@ -78,8 +78,12 @@ impl Purpose {
         }
     }
 
-    fn urgency(self) -> &'static str {
+    /// A question is what `high` is for (RFC 8030 §5.3): the agent does nothing
+    /// until it is answered, and a sleeping Android phone holds a `normal`
+    /// message until it next wakes. A finished turn can wait that long.
+    fn urgency(self, kind: Option<&str>) -> &'static str {
         match self {
+            Self::Alert if kind == Some(KIND_NEEDS_INPUT) => "high",
             Self::Alert => "normal",
             Self::State | Self::Withdrawal => "very-low",
         }
@@ -99,12 +103,13 @@ impl Post {
         &self,
         agent: &ureq::Agent,
         purpose: Purpose,
+        urgency: &str,
         topic: Option<&str>,
     ) -> Result<(u16, Option<String>), ureq::Error> {
         let mut request = agent
             .post(self.endpoint.as_str())
             .header("TTL", purpose.ttl())
-            .header("Urgency", purpose.urgency())
+            .header("Urgency", urgency)
             .header("Content-Encoding", "aes128gcm")
             .header("Content-Type", "application/octet-stream")
             .header("Authorization", self.authorization.as_str());
@@ -800,8 +805,11 @@ impl Push {
         // Taking over the alert's topic also takes back an alert still waiting
         // for a phone that is off, unless a later one waits there by now.
         let topic = standing.latest.then_some(topic);
-        let sent =
-            tokio::task::spawn_blocking(move || post.send(&agent, purpose, topic.as_deref())).await;
+        let urgency = purpose.urgency(payload["kind"].as_str());
+        let sent = tokio::task::spawn_blocking(move || {
+            post.send(&agent, purpose, urgency, topic.as_deref())
+        })
+        .await;
         match sent {
             Ok(Ok((status @ 200..=299, _))) => {
                 // Record the provider's status. "No error logged" is not

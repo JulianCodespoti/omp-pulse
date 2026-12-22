@@ -27,8 +27,11 @@ within its daemon's inbox. Both transports refer to that same notification:
   continuity; older versions use `dataSync`. It posts through `NotificationHelper`
   channels. No Firebase.
 
-A push service holds what it cannot deliver yet, and how is decided by two headers:
+A push service holds what it cannot deliver yet, and how is decided by three headers:
 
+- **`Urgency`** is `high` for a question, because the agent waits for it and a
+  sleeping Android phone holds anything less until it next wakes, `normal` for the
+  rest and `very-low` for state.
 - **`TTL`** is 24 hours for an alert. It was one minute, so a phone that was off when a
   turn finished never heard about it. A `notification_state` push lives one minute,
   or an hour when it takes back a question that has been answered: a phone sleeps in a
