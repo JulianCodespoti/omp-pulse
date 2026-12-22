@@ -88,7 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When an agent stops and something it started is still running in the background, such as a dev server, your phone is told after two minutes. It used to be told nothing. This also holds when omp gives up on a retry and does not say that it now only waits.
 - In a browser, a finished reply is heard even while the notification of an earlier one from the same chat is still up.
 - Every question alerts you. A second one in the same chat used to be dropped when it came within half a minute of the first.
-- A question that has been answered, on any phone or at the computer, disappears from all your phones, also from one that was asleep. It used to stay until you swiped it away. An iPhone clears it when you open the app.
+- A question that has been answered, on any phone or at the computer, disappears from all your phones, also from one that was asleep or off. It used to stay until you swiped it away.
 - An iPhone keeps getting alerts. Reading three replies in the app was enough to end them for good, because Safari allows a site three messages that show nothing.
 - In Chrome and Firefox, clearing what you dealt with elsewhere no longer ends in "This site has been updated in the background", or in Firefox in no alerts at all. The notification says "Handled elsewhere" for a few seconds and goes.
 - An alert is shown when the browser's storage is full.

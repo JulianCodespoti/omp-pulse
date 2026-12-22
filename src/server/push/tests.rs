@@ -343,7 +343,9 @@ async fn an_answered_question_is_taken_back_from_a_browser() {
 
 /// WebKit ends an iPhone's subscription at the third push that shows nothing.
 /// Reading three replies with the app open was enough, and it was never told
-/// anything again. It still gets every alert.
+/// anything again. It still gets every alert. That a question is settled it
+/// hears once its worker shows a note for that: an iPhone that was off while one
+/// was asked and answered used to ring for it when it came back.
 #[tokio::test]
 async fn an_iphone_is_sent_nothing_that_would_show_nothing() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -370,24 +372,28 @@ async fn an_iphone_is_sent_nothing_that_would_show_nothing() {
         .build()
         .new_agent();
     let iphone = test_subscription("https://web.push.apple.com/QOexample");
-    push.subscribe(&iphone, &PushPrincipal::Owner, Some(1))
-        .unwrap();
-
-    for n in 1..=4 {
-        let body = format!("reply {n}");
-        push.notify(CHAT, "omp", &body, KIND_AGENT_END).await;
-        assert_eq!(made(), n, "an alert always goes out");
-        dismiss(&push, &body).await;
-        assert_eq!(made(), n, "what was read is not worth it");
+    let mut sent = 0;
+    for (version, question) in [(1, "Which port?"), (2, "Which host?")] {
+        push.subscribe(&iphone, &PushPrincipal::Owner, Some(version))
+            .unwrap();
+        for _ in 0..4 {
+            push.notify(CHAT, "omp", "reply", KIND_AGENT_END).await;
+            sent += 1;
+            assert_eq!(made(), sent, "an alert always goes out");
+            dismiss(&push, "reply").await;
+            assert_eq!(made(), sent, "what was read is not worth it");
+        }
+        let send = |event: Value| push.observe(CHAT, &agent(), &event, Vec::new);
+        send(asks(question));
+        sent += 1;
+        until(|| made() == sent).await;
+        assert_eq!(push.inbox().unread(KIND_NEEDS_INPUT).len(), 1);
+        send(answered(question));
+        sent += usize::from(version == 2);
+        until(|| push.inbox().unread(KIND_NEEDS_INPUT).is_empty() && made() == sent).await;
+        push.closed().await;
+        assert_eq!(made(), sent, "a settled question, version {version}");
     }
-    let send = |event: Value| push.observe(CHAT, &agent(), &event, Vec::new);
-    send(asks("Which port?"));
-    until(|| made() == 5).await;
-    assert_eq!(push.inbox().unread(KIND_NEEDS_INPUT).len(), 1);
-    send(answered("Which port?"));
-    until(|| push.inbox().unread(KIND_NEEDS_INPUT).is_empty()).await;
-    push.closed().await;
-    assert_eq!(made(), 5, "nor is an answered question");
     let calls = calls.lock().unwrap();
     assert!(
         calls.iter().all(|call| call.contains("web.push.apple.com")),
@@ -530,19 +536,17 @@ fn inbox_capability_is_declared_by_the_request_and_never_by_the_subscription() {
         .unwrap();
     let stored =
         |push: &Push| push.store.lock().unwrap_or_else(|p| p.into_inner())[DEVICE_SCOPE][0].clone();
-    assert!(
-        !subscription_inbox_capable(&stored(&push)),
-        "browser JSON cannot grant the capability"
-    );
+    let told = |push: &Push| takes(&stored(push), Purpose::State);
+    assert!(!told(&push), "browser JSON cannot grant the capability");
 
     push.subscribe(&smuggled, &PushPrincipal::Owner, Some(1))
         .unwrap();
-    assert!(subscription_inbox_capable(&stored(&push)));
+    assert!(told(&push));
 
     push.subscribe(&smuggled, &PushPrincipal::Owner, None)
         .unwrap();
     assert!(
-        !subscription_inbox_capable(&stored(&push)),
+        !told(&push),
         "a client that stops declaring support stops receiving silent state"
     );
 }

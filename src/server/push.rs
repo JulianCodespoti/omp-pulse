@@ -219,30 +219,31 @@ struct VapidKeys {
     private_key: String,
 }
 
-/// Whether a push that has nothing to tell may go to this subscription: its
-/// service worker has to know what to do with one, and its browser to allow it.
+/// Whether this browser may be sent a push for `purpose`. An alert always; one
+/// that has nothing to tell only when its service worker knows what to do with
+/// it, and only if the browser puts up with it.
 ///
 /// Apple's does not. WebKit ends every subscription of a site at the third push
 /// that shows no notification (`maxSilentPushCount`), for good and even while
 /// the app is open, and nothing lowers the count. A phone that had read three
-/// replies was never told anything again. So an iPhone keeps a question that
-/// was answered elsewhere until the app is opened, which takes it down
+/// replies was never told anything again. A worker of version 2 therefore shows
+/// a short silent note for each, which is worth it only to take back a question:
+/// an iPhone that was off while it was asked and answered rang for it when it
+/// came back. The rest goes when the app is opened
 /// (`closeSettledNotifications` in web/src/platform/service-worker.ts).
-fn takes_silent_pushes(subscription: &Value) -> bool {
+fn takes(subscription: &Value, purpose: Purpose) -> bool {
     let endpoint = subscription["endpoint"].as_str().unwrap_or_default();
     // Apple asks senders to allow every subdomain of push.apple.com.
     let apple =
         origin_of_endpoint(endpoint).is_none_or(|origin| origin.ends_with(".push.apple.com"));
-    !apple && subscription_inbox_capable(subscription)
-}
-
-/// Whether a stored subscription declared inbox support, which is what makes
-/// it eligible for silent `notification_state` pushes.
-fn subscription_inbox_capable(subscription: &Value) -> bool {
-    subscription
-        .get(SUBSCRIPTION_INBOX_VERSION)
-        .and_then(Value::as_u64)
-        .is_some_and(|version| version >= 1)
+    let version = subscription[SUBSCRIPTION_INBOX_VERSION].as_u64();
+    let least = match purpose {
+        Purpose::Alert => return true,
+        Purpose::State if apple => return false,
+        Purpose::Withdrawal if apple => 2,
+        Purpose::State | Purpose::Withdrawal => 1,
+    };
+    version.is_some_and(|version| version >= least)
 }
 
 /// Decode the server-owned subscription binding. A record must contain
@@ -788,7 +789,7 @@ impl Push {
                 );
                 continue;
             }
-            if purpose != Purpose::Alert && !takes_silent_pushes(sub) {
+            if !takes(sub, purpose) {
                 continue;
             }
             // Browser `PushSubscription.toJSON()` yields {endpoint, keys:

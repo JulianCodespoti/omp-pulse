@@ -57,10 +57,12 @@ the promise that each message shows a notification, and enforce it in three ways
 
 - **WebKit** counts the pushes whose handler never calls `showNotification`. The third
   ends every subscription of the site for good (`maxSilentPushCount` in
-  `WebPushDaemonConstants.h`), and an open app is no excuse. So `takes_silent_pushes`
-  in `src/server/push.rs` sends an Apple endpoint alerts and nothing else, and the
-  worker shows something for every push it gets. The app takes down what an iPhone
-  still shows of settled notifications when it opens (`closeSettledNotifications`).
+  `WebPushDaemonConstants.h`), and an open app is no excuse. So `takes` in
+  `src/server/push.rs` sends an Apple endpoint alerts, and one thing more: that a
+  question is settled, once its worker says `inboxVersion: 2`, which promises to show
+  something for every push. A reply that was read elsewhere is not taken back. An
+  iPhone that was off when it was read still rings for it, and the app takes the
+  notification down when it opens (`closeSettledNotifications`).
 - **Chrome** looks at the screen when the push event is over, unless a tab of the site
   is visible. Finding nothing costs it a budget of at most six a day, and after that it
   posts "This site has been updated in the background".
@@ -68,8 +70,11 @@ the promise that each message shows a notification, and enforce it in three ways
 
 A notification that has to go is therefore first replaced by a silent "Handled
 elsewhere" (or "Read elsewhere") under its own tag, which the worker closes five seconds
-later (`showNote` in `web/public/sw.js`). A phone that was away is sent only the last
-message of a tag, so a clear takes down whatever is up under that tag and no newer.
+later (`showNote` in `web/public/sw.js`). In Chrome and Firefox it goes without that
+while the app is in front or shows another notification. If the browser stops the worker
+before the five seconds are over, the app closes the note the next time it is in front. A
+phone that was away is sent only the last message of a tag, so a clear takes down
+whatever is up under that tag and no newer.
 
 Browser Web Push and native notifications are separate opt-ins, and the daemon does
 not merge separately enrolled devices: a phone with both enabled alerts twice.
@@ -195,10 +200,11 @@ marked read. Native streams only carry recorded notifications.
   and reported.
 - **Other channels.** Every change sends `{"type":"notification_inbox_changed",
   daemonId, cursor}` on `/ws/sessions`; the web client refetches. A Web Push
-  subscription that sent `inboxVersion: 1` with its subscribe request also gets a
-  silent, very-low-urgency `{"type":"notification_state", ...}` push when a
-  notification changes state. Subscriptions without it are never sent one, because
-  they would show it as an alert, and neither are Apple's (above).
+  subscription that sent an `inboxVersion` with its subscribe request, which is what its
+  active worker says it speaks, also gets a silent, very-low-urgency
+  `{"type":"notification_state", ...}` push when a notification changes state, unless a
+  later alert has its slot. Subscriptions without it are never sent one, because they
+  would show it as an alert, and Apple's only for a question (above).
 
 ## Running-turn progress (native only)
 
