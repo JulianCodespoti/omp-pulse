@@ -1,8 +1,10 @@
 package com.omppulse.app;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -35,6 +37,14 @@ final class ShellLifecycle<K, V> {
 
     /** A retry already in flight, or a recovered document, satisfies the return. */
     void recovered(K shell) { returning.remove(shell); }
+
+    List<V> hiddenViews() {
+        List<V> hidden = new ArrayList<>();
+        for (Map.Entry<K, V> entry : views.entrySet()) {
+            if (!started.contains(entry.getKey())) hidden.add(entry.getValue());
+        }
+        return hidden;
+    }
 
     V hiddenTimerView() {
         return started.isEmpty() && !views.isEmpty() ? views.values().iterator().next() : null;

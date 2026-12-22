@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="widget_description">Start a new chat and jump back into your latest ones.</string>
+    <string name="widget_call">Call omp</string>
     <string name="widget_new_chat">New chat</string>
     <string name="widget_empty">No chats yet</string>
     <string name="widget_pair">Open omp-pulse to pair</string>

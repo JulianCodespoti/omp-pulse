@@ -30,7 +30,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Home-screen widget: a "New chat" pill and the three most recently active chats.
+ * Home-screen widget: "Call" and "New chat" pills and the three most recently active chats.
  *
  * Data comes from {@code GET /api/sessions?limit=5} with the paired token, the same
  * way NotifyService reaches the daemon. The last answer is cached in preferences so
@@ -297,6 +297,8 @@ public final class PulseWidget extends AppWidgetProvider {
                 .addCategory(Intent.CATEGORY_LAUNCHER).setClass(context, MainActivity.class)));
         views.setOnClickPendingIntent(R.id.widget_new_chat, activity(context, 1, shellIntent(context)
                 .setData(Uri.parse("omppulse://widget/new#new=1"))));
+        views.setOnClickPendingIntent(R.id.widget_call, activity(context, 2,
+                new Intent(context, CallActivity.class)));
 
         String status = context.getString(R.string.app_name);
         if (OFFLINE.equals(error) && shown > 0) {

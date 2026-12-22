@@ -4,19 +4,23 @@
  * peer. It lives outside the screens, so opening another chat never drops it.
  * The daemon hangs up once renewals stop (src/omp/child/call.rs).
  */
+import { nativeCallPlugin, type AudioRoutes, type NativeCallPlugin } from "../platform/native-call";
 import { isNativeShell } from "../platform/native-shell";
 
 export type CallActivity = "listening" | "working" | "speaking";
 
 export interface CallSnapshot {
-  status: "idle" | "connecting" | "live";
+  /** `reconnecting`: the network changed under a live call, and it is being placed again. */
+  status: "idle" | "connecting" | "live" | "reconnecting";
   sessionPath: string | null;
   activity: CallActivity;
   muted: boolean;
   /** The words being said, by whoever spoke last. */
   caption: { role: "user" | "assistant"; text: string } | null;
-  /** Epoch ms the call connected. */
+  /** Epoch ms the call first connected. */
   startedAt: number | null;
+  /** Where the sound goes, when Android offers a choice. */
+  routes: AudioRoutes | null;
 }
 
 export type CallStatusReply =
@@ -30,7 +34,7 @@ export interface CallApi {
 }
 
 const IDLE: CallSnapshot = {
-  status: "idle", sessionPath: null, activity: "listening", muted: false, caption: null, startedAt: null,
+  status: "idle", sessionPath: null, activity: "listening", muted: false, caption: null, startedAt: null, routes: null,
 };
 
 const RENEW_MS = 10_000;
@@ -39,6 +43,10 @@ const LEASE_MS = 45_000;
 const CONNECT_MS = 20_000;
 const ICE_GATHER_MS = 2_000;
 const LEVEL_MS = 100;
+/** A blip heals itself within this; a phone that left its Wi-Fi does not. */
+const DROP_MS = 4_000;
+const REDIAL_MS = 60_000;
+const REDIAL_GAP_MS = 2_000;
 /** Remote audio louder than this is omp speaking; the gap between words must not flicker. */
 const SPEAKING_LEVEL = 0.015;
 const SPEAKING_HOLD_MS = 700;
@@ -88,16 +96,41 @@ function meter(context: AudioContext, stream: MediaStream): () => number {
 
 const silent = () => 0;
 
-/** One attempt's browser resources, released together. */
-class Line {
+const NO_CONNECTION = "The call couldn’t connect. Check your network and try again.";
+
+/** One connection to the voice service. A call that changes network uses several. */
+class Link {
   readonly peer = new RTCPeerConnection();
-  readonly speaker = new Audio();
   callId: string | null = null;
+  timers: number[] = [];
+
+  constructor(private readonly line: Line) {}
+
+  /** Hangs up too, unless the call itself was replaced already. */
+  close(): void {
+    for (const timer of this.timers) window.clearInterval(timer);
+    this.peer.onconnectionstatechange = null;
+    this.peer.ontrack = null;
+    this.peer.close();
+    if (this.callId) void this.line.api.endCall(this.line.sessionPath, this.callId).catch(() => undefined);
+    this.callId = null;
+  }
+}
+
+let lines = 0;
+
+/** One call's browser resources, released together. */
+class Line {
+  readonly speaker = new Audio();
+  link: Link | null = null;
+  readonly id = ++lines;
+  /** Android's side of the call, from the moment it is asked. */
+  native: NativeCallPlugin | null = null;
   microphone: MediaStream | null = null;
   context: AudioContext | null = null;
   input: () => number = silent;
   output: () => number = silent;
-  timers: number[] = [];
+  meterTimer: number | undefined;
   screen: { release(): Promise<void> } | null = null;
   closed = false;
 
@@ -105,10 +138,10 @@ class Line {
 
   close(): void {
     this.closed = true;
-    for (const timer of this.timers) window.clearInterval(timer);
-    this.peer.onconnectionstatechange = null;
-    this.peer.close();
+    window.clearInterval(this.meterTimer);
+    this.link?.close();
     this.releaseMicrophone();
+    void this.native?.end().catch(() => undefined);
     this.speaker.srcObject = null;
     void this.context?.close().catch(() => undefined);
     void this.screen?.release().catch(() => undefined);
@@ -167,6 +200,9 @@ export class VoiceCall {
     const context = new AudioContext();
     line.context = context;
     void context.resume().catch(() => undefined);
+    // Before the microphone: Android asks for it here, and may refuse the call.
+    await this.handToAndroid(line);
+    if (line.closed) return;
     try {
       line.microphone = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
@@ -178,64 +214,146 @@ export class VoiceCall {
     if (line.closed) { line.releaseMicrophone(); return; }
     line.input = meter(context, line.microphone);
     this.applyMute(line);
-    for (const track of line.microphone.getAudioTracks()) line.peer.addTrack(track, line.microphone);
-    line.peer.createDataChannel("oai-events");
-    line.peer.ontrack = ({ streams: [stream] }) => {
-      if (!stream || line.closed) return;
-      line.speaker.srcObject = stream;
-      void line.speaker.play().catch(() => undefined);
-      line.output = meter(context, stream);
-    };
-
-    await line.peer.setLocalDescription(await line.peer.createOffer());
-    await gathered(line.peer);
-    if (line.closed) return;
-    const { callId, sdpAnswer } = await line.api.startCall(line.sessionPath, line.peer.localDescription!.sdp);
-    line.callId = callId;
-    if (line.closed) { hangUp(line); return; }
-    const connected = this.connected(line);
-    await line.peer.setRemoteDescription({ type: "answer", sdp: sdpAnswer });
-    await connected;
+    await this.dial(line);
     if (line.closed) return;
     this.set({ status: "live", startedAt: Date.now() });
-    this.watch(line);
-    void this.keepScreenOn(line);
+    void line.native?.connected().catch(() => undefined);
+    line.meterTimer = window.setInterval(() => {
+      this.level.input = this.snapshot.muted ? 0 : line.input();
+      this.level.output = line.output();
+      this.updateActivity();
+    }, LEVEL_MS);
+    if (!line.native) void this.keepScreenOn(line);
   }
 
-  private connected(line: Line): Promise<void> {
-    return new Promise((resolve, reject) => {
-      const timer = window.setTimeout(() => reject(new Error("The call couldn’t connect. Check your network and try again.")), CONNECT_MS);
-      line.timers.push(timer);
-      line.peer.onconnectionstatechange = () => {
-        const state = line.peer.connectionState;
-        if (state === "connected") { window.clearTimeout(timer); resolve(); return; }
-        if (state !== "failed") return;
-        window.clearTimeout(timer);
-        // Rejecting is a no-op once connected; a live call then ends here.
-        reject(new Error("The call couldn’t connect. Check your network and try again."));
-        if (this.snapshot.status === "live") this.finish(line, "The call lost its connection.");
-      };
+  private async handToAndroid(line: Line): Promise<void> {
+    const plugin = nativeCallPlugin();
+    if (!plugin) return;
+    this.listen(plugin);
+    line.native = plugin;
+    const { carried } = await plugin.start({ id: line.id });
+    // Ended behind the permission question: Android placed the call after that.
+    if (line.closed) { void plugin.end().catch(() => undefined); return; }
+    if (!carried) { line.native = null; return; }
+    if (this.snapshot.muted) void plugin.setMuted({ muted: true }).catch(() => undefined);
+  }
+
+  private listening = false;
+
+  private listen(plugin: NativeCallPlugin): void {
+    if (this.listening) return;
+    this.listening = true;
+    void plugin.addListener("callEnded", ({ id }) => {
+      if (this.line?.id !== id) return;
+      // Android has already dropped it.
+      this.line.native = null;
+      this.end();
+    });
+    void plugin.addListener("callMuted", ({ id, muted }) => {
+      if (this.line?.id !== id) return;
+      this.set({ muted });
+      this.applyMute(this.line);
+    });
+    void plugin.addListener("callRoutes", ({ id, options, current }) => {
+      if (this.line?.id === id) this.set({ routes: { options, current } });
     });
   }
 
-  private watch(line: Line): void {
+  /** Place the call: offer, answer, connected. Throws when it cannot. */
+  private async dial(line: Line): Promise<void> {
+    const link = new Link(line);
+    line.link = link;
+    const { peer } = link;
+    for (const track of line.microphone!.getAudioTracks()) peer.addTrack(track, line.microphone!);
+    peer.createDataChannel("oai-events");
+    peer.ontrack = ({ streams: [stream] }) => {
+      if (!stream || line.closed) return;
+      line.speaker.srcObject = stream;
+      void line.speaker.play().catch(() => undefined);
+      line.output = meter(line.context!, stream);
+    };
+    await peer.setLocalDescription(await peer.createOffer());
+    await gathered(peer);
+    if (line.closed) return;
+    const { callId, sdpAnswer } = await line.api.startCall(line.sessionPath, peer.localDescription!.sdp);
+    link.callId = callId;
+    // Ended meanwhile: this closes the call omp has just opened.
+    if (line.closed) { link.close(); return; }
+    const connected = this.connected(link);
+    await peer.setRemoteDescription({ type: "answer", sdp: sdpAnswer });
+    await connected;
+    if (!line.closed) this.watch(line, link);
+  }
+
+  private connected({ peer }: Link): Promise<void> {
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const timer = window.setTimeout(() => reject(new Error(NO_CONNECTION)), CONNECT_MS);
+    peer.onconnectionstatechange = () => {
+      // `closed` settles an attempt the user cancelled; its caller checks for that.
+      if (peer.connectionState === "connected") resolve();
+      else if (peer.connectionState === "failed") reject(new Error(NO_CONNECTION));
+      else return;
+      window.clearTimeout(timer);
+    };
+    return promise;
+  }
+
+  /** Keep a connected call alive, and notice when it is not. */
+  private watch(line: Line, link: Link): void {
+    const gone = () => line.closed || line.link !== link;
+    const { peer } = link;
+    peer.onconnectionstatechange = () => {
+      if (peer.connectionState === "failed") void this.redial(line, link);
+      else if (peer.connectionState === "disconnected") {
+        link.timers.push(window.setTimeout(() => {
+          if (peer.connectionState !== "connected") void this.redial(line, link);
+        }, DROP_MS));
+      }
+    };
     let renewedAt = Date.now();
-    line.timers.push(window.setInterval(() => {
-      void line.api.renewCall(line.sessionPath, line.callId!).then((status) => {
-        if (line.closed) return;
+    link.timers.push(window.setInterval(() => {
+      void line.api.renewCall(line.sessionPath, link.callId!).then((status) => {
+        if (gone()) return;
+        // `lost`: the daemon hung up while this side was out of reach.
+        if (!status.active && status.reason === "lost") { void this.redial(line, link); return; }
         if (!status.active) { this.finish(line, endNotice(status.reason, status.error)); return; }
         renewedAt = Date.now();
         this.phase = status.phase;
       }, () => {
         // One lost renewal is a blip; a whole lease means the daemon hung up.
-        if (!line.closed && Date.now() - renewedAt > LEASE_MS) this.finish(line, "The call lost its connection to your computer.");
+        if (!gone() && Date.now() - renewedAt > LEASE_MS) void this.redial(line, link);
       });
     }, RENEW_MS));
-    line.timers.push(window.setInterval(() => {
-      this.level.input = this.snapshot.muted ? 0 : line.input();
-      this.level.output = line.output();
-      this.updateActivity();
-    }, LEVEL_MS));
+  }
+
+  /**
+   * The phone moved to another network, which ends a WebRTC connection made
+   * with one offer. Place the call again in the same chat: omp gives the new
+   * one the conversation so far. The microphone and Android's call stay up.
+   */
+  private async redial(line: Line, dropped: Link): Promise<void> {
+    if (line.closed || line.link !== dropped) return;
+    dropped.close();
+    line.link = null;
+    line.output = silent;
+    this.phase = "connecting";
+    this.set({ status: "reconnecting" });
+    const limit = window.setTimeout(() => this.finish(line, "The call lost its connection."), REDIAL_MS);
+    for (;;) {
+      try {
+        await this.dial(line);
+        window.clearTimeout(limit);
+        if (!line.closed) this.set({ status: "live" });
+        return;
+      } catch {
+        if (line.closed) return;
+        const failed = line.link as Link | null;
+        failed?.close();
+        line.link = null;
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, REDIAL_GAP_MS));
+      if (line.closed) return;
+    }
   }
 
   private updateActivity(): void {
@@ -257,8 +375,10 @@ export class VoiceCall {
       this.set({ caption: { role: frame.role === "user" ? "user" : "assistant", text: frame.text } });
     } else if (frame.type === "live_end" && this.snapshot.status === "live") {
       // Ask which end this was: the frame of a replaced call looks the same.
-      void line.api.renewCall(line.sessionPath, line.callId!).then((status) => {
-        if (!line.closed && !status.active) this.finish(line, endNotice(status.reason, status.error));
+      const link = line.link;
+      if (!link?.callId) return;
+      void line.api.renewCall(line.sessionPath, link.callId).then((status) => {
+        if (!line.closed && line.link === link && !status.active) this.finish(line, endNotice(status.reason, status.error));
       }, () => undefined);
     }
   }
@@ -267,7 +387,12 @@ export class VoiceCall {
     if (!this.line) return;
     this.set({ muted: !this.snapshot.muted });
     this.applyMute(this.line);
+    void this.line.native?.setMuted({ muted: this.snapshot.muted }).catch(() => undefined);
   };
+
+  setRoute(id: string): void {
+    void this.line?.native?.setRoute({ id }).catch(() => undefined);
+  }
 
   private applyMute(line: Line): void {
     for (const track of line.microphone?.getAudioTracks() ?? []) track.enabled = !this.snapshot.muted;
@@ -280,7 +405,6 @@ export class VoiceCall {
   private finish(line: Line, notice: string | null): void {
     if (line.closed) return;
     line.close();
-    hangUp(line);
     if (this.line !== line) return;
     this.line = null;
     document.removeEventListener("visibilitychange", this.onVisibility);
@@ -297,12 +421,12 @@ export class VoiceCall {
   private onVisibility = (): void => {
     if (document.visibilityState === "visible") {
       // The system drops a screen lock whenever the page is hidden.
-      if (this.line && this.snapshot.status === "live") void this.keepScreenOn(this.line);
+      if (this.line && !this.line.native && this.snapshot.status === "live") void this.keepScreenOn(this.line);
       return;
     }
-    // The Android shell freezes a hidden page, microphone included. A browser
-    // tab keeps talking in the background.
-    if (isNativeShell()) this.leave();
+    // Android freezes a hidden page, microphone included, unless it carries
+    // the call. A browser tab keeps talking in the background.
+    if (isNativeShell() && !this.line?.native) this.leave();
   };
 
   private async keepScreenOn(line: Line): Promise<void> {
@@ -319,24 +443,19 @@ export class VoiceCall {
   }
 }
 
-function hangUp(line: Line): void {
-  if (!line.callId) return;
-  void line.api.endCall(line.sessionPath, line.callId).catch(() => undefined);
-}
-
 /** omp takes one complete offer, so wait briefly for the network candidates. */
 function gathered(peer: RTCPeerConnection): Promise<void> {
   if (peer.iceGatheringState === "complete") return Promise.resolve();
-  return new Promise((resolve) => {
-    const done = () => {
-      window.clearTimeout(timer);
-      peer.removeEventListener("icegatheringstatechange", check);
-      resolve();
-    };
-    const check = () => { if (peer.iceGatheringState === "complete") done(); };
-    const timer = window.setTimeout(done, ICE_GATHER_MS);
-    peer.addEventListener("icegatheringstatechange", check);
-  });
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const done = () => {
+    window.clearTimeout(timer);
+    peer.removeEventListener("icegatheringstatechange", check);
+    resolve();
+  };
+  const check = () => { if (peer.iceGatheringState === "complete") done(); };
+  const timer = window.setTimeout(done, ICE_GATHER_MS);
+  peer.addEventListener("icegatheringstatechange", check);
+  return promise;
 }
 
 export const voiceCall = new VoiceCall();
