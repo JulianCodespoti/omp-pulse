@@ -20,7 +20,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Compaction offers Smolscan and Spotlight where omp does.
 - 34 more omp settings, and newer choices for existing ones.
 - **Settings → Diagnostics → Record how Pulse behaves** (off by default) saves timings, errors, taps and screen movement on your computer, so an agent there can find what went wrong instead of asking you to remember it. It never holds your messages or replies, nothing is sent anywhere else, it stops at 200 MB, and you can delete it there. It replaces the 30-second recording in Performance.
-
 - A chat open on your computer says so when its omp still runs an older Pulse extension: **Activity** in the chat menu asks you to restart it. Fixes in the extension did not reach that chat until then, and nothing told you.
 
 ### Changed
