@@ -671,6 +671,28 @@ test('a touch that was no tap has no say in a later click', async t => {
   assert.deepEqual(done.splice(0), ['allow'], 'a second after a touch that was held too long to be a tap');
 });
 
+// ---- More than one finger, and an iPhone's stretch ----
+
+test('a thumb left on the composer does not keep the chat held once the finger on it has lifted', async t => {
+  const f = await open(t, { streaming: true });
+  const composer = f.w.document.createElement('div');
+  f.w.document.body.append(composer);
+  const block = f.block('e8.0');
+  for (const [first, second] of [['the thumb', 'the finger'], ['the finger', 'the thumb']]) {
+    await f.act(async () => {
+      if (first === 'the finger') touch(f.w, block, 'touchstart', 300);
+      touch(f.w, composer, 'touchstart', 800, 20, first === 'the finger' ? [block] : []);
+      if (second === 'the finger') touch(f.w, block, 'touchstart', 300, 100, [composer]);
+    });
+    assert.equal(f.viewport().isReading(), true, 'under a finger nothing moves');
+    await f.act(async () => touch(f.w, block, 'touchend', 300, 100, [composer]));
+    f.grow('e9.1', 300);
+    await f.layout.frames(2000);
+    assert.ok(f.layout.left <= 1, `${first} came down first: ${f.layout.left} px of the reply are below the screen`);
+    await f.act(async () => touch(f.w, composer, 'touchend', 800));
+  }
+});
+
 // ---- Leaving and coming back -----------------------------------------------
 
 test('a reply drawn afresh the moment the chat is left does not take the place with it', async t => {

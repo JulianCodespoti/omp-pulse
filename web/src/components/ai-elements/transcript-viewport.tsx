@@ -956,7 +956,9 @@ class ViewportEngine {
   };
 
   private readonly onTouchEnd = (event: TouchEvent): void => {
-    if (event.touches.length === 0) this.lift();
+    // Not until every finger is off the screen: with a thumb resting on the composer nothing here heard it lift, and the reply
+    // went on out of sight below.
+    if (!Array.from(event.touches).some(({ target }) => this.scrollRef.current?.contains(target as Node))) this.lift();
   };
 
   private lift(): void {

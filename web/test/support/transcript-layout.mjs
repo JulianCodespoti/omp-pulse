@@ -127,10 +127,11 @@ export function layOut(w, { view = 600, pixels = 1 } = {}) {
   return layout;
 }
 
-/** A touch event the way the browser sends it: to the element the finger came down on. */
-export function touch(w, target, type, y = 0, x = 100) {
+/** A touch event the way the browser sends it: to the element the finger came down on. `others`: fingers on something else. */
+export function touch(w, target, type, y = 0, x = 100, others = []) {
   const event = new w.Event(type, { bubbles: true, cancelable: true });
-  event.touches = type === 'touchend' || type === 'touchcancel' ? [] : [{ clientX: x, clientY: y }];
+  event.touches = [...type === 'touchend' || type === 'touchcancel' ? [] : [{ clientX: x, clientY: y, target }], ...others.map(target => ({ clientX: 0, clientY: 0, target }))];
+  // Where nothing has moved. A test in which something has says what is under the finger by then.
   w.document.elementFromPoint = () => target;
   target.dispatchEvent(event);
 }
