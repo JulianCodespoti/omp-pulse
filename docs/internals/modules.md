@@ -76,7 +76,8 @@ Last verified: 2026-12-22
 | `server/delta.rs` | 1415 | Prefix-delta encoding for the assistant message stream. |
 | `server/device_auth.rs` | 699 | Independent device credentials and one-time enrollment codes. |
 | `server/git_changes.rs` | 1479 | Git working-tree changes of a session's cwd against HEAD, for the phone's Workspace → Changes panel. |
-| `server/http.rs` | 832 | Axum HTTP router: REST API (wire-identical to omp-remote/server.ts), static UI serving, and the /ws endpoint. |
+| `server/http.rs` | 839 | Axum HTTP router: REST API (wire-identical to omp-remote/server.ts), static UI serving, and the /ws endpoint. |
+| `server/http/attachment.rs` | 210 | Documents attached to a message: saved with the conversation's own files so the agent can open them with `local://`, as omp's prompt channel carries only text and images. |
 | `server/http/auth.rs` | 605 | Bearer-token authentication and per-route roles, plus the device pairing, listing and revocation endpoints. |
 | `server/http/bootstrap.rs` | 590 | Single-request client bootstrap, conditional ETag responses, background admin cache warmup, external config watching and WebSocket cache-invalidation pushes over the `__sessions__` channel. |
 | `server/http/control.rs` | 1087 | Session control endpoints: shell, slash commands, compaction, deletion, abort and creation. |
@@ -114,7 +115,7 @@ Last verified: 2026-12-22
 | `server/push/alerts.rs` | 297 | Debounced needs-input and alert notifications, gated per session and kind. |
 | `server/push/inbox.rs` | 692 | The daemon's shared notification inbox: one bounded, durable list of recent notifications with shared read/dismissed state, and the cursor-addressed stream clients resume from. |
 | `server/push/progress.rs` | 250 | Live "a turn is running" events for the native notification stream. |
-| `server/push/turns.rs` | 456 | Per-session turn bookkeeping for the agent-finished notification: the last assistant text, and whether the turn was aborted or failed. |
+| `server/push/turns.rs` | 471 | Per-session turn bookkeeping for the agent-finished notification: the last assistant text, and whether the turn was aborted or failed. |
 | `server/push/webpush.rs` | 712 | Web Push implemented in-house: RFC 8291 payload encryption in RFC 8188 records, VAPID (RFC 8292) authorization and the notification payload. |
 | `server/saved_images.rs` | 510 | Durable copies of remote images a conversation embeds ("Save image"). |
 | `server/saved_images/testkit.rs` | 239 | A hermetic HTTPS upstream for tests: a real TLS server on 127.0.0.1 whose certificate chains to a private test CA. |
@@ -129,7 +130,7 @@ Last verified: 2026-12-22
 | `sessions/index/memo.rs` | 165 | Bound session memo retention independently of scan completeness or roots. |
 | `sessions/index/page.rs` | 1038 | Serving a listing query: catalogue order, cursors, filters, authority projection, page selection and the serialized payload with project summaries. |
 | `sessions/index/scan.rs` | 618 | The full scan behind a refresh: the directory walk, ONE `/proc` ownership sweep, the enrichment of every row and the total-order sort. |
-| `sessions/jsonl.rs` | 453 | Pure synchronous session-file scanning: header parsing, forward/backward history reads, session listing. |
+| `sessions/jsonl.rs` | 488 | Pure synchronous session-file scanning: header parsing, forward/backward history reads, session listing. |
 | `sessions/jsonl/ask_form.rs` | 1828 | Questions out of an `ask` call's `html` form, and the form data an answer to them submits. |
 | `sessions/jsonl/ask_form/svg.rs` | 209 | SVG pictures in an `ask` form, as the typed image blocks a question carries to the phone. |
 | `sessions/jsonl/listing.rs` | 506 | Session listing: walking the sessions root, with a header memo validated by each file's (mtime, length) so a refresh only re-reads changed files. |
@@ -151,7 +152,7 @@ Last verified: 2026-12-22
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1365 | Shared types for the omp-pulse daemon. |
 
-Totals: 142 module files, 84072 lines (test-only files excluded).
+Totals: 143 module files, 84339 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

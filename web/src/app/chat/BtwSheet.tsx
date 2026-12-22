@@ -86,7 +86,7 @@ function TurnView({ turn, sessionPath }: { turn: BtwTurn; sessionPath?: string |
   return (
     <div className="flex flex-col gap-2">
       <p className="self-end rounded-xl bg-surface-2 px-4 py-2.5 text-body text-foreground [overflow-wrap:anywhere]">{label}</p>
-      {turn.answer ? <SessionResources sessionPath={sessionPath}><Markdown isAnimating={running}>{turn.answer}</Markdown></SessionResources> : null}
+      {turn.answer ? <SessionResources sessionPath={sessionPath}><Markdown isAnimating={running} readableTables>{turn.answer}</Markdown></SessionResources> : null}
       {turn.answer && !running ? (
         <Button type="button" variant="ghost" size="sm" className="min-h-11 self-start text-muted-foreground" onClick={() => void copyAnswer()} data-testid="btw-copy-answer">
           <CopyIcon aria-hidden className="size-4" />{prompt ? "Copy prompt" : "Copy answer"}

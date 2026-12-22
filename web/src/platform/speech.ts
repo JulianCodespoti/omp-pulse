@@ -42,6 +42,9 @@ export function speechAvailable(): boolean {
 export function plainSpeech(markdown: string): string {
   return markdown
     .replace(/```[\s\S]*?(```|$)/g, " code block. ")
+    // Rich blocks (domain/rich-blocks.ts): a title is read, the markers are not.
+    .replace(/^\s*(?:[-*+]\s+)?:{3,}[ \t]*(?:[A-Za-z][\w-]*)?[ \t]*(.*)$/gm, (_, title: string) => (title ? `${title}.` : ""))
+    .replace(/^(\s{0,3}>\s*)\[!\w+\]/gm, "$1")
     .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
     .replace(/`([^`]*)`/g, "$1")

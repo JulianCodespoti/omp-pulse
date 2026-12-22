@@ -222,3 +222,38 @@ test('mobile rules use intrinsic flow-safe wrappers with root-scaled type and sc
  assert.deepEqual(widthRule.conditions,bound.conditions);
  for (const {declarations} of rules.filter(r => r !== widthRule)) for (const key of ['text-align','padding','overflow','overflow-x','table-layout','width','position','font-variant-numeric']) assert.equal(key in declarations,false,key);
 });
+
+const figures = '| Step | Time |\n| --- | ---: |\n| Read | 31 ms |\n| Rank | 18 ms |\n| Trim | 12 ms |\n';
+test('a table of figures opens as a chart, keeps the reader’s choice as the reply settles, and Copy still writes the table', async t => {
+ const f = await fixture(t, {text: figures, isStreaming: true}), view = name => `[data-testid="table-view"] [data-value="${name}"]`;
+ assert.ok(f.d.querySelector('[data-testid="table-chart"]'));
+ assert.equal(f.d.querySelectorAll('[data-testid="chart-bar"]').length, 3);
+ assert.equal(f.d.querySelector(scroll).hidden, true);
+ await f.click(view('table'));
+ assert.equal(f.d.querySelector('[data-testid="table-chart"]'), null); assertTableScroll(f.d.querySelector(scroll));
+ await f.render({text: figures + '\nDone.', isStreaming: false});
+ assert.equal(f.d.querySelector('[data-testid="table-chart"]'), null, 'settling does not undo the choice');
+ await f.click(view('chart'));
+ await f.click('[data-testid="table-copy"]');
+ assert.equal(f.writes.at(-1), 'Step\tTime\nRead\t31 ms\nRank\t18 ms\nTrim\t12 ms');
+});
+
+test('a chart that would hide a column waits behind the table', async t => {
+ const f = await fixture(t, {text: figures.replaceAll(' ms |', ' ms | note |').replace('Time |', 'Time | Why |').replace('---: |', '---: | --- |')});
+ assert.equal(f.d.querySelector('[data-testid="table-chart"]'), null);
+ assert.equal(f.d.querySelector(scroll).hidden, false);
+ await f.click('[data-testid="table-view"] [data-value="chart"]');
+ assert.ok(f.d.querySelector('[data-testid="table-chart"]'));
+});
+
+test('rich blocks draw in a reply, with Markdown inside them, and never in what the user typed', async t => {
+ const text = 'Done.\n\n:::warning Before shipping\nRun `npm test` **first**.\n:::\n\n:::tab One\nalpha\n:::\n:::tab Two\nbeta\n:::';
+ const f = await fixture(t, {text}), note = f.d.querySelector('[data-rich="warning"]');
+ assert.equal(note.querySelector('code').textContent, 'npm test');
+ assert.equal(f.d.querySelector('[role=tabpanel]').textContent.trim(), 'alpha');
+ await f.click('[role=tab]:nth-of-type(2)');
+ assert.equal(f.d.querySelector('[role=tabpanel]').textContent.trim(), 'beta');
+ assert.doesNotMatch(f.d.querySelector('main').textContent, /:::/);
+ await f.render({text, role: 'user', id: 'mine'});
+ assert.equal(f.d.querySelector('[data-rich]'), null);
+});

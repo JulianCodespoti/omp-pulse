@@ -2619,7 +2619,7 @@ export const ChatScreen = memo(function ChatScreen({
       setBtwSeed({ question: route.question });
       return;
     }
-    if (route.kind === "invalid-goal") throw new Error(route.message);
+    if (route.kind === "invalid-goal" || route.kind === "terminal-only") throw new Error(route.message);
     if (route.kind === "goal-op") {
       if (route.op !== "show") {
         await controller.runGoal(route.op);

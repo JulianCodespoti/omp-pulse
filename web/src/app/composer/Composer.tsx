@@ -81,6 +81,7 @@ import { AttachmentStrip } from "./AttachmentStrip";
 import { AgentReferenceRows } from "./AgentReferenceRows";
 import { DictationBar } from "./DictationBar";
 import { DictationNotice } from "./DictationNotice";
+import { isPdfFile, isTextAttachableFile, pdfProblem, readTextFiles, UNSUPPORTED_FILE_COPY } from "./file-intake";
 import { imagesTooLargeToSend, intakeFiles, MAX_IMAGES, PAYLOAD_TOO_LARGE_COPY } from "./image-intake";
 import {
   hasCommandToken,
@@ -209,41 +210,8 @@ export interface ComposerProps {
 type InsertVoice = (words: string, quality: TranscriptQuality, prefix?: string) => void;
 const dictationTargets = new Map<string, InsertVoice>();
 
-const MAX_TEXT_FILE_BYTES = 256 * 1024;
-const TEXT_FILE_EXTS = new Set([
-  "txt", "md", "markdown", "log", "json", "jsonl", "yaml", "yml", "toml",
-  "csv", "tsv", "xml", "html", "htm", "css", "scss", "js", "mjs", "cjs",
-  "jsx", "ts", "mts", "tsx", "py", "rs", "go", "java", "kt", "kts", "c",
-  "h", "cc", "cpp", "hpp", "sh", "bash", "zsh", "fish", "sql", "diff",
-  "patch", "ini", "conf", "cfg", "env", "dockerfile", "makefile", "gradle",
-]);
-
-function isTextAttachableFile(file: File): boolean {
-  const mime = (file.type || "").toLowerCase();
-  if (
-    mime.startsWith("text/") ||
-    mime === "application/json" ||
-    mime === "application/xml" ||
-    mime === "application/javascript" ||
-    mime === "application/x-sh" ||
-    mime === "application/x-yaml"
-  ) {
-    return true;
-  }
-  const dot = file.name.lastIndexOf(".");
-  if (dot > 0 && dot < file.name.length - 1) {
-    const ext = file.name.slice(dot + 1).toLowerCase();
-    return TEXT_FILE_EXTS.has(ext);
-  }
-  return false;
-}
-
-function formatAttachedTextBlock(name: string, content: string): string {
-  const dot = name.lastIndexOf(".");
-  const ext = dot > 0 ? name.slice(dot + 1).toLowerCase().replace(/[^a-z0-9]/g, "") : "";
-  const fence = content.includes("```") ? "~~~~" : "```";
-  return `${fence}${ext} ${name}\n${content.replace(/\r\n/g, "\n").trimEnd()}\n${fence}`;
-}
+/** `upload`: a PDF on its way to the computer; without it, a photo being decoded. */
+type PendingFile = { id: number; name: string; upload?: AbortController };
 
 export function Composer({
   draftActionsRef,
@@ -342,7 +310,11 @@ export function Composer({
     cleanupPending,
     error: storedInlineError,
   } = attachmentState;
-  const intakePending = attachmentState.pending > 0;
+  // One placeholder tile per file at once: decoding a batch of photos took
+  // seconds with nothing on screen but a spinner on Send.
+  const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
+  const uploading = pendingFiles.some((file) => file.upload);
+  const intakePending = attachmentState.pending > 0 || uploading;
   const credentialNamespace = getDraftNamespace();
   const device = useDeviceContext(credentialNamespace, sessionPath, visibleText, !!agent || sendPending || cleanupPending);
   const inlineError = imagesTooLargeToSend(images) ? PAYLOAD_TOO_LARGE_COPY : storedInlineError;
@@ -369,6 +341,7 @@ export function Composer({
 
   const fileRef = useRef<HTMLInputElement | null>(null);
   const cameraRef = useRef<HTMLInputElement | null>(null);
+  const documentRef = useRef<HTMLInputElement | null>(null);
   const prewarmLastRef = useRef(new Map<string, number>());
   const [slashDismissed, setSlashDismissed] = useState(false);
   const handleSlashClose = useCallback(() => setSlashDismissed(true), []);
@@ -837,43 +810,58 @@ export function Composer({
     setCaret(node.selectionStart === node.selectionEnd ? node.selectionStart : null);
   }, []);
 
-  // One placeholder tile per file at once: decoding a batch of photos took
-  // seconds with nothing on screen but a spinner on Send.
-  const [pendingFiles, setPendingFiles] = useState<{ id: number; name: string }[]>([]);
   const cancelledTileIds = useRef<Set<number>>(new Set());
   const nextPhotoId = useRef(0);
+  /** Save a PDF with the conversation and put a reference to it in the draft. */
+  const addDocument = useCallback(async (file: File) => {
+    const owner = getAttachmentOwner();
+    if (!sessionPath?.endsWith(".jsonl")) {
+      owner.setError("Send a first message, then attach the PDF.");
+      return;
+    }
+    const problem = pdfProblem(file);
+    if (problem) {
+      owner.setError(problem);
+      return;
+    }
+    const upload = new AbortController();
+    const namespace = getDraftNamespace();
+    const tile: PendingFile = { id: nextPhotoId.current++, name: file.name, upload };
+    setPendingFiles((pending) => [...pending, tile]);
+    try {
+      const reference = await new DaemonApi(readPairingToken() ?? "").attachDocument(sessionPath, file, upload.signal);
+      if (upload.signal.aborted) return;
+      // The chat was left while the file uploaded: the reference joins its saved draft.
+      if (!mountedRef.current || sessionPathRef.current !== sessionPath) {
+        await getAttachmentDraft(namespace, sessionPath).restoreContent([{ text: reference.text, images: [] }],
+          (text, id, references) => restoreSavedDraft(sessionPath, text, namespace, id, references));
+        return;
+      }
+      const refused = addReference(sessionPath, { excerpt: "file", selection: reference.text, identity: `file:${reference.text}`, ...reference });
+      if (refused) owner.setError(refused);
+    } catch (error) {
+      if (!upload.signal.aborted) owner.setError(`Couldn’t attach ${file.name}. ${humanizeDaemonError(error)}`);
+    } finally {
+      setPendingFiles((pending) => pending.filter((item) => item.id !== tile.id));
+    }
+  }, [addReference, getAttachmentOwner, sessionPath]);
   const addFiles = useCallback(async (fileList: FileList | File[]) => {
     const owner = getAttachmentOwner();
     const allFiles = Array.from(fileList);
     const imageFiles: File[] = [];
     const textFiles: File[] = [];
+    const documents: File[] = [];
     const unsupported: File[] = [];
 
     for (const file of allFiles) {
       if (file.type.startsWith("image/")) imageFiles.push(file);
+      else if (isPdfFile(file)) documents.push(file);
       else if (isTextAttachableFile(file)) textFiles.push(file);
       else unsupported.push(file);
     }
 
     if (textFiles.length > 0) {
-      const blocks: string[] = [];
-      const names: string[] = [];
-      const skipped: string[] = [];
-      for (const file of textFiles) {
-        if (file.size > MAX_TEXT_FILE_BYTES) {
-          skipped.push(`${file.name} is over 256 KB`);
-          continue;
-        }
-        try {
-          const content = await file.text();
-          if (content.trim()) {
-            blocks.push(formatAttachedTextBlock(file.name || "file.txt", content));
-            names.push(file.name || "file.txt");
-          }
-        } catch {
-          skipped.push(`could not read ${file.name}`);
-        }
-      }
+      const { blocks, names, skipped } = await readTextFiles(textFiles);
       if (blocks.length > 0) {
         const current = textRef.current;
         const sep = current.trim().length > 0 ? "\n\n" : "";
@@ -888,10 +876,11 @@ export function Composer({
       }
     }
 
-    if (unsupported.length > 0 && imageFiles.length === 0 && textFiles.length === 0) {
-      showToast("Only images and text files can be attached.", "warn");
+    if (unsupported.length > 0 && unsupported.length === allFiles.length) {
+      showToast(UNSUPPORTED_FILE_COPY, "warn");
       return;
     }
+    await Promise.all(documents.map(addDocument));
 
     if (imageFiles.length === 0) return;
 
@@ -917,7 +906,7 @@ export function Composer({
     const firstFailure = failures[0];
     if (firstFailure) owner.setError(failures.length === 1 ? firstFailure :
       `${failures.length} of ${imageFiles.length} photos couldn’t be added. ${firstFailure}`);
-  }, [getAttachmentOwner, setVisibleDraftText]);
+  }, [addDocument, getAttachmentOwner, setVisibleDraftText]);
 
   // Consume content shared into the Android app via ACTION_SEND / ACTION_SEND_MULTIPLE.
   useEffect(() => {
@@ -964,12 +953,12 @@ export function Composer({
       for (const item of items) {
         if (item.kind === "file") {
           const f = item.getAsFile();
-          if (f && (f.type.startsWith("image/") || isTextAttachableFile(f))) files.push(f);
+          if (f && (f.type.startsWith("image/") || isPdfFile(f) || isTextAttachableFile(f))) files.push(f);
           else if (f) foreignFile = true;
         }
       }
-      // A pasted PDF or archive used to vanish without a word; say what is accepted.
-      if (foreignFile && files.length === 0) showToast("Only images and text files can be attached.", "warn");
+      // A pasted archive used to vanish without a word; say what is accepted.
+      if (foreignFile && files.length === 0) showToast(UNSUPPORTED_FILE_COPY, "warn");
       if (files.length > 0) {
         // Attaching the image must not eat the text. Copying a passage and a
         // screenshot together is one clipboard event, and preventDefault used
@@ -1070,7 +1059,7 @@ export function Composer({
   // While a turn runs a plain send carries the remembered Steer/Queue mode;
   // `interrupt` comes only from the long-press sheet and is never remembered.
   const handleSend = useCallback(async (interrupt = false) => {
-    if (!sendAllowed || composingNow.current || dictating) return;
+    if (!sendAllowed || composingNow.current || dictating || uploading) return;
     const focusedEditor = getEditor();
     const restoreFocus = focusedEditor !== null && document.activeElement === focusedEditor;
     const attachmentDraft = getAttachmentOwner();
@@ -1142,7 +1131,7 @@ export function Composer({
         focusedEditor.focus({ preventScroll: true });
       }
     }
-  }, [busy, canQueue, currentProjection, device.snapshot, device.clear, dictating, discardDictationRetry, getAttachmentOwner, getEditor, onSend, sendAllowed, sendMode, setInlineError]);
+  }, [busy, canQueue, currentProjection, device.snapshot, device.clear, dictating, discardDictationRetry, getAttachmentOwner, getEditor, onSend, sendAllowed, sendMode, setInlineError, uploading]);
 
   const handlePromptSubmit = useCallback(
     async (e: React.FormEvent) => {
@@ -1594,6 +1583,14 @@ export function Composer({
           type="file"
         />
         <input
+          // No `accept`: Android greys out source files it has no type for.
+          multiple
+          onChange={handleFileChange}
+          ref={documentRef}
+          className="hidden"
+          type="file"
+        />
+        <input
           accept="image/*"
           capture="environment"
           onChange={handleFileChange}
@@ -1666,7 +1663,9 @@ export function Composer({
                 pendingFiles={pendingFiles}
                 onAnnotate={agent ? undefined : (idx) => setAnnotatingIndex(idx)}
                 onCancelPending={(id) => {
-                  cancelledTileIds.current.add(id);
+                  const upload = pendingFiles.find((item) => item.id === id)?.upload;
+                  if (upload) upload.abort();
+                  else cancelledTileIds.current.add(id);
                   setPendingFiles((pending) => pending.filter((item) => item.id !== id));
                 }}
                 onRemove={handleRemoveImage}
@@ -1701,7 +1700,7 @@ export function Composer({
           <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-end p-1">
             {!dictating ? (
               <ComposerPlusMenu
-                images={{ disabled: !!agent, onAdd: () => fileRef.current?.click(), onTake: () => cameraRef.current?.click() }}
+                images={{ disabled: !!agent, onAdd: () => fileRef.current?.click(), onTake: () => cameraRef.current?.click(), onAddFile: () => documentRef.current?.click() }}
                 onHistory={() => setHistoryOpen(true)}
                 onDeviceContext={device.edit}
                 onInsertSkill={agent ? undefined : openSkillPicker}
@@ -1841,7 +1840,7 @@ export function Composer({
                     directorMode && !sendDisabled && "dot-send-btn",
                   )}
                   size={action.label === "Send" ? "icon" : "sm"}
-                  aria-label={intakePending ? "Preparing images" : cleanupPending ? "Retry saved draft cleanup" : action.label}
+                  aria-label={uploading ? "Adding file" : intakePending ? "Preparing images" : cleanupPending ? "Retry saved draft cleanup" : action.label}
                   aria-busy={intakePending || sendPending}
                   data-testid="composer-send-btn"
                   ref={sendRef}

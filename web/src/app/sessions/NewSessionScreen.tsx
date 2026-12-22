@@ -3,11 +3,13 @@ import {
   ArrowUpIcon,
   CheckIcon,
   ChevronRightIcon,
+  FileTextIcon,
   FolderGit2Icon,
   FolderIcon,
   FolderOpenIcon,
   MenuIcon,
   SearchIcon,
+  XIcon,
 } from "lucide-react";
 import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type KeyboardEvent, type ReactNode } from "react";
 
@@ -20,7 +22,7 @@ import { haptic } from "../../platform/haptic";
 import { projectName, recentProjects, type RecentProject } from "../../domain/recent-projects";
 import type { OmpSessionSummary } from "../../domain/protocol";
 import { insertSkill } from "../../domain/skill-insertion";
-import { leadsWithCommand, slashCommandName } from "../../domain/composer-route";
+import { leadsWithCommand, routeComposerText, slashCommandName } from "../../domain/composer-route";
 import type { BrowseResult } from "../../runtime/api-types";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { DaemonApi, startSession, StartSessionError } from "../../runtime/rpc-client";
@@ -45,6 +47,7 @@ import { saveVoiceRecovery, VoiceRecovery } from "../composer/VoiceRecovery";
 import { getDraftNamespace, restoredDraftText } from "../composer/use-draft";
 import { VoiceButton } from "../composer/VoiceButton";
 import { useDictation } from "../composer/use-dictation";
+import { isPdfFile, isTextAttachableFile, pdfProblem, readTextFiles } from "../composer/file-intake";
 import { intakeFiles, MAX_IMAGES } from "../composer/image-intake";
 import { activeTime, relativeTime, sessionTitle } from "../session-format";
 import { sessionStatus } from "../session-status";
@@ -411,6 +414,9 @@ export function ProjectSheet({
 const DRAFT_COMMAND_LIVE = { agentWorking: false };
 const NO_COMMANDS: OmpCommand[] = [];
 const OMIT_DRAFT_PICKERS: readonly OmpCommand["picker"][] = ["agents", "export", "new-session", "timeline"];
+// A PDF cannot be saved before the conversation it belongs to exists. Until
+// then it waits here, so a visit to another screen does not drop it.
+let heldDocuments: { namespace: string; files: readonly File[] } = { namespace: "", files: [] };
 const TRANSCRIPT_COMMANDS = ["compact", "snapcompact", "shake", "branch", "fork", "next"];
 
 type DraftPicker = "commands" | "skills";
@@ -462,13 +468,17 @@ export function NewSessionScreen({
   textRef.current = text;
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const images = attachmentState.images;
-  const intakePending = attachmentState.loading || attachmentState.pending > 0;
+  const [readingFiles, setReadingFiles] = useState(false);
+  const intakePending = attachmentState.loading || attachmentState.pending > 0 || readingFiles;
   const sending = attachmentState.sending;
   const attachError = attachmentState.error;
   const [error, setError] = useState<unknown>(null);
   const [projectOpen, setProjectOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const documentRef = useRef<HTMLInputElement>(null);
+  const [documents, setDocuments] = useState<readonly File[]>(() => heldDocuments.namespace === draft.namespace ? heldDocuments.files : []);
+  useEffect(() => { heldDocuments = { namespace: draft.namespace, files: documents }; }, [documents, draft.namespace]);
   const cameraRef = useRef<HTMLInputElement>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [picker, setPicker] = useState<DraftPicker | null>(null);
@@ -626,7 +636,9 @@ export function NewSessionScreen({
 
   const prompt = text.trim();
   const needsConversation = slashCommandName(prompt) === "next";
-  const canSend = project !== null && attachmentState.restored && !sending && !transferredSessionPath && !dictating && !intakePending && !needsConversation && !device.conflict && (prompt.length > 0 || images.length > 0);
+  const route = routeComposerText(prompt, projectCommands, images.length > 0);
+  const terminalOnly = route.kind === "terminal-only" ? route.message : null;
+  const canSend = project !== null && attachmentState.restored && !sending && !transferredSessionPath && !dictating && !intakePending && !needsConversation && !terminalOnly && !device.conflict && (prompt.length > 0 || images.length > 0 || documents.length > 0);
 
   const start = async (empty: boolean, selection?: CommandSelection) => {
     if (project === null || !attachmentState.restored || pending.current || intakePending || dictating) return;
@@ -667,7 +679,10 @@ export function NewSessionScreen({
           draft.update({ createdSessionPath: null });
         }
       } else {
-        if (!empty) device.clear();
+        if (!empty) {
+          device.clear();
+          heldDocuments = { namespace: draft.namespace, files: [] };
+        }
         draft.markTransferred(submitted.revision, path);
         const committed = lease.commit();
         // commit's lifetime promise survives failed cleanup. Await this attempt
@@ -688,6 +703,7 @@ export function NewSessionScreen({
         model: selected ? { provider: selected.model.provider, id: selected.model.id, speed } : undefined,
         thinkingLevel: selected?.thinkingLevel || undefined,
         prompt: empty || selection ? "" : withDeviceContext(message, device.snapshot),
+        documents: empty ? [] : documents,
         attachments: (empty ? [] : lease.images).map(({ data, mimeType }) => ({ data, mimeType })),
       });
       if (result.receipt && draft.namespace === getDraftNamespace()) recordPromptHistory(message, draft.namespace);
@@ -741,7 +757,19 @@ export function NewSessionScreen({
     const files = event.target.files ? Array.from(event.target.files) : [];
     event.target.value = "";
     if (!files.length || pending.current) return;
-    await attachments.addFiles(files, intakeFiles, MAX_IMAGES);
+    const pdfs = files.filter(isPdfFile);
+    const texts = files.filter((file) => !isPdfFile(file) && !file.type.startsWith("image/") && isTextAttachableFile(file));
+    const photos = files.filter((file) => !pdfs.includes(file) && !texts.includes(file));
+    const problem = pdfs.map(pdfProblem).find((reason) => reason !== null);
+    setDocuments((current) => [...current, ...pdfs.filter((file) => pdfProblem(file) === null)]);
+    if (texts.length) {
+      setReadingFiles(true);
+      const { blocks, skipped } = await readTextFiles(texts).finally(() => setReadingFiles(false));
+      if (blocks.length) setText([draft.getSnapshot().value.text.trimEnd(), ...blocks].filter(Boolean).join("\n\n"));
+      if (skipped.length) attachments.setError(`Could not attach ${skipped.join("; ")}.`);
+    }
+    if (photos.length) await attachments.addFiles(photos, intakeFiles, MAX_IMAGES);
+    if (problem) attachments.setError(problem);
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -811,7 +839,7 @@ export function NewSessionScreen({
             would move it (and the keyboard layout) when the link drops. */}
         <LinkBanner className="w-full shrink-0 text-left" onRetry={() => void controller.loadSessions().catch(() => undefined)} />
         <h1 className="max-w-[16ch] text-balance text-large-title font-semibold text-foreground">What should we work on?</h1>
-        {prompt === "" && images.length === 0 && liveFleet.length > 0 ? (
+        {prompt === "" && images.length === 0 && documents.length === 0 && liveFleet.length > 0 ? (
           <RowGroup inset testId="home-live-fleet" className="w-full max-w-sm text-left">
             {liveFleet.map((session) => {
               const needs = sessionStatus(session) === "needs-you";
@@ -835,7 +863,7 @@ export function NewSessionScreen({
         ) : null}
         {/* Typing replaces the starting points, as in ChatGPT; a chip never
             has to merge with a draft. When live agents are running, keep focus on them. */}
-        {!dictating && prompt === "" && images.length === 0 && (liveFleet.length === 0 || continueChat) ? (
+        {!dictating && prompt === "" && images.length === 0 && documents.length === 0 && (liveFleet.length === 0 || continueChat) ? (
           <div className="flex flex-wrap justify-center gap-2" role="group" aria-label="Suggestions">
             {continueChat ? (
               <button
@@ -874,10 +902,11 @@ export function NewSessionScreen({
           <VoiceRecovery path={NEW_SESSION_DRAFT_PATH} namespace={draft.namespace} reason={voiceReview} onDismiss={() => setVoiceReview(null)}
             onInsert={words => setText(restoredDraftText(words, draft.getSnapshot().value.text))} />
         ) : null}
-        {needsConversation || error || attachError || draftState.error || transferredSessionPath || dictationNotice ? (
+        {needsConversation || terminalOnly || error || attachError || draftState.error || transferredSessionPath || dictationNotice ? (
           // Opaque page fill behind the tinted notices: the hint may sit under them.
           <div className="absolute inset-x-3 bottom-full z-raised space-y-2 bg-background pb-2">
             {needsConversation ? <Notice tone="warning">Open a conversation to ask /next.</Notice> : null}
+            {terminalOnly ? <Notice tone="warning" testId="new-session-terminal-only">{terminalOnly}</Notice> : null}
             {error ? (
               <Notice
                 tone="danger"
@@ -973,6 +1002,23 @@ export function NewSessionScreen({
               <AttachmentStrip images={images} onRemove={(index) => attachments.removeImage(index)} max={MAX_IMAGES} />
             </div>
           ) : null}
+          {documents.length > 0 ? (
+            <ul aria-label="Attached files" className="flex max-h-24 flex-col gap-1 overflow-y-auto px-3 pt-3">
+              {documents.map((file, index) => (
+                <li key={`${index}-${file.name}`} data-testid="new-session-document" className="flex h-11 min-w-0 shrink-0 items-center gap-2 rounded-xl bg-surface-2 pl-3 text-ui">
+                  <FileTextIcon aria-hidden className="size-4 shrink-0 text-primary-text" />
+                  <span className="min-w-0 flex-1 truncate">{file.name}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${file.name}`}
+                    disabled={sending}
+                    className="flex size-11 shrink-0 items-center justify-center rounded-r-lg text-muted-foreground active:bg-surface-3 focus-visible:outline-2 focus-visible:outline-ring"
+                    onClick={() => setDocuments((current) => current.filter((_, at) => at !== index))}
+                  ><XIcon aria-hidden className="size-5" /></button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-end p-1">
             {!dictating ? (
               <ComposerPlusMenu
@@ -981,6 +1027,7 @@ export function NewSessionScreen({
                   disabled: !attachmentState.restored || images.length >= MAX_IMAGES || intakePending,
                   onAdd: () => fileRef.current?.click(),
                   onTake: () => cameraRef.current?.click(),
+                  onAddFile: () => documentRef.current?.click(),
                 }}
                 onHistory={() => setHistoryOpen(true)}
                 onDeviceContext={device.edit}
@@ -1032,6 +1079,7 @@ export function NewSessionScreen({
       </div>
 
       <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={(event) => void addFiles(event)} />
+      <input ref={documentRef} type="file" multiple className="hidden" onChange={(event) => void addFiles(event)} />
       <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(event) => void addFiles(event)} />
       {device.sheet}
       <HistorySheet open={historyOpen} onOpenChange={setHistoryOpen} api={api} sessionPath={null} prepareInsert={prepareHistoryInsert} />

@@ -21,6 +21,11 @@ import { MagicKeywordText, useMagicKeywordSource } from "@/app/parts/MagicKeywor
 import { isSessionResource, PageLinkButton, SessionResourceLink, usePageOpener } from "@/app/parts/SessionResources";
 import { pageLinkFromHref, pageLinkFromText } from "@/domain/page-link";
 import { isSvgFence, SvgFence } from "@/app/parts/SvgFence";
+import { Segmented } from "@/app/ui/Segmented";
+import { parseRichBlocks, RICH_HINT_RE } from "@/domain/rich-blocks";
+import { MAX_ROWS, planTableChart, type TableChart as TableChartPlan } from "@/domain/table-chart";
+import { RichBlocks } from "./rich-blocks";
+import { TableChart } from "./table-chart";
 import type { CodeHighlighterPlugin as CodePlugin } from "@streamdown/code";
 import type * as MathModule from "./math-plugin";
 import type { Element as HastElement, Root, RootContent } from "hast";
@@ -257,20 +262,31 @@ function TableCopy({ scroller, disabled }: { scroller: React.RefObject<HTMLDivEl
 // chain prevents its intrinsic width from widening the message or page.
 // The header strip sits OUTSIDE the scroll region: the region must keep no
 // control inside it, and the strip must not scroll away with a wide table.
-function TableWrapper(props: {
+//
+// An assistant table of figures also draws as bars. The chart opens first only
+// when it shows every cell; otherwise the table does, one tap from the chart.
+// The table stays mounted underneath: Copy reads its cells either way.
+function TableWrapper({ children, node, charts = false, ...rest }: {
   children?: React.ReactNode;
+  node?: HastElement;
+  charts?: boolean;
   [key: string]: unknown;
 }): React.ReactNode {
-  const { children, node: _node, ...rest } = props;
   const scroller = React.useRef<HTMLDivElement>(null);
   const streaming = React.useContext(TableStreaming);
+  const chart = React.useMemo(() => (charts && node ? chartFor(node) : null), [charts, node]);
+  const [chosen, setChosen] = React.useState<"chart" | "table" | null>(null);
+  const view = chart ? chosen ?? (chart.complete ? "chart" : "table") : "table";
   return (
     <div className="my-3 w-full min-w-0 max-w-full overflow-hidden rounded-[var(--radius-lg)] border border-hairline bg-surface-1">
-      <div className="flex h-9 items-center justify-between border-b border-hairline px-3 text-meta text-muted-foreground">
-        <span>Table</span>
+      <div className={cn("flex items-center justify-between border-b border-hairline px-3 text-meta text-muted-foreground", chart ? "h-12" : "h-9")}>
+        {chart ? (
+          <Segmented aria-label="Show as" testId="table-view" size="compact" options={TABLE_VIEWS} value={view} onChange={setChosen} className="-ml-1.5 w-36" />
+        ) : <span>Table</span>}
         <TableCopy scroller={scroller} disabled={streaming} />
       </div>
-      <div ref={scroller} role="region" aria-label="Table" tabIndex={0} className="markdown-table-scroll edge-fade-x w-full min-w-0 max-w-full overflow-x-auto [scrollbar-width:thin] touch-auto [overscroll-behavior-x:contain] focus-visible:outline-2 focus-visible:outline-ring">
+      {chart && view === "chart" ? <TableChart chart={chart} /> : null}
+      <div ref={scroller} hidden={view === "chart"} role="region" aria-label="Table" tabIndex={0} className="markdown-table-scroll edge-fade-x w-full min-w-0 max-w-full overflow-x-auto [scrollbar-width:thin] touch-auto [overscroll-behavior-x:contain] focus-visible:outline-2 focus-visible:outline-ring">
         <table
           className="w-max min-w-full border-collapse text-ui"
           {...(rest as Record<string, unknown>)}
@@ -282,6 +298,34 @@ function TableWrapper(props: {
   );
 }
 TableWrapper.displayName = "TableWrapper";
+
+const TABLE_VIEWS = [{ value: "chart", label: "Chart" }, { value: "table", label: "Table" }] as const;
+
+function AssistantTable(props: React.ComponentProps<typeof TableWrapper>): React.ReactNode {
+  return <TableWrapper {...props} charts />;
+}
+
+function hastText(node: RootContent | Root): string {
+  if (node.type === "text") return node.value;
+  return "children" in node ? node.children.map(hastText).join("") : "";
+}
+
+/** The chart for a rendered table. A link or picture in a cell exists only in the table, so that chart never stands in for it. */
+function chartFor(table: HastElement): TableChartPlan | null {
+  const rows: string[][] = [];
+  let rich = false;
+  const visit = (node: RootContent) => {
+    // One row past the limit is enough to know: a long live table is not read again per chunk.
+    if (node.type !== "element" || rows.length > MAX_ROWS + 1) return;
+    if (node.tagName === "a" || node.tagName === "img") rich = true;
+    if (node.tagName === "tr") rows.push(node.children.flatMap((cell) => (cell.type === "element" ? [hastText(cell).replace(/\s+/g, " ").trim()] : [])));
+    node.children.forEach(visit);
+  };
+  table.children.forEach(visit);
+  const [header, ...body] = rows;
+  const chart = header ? planTableChart(header, body) : null;
+  return chart && rich ? { ...chart, complete: false } : chart;
+}
 // Wide bash lines need a horizontal scroll cue, and an earlier pass
 // added a `pre` component override that wrapped the block in a scroll box with
 // a fade. That override REPLACED streamdown's own <pre>, which is where shiki
@@ -452,7 +496,7 @@ function makePathChipComponents(onOpenPath?: (path: string) => void, readableTab
     h2: chipWrapper("h2", onOpenPath),
     h3: chipWrapper("h3", onOpenPath),
     h4: chipWrapper("h4", onOpenPath),
-    table: TableWrapper,
+    table: readableTables ? AssistantTable : TableWrapper,
     a: LinkWrapper,
     img: MarkdownImage,
   };
@@ -1078,6 +1122,13 @@ async function buildHeavyMarkdown() {
       const math = hasMath ? mathPlugin : null;
       return code || math ? { ...(code ? { code } : {}), ...(math ? { math: math.math } : {}) } : undefined;
     }, [hasFencedCode, codePlugin, hasMath, mathPlugin]);
+    // Blocks split the reply into several documents, which cannot share one
+    // reveal queue; a reply without any stays one document.
+    const rich = React.useMemo(
+      () => (readableTables && RICH_HINT_RE.test(source) ? parseRichBlocks(source, isAnimating) : null),
+      [readableTables, source, isAnimating],
+    );
+    const hasBlocks = rich?.some((segment) => segment.kind !== "markdown");
     // Keep fenced code in the plain renderer until its syntax plugin arrives;
     // streaming responses can reveal an opening fence after prose has rendered.
     if (hasFencedCode && !codePlugin) {
@@ -1087,35 +1138,40 @@ async function buildHeavyMarkdown() {
         </PlainFallback>
       );
     }
+    const renderMarkdown = (text: string, tail: boolean) => (
+      <Streamdown
+        // Streamdown 2.6's memo comparison omits the parser/BlockComponent
+        // props. Changing modes must invalidate it even for identical text.
+        key={progressive ? "progressive" : "default"}
+        BlockComponent={progressive ? ProgressiveBlock : undefined}
+        parseMarkdownIntoBlocksFn={progressive ? parseGroups : undefined}
+        // Settled fences must parse exactly: incomplete-text repair can add
+        // stray delimiters after valid four-backtick examples. Keep the
+        // renderer's existing inline-repair behavior while text is streaming.
+        parseIncompleteMarkdown={hasFencedCode && !isAnimating ? false : undefined}
+        className={className}
+        components={components}
+        rehypePlugins={rehypePlugins}
+        remarkPlugins={IMAGE_HINT_RE.test(text) ? withImageRemarkPlugins() : undefined}
+        isAnimating={isAnimating}
+        animated={animated}
+        caret={tail && isAnimating && (streaming === "caret" || streaming === "smooth") ? "block" : undefined}
+        controls={CONTROLS}
+        plugins={pluginOptions}
+      >
+        {text}
+      </Streamdown>
+    );
     return (
       <TableStreaming.Provider value={!!isAnimating}>
         <RevealContext.Provider
           // Eager presentation changes scheduling only. Flipping parser/key mode
           // here would remount visible code and lose focus/Copy state on replay.
-          value={progressive && children.length > 32000 && !isAnimating && !eager ? schedule : null}
+          value={progressive && !hasBlocks && children.length > 32000 && !isAnimating && !eager ? schedule : null}
         >
-          <Streamdown
-            // Streamdown 2.6's memo comparison omits the parser/BlockComponent
-            // props. Changing modes must invalidate it even for identical text.
-            key={progressive ? "progressive" : "default"}
-            BlockComponent={progressive ? ProgressiveBlock : undefined}
-            parseMarkdownIntoBlocksFn={progressive ? parseGroups : undefined}
-            // Settled fences must parse exactly: incomplete-text repair can add
-            // stray delimiters after valid four-backtick examples. Keep the
-            // renderer's existing inline-repair behavior while text is streaming.
-            parseIncompleteMarkdown={hasFencedCode && !isAnimating ? false : undefined}
-            className={className}
-            components={components}
-            rehypePlugins={rehypePlugins}
-            remarkPlugins={IMAGE_HINT_RE.test(source) ? withImageRemarkPlugins() : undefined}
-            isAnimating={isAnimating}
-            animated={animated}
-            caret={isAnimating && (streaming === "caret" || streaming === "smooth") ? "block" : undefined}
-            controls={CONTROLS}
-            plugins={pluginOptions}
-          >
-            {source}
-          </Streamdown>
+          {rich && hasBlocks ? (
+            <RichBlocks segments={rich} live={!!isAnimating} render={renderMarkdown} />
+          ) : renderMarkdown(source, true)}
         </RevealContext.Provider>
         {fence ? <PlainCodeBlock code={fence.code} language={fenceLanguage(fence.info)} live /> : null}
       </TableStreaming.Provider>

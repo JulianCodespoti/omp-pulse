@@ -104,6 +104,7 @@ export type ComposerRoute =
   | { kind: "goal"; objective: string }
   | { kind: "goal-op"; op: GoalRouteOp }
   | { kind: "invalid-goal"; message: string }
+  | { kind: "terminal-only"; message: string }
   | { kind: "shell"; command: string; excludeFromContext: boolean };
 
 /** `/goal` words that act on the current goal instead of naming a new one. */
@@ -149,6 +150,14 @@ export function findCatalogueCommand<T extends CatalogueCommand>(
   return commands?.find(command => command.source !== "prompt" && matches(command))
     ?? commands?.find(matches);
 }
+
+/**
+ * omp 19.8.9 builtins that exist only in its terminal. omp never lists them to
+ * Pulse and treats one sent as a message as ordinary text: `/pause` started a
+ * turn instead of pausing. Those with a screen here are TUI_ONLY_COMMANDS
+ * (app/commands/command-registry.ts), not in this list.
+ */
+const TERMINAL_ONLY = /^(?:branch|cleanse|collab|copy|debug|delete|exit|extended-context|extensions|git|hotkeys|hub|join|leave|live|local|login|logout|omfg|open|pause|plan-review|precise|providers|q|queue|quit|record|restart|rewind|schedule|secrets|setup|skillful|skills|slow|status|subagents|tan|temperature|top_k|vibe)$/;
 
 /**
  * A draft whose leading shape takes it out of the normal conversation.
@@ -210,6 +219,10 @@ export function routeComposerText(
   const command = findCatalogueCommand(commands, name);
   if (command?.native) return { kind: "native", name: bare(command.name) };
   if (command?.source === "builtin") return { kind: "command", name: bare(command.name) };
+  // A skill, template or extension may use the same name; the catalogue knows.
+  if (!command && TERMINAL_ONLY.test(name)) {
+    return { kind: "terminal-only", message: `/${name} only works in omp’s terminal. To send this as a message, start it with another word.` };
+  }
   return { kind: "prompt" };
 }
 /** The same routing decision drives the pre-submit affordance and dispatch. */
@@ -232,7 +245,7 @@ export function composerAction(
   }
   if (route.kind === "compact-picker") return { label: "Run", description: "Choose how to compact this conversation." };
   if (route.kind === "compact") return { label: "Run", description: null };
-  if (route.kind === "invalid-compaction" || route.kind === "invalid-goal") return { label: "Run", description: route.message };
+  if (route.kind === "invalid-compaction" || route.kind === "invalid-goal" || route.kind === "terminal-only") return { label: "Run", description: route.message };
   const shellText = routeComposerText(text, commands).kind === "shell";
   return {
     label: "Send",
@@ -276,6 +289,7 @@ export function pluginPromptRefusal(text: string, target: PluginPromptTarget): s
     case "compact-picker":
     case "compact":
     case "invalid-compaction":
+    case "terminal-only":
       return "Plugins cannot run built-in commands; use session.rpc";
     case "native":
     case "side-question":

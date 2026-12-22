@@ -16,6 +16,11 @@ queue.setOfflineQueueNamespace(queue.offlineQueueNamespaceForCredential('synthet
 const calls = [];
 let failCommand = null;
 DaemonApi.prototype.fetchJson = async function (path, init) {
+  if (path.startsWith('/api/attachment?')) {
+    calls.push({ path, body: init.body });
+    if (failCommand === 'attachment') throw new Error('no room');
+    return { ok: true, name: new URLSearchParams(path.split('?')[1]).get('name') };
+  }
   const body = init?.body ? JSON.parse(init.body) : undefined;
   calls.push({ path, body });
   if (path === '/api/version') return { protocolVersion: 1, minClientProtocolVersion: 1, capabilities: ['receipt-session-binding-v1'] };
@@ -157,4 +162,15 @@ test('recent projects group the listing by directory, newest use first', () => {
     { cwd: '/work/c', label: 'c', lastActiveAt: 0, sessionCount: 1 },
   ]);
   assert.deepEqual(recentProjects(rows, 1).map((p) => p.cwd), ['/work/a']);
+});
+
+test('PDFs are saved with the new session and named in its first message; a failed save sends nothing', async (t) => {
+  const f = fixture(t);
+  await f.start({ cwd: '/work/repo', prompt: 'Check these', documents: [{ name: 'My plan.pdf' }] });
+  assert.equal(f.calls.at(-1).body.text, 'Check these\n\nAttached file: [My plan.pdf](local://My%20plan.pdf)');
+  f.failOn('attachment');
+  const sent = f.calls.length;
+  await assert.rejects(f.start({ cwd: '/work/repo', prompt: 'Again', documents: [{ name: 'b.pdf' }] }),
+    (error) => error.stage === 'save' && error.sessionPath === '/s/new.jsonl');
+  assert.equal(routes(f).slice(sent).includes('/api/prompt'), false);
 });

@@ -151,3 +151,13 @@ test('oversized queue image receipts retain recovered text and acknowledge commi
   assert.equal(fitted.text, full.text); assert.equal(fitted.images, undefined); assert.equal(fitted.imagesDropped, true);
   assert.equal(fitQueueRemovalReply(full, 'req-a', 8192).images.length, 1);
 });
+
+test('the main agent is told which rich blocks the phone draws; helpers and the existing prompt are untouched', () => {
+  const events = new Map();
+  install({ pi: { AgentRegistry: { global: () => ({ get: () => undefined }) } }, on(name, handler) { events.set(name, handler); }, registerCommand() {} });
+  const start = events.get('before_agent_start');
+  const { systemPrompt } = start({ systemPrompt: ['Runtime', 'Rules'] }, { agent: { kind: 'main' } });
+  assert.deepEqual(systemPrompt.slice(0, 2), ['Runtime', 'Rules']);
+  assert.match(systemPrompt[2], /:::name Title/);
+  assert.equal(start({ systemPrompt: ['Runtime'] }, { agent: { kind: 'task' } }), undefined);
+});

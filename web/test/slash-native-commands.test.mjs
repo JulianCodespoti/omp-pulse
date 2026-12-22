@@ -157,3 +157,17 @@ test("a newer compaction style is a style only where omp lists it", () => {
   assert.equal(routeComposerText("/compact smolscan", undefined).kind, "invalid-compaction", "never guess before the catalogue loads");
   assert.deepEqual(routeComposerText("/compact smolscan", catalogue), { kind: "compact", choice: { style: "auto", focus: "smolscan" } });
 });
+
+test('a terminal-only omp command is refused, never sent as a message', () => {
+  for (const text of ['/pause', '/schedule 2h run the tests', '/secrets add KEY value', '/status']) {
+    const route = routeComposerText(text, []);
+    assert.equal(route.kind, 'terminal-only', text);
+    assert.match(route.message, /only works in omp’s terminal/);
+  }
+  // The computer's own command, skill or template with that name still wins.
+  assert.equal(routeComposerText('/pause', [{ name: 'pause', source: 'extension' }]).kind, 'prompt');
+  assert.equal(routeComposerText('/status', [{ name: 'status', source: 'prompt' }]).kind, 'prompt');
+  assert.equal(routeComposerText('/unknown-thing', []).kind, 'prompt');
+  assert.equal(routeComposerText('Explain /pause', []).kind, 'prompt');
+  assert.equal(routeComposerText('/pause', [], true).kind, 'prompt', 'a photo makes it a message');
+});

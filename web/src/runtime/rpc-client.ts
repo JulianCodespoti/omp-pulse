@@ -1776,6 +1776,19 @@ export class DaemonApi {
     return this.rpc(sessionPath, "compact", params);
   }
 
+  /**
+   * Save a PDF with the conversation (POST /api/attachment) and return the
+   * line that names it in a message: omp's prompts carry text and images
+   * only, so the agent reads the file through `local://`.
+   */
+  async attachDocument(sessionPath: string, file: File, signal?: AbortSignal): Promise<{ name: string; text: string }> {
+    const query = new URLSearchParams({ session: sessionPath, name: file.name });
+    const { name } = await this.fetchJson<{ name: string }>(`/api/attachment?${query}`, {
+      method: "POST", body: file, headers: { "Content-Type": "application/pdf" }, signal,
+    });
+    return { name, text: `Attached file: [${name}](local://${encodeURIComponent(name)})` };
+  }
+
   // ── Transcribe (voice dictation) ───────────────────────────────────────
   // POST /api/transcribe  src/server/http.rs:1715-1740 async fn transcribe(...)
   //   let Some(b64) = body.get("audio").and_then(|v| v.as_str()) else { BAD_REQUEST "audio (base64) required" };
@@ -2157,6 +2170,8 @@ export interface StartSessionOptions {
   /** First message; omit to only create (and configure) the session. */
   prompt?: string;
   attachments?: readonly { data: string; mimeType: string }[];
+  /** PDFs: saved with the new conversation, then named in its first message. */
+  documents?: readonly File[];
   token?: string;
   baseUrl?: string;
 }
@@ -2210,7 +2225,13 @@ export async function startSession(options: StartSessionOptions): Promise<StartS
   } catch (error) {
     throw new StartSessionError(sessionPath, "settings", error);
   }
-  const text = options.prompt ?? "";
+  let text = options.prompt ?? "";
+  try {
+    const saved = await Promise.all((options.documents ?? []).map((file) => api.attachDocument(sessionPath, file)));
+    text = [text, ...saved.map((document) => document.text)].filter(Boolean).join("\n\n");
+  } catch (error) {
+    throw new StartSessionError(sessionPath, "save", error);
+  }
   const attachments = options.attachments ?? [];
   if (!text && attachments.length === 0) return { sessionPath };
   let saved = false;
