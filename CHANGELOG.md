@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Android stops saying "Thinking" about a chat where only a background job, such as a dev server, is still running.
 - The background service finds omp's files where your terminal does when you have moved them with `XDG_*` variables. omp could not see that a chat was open in the other place, so both could write to it. Run `omp-pulse service install` again to pick this up.
 - A pairing link for a Pulse served on another HTTPS port, such as `:8443`, keeps the port. It used to open whatever was on the default one.
 - Setup and `omp-pulse pair` no longer draw a QR code for an address only the computer itself can open. They say what is missing instead.
