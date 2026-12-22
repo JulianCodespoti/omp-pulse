@@ -53,12 +53,13 @@ function canonicalIntents(
     if (bucket) bucket.push(message); else rows.set(key, [message]);
   }
   const isOpen = (id: string) => !taken.has(id) && !matched.has(id) && !lost.has(id);
-  for (const entry of [...entries].sort((a, b) => b.createdAt - a.createdAt)) {
+  const newestFirst = [...entries].sort((a, b) => b.createdAt - a.createdAt);
+  for (const entry of newestFirst) {
     const id = `local:${entry.commandId}`;
     if (!isOpen(id) || notTaken.has(id) || entry.state === "saved" || entry.state === "dispatching"
       || (entry.state === "failed" && !turnOutcome(entry)) || entry.receipt?.code === "agents_busy") continue;
     const bucket = rows.get(rowKey(entry.text, entry.imageCount));
-    const row = bucket?.findLast((other) => isMade(other, entry)) ?? bucket?.findLast((other) => !isOlder(other, entry));
+    const row = bucket?.findLast((other) => isMade(other, madeBetween(entry))) ?? bucket?.findLast((other) => !isOlder(other, entry));
     // A known older transcript row is never evidence for this newer intent.
     // Compared on the phone's clock: a computer running behind (WSL drifts)
     // stamped its row before the phone sent it, so the raw comparison never
@@ -68,15 +69,19 @@ function canonicalIntents(
     others.delete(row);
     matched.add(id);
   }
-  for (const entry of entries) {
-    const id = `local:${entry.commandId}`;
-    if (!isOpen(id) || !isCommand(entry)) continue;
-    for (const row of others) if (isMade(row, entry)) {
+  const claim = (spanOf: (entry: QueuedPrompt) => Span | undefined) => {
+    for (const entry of newestFirst) {
+      const id = `local:${entry.commandId}`, span = isOpen(id) && isCommand(entry) ? spanOf(entry) : undefined;
+      const row = span && [...others].findLast((other) => isMade(other, span));
+      if (!row) continue;
       others.delete(row);
       matched.add(id);
-      break;
-    }
   }
+  };
+  claim(madeBetween);
+  // An agent can take long to start. The command it died over has run if the file gained a message until then that is nobody
+  // else's, and sent again it would run twice.
+  claim((entry) => turnOutcome(entry) === "interrupted" && entry.receipt ? [entry.receipt.createdAt, entry.receipt.updatedAt] : undefined);
   return matched;
 }
 
@@ -85,23 +90,27 @@ const isCommand = ({ text }: QueuedPrompt) => text.startsWith("/");
 
 /** How long omp takes at most to make a message of a prompt once it has it, and an agent to start for one. */
 const MADE_WITHIN_MS = 2_000, SLOWEST_START_MS = 30_000;
+type Span = readonly [from: number, to: number];
 /**
  * When omp made this prompt into a message, on the computer's clock. It does that as it gets the prompt, whatever the message
  * waits for then, so this names a message whose words do not.
  */
-export function madeBetween(entry: QueuedPrompt): readonly [from: number, to: number] | undefined {
-  const { receipt } = entry;
-  if (isPendingIntent(entry) || entry.state === "failed" && !turnOutcome(entry)) return undefined;
+export function madeBetween(entry: QueuedPrompt): Span | undefined {
+  const { receipt, state } = entry;
+  if (!receipt || isPendingIntent(entry) || state === "failed" && !turnOutcome(entry)) return undefined;
+  const { createdAt, updatedAt } = receipt;
+  // Until the turn ends, the last change was omp having it, however long it was held before that for want of a free agent.
   // How a turn ended says nothing of how long the prompt was on its way.
-  return receipt && [receipt.createdAt, (turnOutcome(entry) ? receipt.createdAt : Math.min(receipt.updatedAt, receipt.createdAt + SLOWEST_START_MS)) + MADE_WITHIN_MS];
+  const had = state === "received" || state === "running" ? updatedAt : turnOutcome(entry) ? createdAt : Math.min(updatedAt, createdAt + SLOWEST_START_MS);
+  return [createdAt, had + MADE_WITHIN_MS];
 }
 /** Whether a row was made before the computer had this message, by the computer's own clock: whatever its words, it is another one. */
 function isOlder({ startedAt }: UiMessage, entry: QueuedPrompt | undefined): boolean {
   const had = entry && madeBetween(entry)?.[0];
   return startedAt !== undefined && had !== undefined && startedAt < had;
 }
-function isMade({ startedAt, createdAt }: UiMessage, entry: QueuedPrompt): boolean {
-  const span = madeBetween(entry), at = startedAt ?? createdAt?.getTime();
+function isMade({ startedAt, createdAt }: UiMessage, span: Span | undefined): boolean {
+  const at = startedAt ?? createdAt?.getTime();
   return span !== undefined && at !== undefined && span[0] <= at && at <= span[1];
 }
 

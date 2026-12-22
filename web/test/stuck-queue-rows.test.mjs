@@ -161,6 +161,33 @@ for (const [how, state, reason] of [['its agent died', 'completed', 'agent_inter
     assert.equal(shown([before], { left: hidden }), 'row-1', 'the agent had got to it, in a turn the chat has gone back from, or further down');
   });
 
+for (const [state, reason] of [['completed', 'agent_interrupted'], ['forwarded', 'agent_accepted_outcome_untracked']])
+  test(`a command that an agent was slow to start on is not said to be interrupted: ${reason}`, t => {
+    const dom = createDomFixture(code); t.after(() => dom.close());
+    const receipt = { code: reason, createdAt: NOW, updatedAt: NOW + 9_000 };
+    const sent = [entry('c1', state, { text: '/note', receipt }), entry('c2', state, { text: '/todo', createdAt: NOW + 1, receipt })];
+    const pending = (...saved) => Array.from(dom.window.fixture.projectPendingIntents(
+      [row('1', 'Before', NOW - 60_000), ...saved], sent, path, 'scope', {}).pending, waits => waits.commandId).join(',');
+    const first = row('2', 'Written out', NOW + 6_000), second = row('3', 'The other', NOW + 8_000);
+    assert.equal(pending(first, second), '', 'sent again, they would run twice');
+    assert.equal(pending(first), 'c1', 'one message is one command');
+    assert.equal(pending(row('4', 'Said to the next agent', NOW + 60_000)), 'c1,c2');
+  });
+
+test('a command held for want of a free agent is known by its row once omp has it', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {};
+  const shown = (sent, ...saved) => {
+    const waiting = [withLocalSendOwner({ id: 'local:c1', role: 'user', text: '/note', parts: [], createdAt: new Date(NOW) }, sent, 'scope', controller, () => true)];
+    const { messages, pending } = projectPendingIntents([...saved, ...waiting], [sent], path, 'scope', controller, { waiting, busy: true });
+    return [...messages.map(message => message.id), ...pending.map(waits => `bar:${waits.commandId}`)].join(',');
+  };
+  const typed = row('1', 'Typed there', NOW + 45_000), written = row('2', 'Written out', NOW + 89_000);
+  const held = entry('c1', 'accepted', { text: '/note', receipt: { code: 'agents_busy', createdAt: NOW, updatedAt: NOW + 10 } });
+  assert.equal(shown(held, typed), 'row-1,bar:c1');
+  assert.equal(shown(entry('c1', 'running', { text: '/note', receipt: { createdAt: NOW, updatedAt: NOW + 90_000 } }), typed, written), 'row-1,row-2');
+});
+
 test('a message handed to a desktop waits in the bar while a turn runs', t => {
   const dom = createDomFixture(code); t.after(() => dom.close());
   const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {}, sent = entry('c1', 'forwarded', { receipt: { createdAt: NOW, updatedAt: NOW } });
