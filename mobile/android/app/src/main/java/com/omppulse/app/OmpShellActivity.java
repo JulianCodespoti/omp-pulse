@@ -1028,8 +1028,9 @@ public class OmpShellActivity extends BridgeActivity {
         // registers its first worker before onPageFinished, and that new worker
         // must not be treated as stale (that reloaded the first laptop pairing
         // after its fragment was consumed). A controlled document runs cleanup
-        // and reloads even on cleanup failure; failures leave client_reset
-        // unset so the next document retries.
+        // and reloads once per WebView session on cleanup failure, so a
+        // cleanup that keeps failing cannot loop; failures leave client_reset
+        // unset so a later document retries.
         view.evaluateJavascript("(function(){try{"
                 + "if(!document.getElementById('root')||!navigator.serviceWorker)return 'skip';"
                 + "var had=window.__ompHadController;"
@@ -1045,7 +1046,10 @@ public class OmpShellActivity extends BridgeActivity {
                 + "window.__ompReset=stale?'reload':'done';"
                 + "if(stale)location.reload();"
                 + "}catch(e){"
-                + "if(had===true){window.__ompReset='reload-error';location.reload();}"
+                + "let retry=false;"
+                + "try{const s=window.sessionStorage;retry=had===true&&!s.getItem('ompResetRetried');"
+                + "if(retry)s.setItem('ompResetRetried','1');}catch(_){retry=false;}"
+                + "if(retry){window.__ompReset='reload-error';location.reload();}"
                 + "else window.__ompReset='error';"
                 + "}})();"
                 + "return 'started';"

@@ -59,7 +59,12 @@ function probeScript() {
   return extractJavaStringExpression(CONFIG.slice(start));
 }
 
-function harness({ controller = null, registrations = [], cacheKeys = [], failRegistrations = false } = {}) {
+function memoryStorage() {
+  const items = new Map();
+  return { getItem: (key) => items.get(key) ?? null, setItem: (key, value) => { items.set(key, value); } };
+}
+
+function harness({ controller = null, registrations = [], cacheKeys = [], failRegistrations = false, sessionStorage = memoryStorage() } = {}) {
   let reloads = 0;
   const unregistered = [];
   const deleted = [];
@@ -67,7 +72,7 @@ function harness({ controller = null, registrations = [], cacheKeys = [], failRe
     unregister: async () => { unregistered.push('worker'); return true; }
   };
   const context = {
-    window: {},
+    window: { sessionStorage },
     document: { getElementById: (id) => (id === 'root' ? {} : null) },
     navigator: {
       serviceWorker: {
@@ -133,6 +138,19 @@ test('controlled cleanup failure still reloads and reports reload-error', async 
   await h.settle();
   assert.equal(h.context.window.__ompReset, 'reload-error');
   assert.equal(h.reloads(), 1);
+});
+
+test('cleanup that keeps failing reloads once, not forever', async () => {
+  const sessionStorage = memoryStorage();
+  const states = [];
+  for (let load = 0; load < 3; load += 1) {
+    const h = harness({ controller: {}, failRegistrations: true, sessionStorage });
+    h.runProbe();
+    h.runReset();
+    await h.settle();
+    states.push([h.context.window.__ompReset, h.reloads()]);
+  }
+  assert.deepEqual(states, [['reload-error', 1], ['error', 0], ['error', 0]]);
 });
 
 test('probe fails closed and error page skips cleanup', () => {
