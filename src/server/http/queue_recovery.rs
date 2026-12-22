@@ -100,14 +100,7 @@ pub(super) fn retain(
     if empty {
         return Ok(data);
     }
-    let dir = directory(state_dir, session);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot prepare draft recovery: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|e| e.to_string())?;
-    }
+    let dir = prepared_directory(state_dir, session)?;
     let id = match item_id {
         Some(item) => item_recovery_id(item),
         None => format!("{:032x}", rand::random::<u128>()),
@@ -141,7 +134,24 @@ pub(super) fn retain(
         item_id,
         data: &data,
     };
-    let tmp = dir.join(format!("{id}.tmp"));
+    write_record(&path, &record)?;
+    Ok(data)
+}
+
+fn prepared_directory(state_dir: &FsPath, session: &str) -> Result<PathBuf, String> {
+    let dir = directory(state_dir, session);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot prepare draft recovery: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(dir)
+}
+
+fn write_record(path: &FsPath, record: &impl serde::Serialize) -> Result<(), String> {
+    let tmp = path.with_extension("tmp");
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -152,35 +162,60 @@ pub(super) fn retain(
     let result = (|| -> std::io::Result<()> {
         let file = options.open(&tmp)?;
         let mut output = std::io::BufWriter::new(file);
-        serde_json::to_writer(&mut output, &record).map_err(std::io::Error::other)?;
+        serde_json::to_writer(&mut output, record).map_err(std::io::Error::other)?;
         output.flush()?;
         output.get_ref().sync_all()?;
         drop(output);
         std::fs::rename(&tmp, path)
     })();
-    result.map_err(|e| format!("cannot persist withdrawn draft: {e}"))?;
-    Ok(data)
+    result.map_err(|e| format!("cannot persist withdrawn draft: {e}"))
 }
 
-pub(super) fn replay(state_dir: &FsPath, session: &str) -> Result<Value, String> {
-    let dir = directory(state_dir, session);
-    let paths = match records(&dir) {
-        Ok(paths) => paths,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({"recoveries": []})),
-        Err(e) => return Err(format!("cannot read withdrawn drafts: {e}")),
+/// A chat goes on in another file. The phones that follow it ask for its drafts
+/// under that name, so they are kept under that name from now on.
+pub(super) fn follow(state_dir: &FsPath, from: &str, to: &str) -> Result<(), String> {
+    let Ok(drafts) = records(&directory(state_dir, from)) else {
+        return Ok(());
     };
+    for (_, old) in drafts {
+        let (Ok(bytes), Some(name)) = (std::fs::read(&old), old.file_name()) else {
+            continue;
+        };
+        let Ok(mut record) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        record["sessionPath"] = json!(to);
+        write_record(&prepared_directory(state_dir, to)?.join(name), &record)?;
+        let _ = std::fs::remove_file(&old);
+    }
+    Ok(())
+}
+
+/// The drafts withdrawn from the chat a phone knows as `asked`, whose agent
+/// may write `working` by now.
+pub(super) fn replay(state_dir: &FsPath, asked: &str, working: &str) -> Result<Value, String> {
+    let known = |session: &str| match records(&directory(state_dir, session)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        found => found.map_err(|e| format!("cannot read withdrawn drafts: {e}")),
+    };
+    let (mut session, mut paths) = (asked, known(asked)?);
+    if paths.is_empty() && working != asked {
+        (session, paths) = (working, known(working)?);
+    }
     // One full record per replay avoids dropping photos to fit a combined frame.
     // An unreadable record is skipped so it cannot hide the ones behind it.
     for (index, (_, path)) in paths.iter().enumerate() {
         let Ok(bytes) = std::fs::read(path) else {
             continue;
         };
-        let Ok(record) = serde_json::from_slice::<Value>(&bytes) else {
+        let Ok(mut record) = serde_json::from_slice::<Value>(&bytes) else {
             continue;
         };
         if record["sessionPath"].as_str() != Some(session) {
             return Err("withdrawn draft belongs to another session".into());
         }
+        // The phone takes a draft only for the chat it asked about.
+        record["sessionPath"] = json!(asked);
         return Ok(Value::Object(serde_json::Map::from_iter([
             ("recoveries".into(), Value::Array(vec![record])),
             ("hasMore".into(), Value::Bool(index + 1 < paths.len())),
@@ -234,7 +269,7 @@ mod tests {
         // observe its file with a bounded yield loop, never elapsed-time sleeps.
         let recovery = tokio::time::timeout(std::time::Duration::from_secs(5), async {
             loop {
-                let value = replay(&root, "session").unwrap();
+                let value = replay(&root, "session", "session").unwrap();
                 if !value["recoveries"].as_array().unwrap().is_empty() {
                     break value;
                 }
@@ -256,28 +291,34 @@ mod tests {
         let original = json!({"steering":[{"text":"look [Photo 1]","images":[{"data":"photo-bytes","mimeType":"image/png"}]}],"followUp":[{"text":"","images":[{"data":"second","mimeType":"image/jpeg"}]}]});
         let stored = retain(&root, "session-a", "queue", None, original.clone()).unwrap();
         let id = stored["recoveryId"].as_str().unwrap();
-        let first = replay(&root, "session-a").unwrap();
+        let first = replay(&root, "session-a", "session-a").unwrap();
         assert_eq!(first["recoveries"][0]["data"], stored);
         assert_eq!(
-            replay(&root, "session-a").unwrap(),
+            replay(&root, "session-a", "session-a").unwrap(),
             first,
             "reads never consume recovery"
         );
-        assert_eq!(replay(&root, "session-b").unwrap()["recoveries"], json!([]));
+        assert_eq!(
+            replay(&root, "session-b", "session-b").unwrap()["recoveries"],
+            json!([])
+        );
         acknowledge(&root, "session-b", id).unwrap();
         assert_eq!(
-            replay(&root, "session-a").unwrap(),
+            replay(&root, "session-a", "session-a").unwrap(),
             first,
             "ack is session scoped"
         );
         assert!(acknowledge(&root, "session-a", "../other").is_err());
         acknowledge(&root, "session-a", id).unwrap();
         acknowledge(&root, "session-a", id).unwrap();
-        assert_eq!(replay(&root, "session-a").unwrap()["recoveries"], json!([]));
+        assert_eq!(
+            replay(&root, "session-a", "session-a").unwrap()["recoveries"],
+            json!([])
+        );
         let message = json!({"removed":true,"text":"","images":[{"data":"only-photo","mimeType":"image/webp"}]});
         let saved = retain(&root, "session-a", "message", Some("item-7"), message).unwrap();
         assert_eq!(
-            replay(&root, "session-a").unwrap()["recoveries"][0]["data"],
+            replay(&root, "session-a", "session-a").unwrap()["recoveries"][0]["data"],
             saved
         );
         std::fs::remove_dir_all(root).unwrap();
@@ -328,8 +369,34 @@ mod tests {
             .unwrap()
             .set_modified(std::time::UNIX_EPOCH)
             .unwrap();
-        let replayed = replay(&root, "s").unwrap();
+        let replayed = replay(&root, "s", "s").unwrap();
         assert_eq!(replayed["recoveries"].as_array().unwrap().len(), 1);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_draft_goes_along_with_its_chat() {
+        let root = root();
+        let removed = json!({"removed":true,"text":"hello"});
+        let saved = retain(&root, "old", "message", Some("item-1"), removed).unwrap();
+        // Withdrawn from an agent that has moved on, and asked for by a phone
+        // that has not.
+        let asked = replay(&root, "phone", "old").unwrap();
+        assert_eq!(asked["recoveries"][0]["sessionPath"], "phone");
+        assert_eq!(asked["recoveries"][0]["data"], saved);
+        follow(&root, "old", "new").unwrap();
+        let there = replay(&root, "new", "new").unwrap();
+        assert_eq!(there["recoveries"][0]["sessionPath"], "new");
+        assert_eq!(
+            replay(&root, "old", "old").unwrap()["recoveries"],
+            json!([])
+        );
+        let id = saved["recoveryId"].as_str().unwrap();
+        acknowledge(&root, "new", id).unwrap();
+        assert_eq!(
+            replay(&root, "new", "new").unwrap()["recoveries"],
+            json!([])
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 }

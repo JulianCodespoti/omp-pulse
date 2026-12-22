@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `omp-pulse setup` does the whole job on your computer. It asks once, then starts Pulse in the background, gives it a private HTTPS address through Tailscale and prints a QR code your phone can use. If Tailscale is missing, signed out or has HTTPS turned off, setup says which and what to do. Run it again at any time: it only does what is still missing. `--yes`, `--no-service` and `--no-tailscale` skip the question or a step.
 - Pairing a phone ends with an offer to turn on notifications.
+- `omp-pulse service restart` restarts the background service, for example after an update. It refuses while an agent is working.
 - On an iPhone, the pairing page says to add Pulse to the Home Screen before you use the code. Pairing in the Safari tab used up the code and left the Home Screen app unpaired.
 - **+ → Device context** previews a one-time snapshot of local time, time zone, platform, battery (where supported) or location for a message. Location starts off and supports rounded or precise coordinates.
 - A chat that is looping shows **Loop** under its header with the repeats or time left. Tap it to pause or end the loop. Needs omp 19.8.7.
@@ -43,12 +44,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Older messages that failed to load when the connection dropped load by themselves once it is back.
 - A chat stays up to date when omp rewrites its file, for example after a failed attempt.
 - Android stops saying "Thinking" about a chat where only a background job, such as a dev server, is still running.
-- The background service finds omp's files where your terminal does when you have moved them with `XDG_*` variables. omp could not see that a chat was open in the other place, so both could write to it. Run `omp-pulse service install` again to pick this up.
+- The background service finds omp's files where your terminal does when you have moved them with `XDG_*` variables or chosen an omp profile. omp could not see that a chat was open in the other place, so both could write to it. To pick this up, run `omp-pulse service install`, then `omp-pulse service restart` when no agent is working. Your phones stay paired, and the service keeps its address and anything you added to it.
+- Setup finishes on an ordinary Windows account. It used to end in `Access is denied` unless you were an administrator. In the background, Pulse no longer has a window you can close by mistake, keeps running on battery and past three days, starts again after a crash and writes a log.
+- Setup stops and names the port when another program already uses it. It could start a service that never came up, or put the other program on your Tailscale network. Only your own running Pulse is ever sent the owner credential.
+- Starting Pulse a second time says that it is already running and changes nothing. It used to break the link to chats you opened in a terminal afterwards, until Pulse restarted.
+- On Linux, setup says when Pulse will stop as you log out, and how to keep it running. A Homebrew install still starts after `brew upgrade`.
+- `omp-pulse setup --bind 0.0.0.0` prints your computer's address on the network. It used to draw a QR code for `0.0.0.0`, which no phone can open. Setup also remembers the address and port you give it.
+- A browser that you pair again is offered notifications. It got none, and nothing said so.
 - A pairing link for a Pulse served on another HTTPS port, such as `:8443`, keeps the port. It used to open whatever was on the default one.
 - Setup and `omp-pulse pair` no longer draw a QR code for an address only the computer itself can open. They say what is missing instead.
 - **/usage** says "No plan limits reported" when you use an API key. It showed the token counts a second time as provider limits it could not read.
 - A chat no longer stops taking messages after one request to omp goes unanswered. Pulse asks omp where it stands, waits for a running turn, and starts a fresh agent if omp stays silent. Messages sent meanwhile wait instead of failing.
 - A message sent to a chat that is open in another omp no longer disappears. omp continues such a chat in a copy; the phone now goes there with the message, and the original shows **Continued in a copy** with a link. Copies that hold nothing new stay out of the list.
+- Deleting or renaming a chat that went on in a copy changes only that chat. Deleting it used to delete the copy, with everything said since.
+- A chat stays usable after `/move`, `/cd` or `/wt`. The phone goes with it to its new folder, and so does a message sent before that. It used to start an empty chat in the old place.
+- Leaving the app while a chat is being forked no longer sends your next messages into the fork.
+- **Open on computer**, Stop, settings and answers find the agent of a chat that went on in a copy, also when that copy is open in a terminal. A message sent from the original goes there instead of failing.
+- A message that was delivered no longer stays on **Check status** because omp put it in a copy or because it waited long for a free agent.
+- A chat whose file is gone says so when you send to it.
+- Opening the settings of a chat that is open in another omp no longer leaves an empty copy behind.
 - Opening a chat on the computer while the phone starts an agent for it no longer leaves two agents on one chat. The phone's agent steps back before it opens the file, and before every message.
 - A message sent right after the daemon restarts goes to the terminal that has the chat open, once that terminal has reconnected, instead of to a copy. The daemon also logs a warning when a terminal and the phone's agents use different `XDG_STATE_HOME` folders, because omp cannot then tell that both have a chat open.
 - Stop works even when an earlier request, or an earlier Stop, got no answer.
@@ -78,10 +92,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Alerts reach iPhones. Apple refused every one of them because of the contact address Pulse gave. When a push service turns an alert away, the daemon's log now says why.
 - On Android, the ongoing notification of a running turn goes away when the turn ends. It used to stay for up to 15 minutes.
 - A browser alert waits up to a day for a phone that is off or out of reach, and you get the latest one for each chat when it is back. Alerts used to expire after a minute.
-- When an agent stops and something it started is still running in the background, such as a dev server, your phone is told after two minutes. It used to be told nothing.
+- When an agent stops and something it started is still running in the background, such as a dev server, your phone is told after two minutes. It used to be told nothing. This also holds when omp gives up on a retry and does not say that it now only waits.
 - In a browser, a finished reply is heard even while the notification of an earlier one from the same chat is still up.
 - Every question alerts you. A second one in the same chat used to be dropped when it came within half a minute of the first.
-- A question that has been answered, on any phone or at the computer, disappears from all your phones. It used to stay until you swiped it away.
+- A question that has been answered, on any phone or at the computer, disappears from all your phones, also from one that was asleep. It used to stay until you swiped it away. An iPhone clears it when you open the app.
+- An iPhone keeps getting alerts. Reading three replies in the app was enough to end them for good, because Safari allows a site three messages that show nothing.
+- In Chrome and Firefox, clearing what you dealt with elsewhere no longer ends in "This site has been updated in the background", or in Firefox in no alerts at all. The notification says "Handled elsewhere" for a few seconds and goes.
+- An alert is shown when the browser's storage is full.
+- An alert that fails because your computer has no network yet, or because the push service is busy, is sent again for some minutes. The first failure used to be the last.
+- Updating or restarting Pulse no longer swallows an alert that it was about to send. A turn it cuts off is told once Pulse is back, instead of counting as one you stopped, and the chat offers **Continue**. Background work in a chat that Pulse runs ends with it, and your phone hears about that.
+- A turn on your computer that ends while Pulse is restarting is told once Pulse is back. So is one that ends just as you open its chat, or while the computer is too busy to keep up. omp has to be restarted once for the first of these.
+- A question you have read in the app no longer keeps the next one from reaching your phone.
 - Your phone is told about a reply in a terminal that finishes just as you leave the computer. A key pressed within the last minute used to be enough to keep it quiet. Now it stays quiet only if you use the computer after the reply, and the app lists the reply as unread either way.
 
 ## [0.4.1] - 2026-12-16

@@ -25,6 +25,10 @@ export function PairedNotifications({ onDone }: { onDone: () => void }): JSX.Ele
   const [error, setError] = useState<string | null>(null);
   const done = useRef(onDone);
   done.current = onDone;
+  // A browser whose service worker never starts never answers either, and both
+  // buttons waited for it until a reload. Not now works at any time: after a
+  // yes it only moves on, and whatever arrives later finds this step over.
+  const left = useRef(false);
 
   useEffect(() => {
     let current = true;
@@ -52,18 +56,24 @@ export function PairedNotifications({ onDone }: { onDone: () => void }): JSX.Ele
     );
   }
 
+  const leave = (): void => {
+    if (left.current) return;
+    left.current = true;
+    done.current();
+  };
   const decline = (): void => {
+    if (left.current) return;
     // The in-chat ask shares this record, so a no here is not asked again in
     // the first chat.
     recordNudgeDecline(Date.now());
-    onDone();
+    leave();
   };
   const accept = async (): Promise<void> => {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      if (await turnOnNotifications()) onDone();
+      if (await turnOnNotifications()) leave();
       else decline();
     } catch (cause) {
       setError(humanizeDaemonError(cause));
@@ -89,7 +99,7 @@ export function PairedNotifications({ onDone }: { onDone: () => void }): JSX.Ele
           {busy ? <Spinner data-icon="inline-start" label={null} /> : <BellIcon data-icon="inline-start" />}
           Turn on notifications
         </Button>
-        <Button variant="ghost" className="w-full" disabled={busy} onClick={decline}>
+        <Button variant="ghost" className="w-full" onClick={busy ? leave : decline}>
           Not now
         </Button>
       </div>

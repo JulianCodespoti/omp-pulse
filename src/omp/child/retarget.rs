@@ -40,25 +40,28 @@ impl ChildManager {
     /// Any error falls back to evict+spawn — correctness beats the 444 ms.
     /// Only boot and this exclusive capability can switch; the generic RPC
     /// surface cannot move a child behind its registry key.
+    ///
+    /// Fails only when no other child could open it for `chat` either.
     pub(super) async fn retarget_idle(
         &self,
+        chat: &Chat,
         session_path: &str,
         target_cwd: &str,
-    ) -> Option<Ready> {
+    ) -> Result<Option<Ready>, String> {
         // INVARIANT: Director children carry the Director extension and internal
         // bearer token; ordinary children must never inherit them, and Director
         // sessions must never be hosted inside an ordinary child.
         if crate::sessions::jsonl::is_director_session(std::path::Path::new(session_path)) {
-            return None;
+            return Ok(None);
         }
         let _guard = self.retarget_lock.lock().await;
         if self.live_count() > self.config.max_children {
-            return None;
+            return Ok(None);
         }
-        // Only retarget an idle child booted in the SAME project directory:
-        // `child.cwd` is immutable and fixes omp's process cwd, `.omp/` config,
-        // local skills, command catalogue, and MCP servers. Retargeting across
-        // projects silently ran Project B inside Project A's runtime context.
+        // Only retarget an idle child that serves the SAME project directory:
+        // it fixes omp's process cwd, `.omp/` config, local skills, command
+        // catalogue, and MCP servers. Retargeting across projects silently ran
+        // Project B inside Project A's runtime context.
         // Selection and acquisition share registry -> gate ordering. Selection
         // is only a hint; recheck the winner before retaining its capability.
         let candidate = {
@@ -69,7 +72,7 @@ impl ChildManager {
                     if crate::sessions::jsonl::is_director_session(std::path::Path::new(path)) {
                         return None;
                     }
-                    if child.cwd != target_cwd {
+                    if !child.serves(target_cwd) {
                         return None;
                     }
                     let gate = lock_poisoned(&child.gate);
@@ -90,18 +93,27 @@ impl ChildManager {
                     RetargetLease {
                         child: Arc::clone(&child),
                         token,
-                        toward: Some(session_path.to_string()),
+                        doing: Lost::Switch(session_path.to_string()),
                     }
                 };
                 let epoch = child.binding_epoch.load(Ordering::SeqCst);
                 Some((path, child, epoch, lease))
             })
         };
-        let (old_path, child, epoch, lease) = candidate?;
+        let Some((old_path, child, epoch, lease)) = candidate else {
+            return Ok(None);
+        };
         let exclusive = RpcAccess::Retarget(lease.token);
-        self.await_holder(&child, session_path, exclusive).await;
+        let holder = self
+            .await_holder(&child, chat, session_path, exclusive)
+            .await;
+        if let Err(held) = holder {
+            lock_poisoned(&child.gate).end_retarget(lease.token);
+            child.gate_changed();
+            return Err(held);
+        }
         // Waiting for `retarget_lock` alone can take as long as another switch.
-        let switched = match self.refuse_foreign(session_path, None) {
+        let switched = match self.refuse_foreign(session_path) {
             Err(refusal) => Err(refusal.into()),
             Ok(()) => {
                 Self::dispatch_rpc(
@@ -126,11 +138,11 @@ impl ChildManager {
                 debug!("the idle child could not switch; falling back to spawn");
                 lock_poisoned(&child.gate).end_retarget(lease.token);
                 child.gate_changed();
-                return None;
+                return Ok(None);
             }
             Err(DispatchError::Unconfirmed(e)) => {
                 debug!("retarget switch_session went unanswered ({e})");
-                return None; // the lease leaves the settler to ask where it is
+                return Ok(None); // the lease leaves the settler to ask where it is
             }
         }
         // Hold exclusive ownership until omp has said where the switch ended.
@@ -151,7 +163,7 @@ impl ChildManager {
             Ok(session) => session,
             Err(e) => {
                 debug!("the switched child's file is unknown: {e}");
-                return None;
+                return Ok(None);
             }
         };
         let retired_source = {
@@ -159,7 +171,7 @@ impl ChildManager {
             if spawn::refuse_linked(&session).is_err() {
                 drop(map);
                 self.discard(&child, "the chat is open elsewhere");
-                return None;
+                return Ok(None);
             }
             let mut gate = lock_poisoned(&child.gate);
             if !child.alive.load(Ordering::SeqCst)
@@ -173,7 +185,7 @@ impl ChildManager {
                     .is_some_and(|current| !Arc::ptr_eq(current, &child))
                 || lock_poisoned(&child.session).as_str() != old_path
             {
-                return None;
+                return Ok(None);
             }
             let retired = follow::rekey_locked(&self.tx, &mut map, &mut gate, &child, &session);
             lock_poisoned(&child.retained_agents).reset(child.binding_epoch.load(Ordering::SeqCst));
@@ -186,10 +198,10 @@ impl ChildManager {
         follow::announce_rekey(&self.tx, &child, &old_path, &session, retired_source);
         metrics::inc("child_retarget");
         info!("retargeted idle child ({old_path}) -> {session}");
-        Some(Ready {
+        Ok(Some(Ready {
             child: Arc::clone(&child),
             session,
-        })
+        }))
     }
 
     /// omp's `/fork` on a session this daemon's child writes: RPC `fork` with
@@ -276,7 +288,7 @@ impl ChildManager {
             let lease = RetargetLease {
                 child: Arc::clone(&child),
                 token,
-                toward: None,
+                doing: Lost::Fork,
             };
             (child.binding_epoch.load(Ordering::SeqCst), lease, !idle)
         };
@@ -326,12 +338,7 @@ impl ChildManager {
         )
         .await
         .ok()
-        .and_then(|state| {
-            state
-                .get("sessionFile")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        });
+        .and_then(|state| Some(follow::canonical(state.get("sessionFile")?.as_str()?)));
         let stayed = current.as_deref() == Some(session_path);
         let new_path = match forked {
             Err(e) => {

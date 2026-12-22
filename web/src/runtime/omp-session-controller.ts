@@ -68,6 +68,7 @@ import { humanizeReceiptError } from "../app/ui/OwnedBySession";
 import { shortModel } from "../app/session-format";
 import { UNCERTAIN_SEND_TOAST } from "../app/send-copy";
 import { isPhoneMode } from "../platform/local-mode";
+import { closeSettledNotifications } from "../platform/service-worker";
 import { predictedReplies } from "../domain/reply-offer";
 import { parseRetryStart } from "../domain/run-status";
 import type { CommandReceipt, ReceiptResponse } from "./api-types";
@@ -843,6 +844,8 @@ export class OmpSessionController {
         role: () => inboxApi.deviceRole(),
       },
       storage: browserInboxStorage(this.queueNamespace),
+      // Best effort: the list in the app is right either way.
+      onSnapshot: (inbox) => void closeSettledNotifications(inbox).catch(() => undefined),
     });
     setOfflineQueueNamespace(this.queueNamespace);
     setOfflineCacheNamespace(this.cacheNamespace);

@@ -6,6 +6,7 @@ import type { AnySetting } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { OwnerQueueAccess, type QueueOwner } from "./pulse-queue.ts";
 import { applyModelSpeed, loadModelSpeedApi, modelSpeedState, modelTierCapabilities, type ModelSpeedOwner } from "./pulse-model-speed.ts";
 import { refreshModels, refreshProviderModels, type ModelRegistryRefresh } from "./pulse-models.ts";
+import { watchQuietRun, type RunOwner } from "./pulse-quiet-run.ts";
 
 /**
  * Phone-only TUI parity for omp children the omp-pulse daemon drives.
@@ -158,9 +159,7 @@ type TreeResult = {
   askReanswerCommitted?: boolean;
 };
 /** The AgentSession surface this file uses. All of it is internal. */
-type LiveSession = QueueOwner & ModelSpeedOwner & {
-  isStreaming?: boolean;
-  isCompacting?: boolean;
+type LiveSession = QueueOwner & ModelSpeedOwner & RunOwner & {
   runEphemeralTurn?: (options: {
     purpose: "composer-prediction"; promptText: string; signal: AbortSignal; minimizeEffort: true;
   }) => Promise<unknown>;
@@ -1302,8 +1301,11 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
     prediction?.abort();
     prediction = undefined;
   };
+  let unwatchRun: (() => void) | undefined;
   pi.on("agent_start", (_event, ctx) => {
-    if (!ctx.agent || ctx.agent.kind === "main") cancelPrediction();
+    if (ctx.agent && ctx.agent.kind !== "main") return;
+    cancelPrediction();
+    unwatchRun?.();
   });
   const predictReply = async (ctx: ExtensionContext, session: LiveSession, sessionId: string, generation: number) => {
     const sm = ctx.sessionManager;
@@ -1349,12 +1351,20 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
   };
 
   pi.on("agent_end", (event, ctx) => {
-    if (event.willContinue === true) return;
     const agent = ctx.agent;
     if (agent && agent.kind !== "main") return;
     const session = liveSession(ctx);
-    const predictionSession = ctx.sessionManager.getSessionId?.();
     const generation = lifecycle;
+    unwatchRun?.();
+    if (event.willContinue === true) {
+      if ((event as { awaitingAsyncWork?: boolean }).awaitingAsyncWork !== true) {
+        // The daemon takes this for the `agent_end` that omp leaves out.
+        unwatchRun = watchQuietRun(() => (generation === lifecycle ? session : undefined),
+          () => ctx.ui.setStatus("omp-pulse-waiting", "true"));
+      }
+      return;
+    }
+    const predictionSession = ctx.sessionManager.getSessionId?.();
     // Dispatch happens before AgentSession fully settles; also fence deferred
     // work against a session/branch change while a dialog or compaction awaits.
     setTimeout(() => {

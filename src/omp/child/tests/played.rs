@@ -66,9 +66,11 @@ impl Omp {
     /// last event said.
     pub(in crate::omp::child) async fn says_it_is_on(&self, file: &str) {
         let streaming = self.child.streaming.load(Ordering::SeqCst);
+        let id = crate::sessions::jsonl::session_id(std::path::Path::new(file));
         self.answer(
             "get_state",
-            json!({"success": true, "data": {"sessionFile": file, "isStreaming": streaming}}),
+            json!({"success": true, "data": {"sessionFile": file, "sessionId": id,
+                "isStreaming": streaming}}),
         )
         .await;
     }
@@ -109,10 +111,7 @@ impl Omp {
     }
 
     pub(in crate::omp::child) async fn send(&self, id: &str) -> Result<(), DispatchError> {
-        self.manager
-            .prompt(&self.session, id, "hello", &[], PromptDelivery::Steer)
-            .await
-            .map(drop)
+        send(&self.manager, &self.session, id).await.map(drop)
     }
 
     /// A send that omp takes, or the reason it was refused.

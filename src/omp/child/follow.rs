@@ -1,17 +1,79 @@
-//! Keeping each child registered under the file omp really writes.
+//! Keeping each child registered under the file omp really writes, and each
+//! call on the file it is meant for.
 //!
 //! omp leaves a session file it may not write (another omp holds it, or it
 //! changed on disk) and goes on in a copy. Newer versions do that as they open
 //! the file, older ones at the first write, in the middle of the turn a phone
-//! just started. A child still filed under the original then answers for a
-//! conversation that no longer gets its turns, and the next child opened on
-//! the original never had them.
+//! just started. It also moves the file itself when a chat changes folder. A
+//! child still filed under the old name then answers for a conversation that no
+//! longer gets its turns, and the next child opened there never had them.
 
 use super::*;
+use crate::authority::session_state::{SourceIdentity, SourceStamp};
 use crate::sessions::jsonl;
 use crate::types::ChildEvent;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+
+/// A session file as one request means it.
+///
+/// "The chat" is two files once omp went on in a copy: the row somebody
+/// touched, and the file the conversation goes on in. Calls that took a bare
+/// path all went to the second, and deleting the original deleted the
+/// conversation instead. Nothing turns a path into a `Chat`: whoever calls the
+/// agent says which of the two it is for, and decides ownership for that one.
+#[derive(Clone, Debug)]
+pub struct Chat {
+    asked: String,
+    file: String,
+    purpose: Purpose,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Purpose {
+    Row,
+    Look,
+    Act,
+}
+
+impl Chat {
+    /// This very file: to delete, rename or export the row somebody touched.
+    /// Refused while another omp holds it, since ours would go on in a copy.
+    pub fn row(file: &str) -> Self {
+        Self {
+            asked: file.to_string(),
+            file: file.to_string(),
+            purpose: Purpose::Row,
+        }
+    }
+
+    /// Where the conversation goes on, to read from its agent or to have one
+    /// ready. Refused while another omp holds it: a copy is made for a message,
+    /// and looking at a chat must not leave one behind.
+    pub async fn look(children: &ChildManager, asked: &str) -> Self {
+        Self::going_on(children, asked, Purpose::Look).await
+    }
+
+    /// Where the conversation goes on, for what a person does in it: a
+    /// message, Stop, an answer, a setting. Phones that still show the file it
+    /// was asked for are taken there.
+    pub async fn act(children: &ChildManager, asked: &str) -> Self {
+        Self::going_on(children, asked, Purpose::Act).await
+    }
+
+    async fn going_on(children: &ChildManager, asked: &str, purpose: Purpose) -> Self {
+        Self {
+            file: children.current_file(asked).await,
+            asked: asked.to_string(),
+            purpose,
+        }
+    }
+
+    /// The file it is for. Whoever owns this one decides about the call.
+    pub fn file(&self) -> &str {
+        &self.file
+    }
+}
 
 /// A child that can take a call, and the session file it writes: the one the
 /// caller named, or the copy its conversation went on in.
@@ -20,31 +82,58 @@ pub(super) struct Ready {
     pub(super) session: String,
 }
 
-/// How long omp may take to write out the copy it has moved to.
+/// How long omp may take to write out the copy it has moved to, and any other
+/// file it is on without having said so.
 const COPY_WRITTEN: Duration = Duration::from_secs(10);
-const COPY_POLL: Duration = Duration::from_millis(50);
+const FILE_WRITTEN: Duration = Duration::from_secs(1);
+const FILE_POLL: Duration = Duration::from_millis(50);
 
 /// Copies our agents moved to. Before omp 18.13.2 nothing in such a file tells
 /// it from a fork, so what was seen is all there is to go by.
 static COPIES: std::sync::LazyLock<Mutex<HashSet<String>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
 
-/// Whether `file` is the copy omp made of `original`, once it is on disk.
-pub(super) async fn is_copy(file: &str, original: &str) -> bool {
-    let (file, original) = (Path::new(file), Path::new(original));
-    if file.parent() != original.parent() {
-        return false;
+/// What the registry calls a session file. omp names it by the path it was
+/// given, which can lead through a symlink, and requests come with the resolved
+/// one. The file need not be there yet.
+pub(super) fn canonical(file: &str) -> String {
+    let path = Path::new(file);
+    path.canonicalize()
+        .ok()
+        .or_else(|| {
+            let folder = path.parent()?.canonicalize().ok()?;
+            Some(folder.join(path.file_name()?))
+        })
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .unwrap_or_else(|| file.to_string())
+}
+
+/// What the file named by the `get_state` answer `state` has to do with
+/// `session`, once it is on disk. `copied` when it should be a copy.
+pub(super) async fn kin(state: &Value, file: &str, session: &str, copied: bool) -> Kin {
+    let Some(id) = jsonl::session_id(Path::new(session)) else {
+        return Kin::Unrelated;
+    };
+    if state.get("sessionId").and_then(Value::as_str) == Some(&id) && !Path::new(session).exists() {
+        return Kin::Moved;
     }
-    let until = tokio::time::Instant::now() + COPY_WRITTEN;
+    let written = if copied { COPY_WRITTEN } else { FILE_WRITTEN };
+    let until = tokio::time::Instant::now() + written;
     loop {
-        let header = jsonl::parse_header(file);
+        let header = jsonl::parse_header(Path::new(file));
         if header.id.is_some() {
-            return header.copied_from(&jsonl::parse_header(original));
+            return if header.continuation_of.is_some_and(|source| source == id) {
+                Kin::Continues
+            } else if header.parent_session.is_some_and(|source| source == id) {
+                Kin::Names
+            } else {
+                Kin::Unrelated
+            };
         }
         if tokio::time::Instant::now() >= until {
-            return false;
+            return Kin::Unrelated;
         }
-        tokio::time::sleep(COPY_POLL).await;
+        tokio::time::sleep(FILE_POLL).await;
     }
 }
 
@@ -54,10 +143,13 @@ pub(super) async fn is_copy(file: &str, original: &str) -> bool {
 /// is sent to it before. Filing it under `asked` regardless put the first
 /// message into a file no chat showed.
 pub(super) async fn landing(state: &Value, asked: &str) -> Result<String, String> {
-    match settle::other_file(state, asked) {
-        None => Ok(asked.to_string()),
-        Some(file) if is_copy(file, asked).await => Ok(file.to_string()),
-        Some(_) => Err("the agent opened a different conversation".to_string()),
+    let Some(file) = settle::other_file(state, asked) else {
+        return Ok(asked.to_string());
+    };
+    // An omp that makes copies as it opens a file also marks them.
+    match kin(state, file, asked, true).await {
+        Kin::Continues => Ok(canonical(file)),
+        _ => Err("the agent opened a different conversation".to_string()),
     }
 }
 
@@ -70,7 +162,7 @@ pub(super) fn rekey_locked(
     gate: &mut ChildGate,
     child: &Arc<Child>,
     to: &str,
-) -> crate::authority::session_state::SourceStamp {
+) -> SourceStamp {
     let mut binding = lock_poisoned(&child.session);
     let _ = tx.send(ChildEvent::Event {
         session: binding.clone(),
@@ -81,7 +173,7 @@ pub(super) fn rekey_locked(
     map.remove(binding.as_str());
     child.binding_epoch.fetch_add(1, Ordering::SeqCst);
     lock_poisoned(&child.feedback).clear();
-    lock_poisoned(&child.copied_from).clear();
+    lock_poisoned(&child.came_from).clear();
     gate.asked_to_write = false;
     *binding = to.to_string();
     map.insert(binding.clone(), Arc::clone(child));
@@ -95,7 +187,7 @@ pub(super) fn announce_rekey(
     child: &Child,
     from: &str,
     to: &str,
-    retired: crate::authority::session_state::SourceStamp,
+    retired: SourceStamp,
 ) {
     child.gate_changed();
     let _ = tx.send(ChildEvent::Event {
@@ -109,59 +201,78 @@ pub(super) fn announce_rekey(
 
 /// Record that `child` writes `copy`, which omp made of `original`.
 pub(super) fn note_copy(child: &Child, original: &str, copy: &str) {
-    lock_poisoned(&child.copied_from).push(original.to_string());
+    lock_poisoned(&child.came_from).push(original.to_string());
     lock_poisoned(&COPIES).insert(copy.to_string());
 }
 
-/// Follow a registered child to the copy omp went on in, turn and open
-/// questions included. `false` when the child ended or moved meanwhile.
-pub(super) fn follow_copy(
+/// File a registered child under the session omp is on now, turn and open
+/// questions included. Either the conversation went there and everyone goes
+/// along, or the child has only left it, and it is free for another agent.
+///
+/// `false` when the child ended or moved meanwhile, or somebody else has that
+/// session.
+pub(super) fn refile(
     tx: &broadcast::Sender<ChildEvent>,
     children: &Mutex<HashMap<String, Arc<Child>>>,
     child: &Arc<Child>,
     epoch: u64,
-    copy: &str,
+    to: &str,
+    kin: Kin,
 ) -> bool {
+    let to = canonical(to);
     let (from, retired) = {
         let mut map = lock_poisoned(children);
+        if map.contains_key(&to) || spawn::refuse_linked(&to).is_err() {
+            return false;
+        }
         let mut gate = lock_poisoned(&child.gate);
         let from = lock_poisoned(&child.session).clone();
         if !child.alive.load(Ordering::SeqCst)
             || gate.phase != ChildPhase::Active
             || child.binding_epoch.load(Ordering::SeqCst) != epoch
-            || map.contains_key(copy)
             || !map
                 .get(&from)
                 .is_some_and(|current| Arc::ptr_eq(current, child))
         {
             return false;
         }
-        // omp also moves for bookkeeping of its own. Nobody is taken to a
-        // copy that holds nothing they did.
-        let leads = gate.asked_to_write || child_working_locked(child, &gate, now_ms());
-        let earlier = std::mem::take(&mut *lock_poisoned(&child.copied_from));
-        let retired = rekey_locked(tx, &mut map, &mut gate, child, copy);
+        let went = gate.conversation_went(kin);
+        let moved = kin == Kin::Moved;
+        // omp also makes copies for bookkeeping of its own. Nobody is taken to
+        // one that holds nothing they did.
+        let leads =
+            went && (moved || gate.asked_to_write || child_working_locked(child, &gate, now_ms()));
+        let earlier = std::mem::take(&mut *lock_poisoned(&child.came_from));
+        let retired = rekey_locked(tx, &mut map, &mut gate, child, &to);
         lock_poisoned(&child.retained_agents).rebind(child.binding_epoch.load(Ordering::SeqCst));
-        *lock_poisoned(&child.copied_from) = earlier;
-        note_copy(child, &from, copy);
+        if went {
+            *lock_poisoned(&child.came_from) = earlier;
+            if moved {
+                lock_poisoned(&child.came_from).push(from.clone());
+                child.changed_folder.store(true, Ordering::SeqCst);
+            } else {
+                note_copy(child, &from, &to);
+            }
+        }
         if leads {
             let _ = tx.send(ChildEvent::Continued {
                 session: from.clone(),
-                copy: copy.to_string(),
-                writer: child_identity(child),
+                file: to.clone(),
+                writer: Some(child_identity(child)),
+                moved,
             });
-            resume_locked(tx, child, copy);
         }
+        resume_locked(tx, child, &to);
         (from, retired)
     };
-    announce_rekey(tx, child, &from, copy, retired);
-    metrics::inc("child_followed_copy");
-    info!("omp continued {from} in a copy: {copy}");
+    announce_rekey(tx, child, &from, &to, retired);
+    metrics::inc("child_refiled");
+    info!(?kin, "omp left {from} for {to}");
     true
 }
 
 /// Tell a session that has just got this child what the child is in the middle
-/// of: whoever opens the copy sees the turn running and can answer its question.
+/// of: whoever opens it sees the turn running and can answer its question.
 fn resume_locked(tx: &broadcast::Sender<ChildEvent>, child: &Child, session: &str) {
     let send = |event: Value| {
         let _ = tx.send(ChildEvent::Event {
@@ -183,50 +294,116 @@ fn resume_locked(tx: &broadcast::Sender<ChildEvent>, child: &Child, session: &st
     }
 }
 
+/// By the time in their names, whatever folder they are in.
+fn made_later(a: &Ready, b: &Ready) -> std::cmp::Ordering {
+    let name = |ready: &Ready| Path::new(&ready.session).file_name().map(ToOwned::to_owned);
+    name(a).cmp(&name(b))
+}
+
 impl ChildManager {
-    /// The file the next call for this conversation belongs in: `asked`, or
-    /// the copy it went on in.
+    /// The file the next call for this conversation belongs in: `asked`, where
+    /// it was moved to, or the copy it went on in.
     pub(super) async fn current_file(&self, asked: &str) -> String {
         let session = PathBuf::from(asked);
         let observed = lock_poisoned(&COPIES).clone();
         let in_use: Vec<String> = lock_poisoned(&self.children).keys().cloned().collect();
-        // It reads the header of every later session in the folder.
-        tokio::task::spawn_blocking(move || jsonl::newest_copy(&session, &observed, &in_use))
-            .await
-            .ok()
-            .flatten()
-            .and_then(|copy| copy.into_os_string().into_string().ok())
-            .unwrap_or_else(|| asked.to_string())
-    }
-
-    /// The live child for a session or, when it writes a copy of it, for that:
-    /// a phone that has not followed yet can still stop its turn.
-    pub(super) fn child_or_copy(&self, asked: &str) -> Option<Ready> {
-        let map = lock_poisoned(&self.children);
-        let live = |child: &&Arc<Child>| child.alive.load(Ordering::SeqCst);
-        let child = map.get(asked).filter(live).or_else(|| {
-            map.values().filter(live).find(|child| {
-                lock_poisoned(&child.copied_from)
-                    .iter()
-                    .any(|original| original == asked)
-            })
-        })?;
-        Some(Ready {
-            session: lock_poisoned(&child.session).clone(),
-            child: Arc::clone(child),
+        let ours = self.newest_from(asked).map(|ready| ready.session);
+        // It reads the folder, and the header of every new file in it.
+        tokio::task::spawn_blocking(move || {
+            let new = in_use.iter().any(|file| session == Path::new(file));
+            let moved = (!new && !session.exists())
+                .then(|| jsonl::moved_to(&session))
+                .flatten();
+            let session = moved.as_deref().unwrap_or(&session);
+            jsonl::newest_copy(session, &observed, &in_use)
+                // Two messages in a row end up in one copy, although an omp that
+                // was in the middle of a turn has added to the original since.
+                .or_else(|| {
+                    let ours = PathBuf::from(ours?);
+                    jsonl::goes_on_from(&ours, session).then_some(ours)
+                })
+                .or(moved)
         })
+        .await
+        .ok()
+        .flatten()
+        .and_then(|file| file.into_os_string().into_string().ok())
+        .unwrap_or_else(|| asked.to_string())
     }
 
-    /// A person's call for `asked` goes to a copy of it. Whoever has the
-    /// original open follows, or its turn would run in a chat nobody sees.
-    pub(super) fn lead_to_copy(&self, asked: &str, ready: &Ready) {
-        if ready.session != asked {
-            let _ = self.tx.send(ChildEvent::Continued {
-                session: asked.to_string(),
-                copy: ready.session.clone(),
-                writer: child_identity(&ready.child),
+    /// The live agent that went on from `asked`, the newest if several did.
+    fn newest_from(&self, asked: &str) -> Option<Ready> {
+        lock_poisoned(&self.children)
+            .iter()
+            .filter(|(_, child)| {
+                child.alive.load(Ordering::SeqCst)
+                    && lock_poisoned(&child.came_from)
+                        .iter()
+                        .any(|file| file == asked)
+            })
+            .map(|(session, child)| Ready {
+                child: Arc::clone(child),
+                session: session.clone(),
+            })
+            .max_by(made_later)
+    }
+
+    /// The agent that already works on a chat, for a call that must not start
+    /// one: a phone that has not followed yet can still stop its turn.
+    pub(super) fn running(&self, chat: &Chat) -> Option<Ready> {
+        if let Some(child) = self.child(&chat.file) {
+            return Some(Ready {
+                child,
+                session: chat.file.clone(),
             });
         }
+        match chat.purpose {
+            Purpose::Row => None,
+            Purpose::Look | Purpose::Act => self.newest_from(&chat.asked),
+        }
+    }
+
+    pub fn has_agent(&self, chat: &Chat) -> bool {
+        self.running(chat).is_some()
+    }
+
+    /// The file whose agent [`Self::running`] finds, else the chat's own.
+    pub fn working_file(&self, chat: &Chat) -> String {
+        self.running(chat)
+            .map_or_else(|| chat.file.clone(), |ready| ready.session)
+    }
+
+    /// Take phones that still show the file a person's call was for to the one
+    /// it went to. Its turn would run in a chat nobody sees.
+    pub(super) fn lead(&self, chat: &Chat, to: &str, writer: Option<SourceIdentity>) {
+        if chat.purpose == Purpose::Act && to != chat.asked {
+            let _ = self.tx.send(ChildEvent::Continued {
+                session: chat.asked.clone(),
+                file: to.to_string(),
+                writer,
+                moved: !Path::new(&chat.asked).exists(),
+            });
+        }
+    }
+
+    /// The same for a call that a desktop omp took.
+    pub fn lead_to_desktop(&self, chat: &Chat) {
+        self.lead(chat, &chat.file, None);
+    }
+}
+
+impl Chat {
+    /// Whether omp may go on in a copy for this call.
+    pub(super) fn may_copy(&self) -> bool {
+        self.purpose == Purpose::Act
+    }
+
+    pub(super) fn only_looks(&self) -> bool {
+        self.purpose == Purpose::Look
+    }
+
+    pub(super) fn is_row(&self) -> bool {
+        self.purpose == Purpose::Row
     }
 }
 

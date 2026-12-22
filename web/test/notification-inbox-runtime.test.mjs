@@ -5,6 +5,7 @@ import { importBundled } from './support/bundle-module.mjs';
 
 const { NotificationInbox } = await importBundled('web/src/runtime/notification-inbox.ts');
 const { INBOX_ACK_BATCH } = await importBundled('web/src/domain/notification-inbox.ts');
+const { closeSettledNotifications } = await importBundled('web/src/platform/service-worker.ts');
 
 const wire = (n, extra = {}) => ({
   daemonId: 'd1', notificationId: `d1-${n}`, kind: 'agent_end', title: 'omp', body: `reply ${n}`,
@@ -192,4 +193,35 @@ test('clearing local state forgets the list and its owed changes', async () => {
   h.inbox.clearLocal();
   assert.deepEqual(h.ids(), []);
   assert.equal(storage.saved, null);
+});
+
+// No push may tell an iPhone that a question was answered, and another phone can
+// have been away for too long. The question stayed until it was swiped away.
+test('opening the app takes down what was settled while it was closed', async (t) => {
+  const up = (id, daemonId = 'd1') => ({ data: { daemonId, notificationId: id }, close() { this.closed = true; } });
+  const settled = [up('d1-3'), up('d1-4'), up('d1-1')];
+  const waiting = [up('d1-5'), up('d1-9'), up('d2-2', 'd2'), { data: null, close() { this.closed = true; } }];
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const registration = { getNotifications: async () => [...settled, ...waiting] };
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true, value: { serviceWorker: { getRegistration: async () => registration } },
+  });
+  t.after(() => Object.defineProperty(globalThis, 'navigator', previous));
+  let closing;
+  const inbox = new NotificationInbox({
+    api: {
+      // d1-1 has been forgotten, and d1-9 came after this answer was given.
+      list: async () => ({
+        ...snapshot([wire(3, { kind: 'needs_input', read: true, dismissed: true }), wire(4, { read: true }), wire(5)]),
+        cursor: 'v1.d1.8',
+      }),
+      ack: async () => {}, role: async () => 'control',
+    },
+    onSnapshot: (current) => { closing = closeSettledNotifications(current); },
+    pollMs: 0,
+  });
+  await inbox.refresh();
+  await closing;
+  assert.ok(settled.every((n) => n.closed), 'read, answered or forgotten');
+  assert.ok(waiting.every((n) => !n.closed), 'unread, newer, from another computer, or not ours');
 });

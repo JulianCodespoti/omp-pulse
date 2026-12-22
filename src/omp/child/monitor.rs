@@ -399,6 +399,18 @@ pub(super) fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Chi
             }
             return;
         }
+        // The extension found out that the run waits for background work, which
+        // omp does not say about a loop that it had meant to go on with.
+        if v.get("method").and_then(Value::as_str) == Some("setStatus")
+            && v.get("statusKey").and_then(Value::as_str) == Some("omp-pulse-waiting")
+        {
+            let pause = json!({
+                "type": "agent_end", "messages": [], "isTerminal": false,
+                "yielded": true, "awaitingAsyncWork": true,
+            });
+            dispatch_value(tx, child, &pause);
+            return;
+        }
         if v.get("method").and_then(Value::as_str) == Some("setStatus")
             && v.get("statusKey").and_then(Value::as_str) == Some("omp-pulse-dialog-scope")
         {
@@ -524,7 +536,7 @@ pub(super) fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Chi
         {
             let mut gate = lock_poisoned(&child.gate);
             if gate.phase == ChildPhase::Active && !child.unrouted_work.load(Ordering::SeqCst) {
-                gate.lose_binding(None);
+                gate.lose_binding(Lost::Copied);
                 child.gate_changed();
             }
         }
@@ -835,12 +847,16 @@ fn handle_response(child: &Arc<Child>, v: &Value) {
                 && !child.unrouted_work.load(Ordering::SeqCst)
                 && settle::other_file(data, lock_poisoned(&child.session).as_str()).is_some()
             {
-                gate.lose_binding(None);
+                gate.lose_binding(Lost::Unexplained);
                 child.gate_changed();
             }
         }
         let pending = gate.complete_rpc(id);
-        if pending.is_some() {
+        // Making the worktree for a `/wt` can outlast everyone who waited for
+        // it. Its answer still says that the chat has moved.
+        let late_command = pending.is_none() && id.starts_with(COMMAND_ID_PREFIX);
+        gate.maintenance_pending |= late_command;
+        if pending.is_some() || late_command {
             busy::start_maintenance_probe(child, &mut gate);
         }
         if pending.as_ref().is_some_and(PendingRpc::overdue) {
@@ -1357,6 +1373,26 @@ mod tests {
         finish_test_child(&events, &child);
     }
 
+    /// omp had announced that the agent goes on, dropped the plan and waited for
+    /// a dev server without a word: a phone was told nothing for hours.
+    #[tokio::test]
+    async fn a_wait_that_omp_leaves_out_is_published_as_its_own() {
+        let child = stand_in_child();
+        let (tx, mut events) = broadcast::channel(16);
+        let found = json!({
+            "type": "extension_ui_request", "id": "1", "method": "setStatus",
+            "statusKey": "omp-pulse-waiting", "statusText": "true"
+        });
+        dispatch_value(&tx, &child, &found);
+        let Ok(ChildEvent::Event { event, .. }) = events.try_recv() else {
+            panic!("nothing was published");
+        };
+        assert_eq!(event["type"], "agent_end");
+        assert_eq!(event["isTerminal"], false);
+        assert_eq!(event["awaitingAsyncWork"], true);
+        assert!(events.try_recv().is_err(), "the marker itself is private");
+    }
+
     #[tokio::test]
     async fn owner_thinking_receipts_keep_auto_distinct_in_state_readback() {
         let child = stand_in_child();
@@ -1554,7 +1590,9 @@ mod tests {
             .unwrap()
         };
         assert!(matches!(
-            manager.answer_ui_response(&session, &answer("1")).await,
+            manager
+                .answer_ui_response(&Chat::row(&session), &answer("1"))
+                .await,
             Err(ChildAnswerError::Invalid(_))
         ));
         assert_eq!(
@@ -1562,7 +1600,7 @@ mod tests {
             std::slice::from_ref(&session)
         );
         manager
-            .answer_ui_response(&session, &answer("3"))
+            .answer_ui_response(&Chat::row(&session), &answer("3"))
             .await
             .unwrap();
         let line = tokio::time::timeout(Duration::from_secs(2), wire.next_line())
@@ -1596,7 +1634,7 @@ mod tests {
         dispatch_value(&tx, &child, &request("f2"));
         let dismissal = json!({"type":"extension_ui_response", "id":"f2", "cancelled":true});
         manager
-            .answer_ui_response(&session, &dismissal)
+            .answer_ui_response(&Chat::row(&session), &dismissal)
             .await
             .unwrap();
         let line = tokio::time::timeout(Duration::from_secs(2), wire.next_line())

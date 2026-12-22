@@ -73,6 +73,12 @@ impl Bench {
         self.touched = Some(self.now);
     }
 
+    /// The ticket of the question that was told as `text`.
+    fn ticket(&self, text: &str) -> Ticket {
+        let mut said = self.said.iter();
+        *said.find(|(_, said)| *said == text).unwrap().0
+    }
+
     /// The body of each alert, the reason for each silence, what was listed
     /// without a sound and what was taken back. Looks at the computer are
     /// answered on the spot.
@@ -302,6 +308,51 @@ fn a_question_on_the_computer_is_first_asked_there() {
     assert_eq!(bench.on(asked("no telling")), ["no telling"]);
 }
 
+/// The phone took one that was read down, and nothing else had the next one
+/// raised: for half a minute it counted as covered by what nobody could see.
+#[test]
+fn a_question_that_has_been_read_covers_no_other() {
+    let mut bench = Bench::new();
+    let read = |bench: &mut Bench, text: &str| {
+        let ticket = bench.ticket(text);
+        let effects = bench.policy.already_read(bench.now, ticket);
+        bench.told(effects)
+    };
+    bench.on(asked("one"));
+    bench.on(asked("two"));
+    bench.pass(30);
+    bench.on(asked("three"));
+    // Its answer leaves the phone empty, and the oldest is raised again.
+    bench.on(closed("three"));
+    assert_eq!(bench.pass(1), ["one"]);
+    // But somebody has read that one. "two" never had an alert of its own.
+    assert_eq!(read(&mut bench, "one"), NOTHING);
+    assert_eq!(bench.pass(1), ["two"]);
+
+    // With none left to raise, a new one is told at once.
+    bench.on(closed("two"));
+    assert_eq!(bench.pass(3600), NOTHING);
+    assert_eq!(bench.on(asked("four")), ["four"]);
+    // Known of or not, it is over with its answer.
+    assert_eq!(bench.on(closed("one")), ["-one"]);
+}
+
+/// "one" was raised again beside the question that had just come in.
+#[test]
+fn a_question_that_had_its_turn_waits_for_the_one_that_is_up() {
+    let mut bench = Bench::new();
+    bench.on(asked("one"));
+    bench.pass(30);
+    bench.on(asked("two"));
+    bench.on(closed("two"));
+    assert_eq!(bench.on(asked("three")), ["three"]);
+    // The end of a run ends the burst.
+    bench.on(ended("one"));
+    assert_eq!(bench.pass(3600), NOTHING);
+    bench.on(closed("three"));
+    assert_eq!(bench.pass(1), ["one"]);
+}
+
 /// Whoever had used the computer in the last minute counted as being there, so
 /// getting up as the agent finished meant never being told.
 #[test]
@@ -386,6 +437,113 @@ fn what_rests_on_lost_events_is_dropped() {
     bench.on(aborted("stopped"));
     bench.policy.events_lost(bench.now, &open);
     assert_eq!(bench.on(ended("stopped")), ["agent finished"]);
+}
+
+/// Nobody was told of a turn that ended among the lost events. The owner knows
+/// how its run stands, and is asked once what was left of them is dealt with.
+#[test]
+fn the_owner_says_what_became_of_a_run_whose_events_were_lost() {
+    let ask = |bench: &mut Bench, run| {
+        let runs = bench.policy.open_runs().into_iter();
+        let runs = runs.map(|chat| (chat, run)).collect();
+        let effects = bench.policy.runs_are(bench.now, &runs);
+        bench.told(effects)
+    };
+    let lose = |bench: &mut Bench| {
+        let effects = bench.policy.events_lost(bench.now, &HashMap::new());
+        bench.told(effects)
+    };
+    let mut bench = Bench::new();
+    bench.on(Event::Started);
+    assert_eq!(lose(&mut bench), NOTHING);
+    assert_eq!(ask(&mut bench, Run::On), NOTHING);
+    assert_eq!(ask(&mut bench, Run::Over), ["agent finished"]);
+    assert_eq!(ask(&mut bench, Run::Over), NOTHING);
+
+    // A wait may have begun among them, or gone on. Two minutes tell.
+    for before in [Event::Started, WAITS] {
+        bench.on(Event::Started);
+        bench.on(before);
+        lose(&mut bench);
+        assert_eq!(ask(&mut bench, Run::Waiting), NOTHING);
+        assert_eq!(bench.pass(119), NOTHING);
+        assert_eq!(bench.pass(1), [STILL_RUNNING]);
+        // Told once, however often this happens.
+        assert_eq!(lose(&mut bench), NOTHING);
+        assert_eq!(ask(&mut bench, Run::Waiting), NOTHING);
+        assert_eq!(bench.pass(3600), NOTHING);
+        assert_eq!(ask(&mut bench, Run::Over), ["agent finished"]);
+    }
+
+    // What was left of the events told it in full.
+    bench.on(Event::Started);
+    lose(&mut bench);
+    bench.on(replied("Tests pass."));
+    assert_eq!(bench.on(ended("one")), ["Tests pass."]);
+    assert_eq!(bench.policy.open_runs(), NOTHING);
+}
+
+/// What was being held back was gone with the daemon: an update in the second
+/// minute of a wait, or while the computer was in use, and nobody was told.
+#[test]
+fn a_daemon_that_stops_tells_what_it_was_holding_back() {
+    let close = |bench: &mut Bench| {
+        let effects = bench.policy.close(bench.now);
+        let mut told = bench.told(effects);
+        told.extend(bench.pass(3600));
+        told
+    };
+    let mut at_work = Bench::new();
+    at_work.owner = desktop(2);
+    at_work.touch();
+    at_work.on(ended("one"));
+    assert_eq!(close(&mut at_work), ["agent finished"]);
+    // Until it is gone, nothing is held back any more.
+    at_work.touch();
+    at_work.on(Event::Started);
+    assert_eq!(at_work.on(ended("two")), ["agent finished"]);
+
+    // The work goes on in the terminal. That of a hosted chat does not, and
+    // that is news to someone who was told that it was running.
+    let mut in_terminal = Bench::new();
+    in_terminal.owner = desktop(2);
+    in_terminal.on(WAITS);
+    assert_eq!(close(&mut in_terminal), [STILL_RUNNING]);
+    let mut asking = Bench::new();
+    asking.owner = desktop(2);
+    asking.on(WAITS);
+    asking.on(asked("Which port?"));
+    assert_eq!(close(&mut asking), ["(QuestionOpen)"]);
+    for told_before in [0, 120] {
+        let mut hosted = Bench::new();
+        hosted.on(replied("The server is up."));
+        hosted.on(WAITS);
+        hosted.pass(told_before);
+        let gone = format!("{STOPPED_TOO} The server is up.");
+        assert_eq!(close(&mut hosted), [gone]);
+        assert_eq!(hosted.on(ended("one")), ["(Repeated)"]);
+    }
+}
+
+/// The daemon aborts the turns of its own agents as it stops. The next one
+/// finds out and says so, and it is not the user who stopped them.
+#[test]
+fn a_turn_that_ends_with_the_daemon_was_not_stopped_by_the_user() {
+    let mut bench = Bench::new();
+    for owner in [child(1), desktop(2)] {
+        bench.owner = owner;
+        bench.on(Event::Started);
+        bench.on(aborted("one"));
+        assert_eq!(bench.on(ended("one")), ["(Aborted)"]);
+        bench.on(Event::Started);
+    }
+    bench.policy.close(bench.now);
+    bench.on(aborted("one"));
+    assert_eq!(bench.on(ended("one")), ["(Aborted)"], "in a terminal");
+    bench.owner = child(1);
+    bench.on(Event::Started);
+    bench.on(aborted("one"));
+    assert_eq!(bench.on(ended("one")), ["(Interrupted)"]);
 }
 
 /// Words a dead process left behind are not quoted as the next one's.
@@ -477,8 +635,25 @@ fn a_reconnected_wait_keeps_its_timer_and_starts_none() {
 }
 
 /// The end of a turn that ended while the connection was down never arrives.
+/// That of a turn that ran until then used to be told by nobody.
 #[test]
-fn an_owner_with_nothing_left_to_do_has_finished_what_it_waited_for() {
+fn an_owner_with_nothing_left_to_do_has_finished() {
+    let mut bench = Bench::new();
+    bench.on(Event::Started);
+    bench.on(replied("Built."));
+    assert_eq!(bench.on(Event::Settled), ["Built."]);
+    // All of it turns up after all.
+    bench.on(replied("Built."));
+    assert_eq!(bench.on(ended("one")), ["(Repeated)"]);
+    // Its words are not those of the next turn.
+    bench.on(Event::Started);
+    assert_eq!(bench.on(ended("two")), ["agent finished"]);
+
+    // The user stopped it, and that much was heard.
+    bench.on(Event::Started);
+    bench.on(aborted("three"));
+    assert_eq!(bench.on(Event::Settled), ["(Aborted)"]);
+
     let mut bench = Bench::new();
     assert_eq!(bench.on(Event::Settled), NOTHING);
     bench.on(replied("Built."));

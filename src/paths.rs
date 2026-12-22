@@ -3,6 +3,7 @@
 //! convention (`directories`), while sessions follow omp's profile, agent
 //! directory and XDG data layout — see [`omp_sessions_root`].
 
+use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
 use directories::BaseDirs;
@@ -63,24 +64,34 @@ impl Paths {
     /// so an existing token keeps working — the author's live daemon and
     /// phone depend on that token continuing to work.
     pub fn resolve() -> Result<Paths, String> {
+        Self::resolve_in(None)
+    }
+
+    /// [`resolve`](Self::resolve) with our own state in `state_dir`, as
+    /// `serve --state-dir` asks for.
+    pub fn resolve_in(state_dir: Option<&Path>) -> Result<Paths, String> {
         let home = home_dir().ok_or_else(|| {
             "cannot determine home directory (set HOME or USERPROFILE)".to_string()
         })?;
-        let base =
-            BaseDirs::new().ok_or_else(|| "cannot determine base directories".to_string())?;
-        let state_dir = state_dir_env().unwrap_or_else(|| platform_state_dir(&base));
+        let own = OwnDirs::of(&|name| std::env::var_os(name))
+            .ok_or_else(|| "cannot determine base directories".to_string())?;
+        let state_dir = match state_dir {
+            Some(dir) => std::path::absolute(dir)
+                .map_err(|e| format!("cannot use --state-dir {}: {e}", dir.display()))?,
+            None => own.state,
+        };
         let layout = omp_layout(&home);
         let explicit_store = layout.as_ref().is_ok_and(|layout| layout.explicit_store);
         let omp_sessions_root = layout.map(|layout| layout.data_dir().join("sessions"));
         let paths = Paths {
-            config_file: base.config_dir().join("omp-pulse").join("config.toml"),
+            config_file: own.config.join("config.toml"),
             token_file: state_dir.join("token"),
             vapid_file: state_dir.join("vapid.json"),
             push_file: state_dir.join("push.json"),
             log_dir: state_dir.join("logs"),
             runtime_file: state_dir.join("daemon.json"),
             plugins_dir: env_nonempty("OMP_PULSE_PLUGINS_DIR")
-                .unwrap_or_else(|| base.config_dir().join("omp-pulse").join("plugins")),
+                .unwrap_or_else(|| own.config.join("plugins")),
             plugins_state_file: state_dir.join("plugins.json"),
             sessions_root: default_sessions_root(&home, &omp_sessions_root, explicit_store),
             omp_sessions_root,
@@ -169,7 +180,7 @@ fn holds_sessions(root: &Path) -> bool {
     false
 }
 
-fn same_dir(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_dir(a: &Path, b: &Path) -> bool {
     a == b || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
 }
 
@@ -296,6 +307,43 @@ fn omp_layout(home: &Path) -> Result<OmpLayout, String> {
         overridden,
         explicit_store: overridden || config_root != default_config,
     })
+}
+
+/// The variables that decide where omp keeps its files, as this terminal has
+/// them. A service manager starts the daemon without the shell's exports. Under
+/// another `XDG_STATE_HOME`, omp could not see the locks terminal omps hold on
+/// their chats, so two of them could write one; under another profile, the
+/// phone listed another set of chats.
+pub fn omp_environment(home: &Path) -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut take = |name: &str, value: Option<String>| {
+        found.extend(value.map(|value| (name.to_string(), value)));
+    };
+    if XDG_PLATFORM {
+        for name in [
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+        ] {
+            take(
+                name,
+                env_string(name).filter(|dir| Path::new(dir).is_absolute()),
+            );
+        }
+    }
+    // Even when empty: that selects the default profile over PI_PROFILE.
+    take("OMP_PROFILE", std::env::var("OMP_PROFILE").ok());
+    take("PI_PROFILE", env_string("PI_PROFILE"));
+    take("PI_CONFIG_DIR", env_string("PI_CONFIG_DIR"));
+    // Absolute, because the service starts in another folder. A parent omp
+    // exports its own agent dir, which is not the user moving it.
+    let moved = omp_layout(home).ok().filter(|layout| layout.overridden);
+    take(
+        "PI_CODING_AGENT_DIR",
+        moved.and_then(|layout| layout.agent_dir.to_str().map(str::to_owned)),
+    );
+    found
 }
 
 fn xdg_data_home(home: &Path) -> PathBuf {
@@ -457,24 +505,54 @@ fn env_nonempty(key: &str) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn state_dir_env() -> Option<PathBuf> {
-    env_nonempty("OMP_PULSE_STATE_DIR").or_else(|| env_nonempty("OMP_REMOTE_STATE_DIR"))
+/// True when this terminal names Pulse's state folder itself, as test daemons
+/// and second instances do.
+pub fn state_dir_is_named() -> bool {
+    env_nonempty("OMP_PULSE_STATE_DIR").is_some() || env_nonempty("OMP_REMOTE_STATE_DIR").is_some()
 }
 
-/// Our own state follows platform convention, NOT omp's XDG rule.
-#[cfg(target_os = "linux")]
-fn platform_state_dir(base: &BaseDirs) -> PathBuf {
-    std::env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| base.home_dir().join(".local/state"))
-        .join("omp-pulse")
+/// Pulse's own folders for a process with these variables: this one, or the
+/// daemon a service manager starts. They follow the platform's convention, NOT
+/// omp's XDG rule: on Linux the XDG folders, on macOS (`~/Library/Application
+/// Support`) and Windows (`%APPDATA%`) the one config base.
+pub(crate) struct OwnDirs {
+    pub state: PathBuf,
+    /// Holds `config.toml` and the plugins folder.
+    pub config: PathBuf,
 }
 
-/// macOS (`~/Library/Application Support/omp-pulse`) and Windows
-/// (`%APPDATA%\omp-pulse`) both derive from the platform config base.
-#[cfg(not(target_os = "linux"))]
-fn platform_state_dir(base: &BaseDirs) -> PathBuf {
-    base.config_dir().join("omp-pulse")
+impl OwnDirs {
+    pub(crate) fn of(var: &dyn Fn(&str) -> Option<OsString>) -> Option<Self> {
+        let base = BaseDirs::new()?;
+        let dir = |name: &str| {
+            var(name)
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        };
+        // A folder that isn't absolute is ignored, as the XDG specification
+        // asks. An empty XDG_STATE_HOME used to put the owner credential into
+        // whatever folder the command was run in.
+        let xdg = |name: &str, default: &str| {
+            dir(name)
+                .filter(|dir| dir.is_absolute())
+                .unwrap_or_else(|| base.home_dir().join(default))
+        };
+        let (state, config) = if cfg!(target_os = "linux") {
+            (
+                xdg("XDG_STATE_HOME", ".local/state"),
+                xdg("XDG_CONFIG_HOME", ".config"),
+            )
+        } else {
+            let base = base.config_dir().to_path_buf();
+            (base.clone(), base)
+        };
+        Some(Self {
+            state: dir("OMP_PULSE_STATE_DIR")
+                .or_else(|| dir("OMP_REMOTE_STATE_DIR"))
+                .unwrap_or_else(|| state.join("omp-pulse")),
+            config: config.join("omp-pulse"),
+        })
+    }
 }
 
 /// Copy legacy `~/.omp` state into the new location. Copy, never move: the
@@ -639,6 +717,7 @@ mod tests {
             ("XDG_DATA_HOME", None),
             ("XDG_STATE_HOME", None),
             ("XDG_CONFIG_HOME", None),
+            ("XDG_CACHE_HOME", None),
             ("PI_CODING_AGENT_DIR", None),
             ("PI_CONFIG_DIR", None),
             ("OMP_PROFILE", None),
@@ -648,6 +727,104 @@ mod tests {
         ];
         vars.extend_from_slice(extra);
         testenv::set_env(&vars)
+    }
+
+    /// Without these the service listed the chats of omp's default profile
+    /// while every terminal used another one.
+    #[test]
+    fn a_service_is_told_where_omp_keeps_its_files() {
+        let tmp = scratch("omp-environment");
+        let home = tmp.join("home");
+        let get = |vars: &[(&str, Option<&str>)]| {
+            let _guard = layout_env(&home, vars);
+            omp_environment(&home)
+        };
+        let pairs = |vars: &[(&str, &str)]| -> Vec<(String, String)> {
+            vars.iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect()
+        };
+        assert_eq!(get(&[]), []);
+        // A profile is a name and not a folder, and an empty one is a choice.
+        assert_eq!(
+            get(&[
+                ("OMP_PROFILE", Some("")),
+                ("PI_PROFILE", Some("work")),
+                ("PI_CONFIG_DIR", Some("work/omp")),
+            ]),
+            pairs(&[
+                ("OMP_PROFILE", ""),
+                ("PI_PROFILE", "work"),
+                ("PI_CONFIG_DIR", "work/omp"),
+            ])
+        );
+        let moved = std::env::current_dir().unwrap().join("agent");
+        assert_eq!(
+            get(&[("PI_CODING_AGENT_DIR", Some("agent"))]),
+            pairs(&[("PI_CODING_AGENT_DIR", moved.to_str().unwrap())])
+        );
+        // What a parent omp exports for itself says nothing about the user.
+        let own = home.join(".omp").join("agent");
+        assert_eq!(get(&[("PI_CODING_AGENT_DIR", own.to_str())]), []);
+
+        let folder = tmp.join("cache");
+        let carried = if XDG_PLATFORM {
+            pairs(&[("XDG_CACHE_HOME", folder.to_str().unwrap())])
+        } else {
+            Vec::new()
+        };
+        assert_eq!(
+            get(&[
+                ("XDG_CACHE_HOME", folder.to_str()),
+                ("XDG_DATA_HOME", Some("relative")),
+            ]),
+            carried
+        );
+    }
+
+    /// `XDG_STATE_HOME=` put the owner credential into the current folder.
+    /// Linux only: elsewhere our state sits beside the config file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_state_folder_that_is_not_absolute_is_ignored() {
+        let tmp = scratch("state-home");
+        let home = tmp.join("home");
+        let state_dir = |value: &str| {
+            let _guard = layout_env(
+                &home,
+                &[
+                    ("OMP_PULSE_STATE_DIR", None),
+                    ("XDG_STATE_HOME", Some(value)),
+                ],
+            );
+            Paths::resolve().unwrap().state_dir
+        };
+        assert_eq!(state_dir(""), home.join(".local/state/omp-pulse"));
+        assert_eq!(state_dir("state"), home.join(".local/state/omp-pulse"));
+        assert_eq!(state_dir(tmp.to_str().unwrap()), tmp.join("omp-pulse"));
+    }
+
+    /// The descriptor says where to send the owner credential. After a crash
+    /// its pid can belong to somebody else, who can also hold the port.
+    /// Unix only: every Unix has a process 1, and it is root's.
+    #[cfg(unix)]
+    #[test]
+    fn a_descriptor_that_names_another_users_process_is_stale() {
+        // SAFETY: getuid takes no arguments and cannot fail.
+        if unsafe { libc::getuid() } == 0 {
+            return;
+        }
+        let tmp = scratch("runtime-owner");
+        let file = tmp.join("daemon.json");
+        let named = |pid: u32| {
+            let body = serde_json::json!({
+                "bind": "127.0.0.1", "port": 7681, "pid": pid, "version": "", "build": "",
+            });
+            std::fs::write(&file, body.to_string()).unwrap();
+            runtime_at(&file).is_some()
+        };
+        assert!(named(std::process::id()));
+        assert!(!named(1));
     }
 
     #[test]
@@ -1172,14 +1349,31 @@ pub fn clear_runtime(paths: &Paths) {
     }
 }
 
-/// The descriptor of a daemon that is still alive, or None. A pid that no
-/// longer exists means the file is stale (a crash, or a kill -9), and stale
+/// The descriptor of this user's daemon while it is alive, or None. A pid that
+/// no longer exists means the file is stale (a crash, or a kill -9), and stale
 /// beats absent only if you like being lied to.
+///
+/// The process must be this user's own. `setup` and `pair` send the owner
+/// credential to the address in this file, and after a crash another user of
+/// the computer could hold both the pid and the port.
 pub fn read_runtime(paths: &Paths) -> Option<RuntimeInfo> {
-    let raw = std::fs::read_to_string(&paths.runtime_file).ok()?;
+    runtime_at(&paths.runtime_file)
+}
+
+pub(crate) fn runtime_at(file: &Path) -> Option<RuntimeInfo> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let raw = std::fs::read_to_string(file).ok()?;
     let info: RuntimeInfo = serde_json::from_str(&raw).ok()?;
-    let mut sys = sysinfo::System::new();
-    let pid = sysinfo::Pid::from_u32(info.pid);
-    sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
-    sys.process(pid).map(|_| info)
+    // Nothing at all for a process that isn't there.
+    let owner = |pid: u32| {
+        let pid = Pid::from_u32(pid);
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_user(UpdateKind::Always),
+        );
+        sys.process(pid).map(|process| process.user_id().cloned())
+    };
+    (owner(info.pid)? == owner(std::process::id())?).then_some(info)
 }

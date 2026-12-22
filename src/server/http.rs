@@ -8,7 +8,7 @@
 
 use crate::{
     authority::{command_ledger::CommandLedger, guard::owned_by_terminal},
-    omp::child::ChildManager,
+    omp::child::{Chat, ChildManager},
     server::assets,
     server::push::Push,
     server::ws::WsHub,
@@ -161,13 +161,6 @@ pub struct AppState {
 // serves stale-while-revalidate, and answers If-None-Match / ?since= with
 // 304 — see `index.rs` for the design and the measured numbers behind it.
 
-/// Sessions just created by `/api/new`. A brand-new session's `.jsonl` is
-/// materialized lazily by omp on first write, so `/api/open` and `/ws` would
-/// 404 a fresh session — these paths are tolerated as empty sessions until the
-/// file appears (bounded; pruned after 15 minutes).
-static RECENT_NEW: std::sync::LazyLock<Mutex<HashMap<String, Instant>>> =
-    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
-
 // Content fingerprint of the served app: the embedded app's digest from
 // `assets::build_id()` — the single source of truth for the stale-client
 // heartbeat, shared with `/api/version` (see `assets.rs`).
@@ -180,14 +173,16 @@ static RECENT_NEW: std::sync::LazyLock<Mutex<HashMap<String, Instant>>> =
 // fixes were meant to remove. The fingerprint rides the WS heartbeat so a
 // stale client can notice and offer a reload.
 
-fn is_recent_new(path: &str) -> bool {
-    let mut g = match RECENT_NEW.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
-    let now = Instant::now();
-    g.retain(|_, t| now.duration_since(*t) < Duration::from_secs(900));
-    g.contains_key(path)
+/// Tell what is kept per session file that a chat goes on in another one, before
+/// any phone asks for it there.
+pub fn chat_goes_on(state: &AppState, from: &str, to: &str) {
+    let kept = state
+        .commands
+        .follow(from, to)
+        .and_then(|()| queue_recovery::follow(&state.cfg.state_dir, from, to));
+    if let Err(error) = kept {
+        tracing::warn!(%from, %to, %error, "could not take a chat's records along");
+    }
 }
 
 // --- Query/body extractor shapes -------------------------------------------
@@ -413,15 +408,6 @@ fn session_str(path: &FsPath) -> Result<String, Box<Response>> {
     path.to_str()
         .map(|s| s.to_string())
         .ok_or_else(|| Box::new(err("invalid session path")))
-}
-
-/// Terminal adoption's cwd hint: a usable header directory, otherwise HOME.
-fn session_cwd(cfg: &Config, session_path: &FsPath) -> PathBuf {
-    let header = jsonl::parse_header(session_path);
-    match header.cwd {
-        Some(cwd) if FsPath::new(&cwd).is_dir() => PathBuf::from(cwd),
-        _ => cfg.home.clone(),
-    }
 }
 
 fn body_value(body: Option<Json<Value>>) -> Value {

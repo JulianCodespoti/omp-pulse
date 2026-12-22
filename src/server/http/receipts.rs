@@ -235,12 +235,12 @@ pub(super) async fn watch_child_receipt(
                 };
                 let (event_session, event) = match event {
                     // The same turn goes on in a copy of the chat, and ends there.
-                    crate::types::ChildEvent::Continued { session: original, copy, writer }
+                    crate::types::ChildEvent::Continued { session: original, file, writer: Some(writer), .. }
                         if original == session
                             && writer.kind == expected_source.kind
                             && writer.source_id == expected_source.source_id =>
                     {
-                        session = copy;
+                        session = file;
                         expected_source = writer;
                         continue;
                     }
@@ -387,8 +387,9 @@ mod tests {
         let (tx, rx) = tokio::sync::broadcast::channel(16);
         tx.send(ChildEvent::Continued {
             session: "/s/a.jsonl".to_owned(),
-            copy: "/s/b.jsonl".to_owned(),
-            writer: writer(2),
+            file: "/s/b.jsonl".to_owned(),
+            writer: Some(writer(2)),
+            moved: false,
         })
         .unwrap();
         tx.send(ChildEvent::Event {

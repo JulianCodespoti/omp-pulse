@@ -161,7 +161,7 @@ pub(super) fn try_retire_child(
         gate.intended_exit = None;
         return None;
     }
-    child.busy_may_have_changed();
+    child.gate_changed();
     Some(reason)
 }
 

@@ -10,7 +10,7 @@ use crate::terminal::handoff::Claim;
 fn opening(omp: &Scripted, session: &str) -> tokio::task::JoinHandle<Result<(), String>> {
     let manager = Arc::clone(&omp.manager);
     let path = session.to_string();
-    tokio::spawn(async move { manager.open(&path).await.map(drop) })
+    tokio::spawn(async move { open(&manager, &path).await.map(drop) })
 }
 
 /// Open `session` and take it over while omp works on `during`.
@@ -60,13 +60,7 @@ async fn a_desktop_that_links_while_omp_opens_the_file_stays_its_only_writer() {
     assert_refused(&omp, &session, opened);
     // Not even the line omp adds as it exits: the desktop's omp would find its
     // file changed and leave it for a copy.
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while omp.manager.occupied.load(Ordering::SeqCst) != 0 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("the agent ends");
+    omp.gone().await;
     assert_eq!(std::fs::read(&session).unwrap(), before);
 }
 
@@ -111,7 +105,7 @@ async fn a_terminal_that_opens_the_chat_while_the_agent_starts_keeps_its_file_un
 async fn nothing_is_sent_to_an_agent_whose_chat_a_desktop_has_just_linked() {
     let omp = Scripted::new("takeover-write", 2);
     let session = omp.session(1, "a", json!({}), &["t1"]);
-    omp.manager.open(&session).await.unwrap();
+    open(&omp.manager, &session).await.unwrap();
     let desktop = Linked::to(&session);
     let refused = omp.send(&session, "c1").await;
     assert!(
@@ -122,7 +116,7 @@ async fn nothing_is_sent_to_an_agent_whose_chat_a_desktop_has_just_linked() {
     assert!(omp.calls("prompt").is_empty());
     // Reads are answered, and so is a send once the desktop has left.
     omp.manager
-        .rpc(&session, "get_state", Value::Null)
+        .rpc(&Chat::row(&session), "get_state", Value::Null)
         .await
         .unwrap();
     drop(desktop);
@@ -134,7 +128,7 @@ async fn nothing_is_sent_to_an_agent_whose_chat_a_desktop_has_just_linked() {
 async fn a_desktop_that_links_while_an_idle_agent_is_reused_stays_the_only_writer() {
     let omp = Scripted::new("takeover-retarget", 1);
     let first = omp.session(1, "w", json!({}), &["w1"]);
-    omp.manager.open(&first).await.unwrap();
+    open(&omp.manager, &first).await.unwrap();
     let session = omp.session(2, "a", json!({}), &["t1"]);
     let switches = omp.calls("switch_session").len();
     omp.hold("switch_session");
@@ -159,7 +153,7 @@ async fn a_held_chat_goes_to_the_terminal_that_links_in_time() {
         let omp = Scripted::new("takeover-lease-link", 1);
         let first = omp.session(1, "w", json!({}), &["w1"]);
         if warm {
-            omp.manager.open(&first).await.unwrap();
+            open(&omp.manager, &first).await.unwrap();
         }
         let switches = omp.calls("switch_session").len();
         let asked = omp.calls("get_session_lease").len();
@@ -216,4 +210,57 @@ async fn a_message_for_a_chat_that_stays_held_goes_on_in_a_copy() {
     omp.send(&session, "c1").await.unwrap();
     assert!(omp.manager.has_child(&copy) && !omp.manager.has_child(&session));
     assert_eq!(omp.calls("prompt"), ["pulse-prompt:c1"]);
+}
+
+/// A copy is made for a message. The composer getting focus, or somebody
+/// opening the settings, used to leave an empty one behind each time.
+#[tokio::test]
+async fn looking_at_a_held_chat_makes_no_copy_and_starts_one_agent_at_most() {
+    let omp = Scripted::new("takeover-look", 2);
+    let session = omp.session(1, "a", json!({}), &["t1"]);
+    omp.held_elsewhere(Some("a"));
+    for _ in 0..3 {
+        let chat = Chat::look(&omp.manager, &session).await;
+        let refused = omp.manager.open(&chat).await.unwrap_err();
+        assert!(crate::authority::guard::owned_by_terminal(&refused));
+    }
+    assert!(omp.calls("switch_session").is_empty());
+    assert_eq!(omp.calls("negotiate_protocol").len(), 1);
+    assert_eq!(omp.manager.live_count(), 0);
+    // What a person does there is tried each time: the other one may have left.
+    omp.held_elsewhere(None);
+    omp.manager.delete_session(&session).await.unwrap().unwrap();
+}
+
+/// The phone gave up while the agent was starting, and the agent takes no notice
+/// of being told to stop. It has said that it owns the file, and the next
+/// message was refused as if another program had it.
+#[tokio::test]
+async fn a_boot_nobody_waits_for_any_more_does_not_stand_in_the_way() {
+    let omp = Scripted::new("takeover-cancelled", 1);
+    let session = omp.session(1, "a", json!({}), &["t1"]);
+    omp.stubborn();
+    omp.hold("negotiate_protocol");
+    let opening = opening(&omp, &session);
+    omp.reads("negotiate_protocol").await;
+    opening.abort();
+    assert!(opening.await.unwrap_err().is_cancelled());
+    omp.release("negotiate_protocol");
+    omp.send(&session, "c1").await.unwrap();
+    assert!(omp.manager.has_child(&session));
+    assert_eq!(omp.calls("prompt"), ["pulse-prompt:c1"]);
+}
+
+#[tokio::test]
+async fn an_agent_that_will_not_make_way_for_the_desktop_is_killed() {
+    let omp = Scripted::new("takeover-stubborn", 1);
+    let session = omp.session(1, "a", json!({}), &["t1"]);
+    open(&omp.manager, &session).await.unwrap();
+    omp.stubborn();
+    let retired = omp
+        .manager
+        .retire_for_handoff(&session, Duration::from_millis(50))
+        .await;
+    assert!(matches!(retired, HandoffRetirement::NotExited));
+    omp.gone().await;
 }

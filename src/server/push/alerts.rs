@@ -7,11 +7,11 @@ use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::task::{AbortHandle, JoinHandle};
+use tokio::task::{AbortHandle, JoinHandle, JoinSet};
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use super::policy::{Alert, Effect, Event, Policy, Reason, Ticket};
+use super::policy::{Alert, Effect, Event, Policy, Reason, Run, Ticket};
 use super::webpush::push_payload;
 use super::{AckState, Purpose, Push, or_unrecorded, summarise_assistant};
 use crate::authority::session_state::SourceIdentity;
@@ -35,6 +35,9 @@ pub(super) type Idle = Box<dyn Fn() -> Option<Duration> + Send + Sync>;
 /// Longest wait for that answer. A display server that hangs must not hold an
 /// alert back.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(2);
+/// Longest that a daemon which is stopping waits for its last alerts to go out.
+/// They are in the inbox by then, and a restart must not hang on a push service.
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The policy, the one timer that wakes it, and what carrying out its decisions
 /// takes.
@@ -47,6 +50,8 @@ pub(super) struct Alerts {
     /// The decisions being carried out. The next ones wait for them, as an
     /// answer has to find the alert it takes back.
     work: Option<JoinHandle<()>>,
+    /// Pushes under way.
+    sends: JoinSet<()>,
 }
 
 impl Push {
@@ -97,14 +102,59 @@ impl Push {
         });
     }
 
-    /// Take the last daemon's questions off every phone. Those of its own
-    /// agents died with it. A desktop omp asks its open ones again once it links
-    /// up, under new ids: the one-tap answers of the old alerts lead nowhere.
-    pub fn withdraw_old_questions(self: &Arc<Self>) {
+    /// The chats with a run that is not over, as far as is known here.
+    pub fn open_runs(&self) -> Vec<String> {
+        self.alerts().policy.open_runs()
+    }
+
+    /// How those runs stand, by the word of their owners. Asked once the router
+    /// has dealt with what was left after it fell behind: the end of a turn that
+    /// was among the lost was never told.
+    pub fn runs_are(self: &Arc<Self>, runs: &HashMap<String, Run>) {
+        self.decide(|policy, now| policy.runs_are(now, runs));
+    }
+
+    /// Settle what the last daemon left open. Its questions leave every phone:
+    /// those of its own agents died with it, and a desktop omp asks its open ones
+    /// again once it links up, under new ids, so the one-tap answers of the old
+    /// alerts lead nowhere. A finished turn that it was holding back when it was
+    /// killed is told.
+    pub fn take_over(self: &Arc<Self>) {
         let old = self.inbox.unread(KIND_NEEDS_INPUT);
-        if !old.is_empty() {
-            let push = Arc::clone(self);
-            tokio::spawn(async move { push.withdraw(old).await });
+        let held_back = self.inbox.held_back();
+        let push = Arc::clone(self);
+        self.then(async move {
+            if !old.is_empty() {
+                push.withdraw(old).await;
+            }
+            for record in held_back {
+                match push.inbox.announce(&record).await {
+                    Ok(Some(notification)) => push.send_alert(notification),
+                    Ok(None) => {}
+                    Err(error) => warn!(error, "a finished turn is listed, and was not told"),
+                }
+            }
+        });
+    }
+
+    /// The daemon is stopping: tell now what could not be told later.
+    pub fn close(self: &Arc<Self>) {
+        self.decide(|policy, now| policy.close(now));
+    }
+
+    /// Give what is still on its way out a moment.
+    pub async fn closed(&self) {
+        let all_sent = async {
+            // Each piece of work waits for the last, so the newest ends them all.
+            let work = self.alerts().work.take();
+            if let Some(work) = work {
+                let _ = work.await;
+            }
+            let mut sends = std::mem::take(&mut self.alerts().sends);
+            while sends.join_next().await.is_some() {}
+        };
+        if tokio::time::timeout(CLOSE_TIMEOUT, all_sent).await.is_err() {
+            warn!("stopping before every alert has been sent");
         }
     }
 
@@ -127,16 +177,32 @@ impl Push {
         if effects.is_empty() {
             return;
         }
-        let earlier = alerts.work.take();
         let push = Arc::clone(self);
-        alerts.work = Some(tokio::spawn(async move {
-            if let Some(earlier) = earlier {
-                let _ = earlier.await;
-            }
+        alerts.then(async move {
             for effect in effects {
                 push.carry_out(effect).await;
             }
-        }));
+        });
+    }
+
+    fn then(&self, work: impl Future<Output = ()> + Send + 'static) {
+        self.alerts().then(work);
+    }
+
+    /// Push without waiting for it: a push service can take seconds to answer.
+    fn send(&self, push: impl Future<Output = ()> + Send + 'static) {
+        let sends = &mut self.alerts().sends;
+        while sends.try_join_next().is_some() {}
+        sends.spawn(push);
+    }
+
+    fn send_alert(self: &Arc<Self>, notification: Value) {
+        crate::metrics::inc("alert_sent");
+        let push = Arc::clone(self);
+        self.send(async move {
+            let session = notification["sessionPath"].as_str().unwrap_or_default();
+            push.deliver(session, &notification, Purpose::Alert).await;
+        });
     }
 
     fn wake_at(self: &Arc<Self>, at: Instant) -> AbortHandle {
@@ -176,8 +242,13 @@ impl Push {
                 session,
                 reason,
             } => {
-                self.alerts().records.remove(&ticket);
                 silent(ticket, &session, reason);
+                let listed = self.alerts().records.remove(&ticket);
+                if let Some(listed) = listed
+                    && let Err(error) = self.inbox.keep_quiet(&listed).await
+                {
+                    warn!(error, "a turn that was not told may be after a restart");
+                }
             }
             Effect::Withdraw(ticket) => {
                 let record = self.alerts().records.remove(&ticket);
@@ -211,20 +282,17 @@ impl Push {
             Ok(Some(notification)) => Ok(notification),
             // Read in the meantime, so there is nothing left to tell.
             Ok(None) => {
+                silent(ticket, &session, Reason::Read);
                 self.remember_question(ticket, kind, listed);
+                self.decide(|policy, now| policy.already_read(now, ticket));
                 return;
             }
             Err(e) => Err(e),
         };
         let notification = or_unrecorded(notification, payload);
-        crate::metrics::inc("alert_sent");
         info!(%session, ?ticket, kind, "alert");
         self.remember_question(ticket, kind, record_id(&notification).map(str::to_owned));
-        // Not awaited: a push service can take seconds to answer.
-        let push = Arc::clone(self);
-        tokio::spawn(async move {
-            push.deliver(&session, &notification, Purpose::Alert).await;
-        });
+        self.send_alert(notification);
     }
 
     /// An answer takes the question's notification back. A stop that has been
@@ -261,7 +329,7 @@ impl Push {
         };
         views.retain(|view| shown.iter().any(|shown| record_id(view) == Some(shown)));
         let push = Arc::clone(self);
-        tokio::spawn(async move {
+        self.send(async move {
             for view in &views {
                 push.deliver_state(view, Purpose::Withdrawal).await;
             }
@@ -271,8 +339,31 @@ impl Push {
     /// How long nobody has touched the computer, if that can be told in time.
     async fn idle_time(self: &Arc<Self>) -> Option<Duration> {
         let push = Arc::clone(self);
-        let idle = tokio::task::spawn_blocking(move || (push.idle)());
-        tokio::time::timeout(IDLE_TIMEOUT, idle).await.ok()?.ok()?
+        let ask = async move {
+            // Held until the answer comes, also when nobody waits for it any
+            // more: a display server that hangs left a thread and a process
+            // behind at every look, until nothing could be written or sent.
+            let asking = Arc::clone(&push.asking).lock_owned().await;
+            let idle = move || {
+                let _asking = asking;
+                (push.idle)()
+            };
+            tokio::task::spawn_blocking(idle).await.ok()?
+        };
+        tokio::time::timeout(IDLE_TIMEOUT, ask).await.ok()?
+    }
+}
+
+impl Alerts {
+    /// Do `work` after all that was decided before it.
+    fn then(&mut self, work: impl Future<Output = ()> + Send + 'static) {
+        let earlier = self.work.take();
+        self.work = Some(tokio::spawn(async move {
+            if let Some(earlier) = earlier {
+                let _ = earlier.await;
+            }
+            work.await;
+        }));
     }
 }
 
@@ -303,6 +394,8 @@ fn silent(ticket: Ticket, session: &str, reason: Reason) {
         Reason::AtComputer => "alert_silent_at_computer",
         Reason::Answered => "alert_silent_answered",
         Reason::EventsLost => "alert_silent_events_lost",
+        Reason::Read => "alert_silent_read",
+        Reason::Interrupted => "alert_silent_interrupted",
     });
     info!(%session, ?ticket, ?reason, "no alert");
 }
@@ -355,6 +448,11 @@ fn reading(event: &Value) -> Option<Event> {
                 resumed.then_some(Event::Settled)
             }
         }
+        // Said for an agent that would not stop and was killed.
+        "session_settled" if flag("synthetic") == Some(true) => Some(Event::Ended {
+            command: None,
+            aborted: true,
+        }),
         "session_settled" => Some(Event::Settled),
         "message_end" => {
             let message = event.get("message")?;

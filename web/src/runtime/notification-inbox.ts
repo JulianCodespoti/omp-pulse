@@ -6,6 +6,7 @@ import {
   withAckState,
   type InboxAckState,
   type InboxItem,
+  type InboxSnapshot,
 } from "../domain/notification-inbox";
 
 /**
@@ -55,6 +56,8 @@ export interface InboxSnapshotState {
 export interface InboxOptions {
   api: InboxApi;
   storage?: InboxStorage;
+  /** The inbox as the daemon has just given it. */
+  onSnapshot?: (inbox: InboxSnapshot) => void;
   now?: () => number;
   /** Background poll while visible; 0 disables timers and listeners. */
   pollMs?: number;
@@ -100,6 +103,7 @@ export function browserInboxStorage(namespace: string): InboxStorage {
 export class NotificationInbox {
   private readonly api: InboxApi;
   private readonly storage: InboxStorage | null;
+  private readonly onSnapshot: ((inbox: InboxSnapshot) => void) | undefined;
   private readonly now: () => number;
   private readonly pollMs: number;
   private readonly listeners = new Set<() => void>();
@@ -116,6 +120,7 @@ export class NotificationInbox {
   constructor(options: InboxOptions) {
     this.api = options.api;
     this.storage = options.storage ?? null;
+    this.onSnapshot = options.onSnapshot;
     this.now = options.now ?? Date.now;
     this.pollMs = options.pollMs ?? POLL_MS;
     const saved = this.storage?.load() ?? null;
@@ -246,6 +251,7 @@ export class NotificationInbox {
     }
     this.set({ phase: "ready", daemonId: snapshot.daemonId, items, pending });
     this.persist();
+    this.onSnapshot?.(snapshot);
     await this.readRole();
     for (const id of [...this.taps]) {
       if (items.some((item) => item.notificationId === id)) {

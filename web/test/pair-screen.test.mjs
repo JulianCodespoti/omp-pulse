@@ -15,8 +15,9 @@ DaemonApi.prototype.fetchJson=(path,init)=>new Promise((resolve,reject)=>pairs.p
 window.lib={pairingCodeFrom,defaultDeviceName,AuthError};
 window.fixture={act,pairs,connected,mount(initialCode='',beforePair,autoConnect=false,repair=false){const r=createRoot(document.getElementById('root'));r.render(h(PairScreen,{initialCode,beforePair,autoConnect,repair,onConnected:t=>connected.push(t)}));return{unmount:()=>r.unmount()}}};
 `);
-async function fixture(t,{initialCode='',camera=false,beforePair,autoConnect=false,native=null,repair=false,ios=null}={}){
+async function fixture(t,{initialCode='',camera=false,beforePair,autoConnect=false,native=null,repair=false,ios=null,https=true}={}){
   const dom=createDomFixture(code),w=dom.window,{act,pairs,connected}=w.fixture;
+  Object.defineProperty(w,'isSecureContext',{configurable:true,value:https});
   if(ios){Object.defineProperty(w.navigator,'userAgent',{configurable:true,value:'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 Version/26.1 Mobile/15E148 Safari/604.1'});Object.defineProperty(w.navigator,'standalone',{configurable:true,value:ios==='home-screen'})}
   if(native)w.OmpLocal=native;
   if(camera)Object.defineProperty(w.navigator,'mediaDevices',{configurable:true,value:{getUserMedia:()=>new Promise(()=>{})}});
@@ -240,4 +241,11 @@ test('an iPhone browser tab is told to add Pulse to the Home Screen before it us
   assert.equal(android.w.document.querySelector('[data-testid="pair-home-screen"]'),null);
   const repair=await fixture(t,{ios:'tab',repair:true});
   assert.equal(repair.w.document.querySelector('[data-testid="pair-home-screen"]'),null);
+});
+
+test('an iPhone tab over plain http pairs where it is: the Home Screen app could do no more there',async t=>{
+  const tab=await fixture(t,{initialCode:'UNSPENT',ios:'tab',https:false});
+  assert.equal(Boolean(tab.w.document.querySelector('[data-testid="pair-home-screen"]')),false);
+  await tab.submit();
+  assert.equal(tab.pairs.length,1);
 });

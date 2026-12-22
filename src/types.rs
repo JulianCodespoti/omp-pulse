@@ -19,6 +19,8 @@ pub struct CliOverrides {
     /// protection), unlike the default path where absence just means
     /// "built-in defaults".
     pub config: Option<PathBuf>,
+    /// Folder for our own state, overriding the environment's.
+    pub state_dir: Option<PathBuf>,
 }
 
 /// Which laptop terminal `POST /api/desktop/open` targets.
@@ -370,7 +372,7 @@ impl Config {
     /// 1. built-in defaults, 2. `config.toml`, 3. `OMP_PULSE_*` env vars
     ///    (`OMP_REMOTE_*` fallback), 4. the given CLI overrides.
     pub fn from_layers(cli: &CliOverrides) -> Result<Config, String> {
-        let paths = Paths::resolve()?;
+        let paths = Paths::resolve_in(cli.state_dir.as_deref())?;
         paths.ensure_dirs()?;
 
         // Where to read config.toml from: --config wins, then the env var,
@@ -617,38 +619,81 @@ fn read_config(path: &std::path::Path, explicit: bool) -> Result<FileConfig, Str
     }
 }
 
-/// The `config.toml` template written by `omp-pulse setup`: every key is
-/// shown commented out with its default, so the file doubles as reference
-/// docs and never fights the running defaults.
-/// The config template with `host`/`port` written as ACTIVE keys when the user
-/// supplied them.
+/// `text`, a config file, with `host` and `port` set to what `setup` was
+/// given. Every other byte stays, comments included: the file is the user's.
 ///
-/// WHY: `setup --bind 192.168.1.5` prints a pairing URL for that address. If the
-/// config file it writes leaves `host` commented out, the next `serve` (or the
-/// installed service, which has no flags) binds loopback instead and the URL the
-/// user just scanned cannot work. Setup must persist what it advertises.
-pub fn config_toml_with(host: Option<&str>, port: Option<u16>) -> String {
-    let mut out = String::new();
-    for line in default_config_toml().lines() {
-        let trimmed = line.trim_start();
-        if let Some(h) = host
-            && (trimmed.starts_with("# host =") || trimmed.starts_with("host ="))
-        {
-            out.push_str(&format!("host = \"{h}\"\n"));
-            continue;
-        }
-        if let Some(p) = port
-            && (trimmed.starts_with("# port =") || trimmed.starts_with("port ="))
-        {
-            out.push_str(&format!("port = {p}\n"));
-            continue;
-        }
-        out.push_str(line);
-        out.push('\n');
+/// WHY: `setup --bind 192.168.1.5` prints a pairing link for that address.
+/// While the file kept another one, the next `serve` listened there instead,
+/// and the link the user had just scanned could not work. Setup must record
+/// what it advertises, in a file that already exists too.
+pub fn with_address(text: &str, host: Option<&str>, port: Option<u16>) -> Result<String, String> {
+    let mut out = text.to_owned();
+    if let Some(host) = host {
+        out = with_key(&out, "host", &toml::Value::from(host).to_string());
     }
-    out
+    if let Some(port) = port {
+        out = with_key(&out, "port", &port.to_string());
+    }
+    // The edit works on lines. Never write a file the next start refuses, or
+    // one that says something else than what was asked.
+    let read: FileConfig = toml::from_str(&out).map_err(|e| e.to_string())?;
+    let recorded = host.is_none_or(|host| read.host.as_deref() == Some(host))
+        && port.is_none_or(|port| read.port == Some(port));
+    recorded
+        .then_some(out)
+        .ok_or_else(|| "its host and port lines could not be found".to_string())
 }
 
+/// Replace the value of a top-level key. A missing key is added below the
+/// commented default that documents it, else at the top, before any table.
+fn with_key(text: &str, key: &str, value: &str) -> String {
+    let assigns = |line: &str| {
+        line.strip_prefix(key)
+            .is_some_and(|rest| rest.trim_start().starts_with('='))
+    };
+    let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut documented = None;
+    let mut end = 0;
+    for line in text.split_inclusive('\n') {
+        end += line.len();
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('[') {
+            break;
+        }
+        if assigns(trimmed) {
+            let old = line.split_once('=').map_or("", |(_, old)| old.trim_start());
+            let (before, kept) = (&text[..end - old.len()], &old[value_len(old)..]);
+            return [before, value, kept, &text[end..]].concat();
+        }
+        if let Some(comment) = trimmed.strip_prefix('#')
+            && documented.is_none()
+            && assigns(comment.trim_start())
+        {
+            documented = Some(end);
+        }
+    }
+    let (before, after) = text.split_at(documented.unwrap_or(0));
+    let gap = if before.is_empty() || before.ends_with('\n') {
+        ""
+    } else {
+        ending
+    };
+    format!("{before}{gap}{key} = {value}{ending}{after}")
+}
+
+/// How much of `text` is the TOML string or number it starts with.
+fn value_len(text: &str) -> usize {
+    match text.chars().next() {
+        Some(quote @ ('"' | '\'')) => text[1..].find(quote).map_or(text.len(), |at| at + 2),
+        _ => text
+            .find(|c: char| c.is_whitespace() || c == '#')
+            .unwrap_or(text.len()),
+    }
+}
+
+/// The `config.toml` written by `omp-pulse setup`: every key is shown
+/// commented out with its default, so the file doubles as reference docs and
+/// never fights the running defaults.
 pub fn default_config_toml() -> &'static str {
     r#"# omp-pulse configuration. Every line is a comment: the value shown is
 # the built-in default, so uncomment the keys you want to change.
@@ -1262,6 +1307,45 @@ mod tests {
         };
         assert!(Config::from_layers(&cli).is_err());
     }
+
+    /// `setup --bind` on a computer that already had a config file left the
+    /// old address in it, so the next start listened somewhere else than the
+    /// link that had just been scanned.
+    #[test]
+    fn setup_records_its_address_and_keeps_every_other_byte() {
+        let recorded = |text: &str| with_address(text, Some("192.168.1.5"), Some(9000)).unwrap();
+        assert_eq!(
+            recorded(
+                "# mine\r\n  host=\"10.0.0.1\"   # the desk\r\nmax_children = 3\r\nport = 7681\r\n\r\n[later]\r\nport = 1\r\n"
+            ),
+            "# mine\r\n  host=\"192.168.1.5\"   # the desk\r\nmax_children = 3\r\nport = 9000\r\n\r\n[later]\r\nport = 1\r\n"
+        );
+        // The commented default explains the key, so it stays above the value.
+        let fresh = recorded(default_config_toml());
+        assert!(fresh.contains("# host = \"127.0.0.1\"\nhost = \"192.168.1.5\"\n"));
+        assert!(fresh.contains("# port = 7681\nport = 9000\n"));
+        assert_eq!(
+            fresh
+                .replace("\nhost = \"192.168.1.5\"\n", "\n")
+                .replace("\nport = 9000\n", "\n"),
+            default_config_toml()
+        );
+        assert_eq!(
+            with_address("# port = 7681\nport = 8000", None, Some(9000)).unwrap(),
+            "# port = 7681\nport = 9000"
+        );
+        assert_eq!(
+            with_address("max_children = 3\n[later]\n", None, Some(9000)).unwrap(),
+            "port = 9000\nmax_children = 3\n[later]\n"
+        );
+    }
+
+    #[test]
+    fn a_config_file_that_setup_cannot_edit_safely_is_refused() {
+        // Valid TOML, but not spelled the way the edit looks for it: a second
+        // key would make a file that no longer loads.
+        assert!(with_address("\"port\" = 7681\n", None, Some(9000)).is_err());
+    }
 }
 
 /// One row of the /api/sessions listing (wire shape is identical).
@@ -1325,13 +1409,15 @@ pub enum ChildEvent {
         text: String,
         source: Option<crate::authority::session_state::SourceStamp>,
     },
-    /// omp could not keep writing `session` and went on in `copy`, with work a
-    /// person asked for. Phones looking at the original go there, and a prompt
-    /// already accepted is now reported by `writer`.
+    /// The conversation of `session` goes on in `file`, with work a person asked
+    /// for: in a copy, or, when it `moved`, in the same file in another folder.
+    /// Phones that show `session` go there, and a prompt already accepted is now
+    /// reported by `writer`. Without one a desktop omp has it.
     Continued {
         session: String,
-        copy: String,
-        writer: crate::authority::session_state::SourceIdentity,
+        file: String,
+        writer: Option<crate::authority::session_state::SourceIdentity>,
+        moved: bool,
     },
     Exited {
         session: String,

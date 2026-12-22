@@ -34,8 +34,8 @@ A push service holds what it cannot deliver yet, and how is decided by three hea
   rest and `very-low` for state.
 - **`TTL`** is 24 hours for an alert. It was one minute, so a phone that was off when a
   turn finished never heard about it. A `notification_state` push lives one minute,
-  or an hour when it takes back a question that has been answered: a phone sleeps in a
-  pocket while its owner answers at the computer.
+  or an hour when it takes back a question that has been answered or read elsewhere: a
+  phone sleeps in a pocket while its owner answers at the computer.
 - **`Topic`** is a hash of the tag, so a phone that comes back is told the latest per
   chat and kind instead of everything it missed. A `notification_state` push takes the
   topic of its alert, which also takes back an alert still waiting there, unless a later
@@ -45,6 +45,31 @@ A push service holds what it cannot deliver yet, and how is decided by three hea
   documents four collapse keys per device and counts `Topic` as one, so a browser on
   Android that was off while more than four chats called may buzz for only four of
   them. The inbox still lists them all.
+
+A push that fails on the network, or is answered with 429 or a server error, is tried
+again after 5 seconds, 30 seconds, 2 minutes and 10 minutes, or later when `Retry-After`
+asks for up to an hour (`Push::send_until_through`). Every try starts by asking whether
+the alert is still unread and the latest of its slot, so nothing is told late that is
+no longer true.
+
+A push that has nothing to tell is a risk to the ones that do. Browsers allow push on
+the promise that each message shows a notification, and enforce it in three ways:
+
+- **WebKit** counts the pushes whose handler never calls `showNotification`. The third
+  ends every subscription of the site for good (`maxSilentPushCount` in
+  `WebPushDaemonConstants.h`), and an open app is no excuse. So `takes_silent_pushes`
+  in `src/server/push.rs` sends an Apple endpoint alerts and nothing else, and the
+  worker shows something for every push it gets. The app takes down what an iPhone
+  still shows of settled notifications when it opens (`closeSettledNotifications`).
+- **Chrome** looks at the screen when the push event is over, unless a tab of the site
+  is visible. Finding nothing costs it a budget of at most six a day, and after that it
+  posts "This site has been updated in the background".
+- **Firefox** looks three seconds after the push, and ends the subscription after 16.
+
+A notification that has to go is therefore first replaced by a silent "Handled
+elsewhere" (or "Read elsewhere") under its own tag, which the worker closes five seconds
+later (`showNote` in `web/public/sw.js`). A phone that was away is sent only the last
+message of a tag, so a clear takes down whatever is up under that tag and no newer.
 
 Browser Web Push and native notifications are separate opt-ins, and the daemon does
 not merge separately enrolled devices: a phone with both enabled alerts twice.
@@ -72,15 +97,23 @@ knew only what had been sent.
   server never ends, so neither did the turn that started it, and the phone was told
   nothing at all. The end of the turn is still told, whenever it comes. A desktop omp
   repeats the pause when it reconnects: that keeps a timer that is running and starts
-  none, so a restarted daemon does not buzz once per dev server. If the end itself was
-  lost with the connection, an owner that says it has nothing left to do
-  (`session_settled`, or an idle reconnect) counts as the end.
+  none, so a restarted daemon does not buzz once per dev server. omp leaves the pause
+  out when it had announced that the agent goes on, for a retry or after a compaction,
+  and then drops that plan. Both extensions find it out by looking at the run after
+  such a loop (`extensions/pulse-quiet-run.ts`).
+- **An end that got lost** is told when the owner of a running or waiting turn says it
+  has nothing left to do (`session_settled`, or an idle reconnect). Should its own
+  events turn up after all, they are not told again. A desktop omp that could not say
+  it, because the daemon was away, brings the end with its next hello
+  ([The desktop link](desktop-integration.md#the-desktop-link)). An event that the authority
+  record drops, because a page has just been shown a newer state, still counts here.
 - **Every question** is told. An agent can ask several at once and they are one
   interruption, so a question asked within 30 seconds of an alert about one that is
   still open is covered by it. An answer, wherever it was given, dismisses the
   question's notification in the inbox and with that on every phone, and a second
   later the next open question is alerted: as long as a chat has one, the phone shows
-  one. omp reports an answer as a `cancel` that names the question (`targetId`), or as
+  one. A question that somebody has read in the app is not alerted again, and covers no
+  other. omp reports an answer as a `cancel` that names the question (`targetId`), or as
   `extension_ui_response_ack` with phase `handoff` when it came from a phone. A run or
   a process that ends takes its questions with it and says nothing about them, so the
   open ones are read again at the end of each run.
@@ -94,11 +127,19 @@ knew only what had been sent.
   the inbox: the app lists it unread and no phone alerts for it. The idle time comes
   from `xprintidle` (X11) or `ioreg` (macOS). Where there is no telling (Wayland,
   Windows, a headless server, `OMP_PULSE_DESKTOP_PRESENCE=0`) nothing is held back.
+- **A daemon that stops** tells at once what it was holding back, and gives its pushes
+  two seconds to go out. Work in the background of a chat that Pulse hosts dies with
+  it, so that is told even to someone who knows that it was running. A turn that it
+  aborts was not stopped by the user, and is told by the next daemon
+  ([Interrupted turns](session-state.md#interrupted-turns)).
 - **A daemon that starts** dismisses the last one's questions. Its agents are gone, and
   a desktop omp asks its open ones again once it links up. Those alert again: the
-  one-tap answers of the old notification name an ID that no longer exists. When the
-  router falls behind and misses events, what rested on them is dropped and the open
-  questions are read again.
+  one-tap answers of the old notification name an ID that no longer exists. A finished
+  turn that the last one was still holding back when it was killed is told.
+- **A router that falls behind** misses events. What rested on them is dropped and the
+  open questions are read again. Ten seconds later, when what was left of the events
+  has been dealt with, the owners are asked how their runs stand, because the end of a
+  turn may have been among the lost.
 
 ## Catch-up is not a new alert
 
@@ -157,7 +198,7 @@ marked read. Native streams only carry recorded notifications.
   subscription that sent `inboxVersion: 1` with its subscribe request also gets a
   silent, very-low-urgency `{"type":"notification_state", ...}` push when a
   notification changes state. Subscriptions without it are never sent one, because
-  they would show it as an alert.
+  they would show it as an alert, and neither are Apple's (above).
 
 ## Running-turn progress (native only)
 

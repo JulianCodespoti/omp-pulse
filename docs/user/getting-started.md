@@ -50,6 +50,13 @@ Use `--yes` to skip the question, and `--no-service` or `--no-tailscale` to
 leave either one out. To run Pulse in a terminal window instead of the
 background, use `omp-pulse serve`.
 
+On Linux, a background service can stop when you log out. If yours will, setup
+says so and gives the command that keeps Pulse running.
+
+To update Pulse later, run the installer again, then `omp-pulse service install`
+and `omp-pulse service restart`. Your phones stay paired. Windows needs
+[one more step](windows.md#updating).
+
 Reopen any omp sessions that were already open, so they load the Pulse
 extension.
 

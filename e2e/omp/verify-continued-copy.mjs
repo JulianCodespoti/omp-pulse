@@ -13,8 +13,8 @@
 // Exit code = number of failures.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { SCRIPTED_MODEL } from "../lib/scripted-model.mjs";
 
@@ -43,6 +43,9 @@ const project = join(TMP, "project");
 const folder = join(SESSIONS, "-project");
 mkdirSync(project, { recursive: true });
 mkdirSync(folder, { recursive: true });
+// `/move` files a chat below omp's own sessions folder. On a real computer that
+// is the one Pulse reads; here it is by another name.
+if (!existsSync(join(TMP, "agent", "sessions"))) symlinkSync(SESSIONS, join(TMP, "agent", "sessions"));
 
 const entries = (file) => readFileSync(file, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
 const header = (file) => entries(file).find((entry) => entry.type === "session");
@@ -52,10 +55,11 @@ const count = (file, role, text) => texts(file, role).filter((found) => found.tr
 
 const headers = { Authorization: `Bearer ${TOKEN}`, "content-type": "application/json" };
 const get = async (path) => (await fetch(`${BASE}/api/${path}`, { headers })).json();
+const post = async (path, body, options = {}) =>
+  (await fetch(`${BASE}/api/${path}`, { method: "POST", headers, body: JSON.stringify(body), ...options })).json();
 const send = async (sessionPath, text) => {
   const commandId = randomUUID();
-  const response = await fetch(`${BASE}/api/prompt`, { method: "POST", headers, body: JSON.stringify({ sessionPath, commandId, text }) });
-  const body = await response.json();
+  const body = await post("prompt", { sessionPath, commandId, text });
   return { commandId, state: body.receipt?.state, error: body.receipt?.error ?? body.error };
 };
 const settled = (sessionPath, commandId) => until("the receipt to settle", async () => {
@@ -80,7 +84,14 @@ function phone(session) {
     follows: () => events.filter((event) => event.type === "session_follow" && event.reason === "continued").map((event) => event.sessionPath) };
 }
 
-/** Another omp, driven by hand. */
+/** Another omp, driven by hand, that has `session` open. */
+async function holding(session) {
+  const omp = holder();
+  await omp.call("negotiate_protocol", { protocolVersion: 2 });
+  await omp.call("switch_session", { sessionPath: session });
+  return omp;
+}
+
 function holder() {
   const child = spawn(OMP_BIN, ["--mode", "rpc-ui", "--cwd", project, "--no-title", "--session-dir", folder], { stdio: ["pipe", "pipe", "ignore"] });
   const waiting = new Map();
@@ -119,10 +130,25 @@ const chat = (hour) => {
 const rows = async () => (await get("sessions?limit=50")).sessions;
 const row = (file) => until("the list to show the copy", async () => (await rows()).find((found) => found.path === file), 20_000);
 
+/** The desktop link of the omp `pid`, which has `session` open. */
+function desk(pid, session) {
+  const endpoint = JSON.parse(readFileSync(join(STATE, "link.json"), "utf8"));
+  const link = new WebSocket(`ws://127.0.0.1:${endpoint.port}/link`, { headers: { authorization: `Bearer ${endpoint.token}` } });
+  const taken = [];
+  link.addEventListener("open", () => link.send(JSON.stringify({ type: "hello", protocol: 3, pid, sessionPath: session, isStreaming: false, capabilities: ["prompt"] })));
+  link.addEventListener("message", ({ data }) => {
+    const frame = JSON.parse(data);
+    if (frame.type !== "rpc") return;
+    if (frame.method === "prompt") taken.push(frame.params.text);
+    link.send(JSON.stringify({ type: "rpc_result", id: frame.id, status: 200, body: { ok: true, data: {} } }));
+  });
+  return { taken, close: () => link.close() };
+}
+const forwarded = (session, commandId) => until("the receipt to say so", async () =>
+  (await get(`receipts/${commandId}?session=${encodeURIComponent(session)}`)).receipt?.state === "forwarded");
+
 const original = chat(1);
-const other = holder();
-await other.call("negotiate_protocol", { protocolVersion: 2 });
-await other.call("switch_session", { sessionPath: original });
+const other = await holding(original);
 await other.ask("Reply with exactly: apple");
 const held = readFileSync(original, "utf8");
 
@@ -170,13 +196,11 @@ check("the older copy got nothing", count(copy, "assistant", "papaya") === 0);
 
 // Opening is not sending: nobody is moved, and an empty copy is not listed.
 const quiet = chat(2);
-const holder2 = holder();
-await holder2.call("negotiate_protocol", { protocolVersion: 2 });
-await holder2.call("switch_session", { sessionPath: quiet });
+const holder2 = await holding(quiet);
 await holder2.ask("Reply with exactly: plum");
 const onQuiet = phone(quiet);
 await onQuiet.opened;
-await fetch(`${BASE}/api/prewarm`, { method: "POST", headers, body: JSON.stringify({ sessionPath: quiet }) });
+await post("prewarm", { sessionPath: quiet });
 await sleep(12_000);
 check("opening a held chat moves nobody", onQuiet.follows().length === 0);
 const listed = (await rows()).map((found) => found.path);
@@ -189,37 +213,127 @@ console.log(`      (${files.length} files, ${empty.length} empty copies, marked:
 // restart its link comes back while the message is already on its way; until
 // then only omp's lease shows that it has the chat.
 const linked = chat(3);
-const terminal = holder();
-await terminal.call("negotiate_protocol", { protocolVersion: 2 });
-await terminal.call("switch_session", { sessionPath: linked });
+const terminal = await holding(linked);
 await terminal.ask("Reply with exactly: quince");
 const hasLease = await terminal.call("get_session_lease", { sessionIds: [] }).then(() => true, () => false);
 const forTerminal = "Take this at the desk";
 const fourth = send(linked, forTerminal);
 await sleep(hasLease ? 2_500 : 200);
-const endpoint = JSON.parse(readFileSync(join(STATE, "link.json"), "utf8"));
-const link = new WebSocket(`ws://127.0.0.1:${endpoint.port}/link`, { headers: { authorization: `Bearer ${endpoint.token}` } });
-const taken = [];
-link.addEventListener("open", () => link.send(JSON.stringify({ type: "hello", protocol: 3, pid: terminal.pid, sessionPath: linked, isStreaming: false, capabilities: ["prompt"] })));
-link.addEventListener("message", ({ data }) => {
-  const frame = JSON.parse(data);
-  if (frame.type !== "rpc") return;
-  if (frame.method === "prompt") taken.push(frame.params.text);
-  link.send(JSON.stringify({ type: "rpc_result", id: frame.id, status: 200, body: { ok: true, data: {} } }));
-});
-await until("the terminal to get the message", () => taken.length);
-const { commandId } = await fourth;
-await until("the receipt to say so", async () =>
-  (await get(`receipts/${commandId}?session=${encodeURIComponent(linked)}`)).receipt?.state === "forwarded");
-check("a terminal that links in time gets the message once", taken.length === 1 && taken[0] === forTerminal, JSON.stringify(taken));
+const atDesk = desk(terminal.pid, linked);
+await until("the terminal to get the message", () => atDesk.taken.length);
+await forwarded(linked, (await fourth).commandId);
+check("a terminal that links in time gets the message once", atDesk.taken.length === 1 && atDesk.taken[0] === forTerminal, JSON.stringify(atDesk.taken));
 const copies = readdirSync(folder).filter((name) => name.endsWith(".jsonl")).filter((name) => {
   const { continuationOf, parentSession } = header(join(folder, name));
   return (continuationOf ?? parentSession) === header(linked).id;
 });
 check("no copy was made for it", copies.length === 0, copies.join(" "));
-link.close();
+atDesk.close();
 
-for (const open of [onOriginal, onCopy, onQuiet]) open.close();
-await Promise.all([other.stop(), holder2.stop(), terminal.stop()]);
+// The row a chat went on from is still a row. Deleting it must not take the
+// conversation, which is in the copy, along.
+const doomed = chat(4);
+const holder4 = await holding(doomed);
+await holder4.ask("Reply with exactly: fig");
+const onDoomed = phone(doomed);
+await onDoomed.opened;
+const fifth = await send(doomed, "Reply with exactly: lime");
+const kept = await until("the phone to be sent to the copy", () => onDoomed.follows()[0]);
+await settled(doomed, fifth.commandId);
+if (hasLease) {
+  const held = await post("session/delete", { sessionPath: doomed });
+  check("a row another omp holds is not deleted", held.ok === false && existsSync(doomed) && existsSync(kept), JSON.stringify(held));
+}
+await holder4.stop();
+const renamed = await post("rpc", { sessionPath: doomed, command: "set_session_name", params: { name: "The old one" } });
+const called = async (file) => (await row(file)).title;
+check("the row is renamed, and the copy keeps its name", renamed.ok === true && await until("the new name", async () => (await called(doomed)) === "The old one", 10_000).catch(() => false) && (await called(kept)) !== "The old one", JSON.stringify(renamed));
+const whole = readFileSync(kept, "utf8");
+const deleted = await post("session/delete", { sessionPath: doomed });
+check("the row is deleted, and the copy left alone", deleted.ok === true && !existsSync(doomed) && existsSync(kept) && readFileSync(kept, "utf8").startsWith(whole), JSON.stringify(deleted));
+await send(kept, "Reply with exactly: lemon").then(({ commandId }) => settled(kept, commandId));
+check("the conversation goes on in the copy", count(kept, "assistant", "lime") === 1 && count(kept, "assistant", "lemon") === 1);
+
+// `/move` files the chat under its new folder. The next message, sent before or
+// after the phone has followed, used to start an empty chat where the old one was.
+const traveller = chat(5);
+const destination = join(TMP, "elsewhere");
+mkdirSync(destination, { recursive: true });
+const onTraveller = phone(traveller);
+await onTraveller.opened;
+const command = await post("command", { sessionPath: traveller, text: `/move ${destination}` });
+check("the chat is moved", command.ok === true && !existsSync(traveller), JSON.stringify(command));
+const early = await send(traveller, "Reply with exactly: olive");
+const moved = await until("the phone to follow the move", () => onTraveller.follows()[0]);
+check("the phone goes to the same file in the other folder", basename(moved) === basename(traveller) && dirname(moved) !== folder && moved.startsWith(SESSIONS), moved);
+const taken = await settled(traveller, early.commandId);
+check("a message sent before that reaches the chat", taken.state === "completed" && count(moved, "assistant", "olive") === 1, JSON.stringify(taken));
+await sleep(2_000);
+const late = await send(traveller, "Reply with exactly: grape");
+await settled(traveller, late.commandId);
+check("so does one sent long after, from a phone that never followed", count(moved, "assistant", "grape") === 1);
+check("nothing was started where the chat used to be", !existsSync(traveller));
+
+// The phone leaves while the chat is being forked. The fork is another chat,
+// though its file names the same source as an older omp's copy does, and lies
+// beside it when the chat was made by omp.
+const source = (await post("new", { cwd: project })).sessionPath;
+const onSource = phone(source);
+await onSource.opened;
+await send(source, "Reply with exactly: peach").then(({ commandId }) => settled(source, commandId));
+const artifacts = source.replace(/\.jsonl$/, "");
+mkdirSync(artifacts, { recursive: true });
+for (let i = 0; i < 6_000; i++) writeFileSync(join(artifacts, `${i}.txt`), "kept with the chat");
+const leaving = new AbortController();
+const answered = post("rpc", { sessionPath: source, command: "fork", params: {} }, { signal: leaving.signal }).then(() => true, () => false);
+await sleep(60);
+leaving.abort();
+check("the phone left before the fork was done", await answered === false);
+const beside = () => readdirSync(dirname(source)).filter((name) => name.endsWith(".jsonl")).map((name) => join(dirname(source), name));
+const fork = await until("the fork", () => beside().find((file) => file !== source && header(file)?.parentSession === header(source).id));
+await sleep(1_500);
+const sixth = await send(source, "Reply with exactly: cherry");
+await settled(source, sixth.commandId);
+check("the next message is in the chat it was sent to", count(source, "assistant", "cherry") === 1, String(count(source, "assistant", "cherry")));
+check("the fork got nothing", count(fork, "user", "Reply with exactly: cherry") === 0);
+check("nobody was taken to the fork", onSource.follows().length === 0, onSource.follows().join(" "));
+
+// The copy is open in a terminal with the link by now. A message from the
+// original belongs there, and used to fail because our agent may not write it.
+const shared = chat(7);
+const holder7 = await holding(shared);
+await holder7.ask("Reply with exactly: melon");
+const onShared = phone(shared);
+await onShared.opened;
+const seventh = await send(shared, "Reply with exactly: berry");
+const inTerminal = await until("the phone to be sent to the copy", () => onShared.follows()[0]);
+await settled(shared, seventh.commandId);
+const copyDesk = desk(holder7.pid, inTerminal);
+await sleep(3_000);
+const text = "Take this in the copy";
+const eighth = await send(shared, text);
+check("a message from the original reaches the terminal that has the copy", copyDesk.taken.length === 1 && copyDesk.taken[0] === text, JSON.stringify(eighth));
+if (copyDesk.taken.length) await forwarded(shared, eighth.commandId);
+check("and the phone is taken there", onShared.follows().at(-1) === inTerminal && onShared.follows().length === 2, onShared.follows().join(" "));
+copyDesk.close();
+
+// The turn runs in the copy while the phone still shows the original. Moving
+// that chat to the computer now would cut it off, and Stop has to find it.
+const counting = chat(8);
+const holder8 = await holding(counting);
+await holder8.ask("Reply with exactly: guava");
+const onCounting = phone(counting);
+await onCounting.opened;
+const ninth = await send(counting, "Count from 1 to 900, one number per line");
+const counted = await until("the phone to be sent to the copy", () => onCounting.follows()[0]);
+await until("the turn to run", async () => (await post("open", { sessionPath: counted })).sessionState?.turn === "running");
+const refused = await post("desktop/open", { sessionPath: counting });
+check("a turn in the copy keeps the original from being moved to the computer", refused.code === "turn_running", JSON.stringify(refused));
+const stopped = await post("abort", { sessionPath: counting });
+check("Stop reaches it from the original", stopped.stopped === true, JSON.stringify(stopped));
+await settled(counting, ninth.commandId);
+
+for (const open of [onOriginal, onCopy, onQuiet, onDoomed, onTraveller, onSource, onShared, onCounting]) open.close();
+await Promise.all([other.stop(), holder2.stop(), terminal.stop(), holder7.stop(), holder8.stop()]);
 console.log(failures ? `${failures} failed` : "all passed");
 process.exit(failures);

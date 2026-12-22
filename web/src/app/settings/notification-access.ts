@@ -15,8 +15,10 @@ export const UNAVAILABLE: NotificationAccess = { available: false, on: false, bl
 /**
  * Where notifications stand on this device. Native shell: the permission is
  * askable, or granted with the switch off. Browser: push is supported and the
- * permission is still undecided. A read that fails counts as unavailable, so
- * the ask never shows on a guess.
+ * permission is still undecided, or granted while this pairing has no
+ * subscription. Unpairing ends the subscription and leaves the permission, so
+ * a browser that paired again got no alerts and was never asked. A read that
+ * fails counts as unavailable, so the ask never shows on a guess.
  */
 export async function readNotificationAccess(): Promise<NotificationAccess> {
   try {
@@ -30,7 +32,10 @@ export async function readNotificationAccess(): Promise<NotificationAccess> {
     if (!isPushSupported()) return UNAVAILABLE;
     const permission = pushStatus();
     if (permission === "denied") return { available: false, on: false, blocked: true };
-    if (permission === "granted") return { available: false, on: (await pushSubscriptionStatus()) === true, blocked: false };
+    if (permission === "granted") {
+      const subscribed = await pushSubscriptionStatus();
+      return subscribed === null ? UNAVAILABLE : { available: !subscribed, on: subscribed, blocked: false };
+    }
     return { available: true, on: false, blocked: false };
   } catch {
     return UNAVAILABLE;

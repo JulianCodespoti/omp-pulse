@@ -180,7 +180,7 @@ pub(super) async fn export_session(
             state
                 .children
                 .rpc(
-                    &session,
+                    &Chat::row(&session),
                     "export_html",
                     json!({ "outputPath": output_path }),
                 )

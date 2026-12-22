@@ -9,14 +9,16 @@ import vm from 'node:vm';
 const source = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
 const scope = 'https://pulse.test/app/';
 
-function worker({ windows = [] } = {}) {
+function worker({ windows = [], storageFails = false } = {}) {
   const listeners = new Map();
+  const timers = [];
   const shade = [];
   const shown = [];
   const posted = [];
   const stores = new Map();
   const caches = {
     async open(name) {
+      if (storageFails) throw new Error('QuotaExceededError');
       if (!stores.has(name)) stores.set(name, new Map());
       const entries = stores.get(name);
       return {
@@ -30,7 +32,7 @@ function worker({ windows = [] } = {}) {
   const make = (title, options) => ({ title, ...options, closed: false, close() { this.closed = true; const i = shade.indexOf(this); if (i >= 0) shade.splice(i, 1); } });
   const context = vm.createContext({
     URL, Response, caches, Promise,
-    setTimeout: (fn) => { fn(); return 0; },
+    setTimeout: (fn) => timers.push(fn),
     self: {
       registration: {
         scope,
@@ -57,14 +59,28 @@ function worker({ windows = [] } = {}) {
     },
   });
   new vm.Script(source).runInContext(context);
+  const idle = () => new Promise((resolve) => setImmediate(resolve));
+  const later = async () => {
+    while (timers.length > 0) {
+      timers.shift()();
+      await idle();
+    }
+  };
+  // An event ends with the promises it was given. A timer runs only when the
+  // event waits for it, or later.
   const run = async (name, event) => {
     const pending = [];
+    let ended = false;
     listeners.get(name)({ ...event, waitUntil: (p) => pending.push(p) });
-    await Promise.all(pending);
+    const all = Promise.all(pending).then(() => { ended = true; });
+    for (await idle(); !ended; await idle()) timers.shift()?.();
+    await all;
   };
+  const push = (payload) => run('push', { data: { json: () => payload } });
   return {
-    shade, shown, posted,
-    push: (payload) => run('push', { data: { json: () => payload } }),
+    shade, shown, posted, later,
+    pushOnly: push,
+    push: async (payload) => { await push(payload); await later(); },
     click: (notification) => run('notificationclick', { notification: { ...notification, close() {} } }),
     message: (event) => listeners.get('message')(event),
   };
@@ -150,11 +166,85 @@ test('an alert whose payload already says read never alerts', async () => {
   assert.equal(loud(w).length, 0);
 });
 
-test('with the app in front, a push needing no notification posts no placeholder', async () => {
-  const w = worker({ windows: visibleElsewhere });
-  await w.push(state(1));
-  assert.equal(w.shown.length, 0);
-  assert.equal(JSON.stringify(w.posted.map((m) => m.type)), JSON.stringify(['omp-inbox-changed']));
+// WebKit ends every subscription of a site at the third push that shows nothing
+// (maxSilentPushCount), and a visible window is no excuse: with the app open, a
+// phone that read three replies was never told anything again. Chrome and
+// Firefox excuse a visible window, and otherwise look at what is on screen once
+// the event is over.
+test('every push shows something, and leaves it up until the browser has looked', async () => {
+  const paths = {
+    'a new alert': [[], notify(1)],
+    'a second delivery': [[notify(1)], notify(1)],
+    'a second delivery after a swipe': [[notify(1)], notify(1), true],
+    'a clear of what is up': [[notify(1)], state(1)],
+    'a clear of what is gone': [[notify(1)], state(1), true],
+    'a clear of what never came': [[], state(1)],
+    'a state that clears nothing': [[], state(1, { read: false })],
+    'a state without an id': [[], { type: 'notification_state' }],
+    'an alert after its clear': [[state(1)], notify(1)],
+    'an alert that was read before it came': [[], notify(1, { read: true })],
+    'a type from a newer daemon': [[], { type: 'something_new' }],
+    'nothing readable': [[], null],
+  };
+  for (const windows of [[], visibleElsewhere]) {
+    for (const storageFails of [false, true]) {
+      for (const [path, [before, payload, swiped]] of Object.entries(paths)) {
+        const w = worker({ windows, storageFails });
+        const where = `${path}, ${windows.length ? 'app open' : 'app closed'}${storageFails ? ', no storage' : ''}`;
+        for (const earlier of before) await w.push(earlier);
+        if (swiped) for (const n of [...w.shade]) n.close();
+        const [shown, heard] = [w.shown.length, loud(w).length];
+        await w.pushOnly(payload);
+        assert.ok(w.shown.length > shown, `showed nothing: ${where}`);
+        if (windows.length === 0) assert.ok(w.shade.length > 0, `left nothing up: ${where}`);
+        if (payload?.type) assert.equal(loud(w).length, heard, `made a sound: ${where}`);
+        await w.later();
+        const stays = w.shade.filter((n) => n.body === 'Up to date' || n.body.endsWith('elsewhere'));
+        assert.equal(stays.length, 0, `a note stayed: ${where}`);
+      }
+    }
+  }
+});
+
+test('a withdrawn question says so under its own tag, without a sound, and then goes', async () => {
+  for (const [cleared, says] of [[{ dismissed: true }, 'Handled elsewhere'], [{ read: true }, 'Read elsewhere']]) {
+    const w = worker();
+    const question = { kind: 'needs_input', tag: 'question', title: 'Chat', body: 'Deploy?' };
+    await w.push(notify(1, question));
+    await w.pushOnly(state(1, { ...question, ...cleared }));
+    assert.equal(JSON.stringify(w.shade.map((n) => [n.title, n.body, n.tag])), JSON.stringify([['Chat', says, 'question']]));
+    assert.equal(loud(w).length, 1);
+    // The next question takes the place of the note, and keeps it.
+    await w.push(notify(2, { ...question, body: 'And tag it?' }));
+    await w.later();
+    assert.equal(JSON.stringify(w.shade.map((n) => n.body)), JSON.stringify(['And tag it?']));
+    assert.equal(loud(w).length, 2);
+  }
+});
+
+// Of what one chat asked while a phone was away, a push service keeps the last
+// message. The question on its screen stayed when that was about a later one.
+test('a clear takes down an older question of the chat, and never a newer one', async () => {
+  const question = { kind: 'needs_input', tag: 'question' };
+  const older = worker();
+  await older.push(notify(9, question));
+  await older.push(notify(1, { tag: 'reply' }));
+  await older.push(state(10, { ...question, dismissed: true }));
+  assert.equal(JSON.stringify(older.shade.map((n) => n.tag)), JSON.stringify(['reply']));
+  for (const other of [notify(11, question), notify(9, { ...question, daemonId: 'd2', notificationId: 'd2-9' })]) {
+    const newer = worker();
+    await newer.push(other);
+    await newer.push(state(10, { ...question, dismissed: true }));
+    assert.equal(newer.shade[0].data.notificationId, other.notificationId);
+    assert.equal(newer.shade[0].body, other.body);
+  }
+});
+
+// A full quota threw before the notification was shown, and nobody was told.
+test('an alert is shown when the worker cannot remember it', async () => {
+  const w = worker({ storageFails: true });
+  await w.push(notify(1));
+  assert.equal(JSON.stringify(loud(w).map((n) => n.body)), JSON.stringify(['reply 1']));
 });
 
 test('an unknown typed push is ignored, not shown as an alert', async () => {

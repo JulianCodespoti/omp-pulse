@@ -74,6 +74,17 @@ test('a failure keeps the screen, says why, and either button still works',async
   assert.equal(f.finished(),1);
 });
 
+test('Not now works while the browser never answers, and is not a no',async t=>{
+  let answer;
+  const f=await fixture(t,{read:askable,turnOn:()=>new Promise(resolve=>{answer=resolve})});
+  await f.click('Turn on notifications');
+  await f.click('Not now');
+  assert.equal(f.finished(),1);
+  assert.equal(f.declines(),0,'the chat may ask again');
+  await f.act(async()=>answer(true));
+  assert.equal(f.finished(),1,'a late answer finds the step over');
+});
+
 test('a phone that never answers the question still opens',async t=>{
   const f=await fixture(t,{read:()=>new Promise(()=>{})});
   assert.equal(f.finished(),0);

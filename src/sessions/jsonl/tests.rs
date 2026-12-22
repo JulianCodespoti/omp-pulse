@@ -61,6 +61,24 @@ pub(super) fn folder_titled(title: &str, updated_at: &str, prompt: &str) -> Stri
 }
 
 #[test]
+fn a_session_line_longer_than_the_header_region_is_read_whole() {
+    let folders: Vec<String> = (0..200)
+        .map(|i| format!("/w/checkouts/{i}/project"))
+        .collect();
+    let line = serde_json::json!({"type": "session", "additionalDirectories": folders,
+        "id": "a", "cwd": "/w", "continuationOf": "b"});
+    let p = scratch(
+        "long-header",
+        &format!("{line}\n{{\"type\":\"message\"}}\n"),
+    );
+    let header = parse_header(&p);
+    assert_eq!(header.id.as_deref(), Some("a"));
+    assert_eq!(header.continuation_of.as_deref(), Some("b"));
+    assert_eq!(header.cwd.as_deref(), Some("/w"));
+    let _ = std::fs::remove_file(&p);
+}
+
+#[test]
 fn folder_name_written_at_creation_reads_as_untitled() {
     let prompt = "Fix the login form\\nIt keeps failing";
     let p = scratch(

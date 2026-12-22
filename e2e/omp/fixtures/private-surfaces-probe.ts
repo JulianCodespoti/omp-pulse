@@ -72,6 +72,14 @@ export default function privateSurfacesProbe(pi: ExtensionAPI): void {
     return Object.keys(ui).filter((key) => typeof ui[key] === "function").sort();
   });
 
+  // Which of these the running session lacks. A missing one reads as "not
+  // waiting", so nothing would fail where it is used.
+  command("probe-run-state", async () => {
+    const host = pi as unknown as { pi?: { AgentRegistry?: { global(): { get(id: string): { session?: object } | undefined } } } };
+    const session = host.pi?.AgentRegistry?.global().get("Main")?.session ?? {};
+    return ["isRunActive", "isStreaming", "isCompacting", "isRetrying", "wakeSources"].filter((key) => !(key in session));
+  });
+
   // omp's own writer, called directly: its indexer otherwise runs in a shared
   // background process, on its own schedule. Imported late because omp before
   // 19.1 has no such module, and a static import would stop this file loading.
