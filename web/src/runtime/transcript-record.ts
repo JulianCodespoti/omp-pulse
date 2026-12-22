@@ -423,19 +423,22 @@ function settleCopies(
  * began before every reply held, so its line is further up: events can queue
  * behind the page that already covers them. Or it is empty and the file has a
  * later one: omp writes no empty failure, so one held then would stand under
- * the retry for good. Looks no further back than a reply that started before it.
+ * the retry for good. `isOver`: nor can it stand under a message taken since.
+ * Looks no further back than a reply that started before it.
  */
-function isSettled({ lines, from }: TranscriptRecord, reply: UiMessage): boolean {
+function isSettled({ lines, from }: TranscriptRecord, reply: UiMessage, isOver = false): boolean {
+  const isEmpty = !reply.text && reply.parts.length === 0;
   let later = false;
   for (let i = lines.length - 1; i >= 0; i--) {
     const row = lines[i]!.row ?? lines[i]!.shed;
+    if (isOver && isEmpty && row?.role === "user" && lines[i]!.row?.createdAt && lines[i]!.row!.createdAt!.getTime() > reply.startedAt!) return true;
     if (row?.role !== "assistant") continue;
     if (sameReply(row, reply)) return true;
     if (!row.startKey || !reply.startKey) continue;
-    if (row.startedAt! < reply.startedAt!) return later && !reply.text && reply.parts.length === 0;
+    if (row.startedAt! < reply.startedAt!) return later && isEmpty;
     later = true;
   }
-  return later && (from !== null || !reply.text && reply.parts.length === 0);
+  return later && (from !== null || isEmpty);
 }
 
 /** A reply as this phone heard it, in the place of the copy it goes on from. */
@@ -459,7 +462,7 @@ function takeReply(held: TranscriptRecord, reply: UiMessage, begins: boolean): T
 function endReply(held: TranscriptRecord, reply: UiMessage): TranscriptRecord {
   const copy = heldReply(held, reply);
   const next = held.live && held.live !== copy ? finishLive(held) : { ...held, live: null };
-  if (isSettled(next, reply)) return next;
+  if (isSettled(next, reply, true)) return next;
   const final = heardReply(reply, copy);
   const unsaved = copy && next.unsaved.includes(copy) ? next.unsaved.map((row) => row === copy ? final : row) : [...next.unsaved, final];
   return placeCalls({ ...next, unsaved, asked: true }, reply);

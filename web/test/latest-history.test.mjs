@@ -121,6 +121,19 @@ test("an older page says nothing of where a rewritten file ends now", async () =
   assert.deepEqual(ids(f.store), rows(6, 9));
 });
 
+test("an empty failure heard after the next message was saved does not come back under it", () => {
+  const f = fixture(), at = Date.now(), next = entry(10);
+  next.message.timestamp = at;
+  f.controller.takePage([next], { from: 100, to: 110, isNews: true });
+  const fail = (startedAt) => f.store.getState().apply({
+    type: "reply-end", reply: { id: `live:${startedAt}`, role: "assistant", text: "", parts: [], errorMessage: "context overflow", stopReason: "error", startedAt },
+  });
+  fail(at - 1000);
+  assert.deepEqual(ids(f.store), rows(8, 10));
+  fail(at + 1000);
+  assert.equal(f.store.getState().messages.at(-1).errorMessage, "context overflow", "one that began after it is what came of it");
+});
+
 test("a cancelled latest visit cannot replace the visible history", async () => {
   const f = fixture({ atBottom: false, last: 29 });
   const original = f.store.getState();
