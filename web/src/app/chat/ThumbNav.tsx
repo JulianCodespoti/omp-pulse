@@ -135,10 +135,10 @@ export function ThumbNav({ controller, messageCount, hidden }: ThumbNavProps): J
     setNavigationActive(true);
     setJumping(true);
     setPending((p) => Math.max(p, store.getState().evictedBottom));
-    release("program");
+    release();
     let cancelled = false;
     const isCurrent = () => !cancelled && mountedRef.current && store.getState().sessionPath === path;
-    const cancel = () => { cancelled = true; if (mountedRef.current) release("program"); };
+    const cancel = () => { cancelled = true; if (mountedRef.current) release(); };
     const keyCancel = (event: KeyboardEvent) => {
       if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", "Escape"].includes(event.key)) cancel();
     };
@@ -162,7 +162,7 @@ export function ThumbNav({ controller, messageCount, hidden }: ThumbNavProps): J
       if (result === "arrived") {
         setPending(0);
       } else if (result === "failed") {
-        release("program");
+        release();
         showToast("Couldn't reach the latest messages. Try again.", "warn");
       }
     } finally {

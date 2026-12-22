@@ -384,7 +384,7 @@ function StreamFollow({ store }: { store: OmpStoreApi }) {
   const stay = useAppearance().autoScroll === "stay";
   const streaming = useStoreValue(store, (s) => s.streamingMessage !== null);
   useEffect(() => {
-    if (stay && streaming) release("program");
+    if (stay && streaming) release();
   }, [stay, streaming, release]);
   return null;
 }
@@ -2930,7 +2930,6 @@ export const ChatScreen = memo(function ChatScreen({
           <TranscriptActionsContext.Provider value={transcriptActions}>
             <Conversation
               key={revealKey}
-              readerOwnsPosition
               streaming={streamingPresent}
               className="relative min-h-0 flex-1"
             >

@@ -1,0 +1,240 @@
+/**
+ * The block of the transcript that stays where it is on the screen while everything around it changes: which one that is,
+ * and what takes its place once its element is thrown away.
+ */
+
+/** The transcript's rows: whatever carries the id of the entry it shows. */
+export const ROW = "[data-reading-id], [data-entry-id]";
+/** What is said in the chat. A reply still being written has no id yet. */
+const MESSAGE = `[data-testid='chat-message'], ${ROW}`;
+
+// The sessions drawer scales the whole chat down while it is open. DOMRects
+// include that transform, but the scroll position and the offset on a later
+// visit are in unscaled CSS pixels. Never convert a drawer animation into drift.
+export function layoutScale(scroller: HTMLElement, box: DOMRect): number {
+  const height = scroller.offsetHeight;
+  return height && box.height > 0 && Math.abs(box.height - height) > 0.5 ? box.height / height : 1;
+}
+
+/** Where `target` is painted, from the scroller's top edge. */
+export function offsetOf(target: Element, scroller: HTMLElement): number {
+  const box = scroller.getBoundingClientRect();
+  return (target.getBoundingClientRect().top - box.top) / layoutScale(scroller, box);
+}
+
+export function scrollsItself(node: Element): boolean {
+  const { overflowY } = getComputedStyle(node);
+  return (overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight;
+}
+
+// ---- Rows ------------------------------------------------------------------
+
+// A page can start partway through a run of tools. The first call changes as
+// earlier pages arrive. The end of that same folded row stays put.
+function readingId(row: Element): string | null {
+  return row.getAttribute("data-reading-id") ?? row.getAttribute("data-entry-id");
+}
+
+function named(row: Element): Element | null {
+  return row.matches(ROW) ? row : row.querySelector(ROW);
+}
+
+function rowById(content: Element, id: string): Element | null {
+  const value = CSS.escape(id);
+  return content.querySelector(`[data-reading-id="${value}"], [data-entry-id="${value}"]`);
+}
+
+/** The child of the content element that `node` is in. */
+function rowOf(node: Element, content: Element): Element {
+  let row = node;
+  while (row.parentElement && row.parentElement !== content) row = row.parentElement;
+  return row;
+}
+
+/** The nearest message from `row` on, itself included. */
+function message(row: Element | null, way: "nextElementSibling" | "previousElementSibling"): Element | null {
+  let at = row;
+  while (at && !at.matches(MESSAGE) && !at.querySelector(MESSAGE)) at = at[way];
+  return at;
+}
+
+/**
+ * Whether what is in `row` has been drawn. With `content-visibility: auto` a row coming from afar is an empty box of a
+ * guessed height at first. Browsers without that have nothing to ask.
+ */
+function isDrawn(row: Element): boolean {
+  const inside = (row.matches(MESSAGE) ? row : row.querySelector(MESSAGE))?.firstElementChild;
+  return inside?.checkVisibility?.({ contentVisibilityAuto: true }) ?? true;
+}
+
+/**
+ * Has the row `node` is in drawn, whether or not it is near the screen. The browser draws a row once its guessed height
+ * comes near. A place far down a long reply is outside the guess: the reply was never drawn, and the reader came back to
+ * whatever stood after it.
+ */
+export function draw(node: Element, content: Element): void {
+  for (let at: Element | null = node; at && at !== content; at = at.parentElement) {
+    if (at instanceof HTMLElement && getComputedStyle(at).contentVisibility === "auto") at.style.contentVisibility = "visible";
+  }
+}
+
+// ---- The block at a line ---------------------------------------------------
+
+/** A child with no height, or taken out of the flow, does not move with the text around it. */
+function inFlow(child: Element): boolean {
+  if (child.getBoundingClientRect().height <= 0) return false;
+  const { position } = getComputedStyle(child);
+  return position === "static" || position === "relative";
+}
+
+/** The first child that ends below the line `y` (a client coordinate). They follow each other down the page, and a long chat has hundreds. */
+function firstBelow(children: HTMLCollection, y: number): number {
+  let low = 0;
+  for (let high = children.length; low < high;) {
+    const middle = (low + high) >> 1;
+    if (children[middle].getBoundingClientRect().bottom > y) high = middle;
+    else low = middle + 1;
+  }
+  return low;
+}
+
+/**
+ * The message at the line `y`, or the nearest one below it, or above it. What stands after the last message comes and goes
+ * ("Working", a notice), and new text goes in before it and pushes it down. A row that has not been drawn is only taken when
+ * nothing else is on the screen: its height is a guess, and the text next to it would move when that is put right.
+ */
+function rowAt(content: Element, y: number): Element | null {
+  const { children } = content;
+  const { top, bottom } = (content.parentElement ?? content).getBoundingClientRect();
+  const start = firstBelow(children, y);
+  let undrawn: Element | null = null;
+  const search = (from: number, step: 1 | -1): Element | null => {
+    for (let index = from; index >= 0 && index < children.length; index += step) {
+      const row = children[index];
+      if (!inFlow(row) || !message(row, "nextElementSibling")) continue;
+      const box = row.getBoundingClientRect();
+      if (undrawn && (box.top >= bottom || box.bottom <= top)) return null;
+      if (isDrawn(row)) return row;
+      undrawn ??= row;
+    }
+    return null;
+  };
+  return search(start, 1) ?? search(start - 1, -1) ?? undrawn;
+}
+
+/** An animation that has come to rest leaves the identity behind, and an open fold keeps its own for as long as it is open. */
+const UNMOVED = ["none", "0px", "matrix(1, 0, 0, 1, 0, 0)"];
+
+/**
+ * The block inside `parent` at the line, or the last one above it. Null when that one is no use as a mark: an inline one is
+ * part of its paragraph, and one that is being animated moves by itself.
+ */
+function childAt(parent: Element, y: number): Element | null {
+  const { children } = parent;
+  let index = firstBelow(children, y);
+  while (index < children.length && !inFlow(children[index])) index++;
+  if (index === children.length) do index--; while (index >= 0 && !inFlow(children[index]));
+  if (index < 0) return null;
+  const child = children[index];
+  const { display, transform, translate } = getComputedStyle(child);
+  return display.startsWith("inline") || !UNMOVED.includes(transform) || !UNMOVED.includes(translate) ? null : child;
+}
+
+/** The deepest block at the line `y`: the paragraph, not the reply it is in, whose earlier parts can still change height. */
+export function blockAt(content: Element, y: number): Element | null {
+  let block = rowAt(content, y);
+  // Which of its own content a box shows is up to its own scroll position.
+  while (block && !scrollsItself(block)) {
+    const child = childAt(block, y);
+    if (!child) break;
+    block = child;
+  }
+  return block;
+}
+
+// ---- Finding it again ------------------------------------------------------
+
+/** The way from `row` down to `node`, child by child. */
+function pathTo(node: Element, row: Element): number[] {
+  const path: number[] = [];
+  let at = node;
+  while (at !== row && at.parentElement) {
+    path.unshift(Array.prototype.indexOf.call(at.parentElement.children, at));
+    at = at.parentElement;
+  }
+  return path;
+}
+
+/**
+ * Enough to find a block again in the page it is on. A reply is drawn afresh when it settles, a page boundary regroups a run
+ * of tools, and a long chat's window drops rows from either end.
+ */
+export interface Bearings {
+  /** The row the block was in: a child of the content element. */
+  readonly row: Element;
+  readonly id: string | null;
+  /** The message before it. A reply still being written has no id, and its redrawn self comes after the same one. */
+  readonly before: Element | null;
+  readonly path: readonly number[];
+  /** The row and the messages next to it, and how far below the block each started. */
+  readonly nearby: ReadonlyArray<{ readonly node: Element; readonly below: number }>;
+}
+
+export function takeBearings(node: Element, content: Element): Bearings {
+  const row = rowOf(node, content);
+  const own = named(row);
+  const before = message(row.previousElementSibling, "previousElementSibling");
+  const { top } = node.getBoundingClientRect();
+  const nearby = [row, message(row.nextElementSibling, "nextElementSibling"), before].flatMap((other) =>
+    other ? [{ node: other, below: other.getBoundingClientRect().top - top }] : [],
+  );
+  return { row, id: own && readingId(own), before, path: pathTo(node, row), nearby };
+}
+
+/** What stands where `node` stood, and how far below it that started. Null when nothing that was near it is left. */
+export function findAgain(node: Element, { row, id, before, path, nearby }: Bearings, content: Element): { node: Element; below: number } | null {
+  let again: Element | null = row;
+  if (!row.isConnected) {
+    const same = id === null ? null : rowById(content, id);
+    if (same) again = rowOf(same, content);
+    else again = id === null && before?.isConnected ? message(before.nextElementSibling, "nextElementSibling") : null;
+  }
+  let block = again;
+  for (const index of path) block = block?.children[index] ?? null;
+  if (block && block.tagName === node.tagName) return { node: block, below: 0 };
+  return again ? { node: again, below: nearby[0].below } : (nearby.find((other) => other.node.isConnected) ?? null);
+}
+
+/** Where a block is, in terms that outlive its element and the page it was on. */
+export interface Address {
+  /** The row it is in, or the nearest one above that has an id. */
+  readonly entryId: string;
+  /**
+   * How many messages below that one. A reply has no id while it is being written; measured from the message above it, the
+   * reader came back as far off as the reply's own code and pictures had grown since.
+   */
+  readonly after: number;
+  /** The way down to it from its row, child by child. */
+  readonly path: readonly number[];
+}
+
+export function addressOf(node: Element, { row }: Bearings): Address | null {
+  const own = node.closest(ROW);
+  let after = 0;
+  for (let at: Element | null = row; at; at = message(at.previousElementSibling, "previousElementSibling")) {
+    const near = own ?? named(at);
+    const entryId = near && readingId(near);
+    if (entryId) return { entryId, after, path: pathTo(node, own ?? row) };
+    after++;
+  }
+  return null;
+}
+
+/** What is at an address now. A reply saved shorter than it was written has its last block there. */
+export function blockAtAddress(content: Element, { entryId, after, path }: Address): Element | null {
+  let at = rowById(content, entryId);
+  if (at && after > 0) at = rowOf(at, content);
+  for (let left = after; at && left > 0; left--) at = message(at.nextElementSibling, "nextElementSibling");
+  for (const index of path) at = at && (at.children[index] ?? at.lastElementChild ?? at);
+  return at;
+}

@@ -53,12 +53,11 @@ export function OpenReveal({
     // Only the paragraph fast path has no asynchronous content to settle.
     // Validate the actual DOM: a text part could contain Markdown, a diagram
     // or an image, and a folded turn may have no visible body at all.
+    // Nothing has to be pinned here: a following viewport is at the end before this commit is painted.
     if (revealed || !plainRows || !rowsReady || restoring || skeletonShownRef.current || !viewport.isFollowing()) return;
     const el = viewport.scrollRef.current;
     if (!el || !el.clientHeight || el.scrollHeight <= el.clientHeight + 4) return;
-    if (el.querySelectorAll("[data-static-paragraph]").length !== plainRows) return;
-    void viewport.follow("instant");
-    if (viewport.distanceFromBottom() <= PINNED_PX) onReveal({ fade: false });
+    if (el.querySelectorAll("[data-static-paragraph]").length === plainRows) onReveal({ fade: false });
   }, [revealed, plainRows, rowsReady, restoring, viewport, onReveal]);
 
   useEffect(() => {

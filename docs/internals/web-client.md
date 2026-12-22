@@ -786,49 +786,60 @@ things that HAPPEN. Setting up HTTPS is covered in
 ## The transcript viewport has one owner
 
 `web/src/components/ai-elements/transcript-viewport.tsx` owns every write to the
-transcript's scroll position. Consumers use `useTranscriptViewport()` rather
-than writing `scrollTop` or running their own settle loops. Before this, seven
-writers fought: opening a 150-turn chat painted 5,546 px above the newest message
-and travelled for 730-790 ms; a history page landing while the reader scrolled
-yanked the view 236-964 px back down.
+transcript's scroll position, and one method in it, `settle`, does the writing.
+Consumers use `useTranscriptViewport()`; nothing else may set `scrollTop` or call
+`scrollIntoView` on the transcript.
 
-- **Lock.** Upward wheel input, a touch drag of at least 12 px towards older
-  messages, PageUp, ArrowUp, Home, Shift+Space or mouse text selection releases
-  following. Input fields and nested scrollers keep their own gestures. The
-  reader's downward scroll re-locks within 24 px of the end; `follow()` also
-  re-locks. A content shrink re-locks within 2 px only after a reader release.
-  `release("program")`, used before navigation and sending, survives a shrink.
-  The separate 70 px `nearBottom` threshold controls UI, never the lock.
-- **Open.** The first content measurement pins to the end synchronously in
-  ResizeObserver, before paint. Growth follows instantly for 500 ms or until
-  the first reader gesture, then uses the follow spring. Navigation releases
-  following before moving, so later growth cannot undo a jump to an older row.
-- **Holds.** One target and offset can be held at a time. A new hold or
-  `follow()` ends the previous hold. After one synchronous correction, the hold
-  corrects drift of at least 0.5 px; while a finger is down or another scroll
-  moves the view, it adopts the new offset without writing. A later reader
-  gesture, cancellation or a disconnected target ends it. Non-persistent holds
-  also end after eight stable frames or their deadline (600 ms by default).
-  Expanding a row uses a hold; it must never fight the finger.
-- **Place.** A free reader's place is kept by `placeTick`, not by the browser
-  (`overflow-anchor: none`) and not by whoever caused the change. Each frame
-  that the view moves or the layout changes, one transcript row is measured; its
-  offset changes by the layout shift minus the change in `scrollTop`, so the
-  reader's own scrolling is never touched and only the remainder is written
-  back. This is why a history page lands under the finger however the row count
-  moves (once the 400-message window is full a page arrives together with a
-  bottom trim, and a count-based check moved the reader a whole page, 15,400 px,
-  on every page from the ninth) and why rows above the view re-measuring
-  against their `content-visibility` estimate no longer push the reader down.
-  `LoadEarlier` only decides when to fetch, preloading 2,400 px ahead.
-- **Send room.** `SendAnchor` releases following and holds the new user turn
-  with a persistent hold. The room remains when a short reply ends, or when a
-  turn never starts. It leaves only when natural content fills it, removing it
-  cannot move the reader, or the next send replaces it.
-- **Resize.** A scroller resize (keyboard, composer or attachment strip) honours
-  an active hold first. Otherwise a following view, or one within 48 px of the
-  end before resize, stays pinned. A free view keeps its visible bottom edge:
-  the height change is subtracted from `scrollTop`, clamped to the new bounds.
+The view either follows the newest message or the reader is reading. Both are
+expressed as an anchor: one block of the transcript, and where on the screen its
+top edge was last painted. The anchor is the paragraph (not the message) at the
+reading line, two fifths of the way down, or the thing the reader asked for last:
+a fold they tapped, a message they sent or jumped to, the place they left the chat
+at. `scroll-anchor.ts` finds that block, finds it again after its row was drawn
+afresh, and turns it into an address that survives a visit to another chat.
+
+`settle` runs once in each frame in which something moved, inside a
+ResizeObserver callback: after layout, before paint. Whatever changed the scroll
+position since the last frame was the reader. Whatever moved the anchor besides
+that was layout, and that much is written back in the frame it happened in. Then
+a following view goes on to the end.
+
+- **Nothing moves under a finger.** Not the follow, not the keyboard, not a jump
+  the app was asked for a moment earlier. What arrived meanwhile is caught up with
+  when the finger lifts.
+- **Following** ends with an upward scroll, wheel, drag or key, a mouse
+  selection, a tapped fold, a jump or a send. It returns when the reader's own
+  scroll ends within 24 px of the end, or through `follow()`. The separate 70 px
+  `nearBottom` controls UI, never following.
+- **The scroll area has a floor.** The browser clamps the scroll position by
+  itself when content gets shorter, in the middle of a layout, and the event for
+  it looks like the reader's hand. A one-pixel element after the content (`reach`)
+  stands at the old end until `settle` has decided where the view belongs.
+- **Keyboard and composer.** They keep the bottom edge of what is on screen, after
+  covering whatever blank room there is. A sent message or a jumped-to row keeps
+  its distance from the top instead. A turned phone keeps the reader the same share
+  of the way down their paragraph.
+- **`hold(target, offset)`** rests an element at an offset until the reader
+  scrolls. `SendAnchor` uses it with `room` (blank space below a message whose
+  reply is still short) and `thenFollow` (follow once the reply has outgrown it).
+- **`resume(place, onThere)`** is a standing request to return to a saved place.
+  It is fulfilled when the row is on the page and there is enough above it, and
+  dropped as soon as the reader moves.
+- **`content-visibility`.** A row that was never drawn has a guessed height, and
+  asking where something inside it is lays it out. The anchor is therefore always
+  a drawn row, and a row the view is about to jump to is drawn before the jump.
+  Rows that arrived as the newest stay laid out: giving them
+  `content-visibility: auto` later blanked the one being read for a frame.
+
+The rules a reader would state, and what each one tolerates, are written down in
+`e2e/lib/scroll-replay/invariants.mjs`. `e2e/browser/verify-reading-position.mjs`
+replays generated chats against them in Chromium, with real touches, pictures that
+load late, folds, paging, streaming, the keyboard and rotation, and judges every
+painted frame. Run its longer search after changing anything here:
+
+```bash
+OMP_PULSE_SCROLL_SEEDS=1500 e2e/run.sh e2e/browser/verify-reading-position.mjs
+```
 
 ### Opening reveal
 

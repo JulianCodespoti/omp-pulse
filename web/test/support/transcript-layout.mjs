@@ -1,0 +1,107 @@
+// What the transcript's viewport needs of a browser and jsdom does not have: blocks stacked in a scroller, a scroll position that is
+// clamped when the area gets shorter, and frames in the browser's order. Heights come from the fixture (`data-h` on an element, or the
+// sum of what is in it). Real text, touches and momentum are e2e/browser/verify-reading-position.mjs.
+
+/**
+ * Install before mounting. The scroller is the element with the class `chat-scroll`, its first child the content.
+ *
+ * @param w a createDomFixture window whose bundle set `window.fixture.act`
+ */
+export function layOut(w, { view = 600 } = {}) {
+  const doc = w.document;
+  let now = 1000, top = 0, width = 390, scale = 1, moved = false;
+  let frames = [], ids = 0;
+  const observers = new Set();
+  const others = new WeakMap();
+
+  const scroller = () => doc.querySelector('.chat-scroll');
+  const content = () => scroller()?.firstElementChild ?? null;
+  const height = element => element.dataset?.h !== undefined ? Number(element.dataset.h) : [...element.children].reduce((sum, child) => sum + height(child), 0);
+  const floor = () => Number.parseFloat(content()?.nextElementSibling?.style.top) || 0;
+  const area = () => Math.max(view, content() ? height(content()) : 0, floor() + 1);
+  /** From the top of the content. */
+  const place = element => {
+    let y = 0;
+    for (let at = element; at !== content(); at = at.parentElement) for (let before = at.previousElementSibling; before; before = before.previousElementSibling) y += height(before);
+    return y;
+  };
+  const rect = element => {
+    const box = (y, h) => ({ top: y * scale, bottom: (y + h) * scale, height: h * scale, left: 0, right: width, width, x: 0, y: y * scale });
+    if (element === scroller()) return box(0, view);
+    if (content()?.contains(element)) return box(place(element) - top, height(element));
+    return box(0, 0);
+  };
+  const clamp = value => Math.max(0, Math.min(Math.round(value), area() - view));
+
+  const define = (name, own, set) => {
+    const native = Object.getOwnPropertyDescriptor(w.Element.prototype, name) ?? Object.getOwnPropertyDescriptor(w.HTMLElement.prototype, name);
+    Object.defineProperty(w.HTMLElement.prototype, name, {
+      configurable: true,
+      get() { return this === scroller() ? own() : others.get(this)?.[name] ?? native?.get?.call(this) ?? 0 },
+      set(value) { if (this === scroller()) set?.(value); else others.set(this, { ...others.get(this), [name]: value }) },
+    });
+  };
+  define('clientHeight', () => view);
+  define('offsetHeight', () => view);
+  define('clientWidth', () => width);
+  define('scrollHeight', area);
+  define('scrollTop', () => top, value => { const next = clamp(value); moved ||= next !== top; top = next });
+  w.HTMLElement.prototype.getBoundingClientRect = function() { return rect(this) };
+  const style = w.getComputedStyle.bind(w);
+  w.getComputedStyle = element => {
+    const own = { position: 'static', display: 'block', transform: 'none', translate: 'none', overflowY: 'visible', contentVisibility: 'visible' };
+    return new Proxy({}, { get: (_, name) => name in own ? element.style?.[name] || own[name] : style(element)[name] });
+  };
+
+  w.performance.now = () => now;
+  Object.defineProperty(doc, 'timeline', { configurable: true, value: { get currentTime() { return now } } });
+  w.requestAnimationFrame = callback => { frames.push({ id: ++ids, callback }); return ids };
+  w.cancelAnimationFrame = id => { frames = frames.filter(frame => frame.id !== id) };
+  w.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; this.seen = new Map(); observers.add(this) }
+    observe(target) { this.seen.set(target, null) }
+    unobserve(target) { this.seen.delete(target) }
+    disconnect() { this.seen.clear() }
+    deliver() {
+      const entries = [];
+      for (const [target, before] of this.seen) {
+        const box = rect(target), size = `${box.width}x${box.height}`;
+        if (size !== before) { this.seen.set(target, size); entries.push({ target, contentRect: box }) }
+      }
+      if (entries.length) this.callback(entries, this);
+    }
+  };
+
+  const layout = {
+    /** One frame: scroll events, animation frames, layout, resize observers. What the reader sees is what is true after it. */
+    frame: (ms = 1000 / 60) => w.fixture.act(async () => {
+      now += ms;
+      if (moved) { moved = false; scroller().dispatchEvent(new w.Event('scroll')) }
+      const due = frames;
+      frames = [];
+      for (const { callback } of due) callback(now);
+      await null;
+      if (top !== clamp(top)) { top = clamp(top); moved = true }
+      for (const observer of observers) observer.deliver();
+    }),
+    async frames(ms) { for (let passed = 0; passed < ms; passed += 1000 / 60) await layout.frame() },
+    /** The reader's finger, wheel or key moved the page: the browser reports it in the next frame. */
+    async scrollTo(value) { scroller().scrollTop = value; await layout.frame() },
+    async resize(size) { ({ view = view, width = width } = size); await layout.frame() },
+    wait(ms) { now += ms },
+    set scale(value) { scale = value },
+    get top() { return top },
+    /** Below the bottom of the screen, down to the end of the content. */
+    get left() { return height(content()) - top - view },
+    get scheduled() { return frames.length },
+    at: element => rect(element).top / scale,
+  };
+  return layout;
+}
+
+/** A touch event the way the browser sends it: to the element the finger came down on. */
+export function touch(w, target, type, y = 0, x = 100) {
+  const event = new w.Event(type, { bubbles: true, cancelable: true });
+  event.touches = type === 'touchend' || type === 'touchcancel' ? [] : [{ clientX: x, clientY: y }];
+  target.dispatchEvent(event);
+}

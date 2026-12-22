@@ -16,9 +16,8 @@ import type { TranscriptViewport } from "@/components/ai-elements/transcript-vie
  *    carry `content-visibility: auto` with `contain-intrinsic-size: auto 80px`,
  *    so every off-screen row reports an ESTIMATED 80px height until it is
  *    actually rendered. Any long jump is therefore computed against wrong
- *    heights and lands short. We align the target's TOP and the viewport's hold
- *    keeps it there until the position stops moving, which converges as rows
- *    realise their true heights.
+ *    heights and lands short. We align the target's TOP, and the viewport
+ *    holds it there as rows realise their true heights.
  */
 
 /** Gap between the sticky header and the message we land on. */
@@ -83,23 +82,16 @@ export function isAtBottom(scroller: HTMLElement, epsilon = 8): boolean {
 }
 
 /**
- * Scroll so `element`'s top sits `LANDING_OFFSET_PX` below the viewport top,
- * then hold it there while the layout settles. The settling itself (rows
- * swapping their 80px estimate for a real height after the scroll was issued)
- * is the viewport's hold; this only picks the destination and the pace.
+ * Rests `element`'s top `LANDING_OFFSET_PX` below the viewport top. Keeping it
+ * there is the viewport's; this only picks the destination and the pace.
  */
 export async function scrollToTarget(viewport: TranscriptViewport, element: HTMLElement): Promise<void> {
   const scroller = viewport.scrollRef.current;
   if (!scroller) return;
-  // Leave the follow lock first: without this the viewport would pull the view
-  // back to the newest message as soon as the content grew (verify-nav-paging
-  // walked 119,118,119,118).
-  viewport.release("program");
   const distance = element.getBoundingClientRect().top - scroller.getBoundingClientRect().top - LANDING_OFFSET_PX;
   // A long jump is snapped instantly: smooth-scrolling thousands of pixels
   // reads as lag, and the intermediate frames are meaningless to the user.
-  viewport.scrollTo(Math.max(0, scroller.scrollTop + distance), { smooth: Math.abs(distance) <= SMOOTH_MAX_PX });
-  await viewport.hold(element, LANDING_OFFSET_PX, { maxMs: 400 }).done;
+  await viewport.hold(element, LANDING_OFFSET_PX, { glide: Math.abs(distance) <= SMOOTH_MAX_PX });
 }
 
 /** Briefly shimmer the message box’s bottom edge — same language as Sessions list (purple h-[2px] shimmer), not a ring. Targets the inner [data-message-box], not the whole row. */

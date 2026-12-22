@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { useNavigationOwnership } from "@/components/ai-elements/navigation-ownership";
 import { useTranscriptViewport, type ReadingPlace, type TranscriptViewport } from "@/components/ai-elements/transcript-viewport";
 import type { OmpSessionController } from "@/runtime/omp-session-controller";
@@ -22,24 +22,25 @@ type Props = ComponentProps<typeof OpenReveal> & {
  * history window; the next visit may start with an entirely different page. */
 export function ReadingPosition({ children, target, sessionPath, controller, rowsReady, ...reveal }: Props) {
   const viewport = useTranscriptViewport();
-  const { hold, readingPlace, release, scrollRef } = viewport;
+  const { readingPlace, resume } = viewport;
   const { setActive } = useNavigationOwnership();
   const [key] = useState(() => sessionPath && JSON.stringify([controller.getReceiptScope(), sessionPath]));
-  const [saved] = useState(() => {
+  // Null: nowhere to go back to, or no longer trying.
+  const [saved, setSaved] = useState(() => {
     const state = window.history.state;
     if (!key || (state?.path === sessionPath && typeof state.jumpToEntry === "string")) return null;
     return places.get(controller)?.get(key) ?? null;
   });
   const [restoring, setRestoring] = useState(Boolean(saved));
-  const [timedOut, setTimedOut] = useState(false);
+  const giveUp = useCallback(() => {
+    setSaved(null);
+    setRestoring(false);
+  }, []);
   useLayoutEffect(() => {
     if (!restoring) return;
-    const timer = window.setTimeout(() => {
-      setTimedOut(true);
-      setRestoring(false);
-    }, RESTORE_TIMEOUT_MS);
+    const timer = window.setTimeout(giveUp, RESTORE_TIMEOUT_MS);
     return () => window.clearTimeout(timer);
-  }, [restoring]);
+  }, [restoring, giveUp]);
   const canSave = useRef(false);
   useLayoutEffect(() => {
     target.current = viewport;
@@ -60,54 +61,40 @@ export function ReadingPosition({ children, target, sessionPath, controller, row
     if (next.size > MAX_PLACES) next.delete(next.keys().next().value);
   }, [controller, key, readingPlace]);
 
+  // Asked for once, and the viewport does the rest: rows kept from the last visit show the place at once, a page still being
+  // read brings it later. Asking again after that read had answered took back readers who had scrolled on meanwhile. Until
+  // the chat shows, the place stands whatever is still loading in it; from then on it is the reader's.
+  const there = useRef(false);
+  useLayoutEffect(() => saved && !reveal.revealed ? resume(saved, () => {
+    there.current = true;
+    setRestoring(false);
+  }) : undefined, [resume, reveal.revealed, saved]);
+
   useLayoutEffect(() => {
-    const scroller = scrollRef.current;
-    if (!saved || timedOut || !rowsReady || !scroller) return;
-    const { entryId, offset } = saved;
+    if (!saved || !rowsReady) return;
+    const { entryId } = saved;
     let alive = true;
-    let cancelHold: (() => void) | undefined;
-    const current = () => alive && scrollRef.current === scroller;
-    const events = new AbortController();
-    const dispose = () => {
+    const current = () => alive;
+    const done = () => {
       if (!alive) return;
       alive = false;
-      events.abort();
-      cancelHold?.();
       controller.releaseRevealedEntry(entryId, current);
       setActive(false);
     };
-    const finish = () => {
-      // Cleanup can precede another attempt (Strict Mode or a provisional
-      // window replacement). Only this attempt completing can reveal it.
-      if (!alive) return;
-      dispose();
-      setRestoring(false);
-    };
-    const restore = async () => {
-      const id = CSS.escape(entryId);
-      const find = () => scroller.querySelector(`[data-reading-id="${id}"], [data-entry-id="${id}"]`);
-      let row = find();
-      if (!row) {
-        const result = await controller.revealEntry(entryId, current);
-        if (!current() || result !== "revealed") return;
-        await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
-        if (!current()) return;
-        row = find();
-        if (!row) return;
-      }
-      release("program");
-      const pinned = hold(row, offset, { restore: true });
-      cancelHold = pinned.cancel;
-      await pinned.done;
+    const read = async () => {
+      if (await controller.revealEntry(entryId, current) !== "revealed") return;
+      const { promise, resolve } = Promise.withResolvers<void>();
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      await promise;
     };
     setActive(true);
-    for (const event of ["pointerdown", "touchstart", "wheel", "keydown"]) {
-      scroller.addEventListener(event, finish, { signal: events.signal, passive: true, capture: true });
-    }
-    // On a removed branch or a failed history read, keep the available tail.
-    void restore().then(finish, finish);
-    return dispose;
-  }, [controller, hold, release, rowsReady, saved, scrollRef, setActive, timedOut]);
+    void read().catch(() => { }).then(() => {
+      // On a removed branch or a failed history read, keep the available tail.
+      if (alive && !there.current) giveUp();
+      done();
+    });
+    return done;
+  }, [controller, giveUp, rowsReady, saved, setActive]);
 
   return <>{children}<OpenReveal {...reveal} rowsReady={rowsReady} restoring={restoring} /></>;
 }
