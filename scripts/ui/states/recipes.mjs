@@ -1553,6 +1553,12 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await ui.scroll(".chat-scroll", "middle"); await ui.el("[data-testid='jump-nav'][aria-hidden='false']"); }
   },
 
+  {
+    id: "chat-outdated-extension", group: "Conversation", title: "Activity: omp on the computer runs an old Pulse extension", note: "a terminal omp keeps the extension it started with until it restarts",
+    setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [env.listingStub((row) => row.path === env.path("tsconfig") ? { bridge: true, linkOutdated: true } : null)] }),
+    run: async (ui) => { await ui.chat(); await openSessionMenu(ui, "session-activity"); await ui.el("[data-testid='extension-outdated']"); }
+  },
+
   // ── Connection ────────────────────────────────────────────────────────────
   {
     id: "chat-connecting", group: "Connection", title: "Connecting", note: "the header stays quiet: no indicator until the socket actually fails",

@@ -51,7 +51,7 @@ import { OmpSessionController } from "../runtime/omp-session-controller";
 import { SessionHeader } from "./chat/SessionHeader";
 import { CloseOnLaptopDialog } from "./CloseOnLaptopDialog";
 import { ExtensionDialogSheet } from "./chat/ExtensionDialogSheet";
-import { ExtensionFeedback, ExtensionMenuItem, type ExtensionReader } from "./chat/ExtensionFeedback";
+import { ExtensionFeedback, ExtensionMenuItem, OutdatedExtension, type ExtensionReader } from "./chat/ExtensionFeedback";
 import {
   dismissAllExtensionNotices,
   dismissExtensionNotice,
@@ -2794,6 +2794,7 @@ export const ChatScreen = memo(function ChatScreen({
     <ChatFeedback key={`updates:${sessionPath}`} store={store} messages={messages} reader={extensionReader}
       quiet={!!targetSubagent || dockBusy || !!summary?.parentSession}
       activity={<>
+        {summary?.linkOutdated ? <OutdatedExtension /> : null}
         <ChatInboxStrip controller={controller} sessionPath={sessionPath} atLatest={false} />
         <FloatingNeedsYouCard controller={controller} sessionPath={sessionPath} />
         {compactOffer || compaction.phase ? <CompactPill phase={compaction.phase} offer={compactOffer}

@@ -414,7 +414,7 @@ export function SessionHeader({
                   ) : undefined}
                 />
               ) : null}
-              {onOpenActivity ? <DropdownMenuChoice data-testid="session-activity" onClick={onOpenActivity} icon={<ActivityIcon />} title="Activity" subtitle="Notifications and extension updates" /> : null}
+              {onOpenActivity ? <DropdownMenuChoice data-testid="session-activity" onClick={onOpenActivity} icon={<ActivityIcon />} title="Activity" subtitle={summary?.linkOutdated ? "Restart omp to finish a Pulse update" : "Notifications and extension updates"} /> : null}
               <DropdownMenuChoice data-testid="session-settings" disabled={!sessionPath} onClick={onOpenSessionSettings} icon={<SlidersHorizontalIcon />} title="Session settings" />
               <DropdownMenuSeparator className="my-1.5" />
               <DropdownMenuChoice data-testid="session-rename" disabled={!sessionPath} onClick={onRename} icon={<PencilIcon />} title="Rename" />

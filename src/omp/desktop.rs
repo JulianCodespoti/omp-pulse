@@ -156,6 +156,8 @@ struct Link {
     /// Whether the owner was last told that a phone watches this session. It
     /// starts true because a fresh hello makes the owner assume so.
     watching: bool,
+    /// It runs another build of the extension than this daemon installs.
+    outdated: bool,
     owner: rpc::Owner,
 }
 
@@ -325,6 +327,18 @@ pub fn link_state_summary() -> &'static str {
     } else {
         "none"
     }
+}
+
+/// Sessions whose omp still runs the extension it started with, from before an
+/// update. Nothing else on the phone shows it: fixes made in the extension stay
+/// absent from that chat until omp restarts, which has taken weeks.
+pub fn outdated_sessions() -> std::collections::HashSet<String> {
+    registry()
+        .links
+        .values()
+        .filter(|link| link.outdated)
+        .map(|link| link.session.clone())
+        .collect()
 }
 
 /// One omp process linked to a session, and what it said it can do.
@@ -853,14 +867,16 @@ pub(crate) fn bind(
         .ok()
         .and_then(|p| p.to_str().map(str::to_owned))
         .unwrap_or(hello.session_path);
+    // An owner from before the field existed says nothing, and is old for it.
+    let outdated = install::extension_id(&state.cfg.state_dir)
+        .is_some_and(|current| hello.extension.as_ref() != Some(&current));
     crate::telemetry::record("link.hello", || {
-        let current = install::extension_id(&state.cfg.state_dir);
         json!({
             "chat": crate::telemetry::chat_id(&session),
             "pid": pid,
             "omp": hello.omp,
             "extension": hello.extension,
-            "current": hello.extension.is_some() && hello.extension == current,
+            "current": !outdated,
         })
     });
     let run = if hello.awaiting_async_work {
@@ -901,6 +917,7 @@ pub(crate) fn bind(
             session: session.clone(),
             run,
             watching: true,
+            outdated,
             identity,
             sequence: 0,
             feedback,

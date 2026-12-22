@@ -189,6 +189,8 @@ export interface OmpSessionSummary extends JsonObject {
   sessionState?: OmpSessionAuthority;
   now?: OmpActivity | null;
   bridge?: boolean;
+  /** The omp on the computer runs an older build of Pulse's extension than the daemon installs. */
+  linkOutdated?: boolean;
   id?: string;
   title?: string;
   cwd?: string;

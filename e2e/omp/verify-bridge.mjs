@@ -149,6 +149,9 @@ try {
   check("the listing marks the laptop conversation as bridged", Boolean(row), `${sessionPath} ${screen}`);
   if (!row) throw new Error("nothing else here can work without the link");
   check("a bridged row advertises stream and control", row?.capabilities?.stream && row?.capabilities?.control);
+  // The repo's file, loaded as it is, carries no build id: to the daemon it is
+  // not the extension it installs.
+  check("the listing says this omp runs another build of the extension", row?.linkOutdated === true);
 
   // ── Phone sockets ────────────────────────────────────────────────────────
   const frames = [];

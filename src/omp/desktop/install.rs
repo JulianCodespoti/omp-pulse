@@ -339,6 +339,17 @@ fn set_private_file_mode(_file: &File) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    // A mismatch here would tell everyone that their omp needs a restart, always.
+    #[test]
+    fn an_installed_extension_reports_the_id_the_daemon_expects() {
+        let agent_dir = crate::paths::testenv::scratch("extension-id");
+        let state_dir = agent_dir.join("state");
+        let installed = fs::read_to_string(install_at(&agent_dir, &state_dir).unwrap()).unwrap();
+        let id = extension_id(&state_dir).unwrap();
+        assert!(installed.contains(&format!("const EXTENSION_ID = \"{id}\";")));
+        assert!(!installed.contains(EXTENSION_ID_PLACEHOLDER));
+    }
+
     #[test]
     fn refresh_updates_only_a_stale_managed_extension() {
         let agent_dir = crate::paths::testenv::scratch("extension-refresh");
