@@ -108,6 +108,7 @@ export function judge(frames) {
   let now = 0;
   let creep = 0;
   let grewAt = -1e9;
+  let behind = -1e9; // since when a following view has not been at the end
   let rested = false; // following since the reader stopped near the end, with nothing new since
   let arrivedOnce = false;
   let landed = null; // what the finger came down on
@@ -328,6 +329,7 @@ export function judge(frames) {
     const reading = readingBlock(p, c);
     const block = reading && byId(c.blocks, reading[0]);
     if (rested && lag <= AT_END_PX + STILL_PX) continue;
+    if (p.end - p.ch < 0.5) behind = now;
 
     // Each piece of text by itself. At the speed some replies come in, the very newest is always a moment away.
     const shift = block ? block[1] + c.top - reading[1] - p.top : 0;
@@ -349,7 +351,8 @@ export function judge(frames) {
     }
 
     if (lag > STILL_PX && settled > ARRIVE_MS) { report("end", c, lag, `${Math.round(settled)} ms after the last growth the end is still ${Math.round(lag)} px away`, i); grewAt = now; }
-    else if (lag > STILL_PX && !c.streaming && !p.streaming && !latest && now - Math.max(lifted, streamed) > ARRIVE_MS) report("end", c, lag, `nothing is streaming and the end is ${Math.round(lag)} px away`, i);
+    // What arrives while the view is still on its way there makes the same journey longer.
+    else if (lag > STILL_PX && !c.streaming && !p.streaming && !latest && now - Math.max(lifted, streamed, behind > Math.max(lifted, streamed) ? -1e9 : grewAt) > ARRIVE_MS) report("end", c, lag, `nothing is streaming and the end is ${Math.round(lag)} px away`, i);
     else if (lag < -STILL_PX && p.end - p.ch < -STILL_PX && c.top > 0 && now - lifted > ARRIVE_MS) report("end", c, lag, `${Math.round(-lag)} px of nothing below the end`, i);
   }
   return broken;

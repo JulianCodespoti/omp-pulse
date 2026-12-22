@@ -189,7 +189,6 @@ const RowView = memo(function RowView({ row, nearTail }) {
       >
         <div data-message-box="" className="flex w-fit min-w-0 max-w-full flex-col gap-2 overflow-hidden" style={{ width: user ? undefined : "100%", gap: 12 }}>{body}</div>
       </div>
-      {row.footer ? <div style={{ height: 44, marginTop: 4 }} /> : null}
     </div>
   );
 });
@@ -270,6 +269,9 @@ const loadLater = () => new Promise((done) => later(latency(), () => {
   done(true);
 }));
 
+const dayOf = (row) => Math.floor(row.n / 40);
+const Day = ({ n }) => <div style={{ height: 24, marginTop: 16, textAlign: "center" }}>Day {n}</div>;
+
 function useReplay() { return useSyncExternalStore(store.subscribe, store.getState); }
 
 function Probe() {
@@ -289,7 +291,12 @@ function Chat() {
   const shown = revealed === s.visit;
   useLayoutEffect(() => { probe.revealed = shown; }, [shown]);
   const rows = useMemo(() => s.rows.map((row, i) => (
-    <Fragment key={row.key ?? row.id}><RowView row={row} nearTail={i >= s.rows.length - 3} /></Fragment>
+    <Fragment key={row.key ?? row.id}>
+      {/* The first row on the page has a date above it, whichever row that is. */}
+      {i === 0 || dayOf(row) !== dayOf(s.rows[i - 1]) ? <Day key="day" n={dayOf(row)} /> : null}
+      <RowView row={row} nearTail={i >= s.rows.length - 3} />
+      {row.footer ? <div style={{ height: 44, marginTop: 4 }} /> : null}
+    </Fragment>
   )), [s.rows]);
   return (
     <main className="relative flex h-[calc(100dvh-var(--kb,0px))] flex-col overflow-hidden bg-background">
