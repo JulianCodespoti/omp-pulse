@@ -772,6 +772,25 @@ test('a reply drawn afresh the moment the chat is left does not take the place w
   assert.deepEqual(f.viewport().readingPlace(), place);
 });
 
+test('a place is not there yet when the rows above it turn out shorter than they were guessed', async t => {
+  const f = await open(t);
+  await f.layout.scrollTo(100);
+  await f.layout.frame();
+  const place = f.viewport().readingPlace(), at = f.at('e1.1');
+  assert.deepEqual([place.entryId, at], ['e1', 200]);
+  // The newest page begins with that very message, and its first paragraph has not been drawn yet.
+  const again = await open(t, { rows: [{ id: 'e1', parts: [400, 100] }, ...rows(2, 10)] }), told = [];
+  await again.act(async () => { again.viewport().resume(place, there => told.push(there)) });
+  await again.layout.frame();
+  assert.deepEqual([told, again.at('e1.1')], [[true], at]);
+  again.block('e1.0').dataset.h = 100;
+  await again.layout.frame();
+  assert.deepEqual(told, [true, false], 'there is less above it than it needs, and the chat stays hidden');
+  await again.change(state => ({ rows: [...rows(0, 1), ...state.rows] }));
+  await again.layout.frame();
+  assert.deepEqual([told, again.at('e1.1')], [[true, false, true], at]);
+});
+
 test('a place outlives its rows: other heights, other elements, another page above', async t => {
   const f = await open(t);
   assert.equal(f.viewport().readingPlace(), null, 'a reader at the end comes back to the end');

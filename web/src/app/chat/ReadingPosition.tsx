@@ -90,10 +90,12 @@ export function ReadingPosition({ children, target, sessionPath, controller, dra
   // read brings it later. Asking again after that read had answered took back readers who had scrolled on meanwhile. Until
   // the chat shows, the place stands whatever is still loading in it; from then on it is the reader's.
   const found = useRef(false);
+  const there = useRef(false);
   const looked = useRef(false);
-  useLayoutEffect(() => saved && !reveal.revealed ? resume(saved, (there) => {
+  useLayoutEffect(() => saved && !reveal.revealed ? resume(saved, (now) => {
     found.current = true;
-    if (there || (looked.current && !earlier.current)) setRestoring(false);
+    there.current = now;
+    setRestoring(!now && !(looked.current && !earlier.current));
   }) : undefined, [resume, reveal.revealed, saved]);
 
   useLayoutEffect(() => {
@@ -116,11 +118,13 @@ export function ReadingPosition({ children, target, sessionPath, controller, dra
     setActive(true);
     void read().catch(() => { }).then(() => {
       // On a removed branch or a failed history read, keep the available tail. A row at the very top of what is loaded comes
-      // down to where it was with the next older page (LoadEarlier): shown before that, it was up to half a screen too high.
+      // down to where it was with the next older page: shown before that, it was up to half a screen too high.
       if (!alive) return;
       looked.current = true;
       if (!(found.current && earlier.current)) giveUp();
       done();
+      // Asked for here, because LoadEarlier gives a chat that was not opened at its end a second to settle first.
+      if (found.current && !there.current && earlier.current) void controller.loadEarlier();
     });
     return done;
   }, [controller, giveUp, rowsReady, saved, setActive]);

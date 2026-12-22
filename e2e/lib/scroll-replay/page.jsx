@@ -212,6 +212,7 @@ const controller = {
   getStore: () => store,
   getReceiptScope: () => "replay",
   releaseRevealedEntry: () => {},
+  loadEarlier: () => loadEarlier(),
   /** The remembered row is not in the window this visit opened with: read the span around it. */
   revealEntry: (id, wanted) => new Promise((done) => later(latency(), () => {
     if (!wanted()) return done("cancelled");
@@ -458,10 +459,14 @@ window.addEventListener("touchstart", (event) => {
   const onText = (touches) => [...touches].filter(({ target }) => watched?.contains(target));
   fingers = onText(event.touches).length;
   // What was painted there. The event's own target is what is there now: the page can have changed since, and not been put right yet.
-  const y = event.changedTouches[0].clientY - watched.getBoundingClientRect().top;
-  const folds = (recording?.frames.at(-1)?.blocks ?? []).filter(([id, top, height]) => y >= top - FINGER_PX && y < top + height + FINGER_PX && watched.querySelector(`[data-fold="${id}"]`));
+  const x = event.changedTouches[0].clientX, y = event.changedTouches[0].clientY - watched.getBoundingClientRect().top;
+  const within = (px) => ([id, top, height]) => {
+    const across = watched.querySelector(`[data-fold="${id}"]`)?.getBoundingClientRect();
+    return across && x >= across.left - px && x < across.right + px && y >= top - px && y < top + height + px;
+  };
   // The browser gives a tap in the gap beside a button to the button.
-  const [hit] = folds.filter(([, top, height]) => y >= top && y < top + height);
+  const folds = (recording?.frames.at(-1)?.blocks ?? []).filter(within(FINGER_PX));
+  const [hit] = folds.filter(within(0));
   note(`the finger lands ${hit || !folds.length ? "on" : "beside"} ${(hit ? [hit] : folds).map(([id]) => `fold ${id}`).join(" or ") || "the text"}`);
   // On the touched node itself: a row can be replaced under a finger, and its later events then never reach the window.
   const up = (e) => { fingers = onText(e.touches).length; };

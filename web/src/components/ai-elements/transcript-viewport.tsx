@@ -108,8 +108,8 @@ export interface TranscriptViewport {
   readingPlace(): ReadingPlace | null;
   /**
    * Take the reader back to a saved place: now, or as soon as its row is on the page. It stands until they move or ask for
-   * something else. `onFound` is told whether the view is at the place, or has too little above it for now. Returns the way to
-   * call it off.
+   * something else. `onFound` is told whether the view is at the place or has too little above it for now, and again each time
+   * that changes. Returns the way to call it off.
    */
   resume(place: ReadingPlace, onFound: (there: boolean) => void): () => void;
   /** React state: following the newest message. */
@@ -176,7 +176,9 @@ interface Asked extends HoldOptions {
 interface Return {
   readonly place: ReadingPlace;
   readonly onFound: (there: boolean) => void;
-  there: boolean;
+  /** Whether it is on the screen where it was. Undefined while its row is not on the page. */
+  there: boolean | undefined;
+  told: boolean | undefined;
 }
 
 function listen<K extends keyof HTMLElementEventMap>(
@@ -420,9 +422,10 @@ class ViewportEngine {
   };
 
   readonly resume = (place: ReadingPlace, onFound: (there: boolean) => void): (() => void) => {
-    const back = { place, onFound, there: false };
+    const back: Return = { place, onFound, there: undefined, told: undefined };
     this.back = back;
     this.goBack();
+    this.arm();
     return () => {
       if (this.back !== back) return;
       this.back = null;
@@ -431,25 +434,29 @@ class ViewportEngine {
     };
   };
 
+  /**
+   * Holds the view to the place it is to come back to, once that is on the page. Again with every layout until the chat is
+   * shown. A row that was never drawn only has a guessed height, and the computer's page replaces the saved copy meanwhile:
+   * asked once, the view said it was there with less above the place than it needs, and the chat came up with it too high.
+   */
   private goBack(): void {
     const el = this.scrollRef.current;
     const { content, back } = this;
-    if (!el || !content || !back || back.there) return;
+    if (!el || !content || !back) return;
     const { place } = back;
     const block = blockAtAddress(content, place);
-    if (!block) return;
+    if (!block) {
+      back.there = undefined;
+      return;
+    }
     this.leave("place");
     draw(block, content);
-    const { height: tall, top } = block.getBoundingClientRect();
+    const { height: tall } = block.getBoundingClientRect();
     const same = el.clientHeight === place.view;
     // The phone was turned meanwhile, or the keyboard is up.
     const offset = same ? place.offset : reshaped(place.offset, place.height, tall, place.view, el.clientHeight);
     this.anchorTo(block, offset, null, offset, same ? place.height : tall);
-    this.arm();
-    // Near the top of what is loaded there may be too little above it to bring it down to where it was. An older page is on
-    // its way, and this is called again once that is there.
-    back.there = top - content.getBoundingClientRect().top >= offset - 1;
-    back.onFound(back.there);
+    back.there ??= false;
   }
 
   readonly release = (): void => {
@@ -645,6 +652,9 @@ class ViewportEngine {
       track("scroll.jump", { px: Math.round(by), shrank: Math.max(0, this.end - end), following: this.following });
     }
     if (by !== 0) this.readerMoved(by);
+    this.goBack();
+    // Not on the page yet, it is no different from any other chat.
+    const returning = this.back?.there !== undefined;
 
     // What the layout did, and where the view has to be for the anchor to be where it was.
     const anchor = this.anchored(content);
@@ -653,7 +663,7 @@ class ViewportEngine {
     let still = scrolled;
     if (anchor && rect) {
       const tall = rect.height / scale;
-      if (!anchor.asked?.fromTop) {
+      if (!anchor.asked?.fromTop && !returning) {
         if (turned) {
           if (anchor.asked) anchor.offset *= height / this.height;
           else anchor.offset = reshaped(anchor.offset, anchor.height, tall, this.height, height);
@@ -675,6 +685,9 @@ class ViewportEngine {
         meant = true;
       }
       still = scrolled + at - anchor.offset;
+      // Near the top of what is loaded there may be too little above it to bring it down to where it was. An older page is on
+      // its way.
+      if (returning && this.back) this.back.there = still > -1;
       if (still < 0) {
         // Too near the top for that much. What is missing is not made up for later: a tapped fold went on sinking.
         anchor.offset += still;
@@ -737,8 +750,20 @@ class ViewportEngine {
     }
     this.tell();
     this.settling = false;
+    this.sayWhere();
     if (telemetryOn()) this.witness(el, content, by, meant || this.following, scale);
   };
+
+  /** Whether the view is at the place it was to come back to: once that is on the page, and each time it changes. */
+  private sayWhere(): void {
+    const { back } = this;
+    if (!back) return;
+    // Said to be there, and then its row went away.
+    const there = back.there ?? (back.told ? false : undefined);
+    if (there === undefined || there === back.told) return;
+    back.told = there;
+    back.onFound(there);
+  }
 
   /**
    * For the recording: is the text that was being read in the last frame painted where the reader has scrolled it to? The
@@ -868,10 +893,7 @@ class ViewportEngine {
   private anchored(content: HTMLElement): Anchor | null {
     const { anchor } = this;
     if (!anchor) return null;
-    if (!anchor.node.isConnected && !this.refind(content, anchor)) {
-      if (this.back) this.back.there = false;
-      return (this.anchor = null);
-    }
+    if (!anchor.node.isConnected && !this.refind(content, anchor)) return (this.anchor = null);
     // However far the reader went since the last frame. The Home key goes all the way up, and the page that was waiting for that
     // is there in the same frame: with nothing to measure it by, they were a whole page further back than they had asked.
     return anchor;
@@ -900,7 +922,7 @@ class ViewportEngine {
     const el = this.scrollRef.current;
     if (!el) return;
     const { anchor } = this;
-    if (!anchor?.asked && !this.back?.there) {
+    if (!anchor?.asked && this.back?.there === undefined) {
       const rect = anchor?.node.getBoundingClientRect();
       const node = changed || !rect || rect.top > line || rect.bottom <= line ? blockAt(content, line) : null;
       if (node && node !== anchor?.node) {
