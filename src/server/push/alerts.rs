@@ -1,17 +1,19 @@
 //! Feeds [`super::policy`] with what omp reports, and carries out what it
 //! decides.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::task::AbortHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
-use tracing::info;
+use tracing::{info, warn};
 
-use super::policy::{Alert, Effect, Event, Policy, Reason, Ticket};
-use super::{Push, summarise_assistant};
+use super::policy::{AT_COMPUTER, Alert, Effect, Event, Policy, Reason, Ticket};
+use super::webpush::push_payload;
+use super::{AckState, Purpose, Push, or_unrecorded, summarise_assistant};
 use crate::authority::session_state::SourceIdentity;
 use crate::omp::{desktop, ui_dialog};
 use crate::sessions::jsonl;
@@ -27,26 +29,48 @@ pub const KIND_CHILD_DIED: &str = "child_died";
 /// Longest question a notification quotes.
 const QUESTION_MAX_CHARS: usize = 120;
 
-/// The computer is in use when its keyboard or pointer was touched this
-/// recently.
-const COMPUTER_IN_USE: Duration = Duration::from_secs(60);
-/// How long someone at the computer has to answer a question there before the
-/// phone is asked too.
-const COMPUTER_ANSWER_GRACE: Duration = Duration::from_secs(30);
+/// How long the computer's keyboard and pointer have been left alone, when that
+/// can be told.
+pub(super) type Idle = Box<dyn Fn() -> Option<Duration> + Send + Sync>;
+/// Longest wait for that answer. A display server that hangs must not hold an
+/// alert back.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// The policy, and the one timer that wakes it.
+/// The policy, the one timer that wakes it, and what carrying out its decisions
+/// takes.
 #[derive(Default)]
 pub(super) struct Alerts {
     policy: Policy,
     timer: Option<(Instant, AbortHandle)>,
+    /// The inbox record of each question that was told.
+    records: HashMap<Ticket, String>,
+    /// The decisions being carried out. The next ones wait for them, as an
+    /// answer has to find the alert it takes back.
+    work: Option<JoinHandle<()>>,
 }
 
 impl Push {
-    /// The router accepted `event` from the owner of `session`.
-    pub fn observe(self: &Arc<Self>, session: &str, owner: &SourceIdentity, event: &Value) {
-        if let Some(event) = reading(event) {
-            self.decide(|policy, now| policy.observe(now, session, owner, event));
+    /// The router accepted `event` from the owner of `session`. `open` lists the
+    /// questions that owner is still asking: a run that ends takes its own with
+    /// it, and says no more about them.
+    pub fn observe(
+        self: &Arc<Self>,
+        session: &str,
+        owner: &SourceIdentity,
+        event: &Value,
+        open: impl FnOnce() -> Vec<Value>,
+    ) {
+        let still_open = ends_a_run(event).then(|| Event::StillOpen(unanswered(&open())));
+        let event = reading(event);
+        if still_open.is_none() && event.is_none() {
+            return;
         }
+        self.decide(|policy, now| {
+            let events = still_open.into_iter().chain(event);
+            events
+                .flat_map(|event| policy.observe(now, session, owner, event))
+                .collect()
+        });
     }
 
     /// `owner` no longer runs `session`.
@@ -55,24 +79,64 @@ impl Push {
         self.decide(|policy, now| policy.observe(now, session, owner, left));
     }
 
-    /// Take one step of the policy, set its next alarm and carry out what it
-    /// decided.
-    fn decide(self: &Arc<Self>, step: impl FnOnce(&mut Policy, Instant) -> Vec<Effect>) {
-        let effects = {
-            let mut alerts = self.alerts.lock().unwrap_or_else(|p| p.into_inner());
-            let effects = step(&mut alerts.policy, Instant::now());
-            let next = alerts.policy.next_deadline();
-            if alerts.timer.as_ref().map(|(at, _)| *at) != next {
-                if let Some((_, timer)) = alerts.timer.take() {
-                    timer.abort();
+    /// The router fell behind, and what it missed is gone. `asking` is every
+    /// chat with an open question, who runs it and the questions.
+    pub fn events_lost(self: &Arc<Self>, asking: &[(String, SourceIdentity, Vec<Value>)]) {
+        let open = asking
+            .iter()
+            .map(|(session, _, questions)| (session.clone(), unanswered(questions)))
+            .collect();
+        self.decide(|policy, now| {
+            let mut effects = policy.events_lost(now, &open);
+            for (session, owner, questions) in asking {
+                for event in questions.iter().filter_map(reading) {
+                    effects.extend(policy.observe(now, session, owner, event));
                 }
-                alerts.timer = next.map(|at| (at, self.wake_at(at)));
             }
             effects
-        };
-        for effect in effects {
-            self.carry_out(effect);
+        });
+    }
+
+    /// Take the last daemon's questions off every phone. Those of its own
+    /// agents died with it. A desktop omp asks its open ones again once it links
+    /// up, under new ids: the one-tap answers of the old alerts lead nowhere.
+    pub fn withdraw_old_questions(self: &Arc<Self>) {
+        let old = self.inbox.unread(KIND_NEEDS_INPUT);
+        if !old.is_empty() {
+            let push = Arc::clone(self);
+            tokio::spawn(async move { push.withdraw(old).await });
         }
+    }
+
+    fn alerts(&self) -> MutexGuard<'_, Alerts> {
+        self.alerts.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Take one step of the policy, set its next alarm and have its decisions
+    /// carried out.
+    fn decide(self: &Arc<Self>, step: impl FnOnce(&mut Policy, Instant) -> Vec<Effect>) {
+        let mut alerts = self.alerts();
+        let effects = step(&mut alerts.policy, Instant::now());
+        let next = alerts.policy.next_deadline();
+        if alerts.timer.as_ref().map(|(at, _)| *at) != next {
+            if let Some((_, timer)) = alerts.timer.take() {
+                timer.abort();
+            }
+            alerts.timer = next.map(|at| (at, self.wake_at(at)));
+        }
+        if effects.is_empty() {
+            return;
+        }
+        let earlier = alerts.work.take();
+        let push = Arc::clone(self);
+        alerts.work = Some(tokio::spawn(async move {
+            if let Some(earlier) = earlier {
+                let _ = earlier.await;
+            }
+            for effect in effects {
+                push.carry_out(effect).await;
+            }
+        }));
     }
 
     fn wake_at(self: &Arc<Self>, at: Instant) -> AbortHandle {
@@ -86,38 +150,118 @@ impl Push {
         .abort_handle()
     }
 
-    fn carry_out(self: &Arc<Self>, effect: Effect) {
+    async fn carry_out(self: &Arc<Self>, effect: Effect) {
         match effect {
-            Effect::Silent {
-                ticket,
-                session,
-                reason,
-            } => silent(ticket, &session, reason),
             Effect::Alert {
                 ticket,
                 session,
                 alert,
             } => {
+                // Someone at the computer is told nothing about a turn that ends
+                // there.
+                if alert.kind == KIND_AGENT_END
+                    && desktop::live_pid(&session).is_some()
+                    && self
+                        .idle_time()
+                        .await
+                        .is_some_and(|idle| idle < AT_COMPUTER)
+                {
+                    silent(ticket, &session, Reason::AtComputer);
+                    return;
+                }
+                self.tell(ticket, session, alert).await;
+            }
+            Effect::Silent {
+                ticket,
+                session,
+                reason,
+            } => silent(ticket, &session, reason),
+            Effect::Withdraw(ticket) => {
+                let record = self.alerts().records.remove(&ticket);
+                if let Some(record) = record {
+                    crate::metrics::inc("alert_withdrawn");
+                    info!(?ticket, "alert withdrawn");
+                    self.withdraw(vec![record]).await;
+                }
+            }
+            Effect::Look(ticket) => {
                 let push = Arc::clone(self);
                 tokio::spawn(async move {
-                    if let Some(reason) = handled_at_the_computer(&session, alert.kind).await {
-                        silent(ticket, &session, reason);
-                        return;
-                    }
-                    crate::metrics::inc("alert_sent");
-                    info!(%session, ?ticket, kind = alert.kind, "alert");
-                    push.notify_with_actions(
-                        &session,
-                        &session_title(&session),
-                        &alert.body,
-                        alert.kind,
-                        alert.req_id,
-                        alert.quick_actions,
-                    )
-                    .await;
+                    let idle = push.idle_time().await;
+                    push.decide(|policy, now| policy.looked(now, ticket, idle));
                 });
             }
         }
+    }
+
+    async fn tell(self: &Arc<Self>, ticket: Ticket, session: String, alert: Alert) {
+        let title = session_title(&session);
+        let mut payload = push_payload(&title, &alert.body, &session, alert.kind, alert.req_id);
+        if let Some(actions) = alert.quick_actions {
+            payload["quickActions"] = actions;
+        }
+        let told_before = self.alerts().records.get(&ticket).cloned();
+        let recorded = match told_before {
+            None => self.inbox.record(payload.clone()).await,
+            // The alert of another question took its place, and is gone.
+            Some(record) => match self.inbox.announce(&record).await {
+                Ok(Some(notification)) => Ok(notification),
+                // Someone has read it, and knows that it waits.
+                Ok(None) => return,
+                Err(e) => Err(e),
+            },
+        };
+        let notification = or_unrecorded(recorded, payload);
+        crate::metrics::inc("alert_sent");
+        info!(%session, ?ticket, kind = alert.kind, "alert");
+        if alert.kind == KIND_NEEDS_INPUT
+            && let Some(record) = notification["notificationId"].as_str()
+        {
+            self.alerts().records.insert(ticket, record.to_owned());
+        }
+        // Not awaited: a push service can take seconds to answer.
+        let push = Arc::clone(self);
+        tokio::spawn(async move {
+            push.deliver(&session, &notification, Purpose::Alert).await;
+        });
+    }
+
+    /// Take questions that need no answer any more off every phone.
+    async fn withdraw(self: &Arc<Self>, records: Vec<String>) {
+        // Only what a phone may be showing is worth a push: not what was read,
+        // which took it down, nor what a later alert has replaced. An iPhone
+        // puts up a placeholder for each, so a needless one is seen.
+        let shown = |record: &&String| {
+            let standing = self.inbox.standing(record);
+            standing.unread && standing.latest
+        };
+        let shown: Vec<String> = records.iter().filter(shown).cloned().collect();
+        let daemon = self.inbox.daemon_id();
+        let dismissed = self
+            .inbox
+            .acknowledge(&daemon, &records, AckState::Dismissed)
+            .await;
+        let mut views = match dismissed {
+            Ok(ack) => ack.updated,
+            Err(error) => {
+                warn!(?error, "an answered question stays on the phone");
+                return;
+            }
+        };
+        views.retain(|view| shown.iter().any(|id| view["notificationId"] == id.as_str()));
+        let push = Arc::clone(self);
+        tokio::spawn(async move {
+            for view in &views {
+                push.deliver_state(view, Purpose::Withdrawal).await;
+            }
+        });
+    }
+
+    /// How long nobody has touched the computer, if that can be told in time.
+    async fn idle_time(self: &Arc<Self>) -> Option<Duration> {
+        let push = Arc::clone(self);
+        let idle = tokio::task::spawn_blocking(move || (push.idle)());
+        tokio::time::timeout(IDLE_TIMEOUT, idle).await.ok()?.ok()?
     }
 }
 
@@ -133,8 +277,33 @@ fn silent(ticket: Ticket, session: &str, reason: Reason) {
         Reason::Repeated => "alert_silent_repeated",
         Reason::AtComputer => "alert_silent_at_computer",
         Reason::Answered => "alert_silent_answered",
+        Reason::EventsLost => "alert_silent_events_lost",
     });
     info!(%session, ?ticket, ?reason, "no alert");
+}
+
+/// Whether a run ends with `event`, taking its open questions with it.
+fn ends_a_run(event: &Value) -> bool {
+    match event.get("type").and_then(Value::as_str) {
+        Some("prompt_result" | "session_settled") => true,
+        Some("agent_end") => event.get("isTerminal") != Some(&Value::Bool(false)),
+        _ => false,
+    }
+}
+
+/// The ids of the questions nobody has answered. An answer that was handed to
+/// omp keeps its question listed until omp has moved on.
+fn unanswered(questions: &[Value]) -> Vec<String> {
+    questions
+        .iter()
+        .filter(|question| is_unanswered(question))
+        .filter_map(|question| question["id"].as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn is_unanswered(question: &Value) -> bool {
+    question["pulseDelivery"] != "handoff"
 }
 
 /// What an omp event means for alerts: nothing for most, streaming tokens first
@@ -172,13 +341,25 @@ fn reading(event: &Value) -> Option<Event> {
                 _ => Some(Event::Replied(summarise_assistant(message))),
             }
         }
-        // A cancel resolves a dialog: omp's own (abort, timeout) or the
-        // daemon's when a client answered it. The other methods that are not
+        // A cancel closes a question that omp gave up on (an abort, a timeout)
+        // or that was answered on the computer. The other methods that are not
         // questions only draw something.
         "extension_ui_request" => match text("method") {
-            Some("cancel") => Some(Event::Closed),
-            method => ui_dialog::is_blocking(method).then(|| Event::Asked(question(event))),
+            Some("cancel") => Some(Event::Closed {
+                id: text("targetId")?.to_owned(),
+            }),
+            method => {
+                (ui_dialog::is_blocking(method) && is_unanswered(event)).then(|| Event::Asked {
+                    id: text("id").unwrap_or_default().to_owned(),
+                    alert: question(event),
+                })
+            }
         },
+        // An answer from a phone has reached the child. The other phases say
+        // that it is on its way, or that there is no telling.
+        "extension_ui_response_ack" if text("phase") == Some("handoff") => Some(Event::Closed {
+            id: text("id")?.to_owned(),
+        }),
         _ => None,
     }
 }
@@ -228,39 +409,17 @@ pub fn session_title(session: &str) -> String {
         })
 }
 
-/// Why the phone need not hear about something a desktop omp is showing: the
-/// computer is in use. A question waits to see whether it is answered there.
-async fn handled_at_the_computer(session: &str, kind: &str) -> Option<Reason> {
-    if desktop::live_pid(session).is_none() || !computer_in_use().await {
-        return None;
-    }
-    if kind != KIND_NEEDS_INPUT {
-        return Some(Reason::AtComputer);
-    }
-    tokio::time::sleep(COMPUTER_ANSWER_GRACE).await;
-    desktop::pending_dialogs(session)
-        .is_empty()
-        .then_some(Reason::Answered)
-}
-
-/// Whether someone is using the computer right now. Unknown counts as no (a
+/// How long nobody has touched this computer. `None` when there is no telling (a
 /// headless server, a Wayland desktop without an idle oracle, Windows, or
-/// `OMP_PULSE_DESKTOP_PRESENCE=0`), so nothing is dropped on a guess.
-async fn computer_in_use() -> bool {
-    if std::env::var("OMP_PULSE_DESKTOP_PRESENCE")
-        .is_ok_and(|v| matches!(v.trim(), "0" | "false" | "off" | "no"))
-    {
-        return false;
-    }
-    tokio::task::spawn_blocking(computer_idle)
-        .await
-        .ok()
-        .flatten()
-        .is_some_and(|idle| idle < COMPUTER_IN_USE)
+/// `OMP_PULSE_DESKTOP_PRESENCE=0`), so nothing is held back on a guess.
+pub(super) fn idle_time() -> Option<Duration> {
+    let off = std::env::var("OMP_PULSE_DESKTOP_PRESENCE")
+        .is_ok_and(|v| matches!(v.trim(), "0" | "false" | "off" | "no"));
+    if off { None } else { input_idle() }
 }
 
 #[cfg(target_os = "linux")]
-fn computer_idle() -> Option<Duration> {
+fn input_idle() -> Option<Duration> {
     std::env::var_os("DISPLAY")?;
     let out = std::process::Command::new("xprintidle").output().ok()?;
     if !out.status.success() {
@@ -274,7 +433,7 @@ fn computer_idle() -> Option<Duration> {
 }
 
 #[cfg(target_os = "macos")]
-fn computer_idle() -> Option<Duration> {
+fn input_idle() -> Option<Duration> {
     let out = std::process::Command::new("ioreg")
         .args(["-c", "IOHIDSystem"])
         .output()
@@ -291,7 +450,7 @@ fn computer_idle() -> Option<Duration> {
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn computer_idle() -> Option<Duration> {
+fn input_idle() -> Option<Duration> {
     None
 }
 

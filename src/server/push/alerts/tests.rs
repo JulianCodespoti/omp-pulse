@@ -5,14 +5,26 @@ use serde_json::json;
 
 const CHAT: &str = "/sessions/chat.jsonl";
 
-fn child() -> SourceIdentity {
+fn owner(kind: SourceKind) -> SourceIdentity {
     SourceIdentity {
-        kind: SourceKind::Child,
+        kind,
         source_id: 1,
         binding_epoch: 1,
         pid: None,
         process_start: None,
     }
+}
+
+fn child() -> SourceIdentity {
+    owner(SourceKind::Child)
+}
+
+fn asks(id: &str) -> Value {
+    json!({"type": "extension_ui_request", "id": id, "method": "confirm", "title": id})
+}
+
+fn withdrawn(id: &str) -> Value {
+    json!({"type": "extension_ui_request", "method": "cancel", "targetId": id})
 }
 
 /// Every alert the phone gets until nothing more is under way.
@@ -38,7 +50,7 @@ fn message(stop: &str, text: &str) -> Value {
 async fn a_turn_is_one_alert_that_quotes_its_reply() {
     let push = Push::for_test();
     let mut phone = push.inbox().subscribe(Mode::Legacy, None);
-    let send = |event: Value| push.observe(CHAT, &child(), &event);
+    let send = |event: Value| push.observe(CHAT, &child(), &event, Vec::new);
     let end = json!({"type": "agent_end", "isTerminal": true, "commandId": "c1"});
 
     send(json!({"type": "agent_start"}));
@@ -73,7 +85,7 @@ async fn a_turn_is_one_alert_that_quotes_its_reply() {
 async fn a_dialog_is_an_alert_that_asks_its_question() {
     let push = Push::for_test();
     let mut phone = push.inbox().subscribe(Mode::Legacy, None);
-    let send = |event: Value| push.observe(CHAT, &child(), &event);
+    let send = |event: Value| push.observe(CHAT, &child(), &event, Vec::new);
 
     send(json!({"type": "extension_ui_request", "id": "7", "method": "setStatus"}));
     send(
@@ -89,8 +101,58 @@ async fn a_dialog_is_an_alert_that_asks_its_question() {
 
     send(json!({"type": "extension_ui_request", "method": "cancel",
         "targetId": "00000000000000ff"}));
+    // Already answered from another phone, and listed until omp moves on.
+    send(
+        json!({"type": "extension_ui_request", "id": "8", "method": "input",
+        "pulseDelivery": "handoff"}),
+    );
     send(json!({"type": "extension_ui_request", "id": "not a number", "method": "input"}));
     let told = alerts(&mut phone).await;
+    assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0]["body"], "agent needs your input");
     assert_eq!(told[0].get("reqId"), None);
+}
+
+/// A question in a terminal is first asked there, while someone is using the
+/// computer: the phone buzzed in the pocket of the person reading it.
+#[tokio::test(start_paused = true)]
+async fn someone_at_the_computer_answers_there_undisturbed() {
+    let mut push = Push::for_test();
+    Arc::get_mut(&mut push).unwrap().idle = Box::new(|| Some(Duration::from_secs(5)));
+    let mut phone = push.inbox().subscribe(Mode::Legacy, None);
+    let send = |kind, event: Value| push.observe(CHAT, &owner(kind), &event, Vec::new);
+
+    send(SourceKind::Desktop, asks("answered there"));
+    tokio::time::sleep(Duration::from_secs(29)).await;
+    send(SourceKind::Desktop, withdrawn("answered there"));
+    send(SourceKind::Desktop, asks("left alone"));
+    tokio::time::sleep(Duration::from_secs(29)).await;
+    assert_eq!(alerts(&mut phone).await, [Value::Null; 0]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(alerts(&mut phone).await[0]["body"], "left alone");
+
+    // A chat that Pulse hosts is not on that screen.
+    send(SourceKind::Child, asks("hosted"));
+    assert_eq!(alerts(&mut phone).await[0]["body"], "hosted");
+}
+
+/// A daemon that starts finds the last one's questions unread in its inbox. Its
+/// agents are gone and their questions with them; a finished turn stays news.
+#[tokio::test(start_paused = true)]
+async fn the_last_daemons_questions_are_taken_off_the_phone() {
+    let push = Push::for_test();
+    push.notify(CHAT, "T", "Deploy?", KIND_NEEDS_INPUT).await;
+    push.notify(CHAT, "T", "Tests pass.", KIND_AGENT_END).await;
+    push.withdraw_old_questions();
+    push.observe(CHAT, &child(), &asks("Tag it?"), Vec::new);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    let listed = push.inbox().snapshot();
+    let listed = listed["notifications"].as_array().unwrap();
+    let open: Vec<_> = listed
+        .iter()
+        .filter(|notification| notification["dismissed"] == false)
+        .map(|notification| notification["body"].as_str().unwrap())
+        .collect();
+    assert_eq!(open, ["Tests pass.", "Tag it?"]);
 }

@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use omp_pulse::authority::command_ledger::CommandLedger;
 use omp_pulse::authority::session_state::{SourceIdentity, SourceKind, SourceStamp};
@@ -27,12 +26,7 @@ struct Daemon {
 
 impl Daemon {
     fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "pulse-alerts-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let root = std::env::temp_dir().join(format!("pulse-alerts-{}", rand::random::<u64>()));
         std::fs::create_dir_all(root.join("sessions")).unwrap();
         let cfg: SharedConfig = Arc::new(Config {
             host: "127.0.0.1".into(),
@@ -167,6 +161,11 @@ impl Phone {
         }
         buzzed
     }
+
+    fn shows(&self) -> Vec<&str> {
+        let bodies = self.shade.values().map(|shown| &shown["body"]);
+        bodies.filter_map(Value::as_str).collect()
+    }
 }
 
 /// Every path the daemon might use, in the test's own folder.
@@ -210,6 +209,20 @@ fn stops_with_background_work() -> Value {
 
 fn turn_ends() -> Value {
     json!({"type": "agent_end", "isTerminal": true, "yielded": true})
+}
+
+fn asks(id: &str) -> Value {
+    json!({"type": "extension_ui_request", "id": id, "method": "confirm", "title": id})
+}
+
+/// The answer a phone gave has reached the daemon's own agent.
+fn answered_on_a_phone(id: &str) -> Value {
+    json!({"type": "extension_ui_response_ack", "id": id, "phase": "handoff"})
+}
+
+/// Answered at the computer, or given up on.
+fn withdrawn(id: &str) -> Value {
+    json!({"type": "extension_ui_request", "method": "cancel", "targetId": id})
 }
 
 const NOTHING: [&str; 0] = [];
@@ -263,5 +276,89 @@ async fn a_restarted_daemon_says_nothing_about_old_waits() {
         assert_eq!(daemon.buzzes_after(24 * 3600).await, NOTHING);
         daemon.send(end);
         assert_eq!(daemon.buzzes_after(0).await, ["agent finished"]);
+    }
+}
+
+/// The second question of a chat was swallowed when it came within half a
+/// minute of the first, and the agent waited for an answer nobody knew of.
+#[tokio::test(start_paused = true)]
+async fn a_second_question_is_told() {
+    for answered in [answered_on_a_phone, withdrawn] {
+        let mut daemon = Daemon::new();
+        daemon.send(json!({"type": "agent_start"}));
+        daemon.send(asks("Deploy?"));
+        assert_eq!(daemon.buzzes_after(5).await, ["Deploy?"]);
+        daemon.send(answered("Deploy?"));
+        daemon.send(asks("To staging?"));
+        assert_eq!(daemon.buzzes_after(5).await, ["To staging?"]);
+
+        // Two at once are one interruption, until the first is answered.
+        daemon.send(asks("And tag it?"));
+        assert_eq!(daemon.buzzes_after(5).await, NOTHING);
+        daemon.send(answered("To staging?"));
+        assert_eq!(daemon.buzzes_after(5).await, ["And tag it?"]);
+        assert_eq!(daemon.phone.shows(), ["And tag it?"]);
+    }
+}
+
+/// A question stayed on every phone after it had been answered.
+#[tokio::test(start_paused = true)]
+async fn an_answered_question_leaves_the_phone() {
+    for answered in [answered_on_a_phone, withdrawn] {
+        let mut daemon = Daemon::new();
+        daemon.send(json!({"type": "agent_start"}));
+        daemon.send(asks("Deploy?"));
+        assert_eq!(daemon.buzzes_after(300).await, ["Deploy?"]);
+        assert_eq!(daemon.phone.shows(), ["Deploy?"]);
+        daemon.send(answered("Deploy?"));
+        assert_eq!(daemon.buzzes_after(5).await, NOTHING);
+        assert_eq!(daemon.phone.shows(), NOTHING);
+    }
+}
+
+/// omp says nothing about each question that goes with its turn or its process.
+#[tokio::test(start_paused = true)]
+async fn a_question_leaves_the_phone_with_whoever_asked_it() {
+    for gone in ["turn", "agent", "chat", "events"] {
+        let mut daemon = Daemon::new();
+        daemon.send(json!({"type": "agent_start"}));
+        daemon.send(asks("Deploy?"));
+        assert_eq!(daemon.buzzes_after(5).await, ["Deploy?"], "{gone}");
+        let source = Some(daemon.stamp());
+        let session = daemon.chat.clone();
+        match gone {
+            "turn" => daemon.send(json!({"type": "prompt_result", "status": "error"})),
+            "agent" => daemon.route(ChildEvent::Exited {
+                session,
+                message: "killed".into(),
+                source,
+            }),
+            "chat" => daemon.send(json!({"type": "session_binding_retired"})),
+            // The answer was among what the router missed.
+            _ => {
+                let (events, router) = broadcast::channel(1);
+                for _ in 0..2 {
+                    let _ = events.send(ChildEvent::Stopped {
+                        session: String::new(),
+                        why: String::new(),
+                        source: None,
+                    });
+                }
+                drop(events);
+                let state = &daemon.state;
+                let (_watcher, watch) = broadcast::channel(1);
+                router_task(
+                    router,
+                    watch,
+                    Arc::clone(&state.hub),
+                    Arc::clone(&daemon.delta),
+                    Arc::clone(&state.push),
+                    Arc::clone(state),
+                )
+                .await;
+            }
+        }
+        assert_eq!(daemon.buzzes_after(5).await, NOTHING, "{gone}");
+        assert_eq!(daemon.phone.shows(), NOTHING, "{gone}");
     }
 }

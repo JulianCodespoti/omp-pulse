@@ -60,6 +60,12 @@ enum Purpose {
     /// A silent change to a notification that a capable service worker may be
     /// showing; of no use to a phone that comes back later.
     State,
+    /// A question that has been answered, taken back. An hour, because the
+    /// phone sleeps in a pocket while its owner answers at the computer: after
+    /// a minute it woke to a question nobody asks. No longer, because a push
+    /// service may hold a handful of topics per phone, and an alert must not
+    /// lose its place to one of these.
+    Withdrawal,
 }
 
 impl Purpose {
@@ -68,13 +74,14 @@ impl Purpose {
         match self {
             Self::Alert => "86400",
             Self::State => "60",
+            Self::Withdrawal => "3600",
         }
     }
 
     fn urgency(self) -> &'static str {
         match self {
             Self::Alert => "normal",
-            Self::State => "very-low",
+            Self::State | Self::Withdrawal => "very-low",
         }
     }
 }
@@ -277,6 +284,8 @@ pub struct Push {
     inbox: Arc<Inbox>,
     /// What every chat's owner has reported, as far as alerts care.
     alerts: Mutex<alerts::Alerts>,
+    /// How long nobody has touched this computer.
+    idle: alerts::Idle,
 }
 
 impl Push {
@@ -503,6 +512,7 @@ impl Push {
             turns: Mutex::default(),
             inbox,
             alerts: Mutex::default(),
+            idle: Box::new(alerts::idle_time),
         });
         if migrated {
             let guard = push
@@ -650,57 +660,17 @@ impl Push {
     /// notifications of the same kind for the same session. Never errors:
     /// per-subscription failures are logged; 404/410 responses prune the dead
     /// subscription.
+    ///
+    /// INVARIANT: here and in `alerts`, a notification is recorded in the inbox
+    /// (made durable) and only then sent, so a Web Push can never name one that
+    /// a restart would forget. The record is also what the SSE streams carry:
+    /// it comes before anything that depends on a Web Push subscription.
     pub async fn notify(&self, session_path: &str, title: &str, body: &str, kind: &str) {
-        self.notify_with_actions(session_path, title, body, kind, None, None)
+        let payload = push_payload(title, body, session_path, kind, None);
+        let recorded = self.inbox.record(payload.clone()).await;
+        let notification = or_unrecorded(recorded, payload);
+        self.deliver(session_path, &notification, Purpose::Alert)
             .await;
-    }
-
-    /// Like [`notify`], with a question's OPTIONAL `reqId`, so a tap can land
-    /// on that question, and its compact `quickActions`, the one-tap answers of
-    /// native notifications. Both are left out of the payload when `None`, per
-    /// the contract.
-    async fn notify_with_actions(
-        &self,
-        session_path: &str,
-        title: &str,
-        body: &str,
-        kind: &str,
-        req_id: Option<u64>,
-        quick_actions: Option<Value>,
-    ) {
-        // INVARIANT: every transport is fed from this ONE place — the payload
-        // built by `push_payload_with_actions` is recorded in the inbox (made durable)
-        // and only then sent to Web Push and the SSE streams. Every kind
-        // (`agent_end`, `needs_input`, `prompt_failed`, `link_lost`,
-        // `child_died`) goes through here, so one rule covers every
-        // transport, and a Web Push can never name a
-        // notification a restart would forget. SSE delivery must not depend
-        // on having a Web Push subscription, so the inbox record comes before
-        // any Web-Push-specific early return (empty subs, bad VAPID, etc.).
-        let payload = push_payload_with_actions(
-            clip(title, TITLE_MAX_BYTES),
-            clip(body, BODY_MAX_BYTES),
-            session_path,
-            kind,
-            req_id,
-            quick_actions,
-        );
-        match self.inbox.record(payload.clone()).await {
-            Ok(notification) => {
-                self.deliver(session_path, &notification, Purpose::Alert)
-                    .await;
-            }
-            Err(e) => {
-                // Fail closed: nothing was recorded, so no stream event and no
-                // inbox id exists. The Web Push alert still goes out in its
-                // plain pre-inbox shape (no `notificationId`), because a
-                // missed completion buzz is worse than an alert that cannot
-                // be marked read.
-                crate::metrics::inc("notify_unrecorded");
-                warn!(error = %e, "notification not recorded; sending an unrecorded push");
-                self.deliver(session_path, &payload, Purpose::Alert).await;
-            }
-        }
     }
 
     /// Encrypt and POST `payload_value` to every eligible subscription. A
@@ -743,7 +713,7 @@ impl Push {
                 );
                 continue;
             }
-            if purpose == Purpose::State && !subscription_inbox_capable(sub) {
+            if purpose != Purpose::Alert && !subscription_inbox_capable(sub) {
                 continue;
             }
             // Browser `PushSubscription.toJSON()` yields {endpoint, keys:
@@ -878,11 +848,14 @@ impl Push {
     /// never sent one, because they show every push they receive.
     pub async fn push_state(&self, views: &[Value]) {
         for view in views {
-            let mut payload = view.clone();
-            payload["type"] = json!("notification_state");
-            self.deliver("notification_state", &payload, Purpose::State)
-                .await;
+            self.deliver_state(view, Purpose::State).await;
         }
+    }
+
+    async fn deliver_state(&self, view: &Value, purpose: Purpose) {
+        let mut payload = view.clone();
+        payload["type"] = json!("notification_state");
+        self.deliver("notification_state", &payload, purpose).await;
     }
 
     fn prune(&self, endpoint: &str) {
@@ -948,8 +921,21 @@ impl Push {
             turns: Mutex::default(),
             inbox: Inbox::open(dir.join(INBOX_FILE)),
             alerts: Mutex::default(),
+            idle: Box::new(|| None),
         })
     }
+}
+
+/// What to send for a notification: the record the inbox made of it, or the
+/// bare `payload` when it could not be saved. Then no stream event and no inbox
+/// id exists, and the Web Push alert goes out in its plain pre-inbox shape,
+/// because a missed buzz is worse than an alert that cannot be marked read.
+fn or_unrecorded(recorded: Result<Value, String>, payload: Value) -> Value {
+    recorded.unwrap_or_else(|e| {
+        crate::metrics::inc("notify_unrecorded");
+        warn!(error = %e, "notification not recorded; sending an unrecorded push");
+        payload
+    })
 }
 
 /// The HTTP client for push providers. Bounded, so a dead push service cannot

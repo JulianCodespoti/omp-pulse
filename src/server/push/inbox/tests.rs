@@ -81,6 +81,46 @@ async fn a_new_inbox_numbers_above_ids_older_phones_hold() {
     assert!(rev > 1_600_000_000_000, "seeded from the clock: {rev}");
 }
 
+/// A question whose alert was replaced on the phone is told again once the later
+/// one is answered. Clients alert for an id once, so it takes a new one, and it
+/// never comes back to someone who has read it.
+#[tokio::test]
+async fn an_unread_notification_can_be_announced_again() {
+    let inbox = Inbox::open(temp_path());
+    let first = id_of(&inbox.record(payload(1)).await.unwrap());
+    let second = id_of(&inbox.record(payload(2)).await.unwrap());
+    let mut phone = inbox.subscribe(Mode::Inbox, Some(&inbox.cursor()));
+
+    let again = inbox.announce(&first).await.unwrap().unwrap();
+    assert_eq!(again["body"], "body 1");
+    let told = next(&mut phone).await;
+    assert_eq!((told.event, &told.data), ("notify", &again));
+    let again = id_of(&again);
+    let listed = inbox.snapshot();
+    let listed: Vec<_> = listed["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(id_of)
+        .collect();
+    assert_eq!(listed, [second.clone(), again.clone()]);
+    assert!(inbox.standing(&again).latest && !inbox.standing(&second).latest);
+
+    inbox
+        .acknowledge(
+            &inbox.daemon_id(),
+            std::slice::from_ref(&again),
+            AckState::Read,
+        )
+        .await
+        .unwrap();
+    assert_eq!(next(&mut phone).await.event, "state");
+    for gone in [&again, &first] {
+        assert!(inbox.announce(gone).await.unwrap().is_none());
+    }
+    assert_quiet(&mut phone).await;
+}
+
 /// Unreadable state starts a new identity (so clients resynchronise silently)
 /// instead of failing startup, and the bad file is kept for inspection.
 #[test]

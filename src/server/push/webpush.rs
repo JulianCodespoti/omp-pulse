@@ -19,6 +19,8 @@ use p256::elliptic_curve::rand_core::{OsRng, RngCore};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::{BODY_MAX_BYTES, TITLE_MAX_BYTES, clip};
+
 /// VAPID `sub` claim: how a push service reaches whoever runs this sender. It
 /// is Pulse's own page, so there is nothing to configure. It used to be
 /// `mailto:omp@localhost`, and Apple refuses a localhost contact with
@@ -50,29 +52,15 @@ pub(super) fn push_payload(
     kind: &str,
     req_id: Option<u64>,
 ) -> Value {
-    push_payload_with_actions(title, body, session_path, kind, req_id, None)
-}
-
-pub(super) fn push_payload_with_actions(
-    title: &str,
-    body: &str,
-    session_path: &str,
-    kind: &str,
-    req_id: Option<u64>,
-    quick_actions: Option<Value>,
-) -> Value {
     let mut payload = json!({
-        "title": title,
-        "body": body,
+        "title": clip(title, TITLE_MAX_BYTES),
+        "body": clip(body, BODY_MAX_BYTES),
         "sessionPath": session_path,
         "kind": kind,
         "tag": tag(kind, session_path),
     });
     if let Some(id) = req_id {
         payload["reqId"] = json!(id);
-    }
-    if let Some(qa) = quick_actions {
-        payload["quickActions"] = qa;
     }
     payload
 }

@@ -378,6 +378,46 @@ impl Inbox {
         .await
     }
 
+    /// Alert again for a notification nobody has read. It moves to the end
+    /// under a new id, because every client alerts for an id once. `None` when
+    /// it has been read, dismissed or forgotten since.
+    pub async fn announce(self: &Arc<Self>, id: &str) -> Result<Option<Value>, String> {
+        let id = id.to_string();
+        self.commit(
+            move |next| {
+                let index = next.records.iter().position(|r| r.id == id && r.unread());
+                let Some(mut record) = index.and_then(|index| next.records.remove(index)) else {
+                    return Ok((None, Vec::new()));
+                };
+                next.rev += 1;
+                let rev = next.rev;
+                record.id = format!("{}-{rev}", next.daemon_id);
+                record.created = rev;
+                record.updated = rev;
+                let view = record.view(&next.daemon_id);
+                let event = Event {
+                    rev,
+                    kind: EventKind::New,
+                    id: record.id.clone(),
+                };
+                next.records.push_back(record);
+                Ok((Some(view), vec![event]))
+            },
+            std::convert::identity,
+        )
+        .await
+    }
+
+    /// The ids of the notifications of `kind` that nobody has read.
+    pub fn unread(&self, kind: &str) -> Vec<String> {
+        let state = self.lock();
+        let unread = state.records.iter().filter(|r| r.unread());
+        unread
+            .filter(|r| r.payload["kind"] == kind)
+            .map(|r| r.id.clone())
+            .collect()
+    }
+
     /// Mark exact notification ids read or dismissed. Unknown ids (never
     /// existed, or evicted) are ignored and already-set flags are untouched,
     /// so the call is idempotent and a repeat creates no revision. Either the

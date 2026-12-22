@@ -3,6 +3,7 @@ use crate::authority::session_state::SourceKind;
 use crate::server::push::KIND_NEEDS_INPUT;
 
 const CHAT: &str = "/sessions/chat.jsonl";
+const NOTHING: [&str; 0] = [];
 
 /// A daemon child, told apart from others by its process.
 fn child(pid: i32) -> SourceIdentity {
@@ -15,11 +16,22 @@ fn child(pid: i32) -> SourceIdentity {
     }
 }
 
+fn desktop(pid: i32) -> SourceIdentity {
+    SourceIdentity {
+        kind: SourceKind::Desktop,
+        ..child(pid)
+    }
+}
+
 /// A policy with a clock the test turns, driven by one chat's owner.
 struct Bench {
     policy: Policy,
     now: Instant,
     owner: SourceIdentity,
+    /// How long nobody has touched the computer.
+    idle: Option<Duration>,
+    /// What each ticket's alert said.
+    said: HashMap<Ticket, String>,
 }
 
 impl Bench {
@@ -28,24 +40,22 @@ impl Bench {
             policy: Policy::default(),
             now: Instant::now(),
             owner: child(1),
+            idle: None,
+            said: HashMap::new(),
         }
-    }
-
-    fn after(&mut self, secs: u64) -> &mut Self {
-        self.now += Duration::from_secs(secs);
-        self
     }
 
     /// Let `secs` go by, waking the policy whenever it asked for it.
     fn pass(&mut self, secs: u64) -> Vec<String> {
         let until = self.now + Duration::from_secs(secs);
-        let mut effects = Vec::new();
+        let mut told = Vec::new();
         while let Some(at) = self.policy.next_deadline().filter(|at| *at <= until) {
             self.now = at;
-            effects.extend(self.policy.due(at));
+            let effects = self.policy.due(at);
+            told.extend(self.told(effects));
         }
         self.now = until;
-        told(effects)
+        told
     }
 
     fn on(&mut self, event: Event) -> Vec<String> {
@@ -53,19 +63,30 @@ impl Bench {
     }
 
     fn on_chat(&mut self, chat: &str, event: Event) -> Vec<String> {
-        told(self.policy.observe(self.now, chat, &self.owner, event))
+        let effects = self.policy.observe(self.now, chat, &self.owner, event);
+        self.told(effects)
     }
-}
 
-/// The body of each alert, and the reason for each silence.
-fn told(effects: Vec<Effect>) -> Vec<String> {
-    effects
-        .into_iter()
-        .map(|effect| match effect {
-            Effect::Alert { alert, .. } => alert.body,
-            Effect::Silent { reason, .. } => format!("({reason:?})"),
-        })
-        .collect()
+    /// The body of each alert, the reason for each silence, and what was taken
+    /// back. Looks at the computer are answered on the spot.
+    fn told(&mut self, effects: Vec<Effect>) -> Vec<String> {
+        let mut told = Vec::new();
+        for effect in effects {
+            match effect {
+                Effect::Alert { ticket, alert, .. } => {
+                    self.said.insert(ticket, alert.body.clone());
+                    told.push(alert.body);
+                }
+                Effect::Silent { reason, .. } => told.push(format!("({reason:?})")),
+                Effect::Withdraw(ticket) => told.push(format!("-{}", self.said[&ticket])),
+                Effect::Look(ticket) => {
+                    let effects = self.policy.looked(self.now, ticket, self.idle);
+                    told.extend(self.told(effects));
+                }
+            }
+        }
+        told
+    }
 }
 
 fn replied(text: &str) -> Event {
@@ -85,13 +106,21 @@ fn ended(command: &str) -> Event {
     }
 }
 
+/// A question known by its own text.
 fn asked(text: &str) -> Event {
-    Event::Asked(Alert {
-        kind: KIND_NEEDS_INPUT,
-        body: text.into(),
-        req_id: None,
-        quick_actions: None,
-    })
+    Event::Asked {
+        id: text.into(),
+        alert: Alert {
+            kind: KIND_NEEDS_INPUT,
+            body: text.into(),
+            req_id: None,
+            quick_actions: None,
+        },
+    }
+}
+
+fn closed(text: &str) -> Event {
+    Event::Closed { id: text.into() }
 }
 
 #[test]
@@ -149,21 +178,141 @@ fn a_failed_turn_is_silent_and_the_next_run_is_not() {
     assert_eq!(bench.on(ended("three")), ["The retry worked."]);
 }
 
-/// A burst of open dialogs buzzes once, but the question that follows an
-/// answer (or a finished turn) is new and buzzes inside the window.
+/// The second question of a chat was dropped when it came within half a minute
+/// of the first, answered or not, and the agent sat waiting for an answer
+/// nobody knew it wanted.
 #[test]
-fn a_burst_of_questions_is_one_alert_per_chat() {
+fn every_question_is_told_or_covered_by_one_that_is_open() {
     let mut bench = Bench::new();
     assert_eq!(bench.on(asked("first")), ["first"]);
-    assert_eq!(bench.after(29).on(asked("second")), ["(Repeated)"]);
-    assert_eq!(bench.on_chat("/other.jsonl", asked("theirs")), ["theirs"]);
-    assert_eq!(bench.after(1).on(asked("third")), ["third"]);
+    assert_eq!(bench.on(closed("first")), ["-first"]);
+    assert_eq!(bench.on(asked("second")), ["second"]);
 
-    bench.on(Event::Closed);
-    assert_eq!(bench.on(asked("after an answer")), ["after an answer"]);
-    assert_eq!(bench.on(asked("burst")), ["(Repeated)"]);
+    // One interruption: the chat it opens shows both.
+    assert_eq!(bench.on(asked("third")), NOTHING);
+    assert_eq!(bench.on_chat("/other.jsonl", asked("theirs")), ["theirs"]);
+    // The answer took the alert along, and one is still open.
+    assert_eq!(bench.on(closed("second")), ["-second"]);
+    assert_eq!(bench.pass(1), ["third"]);
+    assert_eq!(bench.on(closed("third")), ["-third"]);
+    assert_eq!(bench.pass(3600), NOTHING);
+
+    // Long after the first, it is a new interruption.
+    bench.on(asked("fourth"));
+    bench.pass(30);
+    assert_eq!(bench.on(asked("fifth")), ["fifth"]);
+    // The fourth had its alert, until that of the fifth took its place.
+    assert_eq!(bench.on(closed("fifth")), ["-fifth"]);
+    assert_eq!(bench.pass(1), ["fourth"]);
+    assert_eq!(bench.on(closed("fourth")), ["-fourth"]);
+
+    // Answered before its turn came, it is never raised.
+    bench.on(asked("sixth"));
+    bench.on(asked("seventh"));
+    assert_eq!(bench.on(closed("seventh")), ["(Answered)"]);
+    assert_eq!(bench.on(closed("sixth")), ["-sixth"]);
+    assert_eq!(bench.pass(3600), NOTHING);
+}
+
+/// Stopping a turn closes its questions one by one, and none of them is raised
+/// on the way.
+#[test]
+fn questions_closed_together_do_not_buzz_as_they_go() {
+    let mut bench = Bench::new();
+    let texts = ["one", "two", "three"];
+    let told: Vec<_> = texts
+        .iter()
+        .flat_map(|text| bench.on(asked(text)))
+        .collect();
+    assert_eq!(told, ["one"]);
+    let told: Vec<_> = texts
+        .iter()
+        .flat_map(|text| bench.on(closed(text)))
+        .collect();
+    assert_eq!(told, ["-one", "(Answered)", "(Answered)"]);
+    assert_eq!(bench.pass(3600), NOTHING);
+}
+
+/// omp says nothing about each question a run took with it when it ended.
+#[test]
+fn a_question_does_not_outlive_its_run_or_its_owner() {
+    let mut bench = Bench::new();
+    bench.on(asked("one"));
+    bench.on(asked("two"));
+    bench.on(asked("three"));
+    assert_eq!(
+        bench.on(Event::StillOpen(vec!["two".into()])),
+        ["-one", "(TurnEnded)"]
+    );
+    assert_eq!(bench.pass(1), ["two"]);
+    // The next turn's question is not part of this one's burst.
     bench.on(ended("turn"));
-    assert_eq!(bench.on(asked("after the turn")), ["after the turn"]);
+    assert_eq!(bench.on(asked("four")), ["four"]);
+    assert_eq!(bench.on(Event::Left(Reason::LinkLost)), ["-two", "-four"]);
+    assert_eq!(bench.pass(3600), NOTHING);
+}
+
+/// A desktop omp asks its open questions again when it reconnects, and what it
+/// sent before an answer can arrive after it.
+#[test]
+fn a_question_asked_again_is_no_new_question() {
+    let mut bench = Bench::new();
+    assert_eq!(bench.on(asked("one")), ["one"]);
+    bench.pass(3600);
+    assert_eq!(bench.on(asked("one")), NOTHING);
+    bench.on(closed("one"));
+    assert_eq!(bench.on(asked("one")), NOTHING);
+    // Answered before it was even heard of.
+    bench.on(closed("two"));
+    assert_eq!(bench.on(asked("two")), NOTHING);
+    assert_eq!(bench.pass(3600), NOTHING);
+}
+
+/// Whoever sits at the computer gets the time to answer there before the phone
+/// asks too. A chat that Pulse hosts is not on that screen.
+#[test]
+fn a_question_on_the_computer_is_first_asked_there() {
+    let mut bench = Bench::new();
+    bench.idle = Some(Duration::from_secs(5));
+    assert_eq!(bench.on(asked("hosted")), ["hosted"]);
+
+    bench.owner = desktop(2);
+    assert_eq!(bench.on(asked("answered there")), ["-hosted"]);
+    assert_eq!(bench.pass(29), NOTHING);
+    assert_eq!(bench.on(closed("answered there")), ["(Answered)"]);
+    assert_eq!(bench.on(asked("not seen")), NOTHING);
+    assert_eq!(bench.pass(29), NOTHING);
+    assert_eq!(bench.pass(1), ["not seen"]);
+    bench.on(closed("not seen"));
+
+    for idle in [None, Some(Duration::from_secs(60))] {
+        bench.idle = idle;
+        assert_eq!(bench.on(asked("nobody there")), ["nobody there"]);
+        bench.on(closed("nobody there"));
+        bench.policy.chats.clear();
+    }
+}
+
+/// Once the daemon has missed events, a wait may be over and a question
+/// answered, and it must not say otherwise.
+#[test]
+fn what_rests_on_lost_events_is_dropped() {
+    let mut bench = Bench::new();
+    bench.on(replied("Half an answer"));
+    bench.on(asked("still open"));
+    bench.on(asked("answered"));
+    bench.on(WAITS);
+    let open = HashMap::from([(CHAT.to_string(), vec!["still open".to_string()])]);
+    let effects = bench.policy.events_lost(bench.now, &open);
+    assert_eq!(bench.told(effects), ["(EventsLost)", "(EventsLost)"]);
+    assert_eq!(bench.pass(3600), NOTHING);
+    let effects = bench.policy.events_lost(bench.now, &HashMap::new());
+    assert_eq!(bench.told(effects), ["-still open"]);
+
+    // The stop that cut the run short may have been of another.
+    bench.on(aborted("stopped"));
+    bench.policy.events_lost(bench.now, &open);
+    assert_eq!(bench.on(ended("stopped")), ["agent finished"]);
 }
 
 /// Words a dead process left behind are not quoted as the next one's.
@@ -183,8 +332,6 @@ fn nothing_outlives_the_owner_it_is_about() {
 
 const WAITS: Event = Event::Waiting { resumed: false };
 const STILL_WAITS: Event = Event::Waiting { resumed: true };
-const NOTHING: [&str; 0] = [];
-
 /// Whatever settles a stop first is the only word on it.
 #[test]
 fn a_background_wait_ends_in_one_alert_or_one_reason() {

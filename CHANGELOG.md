@@ -53,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A browser alert waits up to a day for a phone that is off or out of reach, and you get the latest one for each chat when it is back. Alerts used to expire after a minute.
 - When an agent stops and something it started is still running in the background, such as a dev server, your phone is told after two minutes. It used to be told nothing.
 - In a browser, a finished reply is heard even while the notification of an earlier one from the same chat is still up.
+- Every question alerts you. A second one in the same chat used to be dropped when it came within half a minute of the first.
+- A question that has been answered, on any phone or at the computer, disappears from all your phones. It used to stay until you swiped it away.
 
 ## [0.4.1] - 2026-12-16
 

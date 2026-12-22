@@ -3,6 +3,8 @@ use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use p256::ecdsa::SigningKey;
 
+use crate::authority::session_state::{SourceIdentity, SourceKind};
+
 /// A push service on loopback: gives every message the same answer and keeps
 /// what it was sent, decrypted the way the subscribed browser would.
 struct Provider {
@@ -46,6 +48,19 @@ impl Provider {
     /// A browser subscribed here under `device`, a capability only it and we know.
     fn subscription(&self, device: &str) -> Value {
         test_subscription(&format!("{}/{device}", self.origin))
+    }
+
+    /// Wait until `count` messages have come in, and none more than that.
+    async fn has_received(&self, count: usize) {
+        let received = || self.received.lock().unwrap().len();
+        for _ in 0..500 {
+            if received() >= count {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(received(), count);
     }
 
     /// The alerts a phone that was off all night finds in the morning. A push
@@ -159,6 +174,62 @@ async fn a_withdrawal_held_up_on_its_way_cannot_replace_the_next_alert() {
     };
     tokio::join!(dismiss(&push, "answered"), next);
     assert_eq!(provider.waiting_after_a_night(), ["asked next"]);
+}
+
+/// A question answered at the computer stayed on the phone. The browser on it
+/// may sleep for a while yet, and is told once: an iPhone shows a placeholder
+/// for each push, so it gets none for a question it has already taken down.
+#[tokio::test]
+async fn an_answered_question_is_taken_back_from_a_browser() {
+    let push = Push::for_test();
+    let provider = Provider::answering(StatusCode::CREATED, "").await;
+    push.subscribe(
+        &provider.subscription("phone"),
+        &PushPrincipal::Owner,
+        Some(1),
+    )
+    .unwrap();
+    let agent = SourceIdentity {
+        kind: SourceKind::Child,
+        source_id: 1,
+        binding_epoch: 1,
+        pid: None,
+        process_start: None,
+    };
+    let send = |event: Value| push.observe("/sessions/chat.jsonl", &agent, &event, Vec::new);
+    let asks = |id: &str| {
+        send(json!({"type": "extension_ui_request", "id": id, "method": "input", "title": id}))
+    };
+    let answered =
+        |id: &str| send(json!({"type": "extension_ui_response_ack", "id": id, "phase": "handoff"}));
+
+    asks("Which port?");
+    provider.has_received(1).await;
+    answered("Which port?");
+    provider.has_received(2).await;
+    {
+        let received = provider.received.lock().unwrap();
+        let (alert, taken_back) = (&received[0], &received[1]);
+        assert_eq!(taken_back.payload["type"], "notification_state");
+        assert_eq!(taken_back.payload["dismissed"], true);
+        assert_eq!(
+            taken_back.payload["notificationId"],
+            alert.payload["notificationId"]
+        );
+        assert_eq!(taken_back.headers["ttl"], "3600");
+        assert_eq!(taken_back.headers["topic"], alert.headers["topic"]);
+    }
+
+    asks("Which host?");
+    provider.has_received(3).await;
+    let read = push.inbox().unread(KIND_NEEDS_INPUT);
+    let daemon = push.inbox().daemon_id();
+    push.inbox()
+        .acknowledge(&daemon, &read, AckState::Read)
+        .await
+        .unwrap();
+    answered("Which host?");
+    provider.has_received(3).await;
 }
 
 /// Everything this thread logs while [`Log::capture`]'s guard lives.

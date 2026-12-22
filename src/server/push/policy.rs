@@ -10,18 +10,33 @@
 //! "it never told me" could not be answered from a log that knew only what had
 //! been sent.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use serde_json::Value;
 use tokio::time::Instant;
 
 use super::KIND_AGENT_END;
-use crate::authority::session_state::SourceIdentity;
+use crate::authority::session_state::{SourceIdentity, SourceKind};
 
-/// Questions asked this soon after an alert about one are covered by it: an
-/// agent can open several at once, and they are one interruption.
+/// Questions asked this soon after an alert about another that is still open
+/// are covered by it: an agent can ask several at once, and they are one
+/// interruption.
 const QUESTION_BURST: Duration = Duration::from_secs(30);
+/// How long a covered question waits for its turn once the alert that covered
+/// it is gone. A turn that is aborted closes its questions one by one, and must
+/// not raise each in passing.
+const NEXT_QUESTION: Duration = Duration::from_secs(1);
+/// Closed questions remembered per chat. A desktop that repeats its open
+/// questions can be overtaken by the answer to one of them.
+const CLOSED_QUESTIONS: usize = 64;
+
+/// Someone is at the computer when its keyboard or pointer was touched this
+/// recently.
+pub const AT_COMPUTER: Duration = Duration::from_secs(60);
+/// How long someone at the computer has to answer a question there before the
+/// phone is asked too.
+const ANSWER_THERE: Duration = Duration::from_secs(30);
 
 /// How long an agent that stopped may wait for work it left in the background
 /// before the phone is told. Short work wakes it again and is no news. A dev
@@ -50,12 +65,14 @@ pub enum Reason {
     LinkLost,
     /// Nobody runs the chat any more.
     SessionClosed,
-    /// An alert has just gone out about this end, or this burst of questions.
+    /// This end has been told, from what else was known.
     Repeated,
     /// Someone is using the computer the chat runs on.
     AtComputer,
-    /// Answered at that computer before the phone was asked.
+    /// Answered, cancelled or withdrawn before the phone was asked.
     Answered,
+    /// The daemon fell behind, and cannot tell what became of it.
+    EventsLost,
 }
 
 /// What a notification says.
@@ -92,17 +109,23 @@ pub enum Event {
     /// The owner has nothing left to do. It says so after the end of a turn,
     /// so it is news only when that end got lost on the way.
     Settled,
-    /// The agent is blocked on a question.
-    Asked(Alert),
+    /// The agent is blocked on a question. An owner that reconnects asks its
+    /// open ones again.
+    Asked { id: String, alert: Alert },
     /// A question was answered, cancelled or withdrawn.
-    Closed,
+    Closed { id: String },
+    /// A run is over, and only these questions outlived it: its own end with
+    /// it, without a word about each.
+    StillOpen(Vec<String>),
     /// The owner no longer runs the chat.
     Left(Reason),
 }
 
-/// What the driver has to do.
+/// What the driver has to do, in this order.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
+    /// Tell the phone. A question is told again when the alert that took its
+    /// place there is gone.
     Alert {
         ticket: Ticket,
         session: String,
@@ -113,6 +136,11 @@ pub enum Effect {
         session: String,
         reason: Reason,
     },
+    /// The question has been answered: take its alert off the phone.
+    Withdraw(Ticket),
+    /// Find out how long nobody has touched the computer, and answer with
+    /// [`Policy::looked`].
+    Look(Ticket),
 }
 
 /// How a run's last reply ended, when not cleanly.
@@ -125,6 +153,33 @@ enum Cut {
 struct Stop {
     ticket: Ticket,
     at: Instant,
+}
+
+/// A question that has not been answered.
+struct Question {
+    id: String,
+    ticket: Ticket,
+    alert: Alert,
+    /// What it waits for. `None` once it is on the phone, or covered by the one
+    /// that is.
+    gate: Option<Gate>,
+    /// Whoever is at the computer has had the time to answer it there.
+    looked: bool,
+    told: bool,
+}
+
+enum Gate {
+    /// This moment.
+    At(Instant),
+    /// The answer to [`Effect::Look`], asked for at this moment.
+    Looking(Instant),
+}
+
+/// The question alert that is on the phone. A phone shows one per chat.
+#[derive(Clone, Copy)]
+struct Shown {
+    ticket: Ticket,
+    covers_until: Instant,
 }
 
 /// Everything remembered about one chat, dropped when its owner goes.
@@ -142,8 +197,11 @@ struct Chat {
     stop: Option<Stop>,
     /// The turn's end was told without its own event, which may still come.
     end_told: bool,
-    /// When a question was last alerted, until one is resolved.
-    asked_at: Option<Instant>,
+    /// Oldest first.
+    questions: Vec<Question>,
+    shown: Option<Shown>,
+    /// The last few closed questions, oldest first.
+    closed: VecDeque<String>,
 }
 
 /// One call into the policy: what it is about, and what came of it.
@@ -223,25 +281,45 @@ impl Policy {
 
     /// Decide what has waited long enough.
     pub fn due(&mut self, now: Instant) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        for (session, chat) in &mut self.chats {
-            chat.due(&mut Step {
-                now,
-                session,
-                tickets: &mut self.tickets,
-                effects: &mut effects,
-            });
-        }
-        effects
+        self.each(now, |chat, step| chat.advance(step))
     }
 
     /// When [`Policy::due`] is next needed.
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.chats
-            .values()
-            .filter_map(|chat| chat.stop.as_ref())
-            .map(|stop| stop.at)
-            .min()
+        self.chats.values().filter_map(Chat::next_deadline).min()
+    }
+
+    /// The computer has not been touched for `idle`, or there is no telling.
+    pub fn looked(&mut self, now: Instant, ticket: Ticket, idle: Option<Duration>) -> Vec<Effect> {
+        let at_computer = idle.is_some_and(|idle| idle < AT_COMPUTER);
+        self.each(now, |chat, step| chat.looked(step, ticket, at_computer))
+    }
+
+    /// Some of what the owners reported never arrived. Only the questions in
+    /// `open`, by chat, are still being asked.
+    pub fn events_lost(
+        &mut self,
+        now: Instant,
+        open: &HashMap<String, Vec<String>>,
+    ) -> Vec<Effect> {
+        self.each(now, |chat, step| {
+            let open = open.get(step.session).map(Vec::as_slice);
+            chat.events_lost(step, open.unwrap_or_default());
+        })
+    }
+
+    fn each(&mut self, now: Instant, mut f: impl FnMut(&mut Chat, &mut Step)) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        for (session, chat) in &mut self.chats {
+            let mut step = Step {
+                now,
+                session,
+                tickets: &mut self.tickets,
+                effects: &mut effects,
+            };
+            f(chat, &mut step);
+        }
+        effects
     }
 }
 
@@ -255,7 +333,9 @@ impl Chat {
             waiting: false,
             stop: None,
             end_told: false,
-            asked_at: None,
+            questions: Vec::new(),
+            shown: None,
+            closed: VecDeque::new(),
         }
     }
 
@@ -293,26 +373,129 @@ impl Chat {
                     self.end_told = true;
                 }
             }
-            Event::Asked(alert) => {
-                let ticket = step.ticket();
-                if self
-                    .asked_at
-                    .is_some_and(|at| step.now.duration_since(at) < QUESTION_BURST)
-                {
-                    step.silent(ticket, Reason::Repeated);
-                } else {
-                    self.asked_at = Some(step.now);
-                    step.alert(ticket, alert);
+            Event::Asked { id, alert } => {
+                if !self.closed.contains(&id) && !self.questions.iter().any(|q| q.id == id) {
+                    self.questions.push(Question {
+                        id,
+                        ticket: step.ticket(),
+                        alert,
+                        gate: Some(Gate::At(step.now)),
+                        looked: false,
+                        told: false,
+                    });
                 }
             }
-            // The question after an answer is a new one. While it was muted,
-            // the agent sat waiting with the phone in a pocket.
-            Event::Closed => self.asked_at = None,
+            Event::Closed { id } => {
+                self.close(step, Reason::Answered, |q| q.id == id);
+                if !self.closed.contains(&id) {
+                    if self.closed.len() == CLOSED_QUESTIONS {
+                        self.closed.pop_front();
+                    }
+                    self.closed.push_back(id);
+                }
+            }
+            Event::StillOpen(open) => {
+                self.close(step, Reason::TurnEnded, |q| !open.contains(&q.id));
+            }
             Event::Left(reason) => {
                 self.overtake(step, reason);
+                self.close(step, reason, |_| true);
                 self.gone = true;
             }
         }
+        self.advance(step);
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        let questions = self.questions.iter().filter_map(|q| match q.gate {
+            Some(Gate::At(at)) => Some(at),
+            _ => None,
+        });
+        questions
+            .chain(self.stop.as_ref().map(|stop| stop.at))
+            .min()
+    }
+
+    /// Decide what has waited long enough.
+    fn advance(&mut self, step: &mut Step) {
+        self.advance_questions(step);
+        self.advance_stop(step);
+    }
+
+    fn advance_questions(&mut self, step: &mut Step) {
+        // As long as a question is open, the phone shows one. The alert it
+        // showed is gone and nothing else is on its way: the oldest is next. A
+        // question that waited in silence left the agent waiting with it.
+        if self.shown.is_none()
+            && self.questions.iter().all(|q| q.gate.is_none())
+            && let Some(oldest) = self.questions.first_mut()
+        {
+            oldest.gate = Some(Gate::At(step.now + NEXT_QUESTION));
+            oldest.looked = false;
+        }
+        for question in &mut self.questions {
+            if !matches!(question.gate, Some(Gate::At(at)) if at <= step.now) {
+                continue;
+            }
+            question.gate = None;
+            if self
+                .shown
+                .is_some_and(|shown| step.now < shown.covers_until)
+            {
+                continue;
+            }
+            // A desktop omp shows its questions on the computer. A chat Pulse
+            // hosts is on the phone and nowhere else.
+            if self.owner.kind == SourceKind::Desktop && !question.looked {
+                question.gate = Some(Gate::Looking(step.now));
+                step.effects.push(Effect::Look(question.ticket));
+                continue;
+            }
+            question.told = true;
+            self.shown = Some(Shown {
+                ticket: question.ticket,
+                covers_until: step.now + QUESTION_BURST,
+            });
+            step.alert(question.ticket, question.alert.clone());
+        }
+    }
+
+    fn looked(&mut self, step: &mut Step, ticket: Ticket, at_computer: bool) {
+        if let Some(question) = self.questions.iter_mut().find(|q| q.ticket == ticket)
+            && let Some(Gate::Looking(since)) = question.gate
+        {
+            let at = if at_computer {
+                since + ANSWER_THERE
+            } else {
+                step.now
+            };
+            question.gate = Some(Gate::At(at));
+            question.looked = true;
+            self.advance(step);
+        }
+    }
+
+    /// Settle the questions that `is_closed`.
+    fn close(&mut self, step: &mut Step, reason: Reason, is_closed: impl Fn(&Question) -> bool) {
+        for question in self.questions.extract_if(.., |q| is_closed(q)) {
+            if question.told {
+                step.effects.push(Effect::Withdraw(question.ticket));
+            } else {
+                step.silent(question.ticket, reason);
+            }
+            self.shown.take_if(|shown| shown.ticket == question.ticket);
+        }
+    }
+
+    /// Nothing that rests on having heard everything holds any more.
+    fn events_lost(&mut self, step: &mut Step, open: &[String]) {
+        self.overtake(step, Reason::EventsLost);
+        self.waiting = false;
+        self.end_told = false;
+        self.cut = None;
+        self.reply = None;
+        self.close(step, Reason::EventsLost, |q| !open.contains(&q.id));
+        self.advance(step);
     }
 
     fn waits(&mut self, step: &mut Step, resumed: bool) {
@@ -333,11 +516,11 @@ impl Chat {
         });
     }
 
-    fn due(&mut self, step: &mut Step) {
+    fn advance_stop(&mut self, step: &mut Step) {
         let Some(Stop { ticket, .. }) = self.stop.take_if(|stop| stop.at <= step.now) else {
             return;
         };
-        if self.asked_at.is_some() {
+        if !self.questions.is_empty() {
             step.silent(ticket, Reason::QuestionOpen);
             return;
         }
@@ -373,7 +556,10 @@ impl Chat {
     }
 
     fn ended(&mut self, step: &mut Step, command: Option<&str>, aborted: bool) {
-        self.asked_at = None;
+        // The next question is no part of this turn's burst.
+        if let Some(shown) = &mut self.shown {
+            shown.covers_until = step.now;
+        }
         self.waiting = false;
         self.overtake(step, Reason::TurnEnded);
         let ticket = step.ticket();

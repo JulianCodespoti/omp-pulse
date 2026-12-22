@@ -20,6 +20,7 @@ use tokio::sync::broadcast;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
+use omp_pulse::authority::session_state::{SourceIdentity, SourceKind};
 use omp_pulse::cli::{self, Cli, Command, ServeArgs, ServiceCommand};
 use omp_pulse::omp::child::ChildManager;
 use omp_pulse::paths;
@@ -649,6 +650,10 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         }
     };
 
+    // Before the router starts, so that none it has yet to hear of can be taken
+    // for an old one.
+    push.withdraw_old_questions();
+
     // Dictation. Construction never fails and never loads a model: the sidecar
     // starts on the first recording and the reaper gives its ~1 GiB back when
     // dictation goes quiet.
@@ -1178,7 +1183,9 @@ fn handle_child_event(
             {
                 omp_pulse::sessions::index::trigger_refresh(state);
             }
-            push.observe(&session, &source.identity, &event);
+            push.observe(&session, &source.identity, &event, || {
+                open_questions(state, &session, source.identity.kind)
+            });
         }
         ChildEvent::BashResult {
             session,
@@ -1306,6 +1313,28 @@ fn handle_child_event(
     }
 }
 
+/// The questions the owner of `session` is asking.
+fn open_questions(state: &AppState, session: &str, owner: SourceKind) -> Vec<serde_json::Value> {
+    match owner {
+        SourceKind::Child => state.children.pending_ui_requests(session),
+        SourceKind::Desktop => omp_pulse::omp::desktop::stored_dialogs(session),
+    }
+}
+
+/// Every chat with an open question, who runs it and what it is asking.
+fn chats_asking(state: &AppState) -> Vec<(String, SourceIdentity, Vec<serde_json::Value>)> {
+    let mut sessions = state.children.sessions_awaiting_ui();
+    sessions.extend(omp_pulse::omp::desktop::sessions_awaiting_dialog());
+    sessions
+        .into_iter()
+        .filter_map(|session| {
+            let owner = state.session_states.source_snapshot(&session)?.identity;
+            let questions = open_questions(state, &session, owner.kind);
+            Some((session, owner, questions))
+        })
+        .collect()
+}
+
 fn publish_roster_projection(state: &Arc<AppState>, session: &str) {
     if state.hub.client_count(session) > 0 {
         let frame =
@@ -1405,6 +1434,7 @@ async fn router_task(
                     omp_pulse::metrics::inc("router_lagged_child");
                     hub.forget_streams();
                     hub.resync_all("lagged");
+                    push.events_lost(&chats_asking(&state));
                 }
                 Err(broadcast::error::RecvError::Closed) => {
                     info!("child event channel closed; router task ending");

@@ -30,7 +30,9 @@ within its daemon's inbox. Both transports refer to that same notification:
 A push service holds what it cannot deliver yet, and how is decided by two headers:
 
 - **`TTL`** is 24 hours for an alert. It was one minute, so a phone that was off when a
-  turn finished never heard about it. A `notification_state` push lives one minute.
+  turn finished never heard about it. A `notification_state` push lives one minute,
+  or an hour when it takes back a question that has been answered: a phone sleeps in a
+  pocket while its owner answers at the computer.
 - **`Topic`** is a hash of the tag, so a phone that comes back is told the latest per
   chat and kind instead of everything it missed. A `notification_state` push takes the
   topic of its alert, which also takes back an alert still waiting there, unless a later
@@ -54,9 +56,10 @@ notification channels, event switches and quiet hours.
 or one named reason for silence. It is a pure state machine: `push/alerts.rs` reads
 omp's events for it, passes the time in and carries out what it decides. What it knows
 about a chat sits in one entry, dropped when the chat's owner goes. The daemon's log
-has a line for each outcome (`alert`, or `no alert` with its `reason`) and
-`/api/status` counts them (`alert_sent`, `alert_silent_*`), because "it never told me"
-could not be answered from a log that knew only what had been sent.
+has a line for each outcome (`alert`, `alert withdrawn`, or `no alert` with its
+`reason`) and `/api/status` counts them (`alert_sent`, `alert_withdrawn`,
+`alert_silent_*`), because "it never told me" could not be answered from a log that
+knew only what had been sent.
 
 - **The end of a turn** is always told, whether or not the app is open, unless the
   user stopped the turn or it failed.
@@ -69,6 +72,23 @@ could not be answered from a log that knew only what had been sent.
   none, so a restarted daemon does not buzz once per dev server. If the end itself was
   lost with the connection, an owner that says it has nothing left to do
   (`session_settled`, or an idle reconnect) counts as the end.
+- **Every question** is told. An agent can ask several at once and they are one
+  interruption, so a question asked within 30 seconds of an alert about one that is
+  still open is covered by it. An answer, wherever it was given, dismisses the
+  question's notification in the inbox and with that on every phone, and a second
+  later the next open question is alerted: as long as a chat has one, the phone shows
+  one. omp reports an answer as a `cancel` that names the question (`targetId`), or as
+  `extension_ui_response_ack` with phase `handoff` when it came from a phone. A run or
+  a process that ends takes its questions with it and says nothing about them, so the
+  open ones are read again at the end of each run.
+- **A question on a computer in use** has 30 seconds to be answered there before the
+  phone is asked too. This is only about a desktop omp, whose terminal shows the
+  question. A chat that Pulse hosts is on the phone and nowhere else.
+- **A daemon that starts** dismisses the last one's questions. Its agents are gone, and
+  a desktop omp asks its open ones again once it links up. Those alert again: the
+  one-tap answers of the old notification name an ID that no longer exists. When the
+  router falls behind and misses events, what rested on them is dropped and the open
+  questions are read again.
 
 ## Catch-up is not a new alert
 
