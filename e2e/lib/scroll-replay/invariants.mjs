@@ -134,6 +134,13 @@ export function judge(frames) {
   let again = false; // this visit began on top of the last one, for the newest message
   let dragged = 0; // what a finger scrolled in a chat that is not on the screen yet
 
+  // Another app in front ends a touch. The finger of the replay knows nothing of that and stays down.
+  let cut = false;
+  for (const frame of frames) {
+    cut = frame.finger && (cut || frame.notes.some((note) => note.startsWith("another app")));
+    if (cut) frame.finger = false;
+  }
+
   for (let i = 0; i < frames.length; i++) {
     const c = frames[i];
     const p = frames[i - 1];
@@ -204,8 +211,9 @@ export function judge(frames) {
     if (!p.shown) continue;
 
     for (const { px, gone } of c.seen) {
-      const was = frames[i - 2];
-      const moved = was?.visit === p.visit ? was.blocks.flatMap(([id, top]) => { const is = byId(p.blocks, id); return is ? [is[1] - top + p.reader] : []; }) : [];
+      // Where text is painted is known in the next frame, that there is none left in the same one.
+      const [was, now] = gone ? [p, c] : [frames[i - 2], p];
+      const moved = was?.visit === now.visit ? was.blocks.flatMap(([id, top]) => { const is = byId(now.blocks, id); return is ? [is[1] - top + now.reader] : []; }) : [];
       if (gone ? moved.length : !moved.some((by) => Math.abs(by - px) <= STILL_PX + 1)) report("seen", c, px, `the app recorded ${gone ? "that everything on the screen had gone" : `text painted ${px} px out of place`}, and it was not`, i);
     }
 
@@ -271,7 +279,9 @@ export function judge(frames) {
       if (reading) {
         const turned = byId(c.blocks, reading[0]);
         const line = readingLine(c);
-        const near = turned && (asked ? inSight(turned, c) : turned[1] <= line + TURNED_PX && turned[1] + turned[2] >= line - TURNED_PX);
+        // Text that was not at the line, for want of any there, is as far from it as part of the screen.
+        const gap = ([, top, height], at) => Math.max(0, top - at, at - top - height);
+        const near = turned && (asked ? inSight(turned, c) : gap(turned, line) <= (gap(reading, readingLine(p)) * c.ch) / p.ch + TURNED_PX);
         // At the very top there is nothing above to bring the text down with.
         if (!near && c.top > 1) report("resize", c, turned ? turned[1] - line : Infinity, `the reader was on ${reading[0]}; after turning the phone it is ${turned ? `at ${turned[1]} px, the reading line at ${Math.round(line)}` : "off the screen"}`, i);
       }

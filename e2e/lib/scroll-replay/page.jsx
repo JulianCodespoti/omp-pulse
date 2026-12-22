@@ -723,9 +723,14 @@ const ACTIONS = {
       });
       later(latency(), () => {
         note("the chat is read again");
-        // With what the reader has sent since.
+        // With what the reader has sent since. When it does not reach the rows that were kept, only a reader at the end gets it
+        // instead of them.
         const from = Math.max(0, state.newest - config.page);
-        commit(() => { state = { ...state, ready: true }; setWindow(kept && from <= state.to ? Math.min(state.from, from) : from, state.newest); });
+        const joins = kept && from <= state.to, stays = kept && !joins && !probe.viewport?.isFollowing();
+        commit(() => {
+          state = { ...state, ready: true };
+          setWindow(joins ? Math.min(state.from, from) : stays ? state.from : from, stays ? state.to : state.newest);
+        });
       });
     });
     return "the reader leaves the chat";
