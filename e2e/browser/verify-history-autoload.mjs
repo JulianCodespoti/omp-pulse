@@ -131,14 +131,25 @@ try {
   check("history was fetched without any interaction", historyCalls.length > requestsAtOpen || requestsAtOpen > 1, `requests ${requestsAtOpen} -> ${historyCalls.length}`);
 
   // --- A: scrolling up pulls older pages in, no button -------------------------
+  // With a finger. Setting scrollTop is no gesture, and pages fetched without one
+  // stop at four, so that a chat left open at its top does not read itself whole.
+  const cdp = await page.createCDPSession();
+  const touch = (type, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: 190, y }] });
+  const flingDown = async () => {
+    await touch("touchStart", 240);
+    for (let y = 290; y <= 640; y += 50) {
+      await wait(8);
+      await touch("touchMove", y);
+    }
+    await touch("touchEnd");
+  };
   let reachedFirst = false;
   let lastCount = await turnsOnPage();
   for (let i = 0; i < 80 && !reachedFirst; i++) {
-    await page.evaluate(() => { const el = document.querySelector(".chat-scroll"); if (el) el.scrollTop = 0; });
+    await flingDown();
     await wait(450);
-    const c = await turnsOnPage();
+    lastCount = await turnsOnPage();
     reachedFirst = await page.evaluate(() => (document.body.textContent || "").includes("HISTORY TURN 01"));
-    lastCount = c;
   }
   check("scrolling to the top repeatedly reaches the very first turn without pressing anything", reachedFirst, `turns on page=${lastCount}, history requests=${historyCalls.length}`);
   check("no 'Load earlier' button is left once everything is loaded", !(await loadButton()));
