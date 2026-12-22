@@ -611,18 +611,23 @@ test('a tap is for what the finger came down on, whatever has slid under it sinc
     f.block(id).append(made);
     return made;
   };
-  const allow = button('e1.0', 'allow'), deny = button('e2.0', 'deny');
-  const tap = async (down, up) => f.act(async () => {
+  const allow = button('e1.0', 'allow'), deny = button('e2.0', 'deny'), text = f.block('e3.0');
+  // `under`: what is there by the time the finger lifts, which is what the browser clicks. `given`: what it clicks instead,
+  // because the finger is right beside it.
+  const tap = async (down, under, given = under) => f.act(async () => {
     touch(f.w, down, 'touchstart', 300);
     touch(f.w, down, 'touchend', 300);
-    up?.dispatchEvent(new f.w.MouseEvent('click', { bubbles: true, cancelable: true }));
+    f.w.document.elementFromPoint = () => under;
+    given?.dispatchEvent(new f.w.MouseEvent('click', { bubbles: true, cancelable: true }));
   });
   await tap(deny, deny);
   await tap(deny, allow);
-  await tap(deny, f.block('e3.0'));
+  await tap(deny, text);
   assert.deepEqual(done.splice(0), ['deny', 'deny', 'deny']);
-  await tap(f.block('e3.0'), allow);
-  assert.deepEqual(done, [], 'a tap on text presses nothing');
+  await tap(text, allow);
+  assert.deepEqual(done, [], 'a tap on text presses nothing that slides under it');
+  await tap(text, text, allow);
+  assert.deepEqual(done.splice(0), ['allow'], 'a tap right beside a button presses it');
   // The browser had looked at a page that had changed since it was painted, and was not put right yet.
   const start = new f.w.Event('touchstart', { bubbles: true });
   start.touches = [{ clientX: 100, clientY: 300 }];
@@ -636,9 +641,34 @@ test('a tap is for what the finger came down on, whatever has slid under it sinc
   const down = f.w.document.createElement('button');
   down.addEventListener('click', () => done.push('down'));
   f.scroller.parentElement.append(down);
-  await tap(f.block('e3.0'), null);
+  await tap(text, null);
   await tap(down, down);
   assert.deepEqual(done, ['down']);
+});
+
+test('a touch that was no tap has no say in a later click', async t => {
+  const f = await open(t, { rows: rows(0, 4) });
+  const done = [];
+  const button = (id, name) => {
+    const made = f.w.document.createElement('button');
+    made.addEventListener('click', () => done.push(name));
+    f.block(id).append(made);
+    return made;
+  };
+  const deny = button('e2.0', 'deny'), allow = button('e1.0', 'allow');
+  // Of a key, or a screen reader. No finger is anywhere near it, and what was touched last is elsewhere by now.
+  const press = (after = 0) => {
+    const click = new f.w.MouseEvent('click', { bubbles: true, cancelable: true });
+    Object.defineProperty(click, 'timeStamp', { value: click.timeStamp + after });
+    f.w.document.elementFromPoint = () => allow;
+    allow.dispatchEvent(click);
+  };
+  for (const [what, rest] of [['scrolled', ['touchmove', 'touchend']], ['was taken by the system', ['touchcancel']]]) {
+    await f.act(async () => { touch(f.w, deny, 'touchstart', 300); for (const type of rest) touch(f.w, deny, type, 340); press() });
+    assert.deepEqual(done.splice(0), ['allow'], `after a touch that ${what}`);
+  }
+  await f.act(async () => { touch(f.w, deny, 'touchstart', 300); touch(f.w, deny, 'touchend', 300); press(1000) });
+  assert.deepEqual(done.splice(0), ['allow'], 'a second after a touch that was held too long to be a tap');
 });
 
 // ---- Leaving and coming back -----------------------------------------------

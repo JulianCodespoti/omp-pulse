@@ -8,6 +8,7 @@
 import { createContext, useContext, useMemo, useState, useSyncExternalStore } from "react";
 import type { ComponentProps, MouseEvent, TouchEvent as ReactTouchEvent, RefObject } from "react";
 
+import { CONTROL, Press } from "@/lib/press";
 import { prefersReducedMotion } from "@/platform/appearance";
 import { tally, telemetryOn, track } from "@/platform/telemetry";
 
@@ -70,8 +71,6 @@ const COAST_MS = 1_500;
 
 /** What folds in place. A popup menu does not change the transcript. */
 const DISCLOSURE = "[aria-expanded]:not([aria-haspopup]), [data-testid='show-all']";
-/** What a tap does something to. */
-const CONTROL = "a, button, input, label, summary, [role='button']";
 /** Finger travel before a drag counts as intent rather than a tap's jitter. */
 const DRAG_ESCAPE_PX = 12;
 /** Vertical travel within one drag that sets (or reverses) the reader's heading. */
@@ -317,7 +316,7 @@ class ViewportEngine {
   private touches: AbortController | null = null;
   private drag: Drag | null = null;
   /** What the last finger came down on, anywhere under the root: the button that goes to the end is beside the scroller. */
-  private pressed: Element | null = null;
+  private readonly pressed = new Press();
   private mouseDown = false;
   /** Until then the view may move with nobody touching it: a fling, or a wheel or key the browser smooths. */
   private coastsUntil = 0;
@@ -476,15 +475,9 @@ class ViewportEngine {
     return this.arrival();
   };
 
-  /**
-   * A tap is for what the finger came down on, as it is everywhere else on a phone. The browser clicks what is there when it
-   * lifts: a step that opened by itself meanwhile had put another one under the finger, as it could Allow in place of Deny.
-   */
+  /** Gives a tap to what the finger came down on, when something else has slid under it since. */
   readonly redirectTap = (event: MouseEvent<HTMLElement>): boolean => {
-    const { pressed } = this;
-    this.pressed = null;
-    // A mouse or a key, after a touch that was no tap.
-    if ("pointerType" in event.nativeEvent && event.nativeEvent.pointerType !== "touch") return false;
+    const pressed = this.pressed.missed(event);
     if (!pressed?.isConnected || !(event.target instanceof Element)) return false;
     const meant = pressed.closest<HTMLElement>(CONTROL);
     if (event.target.closest(CONTROL) === meant) return false;
@@ -494,7 +487,7 @@ class ViewportEngine {
     return true;
   };
 
-  readonly press = ({ touches }: ReactTouchEvent<HTMLElement>): void => {
+  readonly press = (event: ReactTouchEvent<HTMLElement>): void => {
     // The page may have changed since it was painted, and the browser goes by what is there now. The finger was aimed at what
     // was on the screen, and that is back in its place first, held as under any finger: rows that had just arrived at the end
     // took the text away from under it.
@@ -502,7 +495,7 @@ class ViewportEngine {
     this.finger = true;
     this.settle();
     this.finger = finger;
-    this.pressed = touches.length === 1 ? document.elementFromPoint(touches[0].clientX, touches[0].clientY) : null;
+    this.pressed.down(event);
   };
 
   /**
