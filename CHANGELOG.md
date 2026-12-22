@@ -41,6 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The steps of a long turn stay in view while you read them. They went behind the "N earlier steps" line each time older messages loaded.
 - A search result among those folded steps opens at that message. It opened at the end of the chat.
 - Tapping the notification of the chat you have open shows its newest message. It could take you to a place you had read earlier.
+- A picture you have seen before takes its own height straight away. It held a placeholder and slid open every time you came back to a chat, which moved the text under it.
+- A tap goes to what your finger came down on. If a step above it opened in that moment, the tap went to whatever had slid under your finger.
 - Leaving a chat part-way up and coming back shows the same line in the same place. Scrolling on before the chat has finished loading no longer takes you back.
 - Replies appear once and in order, whatever the connection does. On a weak one they could show twice, out of order, or go missing until you reopened the chat.
 - A message you send while the agent is working waits above the message box until the agent takes it. It could disappear, or stand above a reply that was still being written.
