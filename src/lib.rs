@@ -17,5 +17,6 @@ pub mod plugins;
 pub mod server;
 pub mod service;
 pub mod sessions;
+pub mod telemetry;
 pub mod terminal;
 pub mod types;

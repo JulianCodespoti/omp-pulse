@@ -49,6 +49,8 @@ import { refreshModels, refreshProviderModels, type ModelRegistryRefresh } from 
  * string literal containing Config.state_dir before passing the file to omp.
  */
 const EMBEDDED_STATE_DIR = __OMP_PULSE_STATE_DIR_JSON__;
+/** Which build of this file it is, filled in by the installer: after an update a running omp still has the old one. */
+const EXTENSION_ID = "__OMP_PULSE_EXTENSION_ID__";
 
 /** The link protocol this file speaks; the daemon refuses any other. */
 const LINK_PROTOCOL = 3;
@@ -3799,6 +3801,8 @@ function sayHello(state: BridgeState, socket: LinkSocket): void {
     socket.send(JSON.stringify({
       type: "hello",
       protocol: LINK_PROTOCOL,
+      extension: EXTENSION_ID,
+      omp: ownerHost(state)?.VERSION,
       pid: process.pid,
       ...(state.agentId ? { agentId: state.agentId } : {}),
       sessionPath,

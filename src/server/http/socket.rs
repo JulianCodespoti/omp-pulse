@@ -125,6 +125,8 @@ fn bundle_frame(
         "sessionState": turn.authority,
         // A turn the last shutdown (or a dead agent) cut off; null otherwise.
         "interrupted": turn.interrupted,
+        // So a phone starts or stops recording as soon as it opens a chat.
+        "telemetry": crate::telemetry::on(),
     })
     .to_string()
 }
@@ -393,6 +395,53 @@ fn detach_viewer(state: &AppState, client_id: crate::server::ws::ClientId, sessi
     }
 }
 
+/// One `/ws` connection as the recording sees it: written once, when the
+/// socket is let go, whichever of the exits below that is.
+struct SocketLife {
+    session: String,
+    device: String,
+    opened: std::time::Instant,
+    frames: u64,
+    chars: usize,
+    why: &'static str,
+}
+
+impl SocketLife {
+    fn new(session: &str, context: &AuthContext, caps: ClientCaps) -> Self {
+        let life = Self {
+            session: session.to_string(),
+            device: context.device_id().unwrap_or("owner").to_string(),
+            opened: std::time::Instant::now(),
+            frames: 0,
+            chars: 0,
+            why: "never opened",
+        };
+        crate::telemetry::record("socket.open", || {
+            json!({
+                "chat": crate::telemetry::chat_id(&life.session),
+                "dev": life.device,
+                "lean": caps.lean,
+            })
+        });
+        life
+    }
+}
+
+impl Drop for SocketLife {
+    fn drop(&mut self) {
+        crate::telemetry::record("socket.close", || {
+            json!({
+                "chat": crate::telemetry::chat_id(&self.session),
+                "dev": self.device,
+                "ms": self.opened.elapsed().as_millis() as u64,
+                "frames": self.frames,
+                "chars": self.chars,
+                "why": self.why,
+            })
+        });
+    }
+}
+
 async fn handle_ws(
     socket: WebSocket,
     state: Arc<AppState>,
@@ -401,6 +450,7 @@ async fn handle_ws(
     context: AuthContext,
     history_limit: usize,
 ) {
+    let mut life = SocketLife::new(&session, &context, caps);
     let (client_id, mut hub_rx, snapshot) = attach_viewer(&state, &session, caps);
     // Capture before the first await: subsequent live frames queue behind this
     // authoritative replay rather than a slow history bundle's newer snapshot.
@@ -502,14 +552,14 @@ async fn handle_ws(
     let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await; // first tick fires immediately — discard it
-    loop {
+    life.why = loop {
         tokio::select! {
             _ = heartbeat.tick() => {
                 if context
                     .device_id()
                     .is_some_and(|id| state.devices.is_revoked(id))
                 {
-                    break;
+                    break "revoked";
                 }
                 // The fingerprint lets a long-lived PWA notice it is running
                 // stale code and offer a reload (same value as /api/version:
@@ -519,7 +569,7 @@ async fn handle_ws(
                 // The 20s heartbeat is the liveness probe. Bound the send so
                 // half-closed TCP sockets do not leak the hub slot forever.
                 if !send_bounded(&mut sink, Message::Text(frame), Duration::from_secs(5)).await {
-                    break;
+                    break "heartbeat not accepted";
                 }
             }
             // Router task → this client: hub receiver → socket. The hub has
@@ -528,12 +578,14 @@ async fn handle_ws(
             incoming = hub_rx.recv() => {
                 match incoming {
                     Some(text) => {
+                        life.frames += 1;
+                        life.chars += text.len();
                         if context.device_id().is_some_and(|id| state.devices.is_revoked(id))
                             || !send_frame(&mut sink, caps, &state.cfg, text).await {
-                            break;
+                            break "frame not accepted";
                         }
                     }
-                    None => break,
+                    None => break "hub closed",
                 }
             }
             // Client → daemon.
@@ -544,7 +596,7 @@ async fn handle_ws(
                             .device_id()
                             .is_some_and(|id| state.devices.is_revoked(id))
                         {
-                            break;
+                            break "revoked";
                         }
                         let frame: Value = match serde_json::from_str(&text) {
                             Ok(v) => v,
@@ -621,36 +673,33 @@ async fn handle_ws(
                             }
                         }
                     }
-                    Some(Ok(Message::Close(_))) => break,
+                    Some(Ok(Message::Close(_))) => break "client closed",
                     // Ping/Pong/Binary are handled internally (axum
                     // auto-responds to pings) or are irrelevant — ignore.
                     Some(Ok(_)) => {}
                     Some(Err(e)) => {
                         tracing::debug!(%session, error = %e, "ws read error");
-                        break;
+                        break "read error";
                     }
-                    None => break,
+                    None => break "connection ended",
                 }
             }
         }
-    }
+    };
     detach_viewer(&state, client_id, &session);
 }
 
 fn heartbeat_frame() -> axum::extract::ws::Utf8Bytes {
-    static FRAME: std::sync::LazyLock<axum::extract::ws::Utf8Bytes> =
-        std::sync::LazyLock::new(|| {
-            json!({
-                "type": "hb",
-                "v": assets::build_id(),
-                "releaseId": assets::build_id(),
-                "protocolVersion": assets::PROTOCOL_VERSION,
-                "minClientProtocolVersion": assets::MIN_CLIENT_PROTOCOL_VERSION,
-            })
-            .to_string()
-            .into()
-        });
-    FRAME.clone()
+    json!({
+        "type": "hb",
+        "v": assets::build_id(),
+        "releaseId": assets::build_id(),
+        "protocolVersion": assets::PROTOCOL_VERSION,
+        "minClientProtocolVersion": assets::MIN_CLIENT_PROTOCOL_VERSION,
+        "telemetry": crate::telemetry::on(),
+    })
+    .to_string()
+    .into()
 }
 
 /// Retired `/r/{*room}` Collab relay tombstone.
