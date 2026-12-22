@@ -11,6 +11,7 @@ const code = await bundleDomFixture(`
  import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
  import {entriesToTranscript,applyToolResults,mergeToolParts,parseToolImages,parseShellOutcome} from ${JSON.stringify(resolve(root, 'web/src/domain/messages.ts'))};
  import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
+ import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
  import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
  import {ToolPart} from ${JSON.stringify(resolve(root, 'web/src/app/parts/ToolPart.tsx'))};
  import {ToolDetail} from ${JSON.stringify(resolve(root, 'web/src/app/parts/ToolSheet.tsx'))};
@@ -23,7 +24,7 @@ const code = await bundleDomFixture(`
  const controllers=[];
  const path='/synthetic/results';
  function startController(entries){
-  const store=createOmpStore();store.getState().beginSession(path);store.getState().mergeMessages(entriesToTranscript(entries).messages);
+  const store=createOmpStore();store.getState().beginSession(path);tellChat(store).save(entriesToTranscript(entries).messages);
   const c=new OmpSessionController(store,'synthetic-result-token','http://synthetic.invalid');c.runningAgentCount.stop();c.stopOfflineTicker();c.activeSession=path;controllers.push(c);
   return c;
  }
@@ -37,7 +38,7 @@ const code = await bundleDomFixture(`
    return { seed:()=>c.seedQueuedMessages(c.generation,path), frame:(event,sessionState)=>c.handleFrame({type:'event',event,sessionState},c.generation,path), unmount:()=>r.unmount() };
   },
   mount(messages,mode){const r=createRoot(document.getElementById('root'));const part=messages[0].parts.find(p=>p.kind==='tool');
-   if(mode==='current'){const store=createOmpStore();store.getState().beginSession('/synthetic/results');store.getState().mergeMessages(messages);
+   if(mode==='current'){const store=createOmpStore();store.getState().beginSession('/synthetic/results');tellChat(store).save(messages);
     const host={controller:{getStore:()=>store},jumpTo(){},onBranched(){}};
     function HostedPlan(){useProvideWorkspaceHost(host);return h(TasksTab,{sessionPath:'/synthetic/results',active:false,focused:false});}
     r.render(h(HostedPlan));}

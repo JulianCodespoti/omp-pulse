@@ -174,51 +174,65 @@ background work is pending and may resume the conversation, without disabling
 the composer. Disconnected or stale authority makes that status unconfirmed;
 missing evidence never claims that the work finished.
 
-## Single-item Responses identity recovery
+## One ordered record per conversation
 
-The browser preserves raw `openai-responses` text-item metadata before display
-coalescing. A strict JSON v1 `textSignature` supplies the provider's output-message
-item ID, scoped by the exact nonempty API/provider/model. This is producer identity
-metadata, not a cryptographic signature or a universal response identifier.
+What a chat shows comes from one record per session
+(`web/src/runtime/transcript-record.ts`). Everything the phone hears is one change to it:
+a page of the session file, the lines the file grew by, the reply being written, a call's
+progress, a message sent from here, omp taking a message, a message that came back. The
+store's `apply` is the only way in; `messages` and `streamingMessage` are worked out from
+the record and never set by anything else.
 
-`ResponseItemRecovery` (`web/src/domain/response-item-provenance.ts`) owns one
-observed assistant `message_start` lifecycle. A single signed live provisional with
-no response ID may join exactly one persisted canonical response with a response ID.
-The live witness survives an idle commit; it cannot cross a later start, session
-reopen or switch, accepted daemon/binding/owner change, or cache reconstruction. Raw
-descriptors and origin/alias proofs use private, identity-bound symbols and both
-cache boundaries explicitly remove them. History-only input never mints live
-ownership. Duplicate raw entry IDs veto the entire normalized batch before known-ID
-filters can discard repeated claims. A late delivered full final constrains the
-later canonical response ID; it does not make the live snapshot a persisted
-canonical row.
+The record holds an unbroken run of the file's lines, abandoned branches included. Rows
+follow the file. After them come the messages omp took and the replies that are not in the
+file yet, then the reply being written, then the messages omp has not taken.
 
-Recovery preflights retained and incoming claims, keeps canonical ID/text and Copy
-content authoritative, and preserves current live tool/thinking/image/error details.
-It does not alter delta chain IDs, raw text coordinates, authority acceptance,
-terminal delta handling or daemon ownership. Different known response IDs,
-conflicting namespaces or phases, independent starts, ambiguous claims, unsigned,
-legacy or malformed signatures and multi-text-item messages fail closed. The original
-unsigned duplicate-output route and broad canonical-history deduplication remain
-unresolved. Bookkeeping is limited to the current lifecycle and the immediately
-previous item, plus metadata attached only to currently held messages.
+- **A page speaks only for its own range.** It is laid over the lines it shares with the
+  run, or joined to the end it touches. Rows outside it stay.
+- **A page that touches nothing is not shown.** The record notes how far the file goes, and
+  a catch-up reads what lies between. When that is too far while the reader is elsewhere in
+  the chat, the jump button leads there instead.
+- **A byte offset is a hint.** omp can rewrite the file, for example to drop a failed turn.
+  The phone names the line its offset belongs to (`/api/history?before=…&id=…`, or
+  `after`). The daemon answers from where that line is now (`from`), or says that it is gone
+  (`lost`), and the phone reads the tail again. After a `resync` or `poll` no offset is
+  trusted until a page joins the run.
+- **The branch is worked out over the whole run each time** (`branch-view.ts`), so a tree
+  move takes effect wherever the moved turns were read.
+- **A reply is one row from its first word to its saved line** (`reply-identity.ts`). Two
+  copies are the same reply when the provider's response ids agree, or, until both have one,
+  when API, provider, model and start time all do. No two replies of one file share all four
+  in 227,000 saved ones. A copy missing any of them is never matched, and a start time on
+  its own proves nothing.
+- **The saved line is omp's last word.** It replaces the live copy and keeps what only this
+  phone saw, such as a call's progress. Later news of the same reply changes nothing.
+- **A reply omp did not save goes.** omp keeps a failed attempt out of the file when it
+  retries. Its row leaves when the retry starts or the file goes on past it, and stays as the
+  turn's outcome when the turn ends there.
+- **The window sheds whole pages and never what is on the screen.** Scrolling back reads
+  them again.
+- **A saved copy is shown as it is.** The chat opens on the rows this phone kept
+  (`isSavedCopy`), and nothing further back is asked for until the computer has answered.
+  `OpenReveal` would otherwise keep a copy shorter than the screen hidden while older pages
+  fill it.
 
-The recovery also fences duplicate raw entry IDs hidden by role filtering or distinct
-normalized IDs, and retains fresh details from late known-ID finals without letting
-provisional prose replace canonical text. Six regressions cover these cases. In an
-isolated real-browser replay the code before this recovery showed two reply rows;
-with it, one canonical row, and Copy returned its complete text, with no daemon
-traffic. This synthetic replay is not a physical handset observation.
+A message omp has not taken yet is in exactly one place
+(`projectPendingIntents` in `browser-pending-presentation.ts`): omp's own queue shows it when
+it holds it; the queue bar while a turn that answers something else runs; otherwise the
+transcript, as what the next reply answers. After a restart the outbox is all there is until
+the file has the message, and the bar shows it. A delivered message leaves the bar when its
+row arrives, or when its row cannot be among those held: it was sent before everything the
+chat still shows and omp's queue no longer holds it, omp is at work on it while the reader
+is too far up for the newest rows to be held, or omp went on with it in a copy of the chat.
 
-Contract sources: [official output-message schema](https://raw.githubusercontent.com/openai/openai-python/main/src/openai/types/responses/response_output_message.py)
-(checked 2026-10-09), pinned oh-my-pi [signature encoding](https://github.com/can1357/oh-my-pi/blob/579da1d661c5cb8d43bc2ddd429ab72e67165ad8/packages/ai/src/providers/openai-shared.ts#L1450-L1474),
-[item-start identity](https://github.com/can1357/oh-my-pi/blob/579da1d661c5cb8d43bc2ddd429ab72e67165ad8/packages/ai/src/providers/openai-shared.ts#L3401-L3425),
-[item-end identity](https://github.com/can1357/oh-my-pi/blob/579da1d661c5cb8d43bc2ddd429ab72e67165ad8/packages/ai/src/providers/openai-shared.ts#L3621-L3638)
-and [later response-ID promotion](https://github.com/can1357/oh-my-pi/blob/579da1d661c5cb8d43bc2ddd429ab72e67165ad8/packages/ai/src/providers/openai-shared.ts#L3729-L3739).
-The frozen synthetic producer-shaped replay in `web/test/signed-response-alias.test.mjs`
-proves this bounded client recovery through the real controller, store, render and
-Copy harness. It does not establish a real reported incident, installed producer
-version, production frequency, browser paint, geometry or native acceptance.
+One state is known to be wrong for a moment. When frames are lost in the middle of a turn,
+the news that omp took a message can be among them. The message then stands below the reply
+that answers it until the phone has read the file again, which it starts to do at once. A
+message that is still on its way while omp answers something else looks the same and is more
+common, so the phone does not guess.
+
+`web/test/transcript-replay.test.mjs` checks these rules over whole conversations and bad
+links; see [testing.md](../contributing/testing.md#web-unit-tests).
 
 ## The session listing
 
@@ -804,6 +818,9 @@ position since the last frame was the reader. Whatever moved the anchor besides
 that was layout, and that much is written back in the frame it happened in. Then
 a following view goes on to the end.
 
+`LoadEarlier` and `LoadLater` only decide when to fetch, 1,200 px and 2,400 px ahead.
+What a page does to the position is nobody's business but `settle`'s.
+
 - **Nothing moves under a finger.** Not the follow, not the keyboard, not a jump
   the app was asked for a moment earlier. What arrived meanwhile is caught up with
   when the finger lifts.
@@ -828,6 +845,10 @@ a following view goes on to the end.
 - **`content-visibility`.** A row that was never drawn has a guessed height, and
   asking where something inside it is lays it out. The anchor is therefore always
   a drawn row, and a row the view is about to jump to is drawn before the jump.
+  Where nothing on the screen is drawn yet, it is the topmost row.
+- **Dates and footers are never the anchor.** They come and go with the rows
+  around them: an older page moves a date to an earlier message, and a view held by
+  it went along.
   Rows that arrived as the newest stay laid out: giving them
   `content-visibility: auto` later blanked the one being read for a frame.
 
@@ -883,12 +904,10 @@ still group work. In a chat a layout shrink does not grant permission to follow
 again. While reading, **Catch up** jumps to the first new held message when
 there is more than one. The down arrow still jumps to the latest message.
 
-Outside the Responses API, an observed assistant start and matching final can
-retire that lifecycle's provisional object after idle. The provider, API, model
-and start time must agree. A single matching file echo may arrive first. The
-store keeps it immediately, but the screen gives the final up to 750 ms to
-arrive before showing both. Expiry can only reveal content. Equal text never
-removes an entry, and a restart or a new message start ends the witness.
+A phone that reads too slowly has its queue emptied and gets a `resync` (or `poll`)
+instead. What the file has, it reads from the file. The reply being written is not there, so
+once the queue has drained the daemon sends the same snapshot again in a `live` frame
+(`WsHub::live_frame`).
 
 ## One connection verdict
 

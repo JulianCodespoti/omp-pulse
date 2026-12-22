@@ -11,11 +11,12 @@ import {MessageParts} from ${JSON.stringify(resolve(root,'web/src/app/parts/Mess
 import {createUserMessage} from ${JSON.stringify(resolve(root,'web/src/domain/messages.ts'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root,'web/src/runtime/omp-session-controller.ts'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root,'web/src/runtime/omp-store.ts'))};
+import {tellChat} from ${JSON.stringify(resolve(root,'web/test/support/transcript.mjs'))};
 import * as queue from ${JSON.stringify(resolve(root,'web/src/runtime/offline-queue.ts'))};
 const namespace=queue.offlineQueueNamespaceForCredential('synthetic-count');queue.setOfflineQueueNamespace(namespace);
 const path='/synthetic/count',store=createOmpStore();store.getState().beginSession(path);
 const controller=Object.assign(Object.create(OmpSessionController.prototype),{queueNamespace:namespace,activeSession:path,generation:1,store,flushQueue:async()=>{},recordSuccess(){}});
-let renderer;window.fixture={act,createUserMessage,controller,store,queue,namespace,path,
+let renderer;window.fixture={act,createUserMessage,controller,store,queue,namespace,path,...tellChat(store),
  mount(){renderer=createRoot(document.getElementById('root'))},
  render(message=store.getState().messages.at(-1)){renderer.render(message?h(MessageParts,{message,sessionPath:store.getState().sessionPath}):null)},
  unmount(){renderer.unmount()},
@@ -57,10 +58,10 @@ test('queue removal and namespace rehydration do not borrow another command coun
  await ui.run(async()=>{ui.f.queue.setOfflineQueueNamespace(ui.f.namespace+'-other');await ui.f.queue.enqueue({sessionPath:ui.f.path,text:'First',images:[photo,photo],namespace:ui.f.namespace+'-other'})});
  assert.equal(ui.summary(),'1 image attached');
 });
-for(const method of ['setHistory','mergeMessages']){
+for(const method of ['read','save']){
  test(`${method} canonical image replaces local annotation without duplication`,async t=>{
   const ui=await fixture(t);await ui.send('Caption',[photo]);
-  await ui.run(()=>ui.f.store.getState()[method]([{id:'canonical',role:'user',text:'Caption',parts:[{kind:'text',text:'Caption'},{kind:'image',src:'data:image/png;base64,'+photo.data,mimeType:photo.mimeType}]}]));
+  await ui.run(()=>ui.f[method]([{id:'canonical',role:'user',text:'Caption',parts:[{kind:'text',text:'Caption'},{kind:'image',src:'data:image/png;base64,'+photo.data,mimeType:photo.mimeType}]}]));
   assert.equal(ui.summary(),undefined);assert.equal(ui.w.document.querySelectorAll('img').length,1);assert.equal(ui.f.store.getState().messages.length,1);
  });
 }

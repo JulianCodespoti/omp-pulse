@@ -18,6 +18,7 @@ import { tmpdir } from "os";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
 import { JUMP_TO_LATEST } from "../lib/jump-latest.mjs";
+import { currentFormat } from "../lib/session-file.mjs";
 import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
 
 const puppeteer = await loadPuppeteer();
@@ -72,7 +73,7 @@ const dir = `${SESSIONS}/${DIR}`;
 mkdirSync(dir, { recursive: true });
 const FILE = "2026-08-20T12-10-00-000Z_019ff400-0000-7000-0000-0000000000e1.jsonl";
 const fixture = `${dir}/${FILE}`;
-writeFileSync(fixture, buildSession({ turns: 40, toolsPerTurn: 8, tailTools: 40, title: "History autoload fixture" }).map((e) => JSON.stringify(e)).join("\n") + "\n");
+writeFileSync(fixture, currentFormat(buildSession({ turns: 40, toolsPerTurn: 8, tailTools: 40, title: "History autoload fixture" })).map((e) => JSON.stringify(e)).join("\n") + "\n");
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(fixture, when, when);
 

@@ -173,6 +173,8 @@ The emulator's overrides (`ANDROID_SDK_ROOT`, `OMP_PULSE_EMU_AVD`,
 - `jump-latest.mjs`: the jump-to-latest gesture used by the navigation suites.
 - `scroll-replay/`: the chats, the finger and the rules of `verify-reading-position.mjs`.
   `invariants.mjs` says what each rule tolerates and why.
+- `session-file.mjs`: `currentFormat()` links fixture entries so omp has no older
+  format to rewrite under an open chat.
 - `scripted-model.mjs`: the local model described above.
 - `png.mjs`: a small decodable picture for photo suites.
 - `file-write-validation.py`: file-write checks the smoke suite runs.

@@ -584,6 +584,14 @@ async fn handle_ws(
                             || !send_frame(&mut sink, caps, &state.cfg, text).await {
                             break "frame not accepted";
                         }
+                        if caps.bundle && hub_rx.take_owed_live()
+                            && let Some(live) = state.hub.live_frame(&session, caps.lean) {
+                            life.frames += 1;
+                            life.chars += live.len();
+                            if !send_frame(&mut sink, caps, &state.cfg, live).await {
+                                break "frame not accepted";
+                            }
+                        }
                     }
                     None => break "hub closed",
                 }

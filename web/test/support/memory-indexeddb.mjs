@@ -79,6 +79,8 @@ export function memoryIndexedDb({ initialStores = {}, initialVersion = 0 } = {})
   return { control,calls,
     rows(name='commands-v3') { return [...(stores.get(name)?.rows.values()??[])].map(clone); },
     inject(value,name='commands-v3') { const table=stores.get(name);table.rows.set(value[table.keyPath],clone(value)); },
+    // Many replays share one module graph and its open connection: empty the stores, keep them.
+    clear() { for (const table of stores.values()) table.rows = new Map(); calls.length = 0; },
     indexedDB:{open(name,version){const request={};calls.push({type:'open',name,oldVersion:initialVersion,version});queueMicrotask(()=>{request.result=db;if(!opened){opened=true;request.onupgradeneeded?.({oldVersion:initialVersion,newVersion:version})}request.onsuccess?.()});return request}},
   };
 }

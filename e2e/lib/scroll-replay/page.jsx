@@ -325,9 +325,9 @@ function Chat() {
           >
             {/* A message sent while the chat is still being read is on the page before the rest of it. */}
             {s.ready || s.sentId ? <>
-              <LoadEarlier hasEarlier={s.hasEarlier} paused={false} loading={s.loadingEarlier} revealed={shown} messageCount={s.rows.length} onLoadEarlier={loadEarlier} onPrefetchEarlier={() => {}} />
+              <LoadEarlier hasEarlier={s.hasEarlier} connected paused={false} loading={s.loadingEarlier} revealed={shown} messageCount={s.rows.length} onLoadEarlier={loadEarlier} onPrefetchEarlier={() => {}} />
               {rows}
-              <LoadLater hasLater={s.evictedBottom > 0} cursor={s.evictedBottom > 0 ? s.to : null} paused={false} onLoadLater={loadLater} />
+              <LoadLater hasLater={s.evictedBottom > 0} cursor={s.evictedBottom > 0 ? s.to : null} connected paused={false} onLoadLater={loadLater} />
               {s.streaming ? <div style={{ marginTop: 8, height: 24 }}>Working…</div> : null}
             </> : null}
             <SendAnchor sentId={s.sentId} />

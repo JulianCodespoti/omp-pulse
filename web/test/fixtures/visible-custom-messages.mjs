@@ -12,6 +12,7 @@ export const visibleCustomMessagesSource = `
   import { MessageParts } from ${JSON.stringify(resolve(root, "web/src/app/parts/MessageParts.tsx"))};
   import { entriesToTranscript, customMessageToTranscript, provisionalTextFromPartial } from ${JSON.stringify(resolve(root, "web/src/domain/messages.ts"))};
   import { createOmpStore } from ${JSON.stringify(resolve(root, "web/src/runtime/omp-store.ts"))};
+  import { tellChat } from ${JSON.stringify(resolve(root, "web/test/support/transcript.mjs"))};
   import { buildTimeline } from ${JSON.stringify(resolve(root, "web/src/domain/timeline.ts"))};
   const store = createOmpStore();
   store.getState().beginSession('/synthetic/visible-custom');
@@ -24,16 +25,16 @@ export const visibleCustomMessagesSource = `
   window.fixture = {
     act, store, entriesToTranscript, customMessageToTranscript, provisionalTextFromPartial, buildTimeline,
     mount() { mounted = createRoot(document.getElementById('root')); render(); return mounted; },
-    history(entries, method = 'setHistory') {
+    history(entries, method = 'read') {
       const transcript = entriesToTranscript(entries);
-      store.getState()[method](transcript.messages);
+      tellChat(store)[method](transcript.messages);
       store.getState().settleAgents(transcript.settledAgents);
       render();
     },
     anchoredLive(message) {
       const transcript = customMessageToTranscript(message);
       if (!transcript) return;
-      store.getState().mergeMessages(transcript.messages);
+      tellChat(store).save(transcript.messages);
       store.getState().settleAgents(transcript.settledAgents);
       render();
     },

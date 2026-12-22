@@ -221,6 +221,8 @@ struct HistoryQuery {
     session: Option<String>,
     after: Option<String>,
     before: Option<String>,
+    /// Entry id of the line `after` or `before` was read at, so a rewrite of the file since then is noticed.
+    id: Option<String>,
     limit: Option<String>,
     feedback: Option<bool>,
 }

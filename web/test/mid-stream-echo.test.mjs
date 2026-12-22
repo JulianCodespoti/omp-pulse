@@ -3,79 +3,83 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { bundleDomFixture, createDomFixture, root } from "./support/react-dom.mjs";
 
+const source = (path) => JSON.stringify(resolve(root, "web", path));
 const code = await bundleDomFixture(`
-  import {createOmpStore} from ${JSON.stringify(resolve(root, "web/src/runtime/omp-store.ts"))};
-  import {hideMidStreamEchoes, localEchoIds, midStreamEchoIndex} from ${JSON.stringify(resolve(root, "web/src/runtime/held-echo-presentation.ts"))};
-  window.fixture = {createOmpStore, hideMidStreamEchoes, localEchoIds, midStreamEchoIndex};
+  import {createOmpStore} from ${source("src/runtime/omp-store.ts")};
+  import {createUserMessage} from ${source("src/domain/messages.ts")};
+  import {withLocalSendOwner} from ${source("src/domain/local-send-provenance.ts")};
+  import {projectPendingIntents} from ${source("src/runtime/browser-pending-presentation.ts")};
+  import {tellChat} from ${source("test/support/transcript.mjs")};
+  window.fixture = {createOmpStore, createUserMessage, withLocalSendOwner, projectPendingIntents, tellChat};
 `);
 const dom = createDomFixture(code);
 test.after(() => dom.close());
-const { createOmpStore, hideMidStreamEchoes, localEchoIds, midStreamEchoIndex } = dom.window.fixture;
+const { createOmpStore, createUserMessage, withLocalSendOwner, projectPendingIntents, tellChat } = dom.window.fixture;
 
-// A follow-up sent while a reply streams. omp writes it after that reply, so a
-// reload shows prompt, reply, follow-up; the phone's echo of it is appended long
-// before the reply commits and used to end up above it, until the chat was reopened.
-const user = (id, text) => ({ id, role: "user", text, parts: [{ kind: "text", text }] });
-const assistant = (id, text, extra = {}) => ({ id, role: "assistant", text, parts: [{ kind: "text", text }], ...extra });
+// A message sent while a reply is written is not what that reply answers. It
+// used to stand above the running reply, or nowhere at all until the reply
+// ended. omp has not taken it yet, so it belongs in the bar where omp's own
+// queue will show it, and in the transcript under the reply once it is taken.
+const PATH = "/synthetic/mid-stream", controller = {};
+const row = (id, role, text, extra = {}) => ({ id, role, text, parts: [{ kind: "text", text }], ...extra });
+const user = (id, text) => row(id, "user", text);
+const assistant = (id, text, extra) => row(id, "assistant", text, extra);
 const ids = (messages) => Array.from(messages, (message) => message.id);
 
-function started() {
-  const store = createOmpStore();
-  const s = store.getState();
-  s.setHistory([user("u0", "earlier"), assistant("a0", "answer")]);
-  // This turn's own prompt: its echo is on screen before the reply starts.
-  s.appendMessage(user("local:cmd-1", "write twenty sections"));
-  s.setStreamingMessage(assistant("live:r1", "Here are", { responseKey: "r1" }));
-  return store;
+function chat() {
+  const store = createOmpStore(), outbox = [], told = tellChat(store);
+  told.read([user("u0", "earlier"), assistant("a0", "answer")]);
+  return {
+    store, ...told,
+    sent(commandId, text, { waits = true, state = "accepted" } = {}) {
+      const entry = { commandId, sessionPath: PATH, text, imageCount: 0, state, createdAt: Date.now() + outbox.length };
+      outbox.push(entry);
+      told.send(withLocalSendOwner(createUserMessage(text, commandId, entry.createdAt), entry, "scope", controller, () => true), waits);
+      return entry;
+    },
+    shown() {
+      const { messages, queuedMessages, transcript: { waiting, asked, live } } = store.getState();
+      const { messages: rows, pending } = projectPendingIntents(messages, outbox, PATH, "scope", controller,
+        { queued: queuedMessages, waiting, busy: asked || live !== null, hasEarlier: false });
+      return { rows: ids(rows), bar: Array.from(pending, (entry) => entry.commandId) };
+    },
+  };
 }
+const LIVE = { responseKey: "response:r1" };
 
-test("the reply that was streaming when a follow-up was sent commits before it", () => {
-  const store = started();
-  store.getState().appendMessage(user("local:cmd-2", "one word: what is 5+5?"));
-  store.getState().setStreamingMessage(assistant("live:r1", "Here are twenty sections", { responseKey: "r1" }));
-  store.getState().commitStreamingMessage();
-  assert.deepEqual(ids(store.getState().messages), ["u0", "a0", "local:cmd-1", "live:r1", "local:cmd-2"]);
-  assert.equal(store.getState().streamEchoBaseline, null, "nothing is streaming any more");
+test("a message sent while a reply is written waits in the bar, then stands under that reply", () => {
+  const f = chat();
+  f.sent("cmd-1", "write twenty sections", { waits: false });
+  assert.deepEqual(f.shown(), { rows: ["u0", "a0", "local:cmd-1"], bar: [] }, "the turn's own prompt is on screen at once");
+  f.take("write twenty sections");
+  f.write(assistant("live:r1", "Here are", LIVE));
+
+  f.sent("cmd-2", "one word: what is 5+5?");
+  f.write(assistant("live:r1", "Here are twenty sections", LIVE));
+  assert.deepEqual(f.shown(), { rows: ["u0", "a0", "local:cmd-1"], bar: ["cmd-2"] });
+
+  f.finish();
+  assert.deepEqual(f.shown(), { rows: ["u0", "a0", "local:cmd-1", "live:r1"], bar: ["cmd-2"] }, "between replies omp has still not taken it");
+  f.take("one word: what is 5+5?");
+  f.write(assistant("live:r2", "10", { responseKey: "response:r2" }));
+  f.finish();
+  assert.deepEqual(f.shown(), { rows: ["u0", "a0", "local:cmd-1", "live:r1", "local:cmd-2", "live:r2"], bar: [] });
+
+  f.save([user("e1", "write twenty sections"), assistant("e2", "Here are twenty sections", LIVE), user("e3", "one word: what is 5+5?"), assistant("e4", "10", { responseKey: "response:r2" })]);
+  assert.deepEqual(f.shown(), { rows: ["u0", "a0", "e1", "e2", "e3", "e4"], bar: [] }, "the file's order is the one that was shown");
 });
 
-test("without a follow-up the reply still commits at the end, after its own prompt's echo", () => {
-  const store = started();
-  store.getState().commitStreamingMessage();
-  assert.deepEqual(ids(store.getState().messages), ["u0", "a0", "local:cmd-1", "live:r1"]);
+test("a send that failed during a reply keeps its row in the bar, where its Retry is", () => {
+  const f = chat();
+  f.write(assistant("live:r1", "Here are", LIVE));
+  f.sent("cmd-2", "this one failed", { state: "failed" });
+  assert.deepEqual(f.shown().bar, ["cmd-2"]);
 });
 
-test("an echo that was already on screen when the reply began is not a follow-up", () => {
-  const messages = [user("u0", "a"), user("local:early", "queued before"), assistant("a0", "reply")];
-  const baseline = localEchoIds(messages);
-  assert.equal(midStreamEchoIndex(messages, baseline), -1);
-  assert.equal(midStreamEchoIndex(messages, null), -1, "no stream, no baseline");
-  const withLate = [...messages, user("local:late", "sent mid-reply")];
-  assert.equal(midStreamEchoIndex(withLate, baseline), 3);
-});
-
-test("while the reply streams the follow-up's echo is held back, and it returns once the reply is committed", () => {
-  const store = started();
-  store.getState().appendMessage(user("local:cmd-2", "one word: what is 5+5?"));
-  const { messages, streamEchoBaseline } = store.getState();
-  assert.deepEqual(ids(hideMidStreamEchoes(messages, streamEchoBaseline, [])), ["u0", "a0", "local:cmd-1"]);
-  store.getState().commitStreamingMessage();
-  const after = store.getState();
-  assert.deepEqual(ids(hideMidStreamEchoes(after.messages, after.streamEchoBaseline, [])), ids(after.messages));
-});
-
-test("a follow-up whose send failed stays visible while the reply streams: its Retry is on the echo", () => {
-  const store = started();
-  store.getState().appendMessage(user("local:cmd-2", "this one failed"));
-  const { messages, streamEchoBaseline } = store.getState();
-  const failed = [{ commandId: "cmd-2", state: "failed" }];
-  assert.ok(ids(hideMidStreamEchoes(messages, streamEchoBaseline, failed)).includes("local:cmd-2"));
-});
-
-test("a new stream measures against the echoes it has behind it, so the follow-up's own reply stays after it", () => {
-  const store = started();
-  store.getState().appendMessage(user("local:cmd-2", "one word: what is 5+5?"));
-  store.getState().commitStreamingMessage();
-  store.getState().setStreamingMessage(assistant("live:r2", "10", { responseKey: "r2" }));
-  store.getState().commitStreamingMessage();
-  assert.deepEqual(ids(store.getState().messages), ["u0", "a0", "local:cmd-1", "live:r1", "local:cmd-2", "live:r2"]);
+test("a message sent twice because the first never arrived is known by the one the computer has", () => {
+  const f = chat();
+  f.sent("lost", "continue", { state: "uncertain" });
+  f.sent("second", "continue", { state: "running" });
+  f.store.getState().apply({ type: "taken", text: "continue", unconfirmed: new Set(["local:lost"]) });
+  assert.deepEqual(f.shown(), { rows: ["u0", "a0", "local:second"], bar: ["lost"] });
 });

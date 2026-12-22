@@ -92,6 +92,14 @@ Paste its final summary (`N passed, M failed`) into the pull request.
 
 `npm run typecheck` (`tsc --noEmit`) is a separate gate step.
 
+`transcript-replay.test.mjs` replays whole conversations through the shipped controller and store while a simulated link delays, drops, repeats and reorders what omp said. Each seed is one schedule. A normal run covers a good link and one short schedule for every way the chat has broken before. After changing how the transcript is put together, search further from `web/`:
+
+```bash
+PULSE_REPLAY_SEEDS=20000 PULSE_REPLAY_FROM=1 node --test test/transcript-replay.test.mjs
+```
+
+It stops at the first failure and prints the seed with the shortest schedule that still breaks. Fix the cause, then add that schedule to `web/test/fixtures/replay-schedules.json`.
+
 ## Extension and tooling tests
 
 - **Where:** `extensions/test/*.test.mjs` (the two omp extensions; see

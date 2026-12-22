@@ -128,12 +128,14 @@ function controller(store) {
     enforceWindow() {} });
   return c;
 }
+let end = 0;
+const told = (c, entries) => c.takePage(entries, { from: end, to: end += entries.length, isNews: true });
 const titleChange = (title, at, id = `t-${at}`) => ({ type: "title_change", id, parentId: null, timestamp: new Date(at).toISOString(), title });
 
 test("a title_change entry renames the header at once, before any listing refresh", () => {
   const p = props();
   assert.equal(h1(header(p)), "Synthetic header fixture");
-  controller(p.store).mergeHistory([titleChange("Renamed from the transcript", 2_000)]);
+  told(controller(p.store), [titleChange("Renamed from the transcript", 2_000)]);
   assert.equal(p.store.getState().sessions[0].title, "Renamed from the transcript");
   const html = header(p);
   assert.equal(h1(html), "Renamed from the transcript");
@@ -142,9 +144,9 @@ test("a title_change entry renames the header at once, before any listing refres
 test("the newest rename wins; an older page or an older entry never rolls it back", () => {
   const p = props();
   const c = controller(p.store);
-  c.mergeHistory([titleChange("First name", 1_000), titleChange("Second name", 3_000)]);
+  told(c, [titleChange("First name", 1_000), titleChange("Second name", 3_000)]);
   assert.equal(p.store.getState().sessions[0].title, "Second name");
-  c.mergeHistory([titleChange("Stale echo", 2_000)]);
+  told(c, [titleChange("Stale echo", 2_000)]);
   assert.equal(p.store.getState().sessions[0].title, "Second name", "older tail entry");
   // Backward pages (loadEarlier) hold older names than the listing already has.
   c.adoptSessionModelEntries([titleChange("From an older page", 5_000)], true);

@@ -36,4 +36,4 @@ Unit tests live in `test/<name>.test.mjs`; how they load `src/` (Node type strip
 
 ## Integration contract
 
-`OmpSessionController` must preserve the existing `bundle`, `event`, `md`, `entries`, `partial`, `resync`, `poll`, `bash_result`, and `error` frames. Desktop ownership, file-tail policy, and write arbitration stay in Rust. Add a typed adapter for a new frame before adding UI for it.
+`OmpSessionController` must preserve the existing `bundle`, `event`, `md`, `live`, `entries`, `partial`, `resync`, `poll`, `bash_result`, and `error` frames. Desktop ownership, file-tail policy, and write arbitration stay in Rust. Add a typed adapter for a new frame before adding UI for it.

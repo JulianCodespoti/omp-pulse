@@ -35,12 +35,14 @@ const MAX_UNATTENDED_PAGES = 4;
 export function LoadLater({
   hasLater,
   cursor,
+  connected,
   paused,
   onLoadLater,
 }: {
   hasLater: boolean;
   /** Where the next read starts; a new value re-arms the observer after a page lands. */
   cursor: number | null;
+  connected: boolean;
   paused: boolean;
   /** Resolves false when the page could not be loaded. */
   onLoadLater: () => Promise<boolean> | void;
@@ -82,6 +84,11 @@ export function LoadLater({
       root.removeEventListener("wheel", refill);
     };
   }, [scrollRef]);
+
+  // A page lost with the connection is worth another try once it is back.
+  useEffect(() => {
+    if (connected) setFailed(false);
+  }, [connected]);
 
   // A reader who gestures again after a failure gets a fresh attempt.
   useEffect(() => {

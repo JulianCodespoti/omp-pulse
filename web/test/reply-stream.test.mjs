@@ -13,7 +13,7 @@ import {createElement as h, act, useSyncExternalStore} from ${JSON.stringify(req
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {MessageParts} from ${JSON.stringify(resolve(root, 'web/src/app/parts/MessageParts.tsx'))};
 import {CopyButton} from ${JSON.stringify(resolve(root, 'web/src/app/parts/CopyButton.tsx'))};
-import {visibleStreamingMessage} from ${JSON.stringify(resolve(root, 'web/src/domain/stream-visibility.ts'))};
+import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
 import {getRawAssistantText, getAssistantDisplayBoundaries} from ${JSON.stringify(resolve(root, 'web/src/domain/message-provenance.ts'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
@@ -30,7 +30,7 @@ Object.assign(controller, {
  // count lifecycle present while forbidding reads without desktop authority.
  runningAgentCount: new RunningAgentCountTracker(store, async path => { countReads.push(path); throw Error('Unexpected count read without desktop authority'); }),
  clockShift: 0, flushHandle: null, flushKind: null,
- pendingDeltas: [], responseChain: null, streamText: '', atBottom: true,
+ pendingDeltas: [], responseChain: null, atBottom: true,
  modelEntryAt: 0, thinkingEntryAt: 0, openingHistory: null,
  historyAbort: new AbortController(), reconnectTimer: null, socket: null,
  watchdogTimer: null, livenessProbe: null, catchUpTimer: null,
@@ -52,12 +52,11 @@ function Transcript() {
   h(CopyButton, {text: message.text, label: 'Copy full reply'}))));
 }
 function Live() {
- const shown = useSyncExternalStore(store.subscribe, () => visibleStreamingMessage(store.getState().messages, store.getState().streamingMessage));
+ const shown = useSyncExternalStore(store.subscribe, () => store.getState().streamingMessage);
  return shown ? h('section', {'data-live': true}, h(MessageParts, {message: shown, isStreaming: true}),
   h(CopyButton, {text: shown.text, label: 'Copy live reply'})) : null;
 }
-window.fixture = {act, store, controller, writes, countReads, getRawAssistantText, getAssistantDisplayBoundaries,
- visible: () => visibleStreamingMessage(store.getState().messages, store.getState().streamingMessage),
+window.fixture = {act, store, grown: tellChat(store).grown, controller, writes, countReads, getRawAssistantText, getAssistantDisplayBoundaries,
  mount() { const r = createRoot(document.getElementById('root')); r.render(h('main', {}, h(Transcript), h(Live))); return r },
 };
 `, [{name: 'test-import-meta', options(options) {
@@ -83,7 +82,7 @@ const resultEntry = {type: 'message', id: 'result1', message: {
 
 async function fixture(t) {
  const dom = createDomFixture(code), w = dom.window;
- const {act, store, controller, writes, visible} = w.fixture;
+ const {act, store, controller, writes} = w.fixture;
  w.HTMLElement.prototype.scrollTo = () => {};
  const frames = new Map(); let next = 0;
  w.requestAnimationFrame = callback => { const id = ++next; frames.set(id, callback); return id };
@@ -102,8 +101,8 @@ async function fixture(t) {
  });
  const frame = value => change(() => controller.handleFrame(value, controller.generation, controller.activeSession));
  return {
-  w, d: w.document, store, controller, frames, writes, visible, change, frame,
-  event: event => frame({type: 'event', event}), history: entries => frame({type: 'entries', entries}),
+  w, d: w.document, store, controller, frames, writes, change, frame,
+  event: event => frame({type: 'event', event}), history: entries => frame(w.fixture.grown(entries)),
   live: () => store.getState().streamingMessage,
   count: (value = prose) => w.document.querySelector('main').textContent.split(value).length - 1,
   async copy(selector) {
@@ -122,16 +121,13 @@ async function fixture(t) {
  };
 }
 
-function assertCovered(f, expectedLive) {
- assert.equal(f.count(), 1, 'history-before-end renders the same response prose once');
- assert.ok(f.live(), 'the stream has not ended');
- assert.equal(f.live().text, expectedLive, 'comparison never rewrites the live display accumulator');
- assert.equal(f.visible() === null, true);
- assert.equal(f.d.querySelector('[data-live]') === null, true);
+/** The file has the reply being written: its line is the reply now, whole, and nothing is drawn twice. */
+function assertSaved(f, reply) {
+ assert.equal(f.count(), 1);
+ assert.equal(f.live() === null, true);
+ assert.equal(f.store.getState().messages.at(-1).text, reply);
 }
 
-// These exact fixtures were also run against the pre-fix source. Keep
-// them independent of the new helper module so the negative control can bundle.
 test('transient append boundary: raw delta and normalized multipart history render prose once', async t => {
  const f = await fixture(t), initial = wire(), suffix = '```text\nSYNTHETIC_BLOCK\n```';
  const final = multipart('r1', prose, suffix);
@@ -141,12 +137,8 @@ test('transient append boundary: raw delta and normalized multipart history rend
  const liveDisplay = prose + suffix, historyDisplay = prose + '\n' + suffix;
  assert.equal(f.live().text, liveDisplay);
  assert.equal(await f.copy('[data-live] button[aria-label="Copy live reply"]'), liveDisplay);
- const beforeHistory = f.live();
  await f.history([entry(final)]);
- assert.equal(f.store.getState().messages[0].text, historyDisplay);
- assert.equal(f.live().responseKey, f.store.getState().messages[0].responseKey);
- assert.equal(f.live(), beforeHistory, 'coverage does not replace transport state');
- assertCovered(f, liveDisplay);
+ assertSaved(f, historyDisplay);
  assert.equal(await f.copy('[data-history] button[aria-label="Copy full reply"]'), historyDisplay);
  await f.event({type: 'message_end', message: final});
  assert.equal(f.count(), 1);
@@ -171,11 +163,8 @@ test('transient raw-k replacement: repaired live display and raw-equivalent hist
  assert.equal(existingDisplay, historyDisplay);
  assert.notEqual(existingDisplay, prose + nextFence);
  assert.equal(await f.copy('[data-live] button[aria-label="Copy live reply"]'), existingDisplay);
- const beforeHistory = f.live();
  await f.history([entry(final)]);
- assert.equal(f.store.getState().messages[0].text, historyDisplay);
- assert.equal(f.live(), beforeHistory);
- assertCovered(f, existingDisplay);
+ assertSaved(f, historyDisplay);
  assert.equal(await f.copy('[data-history] button[aria-label="Copy full reply"]'), historyDisplay);
  await f.event({type: 'message_end', message: final});
  assert.equal(f.count(), 1);
@@ -199,7 +188,7 @@ for (const order of ['history-first', 'commit-first']) {
   await f.frame({type: 'md', id: 'r1', a: ' answer should appear once.'}); await f.flush();
   assert.equal(f.count(), 1);
   const entries = [entry(first, 'p0'), startEntry, resultEntry, entry(final, 'p1')];
-  if (order === 'history-first') { await f.history(entries); assertCovered(f, prose) }
+  if (order === 'history-first') { await f.history(entries); assertSaved(f, prose) }
   await f.event({type: 'message_end', message: final});
   if (order === 'commit-first') await f.history(entries);
   await f.event({type: 'agent_end'});
@@ -217,16 +206,6 @@ for (const order of ['history-first', 'commit-first']) {
  });
 }
 
-test('sequential persisted-id replacements and stale old-id replay keep one response', async t => {
- const f = await fixture(t), message = wire();
- await f.event({type: 'message_end', message});
- for (const id of ['p1', 'p2', 'p1', 'p2']) {
-  await f.history([entry(message, id)]);
-  assert.equal(f.count(), 1); assert.equal(f.store.getState().messages.length, 1);
-  assert.equal(f.store.getState().messages[0].id, id);
- }
-});
-
 test('equal text across a tool boundary remains two distinct response identities', async t => {
  const f = await fixture(t), first = wire('r0', prose, {content: [{type: 'text', text: prose}, tool]}), final = wire();
  await f.event({type: 'message_end', message: first});
@@ -237,28 +216,6 @@ test('equal text across a tool boundary remains two distinct response identities
  assert.equal(f.count(), 2); assert.equal(f.store.getState().messages.length, 2);
 });
 
-for (const [kind, liveText] of [
- ['longer', prose + ' Still streaming.'],
- ['revised', prose.replace('once', 'twice')],
- ['trailing-newline', prose + '\n'],
-]) {
- test(`same-response ${kind} raw source remains visible with exact Copy`, async t => {
-  const f = await fixture(t);
-  await f.history([entry(wire())]);
-  await f.event({type: 'message_start', message: wire('r1', liveText)});
-  assert.equal(f.visible(), f.live()); assert.ok(f.d.querySelector('[data-live]'));
-  assert.equal(f.live().text, liveText);
-  assert.equal(await f.copy('[data-live] button[aria-label="Copy live reply"]'), liveText);
-  // Existing persisted rows are authoritative at commit. Deliver their final
-  // revision before testing completion, rather than changing that policy here.
-  await f.history([entry(wire('r1', liveText))]);
-  assert.equal(f.visible() === null, true);
-  await f.event({type: 'message_end', message: wire('r1', liveText)});
-  assert.equal(f.live() === null, true); assert.equal(f.store.getState().messages.length, 1);
-  assert.equal(f.store.getState().messages[0].text, liveText);
- });
-}
-
 test('repaired full snapshot plus append remains covered without changing display', async t => {
  const f = await fixture(t), fence = '```text\nOLD\n```';
  await f.event({type: 'message_start', message: multipart('r1', prose, fence)});
@@ -266,7 +223,7 @@ test('repaired full snapshot plus append remains covered without changing displa
  const expected = prose + '\n' + fence + '\ncontinued';
  assert.equal(f.live().text, expected);
  await f.history([entry(multipart('r1', prose, fence + '\ncontinued'))]);
- assertCovered(f, expected);
+ assertSaved(f, expected);
 });
 
 test('full update replaces queued deltas and reseeds raw comparison before subsequent replacements', async t => {
@@ -282,7 +239,7 @@ test('full update replaces queued deltas and reseeds raw comparison before subse
  const expectedDisplay = prose + '\n```text\nRESEEDED\n```';
  assert.equal(f.live().text, expectedDisplay); assert.ok(!f.live().text.includes('MUST_NOT_SURVIVE'));
  await f.history([entry(multipart('r1', prose, '```text\nRESEEDED\n```'))]);
- assertCovered(f, expectedDisplay);
+ assertSaved(f, expectedDisplay);
 });
 
 test('message_end full snapshot wins over unflushed delta data', async t => {
@@ -293,8 +250,9 @@ test('message_end full snapshot wins over unflushed delta data', async t => {
  assert.equal(f.frames.size, 0); assert.equal(f.controller.pendingDeltas.length, 0);
  assert.equal(f.controller.streamRawText === null, true);
  assert.equal(f.store.getState().messages[0].text, prose + '\n' + fence);
+ await f.history([entry(multipart('r1', prose, fence))]);
  await f.event({type: 'message_start', message: multipart('r1', prose, fence)});
- assertCovered(f, prose + '\n' + fence);
+ assertSaved(f, prose + '\n' + fence);
 });
 
 test('same-display full update replaces the raw origin before a following delta', async t => {
@@ -307,36 +265,7 @@ test('same-display full update replaces the raw origin before a following delta'
  await f.frame({type:'md',id:'r1',a:'\ncontinued'});await f.flush();
  assert.equal(await f.copy('[data-live] button[aria-label="Copy live reply"]'),display+'\ncontinued');
  await f.history([entry(wire('r1',display+'\ncontinued'))]);
- assertCovered(f,display+'\ncontinued');
-});
-
-test('covered raw prose preserves fresh tool, thinking, image and provider error details', async t => {
- const f = await fixture(t), fence = '```text\nSYNTHETIC_BLOCK\n```';
- const fresh = wire('r1', prose, {
-  content: [{type: 'text', text: prose}, {type: 'thinking', thinking: 'Fresh synthetic reasoning'},
-   {type: 'image', data: 'AA==', mimeType: 'image/png'}, tool],
-  errorMessage: 'Fresh synthetic failure', stopReason: 'error',
- });
- await f.event({type: 'message_start', message: fresh});
- await f.frame({type: 'md', id: 'r1', a: fence}); await f.flush();
- await f.history([entry(multipart('r1', prose, fence))]);
- const projected = f.visible();
- assert.equal(f.count(), 1); assert.ok(projected); assert.equal(projected.text, '');
- assert.deepEqual(Array.from(projected.parts, part => part.kind).sort(), ['image', 'thinking', 'tool']);
- assert.equal(projected.errorMessage, 'Fresh synthetic failure');
- assert.ok(f.d.querySelector('[data-live]')); assert.equal(f.live().text, prose + fence);
- await f.event({type: 'tool_execution_update', toolCallId: 't1', partialResult: 'fresh output'});
- assert.equal(f.count(), 1, 'tool-only immutable update preserves comparison provenance');
- assert.equal(f.visible().parts.find(part => part.kind === 'tool').output, 'fresh output');
- await f.event({type: 'tool_execution_end', toolCallId: 't1', result: 'fresh final', isError: true});
- assert.equal(f.count(), 1);
- assert.equal(f.visible().parts.find(part => part.kind === 'tool').state, 'error');
- const final = {...fresh, content: [{type: 'text', text: prose}, {type: 'text', text: fence}, ...fresh.content.slice(1)]};
- await f.history([entry(final)]);
- await f.event({type: 'agent_end'});
- const committed = f.store.getState().messages[0];
- assert.equal(f.count(), 1); assert.equal(committed.errorMessage, 'Fresh synthetic failure');
- assert.equal(committed.parts.find(part => part.kind === 'tool').output, 'fresh final');
+ assertSaved(f,display+'\ncontinued');
 });
 
 test('UTF-16 replacement coordinates fold raw source separately from repaired display', async t => {
@@ -354,7 +283,7 @@ test('UTF-16 replacement coordinates fold raw source separately from repaired di
  assert.equal(f.controller.streamRawText, prefix + '```text\nNEW🚀\n```');
  assert.equal(await f.copy('[data-live] button[aria-label="Copy live reply"]'), expectedDisplay);
  await f.history([entry(multipart('r1', prefix, '```text\nNEW🚀\n```'))]);
- assertCovered(f, expectedDisplay);
+ assertSaved(f, expectedDisplay);
 });
 
 for (const reset of ['close-and-reopen', 'switch-directly']) {
@@ -368,7 +297,7 @@ for (const reset of ['close-and-reopen', 'switch-directly']) {
    assert.equal(f.controller.streamRawText === null, true);
   }
   await f.change(() => f.controller.openSession('/synthetic-next'));
-  assert.equal(f.controller.responseChain === null, true); assert.equal(f.controller.streamText, '');
+  assert.equal(f.controller.responseChain === null, true);
   assert.equal(f.controller.streamRawText === null, true);
   assert.equal(f.controller.pendingDeltas.length, 0); assert.equal(f.live() === null, true);
   const suffix = '```text\nNEW SESSION\n```';
@@ -377,7 +306,7 @@ for (const reset of ['close-and-reopen', 'switch-directly']) {
   assert.equal(f.live().text, prose, 'already-dispatched old-generation callback is inert');
   await f.frame({type: 'md', id: 'r1', a: suffix}); await f.flush();
   await f.history([entry(multipart('r1', prose, suffix))]);
-  assertCovered(f, prose + suffix);
+  assertSaved(f, prose + '\n' + suffix);
  });
 }
 
@@ -392,8 +321,8 @@ test('late md after commit triggers bounded reload without restoring obsolete li
  await f.event({type: 'message_start', message: wire('r2', 'Next response.')});
  await f.frame({type: 'md', id: 'r2', a: suffix}); await f.flush();
  await f.history([entry(multipart('r2', 'Next response.', suffix), 'next')]);
- assert.equal(f.visible() === null, true); assert.equal(f.count('Next response.'), 1);
- assert.ok(!f.live().text.includes('LATE'));
+ assert.equal(f.live() === null, true); assert.equal(f.count('Next response.'), 1);
+ assert.equal(f.count('LATE'), 0);
 });
 
 
@@ -410,7 +339,7 @@ test('at-cut opener deactivates and append reactivates the existing boundary wit
  const expected=prose+'\n```text\nNEW\n```';
  assert.equal(f.live().text,expected);assert.equal(f.controller.streamRawText,prose+'```text\nNEW\n```');
  assert.equal(await f.copy('[data-live] button[aria-label="Copy live reply"]'),expected);
- await f.history([entry(multipart('r1',prose,'```text\nNEW\n```'))]);assertCovered(f,expected);
+ await f.history([entry(multipart('r1',prose,'```text\nNEW\n```'))]);assertSaved(f,expected);
  await f.event({type:'message_end',message:multipart('r1',prose,'```text\nNEW\n```')});
  assert.equal(await f.copy('[data-history] button[aria-label="Copy full reply"]'),expected);
 });
@@ -461,22 +390,6 @@ test('raw replacement preserves retained part order and repaired suffix across f
  const final=f.store.getState().messages[0];assert.equal(final.text,expected);
  assert.deepEqual(Array.from(final.parts,p=>p.kind),['text','thinking','tool','image','text']);
  assert.equal(await f.copy('[data-history] button[aria-label="Copy full reply"]'),expected);
-});
-
-test('external prose mutation cannot mint comparison proof while private transport coordinates remain exact', async t => {
- const f=await fixture(t),fence='```text\nOLD\n```';
- await f.event({type:'message_start',message:multipart('r1',prose,fence)});
- const old=f.live();await f.change(()=>f.store.getState().setStreamingMessage({...old,text:'external',parts:[{kind:'text',text:'external'}]}));
- assert.equal(f.w.fixture.getRawAssistantText(f.live()) === null, true);
- const k=(prose+fence).indexOf('OLD');await f.frame({type:'md',id:'r1',k,a:'NEW\n```'});await f.flush();
- const expected=prose+'\n```text\nNEW\n```';assert.equal(f.live().text,expected);
- assert.equal(f.controller.streamRawText === null, true);assert.equal(f.w.fixture.getRawAssistantText(f.live()) === null, true);
- assert.deepEqual(Array.from(f.w.fixture.getAssistantDisplayBoundaries(f.live())),[]);
- await f.frame({type:'md',id:'r1',a:'!'});await f.flush();assert.equal(f.live().text,expected+'!');
- assert.equal(f.w.fixture.getRawAssistantText(f.live()) === null, true);
- await f.event({type:'message_update',message:multipart('r1',prose,'```text\nNEW\n```')});
- assert.equal(f.w.fixture.getRawAssistantText(f.live()),prose+'```text\nNEW\n```');
- assert.deepEqual(Array.from(f.w.fixture.getAssistantDisplayBoundaries(f.live())),[prose.length]);
 });
 
 test('terminal agent_end retains queued output before the next animation frame', async t => {
