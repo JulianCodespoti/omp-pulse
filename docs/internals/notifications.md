@@ -102,11 +102,15 @@ desktop sessions alike) feeds `server/push/progress.rs`, which throttles to one
 update per session per 2.5 s and sends them as `event: progress` on the same stream.
 They are not notifications in the table above: no SSE `id` (so `Last-Event-ID` stays an
 inbox cursor), never in the notification inbox (status ticks would evict the `agent_end` a
-dozing phone needs), never Web Push. A connecting stream is sent the running turns,
-and `NotifyService` first drops every progress notification still up, so a turn whose
-end the phone missed cannot tick forever (a 15-minute timeout is the last resort).
-The "Agent finished" switches also gate it, and the completion notification is
-unchanged.
+dozing phone needs), never Web Push. The end of a turn (kind `progress_end`) carries
+the tag of the running notification, `omp-progress-<hash>`, because that is what it
+clears; `NotificationHelper` ignores any other tag. A connecting stream is sent the
+running turns, and `NotifyService` first drops every progress notification still up, so
+a turn whose end the phone missed cannot tick forever (a 15-minute timeout is the last
+resort). Both payloads are pinned by
+`mobile/android/host-tests/notify-progress/payloads.json`, which a Rust test and the
+host-JDK test of the phone's code both read. The "Agent finished" switches also gate
+it, and the completion notification is unchanged.
 
 ## Native reconnect backoff
 

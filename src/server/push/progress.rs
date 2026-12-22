@@ -168,8 +168,13 @@ fn progress_payload(session: &str, now: &Value) -> Value {
     payload
 }
 
+/// The end names the running turn's own slot, because that is what it clears.
+/// Under a tag of its own kind the phone, which takes only `omp-progress-`
+/// ones, ignored it and the finished turn stayed in the shade for 15 minutes.
 fn end_payload(session: &str) -> Value {
-    push_payload("", "", session, KIND_PROGRESS_END, None)
+    let mut payload = push_payload("", "", session, KIND_PROGRESS_END, None);
+    payload["tag"] = json!(tag(KIND_PROGRESS, session));
+    payload
 }
 
 #[cfg(test)]
@@ -196,6 +201,22 @@ mod tests {
         assert_eq!(progress_payload("/s.jsonl", &working(None))["body"], "bash");
         let idle = json!({"state": "thinking", "title": "t", "turnStartedAt": 1});
         assert_eq!(progress_payload("/s.jsonl", &idle)["body"], "Thinking");
+    }
+
+    /// The phone's half of this contract is checked over the same payloads by
+    /// `mobile/android/host-tests/notify-progress/run.py`.
+    #[test]
+    fn the_phone_is_sent_the_payloads_its_own_test_reads() {
+        let agreed: Value = serde_json::from_str(include_str!(
+            "../../../mobile/android/host-tests/notify-progress/payloads.json"
+        ))
+        .unwrap();
+        let session = agreed["running"]["sessionPath"].as_str().unwrap();
+
+        let mut running = progress_payload(session, &working(Some("Running the tests")));
+        running["at"] = agreed["running"]["at"].clone();
+        assert_eq!(running, agreed["running"]);
+        assert_eq!(end_payload(session), agreed["ended"]);
     }
 
     #[test]

@@ -66,7 +66,7 @@ pub(super) fn push_payload_with_actions(
         "body": body,
         "sessionPath": session_path,
         "kind": kind,
-        "tag": format!("omp-{kind}-{:x}", fnv1a(session_path)),
+        "tag": tag(kind, session_path),
     });
     if let Some(id) = req_id {
         payload["reqId"] = json!(id);
@@ -75,6 +75,12 @@ pub(super) fn push_payload_with_actions(
         payload["quickActions"] = qa;
     }
     payload
+}
+
+/// The notification slot a payload takes: a later one of the same kind for the
+/// same chat replaces the earlier.
+pub(super) fn tag(kind: &str, session_path: &str) -> String {
+    format!("omp-{kind}-{:x}", fnv1a(session_path))
 }
 
 /// FNV-1a hash of a string — a stable, dependency-free fingerprint used to
