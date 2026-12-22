@@ -14,7 +14,7 @@ export const RULES = {
   on: "Only the reader reaching the end, a tap on Down or their own send turns following on.",
   off: "Only the reader leaving the end, a fold they tap, a jump or a send turns following off; and leaving always works.",
   open: "A chat appears already in its place, the end or where the reader left it, and does not move by itself after that.",
-  once: "At most one position write between two painted frames.",
+  once: "The position has one owner: no write takes back another before the frame is painted.",
   resize: "The keyboard moves the text with it and puts it back; turning the phone keeps the text being read on screen.",
   latest: "A tap on Down arrives at the end within a second and stays there.",
   blank: "There is always text on the screen.",
@@ -187,7 +187,9 @@ export function judge(frames) {
     // ---- Who wrote -----------------------------------------------------------
     // Less than half a pixel is the browser rounding what it was given.
     const writes = c.writes.filter(([a, b]) => Math.abs(a - b) >= 0.5);
-    if (writes.length > 1) report("once", c, writes.length, `${writes.length} writes in one frame: ${writes.map(([a, b]) => `${a} > ${b}`).join(", ")}`, i);
+    // Two writes can be one owner's: to find out what a tap hit the browser lays the page out between frames, and what had
+    // changed by then is put right there. Nobody sees the first of them.
+    if (writes.length > 1 && Math.abs(writes.reduce((sum, [a, b]) => sum + b - a, 0)) <= STILL_PX) report("once", c, writes.length, `${writes.length} writes in one frame: ${writes.map(([a, b]) => `${a} > ${b}`).join(", ")}`, i);
 
     // ---- The touch -----------------------------------------------------------
     if (gesture) gesture.scrolled += c.reader;

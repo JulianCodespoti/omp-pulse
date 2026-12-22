@@ -703,11 +703,18 @@ function loop(now) {
     while (queue.length && queue[0].at <= at && queue[0].inFrame) perform(queue.shift());
     channel.port2.postMessage(null);
     if (watched) {
-      // Resize observers run after layout, in the order they were made. The newest one
-      // therefore sees what the app's have corrected, which is what is about to be painted.
-      // Reading in a task after the frame instead also saw changes that arrived in between.
-      const last = new ResizeObserver(() => { last.disconnect(); sample(now); });
-      last.observe(watched);
+      // Resize observers run after layout, in the order they were made, and then once more for whatever has changed size further
+      // down the page meanwhile. The newest one, on a row, has the last word in that second round: what it sees is painted.
+      // In the first round it watches the content and not the scroller, whose being there would get the content a second round.
+      const content = watched.firstElementChild;
+      const row = [...content.children].find((child) => child.offsetWidth > 0);
+      const last = new ResizeObserver(() => {
+        if (!row?.isConnected || last.second) { last.disconnect(); sample(now); return; }
+        last.second = true;
+        last.unobserve(content);
+        last.observe(row);
+      });
+      last.observe(content);
     }
   }
   requestAnimationFrame(loop);
