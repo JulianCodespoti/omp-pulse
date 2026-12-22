@@ -71,6 +71,16 @@ export function scheduleFor(seed) {
   }
   const length = Math.min(4200, at + 300);
 
+  // Where the finger is put, exactly. From these seeds on: the ones before were found with every tap in the middle of its
+  // button and no other finger on the glass, and are to stay what they were.
+  if (seed >= 16_000) {
+    const aim = rng(seed ^ 0x5bd1e995);
+    for (const g of finger) {
+      if ((g.do === "tapFold" || g.do === "latest") && aim() < 0.6) g.beside = (aim() < 0.5 ? -1 : 1) * Math.ceil(aim() * 9);
+      else if ((g.do === "rest" || g.do === "tap" || g.do === "drag") && aim() < 0.15) g.thumb = true;
+    }
+  }
+
   // The app: anything, at any moment, including while a finger is down or the view is still coasting.
   const app = [];
   const size = () => of(1, -1, 1) * of(int(1, 12), int(20, 90), int(90, 420), int(400, 1500));

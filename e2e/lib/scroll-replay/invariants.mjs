@@ -9,7 +9,7 @@ export const RULES = {
   still: "While the reader is away from the end, the text they are reading moves only with their finger or its momentum.",
   finger: "With a finger on the transcript, nothing moves it but that finger.",
   asked: "What the reader asked to see (a fold they tapped, a row they jumped to, the message they sent) comes into place in one movement and stays until they touch the chat.",
-  tap: "A tap acts on what was under the finger.",
+  tap: "A tap acts on what was under the finger, or right beside it.",
   end: "While following, text is in sight within a quarter of a second of being written, the view ends at the very end, and it never goes back.",
   on: "Only the reader reaching the end, a tap on Down or their own send turns following on.",
   off: "Only the reader leaving the end, a fold they tap, a jump or a send turns following off; and leaving always works.",
@@ -152,10 +152,17 @@ export function judge(frames) {
       latest = null;
     }
     for (const note of c.notes) {
-      const [, on] = /^the finger lands on (.+)/.exec(note) ?? [];
-      if (on) landed = on;
+      const [, how, on] = /^the finger lands (on|beside) (.+)/.exec(note) ?? [];
+      if (on) landed = { how, on: on.split(" or ").map((what) => what.replace("fold ", "")), at: p };
       const [, toggled] = /^fold (\S+) toggles/.exec(note) ?? [];
-      if (toggled && !landed.split(" or ").includes(`fold ${toggled}`)) report("tap", c, 0, `the finger was on ${landed} and fold ${toggled} moved`, i);
+      if (toggled && !landed.on.includes(toggled)) report("tap", c, 0, `the finger was ${landed.how} ${landed.on.join(" or ")} and fold ${toggled} moved`, i);
+      const [, given] = /^the browser gives the tap to (?:no )?fold ?(\S*)/.exec(note) ?? [];
+      if (given !== undefined && landed) {
+        // The one the finger was on, wherever it is now. Beside one, the browser's choice, as long as that has not moved.
+        const there = given && landed.on.includes(given) && Math.abs((byId(landed.at?.blocks ?? [], given)?.[1] ?? NaN) - (byId(p?.blocks ?? [], given)?.[1] ?? NaN)) <= 1;
+        const meant = landed.how === "on" && landed.on[0] !== "the text" ? landed.on[0] : there ? given : null;
+        if (meant && byId(p?.blocks ?? [], meant) && !c.notes.includes(`fold ${meant} toggles`)) report("tap", c, 0, `the finger was ${landed.how} fold ${meant}, and the tap did nothing`, i);
+      }
       const [, kind, id] = /^(?:(?:the reader (sends) a message)|(?:(jump) to row \S+)) (\S+)/.exec(note)?.filter((x, n) => n === 0 || x) ?? [];
       if (toggled || id) asked = { kind: toggled ? "fold" : kind === "sends" ? "sent" : "row", id: toggled ?? id, at: now };
       if (toggled || id) latest = null;

@@ -90,13 +90,28 @@ function byHand(tab, act) {
   return (tab.hand = tab.hand.then(act, act));
 }
 
+const point = (id, x, y) => ({ x, y, id, radiusX: 8, radiusY: 8, force: 1 });
+
 /** Down until the screen it is on goes away. */
 function touch(tab, type, x, y) {
   if (type === "touchStart") tab.finger = true;
   else if (!tab.finger) return Promise.resolve();
   else if (type !== "touchMove") tab.finger = false;
+  const points = type === "touchEnd" || type === "touchCancel" ? [] : [...(tab.thumb ? [tab.thumb] : []), point(1, x, y)];
   // Not awaited by a moving finger: a real one does not wait for a busy page either.
-  return tab.cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" || type === "touchCancel" ? [] : [{ x, y, id: 1, radiusX: 8, radiusY: 8, force: 1 }] }).catch(() => {});
+  return tab.cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points }).catch(() => {});
+}
+
+/**
+ * With another finger lying beside the transcript. DevTools can only lift all of them, but the page hears of one at a time: the
+ * finger on the text first, with the thumb still down.
+ */
+async function withThumb(tab, act) {
+  const spot = await tab.page.evaluate(() => window.replay.beside());
+  tab.thumb = point(2, spot.x, spot.y);
+  await tab.cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [tab.thumb] }).catch(() => {});
+  await act();
+  tab.thumb = null;
 }
 
 /** Moves a finger that is already down from `y` by `dy` over `ms`. */
@@ -117,10 +132,11 @@ async function tap(tab, x, y) {
   await touch(tab, "touchEnd");
 }
 
-async function gesture(tab, g) {
+async function gesture(tab, { thumb, ...g }) {
+  if (thumb) return withThumb(tab, () => gesture(tab, g));
   const x = 190;
   if (g.do === "tapFold" || g.do === "latest") {
-    const spot = await tab.page.evaluate((what) => window.replay.find(what), g.do === "latest" ? "latest" : g.which);
+    const spot = await tab.page.evaluate(([what, beside]) => window.replay.find(what, beside), [g.do === "latest" ? "latest" : g.which, g.beside ?? 0]);
     if (spot) await tap(tab, spot.x, spot.y);
     return;
   }

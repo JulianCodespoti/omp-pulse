@@ -30,7 +30,7 @@ const up = (at, dy, ms = 300) => ({ at, do: "drag", y: 260, dy, ms, rest: 160 })
 const has = (text) => (frames) => frames.some((f) => f.notes.some((note) => note.includes(text)));
 /** `count` taps on one and the same fold, the first by someone who was (or was not) at the end. */
 const foldsTapped = (count, following) => (frames) => {
-  const taps = frames.flatMap((f, i) => (f.notes.some((note) => note.includes("lands on fold")) ? [frames[Math.max(0, i - 1)].follow] : []));
+  const taps = frames.flatMap((f, i) => (f.notes.some((note) => /lands (on|beside) fold/.test(note)) ? [frames[Math.max(0, i - 1)].follow] : []));
   const toggles = frames.flatMap((f) => f.notes.filter((note) => note.endsWith(" toggles")));
   return taps.length === count && taps[0] === following && toggles.length === count && new Set(toggles).size === 1;
 };
@@ -54,6 +54,12 @@ const REPORTED = [
     schedule: { open: { ...plain, seed: 3 }, finger: [{ at: 100, do: "tapFold", which: 0.9 }], app: [{ at: 160, do: "resize", where: "above", by: 120 }] } },
   { name: "a fold tapped a little above the end opens under the thumb", happened: foldsTapped(1, false),
     schedule: { open: { ...plain, seed: 1 }, finger: [up(100, 60), { at: 700, do: "tapFold", which: 0.9 }], app: [] } },
+  { name: "a tap that lands just beside a fold opens it", happened: foldsTapped(2, false),
+    schedule: { open: { ...plain, seed: 1 }, finger: [up(100, 380), { at: 700, do: "tapFold", which: 0.4, beside: 5 }, { at: 1500, do: "tapFold", which: 0.4, beside: -5 }], app: [] } },
+  { name: "a tap that lands just beside Down goes to the newest message", happened: has("Down is pressed"),
+    schedule: { open: { ...plain, seed: 21 }, finger: [up(100, 400), up(700, 400), { at: 1500, do: "latest", beside: -5 }], app: [{ at: 2800, do: "resize", where: "far", by: 60 }] } },
+  { name: "a finger that touches the chat while a thumb lies on the composer does not stop it following the reply", happened: (frames) => frames.some((f) => f.streaming && !f.finger && f.t > 1000),
+    schedule: { open: { ...plain, seed: 21, streaming: { ms: 2600, every: 30, chunk: 30 } }, finger: [{ at: 200, do: "rest", y: 400, ms: 200, thumb: true }], app: [] } },
   { name: "rows that arrive over a slow link are first seen at the newest message", happened: (frames) => frames.findIndex((f) => f.shown) > 10,
     schedule: { open: { ...plain, seed: 21, arrive: 1200 }, finger: [], app: [] } },
   { name: "pictures that load, and older pages that arrive, leave the newest message in view", happened: has("older rows above"),

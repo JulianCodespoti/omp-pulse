@@ -454,22 +454,25 @@ const seen = { width: 0, height: 0, area: 0 };
 const FINGER_PX = 16;
 window.addEventListener("touchstart", (event) => {
   // One on the composer or a button holds no text.
-  if (!watched?.contains(event.target)) return;
-  fingers = event.touches.length;
+  if (!watched?.contains(event.target)) return note("the finger lands beside the transcript");
+  const onText = (touches) => [...touches].filter(({ target }) => watched?.contains(target));
+  fingers = onText(event.touches).length;
   // What was painted there. The event's own target is what is there now: the page can have changed since, and not been put right yet.
-  const y = event.touches[0].clientY - watched.getBoundingClientRect().top;
+  const y = event.changedTouches[0].clientY - watched.getBoundingClientRect().top;
   const folds = (recording?.frames.at(-1)?.blocks ?? []).filter(([id, top, height]) => y >= top - FINGER_PX && y < top + height + FINGER_PX && watched.querySelector(`[data-fold="${id}"]`));
   // The browser gives a tap in the gap beside a button to the button.
   const [hit] = folds.filter(([, top, height]) => y >= top && y < top + height);
-  note(`the finger lands on ${(hit ? [hit] : folds).map(([id]) => `fold ${id}`).join(" or ") || "the text"}`);
+  note(`the finger lands ${hit || !folds.length ? "on" : "beside"} ${(hit ? [hit] : folds).map(([id]) => `fold ${id}`).join(" or ") || "the text"}`);
   // On the touched node itself: a row can be replaced under a finger, and its later events then never reach the window.
-  const up = (e) => { fingers = e.touches.length; };
+  const up = (e) => { fingers = onText(e.touches).length; };
   event.target.addEventListener("touchend", up, { once: true, passive: true });
   event.target.addEventListener("touchcancel", up, { once: true, passive: true });
 }, { capture: true, passive: true });
 
 window.addEventListener("click", (event) => {
   if (event.target.closest?.("[data-testid='jump-next']")) note("Down is pressed");
+  // Where the browser takes the tap to, before the app has heard of it.
+  if (event.isTrusted) note(`the browser gives the tap to ${event.target.closest?.("[data-fold]") ? `fold ${event.target.closest("[data-fold]").dataset.fold}` : "no fold"}`);
 }, { capture: true, passive: true });
 
 const round = (n) => Math.round(n * 100) / 100;
@@ -889,20 +892,24 @@ window.replay = {
     added.clear();
   },
   perform,
-  /** Where to put a finger on something, or null when it is not on screen. */
-  find(what) {
+  /**
+   * Where to put a finger on something, or null when it is not on screen. `beside` misses it by that many pixels: above it, or
+   * below. A finger is wider than the point it is reported at, so the browser gives it the button all the same.
+   */
+  find(what, beside = 0) {
     const box = watched?.getBoundingClientRect();
     if (!box) return null;
+    const miss = (r) => (beside < 0 ? r.top + beside : beside > 0 ? r.bottom + beside : r.top + r.height / 2);
     if (what === "latest") {
       const button = document.querySelector("[data-testid='jump-next']");
       if (!button || button.getAttribute("aria-hidden") !== "false") return null;
       const r = button.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      return { x: r.left + r.width / 2, y: miss(r) };
     }
     const folds = [...watched.querySelectorAll("[data-fold]")].map((b) => [b, b.getBoundingClientRect()]).filter(([, r]) => r.top > box.top + 80 && r.bottom < box.bottom - composerHeight() - 10);
     if (!folds.length) return null;
     const [button, r] = folds[Math.floor(what * folds.length) % folds.length];
-    return { x: r.left + 60, y: r.top + r.height / 2, id: button.dataset.fold };
+    return { x: r.left + 60, y: miss(r), id: button.dataset.fold };
   },
   /** The lowest point of the transcript a finger can be put on: above the composer. */
   reach: () => (watched?.clientHeight ?? 844) - composerHeight() - 20,
