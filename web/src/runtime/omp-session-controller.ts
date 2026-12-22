@@ -3196,7 +3196,7 @@ export class OmpSessionController {
    * what the abandoned turns said of the model, plan and context is forgotten
    * and taken from the tail as well.
    */
-  async reloadBranch(): Promise<boolean> {
+  async reloadBranch(keepsPlace = false): Promise<boolean> {
     const sessionPath = this.activeSession;
     if (!sessionPath) return false;
     const gen = this.generation;
@@ -3225,7 +3225,11 @@ export class OmpSessionController {
       // the new tail says what holds now.
       this.store.getState().setPlanMode(null);
       clearTimelineMarkers();
-      if (!this.takeTail(page)) this.takeTail(page, true);
+      if (!this.takeTail(page)) {
+        // A reader further up keeps the rows he is among, and what follows them is read.
+        if (keepsPlace && !this.atBottom) void this.catchUp("gap");
+        else this.takeTail(page, true);
+      }
       this.store.getState().setError(null);
       this.store.getState().setStaleHistory(null);
       if (resyncVersion === this.resyncVersion) this.resyncPending = false;
@@ -3616,7 +3620,7 @@ export class OmpSessionController {
     // The conversation went on from an earlier point (TUI `/tree`, phone "Go
     // here"). The rows it left are gone already; what they said of the model,
     // plan and context has to be read again.
-    if (joined && leaf !== null && held.abandoned.has(leaf)) void this.reloadBranch();
+    if (joined && leaf !== null && held.abandoned.has(leaf)) void this.reloadBranch(true);
     return joined;
   }
 

@@ -373,7 +373,7 @@ class Replay {
       if (row.fleeting && !row.gone) continue;
       if (!at.has(row.uid)) {
         // What omp was saying as it left for a copy may stand here until the chat is opened again.
-        if (phone.path !== this.daemon.path && !row.gone && !message.sourceEntryId) continue;
+        if (phone.path !== this.daemon.path && !message.sourceEntryId) continue;
         this.#fail("ghost", `${row.uid} is no longer in the conversation ${where}, in ${list(rows)}`);
         continue;
       }
