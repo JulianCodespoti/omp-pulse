@@ -240,6 +240,10 @@ try {
     }, { timeout: 500 }).then(() => true, () => false);
     if (away) break;
   }
+  // A little on into the older page that has just arrived. The line being read is still in the newest one, and with that alone
+  // there is too little above it to put it back where it was: it came up that much too high, and stayed there.
+  await page.waitForFunction((held) => document.querySelectorAll(".chat-scroll [data-entry-id]").length > held, { timeout: 5000 }, 25);
+  await page.mouse.wheel({ deltaY: -50 });
   await page.waitForSelector("[data-testid=jump-next][aria-hidden=false]", { timeout: 3000 });
   const readPlace = () => page.evaluate(async () => {
     const el = document.querySelector(".chat-scroll");
@@ -248,7 +252,8 @@ try {
     let last;
     for (let i = 0; i < 30; i++) {
       await new Promise(requestAnimationFrame);
-      const top = el.getBoundingClientRect().top;
+      // What is behind the header is on the page but not to be seen, and need not be there again for the reader to be back.
+      const top = Math.max(el.getBoundingClientRect().top, document.querySelector("header").getBoundingClientRect().bottom);
       const rows = Array.from(el.querySelectorAll("[data-entry-id]"));
       const row = rows.find(item => {
         const y = item.getBoundingClientRect().top;
@@ -256,7 +261,7 @@ try {
       }) ?? rows.find(item => item.getBoundingClientRect().bottom > top);
       if (!row) continue;
       // Prepending the rest of a folded run changes its first call, not its last.
-      const next = { id: row.dataset.readingId ?? row.dataset.entryId, offset: row.getBoundingClientRect().top - top };
+      const next = { id: row.dataset.readingId ?? row.dataset.entryId, offset: row.getBoundingClientRect().top - el.getBoundingClientRect().top };
       if (i >= 2 && last?.id === next.id && last.offset === next.offset) return next;
       last = next;
     }
