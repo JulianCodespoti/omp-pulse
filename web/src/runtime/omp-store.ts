@@ -242,8 +242,8 @@ export interface OmpSessionState {
   /** Sends whose answer was lost and that the computer, asked by id, says it never had. */
   neverArrived: ReadonlySet<string>;
   isOpening: boolean;
-  /** What is shown is the copy saved on this phone, and the computer has not answered for the chat yet. */
-  isSavedCopy: boolean;
+  /** No page of the chat's file has come from the computer yet: what is shown is the copy saved on this phone, or nothing. */
+  awaitsComputer: boolean;
   error: string | null;
   /** Bumped on every `beginSession` so reopening the same session over All Chats resets per-open UI state. */
   openGeneration: number;
@@ -329,7 +329,8 @@ export interface OmpSessionActions {
   setSendMode(mode: SendMode): void;
   patchActivity(path: string, now: OmpActivity | null, ingressSequence?: number): void;
   beginSession(path: string): void;
-  setOpening(isOpening: boolean, isSavedCopy?: boolean): void;
+  setOpening(isOpening: boolean): void;
+  setAwaitsComputer(awaitsComputer: boolean): void;
   /** The only way anything reaches the transcript. */
   apply(change: TranscriptChange): void;
   setAgentWorking(working: boolean, ingressSequence?: number): void;
@@ -379,6 +380,11 @@ function ownSessionRecord<T>(records: Record<string, T>, path: string): T | unde
 
 export function selectSessionAuthority(state: OmpStore, path: string): OmpSessionAuthority | null {
   return ownSessionRecord(state.sessionAuthorities, path) ?? null;
+}
+
+/** Whether the rows held need not reach the end of the chat's file as it is now. */
+export function selectIsStale({ awaitsComputer, transcript }: OmpStore): boolean {
+  return awaitsComputer || transcript.adrift || transcript.behind;
 }
 
 /** Live owner count. Null lets the chat fall back to the transcript. */
@@ -655,7 +661,7 @@ const EMPTY_SESSION: SessionScopedState = {
   queueHeardAt: 0,
   neverArrived: new Set(),
   isOpening: false,
-  isSavedCopy: false,
+  awaitsComputer: false,
   error: null,
   loadingEarlier: false,
   offline: false,
@@ -897,12 +903,13 @@ export function createOmpStore(): OmpStoreApi {
       return { ...(path === state.sessionPath ? { activity: now, agentWorking: now !== null } : {}), legacySessionTurns, sessions };
     }),
     beginSession: (sessionPath) => set((state) => ({
-      ...EMPTY_SESSION, sessionPath, openGeneration: state.openGeneration + 1, connection: "connecting", isOpening: true,
+      ...EMPTY_SESSION, sessionPath, openGeneration: state.openGeneration + 1, connection: "connecting", isOpening: true, awaitsComputer: true,
       // The daemon sends its word on the turn again only when it changes. What it said last still holds, and a
       // chat reopened mid-turn read as idle, without Stop, until something did.
       agentWorking: selectSessionAuthority(state, sessionPath)?.turn === "running",
     })),
-    setOpening: (isOpening, isSavedCopy = false) => set({ isOpening, isSavedCopy }),
+    setOpening: (isOpening) => set({ isOpening }),
+    setAwaitsComputer: (awaitsComputer) => set((state) => state.awaitsComputer === awaitsComputer ? state : { awaitsComputer }),
     apply: (change) => set((state) => {
       const transcript = applyChange(state.transcript, change);
       return transcript === state.transcript ? state : shownOf(transcript);

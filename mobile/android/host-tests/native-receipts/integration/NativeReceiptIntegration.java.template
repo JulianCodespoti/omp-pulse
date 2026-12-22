@@ -204,6 +204,8 @@ final class NativeOutbox {
                 else if(clause.equals("state='dispatching'")) { if(!"dispatching".equals(row.get("state"))) return false; }
                 else if(clause.equals("state NOT IN ('completed','forwarded','failed')")) { if(isTerminal(String.valueOf(row.get("state")))) return false; }
                 else if(clause.equals("edit_token IS NULL")) { if(row.get("edit_token")!=null) return false; }
+                else if(clause.equals("state IN ('completed','forwarded','failed')")) { if(!isTerminal(String.valueOf(row.get("state")))) return false; }
+                else if(clause.endsWith("_at<?")) { if(((Number)row.get(clause.substring(0,clause.length()-2))).longValue()>=Long.parseLong(args[index++])) return false; }
                 else throw new AssertionError("unsupported synthetic SQL predicate: "+clause);
             }
             return true;
@@ -213,6 +215,8 @@ final class NativeOutbox {
             if(failQuery) throw new IllegalStateException("synthetic SQLite read failure");
             List<Map<String,Object>> rows=new ArrayList<>();
             for(Map<String,Object> row:tables.get(table)) if(match(row,where,args)) rows.add(new LinkedHashMap<>(row));
+            if("namespace,origin,updated_at DESC".equals(order)) rows.sort(java.util.Comparator.comparing((Map<String,Object> row) -> String.valueOf(row.get("namespace"))+row.get("origin"))
+                    .thenComparing(row -> -((Number)row.get("updated_at")).longValue()));
             return new Cursor(rows,columns==null ? schema.get(table).toArray(new String[0]) : columns);
         }
         Cursor rawQuery(String sql,String[] args) {
@@ -808,8 +812,26 @@ final class NativeOutbox {
                     && restored.optJSONObject("entry").getString("text").equals(command(ID).getString("text")));
         }
     }
+    private static void settledLongAgo(String id,String code,long at) throws Exception {
+        insert(CONTEXT,ORIGIN,namespace,command(id),false,false,Long.MAX_VALUE);
+        List<Map<String,Object>> rows=DB.tables.get("commands"); Map<String,Object> row=rows.get(rows.size()-1);
+        JSONObject receipt=envelope(id,CANONICAL,"completed",at,at,false).optJSONObject("receipt"); if(code!=null) receipt.put("code",code);
+        row.put("state","completed"); row.put("receipt",receipt.toString()); row.put("updated_at",at);
+    }
+    private static List<String> storedIds() { List<String> ids=new ArrayList<>(); for(Map<String,Object> row:DB.tables.get("commands")) ids.add(String.valueOf(row.get("command_id"))); return ids; }
+    private static void settledRowsExpire() throws Exception {
+        reset(); long now=System.currentTimeMillis(), old=now-2*TERMINAL_TTL_MS;
+        settledLongAgo("answered",null,old); settledLongAgo("answered lately",null,now);
+        settledLongAgo("cut off","agent_interrupted",old); settledLongAgo("restarted","agent_accepted_outcome_untracked",old);
+        prune(CONTEXT);
+        check("a day on, only messages whose agent died before it answered are kept",storedIds().equals(Arrays.asList("answered lately","cut off","restarted")));
+        reset(); for(int i=0;i<MAX_ROWS+2;i++) settledLongAgo("cut off "+i,"agent_interrupted",old+i);
+        prune(CONTEXT);
+        check("they are bounded by the entry limit, the oldest going first",storedIds().size()==MAX_ROWS && storedIds().get(0).equals("cut off 2"));
+        check("what has gone is never taken in again",DB.tables.get("tombstones").size()==2);
+    }
     public static void main(String[] args) throws Exception {
-        routingAndStatus(); reservations(); transactionalEvidence(); authorityAndDelivery(); revisedDeliveryRaces(); terminalNotifications(); insertAndRemoval(); draftEditCustody(); migratedQueuesRemainEditable();
+        routingAndStatus(); reservations(); transactionalEvidence(); authorityAndDelivery(); revisedDeliveryRaces(); terminalNotifications(); insertAndRemoval(); draftEditCustody(); migratedQueuesRemainEditable(); settledRowsExpire();
         System.out.println("SUMMARY "+assertions+" source-bound integration checks passed");
         System.out.println("BOUNDARIES Java JSON/HTTP/persistence/executors/notification/attachment files are synthetic; Android SQLite, real transport, scheduling and device acceptance unrun");
     }

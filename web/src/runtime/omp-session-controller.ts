@@ -1,7 +1,7 @@
 import { readPairingToken } from "../platform/browser-storage";
 import { DaemonApi } from "./rpc-client";
 import { NotificationInbox, browserInboxStorage } from "./notification-inbox";
-import { commandBehind, heldQueueCounts, isPendingIntent, madeBetween } from "./browser-pending-presentation";
+import { heldQueueCounts, isPendingIntent, madeBetween, sentBehind } from "./browser-pending-presentation";
 import { capturePairingRecovery, clearPairingRecovery } from "./offline-queue";
 import { withLocalSendOwner } from "../domain/local-send-provenance";
 import { ReceiptValidationError, RECEIPT_BINDING_CAPABILITY, validateBoundReceiptResponse, retainedReceiptBinding } from "./command-receipt";
@@ -202,6 +202,7 @@ function markerFromEntry(entry: OmpEntry, thinking: string): SessionMarker | nul
 
 function collectMarkers(entries: readonly OmpEntry[]): SessionMarker[] {
   const out: SessionMarker[] = [];
+  const add = ({ id: entryId }: OmpEntry, marker: SessionMarker) => out.push({ ...marker, entryId });
   const transitions = new Map<SessionMarker["icon"], string>();
   let thinking = "";
   const shortName = (value: unknown): string => {
@@ -226,7 +227,7 @@ function collectMarkers(entries: readonly OmpEntry[]): SessionMarker[] {
       const transition = !m.detail && (m.icon === "model" || m.icon === "rename");
       if (transition && transitions.get(m.icon) === m.label) continue;
       if (transition) transitions.set(m.icon, m.label);
-      out.push(m);
+      add(entry, m);
       continue;
     }
     if (entry.type !== "custom_message") continue;
@@ -236,7 +237,7 @@ function collectMarkers(entries: readonly OmpEntry[]): SessionMarker[] {
     // 1,009 irc:incoming entries: details.from/id/message (+ optional replyTo).
     // Only the peer name belongs in the timeline, never the message body.
     if (entry.customType === "irc:incoming") {
-      out.push({ key: `marker:agent:${id}`, label: `${shortName(details.from) || "Agent"} messaged`, at, icon: "agent" });
+      add(entry, { key: `marker:agent:${id}`, label: `${shortName(details.from) || "Agent"} messaged`, at, icon: "agent" });
       continue;
     }
     // INVARIANT: custom messages are allowlisted. Todo nudges, TTSR/goal
@@ -268,7 +269,7 @@ function collectMarkers(entries: readonly OmpEntry[]): SessionMarker[] {
         : typeof job.exitCode === "number" && job.exitCode !== 0
         || !!status && /^(?:failed|error|cancelled|aborted|timed[- ]?out)/i.test(status)
         || exit !== undefined && Number(exit) !== 0;
-      out.push({
+      add(entry, {
         key: `marker:${launched ? "launch" : "job"}:${id}:${typeof rawJobId === "string" ? rawJobId : j}`,
         label: `Background job ${failed ? "failed" : "finished"}${name ? ` · ${name}` : ""}`,
         at, icon: "job", tone: failed ? "warn" : "muted",
@@ -2070,7 +2071,7 @@ export class OmpSessionController {
     if (cached.contextBoundary !== undefined) state.setContextBoundary(cached.contextBoundary);
     state.apply({ type: "page", page });
     this.addMarkers(cached.place?.markers ?? []);
-    state.setOpening(false, true);
+    state.setOpening(false);
     track("open.copy", { ms: Math.round(performance.now() - opening.startedAt), held: cached.messages.length, savedMs: Date.now() - cached.savedAt });
     opening.painted = true;
   }
@@ -2871,13 +2872,17 @@ export class OmpSessionController {
     const namespace = this.queueNamespace;
     const sessionPath = this.activeSession;
     const gen = this.generation;
-    const told = new Set(this.getSavedPrompts().flatMap(({ commandId, receipt }) =>
-      receipt && receipt.createdAt + this.clockShift <= this.queueAsOf ? [`local:${commandId}`] : []));
-    const command = commandBehind(this.store.getState().queuedMessages, this.transcript.waiting, itemId, told);
+    const { queuedMessages, apply } = this.store.getState();
+    const had = new Map<string, boolean>();
+    for (const { commandId, state, receipt } of this.getSavedPrompts()) {
+      if (state === "failed") had.set(`local:${commandId}`, false);
+      else if (receipt) had.set(`local:${commandId}`, receipt.createdAt + this.clockShift <= this.queueAsOf);
+    }
+    const sent = sentBehind(queuedMessages, this.transcript.waiting, itemId, had);
     const result = (await this.execRpc("remove_queued_message", { itemId, queue })) as JsonObject;
     const data = result.data as JsonObject | undefined;
     // The chip goes with omp's word of its queue. The bubble of a message sent from here nobody else takes away.
-    if ((data?.removed === true || data?.recoveryPending === true) && sessionPath && this.isCurrent(gen, sessionPath)) this.store.getState().apply({ type: "withdrawn", ...(command ? { id: command } : { texts: [message] }) });
+    if ((data?.removed === true || data?.recoveryPending === true) && sessionPath && this.isCurrent(gen, sessionPath)) apply({ type: "withdrawn", ...(sent ? { id: sent } : { texts: [message] }) });
     if (data?.recoveryPending === true && sessionPath) {
       if (restore) await this.recoverWithdrawnQueue(sessionPath, namespace);
       else await this.acknowledgeQueueRecovery(sessionPath, typeof data.recoveryId === "string" ? data.recoveryId : undefined, namespace);
@@ -3202,10 +3207,15 @@ export class OmpSessionController {
     if (!sessionPath) return false;
     const gen = this.generation;
     track("history", { read: "latest" });
+    const { heard } = this.transcript;
     try {
       const page = await this.fetchHistory(sessionPath, { limit: HISTORY_PAGE });
       if (!this.isCurrent(gen, sessionPath) || !shouldApply()) return false;
-      if (alone || this.transcript.below > 0 || !this.takeTail(page)) this.takeTail(page, true);
+      // Every line heard of by then was in the file. One that ends before it has got shorter: what was heard says nothing
+      // now, and the rows held would wait for ever for the rest.
+      const isShorter = (normalizeOffset(page.endOffset) ?? 0) < heard;
+      if (isShorter) this.store.getState().apply({ type: "adrift" });
+      if (alone || isShorter || this.transcript.below > 0 || !this.takeTail(page)) this.takeTail(page, true);
       this.store.getState().setError(null);
       this.recordSuccess();
       return true;
@@ -3285,9 +3295,13 @@ export class OmpSessionController {
       // The move may have left plan mode behind with the turns it abandoned;
       // the new tail says what holds now.
       this.store.getState().setPlanMode(null);
+      const markers = timelineMarkers(0);
       clearTimelineMarkers();
       // Where the reader is now: he can have started to scroll while the page was on its way.
       const isNewest = this.takeTail(page) || (!keepsPlace || this.staysWithNewest()) && this.takeTail(page, true);
+      // The page has brought its own. Those above it go with the rows they stand between.
+      const { lines, abandoned } = this.transcript, held = new Set(lines.map(({ id }) => id));
+      this.addMarkers(markers.filter(({ entryId }) => entryId !== undefined && held.has(entryId) && !abandoned.has(entryId)));
       this.store.getState().setError(null);
       this.store.getState().setStaleHistory(null);
       if (isNewest && resyncVersion === this.resyncVersion) this.resyncPending = false;
@@ -3687,6 +3701,7 @@ export class OmpSessionController {
     const { leaf } = this.transcript;
     const drawn = entriesToTranscript(entries);
     this.store.getState().apply({ type: "page", page: pageOf(entries, drawn, range), alone, clockShift: this.clockShift, ...this.waitingSends() });
+    if (!range.isNews) this.store.getState().setAwaitsComputer(false);
     const held = this.transcript;
     const known = entries.findLast((entry) => entry.id)?.id;
     const joined = alone || (known === undefined ? held.to >= range.to : held.lines.some((line) => line.id === known));

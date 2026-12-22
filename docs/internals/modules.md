@@ -110,7 +110,7 @@ Last verified: 2026-12-23
 | `server/http/prompt.rs` | 707 | The send path: opening and pre-warming sessions, then admitting a prompt and dispatching it to the writer that owns the session. |
 | `server/http/providers.rs` | 864 | Model-provider management for paired devices: list providers and sign in through `omp login`. |
 | `server/http/queue_recovery.rs` | 402 | Durable withdrawn drafts, replayed until the phone explicitly acknowledges them. |
-| `server/http/receipts.rs` | 751 | Command receipts: the receipt endpoints, prompt admission responses and the watcher that settles a prompt's receipt from its child's events. |
+| `server/http/receipts.rs` | 777 | Command receipts: the receipt endpoints, prompt admission responses and the watcher that settles a prompt's receipt from its child's events. |
 | `server/http/rpc.rs` | 1607 | Phone-callable omp RPCs: command/ownership gates, live settings and run controls, and file/managed-child branch and fork. |
 | `server/http/saved_image.rs` | 215 | `GET`/`POST /api/saved-image`: durable copies of remote images a conversation embeds. |
 | `server/http/search.rs` | 719 | `/api/search`: bounded, byte-addressable full-text search over session files. |
@@ -166,7 +166,7 @@ Last verified: 2026-12-23
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1477 | Shared types for the omp-pulse daemon. |
 
-Totals: 157 module files, 93168 lines (test-only files excluded).
+Totals: 157 module files, 93194 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

@@ -153,6 +153,21 @@ test('overlapping maintenance expires once and repeated ineligible pass writes n
  assert.equal(puts()-beforePuts,1);assert.equal(w.idb.calls.length,calls);assert.equal(f.snapshot(),stable);
 });
 
+for (const indexedDB of [false, true]) test('a message its agent died over outlives the day, up to the entry limit ' + (indexedDB ? 'IDB' : 'fallback'), async t => {
+ const { w, f } = await fixture(t, { indexedDB });
+ const settle = async (id, code) => {
+  await f.seed(id); w.now++;
+  await f.queue.update(id, { state: 'completed', receipt: { commandId: id, sessionPath: '/synthetic/raw-alias', state: 'completed', code, createdAt: w.now, updatedAt: w.now } }, f.namespace);
+ };
+ await settle('answered'); for (let i = 0; i < 52; i++)await settle('cut-' + i, 'agent_interrupted');
+ w.now += 25 * 60 * 60 * 1000;
+ const kept = Array.from({ length: 50 }, (_, i) => 'cut-' + (i + 2)).sort(), stored = () => Array.from(f.raw(), row => row.commandId).sort();
+ await f.seed('next'); assert.deepEqual(Array.from(f.snapshot(), row => row.commandId).sort(), [...kept, 'next'].sort());
+ await f.rehydrate(); assert.deepEqual(stored(), [...kept, 'next'].sort());
+ const entry = await f.queue.getQueued('cut-2', f.namespace); assert.equal(await f.queue.removeIntent(entry, f.namespace, () => true), true);
+ assert.ok(!stored().includes('cut-2'));
+});
+
 test('late preflight failure cannot roll expired uncertainty back to saved',async t=>{
  const {w,f,tick,settle}=await fixture(t);await f.seed();let reject;let sends=0;
  const drain=f.queue.flush(async()=>{sends++;return new Promise((_resolve,fail)=>{reject=fail})},{namespace:f.namespace,isTransient:()=>false});

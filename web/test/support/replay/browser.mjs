@@ -248,7 +248,7 @@ async function bundle() {
       resolveId: (id) => (id === "replay" ? "\0replay" : null),
       load: (id) => (id === "\0replay" ? `
         export { OmpSessionController } from ${src("runtime/omp-session-controller.ts")};
-        export { createOmpStore, selectSessionTurn } from ${src("runtime/omp-store.ts")};
+        export { createOmpStore, selectIsStale, selectSessionTurn } from ${src("runtime/omp-store.ts")};
         export { projectPendingIntents } from ${src("runtime/browser-pending-presentation.ts")};
         export { pendingIntentActions } from ${src("runtime/browser-pending-actions.ts")};
         export { writtenAt } from ${src("runtime/transcript-record.ts")};

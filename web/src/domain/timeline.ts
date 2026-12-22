@@ -58,6 +58,8 @@ export interface TimelineMarkerInput {
   /** Model markers: the thinking level in force from here, for the
    * `Switched to … · High` divider. */
   thinkingLevel?: string;
+  /** The line of the file it was made from. */
+  entryId?: string;
 }
 
 let _markers: TimelineMarkerInput[] = [];

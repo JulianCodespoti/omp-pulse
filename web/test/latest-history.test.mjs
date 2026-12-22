@@ -19,7 +19,7 @@ const bundle = await rolldown({
     resolveId: (id) => id === "history-fixture" ? "\0history-fixture" : null,
     load: (id) => id === "\0history-fixture" ? `
       export { OmpSessionController } from ${JSON.stringify(resolve(root, "web/src/runtime/omp-session-controller.ts"))};
-      export { createOmpStore } from ${JSON.stringify(resolve(root, "web/src/runtime/omp-store.ts"))};
+      export { createOmpStore, selectIsStale } from ${JSON.stringify(resolve(root, "web/src/runtime/omp-store.ts"))};
       export { pageOfTail, peekHotTail, tailOf } from ${JSON.stringify(resolve(root, "web/src/runtime/offline-cache.ts"))};
       export { clearTimelineMarkers, timelineMarkers } from ${JSON.stringify(resolve(root, "web/src/domain/timeline.ts"))};
       export { getOfflineQueueNamespace } from ${JSON.stringify(resolve(root, "web/src/runtime/offline-queue.ts"))};
@@ -31,7 +31,7 @@ const bundle = await rolldown({
 });
 await bundle.write({ file: resolve(directory, "controller.mjs"), format: "esm", codeSplitting: false });
 await bundle.close();
-const { OmpSessionController, clearTimelineMarkers, createOmpStore, getOfflineQueueNamespace, pageOfTail, peekHotTail, tailOf, timelineMarkers } = await import(pathToFileURL(resolve(directory, "controller.mjs")).href);
+const { OmpSessionController, clearTimelineMarkers, createOmpStore, getOfflineQueueNamespace, pageOfTail, peekHotTail, selectIsStale, tailOf, timelineMarkers } = await import(pathToFileURL(resolve(directory, "controller.mjs")).href);
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 const path = "/tmp/synthetic.jsonl";
 const entry = (n) => ({ type: "message", id: `u${n}`, parentId: n ? `u${n - 1}` : null, message: { role: "user", content: [{ type: "text", text: `u${n}` }] } });
@@ -121,6 +121,16 @@ test("an older page does not make the chat forget that newer rows follow", async
   assert.ok(f.store.getState().evictedBottom > 0, "scrolling down goes on to them");
   await f.controller.loadLater();
   assert.equal(f.store.getState().evictedBottom, 0, "until the file has no more");
+});
+
+test("a jump to the newest rows gets there in a file that has got shorter, and the chat goes on with it", async () => {
+  const f = fixture({ atBottom: false, last: 29 });
+  assert.ok(f.store.getState().evictedBottom > 0);
+  f.last = 10;
+  assert.equal(await f.controller.jumpToLatest(), true);
+  assert.equal(f.store.getState().evictedBottom, 0);
+  f.grow(1);
+  assert.deepEqual(ids(f.store), rows(9, 11));
 });
 
 test("an older page says nothing of where a rewritten file ends now", async () => {
@@ -534,6 +544,9 @@ for (const [what, messages, shown] of [["with rows shows them, and that they are
     assert.deepEqual(ids(store), shown);
     assert.equal(store.getState().staleHistory?.savedAt, shown.length > 0 ? 7 : undefined);
     assert.equal(store.getState().error === null, shown.length > 0, "a chat that shows nothing gives a reason");
+    assert.equal(selectIsStale(store.getState()), true, "and nothing is known of where it ends");
+    controller.takeTail({ entries: [], nextBefore: null, endOffset: 0 });
+    assert.equal(selectIsStale(store.getState()), false);
   });
 
 const sent = (id, text) => ({ id: `local:${id}`, role: "user", text, parts: [{ kind: "text", text }], createdAt: new Date(1_000) });
@@ -598,6 +611,22 @@ for (const removed of [true, false])
     controller.execRpc = async () => ({ data: { removed, text: "Wait" } });
     await controller.removeQueuedMessage("followUp", "Wait", "item");
     assert.equal(store.getState().transcript.waiting.length, removed ? 0 : 1);
+  });
+
+for (const [which, prompts, chips, itemId, left] of [
+  ["the first", [], ["one", "two"], "one", "local:b"],
+  ["the second", [], ["one", "two"], "two", "local:a"],
+  ["the only one, beside one that was never sent,", [{ commandId: "a", state: "failed" }, { commandId: "b", state: "received", receipt: { createdAt: 1_000 } }], ["one"], "one", "local:a"],
+])
+  test(`Remove on ${which} of equal messages in omp's queue takes that one out of the chat`, async () => {
+    const { store, controller } = fixture();
+    Object.assign(controller, {
+      queueNamespace: getOfflineQueueNamespace(), noteLocalActivity: () => {}, getSavedPrompts: () => prompts, execRpc: async () => ({ data: { removed: true, text: "Go on" } }),
+    });
+    for (const id of ["a", "b"]) store.getState().apply({ type: "sent", message: sent(id, "Go on"), waits: true });
+    controller.handleFrame({ type: "event", at: 2_000, event: { type: "queue_update", steering: [], followUp: chips.map(() => "Go on"), followUpIds: chips } }, 1, path);
+    await controller.removeQueuedMessage("followUp", "Go on", itemId);
+    assert.deepEqual(store.getState().transcript.waiting.map((message) => message.id), [left]);
   });
 
 test("Remove on a command omp has written out takes that one out of the chat, not one omp got since", async () => {
@@ -697,6 +726,21 @@ test("a chat opened on its saved copy has the lines between its messages", (t) =
   again.store.getState().beginSession(path);
   again.controller.paintCachedTail({ startedAt: 0, painted: false }, copy);
   assert.deepEqual(timelineMarkers(0), [marker]);
+});
+
+test("a chat read again from its end keeps the notes that stand between the rows above, on the branch it went on from", async (t) => {
+  t.after(clearTimelineMarkers);
+  const f = fixture({ cap: 60, held: [2, 5], last: 5 });
+  const note = (id, parentId) => ({ type: "title_change", id, parentId, title: id, timestamp: 1 });
+  const follow = (id, parentId) => ({ ...entry(9), id, parentId });
+  const lines = [entry(2), note("kept", "u2"), follow("u3", "kept"), entry(4), note("left", "u4"), follow("u5", "left")];
+  f.controller.takeTail({ entries: lines, nextBefore: 20, endOffset: 80 }, true);
+  assert.deepEqual(timelineMarkers(0).map(({ entryId }) => entryId), ["kept", "left"]);
+  // The conversation went on from an earlier turn, and the page of its end starts below the first note.
+  f.answer = () => ({ entries: [...lines.slice(3), follow("u6", "u4")], nextBefore: 50, endOffset: 90 });
+  f.controller.seedQueuedMessages = async () => {};
+  assert.equal(await f.controller.reloadBranch(), true);
+  assert.deepEqual(timelineMarkers(0).map(({ entryId }) => entryId), ["kept"]);
 });
 
 test("a message that waited long for its turn stays when the newest page comes without its line yet", () => {

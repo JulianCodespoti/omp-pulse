@@ -47,7 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Taking a queued message back with Edit or Remove no longer looks like the end of the turn. **Stop** went, the reply froze until it was finished, and a question the agent was asking closed on the phone.
 - Replies appear once and in order, whatever the connection does. On a weak one they could show twice, out of order, or go missing until you reopened the chat.
 - A message you send while the agent is working waits above the message box until the agent takes it. It could disappear, or stand above a reply that was still being written.
-- A message that was waiting for the agent when the agent crashed, or when Pulse restarted, is no longer lost without a word. It stays above the message box as **Interrupted**, to edit or discard.
+- A message that was waiting for the agent when the agent crashed, or when Pulse restarted, is no longer lost without a word. It stays above the message box as **Interrupted** until you edit or discard it.
 - A message sent while a chat opens no longer stands below its own answer, and your messages no longer blink out when you return to a chat on a slow connection.
 - **Update** is not held back by a message your computer already has.
 - After a long absence the **Plan** chip shows what omp says, not what it was before you left.

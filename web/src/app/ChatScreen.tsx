@@ -103,7 +103,7 @@ import { TurnModel } from "./parts/TurnModel";
 import { scaledGap, transcriptGap, TURN_FOOTER_GAP } from "./parts/spacing";
 import { pendingQuickQuestion, type PendingAsk } from "./parts/run-summary";
 import { useRunningAgents } from "./chat/session-tracking";
-import { selectBackgroundWork, selectCanRetryInPlace, selectContextPercent, selectContextTokens, selectSessionAuthority, selectSessionCapability, selectSessionCost, selectSessionTurn } from "../runtime/omp-store";
+import { selectBackgroundWork, selectCanRetryInPlace, selectContextPercent, selectContextTokens, selectIsStale, selectSessionAuthority, selectSessionCapability, selectSessionCost, selectSessionTurn } from "../runtime/omp-store";
 import type { OmpStore, OmpStoreApi } from "../runtime/omp-store";
 import { writtenAt } from "../runtime/transcript-record";
 import { planToggleTarget, type PlanModeState } from "../runtime/plan-state";
@@ -696,7 +696,7 @@ export const ChatScreen = memo(function ChatScreen({
         unlistedRefreshKey: s.sessionPath && !listedSummary ? s.sessionsUpdatedAt : null,
         // A saved copy shorter than the screen is shown as it is. Reading further back at once kept it hidden for
         // 800 ms, and held up the computer's answer, which says what is new.
-        historyCursor: s.isSavedCopy ? null : s.historyCursor,
+        historyCursor: s.awaitsComputer && !s.staleHistory ? null : s.historyCursor,
         loadingEarlier: s.loadingEarlier,
         evictedBottomAfter: s.evictedBottomAfter,
         bottomDropped: s.evictedBottom > 0,
@@ -749,7 +749,7 @@ export const ChatScreen = memo(function ChatScreen({
   const fileWrittenAt = useStoreValue(store, (s) => outbox.length > 0 ? writtenAt(s.transcript) : 0);
   const busyElsewhere = useStoreValue(store, (s) => s.transcript.asked || s.transcript.live !== null || s.evictedBottom > 0);
   const hasEarlier = useStoreValue(store, (s) => s.historyCursor !== null);
-  const isStale = useStoreValue(store, (s) => s.isSavedCopy || s.transcript.adrift || s.transcript.behind);
+  const isStale = useStoreValue(store, selectIsStale);
   const savedCount = useStoreValue(store, (s) => s.transcript.saved.length);
   const neverArrived = useStoreValue(store, (s) => s.neverArrived);
   // The open conversation's listing row (`listedSummary` comes directly from

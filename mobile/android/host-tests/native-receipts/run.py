@@ -196,6 +196,7 @@ ANCHORS = [
     '    private static void assertStoreScope(',
     '    private static void assertCurrentScope(',
     '    private static boolean markIfCurrent(',
+    '    private static void prune(',
     '    private static boolean isTerminal(',
     '    private static void checkDeadline(',
     '    private static String origin(',
@@ -213,7 +214,7 @@ def run(output: Path, source_path: Path, mutations: bool) -> None:
     bridge_source = (ROOT / 'mobile/android/app/src/main/java/com/omppulse/app/NativeOutboxBridge.java').read_text()
     bridge_execute = block(bridge_source, '    private static Object execute(')
     segments['NativeOutboxBridge.execute'] = bridge_execute
-    constant_names = ['DATABASE','DATABASE_VERSION','MAX_ROWS','MAX_BYTES','HTTP_DEADLINE_MS','MAX_RESPONSE_BYTES','VERSION_CACHE_MS','FOLLOW_UP_CAP_MS','FOLLOW_UP_GIVE_UP_MS']
+    constant_names = ['DATABASE','DATABASE_VERSION','MAX_ROWS','MAX_BYTES','TERMINAL_TTL_MS','TOMBSTONE_TTL_MS','HTTP_DEADLINE_MS','MAX_RESPONSE_BYTES','VERSION_CACHE_MS','FOLLOW_UP_CAP_MS','FOLLOW_UP_GIVE_UP_MS']
     constants = []
     for name in constant_names:
         found = re.findall(r'^    private static final (?:String|int|long) ' + name + r' = .*?;$', source, re.M)
