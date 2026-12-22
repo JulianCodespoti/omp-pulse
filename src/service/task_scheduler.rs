@@ -11,7 +11,7 @@ use std::iter::repeat_n;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{Definition, Installed, Manager, Registered, Run, pairs, xml_escape};
+use super::{Definition, Installed, Manager, Registered, Run, pairs, supervisor, xml_escape};
 
 const TASK: &str = "OmpPulse";
 /// How long Windows gets to end the task.
@@ -86,15 +86,14 @@ impl Manager for TaskScheduler<'_> {
             .split_once("<Arguments>")
             .and_then(|(_, rest)| rest.split_once("</Arguments>"))
             .map_or("", |(arguments, _)| arguments);
-        let argv: Vec<String> = std::iter::once(TASK.to_string())
-            .chain(split_arguments(&xml_unescape(arguments)))
-            .collect();
-        // It is printed in the console's code page, which has no room for some
-        // letters. A value that lost one must not be written back.
-        let env: Vec<(String, String)> = pairs(&variables(&argv))
-            .into_iter()
-            .filter(|(_, value)| !value.contains(char::REPLACEMENT_CHARACTER))
-            .collect();
+        let words = split_arguments(&xml_unescape(arguments));
+        let argv: Vec<String> = supervisor::arguments(
+            std::iter::once(TASK.into()).chain(words.into_iter().map(OsString::from)),
+        )
+        .into_iter()
+        .map(|word| word.to_string_lossy().into_owned())
+        .collect();
+        let env = pairs(&variables(&argv));
         // They all come from an install: a task has no place to add one by hand.
         let taken: Vec<String> = env.iter().map(|(name, _)| name.clone()).collect();
         let listed = env.clone();
@@ -177,7 +176,10 @@ fn task_xml(user: &str, exe: &Path, definition: &Definition) -> String {
     for (name, value) in definition.by_hand.iter().chain(&definition.carried) {
         arguments.extend(["--env".to_string(), format!("{name}={value}")]);
     }
-    let arguments: Vec<String> = arguments.iter().map(|word| quote_argument(word)).collect();
+    let arguments: Vec<String> = arguments
+        .iter()
+        .map(|word| quote_argument(&escaped(word)))
+        .collect();
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -224,6 +226,39 @@ fn task_xml(user: &str, exe: &Path, definition: &Definition) -> String {
         command = xml_escape(&exe.to_string_lossy()),
         arguments = xml_escape(&arguments.join(" ")),
     )
+}
+
+/// A word of the task's command line in ASCII, with `%` and two digits for each
+/// byte of any other letter. `schtasks` prints a task in the console's code
+/// page, where `ü` is a byte of its own and `日` is a `?`. A state folder under
+/// such a user name came back as another folder, and setup then refused to touch
+/// a service that seemed to keep its pairings elsewhere.
+fn escaped(word: &str) -> String {
+    let mut out = String::with_capacity(word.len());
+    for byte in word.bytes() {
+        if byte.is_ascii() && byte != b'%' {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// The reverse of [`escaped`].
+pub(super) fn unescaped(word: &str) -> String {
+    let mut bytes = Vec::with_capacity(word.len());
+    let mut rest = word.as_bytes();
+    while let Some((&first, tail)) = rest.split_first() {
+        let code = tail
+            .get(..2)
+            .filter(|_| first == b'%')
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .and_then(|digits| u8::from_str_radix(digits, 16).ok());
+        bytes.push(code.unwrap_or(first));
+        rest = if code.is_some() { &tail[2..] } else { tail };
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// The values of `--env` on a supervisor's command line.

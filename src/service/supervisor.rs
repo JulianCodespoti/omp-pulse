@@ -11,8 +11,25 @@
 //! ending the task ends this process only, so a job object takes the daemon and
 //! its omp processes along.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::path::Path;
+
+use super::task_scheduler::unescaped;
+
+/// The command line that the task gives this program, back from the ASCII it is
+/// registered in. Any other command line stays as it is.
+pub fn arguments(argv: impl Iterator<Item = OsString>) -> Vec<OsString> {
+    let mut argv: Vec<OsString> = argv.collect();
+    if matches!(argv.get(1..3), Some([service, run]) if service == "service" && run == "run") {
+        for word in &mut argv[3..] {
+            if let Some(text) = word.to_str().map(unescaped) {
+                *word = text.into();
+            }
+        }
+    }
+    argv
+}
 
 /// The daemon's log. Its folder used to be named in every message and stay
 /// empty, because a task's output goes nowhere.

@@ -1,9 +1,11 @@
 use std::cell::{Cell, RefCell};
 
+use clap::Parser as _;
+
 use super::super::Reply;
 use super::super::tests::vars;
 use super::*;
-use crate::cli::ServeArgs;
+use crate::cli::{Cli, Command, ServeArgs, ServiceArgs, ServiceCommand};
 use crate::paths::testenv::scratch;
 
 const USER: &str = "S-1-5-21-1-2-3-1001";
@@ -13,7 +15,7 @@ fn definition() -> Definition {
         serve: ServeArgs {
             bind: Some("127.0.0.1".into()),
             port: Some(7682),
-            state_dir: Some(r"C:\Users\A & B\AppData\Roaming\omp-pulse\".into()),
+            state_dir: Some(r"C:\Users\Jü 日本 & B\100%\omp-pulse\".into()),
             ..Default::default()
         },
         carried: vars(&[("OMP_PROFILE", ""), ("PI_CONFIG_DIR", "my work")]),
@@ -50,7 +52,15 @@ impl Fake {
             };
             match args {
                 ["/Query", .., "/XML"] => {
-                    reply.stdout = self.task.borrow().clone().unwrap_or_default();
+                    // The real one prints in the console's code page and puts
+                    // `?` for a letter that it doesn't have.
+                    let printed = |c: char| if c.is_ascii() { c } else { '?' };
+                    let task = self.task.borrow();
+                    reply.stdout = task
+                        .iter()
+                        .flat_map(|xml| xml.chars())
+                        .map(printed)
+                        .collect();
                 }
                 ["/Query", ..] => {
                     let result = if self.running.get() { "267009" } else { "0" };
@@ -143,6 +153,23 @@ fn a_task_is_read_back_as_it_was_written() {
     assert!(service.running);
     assert_eq!(service.definition, definition());
     assert_eq!(Some(service.state_dir), definition().serve.state_dir);
+
+    // The program that the task starts reads the same.
+    let xml = fake.task.borrow().clone().unwrap();
+    let (_, rest) = xml.split_once("<Arguments>").unwrap();
+    let (line, _) = rest.split_once("</Arguments>").unwrap();
+    let words = split_arguments(&xml_unescape(line)).into_iter();
+    let cli = Cli::parse_from(supervisor::arguments(
+        std::iter::once("omp-pulse".into()).chain(words.map(OsString::from)),
+    ));
+    let Some(Command::Service(ServiceArgs {
+        command: ServiceCommand::Run(args),
+    })) = cli.command
+    else {
+        panic!("{line}");
+    };
+    assert_eq!(args.serve, definition().serve);
+    assert_eq!(args.env, ["OMP_PROFILE=", "PI_CONFIG_DIR=my work"]);
 
     // The task that versions up to 0.4.1 registered.
     *fake.task.borrow_mut() = Some(

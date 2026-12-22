@@ -73,7 +73,12 @@ fn worker_threads_from(env: Option<&str>, cores: usize) -> usize {
 }
 
 fn main() {
+    #[cfg(not(windows))]
     let cli = Cli::parse();
+    #[cfg(windows)]
+    let cli = Cli::parse_from(omp_pulse::service::supervisor::arguments(
+        std::env::args_os(),
+    ));
     let without_runtime = match &cli.command {
         Some(Command::NativePublish) => Some(native_publish::run().map_err(str::to_owned)),
         Some(Command::Service(cli::ServiceArgs {
