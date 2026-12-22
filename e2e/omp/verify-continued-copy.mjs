@@ -245,6 +245,9 @@ if (hasLease) {
   check("a row another omp holds is not deleted", held.ok === false && existsSync(doomed) && existsSync(kept), JSON.stringify(held));
 }
 await holder4.stop();
+const renamed = await post("rpc", { sessionPath: doomed, command: "set_session_name", params: { name: "The old one" } });
+const called = async (file) => (await row(file)).title;
+check("the row is renamed, and the copy keeps its name", renamed.ok === true && await until("the new name", async () => (await called(doomed)) === "The old one", 10_000).catch(() => false) && (await called(kept)) !== "The old one", JSON.stringify(renamed));
 const whole = readFileSync(kept, "utf8");
 const deleted = await post("session/delete", { sessionPath: doomed });
 check("the row is deleted, and the copy left alone", deleted.ok === true && !existsSync(doomed) && existsSync(kept) && readFileSync(kept, "utf8").startsWith(whole), JSON.stringify(deleted));
@@ -272,8 +275,9 @@ check("so does one sent long after, from a phone that never followed", count(mov
 check("nothing was started where the chat used to be", !existsSync(traveller));
 
 // The phone leaves while the chat is being forked. The fork is another chat,
-// though its file names the same source as an older omp's copy does.
-const source = chat(6);
+// though its file names the same source as an older omp's copy does, and lies
+// beside it when the chat was made by omp.
+const source = (await post("new", { cwd: project })).sessionPath;
 const onSource = phone(source);
 await onSource.opened;
 await send(source, "Reply with exactly: peach").then(({ commandId }) => settled(source, commandId));
@@ -285,10 +289,8 @@ const answered = post("rpc", { sessionPath: source, command: "fork", params: {} 
 await sleep(60);
 leaving.abort();
 check("the phone left before the fork was done", await answered === false);
-// omp files a fork by its own rules, not always beside its source.
-const forks = () => readdirSync(SESSIONS, { recursive: true }).filter((name) => name.endsWith(".jsonl")).map((name) => join(SESSIONS, name))
-  .filter((file) => file !== source && header(file)?.parentSession === header(source).id);
-const fork = await until("the fork", () => forks()[0]);
+const beside = () => readdirSync(dirname(source)).filter((name) => name.endsWith(".jsonl")).map((name) => join(dirname(source), name));
+const fork = await until("the fork", () => beside().find((file) => file !== source && header(file)?.parentSession === header(source).id));
 await sleep(1_500);
 const sixth = await send(source, "Reply with exactly: cherry");
 await settled(source, sixth.commandId);
