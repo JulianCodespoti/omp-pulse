@@ -91,15 +91,18 @@ knew only what had been sent.
   server never ends, so neither did the turn that started it, and the phone was told
   nothing at all. The end of the turn is still told, whenever it comes. A desktop omp
   repeats the pause when it reconnects: that keeps a timer that is running and starts
-  none, so a restarted daemon does not buzz once per dev server. If the end itself was
-  lost with the connection, an owner that says it has nothing left to do
-  (`session_settled`, or an idle reconnect) counts as the end.
+  none, so a restarted daemon does not buzz once per dev server.
+- **An end that got lost** is told when the owner of a running or waiting turn says it
+  has nothing left to do (`session_settled`, or an idle reconnect). Should its own
+  events turn up after all, they are not told again. An event that the authority
+  record drops, because a page has just been shown a newer state, still counts here.
 - **Every question** is told. An agent can ask several at once and they are one
   interruption, so a question asked within 30 seconds of an alert about one that is
   still open is covered by it. An answer, wherever it was given, dismisses the
   question's notification in the inbox and with that on every phone, and a second
   later the next open question is alerted: as long as a chat has one, the phone shows
-  one. omp reports an answer as a `cancel` that names the question (`targetId`), or as
+  one. A question that somebody has read in the app is not alerted again, and covers no
+  other. omp reports an answer as a `cancel` that names the question (`targetId`), or as
   `extension_ui_response_ack` with phase `handoff` when it came from a phone. A run or
   a process that ends takes its questions with it and says nothing about them, so the
   open ones are read again at the end of each run.
@@ -113,11 +116,19 @@ knew only what had been sent.
   the inbox: the app lists it unread and no phone alerts for it. The idle time comes
   from `xprintidle` (X11) or `ioreg` (macOS). Where there is no telling (Wayland,
   Windows, a headless server, `OMP_PULSE_DESKTOP_PRESENCE=0`) nothing is held back.
+- **A daemon that stops** tells at once what it was holding back, and gives its pushes
+  two seconds to go out. Work in the background of a chat that Pulse hosts dies with
+  it, so that is told even to someone who knows that it was running. A turn that it
+  aborts was not stopped by the user, and is told by the next daemon
+  ([Interrupted turns](session-state.md#interrupted-turns)).
 - **A daemon that starts** dismisses the last one's questions. Its agents are gone, and
   a desktop omp asks its open ones again once it links up. Those alert again: the
-  one-tap answers of the old notification name an ID that no longer exists. When the
-  router falls behind and misses events, what rested on them is dropped and the open
-  questions are read again.
+  one-tap answers of the old notification name an ID that no longer exists. A finished
+  turn that the last one was still holding back when it was killed is told.
+- **A router that falls behind** misses events. What rested on them is dropped and the
+  open questions are read again. Ten seconds later, when what was left of the events
+  has been dealt with, the owners are asked how their runs stand, because the end of a
+  turn may have been among the lost.
 
 ## Catch-up is not a new alert
 

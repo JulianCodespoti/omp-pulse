@@ -121,6 +121,34 @@ async fn an_unread_notification_can_be_announced_again() {
     assert_quiet(&mut phone).await;
 }
 
+/// A question that was told again and then answered while a phone was away
+/// stayed on it for good: the phone knows it by its first id only.
+#[tokio::test]
+async fn a_phone_that_was_away_takes_down_what_it_knows_by_an_older_id() {
+    let inbox = Inbox::open(temp_path());
+    let before = inbox.cursor();
+    let mut id = id_of(&inbox.record(payload(1)).await.unwrap());
+    let first = id.clone();
+    let had_it = inbox.cursor();
+    for _ in 0..2 {
+        id = id_of(&inbox.announce(&id).await.unwrap().unwrap());
+    }
+    let settled = std::slice::from_ref(&id);
+    inbox
+        .acknowledge(&inbox.daemon_id(), settled, AckState::Dismissed)
+        .await
+        .unwrap();
+
+    let mut phone = inbox.subscribe(Mode::Inbox, Some(&had_it));
+    let gone = next(&mut phone).await;
+    assert_eq!((gone.event, id_of(&gone.data)), ("state", first));
+    assert_eq!(gone.data["dismissed"], true);
+    assert_quiet(&mut phone).await;
+    // One that never had it has nothing to take down.
+    let mut phone = inbox.subscribe(Mode::Inbox, Some(&before));
+    assert_quiet(&mut phone).await;
+}
+
 /// A turn that ended while its owner sat at the computer is listed, and no phone
 /// alerts for it: not at once, not when it reconnects, and not an older app
 /// that knows nothing of this. Then somebody has to be told after all.
@@ -161,6 +189,34 @@ async fn a_quiet_record_alerts_nobody_until_it_is_announced() {
         );
     }
     assert!(inbox.standing(&announced).latest);
+}
+
+/// Only what nobody has decided about is left for the next daemon to tell.
+#[tokio::test]
+async fn what_was_held_back_is_known_after_a_restart() {
+    let path = temp_path();
+    let inbox = Inbox::open(path.clone());
+    let mut ids = Vec::new();
+    for n in 0..4 {
+        ids.push(id_of(&inbox.record_quietly(payload(n)).await.unwrap()));
+    }
+    let [undecided, kept, told, read] = &ids[..] else {
+        unreachable!()
+    };
+    inbox.keep_quiet(kept).await.unwrap();
+    inbox.announce(told).await.unwrap();
+    inbox
+        .acknowledge(
+            &inbox.daemon_id(),
+            std::slice::from_ref(read),
+            AckState::Read,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        Inbox::open(path).held_back(),
+        std::slice::from_ref(undecided)
+    );
 }
 
 /// Unreadable state starts a new identity (so clients resynchronise silently)

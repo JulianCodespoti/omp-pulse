@@ -103,8 +103,10 @@ Every child also loads the helper extension `extensions/omp-pulse-child.ts`; see
 router records a session when the daemon's own child starts a turn and drops it when
 the authority record goes idle. At startup every turn still recorded, whose
 transcript tail does not show a closing reply for it, becomes interrupted (cause
-`restart`); a child that exits mid-turn does the same at once (cause `exited`). Each
-gets one `agent_end` notification. Listing rows, history pages and the socket bundle
+`restart`); a child that exits mid-turn does the same at once (cause `exited`). A
+daemon that stops aborts the turns of its agents, and leaves them recorded: an aborted
+reply counts as cut off at startup, as a turn that the user stopped has long been
+dropped. Each gets one `agent_end` notification. Listing rows, history pages and the socket bundle
 carry `interrupted: {startedAt, detectedAt, cause}` (hidden while a live owner runs a
 turn) until a new turn starts or `POST /api/interrupted/dismiss` clears it. The chat
 offers Continue; nothing is resent automatically.

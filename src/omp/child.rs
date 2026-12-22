@@ -723,6 +723,12 @@ impl ChildManager {
             .unwrap_or(false)
     }
 
+    /// Whether the agent has stopped, and work in the background may wake it.
+    pub fn awaits_work(&self, session_path: &str) -> bool {
+        self.child(session_path)
+            .is_some_and(|c| c.background_since.load(Ordering::SeqCst) != 0)
+    }
+
     /// Sessions whose daemon child is mid-turn. These are exactly the turns a
     /// daemon restart destroys (desktop-bridged and terminal turns run in
     /// their own processes and survive it), so the deploy script waits on

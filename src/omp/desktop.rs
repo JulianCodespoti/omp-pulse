@@ -273,6 +273,13 @@ pub fn is_streaming(session: &str) -> bool {
         || in_grace(&reg, session).is_some_and(|lost| lost.ended.streaming)
 }
 
+/// Whether the linked desktop has stopped, and work in the background may wake
+/// it.
+pub fn awaits_work(session: &str) -> bool {
+    let reg = registry();
+    current_link(&reg, session).is_some_and(|(_, link)| matches!(link.run, RunState::AwaitingWork))
+}
+
 /// True only when a known owner is idle; absence is not evidence of idle.
 pub(crate) fn is_idle(session: &str) -> bool {
     let reg = registry();

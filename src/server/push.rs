@@ -43,6 +43,8 @@ pub use inbox::{
     MAX_SESSION_PATH_BYTES, Mode, Standing, Subscription, TITLE_MAX_BYTES, clip,
 };
 
+pub use policy::Run;
+
 pub use alerts::{
     KIND_AGENT_END, KIND_CHILD_DIED, KIND_LINK_LOST, KIND_NEEDS_INPUT, KIND_PROMPT_FAILED,
     idle_time, session_title,
@@ -308,6 +310,8 @@ pub struct Push {
     alerts: Mutex<alerts::Alerts>,
     /// How long nobody has touched this computer.
     idle: alerts::Idle,
+    /// Held while that is being found out.
+    asking: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Push {
@@ -541,6 +545,7 @@ impl Push {
             inbox,
             alerts: Mutex::default(),
             idle,
+            asking: Arc::default(),
         });
         if migrated {
             let guard = push
@@ -960,6 +965,7 @@ impl Push {
             inbox: Inbox::open(dir.join(INBOX_FILE)),
             alerts: Mutex::default(),
             idle: Box::new(|| None),
+            asking: Arc::default(),
         })
     }
 }

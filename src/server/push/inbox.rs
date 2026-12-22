@@ -74,6 +74,13 @@ struct Record {
     /// Listed only. No phone has alerted for it, nor may one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     quiet: bool,
+    /// Quiet until it is decided whether to tell it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    held_back: bool,
+    /// Revisions it was alerted under before. A phone that was away since may
+    /// still show it under the id of one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier: Vec<u64>,
     payload: Value,
 }
 
@@ -352,8 +359,9 @@ impl Inbox {
         self.add(payload, false).await
     }
 
-    /// Record a notification that no phone alerts for: the app lists it, unread.
-    /// [`Inbox::announce`] makes an alert of it.
+    /// Record a notification that no phone alerts for yet: the app lists it,
+    /// unread. [`Inbox::announce`] makes an alert of it, and
+    /// [`Inbox::keep_quiet`] leaves it at that.
     pub async fn record_quietly(self: &Arc<Self>, payload: Value) -> Result<Value, String> {
         self.add(payload, true).await
     }
@@ -376,6 +384,8 @@ impl Inbox {
                     read: false,
                     dismissed: false,
                     quiet,
+                    held_back: quiet,
+                    earlier: Vec::new(),
                     payload,
                 };
                 let view = record.view(&next.daemon_id);
@@ -415,10 +425,14 @@ impl Inbox {
                 };
                 next.rev += 1;
                 let rev = next.rev;
+                if !record.quiet {
+                    record.earlier.push(record.created);
+                }
                 record.id = format!("{}-{rev}", next.daemon_id);
                 record.created = rev;
                 record.updated = rev;
                 record.quiet = false;
+                record.held_back = false;
                 let view = record.view(&next.daemon_id);
                 let event = Event {
                     rev,
@@ -431,6 +445,39 @@ impl Inbox {
             std::convert::identity,
         )
         .await
+    }
+
+    /// Nobody will be told of `id`, which was recorded quietly.
+    pub async fn keep_quiet(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let id = id.to_string();
+        self.commit(
+            move |next| {
+                let mut held_back = next.records.iter_mut().filter(|r| r.held_back);
+                let Some(record) = held_back.find(|r| r.id == id) else {
+                    return Ok(((), Vec::new()));
+                };
+                next.rev += 1;
+                record.held_back = false;
+                record.updated = next.rev;
+                let event = Event {
+                    rev: next.rev,
+                    kind: EventKind::State,
+                    id,
+                };
+                Ok(((), vec![event]))
+            },
+            std::convert::identity,
+        )
+        .await
+    }
+
+    /// The ids of what was recorded quietly and never decided: the daemon was
+    /// killed first.
+    pub fn held_back(&self) -> Vec<String> {
+        let state = self.lock();
+        let held_back = |r: &&Record| r.held_back && r.unread();
+        let records = state.records.iter().filter(held_back);
+        records.map(|r| r.id.clone()).collect()
     }
 
     /// The ids of the notifications of `kind` that nobody has read.
@@ -610,9 +657,24 @@ pub enum Mode {
 
 #[derive(Debug)]
 enum Item {
-    Snapshot { rev: u64, data: Value },
-    Notify { id: String, rev: u64 },
-    State { id: String, rev: u64 },
+    Snapshot {
+        rev: u64,
+        data: Value,
+    },
+    Notify {
+        id: String,
+        rev: u64,
+    },
+    State {
+        id: String,
+        rev: u64,
+    },
+    /// `id` is settled, and the client knows it as `known_as`.
+    Settled {
+        id: String,
+        known_as: String,
+        rev: u64,
+    },
 }
 
 /// What a resume owes a client, and the revision it is then current through.
@@ -638,8 +700,18 @@ fn backlog(state: &State, mode: Mode, from: Option<u64>) -> (VecDeque<Item>, u64
                     .filter_map(|r| {
                         let (id, rev) = (r.id.clone(), r.updated);
                         if r.created > from {
-                            // New to the client: alert only if still unread.
-                            r.alerts().then_some(Item::Notify { id, rev })
+                            // New to the client: alert only if still unread. But
+                            // it may show the same question from before.
+                            let known = r.earlier.iter().rfind(|rev| **rev <= from);
+                            if r.alerts() {
+                                Some(Item::Notify { id, rev })
+                            } else {
+                                known.map(|known| Item::Settled {
+                                    id,
+                                    known_as: format!("{}-{known}", state.daemon_id),
+                                    rev,
+                                })
+                            }
                         } else {
                             Some(Item::State { id, rev })
                         }
@@ -749,6 +821,16 @@ impl Subscription {
                 Some(Delivery {
                     id: self.event_id(rev),
                     event: "notify",
+                    data,
+                })
+            }
+            Item::Settled { id, known_as, rev } => {
+                self.delivered = self.delivered.max(rev);
+                let mut data = self.inbox.view_of(&id, false)?;
+                data["notificationId"] = json!(known_as);
+                Some(Delivery {
+                    id: self.event_id(rev),
+                    event: "state",
                     data,
                 })
             }

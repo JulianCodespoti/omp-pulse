@@ -227,7 +227,7 @@ async fn an_answered_question_is_taken_back_from_a_browser() {
 /// anything again. It still gets every alert.
 #[tokio::test]
 async fn an_iphone_is_sent_nothing_that_would_show_nothing() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     // Stands where the network would be, and sees who is called.
     let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -236,11 +236,10 @@ async fn an_iphone_is_sent_nothing_that_would_show_nothing() {
     let log = Arc::clone(&calls);
     tokio::spawn(async move {
         loop {
-            let (mut caller, _) = proxy.accept().await.unwrap();
-            let mut head = [0; 1024];
-            let length = caller.read(&mut head).await.unwrap();
-            let line = String::from_utf8_lossy(&head[..length]);
-            let line = line.lines().next().unwrap_or_default().to_owned();
+            let (caller, _) = proxy.accept().await.unwrap();
+            let mut caller = BufReader::new(caller);
+            let mut line = String::new();
+            caller.read_line(&mut line).await.unwrap();
             log.lock().unwrap().push(line);
             let _ = caller.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
         }

@@ -29,10 +29,14 @@ enum Op {
     /// New the first time, and said again after that.
     Ask(usize),
     Answer(usize),
+    /// Somebody who was told of it has read it, and has yet to answer.
+    Read(usize),
     /// A run is over, and of the open questions only these outlive it.
     RunOver([bool; QUESTIONS]),
     /// The router fell behind, and only these are still open.
     Lose([bool; QUESTIONS]),
+    /// The owner says how its run stands.
+    Stands(Run),
     Leave,
     /// A process that ran the chat before says at last that it has left.
     LeaveLate,
@@ -63,8 +67,11 @@ fn op() -> impl Strategy<Value = Op> {
         2 => Just(Op::Settle),
         6 => (0..QUESTIONS).prop_map(Op::Ask),
         4 => (0..QUESTIONS).prop_map(Op::Answer),
+        2 => (0..QUESTIONS).prop_map(Op::Read),
         1 => still_open().prop_map(Op::RunOver),
         1 => still_open().prop_map(Op::Lose),
+        1 => prop_oneof![Just(Run::On), Just(Run::Waiting), Just(Run::Over)]
+            .prop_map(Op::Stands),
         1 => Just(Op::Leave),
         1 => Just(Op::LeaveLate),
         1 => any::<bool>().prop_map(|desktop| Op::TakeOver { desktop }),
@@ -91,6 +98,7 @@ struct StopSeen {
 struct QuestionSeen {
     ticket: Ticket,
     open: bool,
+    read: bool,
     alerts: usize,
     silence: Option<Reason>,
     withdrawn: bool,
@@ -107,16 +115,19 @@ struct World {
     looks: Vec<(Instant, Ticket)>,
     /// Why the end of this run would not be told.
     cut: Option<Reason>,
+    running: bool,
     waiting: bool,
     end_told: bool,
+    /// The daemon is stopping.
+    closing: bool,
     stops: HashMap<Ticket, StopSeen>,
     /// By process and number: an id is never used twice.
     questions: BTreeMap<(i32, usize), QuestionSeen>,
     /// The question in the phone's shade, and until when it covers others.
     shade: Option<(Ticket, Instant)>,
-    /// Since when the same questions have been open with none in the shade.
-    /// Each has its own time to be answered on the computer, so one that comes
-    /// or goes starts this anew.
+    /// Since when the same questions have been open that nobody has read, with
+    /// none in the shade. Each has its own time to be answered on the computer,
+    /// so one that comes or goes starts this anew.
     unseen_since: Option<Instant>,
 }
 
@@ -132,8 +143,10 @@ impl World {
             slow: Duration::ZERO,
             looks: Vec::new(),
             cut: None,
+            running: false,
             waiting: false,
             end_told: false,
+            closing: false,
             stops: HashMap::new(),
             questions: BTreeMap::new(),
             shade: None,
@@ -156,43 +169,44 @@ impl World {
     fn act(&mut self, op: Op) {
         match op {
             Op::Start => {
-                self.goes_on(None);
+                self.cut = None;
+                self.end_told = false;
+                self.running = true;
                 self.waiting = false;
                 self.overtake_stops(|_| true);
                 self.report(Event::Started);
             }
             Op::Reply => {
-                self.goes_on(None);
+                self.cut = None;
                 self.report(replied("Done."));
             }
             Op::Fail => {
-                self.goes_on(Some(Reason::Failed));
+                self.cut = Some(Reason::Failed);
                 self.report(Event::Failed);
             }
             Op::Abort => {
-                self.goes_on(Some(Reason::Aborted));
+                self.cut = Some(Reason::Aborted);
                 self.report(aborted("one"));
             }
             Op::Wait { resumed } => {
-                self.end_told = false;
-                if !resumed && !self.waiting {
-                    self.stops(true, self.cut);
-                }
-                self.waiting = true;
+                self.waits(resumed);
                 self.report(Event::Waiting { resumed });
             }
             Op::End => {
                 let repeated = self.end_told.then_some(Reason::Repeated);
-                self.ends(repeated.or(self.cut));
+                self.ends(repeated.or(self.ending()));
                 self.end_told = false;
                 self.report(ended("one"));
             }
             Op::Settle => {
-                if self.waiting {
-                    self.ends(self.cut);
-                    self.end_told = true;
-                }
+                self.stands(Run::Over);
                 self.report(Event::Settled);
+            }
+            Op::Stands(run) => {
+                self.stands(run);
+                let runs = HashMap::from([(CHAT.to_owned(), run)]);
+                let effects = self.policy.runs_are(self.now, &runs);
+                self.absorb(effects);
             }
             Op::Ask(n) => {
                 let key = (self.pid(), n);
@@ -201,6 +215,7 @@ impl World {
                     QuestionSeen {
                         ticket: Ticket(self.policy.tickets + 1),
                         open: true,
+                        read: false,
                         alerts: 0,
                         silence: None,
                         withdrawn: false,
@@ -217,11 +232,22 @@ impl World {
                     self.report(closed(&n.to_string()));
                 }
             }
+            Op::Read(n) => {
+                let key = (self.pid(), n);
+                if let Some(question) = self.questions.get_mut(&key) {
+                    question.read = question.alerts > 0;
+                }
+            }
             Op::RunOver(open) => {
                 let open = self.close_all_but(open);
                 self.report(Event::StillOpen(open));
             }
             Op::Lose(open) => {
+                let mut stops = self.stops.values();
+                if stops.any(|stop| stop.waits && stop.outcome.is_none()) {
+                    self.running = true;
+                    self.waiting = false;
+                }
                 self.loses_track();
                 let open = self.close_all_but(open);
                 let open = HashMap::from([(CHAT.to_owned(), open)]);
@@ -233,6 +259,8 @@ impl World {
             }
             Op::Leave => {
                 self.loses_track();
+                self.running = false;
+                self.waiting = false;
                 self.close_all_but([false; QUESTIONS]);
                 self.report(Event::Left(Reason::SessionClosed));
                 self.owner = process(self.pid() + 1, self.on_desktop());
@@ -245,6 +273,8 @@ impl World {
             }
             Op::TakeOver { desktop } => {
                 self.loses_track();
+                self.running = false;
+                self.waiting = false;
                 self.close_all_but([false; QUESTIONS]);
                 self.owner = process(self.pid() + 1, desktop);
                 self.report(Event::Replied(None));
@@ -256,14 +286,66 @@ impl World {
         }
     }
 
-    fn goes_on(&mut self, cut: Option<Reason>) {
-        self.cut = cut;
+    /// The daemon stops, and what it runs itself goes with it.
+    fn close(&mut self) {
+        self.closing = true;
+        if self.waiting && !self.on_desktop() {
+            let mut stops = self.stops.values_mut();
+            match stops.find(|stop| stop.outcome.is_none()) {
+                Some(stop) => stop.expected = self.cut,
+                None => self.stops(true, self.cut),
+            }
+            self.waiting = false;
+            self.end_told = true;
+        }
+        let effects = self.policy.close(self.now);
+        self.absorb(effects);
+        self.check_nothing_is_late();
+    }
+
+    fn waits(&mut self, resumed: bool) {
         self.end_told = false;
+        self.running = false;
+        if std::mem::replace(&mut self.waiting, true) || resumed {
+            return;
+        }
+        self.stops(true, self.cut);
+        if self.closing && !self.on_desktop() && self.cut.is_none() {
+            self.waiting = false;
+            self.end_told = true;
+        }
+    }
+
+    fn stands(&mut self, run: Run) {
+        if !self.running && !self.waiting {
+            return;
+        }
+        match run {
+            Run::On => {
+                self.running = true;
+                self.waiting = false;
+            }
+            Run::Waiting => self.waits(false),
+            Run::Over => {
+                self.ends(self.ending());
+                self.end_told = true;
+            }
+        }
+    }
+
+    /// Why the end of the run is not told, if it is not.
+    fn ending(&self) -> Option<Reason> {
+        match self.cut {
+            Some(Reason::Aborted) if self.closing && !self.on_desktop() => {
+                Some(Reason::Interrupted)
+            }
+            cut => cut,
+        }
     }
 
     fn loses_track(&mut self) {
-        self.goes_on(None);
-        self.waiting = false;
+        self.cut = None;
+        self.end_told = false;
         self.overtake_stops(|stop| stop.waits);
     }
 
@@ -289,6 +371,7 @@ impl World {
 
     fn ends(&mut self, expected: Option<Reason>) {
         self.stops(false, expected);
+        self.running = false;
         self.waiting = false;
         self.cut = None;
         if let Some((_, covers_until)) = &mut self.shade {
@@ -315,11 +398,6 @@ impl World {
 
     fn report(&mut self, event: Event) {
         let effects = self.policy.observe(self.now, CHAT, &self.owner, event);
-        assert_eq!(
-            self.policy.tickets,
-            (self.stops.len() + self.questions.len()) as u64,
-            "a ticket for each stop and question, and no other"
-        );
         self.absorb(effects);
     }
 
@@ -359,11 +437,14 @@ impl World {
             assert!(!late, "an open question that nobody raises");
         }
         for stop in self.stops.values().filter(|stop| stop.outcome.is_none()) {
-            let patience = if stop.waits {
+            let patience = if self.closing {
+                Duration::ZERO
+            } else if stop.waits {
                 BACKGROUND_WAIT + SLOWEST_LOOK
             } else {
                 undisturbed
             };
+            assert!(!self.closing, "nobody will decide it any more");
             assert!(self.now - stop.since <= patience, "a stop left undecided");
         }
     }
@@ -374,8 +455,21 @@ impl World {
     }
 
     fn absorb(&mut self, effects: Vec<Effect>) {
+        assert_eq!(
+            self.policy.tickets,
+            (self.stops.len() + self.questions.len()) as u64,
+            "a ticket for each stop and question, and no other"
+        );
         for effect in effects {
             match effect {
+                Effect::Alert { ticket, .. }
+                    if self.question(ticket).is_some_and(|question| question.read) =>
+                {
+                    // The next one has its turn after another short pause.
+                    self.unseen_since = None;
+                    let effects = self.policy.already_read(self.now, ticket);
+                    self.absorb(effects);
+                }
                 Effect::Alert { ticket, .. } => self.alerted(ticket),
                 Effect::Silent { ticket, reason, .. } => self.silenced(ticket, reason),
                 Effect::Record { ticket, .. } => {
@@ -396,7 +490,9 @@ impl World {
             let question = self.question(ticket).unwrap();
             assert!(question.open, "answered, and still up");
         }
-        if self.shade.is_some() || !self.is_asking() {
+        let mut questions = self.questions.values();
+        let unseen = questions.any(|question| question.open && !question.read);
+        if self.shade.is_some() || !unseen {
             self.unseen_since = None;
         } else {
             self.unseen_since.get_or_insert(self.now);
@@ -412,11 +508,13 @@ impl World {
             assert!(!stop.overtaken, "no longer true");
             let waited = now - stop.since;
             if stop.waits {
-                assert!(waited >= BACKGROUND_WAIT && !is_asking);
+                assert!(self.closing || waited >= BACKGROUND_WAIT);
+                assert!(!is_asking || (self.closing && !stop.desktop));
             } else if !stop.desktop {
                 assert_eq!(waited, Duration::ZERO, "held back for no reason");
             }
-            if stop.desktop && idle.is_some_and(|idle| idle < AT_COMPUTER) {
+            let may_be_there = idle.is_some_and(|idle| idle < AT_COMPUTER);
+            if stop.desktop && may_be_there && !self.closing {
                 assert!(waited >= SECOND_LOOK, "someone may be there");
                 let used_since = self.touched > stop.since + SLOWEST_LOOK;
                 assert!(!used_since, "someone is there");
@@ -469,6 +567,8 @@ impl World {
             self.act(Op::Answer(key.1));
             self.pass(long);
         }
+        let mut questions = self.questions.values();
+        assert!(questions.all(|question| !question.open || question.read));
         self.act(Op::Leave);
         self.pass(long);
         assert!(self.policy.chats.is_empty(), "nothing is kept for good");
@@ -497,12 +597,19 @@ fn every_stop_and_question_ends_in_one_alert_or_one_reason() {
     if config.rng_seed == RngSeed::Random {
         config.rng_seed = RngSeed::Fixed(1);
     }
-    let history = (any::<bool>(), vec(op(), 0..80));
+    let last_ops = proptest::option::of(vec(op(), 0..10));
+    let history = (any::<bool>(), vec(op(), 0..80), last_ops);
     TestRunner::new(config)
-        .run(&history, |(desktop, ops)| {
+        .run(&history, |(desktop, ops, last_ops)| {
             let mut world = World::new(desktop);
             for op in ops {
                 world.act(op);
+            }
+            if let Some(ops) = last_ops {
+                world.close();
+                for op in ops {
+                    world.act(op);
+                }
             }
             world.finish();
             Ok(())
