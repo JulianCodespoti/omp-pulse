@@ -258,7 +258,8 @@ message that is still on its way while omp answers something else looks the same
 common, so the phone does not guess.
 
 `web/test/transcript-replay.test.mjs` checks these rules over whole conversations and bad
-links; see [testing.md](../contributing/testing.md#web-unit-tests).
+links; see [testing.md](../contributing/testing.md#web-unit-tests). What it is known to find
+still is listed at the top of `web/test/support/replay/replay.mjs`, by what a reader sees.
 
 ## The session listing
 

@@ -482,6 +482,10 @@ export class SimOmp {
     for (const row of this.rows) if (row.uid === this.#reply?.id || unwritten.has(row.uid)) row.gone = row.isCut = true;
     for (const { message } of this.#unwritten) if (message?.role === "toolResult") this.lost.add(message.toolCallId);
     this.leaf = this.lines.findLast(({ entry }) => entry.id && entry.type !== "model_usage")?.entry.id ?? null;
+    // Of a tree move only omp knew until it wrote on the new branch: the file still ends on the one before.
+    const branch = new Set();
+    for (let id = this.leaf; id; id = this.#byId.get(id)?.parentId) branch.add(id);
+    for (const row of this.rows) if (branch.has(row.uid)) row.gone = false;
     for (const { command } of [...this.waiting.splice(0), ...this.steering.splice(0), ...this.followUp.splice(0)]) this.#ends.set(command, "lost");
     this.#unwritten = this.#abandoned = [];
     this.#calls = [];

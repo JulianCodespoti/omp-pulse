@@ -6,6 +6,24 @@
 // writes the list. That is what makes a failure shrink. Any operation can be
 // taken out and the rest still means something, because each one acts on
 // whatever is there.
+//
+// Known open cases, by what the reader sees (`away`: the second argument of
+// `schedule` is true):
+//
+// - 830655, 851402, away 840810: after a gap in the connection a message he
+//   sent stands below replies that came after it, until the chat has read the
+//   file again. It starts to do that at once.
+// - 834424, 834671: an agent crashed before it had said a word, and somebody
+//   then ran a shell command at the computer. An empty "Thinking" row stays
+//   under that command until the next message or reply.
+//
+// And two that no schedule here can bring about, known from the code alone:
+//
+// - The computer's clock is set back. For as long as it was set back by, a new
+//   reply shows only once it is finished, not while it is written.
+// - With data saver on, a phone that fell behind can lack the beginning of the
+//   reply being written until the model writes on: `take_owed_live`
+//   (src/server/ws.rs) is asked only after a frame was sent.
 import { FakeWebSocket, clock, drained, freshPhone, network, prng } from "./browser.mjs";
 import { SimDaemon } from "./daemon.mjs";
 import { PROVIDERS, SimOmp, chip } from "./omp.mjs";
