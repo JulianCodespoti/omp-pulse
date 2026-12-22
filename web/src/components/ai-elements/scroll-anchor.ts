@@ -51,10 +51,14 @@ function rowOf(node: Element, content: Element): Element {
   return row;
 }
 
+function isMessage(row: Element): boolean {
+  return row.matches(MESSAGE) || row.querySelector(MESSAGE) !== null;
+}
+
 /** The nearest message from `row` on, itself included. */
 function message(row: Element | null, way: "nextElementSibling" | "previousElementSibling"): Element | null {
   let at = row;
-  while (at && !at.matches(MESSAGE) && !at.querySelector(MESSAGE)) at = at[way];
+  while (at && !isMessage(at)) at = at[way];
   return at;
 }
 
@@ -99,9 +103,12 @@ function firstBelow(children: HTMLCollection, y: number): number {
 }
 
 /**
- * The message at the line `y`, or the nearest one below it, or above it. What stands after the last message comes and goes
- * ("Working", a notice), and new text goes in before it and pushes it down. A row that has not been drawn is only taken when
- * nothing else is on the screen: its height is a guess, and the text next to it would move when that is put right.
+ * The message at the line `y`, or the nearest one below it, or above it. What stands between and after messages comes and goes:
+ * the date at the top of the page moves to the top of the page that arrives above it, "Working" is pushed down by new text.
+ *
+ * A row that has not been drawn is only taken when nothing else is on the screen: its height is a guess, and the text next to
+ * it would move when that is put right. Then it is the topmost, because rows grow downwards: with one further down held, a
+ * reader who went to the very top of a chat had its first message pushed up under the header as soon as it was drawn.
  */
 function rowAt(content: Element, y: number): Element | null {
   const { children } = content;
@@ -111,11 +118,11 @@ function rowAt(content: Element, y: number): Element | null {
   const search = (from: number, step: 1 | -1): Element | null => {
     for (let index = from; index >= 0 && index < children.length; index += step) {
       const row = children[index];
-      if (!inFlow(row) || !message(row, "nextElementSibling")) continue;
+      if (!isMessage(row) || !inFlow(row)) continue;
       const box = row.getBoundingClientRect();
       if (undrawn && (box.top >= bottom || box.bottom <= top)) return null;
       if (isDrawn(row)) return row;
-      undrawn ??= row;
+      if (!undrawn || step < 0) undrawn = row;
     }
     return null;
   };
@@ -143,6 +150,7 @@ function childAt(parent: Element, y: number): Element | null {
 /** The deepest block at the line `y`: the paragraph, not the reply it is in, whose earlier parts can still change height. */
 export function blockAt(content: Element, y: number): Element | null {
   let block = rowAt(content, y);
+  if (block && !isDrawn(block)) return block;
   // Which of its own content a box shows is up to its own scroll position.
   while (block && !scrollsItself(block)) {
     const child = childAt(block, y);

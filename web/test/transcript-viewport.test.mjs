@@ -21,7 +21,7 @@ const code = await bundleDomFixture(`
  function Row({row}){return h('div',{'data-testid':'chat-message','data-entry-id':row.live?undefined:row.id},row.parts.map((height,i)=>h('p',{key:i,'data-b':row.id+'.'+i,'data-h':height})))}
  function Chat({first}){const [state,set]=useState(first);change=set;
   return h(TranscriptViewportRoot,{streaming:state.streaming},h(TranscriptViewportContent,{scrollClassName:'chat-scroll'},
-   state.rows.map(row=>h('div',{key:row.key??row.id},h(Row,{row}))),
+   state.rows.map(row=>[state.date===row.id?h('div',{key:'date','data-h':40}):null,h('div',{key:row.key??row.id},h(Row,{row}))]),
    state.working?h('div',{key:'working','data-h':30}):null,h(Probe)))}
  window.fixture={act,viewport:()=>viewport,change:f=>act(async()=>change(f)),mount:first=>{const r=createRoot(document.getElementById('root'));r.render(h(Chat,{first}));return r}};
 `);
@@ -181,6 +181,23 @@ for (const [what, happens] of Object.entries(CHANGES)) {
     assert.equal(f.viewport().isFollowing(), false);
   });
 }
+
+test('a date at the reading line is not what stays: it moves to the top of the page that arrives', async t => {
+  const f = await open(t, { date: 'e5' });
+  await f.layout.scrollTo(780);
+  assert.equal(f.at('e5.0'), 260, 'the date is from 220 to 260, the reading line at 240');
+  await f.change(state => ({ date: 'e-5', rows: [...rows(-5, 0), ...state.rows] }));
+  await f.layout.frame();
+  assert.equal(f.at('e5.0'), 260);
+});
+
+test('an older page that arrives in the very frame the reader jumps to the top lands above them', async t => {
+  const f = await open(t);
+  f.scroller.scrollTop = 0;
+  await f.change(state => ({ rows: [...rows(-20, 0), ...state.rows] }));
+  await f.layout.frame();
+  assert.equal(f.at('e0.0'), 0);
+});
 
 test('inside a long reply it is the paragraph that stays, whatever loads above it in that reply', async t => {
   const f = await open(t, { rows: [...rows(0, 2), { id: 'e2', parts: Array(20).fill(100) }, ...rows(3, 8)] });

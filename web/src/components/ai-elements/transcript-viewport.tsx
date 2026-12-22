@@ -591,7 +591,7 @@ class ViewportEngine {
     if (by !== 0) this.readerMoved(by);
 
     // What the layout did, and where the view has to be for the anchor to be where it was.
-    const anchor = this.anchored(content, by !== 0);
+    const anchor = this.anchored(content);
     const rect = anchor?.node.getBoundingClientRect();
     const at = rect ? (rect.top - box.top) / scale : 0;
     let still = scrolled;
@@ -746,17 +746,16 @@ class ViewportEngine {
   }
 
   /** The anchor, on an element that is still there, or null when nothing that was on the screen is. */
-  private anchored(content: HTMLElement, moved: boolean): Anchor | null {
+  private anchored(content: HTMLElement): Anchor | null {
     const { anchor } = this;
     if (!anchor) return null;
     if (!anchor.node.isConnected && !this.refind(content, anchor)) {
       if (this.back) this.back.there = false;
       return (this.anchor = null);
     }
-    // A fling covers most of a screen in a slow frame. What changes then is beyond both, where rows come near enough to be
-    // drawn, so one that has only just left still tells.
-    if (moved && !anchor.asked && (anchor.offset >= 2 * this.height || anchor.offset + anchor.height <= -this.height)) this.anchor = null;
-    return this.anchor;
+    // However far the reader went since the last frame. The Home key goes all the way up, and the page that was waiting for that
+    // is there in the same frame: with nothing to measure it by, they were a whole page further back than they had asked.
+    return anchor;
   }
 
   /** The anchor again, after its element was thrown away. False when nothing that was near it is left. */
