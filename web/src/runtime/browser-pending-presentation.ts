@@ -103,6 +103,8 @@ interface ChatView {
   busy?: boolean;
   hasEarlier?: boolean;
   neverArrived?: ReadonlySet<string>;
+  /** The reader is further up, and the newest rows are not held. */
+  hasLater?: boolean;
   /** omp went on in a copy of this chat: what it took of these messages stands there, and never here. */
   movedOn?: boolean;
 }
@@ -126,7 +128,7 @@ interface ChatView {
  * first. A failed send never reached omp, so it never stands behind a chip. */
 export function projectPendingIntents(
   messages: UiMessage[], entries: readonly QueuedPrompt[], sessionPath: string | null, scope: string, controller: object,
-  { queued, clockShift = 0, waiting = NONE, busy = false, hasEarlier = true, neverArrived = NO_SENDS, movedOn = false }: ChatView = {},
+  { queued, clockShift = 0, waiting = NONE, busy = false, hasEarlier = true, hasLater = false, neverArrived = NO_SENDS, movedOn = false }: ChatView = {},
 ): { messages: UiMessage[]; pending: QueuedPrompt[]; localEntries: Map<UiMessage, QueuedPrompt> } {
   const localEntries = new Map<UiMessage, QueuedPrompt>();
   const scoped = scope && sessionPath ? entries.filter(entry => entry.sessionPath === sessionPath) : [];
@@ -148,6 +150,8 @@ export function projectPendingIntents(
     const { state, createdAt, receipt } = entry;
     const reached = state === "received" || state === "running" || state === "completed";
     if (movedOn) return reached || turnOutcome(entry) !== null;
+    // What omp has taken has its row, below the ones held.
+    if (hasLater && (state === "running" || state === "completed")) return true;
     return (reached || state === "accepted") && queueKnown && hasEarlier && first !== Infinity
       && (receipt ? receipt.createdAt + clockShift : createdAt) + CLOCK_SLACK_MS < first;
   };

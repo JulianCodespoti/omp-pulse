@@ -764,8 +764,8 @@ export const ChatScreen = memo(function ChatScreen({
   const summary = listedSummary ?? (ownRow?.path === sessionPath ? ownRow : null);
   const movedOn = summary?.continuedIn !== undefined;
   const pendingPresentation = useMemo(() => projectPendingIntents(messages, outbox, sessionPath, outboxScope, controller, {
-    queued: queuedMessages, clockShift, waiting: waitingSends, busy: busyElsewhere, hasEarlier, neverArrived, movedOn,
-  }), [messages, outbox, sessionPath, outboxScope, controller, queuedMessages, clockShift, waitingSends, busyElsewhere, hasEarlier, neverArrived, movedOn]);
+    queued: queuedMessages, clockShift, waiting: waitingSends, busy: busyElsewhere, hasEarlier, hasLater: bottomDropped, neverArrived, movedOn,
+  }), [messages, outbox, sessionPath, outboxScope, controller, queuedMessages, clockShift, waitingSends, busyElsewhere, hasEarlier, bottomDropped, neverArrived, movedOn]);
   const { messages: shownMessages, pending: pendingSends } = pendingPresentation;
 
   const chromeSlice = useStoreSlice(

@@ -430,8 +430,11 @@ class Replay {
     if (live && this.daemon.knows(omp.live.message)) fresh.set(omp.live.id, live);
     // A tool's result is a line of its own: past the end of the window it is not known yet.
     const unread = new Set(omp.lines.flatMap(({ entry }) => entry.message?.role === "toolResult" && !this.#isHeld(entry.id) ? entry.message.toolCallId : []));
+    // How a call went as omp left for a copy, the original's file never says.
+    const unsaid = this.phone.path !== this.daemon.path;
     const outline = (message, shown) => message.parts.map((part, index) => part.kind !== "tool" ? part.kind
-      : `${part.callId}:${unread.has(part.callId) && shown.parts[index]?.state === "running" ? "running" : part.state}`).join(" ");
+      : `${part.callId}:${unread.has(part.callId) && shown.parts[index]?.state === "running" ? "running"
+        : unsaid && part.state === "running" ? shown.parts[index]?.state : part.state}`).join(" ");
     for (const { message, row } of rows) {
       const want = row && fresh.get(row.uid);
       if (!want) continue;

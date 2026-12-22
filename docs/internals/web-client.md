@@ -211,14 +211,25 @@ file yet, then the reply being written, then the messages omp has not taken.
   turn's outcome when the turn ends there.
 - **The window sheds whole pages and never what is on the screen.** Scrolling back reads
   them again.
+- **A saved copy is shown as it is.** The chat opens on the rows this phone kept
+  (`isSavedCopy`), and nothing further back is asked for until the computer has answered.
+  `OpenReveal` would otherwise keep a copy shorter than the screen hidden while older pages
+  fill it.
 
 A message omp has not taken yet is in exactly one place
 (`projectPendingIntents` in `browser-pending-presentation.ts`): omp's own queue shows it when
 it holds it; the queue bar while a turn that answers something else runs; otherwise the
 transcript, as what the next reply answers. After a restart the outbox is all there is until
 the file has the message, and the bar shows it. A delivered message leaves the bar when its
-row arrives, or when it was sent before everything the chat still shows and omp's queue no
-longer holds it.
+row arrives, or when its row cannot be among those held: it was sent before everything the
+chat still shows and omp's queue no longer holds it, omp is at work on it while the reader
+is too far up for the newest rows to be held, or omp went on with it in a copy of the chat.
+
+One state is known to be wrong for a moment. When frames are lost in the middle of a turn,
+the news that omp took a message can be among them. The message then stands below the reply
+that answers it until the phone has read the file again, which it starts to do at once. A
+message that is still on its way while omp answers something else looks the same and is more
+common, so the phone does not guess.
 
 `web/test/transcript-replay.test.mjs` checks these rules over whole conversations and bad
 links; see [testing.md](../contributing/testing.md#web-unit-tests).

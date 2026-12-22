@@ -104,6 +104,15 @@ test('a message that went on in a copy of the chat no longer waits in the origin
   assert.equal(ids(true), 'a,f,g', 'what omp has not taken yet, and what never reached it, still stands here');
 });
 
+test('a message omp is at work on does not wait in the bar while its row is below the window', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const sent = [entry('a', 'accepted'), entry('b', 'running'), entry('c', 'uncertain')];
+  const ids = hasLater => Array.from(dom.window.fixture.projectPendingIntents(
+    [row('w', 'Something from an hour ago', NOW - 3_600_000)], sent, path, 'scope', {}, { hasLater }).pending, e => e.commandId).join(',');
+  assert.equal(ids(false), 'a,b,c');
+  assert.equal(ids(true), 'a,c');
+});
+
 test('a taken follow-up does not consume the only receipt for an unconfirmed send', t => {
   const dom = createDomFixture(code); t.after(() => dom.close());
   const sent = entry('own', 'running', { text: 'Continue' });

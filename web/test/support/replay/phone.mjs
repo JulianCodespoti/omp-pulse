@@ -144,7 +144,7 @@ export class Phone {
     const { waiting, asked, live: replying } = state.transcript;
     const { messages, pending } = app.projectPendingIntents(state.messages, outbox, state.sessionPath, scope, this.controller, {
       queued: state.queuedMessages, clockShift: this.controller.getClockShift(), waiting,
-      busy: asked || replying !== null || state.evictedBottom > 0, hasEarlier: state.historyCursor !== null, neverArrived: state.neverArrived,
+      busy: asked || replying !== null || state.evictedBottom > 0, hasEarlier: state.historyCursor !== null, hasLater: state.evictedBottom > 0, neverArrived: state.neverArrived,
       movedOn: this.#omp.original !== null && this.path === this.#origin,
     });
     const live = state.streamingMessage;
