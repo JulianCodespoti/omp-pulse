@@ -109,6 +109,9 @@ unconfirmed and refused delivery. An owned local echo, canonical row, held
 steering/follow-up chip or pending row owns presentation, never multiple copies.
 Native canonical pairing is newest-first by text/image count, excluding known
 older timestamps; transcripts without command IDs retain that matching limitation.
+An unconfirmed browser intent is settled by its ID: a 404 says that no row is it,
+whatever the row says, so it stays in the stack (`neverArrived`). Until the daemon
+has answered, a row with the same words is taken for the message.
 
 Ephemeral local-echo ownership is excluded from the history cache. Unconfirmed
 delivery reads `Not confirmed`, with the shared explanation "We couldn't
