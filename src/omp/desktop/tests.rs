@@ -1,5 +1,6 @@
 use super::rpc::OutboundQueue;
 use super::*;
+#[cfg(unix)]
 use std::sync::atomic::AtomicI32;
 
 /// Base of the pids these tests register. No link here has a process behind
@@ -63,9 +64,12 @@ fn unlink(pid: i32, session: &str) {
     reg.lost.remove(session);
 }
 
-/// A desktop omp linked to `session`, for tests of other modules. It leaves on drop.
+/// A desktop omp linked to `session`, for tests of other modules. It leaves on
+/// drop. Its users play omp with a shell script, so they are Unix only.
+#[cfg(unix)]
 pub(crate) struct Linked(i32, String);
 
+#[cfg(unix)]
 impl Linked {
     pub(crate) fn to(session: &str) -> Self {
         static PIDS: AtomicI32 = AtomicI32::new(FAKE_PID + 100_000);
@@ -80,6 +84,7 @@ impl Linked {
     }
 }
 
+#[cfg(unix)]
 impl Drop for Linked {
     fn drop(&mut self) {
         unlink(self.0, &self.1);

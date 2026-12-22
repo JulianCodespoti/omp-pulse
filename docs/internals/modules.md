@@ -17,11 +17,12 @@ Last verified: 2026-12-22
 | `authority/owner.rs` | 331 | Session ownership sidecar. |
 | `authority/receipt_proof.rs` | 449 | Settle `uncertain` command receipts from the session transcript. |
 | `authority/session_state.rs` | 1673 | Canonical session owner, turn, approval and activity state with revisioned projections. |
-| `bin/omp-pulse/main.rs` | 1777 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
+| `bin/omp-pulse/main.rs` | 1511 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
 | `bin/omp-pulse/native_publish.rs` | 450 | Private, synchronous publication protocol for the Android archive importer. |
 | `bin/omp-pulse/plugin.rs` | 310 | `omp-pulse plugin <verb>`: manage plugin folders from the terminal. |
-| `cli.rs` | 559 | Command-line interface. |
-| `doctor.rs` | 1094 | `omp_pulse doctor` — self-test of the daemon chain, portable across platforms. |
+| `bin/omp-pulse/setup.rs` | 596 | `omp-pulse setup`, `pair` and `service`: the commands that get Pulse running on this computer and a phone connected to it. |
+| `cli.rs` | 671 | Command-line interface. |
+| `doctor.rs` | 1072 | `omp_pulse doctor` — self-test of the daemon chain, portable across platforms. |
 | `lib.rs` | 24 | The omp-pulse daemon as a library. |
 | `metrics.rs` | 93 | Process-lifetime diagnostic counters and timings for the live-sync paths. |
 | `omp.rs` | 11 | Driving omp processes and CLI administration: daemon RPC children, the desktop link, and the dialogs, feedback and titles they produce. |
@@ -66,7 +67,7 @@ Last verified: 2026-12-22
 | `omp/form_dialog.rs` | 99 | Translate omp's native HTML dialogs to the phone's existing question sheet and map checked answers back to values keyed by form control name. |
 | `omp/ui_dialog.rs` | 962 | Store blocking omp dialogs and validate phone answers before either an RPC child or a desktop link sees them. |
 | `omp/ui_feedback.rs` | 330 | Nonblocking extension feedback, independent of pending dialogs and turn state. |
-| `paths.rs` | 1185 | Platform-aware paths. |
+| `paths.rs` | 1379 | Platform-aware paths. |
 | `plugins.rs` | 31 | Plugins: user-supplied folders (a manifest and one client script) that the daemon discovers, hashes, approves and serves, and whose declared host commands ("sources" read on demand, "actions" run on a |
 | `plugins/actions.rs` | 391 | Plugin actions: runs a host command a plugin declared in `[[actions]]` when the owner taps something it drew, with at most one validated argument. |
 | `plugins/manifest.rs` | 1503 | Plugin manifest: parses and validates `pulse-plugin.toml` and the client script next to it, and computes the content hash a plugin is approved by. |
@@ -126,7 +127,11 @@ Last verified: 2026-12-22
 | `server/saved_images/testkit.rs` | 239 | A hermetic HTTPS upstream for tests: a real TLS server on 127.0.0.1 whose certificate chains to a private test CA. |
 | `server/ws.rs` | 2421 | WS client registry / fan-out hub. |
 | `server/ws/checkpoint.rs` | 364 | Bounded, owner-fenced snapshots at the instant a chat socket subscribes. |
-| `service.rs` | 903 | Service installation per platform. |
+| `service.rs` | 577 | Running the daemon as the user's own background service. |
+| `service/launchd.rs` | 227 | launchd (macOS): a LaunchAgent in the user's own `gui/<uid>` domain. |
+| `service/supervisor.rs` | 143 | What the Windows logon task starts: the daemon, without a window. |
+| `service/systemd.rs` | 344 | The systemd user manager (Linux): a unit in the user's own unit folder. |
+| `service/task_scheduler.rs` | 346 | Task Scheduler (Windows): a task at this user's own logon. |
 | `sessions.rs` | 10 | omp's session files on disk: parsing and paging them, tailing them as they grow, the listing index built from them, and what can be derived from a file alone (branching, model usage). |
 | `sessions/branch.rs` | 926 | Branching a conversation from its session file alone. |
 | `sessions/index.rs` | 810 | Incremental session index: one scan per refresh serves every listing query from a pre-serialized, content-addressed payload. |
@@ -150,17 +155,17 @@ Last verified: 2026-12-22
 | `sessions/model_usage.rs` | 702 | Read omp's model and provider indexes without taking a SQLite lock. |
 | `sessions/sqlite_read.rs` | 477 | Read-only SQLite table b-trees for omp's on-disk indexes. |
 | `sessions/watcher.rs` | 1026 | Cross-platform session-file tailer. |
-| `setup.rs` | 307 | The part of `omp-pulse setup` that reaches outside Pulse's own files: start the background service and create the HTTPS address, so one command ends at a QR code a phone can use. |
-| `tailscale.rs` | 596 | Tailscale's HTTPS front door: find the one that serves this daemon, say what stands in the way when there is none, and create it on request. |
+| `setup.rs` | 478 | The part of `omp-pulse setup` that reaches outside Pulse's own files: start the background service and create the HTTPS address, so one command ends at a QR code a phone can use. |
+| `tailscale.rs` | 704 | Tailscale's HTTPS front door: find the one that serves this daemon, say what stands in the way when there is none, and create it on request. |
 | `telemetry.rs` | 696 | Opt-in recording of how Pulse behaves, for finding and fixing problems later. |
 | `terminal.rs` | 5 | The laptop's terminals: opening a conversation in a new herdr or Tern tab and closing an idle desktop owner through its link. |
 | `terminal/handoff.rs` | 1075 | Phone → laptop handoff: open a conversation in a new herdr or Tern tab on the laptop, and close an idle one. |
 | `terminal/handoff/queue.rs` | 159 | Bounded desktop handoffs that outlive the HTTP request, not the daemon. |
 | `terminal/handoff/tern.rs` | 692 | Tern half of the phone -> laptop handoff. |
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
-| `types.rs` | 1384 | Shared types for the omp-pulse daemon. |
+| `types.rs` | 1468 | Shared types for the omp-pulse daemon. |
 
-Totals: 151 module files, 89886 lines (test-only files excluded).
+Totals: 156 module files, 91597 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

@@ -93,7 +93,8 @@ export function NotificationNudge({ store }: { store: OmpStoreApi }): JSX.Elemen
       <button type="button" disabled={busy} onClick={() => void accept()} className={`${action} text-primary-text`}>
         Turn on
       </button>
-      <button type="button" disabled={busy} onClick={decline} className={action}>
+      {/* Never disabled: where the service worker does not start, "Turn on" waits for good. */}
+      <button type="button" onClick={decline} className={action}>
         Not now
       </button>
     </div>
