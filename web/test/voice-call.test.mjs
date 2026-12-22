@@ -16,6 +16,7 @@ import { CallReturnBar } from ${src('app/call/CallReturnBar.tsx')};
 import { DaemonApi } from ${src('runtime/rpc-client.ts')};
 import { createOmpStore } from ${src('runtime/omp-store.ts')};
 import { voiceCall } from ${src('runtime/voice-call.ts')};
+import { startCall } from ${src('app/call/start-call.ts')};
 import { entriesToTranscript } from ${src('domain/messages.ts')};
 const starts = [], ends = [], returned = [], notices = [];
 const daemon = { status: { active: true, phase: 'listening' } };
@@ -25,7 +26,7 @@ DaemonApi.prototype.startCall = (path, offer) => new Promise((resolve, reject) =
 DaemonApi.prototype.renewCall = async () => daemon.status;
 DaemonApi.prototype.endCall = async (path, callId) => { ends.push([path, callId]); };
 voiceCall.onNotice = message => notices.push(message);
-window.fixture = { act, voiceCall, entriesToTranscript, starts, ends, returned, notices, daemon, mount() {
+window.fixture = { act, voiceCall, startCall, entriesToTranscript, starts, ends, returned, notices, daemon, mount() {
   const r = createRoot(document.getElementById('root'));
   const store = createOmpStore();
   store.getState().setSessions([{ path: '/a.jsonl', title: 'Speed up search' }]);
@@ -203,6 +204,19 @@ test('hiding the page ends a call in the Android app, which freezes it, but not 
     assert.equal(s.audio.track.stopped, native);
     assert.equal(s.f.ends.length, native ? 1 : 0);
   }
+});
+
+test('/live never drops a running call or calls from a chat that does not exist yet', async t => {
+  const s = await fixture(t);
+  assert.match(s.f.startCall(null), /first message/);
+  assert.match(s.f.startCall('__director__'), /first message/);
+  await s.connect();
+  assert.match(s.f.startCall('/b.jsonl'), /already in a call/);
+  assert.equal(s.audio.track.stopped, false);
+  assert.equal(s.f.starts.length, 1);
+  await s.tap('call-end');
+  Object.defineProperty(s.w, 'isSecureContext', { configurable: true, value: false });
+  assert.match(s.f.startCall('/a.jsonl'), /HTTPS/);
 });
 
 test('a request made in a call reads as the user’s own turn, marked as spoken', async t => {

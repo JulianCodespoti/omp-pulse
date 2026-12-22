@@ -45,6 +45,7 @@ import { toPluginSession } from "./plugins/session-info";
 import { recordPromptHistory } from "./composer/prompt-history-store";
 import { PartialLine } from "./chat/PartialLine";
 import { ConnectionPill } from "./chat/ConnectionPill";
+import { startCall } from "./call/start-call";
 import { HiddenUnderPanels } from "./chat/HiddenUnderPanels";
 import { useLinkIndicator } from "./link-hooks";
 import { OmpSessionController } from "../runtime/omp-session-controller";
@@ -1863,6 +1864,10 @@ export const ChatScreen = memo(function ChatScreen({
       else if (picker === "timeline" || picker === "todo") openWorkspace("tasks");
       else if (picker === "btw") setBtwSeed({ question: "" });
       else if (picker === "next") setBtwSeed({ question: "/next" });
+      else if (picker === "call") {
+        const problem = startCall(sessionPath);
+        if (problem) showToast(problem, "warn");
+      }
       else if (picker === "goal") setGoalSeed({ objective: "" });
       else if (picker === "plan") void togglePlanMode();
       else if (picker === "files") openWorkspace("files");
@@ -1873,7 +1878,7 @@ export const ChatScreen = memo(function ChatScreen({
       // The recents drawer became the session switcher.
       else if (picker === "recent") openSwitcher();
     },
-    [togglePlanMode, exportConversation, cwd, openSessionSettings],
+    [sessionPath, togglePlanMode, exportConversation, cwd, openSessionSettings],
   );
   // The workspace tabs live outside this screen (App mounts the panel) but
   // act on this chat: jumping, opening a branch, moving back in place,
@@ -2619,7 +2624,14 @@ export const ChatScreen = memo(function ChatScreen({
       setBtwSeed({ question: route.question });
       return;
     }
-    if (route.kind === "invalid-goal" || route.kind === "terminal-only") throw new Error(route.message);
+    if (route.kind === "invalid-goal" || route.kind === "invalid-call" || route.kind === "terminal-only") throw new Error(route.message);
+    if (route.kind === "call") {
+      // A refusal keeps the draft and says why above it.
+      const problem = startCall(target ?? sessionPath);
+      if (problem) throw new Error(problem);
+      void onSaved();
+      return;
+    }
     if (route.kind === "goal-op") {
       if (route.op !== "show") {
         await controller.runGoal(route.op);
