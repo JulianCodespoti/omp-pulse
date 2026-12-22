@@ -26,9 +26,10 @@ export type CatalogueCommand = {
   aliases?: readonly string[];
   source?: string;
   native?: boolean;
+  subcommands?: readonly { name: string }[];
 };
 
-export type FocusedCompactStyle = "auto" | "remote" | "handoff" | "soft";
+export type FocusedCompactStyle = "auto" | "remote" | "handoff" | "soft" | "smolscan" | "spotlight";
 export type CompactStyle = FocusedCompactStyle | "snapcompact" | "shake";
 export type ShakeKind = "elide" | "images" | "thinking";
 export type CompactDraft = { style: CompactStyle; focus?: string; shake?: ShakeKind; warning?: string };
@@ -52,7 +53,19 @@ export function compactionCommand(choice: CompactionChoice): string | null {
   return `/compact ${choice.style}${choice.focus ? ` ${choice.focus}` : ""}`;
 }
 
-export function parseCompactionDraft(name: string, args: string): CompactDraft | null {
+/**
+ * Styles only some omp versions or accounts have. Offered, and read as a style
+ * rather than a focus, only when the session's own `/compact` lists them.
+ */
+const OPTIONAL_STYLES = ["smolscan", "spotlight"] as const;
+export type OptionalCompactStyle = (typeof OPTIONAL_STYLES)[number];
+
+export function optionalCompactStyles(commands: readonly CatalogueCommand[] | undefined): OptionalCompactStyle[] {
+  const listed = findCatalogueCommand(commands, "compact")?.subcommands ?? [];
+  return OPTIONAL_STYLES.filter((style) => listed.some((entry) => entry.name.toLowerCase() === style));
+}
+
+export function parseCompactionDraft(name: string, args: string, optional: readonly OptionalCompactStyle[] = []): CompactDraft | null {
   const keyword = (args.split(/\s/, 1)[0] ?? "").toLowerCase();
   if (name === "shake") {
     const shake = args.toLowerCase();
@@ -68,9 +81,9 @@ export function parseCompactionDraft(name: string, args: string): CompactDraft |
       ? { style: "snapcompact", warning: "Snapcompact doesn’t accept focus instructions." }
       : { style: "snapcompact" };
   }
-  if (keyword === "remote" || keyword === "handoff" || keyword === "soft") {
-    return focus ? { style: keyword, focus } : { style: keyword };
-  }
+  const style = keyword === "remote" || keyword === "handoff" || keyword === "soft"
+    ? keyword : optional.find((entry) => entry === keyword);
+  if (style) return focus ? { style, focus } : { style };
   return args ? { style: "auto", focus: args } : { style: "auto" };
 }
 
@@ -85,7 +98,27 @@ export type ComposerRoute =
   | { kind: "side-question"; question: string }
   | { kind: "invalid-side-question"; message: string }
   | { kind: "goal"; objective: string }
+  | { kind: "goal-op"; op: GoalRouteOp }
+  | { kind: "invalid-goal"; message: string }
   | { kind: "shell"; command: string; excludeFromContext: boolean };
+
+/** `/goal` words that act on the current goal instead of naming a new one. */
+export type GoalRouteOp = "show" | "pause" | "resume" | "drop";
+
+/** `/goal …` as omp reads it: one of its verbs, else the whole text is the objective. */
+function goalRoute(args: string, commands: readonly CatalogueCommand[] | undefined): ComposerRoute {
+  const verb = args.toLowerCase();
+  if (verb === "show" || verb === "pause" || verb === "resume" || verb === "drop") return { kind: "goal-op", op: verb };
+  const [, word, rest = ""] = /^(set|budget)(?:\s+([\s\S]*))?$/i.exec(args) ?? [];
+  if (word?.toLowerCase() === "set") return { kind: "goal", objective: rest.trim() };
+  if (word) {
+    // The `goal` RPC has no budget op; only omp's own text command changes one.
+    return findCatalogueCommand(commands, "goal")?.subcommands?.some((entry) => entry.name === "budget")
+      ? { kind: "command", name: "goal" }
+      : { kind: "invalid-goal", message: "This omp version can’t change a goal’s limit. Drop the goal and set a new one." };
+  }
+  return { kind: "goal", objective: args };
+}
 
 const bare = (name: string): string => name.replace(/^\/+/, "").toLowerCase();
 
@@ -160,12 +193,12 @@ export function routeComposerText(
   const args = trimmed.replace(/^\/[^\s:]+:?\s*/, "");
   if (name === "btw") return { kind: "side-question", question: args };
   if (name === "next") return { kind: "side-question", question: args ? `/next ${args}` : "/next" };
-  if (name === "goal") return { kind: "goal", objective: args };
+  if (name === "goal") return goalRoute(args, commands);
   // The standalone handoff command prints asynchronously, rather than using
   // the completion-aware `/compact handoff` path.
   if (name === "handoff") return { kind: "command", name };
   if (name === "compact" && !args) return { kind: "compact-picker" };
-  const compact = parseCompactionDraft(name, args);
+  const compact = parseCompactionDraft(name, args, optionalCompactStyles(commands));
   if (compact?.warning) return { kind: "invalid-compaction", message: compact.warning };
   if (compact) return { kind: "compact", choice: compactionChoice(compact.style, compact.focus ?? "", compact.shake ?? "elide") };
   const command = findCatalogueCommand(commands, name);
@@ -193,7 +226,7 @@ export function composerAction(
   }
   if (route.kind === "compact-picker") return { label: "Run", description: "Choose how to compact this conversation." };
   if (route.kind === "compact") return { label: "Run", description: null };
-  if (route.kind === "invalid-compaction") return { label: "Run", description: route.message };
+  if (route.kind === "invalid-compaction" || route.kind === "invalid-goal") return { label: "Run", description: route.message };
   const shellText = routeComposerText(text, commands).kind === "shell";
   return {
     label: "Send",
@@ -242,6 +275,8 @@ export function pluginPromptRefusal(text: string, target: PluginPromptTarget): s
     case "side-question":
     case "invalid-side-question":
     case "goal":
+    case "goal-op":
+    case "invalid-goal":
       return PLUGIN_SCREEN_REFUSAL;
     case "shell":
       return "Run commands with session.bash";

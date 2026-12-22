@@ -200,11 +200,21 @@ the open or send. The phone keeps the bounded, escape-stripped diagnostic
 instead of replacing it with a generic stopped-agent message. This preserves
 the configuration file and entry when omp reports an invalid rule.
 
+## Permissions and plan approvals
+
+omp marks a `select` that asks for permission with `approval: true` (19.7.1) and adds
+`toolCallId`, `parentToolCallId` (a call made from eval or a `bash` tool command) and,
+for its own plan review, `planFilePath`. They pass through the daemon unchanged. The
+sheet titles the question Permission needed or Review plan, names the call it gates
+(`web/src/domain/approval-context.ts`) and opens the plan. omp names the plan file
+absolutely, inside the session's artifacts, which `/api/file` serves only as
+`local://`. Older omps send none of the fields and keep the plain sheet.
+
 ## Phone controls in the child
 
-The Android-pinned omp does not expose plan mode, in-place tree moves, entry
-labels or shell commands excluded from model context over native RPC. Pulse
-uses the owner's extension for those controls across supported versions.
+omp's RPC has no in-place tree moves, entry labels or shell commands excluded
+from model context, and had no plan mode before 19.8.3. Pulse uses the owner's
+extension for those controls across supported versions.
 
 Every child the daemon spawns (`child_args` in `src/omp/child.rs`) therefore loads
 one more extension with `-e`: `extensions/omp-pulse-child.ts`, embedded in the binary
@@ -306,6 +316,17 @@ survives reloads and reconnects without a new protocol. It is also what the TUI
 restores from on resume. To keep it true, the extension reconciles the live session
 with the branch's mode on `session_start`, `session_switch`, `session_branch` and
 `session_tree`. RPC itself never restores plan mode, so a respawned child would
-otherwise drop it silently. One gap: omp writes a brand-new chat's file only after
+otherwise drop it silently.
+
+omp 19.8.3 added its own `/plan` over RPC (`rpc-plan.ts`). Pulse keeps its helper:
+omp's review offers only approve or refine, keeps the session's model and ends with
+the worker. The two share one journal, though. omp's controller appends `mode_change`
+`none` on every transcript change, after the extension's hooks have restored plan
+mode, so the extension waits for `waitForSessionTransition()` and records `plan`
+again when the session is still planning. `get_state.planModeEnabled` settles the
+phone's state only while the journal has not. `e2e/omp/verify-modes.py` kills a real
+worker to check all of it.
+
+One gap in either version: omp writes a brand-new chat's file only after
 the first reply, so a reload between turning plan mode on and that reply shows it off
 until the entry lands.

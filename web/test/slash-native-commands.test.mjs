@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { TUI_ONLY_COMMANDS, classifyCommand } from "../src/app/commands/command-registry.ts";
+import { TUI_ONLY_COMMANDS, buildComposerCommands, classifyCommand } from "../src/app/commands/command-registry.ts";
 import { compactionChoice, compactionCommand, pluginPromptRefusal, routeComposerText } from "../src/domain/composer-route.ts";
 import { rankSlashMatches } from "../src/domain/slash-match.ts";
 
@@ -123,4 +123,36 @@ test("a plugin prompt sends messages only, by one rule on both send routes", () 
   for (const text of ["/btw why", " /btw why", "/review the diff"]) {
     assert.match(pluginPromptRefusal(text, notOpen), /Open the conversation/, text);
   }
+});
+
+// omp 19.8.9's RPC catalogue lists /goal, /plan and more /compact modes.
+const listed = [
+  { name: "compact", source: "builtin", subcommands: [{ name: "remote" }, { name: "smolscan" }] },
+  { name: "goal", source: "builtin", description: "Toggle goal mode", subcommands: [{ name: "pause" }, { name: "budget" }] },
+];
+
+test("/goal verbs act on the goal; everything else names one", () => {
+  for (const op of ["show", "pause", "resume", "drop"]) {
+    assert.deepEqual(routeComposerText(`/goal ${op}`, catalogue), { kind: "goal-op", op });
+  }
+  assert.deepEqual(routeComposerText("/goal pause the pipeline when idle", catalogue), { kind: "goal", objective: "pause the pipeline when idle" });
+  assert.deepEqual(routeComposerText("/goal set ship it", catalogue), { kind: "goal", objective: "ship it" });
+  assert.deepEqual(routeComposerText("/goal budget 50000", listed), { kind: "command", name: "goal" });
+  assert.equal(routeComposerText("/goal budget 50000", catalogue).kind, "invalid-goal", "an omp without the text command cannot change it");
+  assert.match(pluginPromptRefusal("/goal drop", { kind: "open", commands: listed }), /app screens/);
+});
+
+test("the goal row stays the phone's sheet when omp lists its own", () => {
+  const goal = buildComposerCommands(listed, false).filter((command) => command.name === "goal");
+  assert.equal(goal.length, 1);
+  assert.equal(goal[0].picker, "goal");
+  assert.equal(goal[0].shape, "pick");
+  assert.deepEqual(routeComposerText("/goal budget 5", buildComposerCommands(listed, false)), { kind: "command", name: "goal" });
+});
+
+test("a newer compaction style is a style only where omp lists it", () => {
+  assert.deepEqual(routeComposerText("/compact smolscan keep the API", listed), { kind: "compact", choice: { style: "smolscan", focus: "keep the API" } });
+  assert.equal(compactionCommand({ style: "smolscan", focus: "keep the API" }), "/compact smolscan keep the API");
+  assert.deepEqual(routeComposerText("/compact spotlight the auth work", listed), { kind: "compact", choice: { style: "auto", focus: "spotlight the auth work" } });
+  assert.deepEqual(routeComposerText("/compact smolscan", catalogue), { kind: "compact", choice: { style: "auto", focus: "smolscan" } });
 });

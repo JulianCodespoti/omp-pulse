@@ -411,11 +411,15 @@ function backgroundReports(details: unknown): UiBackgroundReport[] {
   if (!isJsonObject(details) || !Array.isArray(details.reports)) return [];
   const reports: UiBackgroundReport[] = [];
   for (const report of details.reports) {
-    if (!isJsonObject(report) || (report.type !== "job" && report.type !== "service")
+    // omp names a background job by its tool ("bash"); "job" is the phone's word
+    // and what cached tails hold.
+    if (!isJsonObject(report)) continue;
+    const type = report.type === "service" ? "service" : report.type === "bash" || report.type === "job" ? "job" : null;
+    if (type === null
       || typeof report.id !== "string" || !report.id.trim() || !Array.isArray(report.lines)) continue;
     reports.push({
       id: report.id,
-      type: report.type,
+      type,
       state: report.running === true ? "running" : report.running === false ? "finished" : "unknown",
       lines: report.lines.filter((line): line is string => typeof line === "string"),
       omitted: typeof report.omitted === "number" && Number.isSafeInteger(report.omitted) && report.omitted > 0 ? report.omitted : 0,
@@ -423,6 +427,27 @@ function backgroundReports(details: unknown): UiBackgroundReport[] {
     });
   }
   return reports;
+}
+
+export interface UiAdvisorNote {
+  note: string;
+  severity: "nit" | "concern" | "blocker" | null;
+  /** Named advisors only; omp omits the default one. */
+  advisor: string;
+}
+
+/** omp's `advisor` message: a reviewer's notes, never the agent's own words. */
+export function advisorNotes(details: unknown): UiAdvisorNote[] {
+  if (!isJsonObject(details) || !Array.isArray(details.notes)) return [];
+  return details.notes.flatMap((entry) => {
+    if (!isJsonObject(entry) || typeof entry.note !== "string" || !entry.note.trim()) return [];
+    const { severity } = entry;
+    return [{
+      note: entry.note.trim(),
+      severity: severity === "nit" || severity === "concern" || severity === "blocker" ? severity : null,
+      advisor: typeof entry.advisor === "string" ? entry.advisor.trim() : "",
+    }];
+  });
 }
 
 /**

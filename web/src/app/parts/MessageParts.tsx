@@ -14,7 +14,7 @@ import { daemonErrorCause, humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import type { QueuedPrompt } from "@/runtime/offline-queue";
 import { isPendingIntent } from "@/runtime/browser-pending-presentation";
-import { slotOf, type UiMessage } from "@/domain/messages";
+import { advisorNotes, slotOf, type UiMessage } from "@/domain/messages";
 import { turnStoppedByUser } from "@/domain/failed-turn";
 import { classifyTurnError, providerErrorSummary, type TurnErrorView } from "@/domain/turn-errors";
 import { localPendingActions, pendingIntentActions } from "@/runtime/browser-pending-actions";
@@ -26,6 +26,7 @@ import type { MagicKeyword } from "@/domain/magic-keywords";
 import { MagicKeywordProvider } from "./MagicKeywordText";
 import { SessionResources, useResourceSession } from "./SessionResources";
 
+import { AdvisorNotes } from "./AdvisorNotes";
 import { BackgroundActivity } from "./BackgroundActivity";
 import { DotActionCard, isDirectorToolPart } from "../director/DotActionCard";
 import { retainMinHeight } from "../chat/retain-min-height";
@@ -512,6 +513,11 @@ function MessagePartsContent({
   if (message.customType === "async-notify") {
     const notice = message.parts.find((part) => part.kind === "async-notify");
     return notice ? <div className={workWrap}><BackgroundActivity reports={notice.reports} /></div> : null;
+  }
+
+  if (message.customType === "advisor") {
+    const notes = advisorNotes(message.customDetails);
+    if (notes.length) return <div className={workWrap}><AdvisorNotes notes={notes} /></div>;
   }
 
   // A saved paragraph has no headings, code, tables or lists. Putting all

@@ -56,3 +56,20 @@ test('a live append never resets a known state', (t) => {
   controller.applyTailPage({ entries: [], nextBefore: 4096, endOffset: 9000 });
   assert.equal(store.getState().planMode, null);
 });
+
+test('the live agent settles an unknown plan mode and never overrides a known one', async (t) => {
+  const { store, controller } = open(t);
+  const path = '/s.jsonl';
+  store.getState().beginSession(path);
+  controller.activeSession = path;
+  let state = { planModeEnabled: true, loop: { state: 'running' } };
+  controller.peekSessionState = async () => state;
+  assert.equal(store.getState().planMode, null);
+  await controller.seedQueuedMessages(controller.generation, path);
+  assert.equal(store.getState().planMode.enabled, true);
+  assert.equal(store.getState().loop.state, 'running');
+  state = { planModeEnabled: false, loop: null };
+  await controller.seedQueuedMessages(controller.generation, path);
+  assert.equal(store.getState().planMode.enabled, true, 'its entry or reply is newer evidence');
+  assert.equal(store.getState().loop, null);
+});

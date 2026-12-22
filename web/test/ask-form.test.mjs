@@ -16,11 +16,12 @@ const code = await bundleDomFixture(`
  const store = createOmpStore(), requests = [];
  const controller = { getStore: () => store, answerExtensionDialog: (id, response, path) => new Promise((resolve, reject) => requests.push({ id, response, path, resolve, reject })) };
  const replay = requests => store.getState().setExtensionDialogs(state => reduceExtensionDialogSnapshot(state, { type: 'extension_dialog_snapshot', requests }, Date.now()));
- window.fixture = { act, requests, replay, disconnect() { store.getState().setExtensionDialogs(clearExtensionDialogs); }, mount(request) {
+ const opened = [];
+ window.fixture = { act, requests, opened, replay, disconnect() { store.getState().setExtensionDialogs(clearExtensionDialogs); }, mount(request) {
   store.setState({ sessionPath: '/a', messages: [{ id: 'assistant', role: 'assistant', text: '', parts: [{ kind: 'tool', callId: 'active-ask', name: 'ask', state: 'running', args: {} }] }] });
   replay([request]);
   const root = createRoot(document.getElementById('root'));
-  root.render(h(ExtensionDialogSheet, { controller }));
+  root.render(h(ExtensionDialogSheet, { controller, onOpenPath: path => opened.push(path) }));
   return () => root.unmount();
  } };
 `);
@@ -225,4 +226,20 @@ test('a picture follows its question across a replay and is bounded to four', as
   await f.replay([request]);
   assert.equal(f.el('ask-blocks').querySelectorAll('figure').length, 4);
   assert.equal(seen.live.size <= 4, true, 'blob URLs are released when the pictures go');
+});
+
+test('a permission says so, names its call and opens the plan without answering', async t => {
+  const f = await fixture(t, {
+    id: 'p1', method: 'select', title: 'Approve plan "Ship it"?', options: ['Approve and execute', 'Refine plan'],
+    approval: true, toolCallId: 'active-ask', planFilePath: '/a/local/PLAN.md',
+  });
+  const sheet = f.el('extension-dialog');
+  assert.match(sheet.textContent, /Review plan/);
+  assert.equal(f.el('extension-dialog-source').textContent, 'Ask');
+  await f.click('extension-dialog-open-plan');
+  assert.deepEqual(plain(f.w.fixture.opened), ['local://PLAN.md']);
+  assert.equal(f.requests.length, 0, 'reading the plan is not an answer');
+  await f.replay([{ id: 'p2', method: 'select', title: 'Allow bash?', options: ['Approve', 'Deny'], approval: true }]);
+  assert.match(f.el('extension-dialog').textContent, /Permission needed/);
+  assert.equal(f.el('extension-dialog-open-plan'), null);
 });

@@ -176,7 +176,7 @@ test("background job and service reports render their structured activity, never
     attribution: "agent",
     details: {
       reports: [
-        { id: "bg_8", type: "job", pattern: "Progress:", lines: ["Progress: indexed 20 files"], omitted: 2, running: true, stopped: false },
+        { id: "bg_8", type: "bash", pattern: "Progress:", lines: ["Progress: indexed 20 files"], omitted: 2, running: true, stopped: false },
         { id: "preview", type: "service", pattern: "Ready", lines: ["Ready on port 3000"], omitted: 0, running: false, stopped: true },
       ]
     },
@@ -195,4 +195,24 @@ test("background job and service reports render their structured activity, never
   await history([custom("malformed", { ...report, details: { reports: [] } })]);
   assert.equal(w.document.querySelector('[data-testid="background-activity-row"]'), null);
   assert.doesNotMatch(w.document.body.textContent, /PRIVATE DELIVERY|system-notice/);
+});
+
+test("advisor notes name their author and severity instead of reading as the reply", async t => {
+  const { w, history } = await fixture(t);
+  await history([custom("review", {
+    customType: "advisor", content: "<advisor>PRIVATE FRAMING: This drops the table</advisor>",
+    details: { notes: [
+      { note: "This drops the table", severity: "blocker", advisor: "security" },
+      { note: "Rename the flag" },
+    ] },
+  })]);
+  const rows = Array.from(w.document.querySelectorAll('[data-testid="advisor-note"]'));
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].dataset.severity, "blocker");
+  assert.match(rows[0].textContent, /Advisor security.*Blocker.*This drops the table/s);
+  assert.match(rows[1].textContent, /^Advisor.*Rename the flag/s);
+  assert.doesNotMatch(w.document.body.textContent, /PRIVATE FRAMING/);
+  // Notes this client cannot read still show the message itself.
+  await history([custom("odd", { customType: "advisor", content: "Readable note", details: {} })]);
+  assert.match(w.document.body.textContent, /Readable note/);
 });
