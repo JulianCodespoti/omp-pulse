@@ -68,7 +68,8 @@ After building as above, run against a published omp binary:
 
 ```sh
 OMP_BIN=/absolute/path/to/omp OMP_PULSE_CHROMIUM=/usr/bin/chromium \
-  e2e/run.sh e2e/browser/verify-ask-compat.mjs e2e/omp/verify-desktop-control.py
+  e2e/run.sh e2e/browser/verify-ask-compat.mjs e2e/omp/verify-desktop-control.py \
+  e2e/omp/verify-modes.py
 ```
 
 The latest stable release and Android's pinned version run in the scheduled

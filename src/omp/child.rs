@@ -283,6 +283,13 @@ struct Child {
     /// beside the turn, so an otherwise idle child is still busy: reaping or
     /// evicting it would cut the answer off mid-stream.
     btw_since: AtomicU64,
+    /// Unix ms of the latest `loop_updated` that left loop mode running, 0
+    /// otherwise. omp holds a loop only in memory and re-sends its prompt
+    /// between turns, so stopping such a child ends the loop unasked.
+    loop_since: AtomicU64,
+    /// Same for a loop waiting for its prompt or paused. Nothing is running,
+    /// so the child is not busy, but idle clocks alone must not end the loop.
+    loop_held_since: AtomicU64,
     /// Only an idle child's sole pending prompt can be correlated with an
     /// unlabelled agent lifecycle. Overlapping pre-start prompts invalidate
     /// that inference; queued follow-ups retain their RPC receipt only.
@@ -366,6 +373,7 @@ fn child_busy_locked(c: &Child, gate: &ChildGate, now: u64) -> bool {
         || lock_poisoned(&c.active_prompt).outstanding(now)
         || background_pending(c.background_since.load(Ordering::SeqCst), now)
         || background_pending(c.btw_since.load(Ordering::SeqCst), now)
+        || background_pending(c.loop_since.load(Ordering::SeqCst), now)
         || !lock_poisoned(&c.pending_ui).is_empty()
         || !lock_poisoned(&c.extension_replies).is_empty()
 }

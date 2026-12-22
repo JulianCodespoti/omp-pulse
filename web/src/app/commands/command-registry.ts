@@ -104,8 +104,8 @@ const NEXT_COMMAND: OmpCommand = {
   picker: "next",
 };
 
-// Same for `/goal`: TUI-only as text, but omp's `goal` RPC (get/create/
-// pause/resume/drop) is real, so the row opens the phone's goal sheet.
+// Same for `/goal`: TUI-only as text before omp 19.8.3, but omp's `goal` RPC
+// (get/create/pause/resume/drop) is real, so the row opens the phone's sheet.
 export const GOAL_COMMAND: OmpCommand = {
   name: "goal",
   description: "Give the agent a goal to keep working toward",
@@ -157,7 +157,11 @@ export function buildComposerCommands(raw: readonly RpcAvailableSlashCommand[], 
     .filter(command => command.name.replace(/^\/+/, "").toLowerCase() !== "next")
     .filter(command => command.source !== "prompt" || !reserved.has(command.name.replace(/^\/+/, "").toLowerCase()))
     .map(classifyCommand)
-    .filter(command => command.picker !== "plan");
+    .filter(command => command.picker !== "plan")
+    // omp 19.8.3 lists its text `/goal`; the phone's sheet shows the same goal
+    // with its state. Keep omp's subcommands so `/goal budget` can route to it.
+    .map(command => command.source === "builtin" && command.name.toLowerCase() === "goal"
+      ? { ...GOAL_COMMAND, subcommands: command.subcommands } : command);
   const has = (name: string) => advertised.some(command =>
     command.name.toLowerCase() === name || command.aliases?.some(alias => alias.toLowerCase() === name));
   return [

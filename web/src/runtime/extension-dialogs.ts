@@ -115,6 +115,13 @@ export interface ExtensionDialog {
   /** Options before this index toggle; later ones are actions such as "Done selecting". */
   markableCount?: number;
   prefill?: string;
+  /** omp marks a select that asks for permission, not an answer (19.7.1). */
+  approval?: true;
+  /** The tool call a permission gates, and the eval or bash call it ran inside. */
+  toolCallId?: string;
+  parentToolCallId?: string;
+  /** The plan file a plan approval asks about. */
+  planFilePath?: string;
   questions?: ExtensionAskQuestion[];
   /** Daemon transport evidence only; OMP does not acknowledge callback acceptance. */
   delivery?: "sending" | "handoff" | "uncertain";
@@ -266,6 +273,10 @@ export function parseExtensionDialog(raw: unknown, now: number): ExtensionDialog
         ...base, method, options,
         ...(initialIndex !== undefined ? { initialIndex } : {}),
         ...(selectionMarker ? { selectionMarker, checkedIndices, markableCount } : {}),
+        ...(obj.approval === true ? { approval: true as const } : {}),
+        ...(text(obj.toolCallId) ? { toolCallId: text(obj.toolCallId) } : {}),
+        ...(text(obj.parentToolCallId) ? { parentToolCallId: text(obj.parentToolCallId) } : {}),
+        ...(text(obj.planFilePath) ? { planFilePath: text(obj.planFilePath) } : {}),
       };
     }
     case "confirm":

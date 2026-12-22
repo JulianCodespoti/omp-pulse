@@ -10,9 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **+ → Device context** previews a one-time snapshot of local time, time zone, platform, battery (where supported) or location for a message. Location starts off and supports rounded or precise coordinates.
+- A chat that is looping shows **Loop** under its header with the repeats or time left. Tap it to pause or end the loop. Needs omp 19.8.7.
+- `/plan fix the login bug` turns plan mode on and sends the task. `/goal pause`, `resume`, `drop`, `show` and `budget` act on the current goal instead of naming a new one.
+- A permission request says which call it is for, and a plan review opens the full plan.
+- Compaction offers Smolscan and Spotlight where omp does.
+- 34 more omp settings, and newer choices for existing ones.
 
 ### Changed
 
+- Phone mode installs omp 19.8.9. It needs about 600 MB of free storage.
 - Director now fetches one compact chat overview per prompt, outside the system prompt, and skips repeating unchanged snapshots in recent context.
 - Open **Activity** from the chat menu for notifications, extension updates and context suggestions. The composer prioritizes one action at a time, and a lost connection shows Retry in the header instead of covering the conversation.
 - Pulse skips redundant state requests and connection checks. It distinguishes rejected messages from missing acknowledgements and keeps recovery actions and Undo ahead of routine confirmations.
@@ -23,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On omp 19.8.3 and later, reopening a chat in plan mode showed it as off, and reopening it again really ended it.
+- Output a background job was asked to report appears in the chat again.
+- Text widgets from desktop extensions reach the phone on omp 19.
+- To-do changes made by helper agents, scripts or `/todo` update at once.
+- Advisor notes show who wrote them and how serious they are, instead of reading as the agent's reply.
 - Composer word suggestions now read omp's `suffix` response and send the original text and cursor with acceptance feedback. Data Saver skips predictions.
 - A first laptop connection no longer reloads to the home page when the origin had no service-worker controller at document start; stale-worker cleanup still reloads after app upgrades.
 - Android trusts user-installed CAs alongside system CAs, so a private-CA HTTPS origin such as a LAN server works in the WebView and native HTTP clients.

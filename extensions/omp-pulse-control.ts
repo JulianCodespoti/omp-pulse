@@ -1351,7 +1351,8 @@ async function compactSession(
   const session = linkedOwnerSession(state);
   assertIdle(state, context, session);
   const { mode, shake } = params;
-  if (mode !== undefined && mode !== "remote" && mode !== "snapcompact" && mode !== "handoff" && mode !== "soft")
+  if (mode !== undefined && mode !== "remote" && mode !== "snapcompact" && mode !== "handoff" && mode !== "soft"
+    && mode !== "smolscan" && mode !== "spotlight")
     throw new BridgeError("Unknown compaction style.");
   if (mode === "snapcompact" && instructions) throw new BridgeError("Snapcompact doesn’t accept focus instructions.");
   const explicit = mode !== undefined || shake !== undefined;
@@ -2928,31 +2929,45 @@ function mirrorFeedbackUI(state: BridgeState, ui: ExtensionContext["ui"]): void 
     ui.setStatus = wrapped;
     restores.push(() => { if (ui.setStatus === wrapped) ui.setStatus = original; });
   }
+  // An extension can hand the phone its own lines (`mirrorLines`) when what it
+  // draws in the terminal is not what Pulse should show, e.g. a JSON payload
+  // Pulse renders as a card while the terminal gets a two-line strip.
+  const forwardWidget = (widgetKey: unknown, content: unknown, options: unknown) => {
+    const { mirrorLines: mirror, placement: widgetPlacement } =
+      (options ?? {}) as { mirrorLines?: unknown; placement?: unknown };
+    const textual = (value: unknown): value is string[] => Array.isArray(value) && value.every((line) => typeof line === "string");
+    if (textual(mirror)) forward("setWidget", { widgetKey, widgetLines: [...mirror], widgetPlacement });
+    else if (content === undefined || textual(content)) {
+      // Like RPC mode, custom component factories remain terminal-only.
+      forward("setWidget", { widgetKey, widgetLines: content === undefined ? undefined : [...content], widgetPlacement });
+    } else {
+      // A terminal component replaces any previously mirrored text widget.
+      forward("setWidget", { widgetKey });
+    }
+  };
   if (typeof ui.setWidget === "function") {
     const original = ui.setWidget;
     const wrapped: typeof original = function(...args) {
       const result = original.apply(ui, args);
-      // An extension can hand the phone its own lines (`mirrorLines`) when what it
-      // draws in the terminal is not what Pulse should show, e.g. a JSON payload
-      // Pulse renders as a card while the terminal gets a two-line strip.
-      const mirror = (args[2] as { mirrorLines?: unknown } | undefined)?.mirrorLines;
-      if (Array.isArray(mirror) && mirror.every((line) => typeof line === "string")) {
-        forward("setWidget", { widgetKey: args[0], widgetLines: [...mirror], widgetPlacement: args[2]?.placement });
-      } else if (args[1] === undefined || (Array.isArray(args[1]) && args[1].every((line) => typeof line === "string"))) {
-        // Like RPC mode, custom component factories remain terminal-only.
-        forward("setWidget", {
-          widgetKey: args[0],
-          widgetLines: args[1] === undefined ? undefined : [...args[1]],
-          widgetPlacement: args[2]?.placement,
-        });
-      } else {
-        // A terminal component replaces any previously mirrored text widget.
-        forward("setWidget", { widgetKey: args[0] });
-      }
+      forwardWidget(args[0], args[1], args[2]);
       return result;
     };
     ui.setWidget = wrapped;
     restores.push(() => { if (ui.setWidget === wrapped) ui.setWidget = original; });
+  }
+  // omp gives each extension a facade whose setWidget calls this host method
+  // with the extension's path first, so the wrapper above never sees it. Not in
+  // the public UI type. Keys are per owner in omp and stay as the phone knew them.
+  const owned = ui as unknown as { setOwnedWidget?: (owner: string, key: string, content: unknown, options?: unknown) => void };
+  if (typeof owned.setOwnedWidget === "function") {
+    const original = owned.setOwnedWidget;
+    const wrapped: typeof original = function(...args) {
+      const result = original.apply(ui, args);
+      forwardWidget(args[1], args[2], args[3]);
+      return result;
+    };
+    owned.setOwnedWidget = wrapped;
+    restores.push(() => { if (owned.setOwnedWidget === wrapped) owned.setOwnedWidget = original; });
   }
   if (typeof ui.setEditorText === "function") {
     const original = ui.setEditorText;
@@ -3045,7 +3060,7 @@ function selectPlan(title: unknown, items: unknown, given: unknown): DialogPlan 
     details.push(isRecord(item) && typeof item.description === "string" ? { description: item.description } : {});
   }
   const described = details.some((detail) => detail.description !== undefined);
-  const { selectionMarker, checkedIndices, markableCount, initialIndex } = isRecord(given) ? given : {};
+  const { selectionMarker, checkedIndices, markableCount, initialIndex, approval, toolCallId, parentToolCallId } = isRecord(given) ? given : {};
   return {
     request: {
       method: "select", title, options: labels, ...(described ? { optionDetails: details } : {}),
@@ -3053,6 +3068,10 @@ function selectPlan(title: unknown, items: unknown, given: unknown): DialogPlan 
       ...(Array.isArray(checkedIndices) && checkedIndices.every(Number.isSafeInteger) ? { checkedIndices: [...checkedIndices] } : {}),
       ...(Number.isSafeInteger(markableCount) ? { markableCount } : {}),
       ...(Number.isSafeInteger(initialIndex) ? { initialIndex } : {}),
+      // As omp's own RPC host forwards them (rpc-mode.ts requestRpcDialog).
+      ...(approval === true ? { approval } : {}),
+      ...(typeof toolCallId === "string" ? { toolCallId } : {}),
+      ...(typeof parentToolCallId === "string" ? { parentToolCallId } : {}),
     },
     answered: (response) => {
       const value = answerText(response);
@@ -3144,7 +3163,7 @@ function approvePlan(prompt: unknown): DialogPlan | undefined {
     "Deny",
   ];
   return {
-    request: { method: "select", title: prompt.full, options: labels },
+    request: { method: "select", title: prompt.full, options: labels, approval: true },
     answered: (response) => {
       const choice = answerText(response);
       if (choice === once) return "once";

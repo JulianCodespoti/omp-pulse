@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { compactionChoice, type CompactDraft, type CompactionChoice, type CompactStyle, type ShakeKind } from "@/domain/composer-route";
+import { compactionChoice, type CompactDraft, type CompactionChoice, type CompactStyle, type OptionalCompactStyle, type ShakeKind } from "@/domain/composer-route";
 import { readPairingToken } from "@/platform/browser-storage";
 import { DaemonApi, type CompactionControls } from "@/runtime/rpc-client";
 import { Notice } from "../ui/Notice";
@@ -18,6 +18,8 @@ const STYLES: readonly { style: CompactStyle; label: string; description: string
   { style: "snapcompact", label: "Snapcompact", description: "Archive older context as images without a model call. Requires an image-capable model." },
   { style: "handoff", label: "Handoff", description: "Prepare a handoff summary and continue in this conversation." },
   { style: "soft", label: "Soft", description: "Summarise in place without using provider compaction." },
+  { style: "smolscan", label: "Smolscan", description: "A small model marks the key turns and writes a digest." },
+  { style: "spotlight", label: "Spotlight", description: "Rank context against your focus and trim the rest." },
   { style: "shake", label: "Shake", description: "Remove heavy content from context without a model call." },
 ];
 const SHAKE_OPTIONS = [{ value: "elide", label: "Elide" }, { value: "images", label: "Images" }, { value: "thinking", label: "Thinking" }];
@@ -26,18 +28,21 @@ type PanelProps = {
   controls: CompactionControls;
   disabled: boolean;
   draft?: CompactDraft;
+  /** Styles this session's omp lists beyond the common ones. */
+  optionalStyles?: readonly OptionalCompactStyle[];
   onRun: (choice: CompactionChoice) => void;
   onSetAuto: (enabled: boolean) => void;
 };
 
 /** Shared by the standalone sheet and the Session Settings subpage. */
-export function CompactPanel({ controls, disabled, draft, onRun, onSetAuto }: PanelProps) {
+export function CompactPanel({ controls, disabled, draft, optionalStyles = [], onRun, onSetAuto }: PanelProps) {
   const [style, setStyle] = useState<CompactStyle>(draft?.style ?? "auto");
   const [focus, setFocus] = useState(draft?.focus ?? "");
   const [shake, setShake] = useState<ShakeKind>(draft?.shake ?? "elide");
   const [warning, setWarning] = useState(draft?.warning);
   const [defaultsOpen, setDefaultsOpen] = useState(false);
-  const available = (option: CompactStyle) => option === "auto" || (option === "shake" ? controls.shake : controls.styles);
+  const available = (option: CompactStyle) => option === "auto" || (option === "shake" ? controls.shake
+    : controls.styles && ((option !== "smolscan" && option !== "spotlight") || optionalStyles.includes(option)));
   const supportsStyle = available(style);
   const acceptsFocus = style !== "snapcompact" && style !== "shake";
   const visionBlocked = style === "snapcompact" && controls.imageInput === false;
@@ -141,19 +146,19 @@ export function CompactPanel({ controls, disabled, draft, onRun, onSetAuto }: Pa
 }
 
 /** Reads the active writer before offering a style. An old desktop extension can still run Auto. */
-export function CompactSheet({ open, onOpenChange, sessionPath, draft, busy, onRun }: {
+export function CompactSheet({ open, onOpenChange, sessionPath, draft, optionalStyles, busy, onRun }: {
   open: boolean; onOpenChange: (open: boolean) => void; sessionPath: string | null;
-  draft?: CompactDraft; busy: boolean; onRun: (choice: CompactionChoice) => void;
+  draft?: CompactDraft; optionalStyles?: readonly OptionalCompactStyle[]; busy: boolean; onRun: (choice: CompactionChoice) => void;
 }) {
   return (
     <BottomSheet open={open} onOpenChange={onOpenChange} title="Compact context" testId="compact-sheet">
-      {open && sessionPath ? <OwnerCompactPanel key={sessionPath} sessionPath={sessionPath} draft={draft} busy={busy} onRun={onRun} /> : null}
+      {open && sessionPath ? <OwnerCompactPanel key={sessionPath} sessionPath={sessionPath} draft={draft} optionalStyles={optionalStyles} busy={busy} onRun={onRun} /> : null}
     </BottomSheet>
   );
 }
 
-function OwnerCompactPanel({ sessionPath, draft, busy, onRun }: {
-  sessionPath: string; draft?: CompactDraft; busy: boolean; onRun: (choice: CompactionChoice) => void;
+function OwnerCompactPanel({ sessionPath, draft, optionalStyles, busy, onRun }: {
+  sessionPath: string; draft?: CompactDraft; optionalStyles?: readonly OptionalCompactStyle[]; busy: boolean; onRun: (choice: CompactionChoice) => void;
 }) {
   const [controls, setControls] = useState<CompactionControls>();
   const [error, setError] = useState<string | null>(null);
@@ -177,6 +182,7 @@ function OwnerCompactPanel({ sessionPath, draft, busy, onRun }: {
         controls={controls}
         disabled={busy || saving}
         draft={draft}
+        optionalStyles={optionalStyles}
         onRun={onRun}
         onSetAuto={(enabled) => {
           if (saving || (readPairingToken() ?? "") !== token) return;

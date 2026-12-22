@@ -10,8 +10,10 @@ import { refreshModels, refreshProviderModels, type ModelRegistryRefresh } from 
 /**
  * Phone-only TUI parity for omp children the omp-pulse daemon drives.
  *
- * omp's RPC protocol has no plan mode, no in-place tree navigation, no entry
- * labels and no `!!` (bash kept out of the model's context). The TUI does all
+ * omp's RPC protocol has no in-place tree navigation, no entry labels and no
+ * `!!` (bash kept out of the model's context). Its plan mode (omp 19.8.3)
+ * offers only approve or refine, keeps the session's model and does not survive
+ * a respawn, so the phone's fuller plan review stays here. The TUI does all
  * four through internals it owns. This file is passed with `-e` ONLY to the
  * daemon's own `--mode rpc-ui` children (src/omp/child.rs), never to the user's
  * terminal omp, and exposes each capability as a slash command the daemon
@@ -1080,6 +1082,33 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
    * branch, so the live session is made to agree with it whenever the
    * branch or the session changes: a respawned child, a switch, a tree move.
    */
+  /**
+   * omp 19.8.3's own RPC plan controller ends plan mode on every transcript
+   * change: once these hooks have run it appends `mode_change: none`, while the
+   * plan mode restored above stays on. The phone then showed it off, and the
+   * next respawn really lost it. Record the restored mode again after omp's
+   * step, which is part of the transition being waited on.
+   */
+  const keepPlanJournal = (ctx: ExtensionContext, session: LiveSession, generation: number): void => {
+    if (!session.waitForSessionTransition) return;
+    const file = manager(ctx).getSessionFile?.();
+    void session.waitForSessionTransition()
+      // The phone orders mode changes by a millisecond stamp and ignores an
+      // equal one, so never share omp's.
+      .then(() => new Promise<void>((resolve) => { setTimeout(resolve, 2); }))
+      .then(async () => {
+        const state = session.getPlanModeState?.();
+        const sm = manager(ctx);
+        // A fresh-context approval changes the file without a new generation.
+        if (generation !== lifecycle || sm.getSessionFile?.() !== file || !state?.enabled || sm.buildSessionContext?.()?.mode === "plan") return;
+        sm.appendModeChange?.("plan", planJournalData(state.planFilePath, memoryFor(session).prePlan));
+        await sm.flush?.();
+      })
+      .catch((error: unknown) => {
+        if (generation === lifecycle) ctx.ui.notify(`Could not record restored plan mode: ${String(error)}`, "warning");
+      });
+  };
+
   const reconcile = async (event: { type: string }, ctx: ExtensionContext): Promise<void> => {
     ui = ctx.ui;
     const cleared = event.type === "session_clear";
@@ -1133,6 +1162,7 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
           await sm.flush?.().catch(() => undefined);
         } else if (context.mode === "plan") {
           await enterPlan(ctx, session, { persist: false, modeData: context.modeData });
+          keepPlanJournal(ctx, session, lifecycle);
         }
       }
     } catch (error) {

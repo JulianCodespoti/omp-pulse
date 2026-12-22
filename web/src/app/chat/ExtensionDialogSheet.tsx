@@ -27,6 +27,7 @@ import { AskPager } from "./AskPager";
 import { ChoiceMark, OptionPreview, fieldClass, rowClass } from "./choice-parts";
 import { AskProgress } from "../ui/AskProgress";
 import { useStoreValue } from "../store-hooks";
+import { approvalSource, planPath } from "../../domain/approval-context";
 import { askToolRunning } from "../../domain/ask-running";
 import { displayOptionLabel } from "../../runtime/extension-dialogs";
 import { BottomSheet, ConfirmSheet } from "../ui/Sheet";
@@ -52,9 +53,11 @@ const SHEET_TITLE: Record<ExtensionDialog["method"], string> = {
 export interface ExtensionDialogSheetProps {
   controller: OmpSessionController;
   onPendingChange?: (prompt: string | null) => void;
+  /** Show a file, here the plan under review. */
+  onOpenPath?: (path: string) => void;
 }
 
-export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionDialogSheetProps): JSX.Element | null {
+export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }: ExtensionDialogSheetProps): JSX.Element | null {
   const store = controller.getStore();
   const pending = useStoreValue(store, (s) => s.extensionDialogs.pending);
   const closed = useStoreValue(store, (s) => s.extensionDialogs.closed);
@@ -83,6 +86,11 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
   // omp aborts the whole turn when any field of an `ask` form is cancelled, so
   // every dialog raised while one runs must say "Stop turn".
   const askRunning = useStoreValue(store, (s) => askToolRunning(s.messages, s.streamingMessage));
+  const currentPlan = useStoreValue(store, (s) => s.planMode?.planFilePath);
+  const source = useStoreValue(store, (s) => {
+    const asked = s.extensionDialogs.pending.find((entry) => entry.toolCallId || entry.parentToolCallId);
+    return asked ? JSON.stringify([asked.id, approvalSource(asked, s.messages, s.streamingMessage)]) : null;
+  });
   const [now, setNow] = useState(() => Date.now());
   // A dialog handed to the session is answered: it is never offered again as
   // the question to answer. Falling back to `pending[0]` once every dialog was
@@ -174,6 +182,8 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
   if (!dialog || dialogKey === null) return null;
   const stopsTurn = dialog.method === "ask" || askRunning;
   const id = dialogKey;
+  const plan = onOpenPath ? planPath(dialog, sessionPath, currentPlan) : null;
+  const [sourceId, sourceText]: [string?, (string | null)?] = source ? JSON.parse(source) : [];
   const capacityBlocked = !retained.current.has(id) && retained.current.size >= 64;
   const busy = capacityBlocked || sendingId === id || inFlight.current.has(id) || handoffs[id] !== undefined || dialog.delivery !== undefined;
   const text = texts[id] ?? (dialog.method === "editor" ? dialog.prefill ?? "" : "");
@@ -330,7 +340,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
         onOpenChange={(next) => {
           if (!next) setHiddenId(id);
         }}
-        title={dialog.method === "ask" && questions.length > 1 ? `${questions.length} questions` : SHEET_TITLE[dialog.method]}
+        title={dialog.method === "ask" && questions.length > 1 ? `${questions.length} questions` : dialog.planFilePath ? "Review plan" : dialog.approval ? "Permission needed" : SHEET_TITLE[dialog.method]}
         testId="extension-dialog"
         footer={footer}
         subHeader={
@@ -369,6 +379,20 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
             <p className="whitespace-pre-wrap text-body font-medium text-foreground break-words [overflow-wrap:anywhere]">
               <LinkedText text={dialog.title} />
             </p>
+          ) : null}
+          {sourceId === dialog.id && sourceText ? (
+            <p className="text-meta text-muted-foreground [overflow-wrap:anywhere]" data-testid="extension-dialog-source">{sourceText}</p>
+          ) : null}
+          {plan ? (
+            <Button
+              variant="secondary"
+              className="pressable min-h-11 w-full rounded-lg bg-surface-3 text-ui font-medium"
+              data-testid="extension-dialog-open-plan"
+              // The viewer sits beneath this sheet; the question bar brings it back.
+              onClick={() => { setHiddenId(id); onOpenPath?.(plan); }}
+            >
+              Read the full plan
+            </Button>
           ) : null}
           {dialog.method === "confirm" && dialog.message ? (
             <p className="whitespace-pre-wrap text-meta text-muted-foreground break-words [overflow-wrap:anywhere]">

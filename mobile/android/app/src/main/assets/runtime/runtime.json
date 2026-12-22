@@ -23,11 +23,11 @@
         "bytes": 4028030
       },
       "omp": {
-        "version": "v19.1.0",
-        "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.1.0/omp-linux-musl-arm64",
+        "version": "v19.8.9",
+        "url": "https://github.com/can1357/oh-my-pi/releases/download/v19.8.9/omp-linux-musl-arm64",
         "mirrors": [],
-        "sha256": "c687150d5aabadf0622372b2bf8e6ff81692131ff70fc9c754ccdcb29fff5ace",
-        "bytes": 250027112
+        "sha256": "5f932e1f86bcdc42945a37419fe5ad691d510bce813e909c6ff252a9145f63bc",
+        "bytes": 356118032
       }
     }
   }

@@ -945,3 +945,33 @@ for (const choice of ['Approve and run', 'Approve and compact context', 'Discard
     assert.equal(f.messages.length, 0);
     assert.equal(f.implementations.length, 0);
   });
+
+test('plan mode restored after a switch is journaled again once omp 19.8 has ended its own', async () => {
+  const f = fixture({ transport: 'direct' });
+  const journal = [];
+  const append = f.ctx.sessionManager.appendModeChange;
+  f.ctx.sessionManager.appendModeChange = (mode, data) => { journal.push([mode, data?.planFilePath]); append(mode, data); };
+  let settle;
+  f.session.waitForSessionTransition = () => new Promise((resolve) => { settle = resolve; });
+  f.setContext({ mode: 'plan', modeData: { planFilePath: 'local://CHECK.md' } });
+  await f.event('session_switch');
+  assert.equal(f.state.enabled, true);
+  // omp's RpcPlanController.reconcileSessionSwitch, still inside the transition.
+  f.ctx.sessionManager.appendModeChange('none');
+  settle();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(journal, [['none', undefined], ['plan', 'local://CHECK.md']]);
+  assert.equal(f.state.enabled, true);
+
+  // An omp that leaves the journal alone gets no second record, and a plan
+  // mode the user left meanwhile stays left.
+  await f.event('session_switch');
+  settle();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(journal.length, 2);
+  await f.event('session_switch');
+  await f.toggle(false);
+  settle();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(journal.at(-1)[0], 'none');
+});

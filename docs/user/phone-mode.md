@@ -11,7 +11,7 @@ How it works inside is in [docs/internals/phone-mode.md](../internals/phone-mode
 ## Requirements
 
 - An **arm64** (64-bit ARM) phone with **Android 7.0** or newer.
-- About **500 MB** of free storage: omp is about 230 MB, the Linux packages about
+- About **600 MB** of free storage: omp is about 340 MB, the Linux packages about
   200 MB unpacked, the base system about 16 MB unpacked (its 4 MB download is deleted
   after extraction).
 - A network connection on first run, to download the runtime. Later starts download

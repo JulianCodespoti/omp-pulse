@@ -89,7 +89,7 @@ on the phone separately from the browser results.
 
 ## Workflow coverage
 
-Reference versions: omp 19.4.7 on desktop, omp 19.1.0 in the phone runtime,
+Reference versions: omp 19.8.9 on desktop and in the phone runtime,
 Tern 0.9.52 (c596cde), Pulse protocol 5. These are comparison points, not
 a promise that every host supports the same commands. On a version change,
 record the new versions and exercise the affected rows with the real host.

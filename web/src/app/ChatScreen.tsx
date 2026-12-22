@@ -36,7 +36,7 @@ import { cn } from "@/lib/utils";
 import type { UiMessage } from "../domain/messages";
 import { provisionalTextFromPartial, slotOf } from "../domain/messages";
 import { projectReply, streamingOwner, visibleStreamingMessage } from "../domain/stream-visibility";
-import { parseCompactionDraft, pluginPromptRefusal, routeComposerText, type CompactDraft, type CompactionChoice } from "../domain/composer-route";
+import { optionalCompactStyles, parseCompactionDraft, pluginPromptRefusal, routeComposerText, type CompactDraft, type CompactionChoice } from "../domain/composer-route";
 import { deliveryForSend, sendBlockedReason, type PromptDelivery } from "../domain/send-mode";
 import type { OmpSessionSummary } from "../domain/protocol";
 import { pluginHost } from "../runtime/plugin-host";
@@ -181,6 +181,7 @@ const LazyBtwSheet = lazy(async () => {
   const module = await import("./chat/BtwSheet");
   return { default: module.BtwSheet };
 });
+const LazyLoopSheet = lazy(async () => ({ default: (await import("./chat/LoopSheet")).LoopSheet }));
 const LazyGoalSheet = lazy(async () => {
   const module = await import("./chat/GoalSheet");
   return { default: module.GoalSheet };
@@ -202,6 +203,7 @@ import {
 import { getDraftNamespace, readDraft, restoredDraftText, seedDraft } from "./composer/use-draft";
 import { restoreWithdrawnDraft } from "./composer/withdrawn-draft";
 import { GoalChip } from "./chat/GoalChip";
+import { LoopChip } from "./chat/LoopChip";
 import { PlanChip } from "./chat/PlanChip";
 import { daemonErrorCause, humanizeDaemonError } from "./ui/OwnedBySession";
 import { errorRecoveryAction } from "./ui/error-recovery";
@@ -1173,6 +1175,7 @@ export const ChatScreen = memo(function ChatScreen({
   const planOn = useStoreValue(store, (s) => s.planMode?.enabled === true);
   // Goal sheet; `objective` prefills from a typed `/goal …`.
   const [goalSeed, setGoalSeed] = useState<{ objective: string } | null>(null);
+  const [loopOpen, setLoopOpen] = useState(false);
   const [commandResult, setCommandResult] = useState<CommandResult | null>(
     null,
   );
@@ -1889,6 +1892,7 @@ export const ChatScreen = memo(function ChatScreen({
   }), [controller, handleJump, handleBranched, editMessage, handleMovedHere]);
   useProvideWorkspaceHost(workspaceHost);
 
+  const optionalStyles = useMemo(() => optionalCompactStyles(commands), [commands]);
   const openCompact = useCallback((draft: CompactDraft = { style: "auto" }) => {
     if (!sessionPath) { showToast("No session open", "error"); return; }
     setCompactPicker({ draft, current: captureVisit() });
@@ -1947,7 +1951,7 @@ export const ChatScreen = memo(function ChatScreen({
 
   const handlePaletteRun = useCallback(
     async (cmd: OmpCommand, subName?: string) => {
-      const compact = parseCompactionDraft(cmd.name.replace(/^\/+/, "").toLowerCase(), subName ?? "");
+      const compact = parseCompactionDraft(cmd.name.replace(/^\/+/, "").toLowerCase(), subName ?? "", optionalCompactStyles([cmd]));
       if (compact && cmd.source === "builtin") { openCompact(compact); return; }
       // Resolve subcommands for any shape that carries them, including RPC rows.
       let effective: OmpCommand = cmd;
@@ -2615,16 +2619,35 @@ export const ChatScreen = memo(function ChatScreen({
       setBtwSeed({ question: route.question });
       return;
     }
+    if (route.kind === "invalid-goal") throw new Error(route.message);
+    if (route.kind === "goal-op") {
+      if (route.op !== "show") {
+        await controller.runGoal(route.op);
+        showToast(route.op === "pause" ? "Goal paused" : route.op === "resume" ? "Goal resumed" : "Goal dropped");
+      } else setGoalSeed({ objective: "" });
+      void onSaved();
+      return;
+    }
     if (route.kind === "goal") {
       void onSaved();
       setGoalSeed({ objective: route.objective });
       return;
     }
     if (!agentReference && /^\/plan(?:\s|$)/i.test(text.trim()) && images.length === 0) {
-      void onSaved();
-      const arg = text.trim().replace(/^\/plan\b\s*/i, "").toLowerCase();
-      if (arg === "" || arg === "on" || arg === "off") void togglePlanMode(arg === "" ? undefined : arg === "on");
-      else showToast("Use /plan, /plan on or /plan off", "error");
+      const task = text.trim().replace(/^\/plan\b\s*/i, "");
+      const arg = task.toLowerCase();
+      if (arg === "" || arg === "on" || arg === "off") {
+        void onSaved();
+        void togglePlanMode(arg === "" ? undefined : arg === "on");
+        return;
+      }
+      // `/plan <task>`, as in omp: plan mode first, then the task as a message.
+      // A refusal keeps the draft; never let the task run with write access.
+      if (target && target !== sessionPath) throw new Error("The conversation changed. Send the plan again.");
+      const visit = captureVisit();
+      if (!(await setPlanMode(true)).enabled) throw new Error("Plan mode didn’t turn on, so the task wasn’t sent.");
+      if (!visit()) throw new Error("The conversation changed before the plan was sent.");
+      await controller.sendPrompt(task, [], sessionPath, onSaved, delivery);
       return;
     }
     if (route.kind === "native") {
@@ -2730,6 +2753,18 @@ export const ChatScreen = memo(function ChatScreen({
   const handleOpenWorkspace = useCallback(() => openWorkspace(), []);
   const handleNewChat = useCallback(() => openNewSession(cwd), [cwd]);
   const handleOpenGoal = useCallback(() => setGoalSeed({ objective: "" }), []);
+  const handleOpenLoop = useCallback(() => setLoopOpen(true), []);
+  // Between repeats there is no turn whose end would clear the Stop button.
+  const pauseLoop = useCallback(async () => {
+    await stopTurn();
+    if (!store.getState().agentWorking) setStopping(false);
+  }, [stopTurn, store]);
+  // `/loop off` ends a loop in any state; a bare `/loop` would start one when none is on.
+  const endLoop = useCallback(async () => {
+    if (!sessionPath) return;
+    await new DaemonApi(readPairingToken() ?? "").runCommand(sessionPath, "/loop off");
+    setLoopOpen(false);
+  }, [sessionPath]);
   const handleOpenContext = useCallback(() => setContextSheetOpen(true), []);
   const handleOpenPreview = useCallback(() => setPreviewOpen(true), []);
   const headerModelLabel = useMemo(() => {
@@ -2815,6 +2850,7 @@ export const ChatScreen = memo(function ChatScreen({
         >
           <GoalChip store={store} onOpen={handleOpenGoal} />
           <PlanChip store={store} onOpen={openSessionSettings} />
+          <LoopChip store={store} onOpen={handleOpenLoop} />
         </SessionHeader>
       ),
     [
@@ -3385,7 +3421,7 @@ export const ChatScreen = memo(function ChatScreen({
           sessionPath={sessionPath}
         />
       </LazyMount>
-      <ExtensionDialogSheet controller={controller} onPendingChange={setExtensionQuestion} />
+      <ExtensionDialogSheet controller={controller} onPendingChange={setExtensionQuestion} onOpenPath={handleOpenTranscriptPath} />
       <LazyMount open={inputOpen} onClose={() => setInputOpen(false)}>
         <LazyCommandInputSheet
           open={inputOpen}
@@ -3446,6 +3482,7 @@ export const ChatScreen = memo(function ChatScreen({
           onOpenChange={(open) => { if (!open) setCompactPicker(null); }}
           sessionPath={sessionPath}
           draft={activeCompactPicker?.draft}
+          optionalStyles={optionalStyles}
           busy={agentWorking || compacting}
           onRun={(choice) => {
             if (activeCompactPicker?.current()) void runCompaction(choice, () => setCompactPicker(null));
@@ -3501,6 +3538,9 @@ export const ChatScreen = memo(function ChatScreen({
           sessionPath={sessionPath}
           controller={controller}
         />
+      </LazyMount>
+      <LazyMount open={loopOpen} onClose={() => setLoopOpen(false)}>
+        <LazyLoopSheet open={loopOpen} onOpenChange={setLoopOpen} store={store} onPause={pauseLoop} onEnd={endLoop} />
       </LazyMount>
       <LazyMount open={goalSeed !== null} onClose={() => setGoalSeed(null)}>
         <LazyGoalSheet

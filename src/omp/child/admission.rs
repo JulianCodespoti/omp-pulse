@@ -106,9 +106,18 @@ impl ChildManager {
                     }
                     let better = match &oldest {
                         None => true,
+                        // A held loop goes last: evicting its child ends it.
                         Some((_, oc)) => {
-                            c.last_active.load(Ordering::SeqCst)
-                                < oc.last_active.load(Ordering::SeqCst)
+                            let rank = |child: &Child| {
+                                (
+                                    background_pending(
+                                        child.loop_held_since.load(Ordering::SeqCst),
+                                        now_ms(),
+                                    ),
+                                    child.last_active.load(Ordering::SeqCst),
+                                )
+                            };
+                            rank(c) < rank(oc)
                         }
                     };
                     if better {

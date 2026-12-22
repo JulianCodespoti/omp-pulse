@@ -14,6 +14,7 @@ import { DEFAULT_SEND_MODE, parseSendMode, type SendMode } from "../domain/send-
 import { EMPTY_EXTENSION_DIALOGS, type ExtensionDialogState } from "./extension-dialogs";
 import { EMPTY_EXTENSION_FEEDBACK, type ExtensionFeedback } from "./extension-feedback";
 import type { GoalSnapshot } from "./goal-state";
+import type { LoopSnapshot } from "./loop-state";
 import type { PlanModeState } from "./plan-state";
 import { localEchoIds, midStreamEchoIndex } from "./held-echo-presentation";
 
@@ -312,6 +313,8 @@ export interface OmpSessionState {
   autoRetry: RetryStatus | null;
   /** omp goal mode for this session (`get_state.goal`, `goal_updated`); null when none. */
   goal: GoalSnapshot | null;
+  /** omp loop mode for this session (`get_state.loop`, `loop_updated`); null when off or unreported. */
+  loop: LoopSnapshot | null;
   /** Full board read from the current writer. An empty board overrides history. */
   ownerTodos: UiTodoPhase[] | undefined;
   /** A bridge advertises whether it can commit through the desktop owner. */
@@ -758,6 +761,7 @@ const EMPTY_SESSION: SessionScopedState = {
   queuedCount: 0,
   autoRetry: null,
   goal: null,
+  loop: null,
   ownerTodos: undefined,
   todoEditingSupported: undefined,
   planMode: null,
@@ -810,6 +814,7 @@ export function createOmpStore(): OmpStoreApi {
     let sessionModelProvenance = state.sessionModelProvenance;
     let sessionModelAuthority = state.sessionModelAuthority;
     let ownerTodos = state.ownerTodos;
+    let loop = state.loop;
     let todoEditingSupported = state.todoEditingSupported;
     let positions: Map<string, number> | undefined;
     const accepted: boolean[] = [];
@@ -882,6 +887,9 @@ export function createOmpStore(): OmpStoreApi {
           ownerTodos = undefined;
           todoEditingSupported = undefined;
         }
+        // A loop lives in one worker's memory, and a worker that dies says nothing.
+        if (changedDaemon || (path === state.sessionPath
+          && (authority.owner.kind === "none" || (previous && !sameSessionBinding(previous, authority))))) loop = null;
         if (changedDaemon) {
           sessionAuthorities = {};
           legacySessionTurns = {};
@@ -924,7 +932,7 @@ export function createOmpStore(): OmpStoreApi {
     }
     return {
       accepted,
-      state: accepted.some(Boolean) ? { sessionAuthorities, legacySessionTurns, sessions, activity, agentWorking, sessionModel, sessionModelProvenance, sessionModelAuthority, ownerTodos, todoEditingSupported } : state,
+      state: accepted.some(Boolean) ? { sessionAuthorities, legacySessionTurns, sessions, activity, agentWorking, sessionModel, sessionModelProvenance, sessionModelAuthority, ownerTodos, loop, todoEditingSupported } : state,
     };
   };
   /** The patch for a new or updated live message; `setStreamingMessage` adds the echo baseline to it. */

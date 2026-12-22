@@ -69,7 +69,8 @@ Read-only `get_prompt_config` and `get_model_mention_choices` expose the owning
 session's effective keyword settings/tool eligibility and scoped model choices.
 The phone never substitutes local defaults when this metadata is unavailable.
 
-The extension mirrors the shared native UI's notices, status text, text widgets and
+The extension mirrors the shared native UI's notices, status text, text widgets
+(including `setOwnedWidget`, where omp 19 sends each extension's own) and
 prepared editor text after Pulse initialises, while still invoking the original
 terminal methods. Bounded current feedback and stable draft IDs survive link
 reconnects; clear operations and owner changes remove stale state.
