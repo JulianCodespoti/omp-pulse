@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Composer word suggestions now read omp's `suffix` response and send the original text and cursor with acceptance feedback. Data Saver skips predictions.
+- A first laptop connection no longer reloads to the home page when the origin had no service-worker controller at document start; stale-worker cleanup still reloads after app upgrades.
 - Android trusts user-installed CAs alongside system CAs, so a private-CA HTTPS origin such as a LAN server works in the WebView and native HTTP clients.
 
 ## [0.4.1] - 2026-12-16
