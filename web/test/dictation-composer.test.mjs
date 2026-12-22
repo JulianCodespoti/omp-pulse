@@ -12,14 +12,16 @@ const code = await bundleDomFixture(`
   import { createElement as h, act } from ${JSON.stringify(require.resolve('react'))};
   import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))};
   import { Composer } from ${JSON.stringify(resolve(root, 'web/src/app/composer/Composer.tsx'))};
-  window.fixture = { act, mount() {
+  import { DictationScope } from ${JSON.stringify(resolve(root, "web/src/app/composer/DictationScope.tsx"))};
+  window.fixture = { act, mount(shared = false) {
     const root = createRoot(document.getElementById('root'));
-    const render = (sessionPath, keyed) => root.render(h(Composer, {
-      key: keyed ? sessionPath : 'composer', sessionPath, busy: false,
+    const draftActionsRef = { current: null };
+    const render = (sessionPath, keyed) => { const editor = h(Composer, {
+      key: keyed ? sessionPath : 'composer', sessionPath, draftActionsRef, busy: false,
       onSend() { throw new Error('No send in dictation test'); },
       onStop() { throw new Error('No stop in dictation test'); },
-    }));
-    return { root, render };
+    }); root.render(shared ? h(DictationScope, null, editor) : editor); };
+    return { root, render, draftActionsRef };
   }};
 `);
 
@@ -188,6 +190,97 @@ test('returning to chat A before the transcript arrives puts it in A\'s editor',
     await t.until(() => t.editorText() === 'words from a', "A's editor");
     await t.act(async () => mounted.render(B, true));
     assert.equal(t.editorText(), '');
+  } finally {
+    if (mounted) await t.act(async () => mounted.root.unmount());
+    t.dom.close();
+  }
+});
+
+for (const earlyReturn of [false, true]) {
+  test(`failed background upload can be retried only in its original chat (return before failure: ${earlyReturn})`, async () => {
+    const t = setup();
+    let mounted;
+    try {
+      await t.act(async () => { mounted = t.w.fixture.mount(); mounted.render(A, true); });
+      await t.dictate();
+      await t.act(async () => mounted.render(B, true));
+      if (earlyReturn) await t.act(async () => mounted.render(A, true));
+      await t.act(async () => t.posts[0].refuse());
+      if (!earlyReturn) {
+        assert.equal(t.retryButton(), null);
+        await t.act(async () => mounted.render(A, true));
+      }
+      await t.until(() => !!t.retryButton(), 'the original recording in chat A');
+      await t.click(t.retryButton());
+      await t.until(() => t.posts.length === 2, 'retry');
+      assert.equal(t.posts[1].body, t.posts[0].body);
+      t.posts[1].answer('recovered');
+      await t.until(() => t.editorText() === 'recovered', 'review before sending');
+      assert.equal(t.storedDraft(B), '');
+    } finally {
+      if (mounted) await t.act(async () => mounted.root.unmount());
+      t.dom.close();
+    }
+  });
+}
+
+test('unmounting a standalone recorder closes the microphone and finishes the original draft', async () => {
+  const t = setup();
+  let mounted;
+  try {
+    await t.act(async () => { mounted = t.w.fixture.mount(); mounted.render(A, true); });
+    await t.click('[data-testid="voice-button"]');
+    await t.until(() => t.q('[data-testid="dictation-insert"]'), 'recording');
+    await t.act(async () => mounted.render(B, true));
+    await t.until(() => t.posts.length === 1, 'the final audio chunk after Back');
+    t.posts[0].answer('finish review');
+    await t.until(() => t.storedDraft(A) === 'finish review', 'the original draft');
+    assert.equal(t.editorText(), '');
+    assert.equal(t.posts.length, 1);
+  } finally {
+    if (mounted) await t.act(async () => mounted.root.unmount());
+    t.dom.close();
+  }
+});
+
+
+test('the paired app keeps listening across chats and only updates the source draft', async () => {
+  const t = setup();
+  const mounted = t.w.fixture.mount(true);
+  try {
+    await t.act(async () => mounted.render(A, true));
+    await t.click('[data-testid="voice-button"]');
+    await t.until(() => t.q('[data-testid="dictation-insert"]'), 'recording');
+    await t.act(async () => mounted.render(B, true));
+    assert.match(t.q('[data-testid="dictation-status"]').textContent, /another chat/);
+    assert.equal(t.posts.length, 0);
+    assert.equal(t.editorText(), '');
+    await t.click('[data-testid="dictation-insert"]');
+    await t.until(() => t.posts.length === 1, 'explicit completion');
+    t.posts[0].answer('use the original draft');
+    await t.until(() => t.storedDraft(A) === 'use the original draft', 'original saved draft');
+    assert.equal(t.editorText(), '');
+    await t.act(async () => mounted.render(A, true));
+    assert.equal(t.editorText(), 'use the original draft');
+  } finally {
+    await t.act(async () => mounted.root.unmount());
+    t.dom.close();
+  }
+});
+
+
+test('an empty composer awaiting transcription is not available for a Director brief', async () => {
+  const t = setup();
+  let mounted;
+  try {
+    await t.act(async () => { mounted = t.w.fixture.mount(true); mounted.render(A, false); });
+    await t.dictate();
+    let problem;
+    await t.act(async () => { problem = mounted.draftActionsRef.current.insertBrief(A, 'An unrelated brief'); });
+    assert.match(problem, /dictation/);
+    assert.equal(t.editorText(), '');
+    t.posts[0].answer('My earlier thought');
+    await t.until(() => t.editorText() === 'My earlier thought', 'only the transcript');
   } finally {
     if (mounted) await t.act(async () => mounted.root.unmount());
     t.dom.close();

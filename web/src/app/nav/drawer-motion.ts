@@ -75,3 +75,17 @@ export function novaDrawerTarget(px: number, width: number, velocity: number): n
 export function novaSpringFrames(from: number, to: number, velocity: number): { ms: number; x: number }[] {
   return sharedSpringFrames(from, to, velocity, NOVA_SPRING, NOVA_REST);
 }
+
+// On a tap the old chat stays put until the panel releases its hit target.
+// At 224ms this spring has covered 95% of its distance. Spending the next
+// half of the animation on a nearly transparent panel cost a further 60ms
+// before we could even mount the new chat. Scale the visible part to the
+// same glide distance, leaving gesture physics (including velocity) alone.
+const tapCurve = sharedSpringFrames(0, 1, 0, NOVA_SPRING, {
+  frameMs: 16, maxMs: 240, restDistance: 0, restVelocity: 0,
+}).slice(0, -1);
+const covered = tapCurve[tapCurve.length - 1].x;
+
+export function novaTapFrames(from: number, to: number): { ms: number; x: number }[] {
+  return tapCurve.map(({ x }, i) => ({ ms: i * 4, x: from + (to - from) * (x / covered) }));
+}

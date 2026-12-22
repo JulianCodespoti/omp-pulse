@@ -41,6 +41,7 @@ async function fixture(t, props) {
   t.after(async () => { try { await act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
   const all = (selector) => [...w.document.querySelectorAll(selector)];
   return {
+    w, act,
     inline: () => all('[data-testid="run-photo"] [data-image]').map((el) => el.dataset.image),
     openAllSteps: async () => {
       await act(async () => w.document.querySelector('[data-testid="turn-work-title"]').click());
@@ -50,29 +51,28 @@ async function fixture(t, props) {
   };
 }
 
-test("a run shows only its newest screenshot; the others wait in the expanded steps", async (t) => {
+// Tern puts every picture a run looked at over the run's head as an 80 px box. Pulse once kept
+// only the newest in view, so a Freehand run of a dozen screenshots showed one and hid the rest.
+test("a run shows every screenshot as a thumbnail, and the steps do not repeat them", async (t) => {
   const f = await fixture(t, { messages: [run([shot(1), shot(2), shot(3)]), run([shot(4), shot(5)], "m2")] });
-  assert.deepEqual(f.inline(), ["blob:sha256:55555555"]);
+  assert.deepEqual(f.inline(), [1, 2, 3, 4, 5].map((n) => `blob:sha256:${String(n).repeat(8)}`));
   await f.openAllSteps();
-  assert.deepEqual(f.stepImages(), { read1: "true", read2: "true", read3: "true", read4: "true", read5: "false" });
-  assert.deepEqual(f.inline(), ["blob:sha256:55555555"], "expanding does not duplicate the inline one");
+  assert.deepEqual(f.stepImages(), { read1: "false", read2: "false", read3: "false", read4: "false", read5: "false" });
 });
 
-test("a screenshot the reply names stays in view with the newest", async (t) => {
-  const f = await fixture(t, {
-    messages: [run([shot(1), shot(2), shot(3)])],
-    continued: true,
-    reply: "The settings page is in shot-1.png; the last one shows the result.",
-  });
-  assert.deepEqual(f.inline(), ["blob:sha256:11111111", "blob:sha256:33333333"]);
-  await f.openAllSteps();
-  assert.deepEqual(f.stepImages(), { read1: "false", read2: "true", read3: "false" });
+test("past eight pictures a +N box opens the rest", async (t) => {
+  const f = await fixture(t, { messages: [run([1, 2, 3, 4, 5, 6, 7, 8, 9, 1].map((n, i) => ({ ...shot(n), callId: `read${i}` })))] });
+  assert.equal(f.inline().length, 8);
+  const more = f.w.document.querySelector('[data-testid="work-shots-more"]');
+  assert.equal(more.textContent, "+1", "the repeat of picture 1 is not counted twice");
+  await f.act(async () => more.click());
+  assert.equal(f.inline().length, 9);
 });
 
-test("an image the agent posted itself is never hidden in the steps", async (t) => {
+test("an image the agent posted itself shows with the run's screenshots", async (t) => {
   const posted = { kind: "image", src: "blob:sha256:abcdabcd", mimeType: "image/png" };
   const f = await fixture(t, { messages: [run([posted, shot(1), shot(2)])] });
-  assert.deepEqual(f.inline(), ["blob:sha256:abcdabcd", "blob:sha256:22222222"]);
+  assert.deepEqual(f.inline(), ["blob:sha256:abcdabcd", "blob:sha256:11111111", "blob:sha256:22222222"]);
 });
 
 test("a tool without images asks for none in its step", async (t) => {

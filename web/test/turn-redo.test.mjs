@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createEditStash, editPlacementProblem, planRedo, redoKind } from "../src/domain/turn-redo.ts";
+import { editPlacementProblem, planRedo, redoKind } from "../src/domain/turn-redo.ts";
 
 const user = (id, text, extra = {}) => ({ id, role: "user", text, parts: [], sourceEntryId: `e-${id}`, ...extra });
 const reply = (id, text = "answer") => ({ id, role: "assistant", text, parts: [] });
-const idle = { running: false, sendAllowed: true, offline: false, canWriteInPlace: true };
+const idle = { atHead: true, running: false, sendAllowed: true, offline: false, canWriteInPlace: true };
 
 test("targets the newest user message and the reply under it", () => {
   const plan = planRedo([user("u1", "first"), reply("a1"), user("u2", "second"), reply("a2a"), reply("a2b", "")], idle);
@@ -49,15 +49,24 @@ test("a placed prompt is not reported as a problem; only a missing composer or a
   assert.equal(editPlacementProblem({ placeForEdit: () => "The conversation changed." }, "/s", "x"), "The conversation changed.");
 });
 
-test("cancelling an edit gets back the displaced draft once, only in its own conversation", () => {
-  const stash = createEditStash();
-  const draft = { text: "half-typed", projection: { prefix: "p" } };
-  stash.hold("/a", draft);
-  assert.equal(stash.take("/b"), null);
-  assert.equal(stash.take("/a"), null, "a mismatched take consumes the stash");
-  stash.hold("/a", draft);
-  assert.equal(stash.take("/a"), draft);
-  assert.equal(stash.take("/a"), null);
-  stash.hold("/a", { text: "", projection: null });
-  assert.equal(stash.take("/a").text, "", "an empty draft is still restored");
+test("an incomplete history window never decides which turn to retry", () => {
+  const turns = Array.from({ length: 12 }, (_, i) => [user(`u${i}`, "same"), reply(`r${i}`)]).flat();
+  for (let end = 1; end < turns.length; end++) {
+    assert.equal(planRedo(turns.slice(0, end), { ...idle, atHead: false }), null);
+  }
+  assert.equal(planRedo(turns, idle).entryId, "e-u11");
+});
+
+test('a branch reply arriving after leaving a chat cannot send or navigate', async () => {
+  const { redoTurn } = await import('../src/runtime/turn-redo.ts');
+  const pending = Promise.withResolvers();
+  const calls = [];
+  let here = true;
+  const result = redoTurn({ branch: () => pending.promise }, {
+    sendPrompt: () => calls.push('sent'), openSession: () => calls.push('navigated'),
+  }, { current: () => here, kind: 'branch', text: 'draft', sessionPath: 'original', entryId: 'u2', images: [] });
+  here = false;
+  pending.resolve({sessionPath:'other',cancelled:false});
+  assert.equal(await result, null);
+  assert.deepEqual(calls, []);
 });

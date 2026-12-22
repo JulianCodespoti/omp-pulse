@@ -35,6 +35,12 @@ const PROBE_MIN_GAP_MS = 3_000;
 
 let origin: string | null = null;
 let lastOkAt: number | null = null;
+// A later socket frame or HTTP reply is stronger evidence than the eventual
+// timeout of an older request. Use a counter: both can land in one millisecond.
+let evidence = 0;
+let originRevision = 0;
+export function linkOriginRevision(): number { return originRevision; }
+export function linkEvidence(): number { return evidence; }
 let lastProbeAt = 0;
 let probing: Promise<LinkKind> | null = null;
 let state: LinkState = { kind: "live", since: Date.now(), lastLiveAt: null };
@@ -53,7 +59,14 @@ export function subscribeLink(listener: () => void): () => void {
 
 /** The daemon the probe asks. Set by the controller from its own base URL. */
 export function setLinkOrigin(next: string): void {
-  origin = next.replace(/\/$/, "");
+  const target = next.replace(/\/$/, "");
+  if (origin === target) return;
+  origin = target;
+  ++originRevision;
+  ++evidence;
+  lastOkAt = null;
+  lastProbeAt = 0;
+  probing = null;
 }
 
 function enter(kind: LinkKind): void {
@@ -65,6 +78,7 @@ function enter(kind: LinkKind): void {
 
 /** Something answered. Cheap enough to call on every socket frame. */
 export function reportLinkOk(): void {
+  ++evidence;
   lastOkAt = Date.now();
   enter("live");
 }
@@ -81,10 +95,10 @@ export function linkKindOfResponse(response: { status: number; headers?: Headers
   return /json/i.test(type) ? "live" : "daemon-down";
 }
 
-export function reportLinkResponse(response: { status: number; headers?: Headers }): void {
+export function reportLinkResponse(response: { status: number; headers?: Headers }, started = evidence): void {
   const kind = linkKindOfResponse(response);
   if (kind === "live") reportLinkOk();
-  else enter(kind);
+  else if (started === evidence) enter(kind);
 }
 
 /** A request that never got an answer. A caller's own abort says nothing. */
@@ -104,19 +118,20 @@ export function probeLink(force = false): Promise<LinkKind> {
   if (!force && Date.now() - lastProbeAt < PROBE_MIN_GAP_MS) return Promise.resolve(state.kind);
   lastProbeAt = Date.now();
   const target = new URL("/api/version", `${origin}/`);
-  probing = (async () => {
+  const started = evidence;
+  const request = (async () => {
     try {
       const response = await fetch(target, { cache: "no-store", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
       void response.body?.cancel().catch(() => undefined);
-      reportLinkResponse(response);
+      if (started === evidence) reportLinkResponse(response);
     } catch (error) {
-      reportLinkError(error);
-    } finally {
-      probing = null;
+      if (started === evidence) reportLinkError(error);
     }
     return state.kind;
   })();
-  return probing;
+  probing = request;
+  void request.then(() => { if (probing === request) probing = null; });
+  return request;
 }
 
 let chatSocketDownSince: number | null = null;

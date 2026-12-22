@@ -278,8 +278,8 @@ async fn supervise(args: SuperviseArgs) {
     }
 }
 
-/// Start `<bin> login <provider>`, replacing any sign-in already running.
-#[cfg_attr(not(test), allow(dead_code))]
+// Only the Unix fake-omp test starts a login without an AppState.
+#[cfg(all(test, unix))]
 fn start_login(bin: &FsPath, provider: &str, timeout: Duration) -> Result<(), String> {
     start_login_inner(bin, provider, timeout, None)
 }

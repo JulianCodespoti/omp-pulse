@@ -4,6 +4,7 @@ import { isJsonObject } from "./protocol";
 
 // Producer metadata, not a cryptographic signature. Keep it out of JSON and
 // structured-clone caches; only raw normalization can establish this witness.
+const start = Symbol("response start coordinates");
 const source = Symbol("Responses output item");
 const origin = Symbol("observed Responses lifecycle");
 const alias = Symbol("recovered Responses output");
@@ -21,6 +22,7 @@ interface RawItem {
 }
 interface Bound<T> { id: string; responseKey: string | undefined; model: string | undefined; value: T }
 type Sourced = UiMessage & {
+  [start]?: Bound<string>;
   [source]?: Bound<RawItem>;
   [origin]?: Bound<object>;
   [alias]?: Bound<{ token: object; id: string; responseKey: string }>;
@@ -34,9 +36,27 @@ const owner = (message: UiMessage) => read(message, (message as Sourced)[origin]
 const sameItem = (a: Item, b: Item) => a.scope === b.scope && a.id === b.id;
 const compatiblePhase = (a: Item, b: Item) => !a.phase || !b.phase || a.phase === b.phase;
 
+/** Timing alone is never a canonical alias. These coordinates only fence
+ * a witnessed message_start and its matching message_end. Responses must
+ * use the stronger output-item witness below, even with a matching start. */
+export function startCoordinates(raw: OmpMessage): string | null {
+  if (raw.role !== "assistant" || raw.api === "openai-responses" || typeof raw.api !== "string" || !raw.api.trim()
+      || typeof raw.timestamp !== "number" || !Number.isSafeInteger(raw.timestamp)
+      || typeof raw.provider !== "string" || !raw.provider.trim() || typeof raw.model !== "string" || !raw.model.trim()) return null;
+  return JSON.stringify([raw.api, raw.provider, raw.model, raw.timestamp]);
+}
+
+export function observedStart(message: UiMessage): string | null {
+  return read(message, (message as Sourced)[start]);
+}
+
 /** Inspect raw blocks before empty blocks disappear or adjacent text coalesces. */
 export function withResponseItem(message: UiMessage, raw: OmpMessage, canonical = true): UiMessage {
-  if (raw.api !== "openai-responses") return withoutResponseItem(message);
+  if (raw.api !== "openai-responses") {
+    const clean = withoutResponseItem(message);
+    const scope = startCoordinates(raw);
+    return scope ? { ...clean, [start]: bind(clean, scope) } as Sourced : clean;
+  }
   let item: Item | null = null;
   let empty = false;
   const responseId = typeof raw.responseId === "string" && raw.responseId.trim() ? raw.responseId : null;
@@ -68,8 +88,13 @@ export function withAmbiguousResponseItem(message: UiMessage): UiMessage {
 
 /** Explicitly strip even when a test/in-memory cache does not structured-clone. */
 export function withoutResponseItem(message: UiMessage): UiMessage {
-  const { [source]: _source, [origin]: _origin, [alias]: _alias, ...rest } = message as Sourced;
+  const { [start]: _start, [source]: _source, [origin]: _origin, [alias]: _alias, ...rest } = message as Sourced;
   return rest;
+}
+
+/** A lookup hint only. The matching canonical row still needs isRecoveredResponse. */
+export function recoveredRowId(live: UiMessage): string | undefined {
+  return read(live, (live as Sourced)[alias])?.id;
 }
 
 /** Canonical replacement prose wins even when it is not a prefix of live text. */

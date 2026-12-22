@@ -37,7 +37,7 @@ account at the level of its role.
 - **Device credentials.** Each phone or browser gets its own credential by redeeming an
   enrollment code. Roles:
   - `read`: read and stream sessions;
-  - `control`: read, stream and control (send prompts, act on sessions, view omp's settings,
+  - `control`: read, stream and control (send prompts, ask Director, act on sessions, view omp's settings,
     agents, plugins, skills, background jobs and MCP servers, stop or restart jobs);
   - `admin`: control, plus device management (issuing enrollment codes, listing devices,
     revoking other devices), adding model providers, and changing omp's own configuration

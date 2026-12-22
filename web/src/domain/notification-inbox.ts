@@ -21,8 +21,9 @@ export const INBOX_ACK_BATCH = 50;
 export const INBOX_CHAT_ROWS = 3;
 /**
  * How long a row must stay on screen, in a visible app, before it counts as
- * seen. The evidence is the row itself: nothing is inferred from the
- * transcript, the session path or the notification text.
+ * seen. The evidence is the row itself, or, for a finished reply, the open
+ * chat whose transcript shows that reply (see `repliesSeenInChat`). Nothing is
+ * inferred from the notification text.
  */
 export const INBOX_SEEN_MS = 1200;
 
@@ -186,6 +187,9 @@ export function unreadCount(visible: readonly InboxNotification[]): number {
 export function kindLabel(kind: string): string {
   if (kind === "needs_input") return "Needs you";
   if (kind === "agent_end") return "Finished";
+  if (kind === "prompt_failed") return "Reply failed";
+  if (kind === "child_died") return "Agent stopped";
+  if (kind === "link_lost") return "Connection lost";
   return "Update";
 }
 
@@ -212,8 +216,28 @@ export function dueSeenRows(
   return { ids, waitMs };
 }
 
-/** The unread, undismissed rows of one conversation, newest first: what its chat renders. */
+/**
+ * A "finished" notification for the open chat says only what the transcript
+ * already shows: the reply is right there under it. Rendered as a row it was
+ * noise that could not be tapped and piled up three deep above the composer,
+ * so the chat never draws it and reads it instead (`repliesSeenInChat`).
+ */
+export function shownInChat(item: InboxItem): boolean {
+  return item.kind !== "agent_end";
+}
+
+/** The unread, undismissed rows of one conversation that its chat draws, newest first. */
 export function unreadForChat(visible: readonly InboxItem[], sessionPath: string | null, limit = INBOX_CHAT_ROWS): InboxItem[] {
   if (!sessionPath) return [];
-  return visible.filter((item) => !item.read && item.sessionPath === sessionPath).slice(0, limit);
+  return visible.filter((item) => !item.read && item.sessionPath === sessionPath && shownInChat(item)).slice(0, limit);
+}
+
+/**
+ * The unread finished-reply notifications of one conversation. The chat does
+ * not draw them; once the chat itself has been on screen in a visible app for
+ * `INBOX_SEEN_MS`, its reply has been seen and they are marked read.
+ */
+export function repliesSeenInChat(visible: readonly InboxItem[], sessionPath: string | null): InboxItem[] {
+  if (!sessionPath) return [];
+  return visible.filter((item) => !item.read && item.sessionPath === sessionPath && !shownInChat(item));
 }

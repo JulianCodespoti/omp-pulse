@@ -3,7 +3,7 @@
 import { GaugeIcon, RotateCcwIcon, SparklesIcon, SquareIcon, TimerIcon, Volume2Icon } from "lucide-react";
 import { useEffect, useRef, useState, type JSX, type ReactNode } from "react";
 
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuChoice, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Metric, MetricRow } from "@/app/ui/Metric";
 import { showToast } from "@/app/Notices";
@@ -20,18 +20,23 @@ import { stallNotice } from "../chat/stall-notice";
 
 import { spokenDuration, useNow } from "./duration";
 
+// Native button semantics are sufficient for these two actions. Do not mount
+// a polymorphic trigger with focus-management hooks for every saved reply.
+const footerButton = cn(
+  buttonVariants({ variant: "ghost", size: "icon-sm" }),
+  "text-muted-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none",
+);
+
 function FooterCopy({ onCopy }: { onCopy: () => unknown }) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<number | null>(null);
   useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
   return (
-    <Button
+    <button
       type="button"
-      variant="ghost"
-      size="icon-sm"
       aria-label={copied ? "Copied" : "Copy reply"}
       data-testid="turn-copy"
-      className="text-muted-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none"
+      className={footerButton}
       onClick={async () => {
         const result = await onCopy();
         if (result === false) {
@@ -45,7 +50,7 @@ function FooterCopy({ onCopy }: { onCopy: () => unknown }) {
       }}
     >
       <CopyFeedbackIcon copied={copied} />
-    </Button>
+    </button>
   );
 }
 
@@ -53,13 +58,11 @@ function FooterCopy({ onCopy }: { onCopy: () => unknown }) {
 function FooterSpeak({ text }: { text: string }) {
   const speaking = useSpeaking();
   return (
-    <Button
+    <button
       type="button"
-      variant="ghost"
-      size="icon-sm"
       aria-label={speaking ? "Stop reading aloud" : "Read reply aloud"}
       data-testid="turn-speak"
-      className="text-muted-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.92] motion-reduce:transition-none"
+      className={footerButton}
       onClick={() => {
         haptic("light");
         if (speaking) stopSpeaking();
@@ -67,7 +70,7 @@ function FooterSpeak({ text }: { text: string }) {
       }}
     >
       {speaking ? <SquareIcon aria-hidden className="size-4" /> : <Volume2Icon aria-hidden className="size-4" />}
-    </Button>
+    </button>
   );
 }
 

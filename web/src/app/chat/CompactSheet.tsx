@@ -106,6 +106,7 @@ export function CompactPanel({ controls, disabled, draft, onRun, onSetAuto }: Pa
             type="button"
             variant="primary"
             className="min-h-11 w-full"
+            data-testid="compact-confirm"
             disabled={isLocked || visionBlocked || !supportsStyle}
             onClick={() => onRun(compactionChoice(style, focus, shake))}
           >

@@ -58,7 +58,7 @@ async function pill(t, state = {}) {
   };
   const reply = () => { let settle; replies.push(new Promise((r) => { settle = r; })); return settle; };
   const store = f.createOmpStore();
-  store.setState({ sessionPath: '/s/a', agentWorking: false, sessionModel: { model: 'm', contextWindow: 1000, ctxPercent: 45 }, ...state });
+  store.setState({ sessionPath: '/s/a', agentWorking: false, sessionModel: { model: 'm', contextWindow: 1000, ctxPercent: 85 }, ...state });
   let mounted;
   await f.act(async () => { mounted = f.mount(store); });
   t.after(async () => { try { await f.act(async () => mounted.unmount()); } finally { dom.close(); } });
@@ -82,20 +82,22 @@ async function pill(t, state = {}) {
   };
 }
 
-test('offers from 40% on an idle turn, and a dismissal holds until ten more points', async t => {
-  const p = await pill(t, { sessionModel: { model: 'm', contextWindow: 1000, ctxPercent: 35 } });
-  assert.equal(p.state(), null, 'below 40%: nothing');
-  await p.live(45);
+test('offers from 80% on an idle turn, and a dismissal holds until ten more points', async t => {
+  const p = await pill(t, { sessionModel: { model: 'm', contextWindow: 1000, ctxPercent: 79 } });
+  assert.equal(p.state(), null, 'below 80%: nothing');
+  await p.live(80);
+  assert.equal(p.state(), 'offer', 'the threshold itself is inclusive');
+  await p.live(85);
   assert.equal(p.state(), 'offer');
-  assert.ok(p.text().includes('Context 45% full'));
+  assert.ok(p.text().includes('Context 85% full'));
   await p.set({ agentWorking: true });
   assert.equal(p.state(), null, 'compacting aborts a turn, so no offer mid-turn');
   await p.set({ agentWorking: false });
   await p.click('[data-testid="compact-pill-dismiss"]');
   assert.equal(p.state(), null);
-  await p.live(49);
+  await p.live(89);
   assert.equal(p.state(), null, 'same band stays dismissed');
-  await p.live(51);
+  await p.live(91);
   assert.equal(p.state(), 'offer', 'the next band offers again');
 });
 
@@ -106,12 +108,12 @@ test('a tapped compaction shows while it runs, then the drop it made', async t =
   assert.equal(p.state(), 'compacting', 'visible for the whole wait, not after');
   assert.ok(p.text().includes('Compacting context'));
   const state = p.reply();
-  compact({ ok: true, data: { tokensBefore: 450 } });
+  compact({ ok: true, data: { tokensBefore: 850 } });
   state({ ok: true, data: { contextUsage: { tokens: 90, contextWindow: 1000, percent: 9 } } });
   await p.flush();
   assert.deepEqual(p.calls, ['compact', 'get_state']);
   assert.equal(p.state(), 'done');
-  assert.ok(p.text().includes('45% → 9%'), p.text());
+  assert.ok(p.text().includes('85% → 9%'), p.text());
   await p.expire();
   assert.equal(p.state(), null, 'the result folds away and 9% offers nothing');
 });
@@ -133,7 +135,7 @@ test('a request that times out keeps compacting and settles when the fill drops'
   compact({ ok: false, error: 'rpc compact timed out after 30000ms' });
   await p.flush();
   assert.equal(p.state(), 'compacting', 'omp is still summarising: no failure yet');
-  p.reply()({ ok: true, data: { contextUsage: { tokens: 450, contextWindow: 1000, percent: 45 } } });
+  p.reply()({ ok: true, data: { contextUsage: { tokens: 850, contextWindow: 1000, percent: 85 } } });
   await p.expire();
   await p.flush();
   assert.equal(p.state(), 'compacting', 'an unchanged fill is still the old history');
@@ -142,7 +144,7 @@ test('a request that times out keeps compacting and settles when the fill drops'
   await p.flush();
   assert.deepEqual(p.calls, ['compact', 'get_state', 'get_state']);
   assert.equal(p.state(), 'done');
-  assert.ok(p.text().includes('45% → 9%'), p.text());
+  assert.ok(p.text().includes('85% → 9%'), p.text());
 });
 
 test('omp’s own compaction shows too and settles to the new fill', async t => {
@@ -160,8 +162,8 @@ test('omp’s own compaction shows too and settles to the new fill', async t => 
 
 test('without a live reading the pre-summary fill never re-offers until the next reply', async t => {
   const reply = (id, promptTokens) => ({ id, role: 'assistant', text: 'ok', parts: [], contextSnapshot: { promptTokens } });
-  const p = await pill(t, { sessionModel: { model: 'm', contextWindow: 1000 }, messages: [reply('r1', 600)] });
-  assert.equal(p.state(), 'offer', 'derived 60% from the newest reply');
+  const p = await pill(t, { sessionModel: { model: 'm', contextWindow: 1000 }, messages: [reply('r1', 860)] });
+  assert.equal(p.state(), 'offer', 'derived 86% from the newest reply');
   const compact = p.reply();
   await p.click('[data-testid="compact-pill-run"]');
   const state = p.reply();
@@ -171,8 +173,8 @@ test('without a live reading the pre-summary fill never re-offers until the next
   assert.equal(p.state(), 'done');
   assert.equal(p.text().includes('→'), false, 'no invented figure');
   await p.expire();
-  assert.equal(p.state(), null, 'the stale 60% does not offer again');
-  await p.set({ messages: [reply('r1', 600), reply('r2', 450)] });
+  assert.equal(p.state(), null, 'the stale 86% does not offer again');
+  await p.set({ messages: [reply('r1', 860), reply('r2', 850)] });
   assert.equal(p.state(), 'offer', 'a new reply is a real reading');
 });
 

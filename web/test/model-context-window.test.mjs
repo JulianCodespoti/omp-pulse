@@ -35,12 +35,11 @@ function App({ showHeader }) {
   const path = useStoreValue(store, s => s.sessionPath);
   const percent = useStoreValue(store, selectContextPercent);
   const [open, setOpen] = useState(false);
-  // The header owns the passive model reads and the catalogue request under
-  // test; the model chip and context ring now live in the composer, so two
-  // probes stand in for them: one opens the picker, one shows the figure.
+  // The header owns passive reads. Keep the selector probes mounted as well
+  // for the cases which remove the header with a request still outstanding.
   return h('div', null,
     showHeader && h(SessionHeader, { key: path, sessionPath: path, store, summary: null, connection: 'open',
-      onBack: noop, onRename: noop, onOpenModelPicker: () => setOpen(true), onOpenSessionSettings: noop, onReload: noop }),
+      contextPercent: percent, onOpenUsage: noop, onBack: noop, onRename: noop, onOpenModelPicker: () => setOpen(true), onOpenSessionSettings: noop, onReload: noop }),
     h('button', { type: 'button', 'data-testid': 'model-probe', onClick: () => setOpen(true) }),
     percent === undefined ? null : h('span', { 'data-testid': 'context-probe', 'data-tone': contextTier(percent) ?? 'muted' }, Math.round(percent) + '%'),
     h(ModelPicker, { open, onOpenChange: setOpen, sessionPath: path,
@@ -90,7 +89,7 @@ async function fixture(t, { strict = false } = {}) {
     }),
     model: () => f.store.getState().sessionModel,
     percent: () => f.selectContextPercent(f.store.getState()),
-    // The context figure and tone the composer's ring is fed, or null when there is none.
+    // The context figure and tone the header's ring is fed, or null when there is none.
     meter: () => {
       const el = w.document.querySelector('[data-testid="context-probe"]');
       return el ? `${el.textContent} ${el.getAttribute('data-tone')}` : null;
@@ -98,6 +97,18 @@ async function fixture(t, { strict = false } = {}) {
     cache: () => JSON.parse(w.localStorage.getItem('omp-model-context-windows') ?? '{}'),
   };
 }
+
+test('the real header opens the same session measurement in the picker, not a catalogue estimate', async t => {
+  const f = await fixture(t);
+  const header = testId => f.w.document.querySelector(`header [data-testid="${testId}"]`);
+  await f.peek({ model: { id: 'model-a', provider: 'fixture' }, contextUsage: { percent: 34, tokens: 68000, contextWindow: 200000 } });
+  await f.finish();
+  assert.equal(header('composer-context').textContent, '34%');
+  await f.act(async () => header('composer-model').click());
+  await f.finish(1);
+  assert.equal(f.w.document.querySelector('[data-testid="model-context"]').textContent, '68K/200K');
+  assert.equal(f.cache()['model-a'], 100000, 'the session limit is not the catalogue default');
+});
 
 test('late A catalogue cannot overwrite the actual picker selection, live B window or B cache', async t => {
   const f = await fixture(t);

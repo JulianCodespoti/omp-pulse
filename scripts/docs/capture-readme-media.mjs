@@ -8,7 +8,7 @@
 //   screenshot-phone-mode.png   Android first-run screen ("Run on this phone" / "Connect a computer")
 //   screenshot-phone-tools.png  Android Settings › Phone access: Phone tools for the agent & permissions
 //   screenshot-notice.png       the in-app "Reply ready" notice naming another conversation that just finished, with Open
-//   screenshot-plugin.png       plugins in a conversation: status chips beside the composer and a card under a test run
+//   screenshot-plugin.png       plugins in a conversation: status controls in Extensions
 //   demo.gif                    open a working session from the drawer and watch the live turn stream, edit, test and finish
 //   demo.mp4, demo.webm,        the same recording as 760 px video for the website hero (sharper and smaller than the GIF)
 //   demo-poster.png
@@ -512,7 +512,7 @@ const PROVIDER_USAGE = pluginInfo({
   sources: [{ id: "usage", command: ["omp", "usage", "--json", "--redact"], intervalS: 300, timeoutS: 30 }],
   options: [
     { id: "warn_at", label: "Warn from this used percentage", type: "choice", choices: ["70", "80", "90"], default: "80" },
-    { id: "composer_chip", label: "Show a chip beside the composer", type: "bool", choices: [], default: true },
+    { id: "composer_chip", label: "Show usage in Extensions", type: "bool", choices: [], default: true },
   ],
   optionValues: { warn_at: "80", composer_chip: true },
 });
@@ -825,6 +825,9 @@ const SHOTS = {
       const card = "[data-testid='plugin-tool-card'][data-plugin='test-summary']";
       const chip = "[data-testid='plugin-slot-composer.status'] [data-testid='plugin-chip']";
       await nudgeUntil(ui, card);
+      await ui.click("[data-testid='composer-plus-btn']");
+      await nudgeUntil(ui, "[data-testid='composer-extensions']");
+      await ui.click("[data-testid='composer-extensions']");
       await nudgeUntil(ui, chip);
       await ui.quiet();
       await ui.page.evaluate(() => {

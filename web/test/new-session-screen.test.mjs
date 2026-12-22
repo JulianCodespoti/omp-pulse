@@ -293,6 +293,15 @@ async function screen(t, { microphone = false, saved = null, token = 'synthetic-
   unmount: () => act(async () => { mounted.unmount(); mounted = null })
  };
 }
+test('/next needs an existing conversation and cannot become a first message', async t => {
+ const s = await screen(t);
+ await s.type('/next check the proof');
+ assert.equal(s.q('[data-testid="new-session-send"]').disabled, true);
+ assert.match(s.w.document.body.textContent, /open a conversation/i);
+ await s.type('What is next?');
+ assert.equal(s.q('[data-testid="new-session-send"]').disabled, false);
+});
+
 test('defaults to the latest project and the last used model; send starts and opens the session', async t => {
  const s = await screen(t);
  assert.equal(s.q('[data-testid="new-session-project"]').textContent, 'alpha');
@@ -443,23 +452,26 @@ test('dictation inserts into the latest draft without starting a session', async
  assert.equal(s.routes().includes('/api/new'), false);
 });
 
-test('Insert and send starts one session with the entire transcribed draft', async t => {
+test('only a separate Send can start a chat after transcription', async t => {
  const s = await screen(t, { microphone: true });
  await s.type('Please');
  await s.tap(s.q('[data-testid="voice-button"]'));
- await s.tap(s.q('[data-testid="dictation-send"]'));
+ await s.tap(s.q('[data-testid="dictation-insert"]'));
  assert.equal(s.routes().includes('/api/new'), false, 'wait for the transcript');
+ assert.equal(s.q('[data-testid="dictation-send"]'), null);
  await s.act(async () => s.f.transcripts[0].resolve('fix the build'));
+ assert.equal(s.routes().includes('/api/new'), false);
+ await s.tap(s.q('[data-testid="new-session-send"]'));
  await s.release();
  assert.equal(s.routes().filter(path => path === '/api/new').length, 1);
  assert.equal(s.f.calls.find(call => call.path === '/api/prompt').body.text, 'Please fix the build');
  assert.deepEqual(Array.from(s.f.started), ['/s/new.jsonl']);
 });
 
-test('cancelling Insert and send forgets send intent; Retry only inserts the kept recording', async t => {
+test('cancelling transcription drops late results; Retry only inserts the kept recording', async t => {
  const s = await screen(t, { microphone: true });
  await s.tap(s.q('[data-testid="voice-button"]'));
- await s.tap(s.q('[data-testid="dictation-send"]'));
+ await s.tap(s.q('[data-testid="dictation-insert"]'));
  await s.tap(s.q('[data-testid="dictation-cancel"]'));
  await s.act(async () => s.f.transcripts[0].resolve('cancelled words'));
  assert.equal(s.q('[data-testid="new-session-input"]').value, '');
@@ -471,10 +483,10 @@ test('cancelling Insert and send forgets send intent; Retry only inserts the kep
  assert.equal(s.routes().includes('/api/new'), false);
 });
 
-test('leaving during Insert and send never creates a session from a late transcript', async t => {
+test('leaving during transcription never creates a session from a late transcript', async t => {
  const s = await screen(t, { microphone: true });
  await s.tap(s.q('[data-testid="voice-button"]'));
- await s.tap(s.q('[data-testid="dictation-send"]'));
+ await s.tap(s.q('[data-testid="dictation-insert"]'));
  await s.unmount();
  await s.act(async () => s.f.transcripts[0].resolve('too late'));
  assert.equal(s.routes().includes('/api/new'), false);
@@ -521,6 +533,19 @@ test('storage failure after durable enqueue offers cleanup-only retry without du
  assert.equal(s.f.draft().value.text, '');
 });
 
+test('confirming an IME candidate cannot send the first message', async t => {
+ const s = await screen(t); await s.type('Draft');
+ const input = s.q('[data-testid="new-session-input"]');
+ const enter = isComposing => s.act(async () => {
+  input.dispatchEvent(new s.w.KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, isComposing, bubbles: true }));
+ });
+ await enter(true);
+ assert.equal(s.routes().includes('/api/new'), false);
+ assert.equal(input.value, 'Draft');
+ await enter(false); await s.release();
+ assert.equal(s.routes().filter(path => path === '/api/new').length, 1);
+});
+
 test('image preparation blocks pointer and keyboard sends until the selected image is included', async t => {
  const s = await screen(t); await s.type('Explain the screenshot'); await s.attach();
  assert.equal(s.q('[data-testid="new-session-send"]').disabled, true);
@@ -538,17 +563,15 @@ test('image preparation blocks pointer and keyboard sends until the selected ima
  assert.equal(sent.body.images[0].data, 'cGhvdG8=');
 });
 
-test('Insert and send cannot bypass pending image preparation', async t => {
+test('finishing dictation cannot bypass pending image preparation', async t => {
  const s = await screen(t, { microphone: true }); await s.attach();
  await s.tap(s.q('[data-testid="voice-button"]'));
- assert.equal(s.q('[data-testid="dictation-send"]').disabled, true);
- await s.tap(s.q('[data-testid="dictation-send"]'));
- assert.equal(s.f.transcripts.length, 0);
+ await s.tap(s.q('[data-testid="dictation-insert"]'));
+ await s.act(async () => s.f.transcripts[0].resolve('Describe this image'));
+ assert.equal(s.q('[data-testid="new-session-send"]').disabled, true);
  assert.equal(s.routes().includes('/api/new'), false);
  await s.finishImage();
- assert.equal(s.q('[data-testid="dictation-send"]').disabled, false);
- await s.tap(s.q('[data-testid="dictation-send"]'));
- await s.act(async () => s.f.transcripts[0].resolve('Describe this image'));
+ await s.tap(s.q('[data-testid="new-session-send"]'));
  await s.release();
  const sent = s.f.calls.find(call => call.path === '/api/prompt');
  assert.equal(sent.body.text, 'Describe this image');
@@ -715,7 +738,7 @@ test('the draft plus opens without creating a chat and opens separate image and 
  await s.act(async () => s.q('[data-testid="composer-plus-btn"]').click());
  const menu = s.q('[data-testid="composer-plus-sheet"]');
  assert.deepEqual(Array.from(menu.querySelectorAll('[role="menuitem"]'), row => row.textContent), [
-  'Add image', 'Take photo', 'History', 'Insert skill', 'Commands',
+  'Add image', 'Take photo', 'Device context', 'History', 'Insert skill', 'Commands',
  ]);
  assert.deepEqual(s.routes(), []);
  await s.act(async () => s.f.back());
@@ -824,4 +847,98 @@ test('draft speed is selectable without a session, follows compatible models, an
  await incompatible.act(async () => incompatible.q('[data-model="fixture/model-a"]').click());
  assert.equal(incompatible.q(speed).textContent, 'Speed', 'switching back does not resurrect the incompatible tier');
  assert.deepEqual(incompatible.routes(), []);
+});
+
+test('changing models while speech finishes leaves the first prompt for review', async t => {
+ const s = await screen(t, { microphone: true });
+ await s.type('Please'); await s.tap(s.q('[data-testid="voice-button"]'));
+ await s.tap(s.q('[data-testid="dictation-insert"]'));
+ await s.tap(s.q('[data-testid="new-session-model"]')); await s.tap(s.q('[data-model="fixture/model-b"]'));
+ await s.act(async () => s.f.transcripts[0].resolve('check the tests'));
+ assert.equal(s.routes().includes('/api/new'), false);
+ assert.equal(s.q('[data-testid="new-session-input"]').value, 'Please check the tests');
+ assert.equal(s.f.started.length, 0);
+});
+
+test('editing after Done keeps a late transcript separate from the new task', async t => {
+ const s = await screen(t, { microphone: true });
+ await s.type('Please'); await s.tap(s.q('[data-testid="voice-button"]'));
+ await s.tap(s.q('[data-testid="dictation-insert"]'));
+ assert.equal(s.q('[data-testid="new-session-input"]').value, 'Please');
+ await s.type('Unfinished');
+ await s.act(async () => s.f.transcripts[0].resolve('check the tests'));
+ assert.equal(s.q('[data-testid="new-session-input"]').value, 'Unfinished');
+ assert.match(s.q('[data-testid="voice-recovery"]').textContent, /Please check the tests/);
+ assert.equal(s.routes().includes('/api/new'), false);
+});
+
+test('a background transcript returns to the new-chat draft without opening anything', async t => {
+ const s = await screen(t, { microphone: true });
+ await s.type('Please'); await s.tap(s.q('[data-testid="voice-button"]'));
+ await s.tap(s.q('[data-testid="dictation-insert"]')); await s.reopen();
+ await s.act(async () => s.f.transcripts[0].resolve('review this'));
+ assert.equal(s.routes().includes('/api/new'), false);
+ assert.equal(s.q('[data-testid="new-session-input"]').value, 'Please review this');
+});
+
+
+test('device context previews only the chosen precision and stays frozen across a failed start', async t => {
+ const s = await screen(t);
+ const positions = [];
+ Object.defineProperty(s.w, 'isSecureContext', { value: true, configurable: true });
+ Object.defineProperty(s.w.navigator, 'geolocation', { value: {
+  getCurrentPosition: (ok, fail, opts) => positions.push({ ok, fail, opts }),
+ } });
+ const choose = value => s.act(async () => s.q(`[data-testid="device-context-location"] [data-value="${value}"]`).click());
+ const preview = () => s.q('[data-testid="device-context-preview"]').textContent;
+ await s.type('Plan a walk');
+ await pickMenu(s, 'device-context');
+ assert.equal(positions.length, 0);
+ assert.match(preview(), /^<device_context>\nLocal time: .*T.*[+-]\d\d:\d\d\nTime zone: .+\n<\/device_context>$/);
+ await choose('precise');
+ assert.equal(positions[0].opts.enableHighAccuracy, true);
+ assert.ok(s.q('[data-testid="device-context-attach"]').disabled);
+ await choose('approximate');
+ assert.equal(positions[1].opts.enableHighAccuracy, false);
+ const coords = { latitude: 12.345678, longitude: -23.456789, accuracy: 9.5 };
+ await s.act(async () => positions[1].ok({ coords }));
+ await s.act(async () => positions[0].ok({ coords }));
+ const block = preview();
+ assert.match(block, /Location \(approximate\): 12\.3, -23\.5\n/);
+ assert.doesNotMatch(block, /345|456|±/);
+ await s.act(async () => s.q('[data-testid="device-context-attach"]').click());
+ assert.equal(s.q('[data-testid="new-session-input"]').value, 'Plan a walk');
+ assert.ok(!JSON.stringify(s.save()).includes('device_context'));
+ await s.type('  !echo test');
+ assert.ok(s.q('[data-testid="new-session-send"]').disabled);
+ await s.type('Plan a walk');
+ s.f.failOn('set_model');
+ await s.tap(s.q('[data-testid="new-session-send"]')); await s.release();
+ assert.ok(s.q('[data-testid="device-context-chip"]'));
+ s.f.failOn(null);
+ await s.tap(s.q('[data-testid="new-session-send"]'));
+ assert.equal(s.f.calls.find(c => c.path === '/api/prompt').body.text, `Plan a walk\n\n${block}`);
+ assert.equal(positions.length, 2);
+ assert.equal(s.q('[data-testid="device-context-chip"]'), null);
+});
+
+test('location denial, Off, and removing a snapshot never send coordinates', async t => {
+ const s = await screen(t);
+ let pending;
+ Object.defineProperty(s.w, 'isSecureContext', { value: true, configurable: true });
+ Object.defineProperty(s.w.navigator, 'geolocation', { value: {
+  getCurrentPosition: (ok, fail) => { pending = { ok, fail } },
+ } });
+ await pickMenu(s, 'device-context');
+ const select = value => s.act(async () => s.q(`[data-testid="device-context-location"] [data-value="${value}"]`).click());
+ await select('precise'); await s.act(async () => pending.fail({ code: 1 }));
+ assert.match(s.q('[data-testid="device-context-sheet"]').textContent, /permission denied/);
+ await select('precise'); await s.act(async () => pending.ok({ coords: { latitude: 12.345678, longitude: -23.456789, accuracy: 9.5 } }));
+ assert.match(s.q('[data-testid="device-context-preview"]').textContent, /12\.34568, -23\.45679 \(±10 m\)/);
+ await select('off');
+ assert.doesNotMatch(s.q('[data-testid="device-context-preview"]').textContent, /Location/);
+ await s.act(async () => s.q('[data-testid="device-context-attach"]').click());
+ await s.act(async () => s.q('[aria-label="Remove device context"]').click());
+ await s.type('Plain'); await s.tap(s.q('[data-testid="new-session-send"]')); await s.release();
+ assert.equal(s.f.calls.find(c => c.path === '/api/prompt').body.text, 'Plain');
 });

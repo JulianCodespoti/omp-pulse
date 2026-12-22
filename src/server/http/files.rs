@@ -19,7 +19,7 @@ use std::{
 mod file_io;
 mod file_search;
 mod file_write;
-mod image_embeds;
+pub(super) mod image_embeds;
 mod internal_resource;
 
 const MAX_FILE_READ: u64 = 1024 * 1024;
@@ -29,7 +29,7 @@ pub(super) const MAX_FILE_SAVE_BODY: usize = 12 * MAX_FILE_READ as usize + 64 * 
 
 /// Resolve `rel` under `cwd` with a traversal guard: the canonicalized target
 /// must start with the canonicalized cwd (mirrors server.ts `resolveUnderCwd`).
-fn resolve_under_cwd(cwd: &FsPath, rel: &str) -> Option<PathBuf> {
+pub(super) fn resolve_under_cwd(cwd: &FsPath, rel: &str) -> Option<PathBuf> {
     let real_cwd = cwd.canonicalize().ok()?;
     let candidate = cwd.join(rel);
     if let Ok(real) = candidate.canonicalize() {

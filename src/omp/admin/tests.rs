@@ -150,6 +150,61 @@ fn setting_validation_preserves_native_types_and_numeric_constraints() {
     }
 }
 
+#[tokio::test]
+async fn full_catalog_exposes_categorized_omp_settings_while_blocking_secrets() {
+    assert!(
+        config::catalog_len() >= 500,
+        "expected full omp settings catalog, got {}",
+        config::catalog_len()
+    );
+    for secret in [
+        "auth.broker.token",
+        "auth.broker.url",
+        "auth.encrypt",
+        "live.apiKey",
+        "mnemopi.embeddingApiKey",
+        "mnemopi.llmApiKey",
+        "hindsight.apiToken",
+        "searxng.token",
+        "searxng.basicPassword",
+        "images.urls.credentials",
+    ] {
+        assert!(
+            config::spec(secret).is_err(),
+            "sensitive setting {secret} must never be allowlisted"
+        );
+    }
+
+    let runner = Fake(
+        |_: &Path, args: &[OsString]| match strings(args).as_slice() {
+            ["config", "list", "--json"] => bytes(json!({
+                "composer.tokenRate": {"value": true, "type": "boolean", "description": "Live tok/s"},
+                "task.isolation.mode": {"value": "auto", "type": "enum", "description": "Isolation backend"},
+                "edit.mode": {"value": "replace", "type": "enum", "redacted": true}
+            })),
+            ["config", "list", "--json", "--scope", "global"] => bytes(json!({
+                "composer.tokenRate": {"value": true, "type": "boolean"}
+            })),
+            other => panic!("unrecognised config invocation {other:?}"),
+        },
+    );
+    let snapshot = config::snapshot(&runner, None).await.expect("snapshot");
+    let rows = serde_json::to_value(snapshot.settings().collect::<Vec<_>>()).expect("wire");
+    let list = rows.as_array().expect("rows");
+    // Runtime redacted entries are withheld even if the key is allowlisted.
+    assert!(
+        list.iter().all(|row| row["key"] != "edit.mode"),
+        "redacted entries must never be surfaced"
+    );
+    let token_rate = list
+        .iter()
+        .find(|row| row["key"] == "composer.tokenRate")
+        .expect("composer.tokenRate present");
+    assert_eq!(token_rate["source"], "global");
+    assert_eq!(token_rate["schema"]["tab"], "appearance");
+    assert_eq!(token_rate["schema"]["group"], "Composer");
+}
+
 struct RoleConfig(Mutex<Map<String, Value>>);
 
 impl Runner for RoleConfig {

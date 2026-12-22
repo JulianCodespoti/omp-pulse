@@ -10,15 +10,18 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { readPairingToken } from "@/platform/browser-storage";
 import { fileSaveMode, saveBlob } from "@/platform/native-shell";
+import { editorText, fileText } from "@/domain/file-line-endings";
 import { useFileDraft } from "@/runtime/file-draft";
 import { DaemonApi, FileConflictError } from "@/runtime/rpc-client";
 import type { FileContent } from "@/runtime/api-types";
 import { fetchWithDeadline } from "@/runtime/request";
-import type { BundledLanguage, TokensResult } from "shiki";
+import type { BundledLanguage } from "shiki";
+import { EXTENSION_GRAMMAR, languageName, LINE_BREAK, SyntaxLine, useHighlightedTokens } from "../parts/SyntaxLine";
 import { BottomSheet, SheetLoading } from "@/app/ui/Sheet";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
-import { isSessionResource } from "@/app/parts/SessionResources";
+import { LazyMount } from "@/app/ui/LazyMount";
+import { isSessionResource, LazyPagePreviewSheet } from "@/app/parts/SessionResources";
 import { SvgPreview } from "@/app/parts/SvgPreview";
 import { Segmented } from "@/app/ui/Segmented";
 
@@ -38,94 +41,12 @@ function extLanguage(p: string): string {
   return base.slice(dot + 1).toLowerCase();
 }
 
-const LANGUAGE_NAME: Record<string, string> = {
-  md: "Markdown",
-  markdown: "Markdown",
-  ts: "TypeScript",
-  tsx: "TypeScript",
-  js: "JavaScript",
-  jsx: "JavaScript",
-  mjs: "JavaScript",
-  json: "JSON",
-  rs: "Rust",
-  py: "Python",
-  go: "Go",
-  sh: "Shell",
-  toml: "TOML",
-  yaml: "YAML",
-  yml: "YAML",
-  css: "CSS",
-  html: "HTML",
-  svg: "SVG",
-  kt: "Kotlin",
-  java: "Java",
-  txt: "Text",
-};
-
-// Highlighting tokenizes on the main thread; past this many characters the
-// pass would stall the sheet, so a larger file stays plain text.
-const HIGHLIGHT_MAX_CHARS = 100_000;
-
-// Grammars the build ships (allowedShikiLangs in vite.config.ts); an extension
-// outside this map is shown as plain text. A Map: an extension called
-// `constructor` must not hit the prototype.
-const EXTENSION_GRAMMAR = new Map<string, BundledLanguage>([
-  ["ts", "typescript"], ["mts", "typescript"], ["cts", "typescript"],
-  ["tsx", "tsx"],
-  ["js", "javascript"], ["mjs", "javascript"], ["cjs", "javascript"],
-  ["jsx", "jsx"],
-  ["json", "json"], ["jsonc", "jsonc"],
-  ["rs", "rust"],
-  ["py", "python"],
-  ["sh", "bash"], ["bash", "bash"], ["zsh", "bash"],
-  ["toml", "toml"],
-  ["yaml", "yaml"], ["yml", "yaml"],
-  ["css", "css"],
-  ["html", "html"], ["htm", "html"],
-  ["svg", "html"],
-  ["md", "markdown"], ["markdown", "markdown"],
-  ["diff", "diff"], ["patch", "diff"],
-]);
-
-// Shiki's own line split, so token lines and text lines stay index-aligned.
-const LINE_BREAK = /\r\n|\r|\n/;
-
-/**
- * Colours for a file, arriving after its plain text is already on screen. The
- * highlighter is a lazy chunk (the code-plugin the markdown fences use), so a
- * file never waits for it; any failure leaves the plain text.
- */
-function useHighlightedTokens(content: string, language: BundledLanguage | null): TokensResult["tokens"] | null {
-  const [result, setResult] = useState<{ content: string; language: string; tokens: TokensResult["tokens"] } | null>(null);
-  useEffect(() => {
-    if (!language || content.length > HIGHLIGHT_MAX_CHARS) return;
-    let live = true;
-    const apply = (tokens: TokensResult) => {
-      if (live) setResult({ content, language, tokens: tokens.tokens });
-    };
-    import("@/components/code-plugin")
-      .then(({ code }) => {
-        if (!live) return;
-        const hit = code.highlight({ code: content, language, themes: code.getThemes() }, apply);
-        if (hit) apply(hit);
-      })
-      .catch(() => {
-        // Plain text is the designed fallback; nothing to report to the reader.
-      });
-    return () => { live = false; };
-  }, [content, language]);
-  return result && result.content === content && result.language === language ? result.tokens : null;
-}
-
 // One block per line so a soft-wrapped line keeps a hanging indent under its
 // number. The number is a CSS counter on ::before: generated content is not
 // selectable, not copied and not in textContent, so selecting or copying the
 // file never picks up the gutter.
 const LINE_CLASS =
   "block pl-[var(--gutter)] [text-indent:calc(var(--gutter)*-1)] [counter-increment:line] before:mr-[2ch] before:inline-block before:w-[calc(var(--gutter)-2ch)] before:select-none before:text-right before:text-tertiary before:tabular-nums before:[text-indent:0] before:content-[counter(line)]";
-// Streamdown's token colouring: the light colour in --sdm-c, the dark one in --shiki-dark.
-const TOKEN_CLASS = "text-[var(--sdm-c,inherit)] dark:text-[var(--shiki-dark,var(--sdm-c,inherit))]";
-
 function FileCode({ content, language }: { content: string; language: BundledLanguage | null }) {
   const tokens = useHighlightedTokens(content, language);
   const lines = useMemo(() => content.split(LINE_BREAK), [content]);
@@ -143,14 +64,7 @@ function FileCode({ content, language }: { content: string; language: BundledLan
         {Array.from({ length: count }, (_, index) => (
           <span key={index} className={LINE_CLASS}>
             {coloured
-              ? coloured[index].map((token, at) => {
-                const style: Record<string, string> = {};
-                const color = token.htmlStyle?.color ?? token.color;
-                if (color) style["--sdm-c"] = color;
-                const dark = token.htmlStyle?.["--shiki-dark"];
-                if (dark) style["--shiki-dark"] = dark;
-                return <span key={at} className={TOKEN_CLASS} style={style}>{token.content}</span>;
-              })
+              ? <SyntaxLine tokens={coloured[index]} />
               : lines[index]}
             {index < count - 1 || trailingBreak ? "\n" : ""}
           </span>
@@ -227,6 +141,7 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
   // The retained baseline travels with the draft and is enforced by POST.
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
+  const visibleDraft = useMemo(() => editorText(draft), [draft]);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<unknown>(null);
   const [saveConflict, setSaveConflict] = useState(false);
@@ -331,23 +246,13 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
     }
   }, [retainedDraft, acknowledgementKey, acknowledged, open, loading, data, editing, updateDraft]);
 
-  // focus textarea when entering edit, without stealing focus on open
-  useEffect(() => {
-    if (!editing) return;
-    const t = window.setTimeout(() => {
-      textareaRef.current?.focus();
-      // place cursor at end for one-thumbed continuation
-      const el = textareaRef.current;
-      if (el) {
-        const len = el.value.length;
-        try {
-          el.setSelectionRange(len, len);
-        } catch {
-          // ignore
-        }
-      }
-    }, 60);
-    return () => window.clearTimeout(t);
+  // Place the caret before the first tap. A delayed focus moved the rest
+  // of a quick edit to the end of the file halfway through typing.
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!editing || !el) return;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(el.value.length, el.value.length);
   }, [editing]);
 
   const isEditable = Boolean(!readOnly && data && !data.binary && !data.truncated);
@@ -382,11 +287,11 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
       setSaveError("This file can’t be edited (binary or truncated).");
       return;
     }
-    if (draft.length > 1_048_576) {
-      setSaveError("File is too large — 1 MB maximum.");
+    const submitted = draftRef.current;
+    if (new Blob([submitted]).size > 1_048_576) {
+      setSaveError("File is too large. The limit is 1 MB.");
       return;
     }
-    const submitted = draftRef.current;
     const baseline = baselineRef.current;
     const submittedDraft = retainedDraftRef.current;
     const generation = ++saveGeneration.current;
@@ -428,7 +333,7 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
     } finally {
       if (current()) { savePending.current = false; setSaving(false); }
     }
-  }, [open, resolvedSession, filePath, draft, isEditable, acknowledgeDraft]);
+  }, [open, resolvedSession, filePath, isEditable, acknowledgeDraft]);
 
   const handleReload = useCallback(() => {
     discardDraft();
@@ -481,7 +386,11 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
 
   // Size and kind live in the sheet description, so nothing stacks above the code.
   const ext = extLanguage(fileName);
-  const kind = ext ? (LANGUAGE_NAME[ext] ?? ext.toUpperCase()) : "";
+  const [preview, setPreview] = useState<{ session: string; target: { kind: "file"; path: string; label: string } } | null>(null);
+  useLayoutEffect(() => { setPreview(null); }, [open, filePath, resolvedSession]);
+  const canPreview = !readOnly && (ext === "html" || ext === "htm")
+    && filePath.split("/").every(part => part && !part.startsWith(".") && !/[\\:\0]/.test(part));
+  const kind = ext ? (languageName(ext) ?? ext.toUpperCase()) : "";
   const description = data
     ? [formatBytes(data.size), readOnly ? "Read-only session file" : "", data.binary ? "Binary" : kind].filter(Boolean).join(" · ")
     : undefined;
@@ -511,10 +420,12 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
       <div className="space-y-3">
         <Textarea
           ref={textareaRef}
-          value={draft}
+          value={visibleDraft}
           onChange={(e) => {
-            updateDraft(e.target.value);
-            retainDraft(e.target.value, baselineRef.current);
+            const previous = draftRef.current;
+            const raw = fileText(/[\r\n]/.test(previous) ? previous : baselineRef.current, e.target.value);
+            updateDraft(raw);
+            retainDraft(raw, baselineRef.current);
             if (saveError && !saveConflict) setSaveError(null);
             if (saved) setSaved(false);
           }}
@@ -575,6 +486,12 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
         {/* The file as text, never through markdown: a file that contains a
             ``` fence would otherwise break out and render as prose. Soft-wrapped
             so nothing is cut off at the right edge of a phone. */}
+        {canPreview && resolvedSession ? (
+          <Button variant="secondary" className="min-h-12 w-full" data-testid="file-preview-page"
+            onClick={() => setPreview({ session: resolvedSession, target: { kind: "file", path: filePath, label: fileName } })}>
+            Preview page
+          </Button>
+        ) : null}
         {ext === "svg"
           ? <SvgFileView name={fileName} content={data.content ?? ""} truncated={data.truncated} />
           : <FileCode content={data.content ?? ""} language={EXTENSION_GRAMMAR.get(ext) ?? null} />}
@@ -674,6 +591,12 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
     }} title={fileName || "File"} description={description} headerActions={headerActions} footer={editorFooter}>
       {storageError ? <Notice tone="warning">{storageError}</Notice> : null}
       {body}
+      {open && preview && preview.session === resolvedSession && preview.target.path === filePath ? (
+        <LazyMount open onClose={() => setPreview(null)}>
+          <LazyPagePreviewSheet open target={preview.target} sessionPath={preview.session}
+            onOpenChange={(next) => { if (!next) setPreview(null); }} />
+        </LazyMount>
+      ) : null}
     </BottomSheet>
   );
 }

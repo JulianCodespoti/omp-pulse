@@ -343,6 +343,8 @@ test('retry row: counts the backoff down once a second, only while it runs', asy
   await s.end();
   assert.equal(s.text(), 'Provider error · retried 1×');
   assert.equal(s.q('[data-testid="retry-cancel"]') === null, true, 'no Cancel once omp is done');
+  await s.click('[data-testid="retry-error-toggle"]');
+  assert.equal(s.q('[data-testid="retry-error"]').textContent, 'The provider is overloaded');
 });
 
 test('retry row: error is one tap deep and Cancel ends the wait', async t => {
@@ -417,6 +419,24 @@ test('subagent_lifecycle settles or unsettles the agent and refreshes the runnin
   ctl.event('subagent_lifecycle', { payload: { id: 'a1', status: 'running' } });
   assert.equal('a1' in store.getState().settledAgents, false);
   assert.equal(invalidated, 3);
+});
+
+test('prompt_result error and prompt_response failure surface the provider reason instead of stopping silently', t => {
+  const { f } = domFixture(t);
+  const store = f.createOmpStore();
+  store.setState({ sessionPath: '/synthetic/a', agentWorking: true });
+  const ctl = f.controller(store);
+  const working = [];
+  ctl.c.setWorking = v => working.push(v);
+  ctl.c.catchUp = async () => true;
+  ctl.event('prompt_result', { id: 'pulse-command:c1', agentInvoked: false, status: 'error', error: { message: 'ignored' } });
+  assert.equal(store.getState().error, null, 'non-agent command results do not clobber chat errors');
+  ctl.event('prompt_result', { commandId: 'remote-1', agentInvoked: true, status: 'error', error: { message: 'Quota exhausted' } });
+  assert.deepEqual(working, [false]);
+  assert.equal(store.getState().error, 'Quota exhausted');
+  store.getState().setError(null);
+  ctl.event('prompt_response', { commandId: 'remote-2', success: false, error: 'Provider rejected request' });
+  assert.equal(store.getState().error, 'Provider rejected request');
 });
 
 const msg = (id, role, model, at) => ({ id, role, text: role === 'user' ? 'question' : 'answer', model,

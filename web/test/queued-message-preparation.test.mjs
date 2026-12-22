@@ -151,6 +151,9 @@ test('P1 real store identity, notification equality and existing resets',()=>{
   const dom=createDomFixture(code),f=dom.window.fixture,store=f.createOmpStore(),parse=accepted(f);
   try{
     assert.deepEqual(plain(store.getState().queuedMessages),{steering:[],followUp:[],liveSteered:0});
+    const empty = store.getState();
+    empty.setQueuedMessages(parse({steering:[],followUp:[],steeringIds:[],followUpIds:[]}));
+    assert.equal(store.getState(),empty,'an empty queue acknowledgement must not republish the initial snapshot');
     store.getState().setQueuedMessages(parse(queueValue(0)));let queueNotifications=0,totalNotifications=0;
     store.subscribe((s,p)=>{totalNotifications++;if(s.queuedMessages!==p.queuedMessages)queueNotifications++});
     for(const marker of [1,null,3,0]){const before=store.getState().queuedMessages,n=queueNotifications,total=totalNotifications;store.getState().setQueuedMessages(parse(queueValue(marker)));assert.notEqual(store.getState().queuedMessages,before);assert.equal(queueNotifications,n+1);assert.equal(totalNotifications,total+1)}

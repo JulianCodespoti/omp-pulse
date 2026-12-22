@@ -109,11 +109,10 @@ try {
   });
   await wait(3500);
 
-  // The model chip sits in the composer toolbar, always visible, and opens the
-  // unified ModelPicker sheet directly (same route as the header menu).
-  const chipEntry = await page.evaluate(() => document.querySelector("[data-testid='composer-model']")?.textContent ?? null);
-  check("the model is always visible on the composer chip", !!chipEntry?.trim(), JSON.stringify(chipEntry));
-  await page.click("[data-testid='composer-model']");
+  const header = "header [data-testid='composer-model']";
+  const chipEntry = await page.evaluate(selector => document.querySelector(selector)?.textContent, header);
+  check("the header shows the model without using composer width", !!chipEntry?.trim());
+  await page.click(header);
   const openedFromChip = await page.waitForSelector(activePicker, { visible: true, timeout: 5000 }).then(() => true, () => false);
   check("the chip opens the unified model picker directly", openedFromChip);
   await page.keyboard.press("Escape");
@@ -135,6 +134,13 @@ try {
     pinned !== null && pinned.current === true,
     JSON.stringify(pinned),
   );
+
+  const info = `${activePicker} [data-testid='model-info']`;
+  await page.locator(info).click();
+  await page.waitForSelector(`${activePicker} [data-testid='model-metrics']`, { visible: true });
+  check("inspecting a model does not select it", await page.evaluate(() =>
+    document.querySelector('[data-testid=model-item]')?.dataset.current === 'true'));
+  await page.locator(info).click();
 
   // Below Current and Recent, each provider group is NEWEST RELEASE FIRST.
   // The catalogue itself is oldest-first, so an unsorted sheet opens on 2024
@@ -246,15 +252,14 @@ try {
   await wait(3000);
   const afterSelection = await page.evaluate(() => {
     const selected = document.querySelector("[data-testid='model-current-check']")?.closest("[data-testid='model-item']");
-    // The composer chip is always on screen under the sheet and names the
-    // model, from the same label source as the header's menu row.
+    // The underlying header and the open sheet must agree.
     const chip = document.querySelector("[data-testid='composer-model']");
     return { selectedId: selected?.getAttribute("data-model"), chip: chip?.textContent };
   });
   if (chosen) {
     const detail = JSON.stringify({ chosen, ...afterSelection });
     check("the check moves to the selected model", afterSelection.selectedId === chosen.id, detail);
-    check("the composer model chip immediately names the chosen model", afterSelection.chip?.includes(chosen.label), detail);
+    check("the header model control immediately names the chosen model", afterSelection.chip?.includes(chosen.label), detail);
   }
   // Reasoning controls are per model: the segments must be EXACTLY the chosen
   // model's catalogue ladder (Off, Auto when reasoning is verified, then
@@ -278,19 +283,36 @@ try {
     check("no thinking segment clips its label", clipped.length === 0, JSON.stringify({ model: chosen.id, clipped }));
   }
   const high = await page.evaluate(() => {
-    const button = document.querySelector("[data-testid='model-thinking'] button[data-value='high']");
-    if (!(button instanceof HTMLButtonElement) || button.disabled) return false;
-    button.click();
-    return true;
+    const group = document.querySelector('[data-testid=model-thinking]');
+    const stops = [...group?.querySelectorAll('[role=radio]') ?? []];
+    const index = stops.findIndex(el => el.dataset.value === 'high' && !el.disabled);
+    if (index < 0 || stops.length < 2) return null;
+    const thumb = group.querySelector('[data-testid=effort-slider-indicator]');
+    const rail = thumb?.parentElement?.getBoundingClientRect();
+    if (!rail) return null;
+    const inset = thumb.offsetWidth / 2;
+    return {
+      start: rail.x + inset,
+      end: rail.x + inset + (rail.width - 2 * inset) * index / (stops.length - 1),
+      y: rail.y + rail.height / 2,
+      previous: document.querySelector('header [data-testid=composer-model]')?.dataset.level,
+    };
   });
-  check("the selected model offers High", high);
+  check("the selected model offers High on an effort slider", !!high);
   if (high) {
+    await page.mouse.move(high.start, high.y);
+    await page.mouse.down();
+    await page.mouse.move(high.end, high.y, { steps: 10 });
+    check("scrubbing previews High without changing the active chat", await page.evaluate(previous =>
+      document.querySelector('[data-testid=effort-slider-popup]')?.textContent === 'High' &&
+      document.querySelector('header [data-testid=composer-model]')?.dataset.level === previous, high.previous));
+    await page.mouse.up();
     await wait(1500);
     const thinking = await page.evaluate(() => ({
       high: document.querySelector("[data-testid='model-thinking'] button[data-value='high']")?.getAttribute("aria-checked"),
       chip: document.querySelector("[data-testid='composer-model']")?.getAttribute("data-level"),
     }));
-    check("thinking updates the segment and the composer model chip", thinking.high === "true" && thinking.chip === "high", JSON.stringify(thinking));
+    check("thinking updates the segment and the header model control", thinking.high === "true" && thinking.chip === "high", JSON.stringify(thinking));
     // The chip and the sheet share an optimistic store. Agreement between them
     // alone cannot prove either setting reached the process running the chat.
     const response = await fetch(`${BASE}/api/rpc`, {

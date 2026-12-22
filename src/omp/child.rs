@@ -49,6 +49,7 @@ use admission::*;
 use gate::*;
 use monitor::*;
 use reap::*;
+pub use rpc::DispatchError;
 use rpc::*;
 pub(crate) use teardown::HandoffRetirement;
 use teardown::*;
@@ -399,6 +400,8 @@ fn child_bound_stamp(child: &Child) -> (String, crate::authority::session_state:
 
 /// Accumulator for one `rpc_chunk` frame train.
 struct ChunkAcc {
+    started: Instant,
+    expected: usize,
     count: usize,
     parts: Vec<Option<Vec<u8>>>,
     received: usize,
@@ -443,6 +446,47 @@ pub struct ChildManager {
     busy_rx: watch::Receiver<BusyState>,
     /// Fired by the single route registration path to unpark maintenance.
     child_added: Notify,
+    /// Per-daemon-run 256-bit internal token passed ONLY to Director children so
+    /// the Director extension can call the daemon's loopback Control endpoints
+    /// without storing secrets on disk or sharing the owner/admin token.
+    director_token: String,
+    /// Bound loopback base URL (`http://127.0.0.1:<port>`) set once the HTTP
+    /// listener binds in `main.rs` (or test harnesses).
+    director_loopback: OnceLock<String>,
+}
+
+/// Keep the per-session lock through concurrent retries, but not after the
+/// last waiter leaves (including when its HTTP request is cancelled).
+struct OpenGateCleanup<'a>(&'a ChildManager, &'a str);
+
+impl Drop for OpenGateCleanup<'_> {
+    fn drop(&mut self) {
+        let mut opening = lock_poisoned(&self.0.opening);
+        if opening
+            .get(self.1)
+            .is_some_and(|gate| Arc::strong_count(gate) == 1)
+        {
+            opening.remove(self.1);
+        }
+    }
+}
+
+/// A disconnected caller drops the handshake future, including its timeout.
+/// Until registration the reaper cannot see this child. Ask the monitor to
+/// retire it; only its existing wait can release the physical slot.
+struct BootGuard<'a>(&'a Child);
+
+impl Drop for BootGuard<'_> {
+    fn drop(&mut self) {
+        let child = self.0;
+        if child.unrouted_work.load(Ordering::SeqCst) {
+            let mut gate = lock_poisoned(&child.gate);
+            if child.alive.load(Ordering::SeqCst) && term_proc(child) {
+                gate.phase = ChildPhase::Terminating;
+                gate.intended_exit = Some(Exit::Planned);
+            }
+        }
+    }
 }
 
 /// Initial slash-command acknowledgement: text printed so far and whether the
@@ -552,6 +596,12 @@ impl ChildManager {
             busy_wake: Arc::clone(&busy_wake),
             busy_rx,
             child_added: Notify::new(),
+            director_token: format!(
+                "{:032x}{:032x}",
+                rand::random::<u128>(),
+                rand::random::<u128>()
+            ),
+            director_loopback: OnceLock::new(),
         });
         // Self-contained maintenance ticker (cap trim / idle reap / RSS
         // recycle). main.rs is another slice's file and must not change for
@@ -583,6 +633,44 @@ impl ChildManager {
     /// at boot; a second call is ignored (the hub never changes).
     pub fn set_viewers(&self, viewers: crate::sessions::watcher::Audience) {
         let _ = self.viewers.set(viewers);
+    }
+
+    /// Record the daemon's bound HTTP loopback URL so Director children can reach
+    /// the daemon's Control APIs even when bound to an ephemeral port.
+    pub fn set_director_loopback(&self, addr: std::net::SocketAddr) {
+        let host = match addr.ip() {
+            std::net::IpAddr::V4(ip) if ip.is_unspecified() => "127.0.0.1".to_string(),
+            std::net::IpAddr::V4(ip) => ip.to_string(),
+            std::net::IpAddr::V6(ip) if ip.is_unspecified() || ip.is_loopback() => {
+                "[::1]".to_string()
+            }
+            std::net::IpAddr::V6(ip) => format!("[{ip}]"),
+        };
+        let _ = self
+            .director_loopback
+            .set(format!("http://{host}:{}", addr.port()));
+    }
+
+    /// Constant-time check for the daemon's ephemeral internal Director token.
+    pub fn matches_director_token(&self, token: &str) -> bool {
+        use subtle::ConstantTimeEq;
+        !self.director_token.is_empty()
+            && self.director_token.len() == token.len()
+            && bool::from(self.director_token.as_bytes().ct_eq(token.as_bytes()))
+    }
+
+    pub(super) fn director_base_url(&self) -> String {
+        if let Some(url) = self.director_loopback.get() {
+            return url.clone();
+        }
+        let host = if self.config.host == "0.0.0.0" || self.config.host.is_empty() {
+            "127.0.0.1"
+        } else if self.config.host == "::" || self.config.host == "::1" {
+            "[::1]"
+        } else {
+            self.config.host.as_str()
+        };
+        format!("http://{host}:{}", self.config.port)
     }
 
     pub fn is_streaming(&self, session_path: &str) -> bool {
@@ -828,6 +916,15 @@ impl ChildManager {
             .collect()
     }
 
+    /// Sending a prompt or querying state already has its own RPC. Going through
+    /// open's UI refresh first serialized a second state read ahead of both.
+    async fn ensure_child(&self, path: &str) -> Result<(), String> {
+        if self.has_child(path) {
+            return Ok(());
+        }
+        self.open(path).await
+    }
+
     /// Lazy spawn/reuse. Coalesces concurrent opens for the same path so only
     /// one child is ever spawned for it (server.ts `opening` map). Sequence:
     /// spawn → negotiate_protocol{protocolVersion:2} (60s: includes the cold boot) →
@@ -854,6 +951,8 @@ impl ChildManager {
         }
         // Single in-flight spawn per path: the first caller inserts the gate
         // and spawns; concurrent callers await the same gate, then re-check.
+        // Declared before the Arc so cleanup sees only the remaining waiters.
+        let _cleanup = OpenGateCleanup(self, session_path);
         let gate = {
             let mut opening = lock_poisoned(&self.opening);
             Arc::clone(
@@ -866,16 +965,7 @@ impl ChildManager {
         if self.has_child(session_path) {
             return Ok(());
         }
-        let res = self.do_open(session_path).await;
-        let mut opening = lock_poisoned(&self.opening);
-        if opening
-            .get(session_path)
-            .map(|g| Arc::ptr_eq(g, &gate))
-            .unwrap_or(false)
-        {
-            opening.remove(session_path);
-        }
-        res
+        self.do_open(session_path).await
     }
 
     /// Wait out an open already in flight for this session (a boot measured
@@ -883,6 +973,7 @@ impl ChildManager {
     /// child's owner sidecar already names its pid while `live_pids` does not
     /// yet, so the guard reads our own booting child as a foreign owner.
     pub async fn settle_open(&self, session_path: &str) {
+        let _cleanup = OpenGateCleanup(self, session_path);
         let gate = lock_poisoned(&self.opening).get(session_path).cloned();
         if let Some(gate) = gate {
             drop(gate.lock().await);
@@ -917,8 +1008,13 @@ impl ChildManager {
         }
         // A transcript reference belongs to the existing native owner; a new
         // child cannot recover it and must not be started merely for this read.
-        if !matches!(command, "get_subagents" | "get_subagent_messages") {
-            self.open(session_path).await?;
+        // Word prediction must also stay cold if the child retired between
+        // HTTP admission and this lookup.
+        if !matches!(
+            command,
+            "get_subagents" | "get_subagent_messages" | "predict_word" | "predict_word_feedback"
+        ) {
+            self.ensure_child(session_path).await?;
         }
         let child = self
             .child(session_path)
@@ -1024,8 +1120,18 @@ impl ChildManager {
         text: &str,
         images: &[Value],
         delivery: PromptDelivery,
-    ) -> Result<crate::authority::session_state::SourceIdentity, String> {
-        self.open(session_path).await?;
+    ) -> Result<crate::authority::session_state::SourceIdentity, DispatchError> {
+        let warm = self.has_child(session_path);
+        let start = std::time::Instant::now();
+        self.ensure_child(session_path).await?;
+        crate::metrics::observe_ms(
+            if warm {
+                "prompt_ready_warm_ms"
+            } else {
+                "prompt_ready_cold_ms"
+            },
+            start.elapsed().as_millis() as u64,
+        );
         let child = self
             .child(session_path)
             .ok_or_else(|| "agent process not running".to_string())?;
@@ -1033,7 +1139,9 @@ impl ChildManager {
             let _gate = lock_poisoned(&child.gate);
             let binding = lock_poisoned(&child.session);
             if binding.as_str() != session_path {
-                return Err("agent process session binding changed".to_string());
+                return Err(DispatchError::Unsent(
+                    "agent process session binding changed".to_string(),
+                ));
             }
             child_identity(&child)
         };
@@ -1060,7 +1168,7 @@ impl ChildManager {
                 Value::String(behavior.to_string()),
             );
         }
-        let result = Self::rpc_with_id(
+        let result = Self::dispatch_rpc(
             &child,
             &format!("pulse-prompt:{command_id}"),
             command,
@@ -1089,7 +1197,7 @@ impl ChildManager {
         exclude_from_context: bool,
         stream: Option<&str>,
     ) -> Result<BashResult, String> {
-        self.open(session_path).await?;
+        self.ensure_child(session_path).await?;
         let child = self
             .child(session_path)
             .ok_or_else(|| "agent process not running".to_string())?;
@@ -1128,7 +1236,7 @@ impl ChildManager {
         control: PhoneControl,
         payload: Value,
     ) -> Result<Value, String> {
-        self.open(session_path).await?;
+        self.ensure_child(session_path).await?;
         let child = self
             .child(session_path)
             .ok_or_else(|| "agent process not running".to_string())?;
@@ -1349,11 +1457,27 @@ impl ChildManager {
     /// Spawn a fresh session: spawn in cwd → negotiate → subscribe →
     /// new_session (30s) → get_state; returns `data.sessionFile`.
     pub async fn new_session(&self, cwd: &str) -> Result<String, String> {
+        self.new_session_inner(cwd, false).await
+    }
+
+    /// Spawn a fresh persistent Director conversation in its dedicated
+    /// `.pulse-director` directory with the Director extension enabled.
+    pub async fn new_director_session(&self) -> Result<String, String> {
+        let cwd = self.config.home.to_string_lossy().into_owned();
+        self.new_session_inner(&cwd, true).await
+    }
+
+    async fn new_session_inner(&self, cwd: &str, director: bool) -> Result<String, String> {
         // A brand-new session has no existing child to retarget, so a refusal
         // here is terminal: report it instead of booting past the cap.
         let reserved = self.try_reserve().await.ok_or_else(|| self.busy_error())?;
         let boot_started = Instant::now();
-        let child = self.spawn(cwd, String::new(), reserved)?;
+        let child = if director {
+            self.spawn_director(cwd, String::new(), reserved)?
+        } else {
+            self.spawn(cwd, String::new(), reserved)?
+        };
+        let _boot = BootGuard(&child);
         let outcome = async {
             self.rpc_on(
                 &child,
@@ -1451,7 +1575,7 @@ impl ChildManager {
     /// command went on to start a model turn (some do), which then streams like
     /// any other.
     pub async fn run_command(&self, session_path: &str, text: &str) -> Result<CommandRun, String> {
-        self.open(session_path).await?;
+        self.ensure_child(session_path).await?;
         let child = self
             .child(session_path)
             .ok_or_else(|| "agent process not running".to_string())?;

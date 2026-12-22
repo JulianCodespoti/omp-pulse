@@ -210,6 +210,16 @@ test('in the Android app an unpaired computer shows the one connect flow, not th
   assert.equal(f.pairs.length,0,'nothing redeemed here: the connect route pairs on arrival');
 });
 
+test('an ordinary Android pairing link keeps its code and waits for Connect, even with a camera', async t => {
+  const native = shell(), f = await fixture(t, { native, initialCode: 'LINK-ONLY', camera: true });
+  assert.equal(f.w.document.querySelector('#pairing-code')?.value, 'LINK-ONLY');
+  assert.equal(f.pairs.length, 0);
+  await f.click('Connect');
+  assert.equal(f.pairs.length, 1);
+  assert.equal(f.pairs[0].body.code, 'LINK-ONLY');
+  assert.deepEqual(native.calls, [], 'the link is already on the right computer');
+});
+
 test('a code the app scanned itself is redeemed on arrival in the Android app too',async t=>{
   const native=shell(),f=await fixture(t,{native,initialCode:'SCANNED-2',autoConnect:true});
   assert.equal(f.pairs.length,1);assert.equal(f.pairs[0].body.code,'SCANNED-2');

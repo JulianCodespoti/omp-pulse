@@ -171,7 +171,7 @@ export function AskPager({ questions, draft, page, busy, onPage, onToggle, onCus
                           <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5">
                             <span className="break-words [overflow-wrap:anywhere]">{option.label}</span>
                             {optionIndex === question.recommended ? (
-                              <span className="text-meta font-medium text-primary-text">Recommended</span>
+                              <span className="text-meta font-medium text-foreground">Recommended</span>
                             ) : null}
                             {option.description ? (
                               <span className="text-meta text-muted-foreground break-words [overflow-wrap:anywhere]">{option.description}</span>

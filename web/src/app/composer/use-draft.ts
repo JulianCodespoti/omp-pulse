@@ -1,12 +1,58 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { clearBackgroundRecordings } from "../../runtime/dictation-retry";
 import { readPairingToken } from "../../platform/browser-storage";
 import { offlineQueueNamespaceForCredential } from "../../runtime/offline-queue";
+import { clearTerminalHistory } from "../../runtime/terminal-history";
 import { submittedDraftCleanup } from "./draft-cleanup";
 import { editedImageReferences, updateDraftImageReferences, type DraftImageReference } from "../../domain/image-references";
 
 const draftFlushers = new Set<() => void>();
 const DRAFT_PREFIX = "omp-draft:";
 const DEBOUNCE_MS = 300;
+// Only failed writes live here. A session change must not replace unsaved
+// edits with the last successful autosave, or discard their image references.
+const failedWrites = new Map<string, DraftState>();
+
+type DraftPosition = { start: number; end: number; direction: HTMLTextAreaElement["selectionDirection"]; top: number; fingerprint: number };
+const positions = new Map<string, DraftPosition>();
+// Clearing offline data must invalidate even a stopped take whose native
+// callback or network reply is still outstanding for the same credential.
+let draftGeneration = 0;
+export const currentDraftGeneration = () => draftGeneration;
+
+// A background tab may replace a draft with different text of the same length.
+// Only fingerprint on a visit boundary, never on a keystroke, and retain no text.
+function fingerprint(value: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
+  return hash;
+}
+
+export function useDraftPosition(path: string | null, ready: boolean, getEditor: () => HTMLTextAreaElement | null): void {
+  useLayoutEffect(() => {
+    if (!path || !ready) return;
+    const key = keyFor(path);
+    const editor = getEditor();
+    if (!key || !editor) return;
+    const saved = positions.get(key);
+    positions.delete(key);
+    if (saved && fingerprint(editor.value) === saved.fingerprint) {
+      editor.setSelectionRange(saved.start, saved.end, saved.direction);
+      editor.scrollTop = saved.top;
+    }
+    return () => {
+      if (!editor.value || keyFor(path) !== key) return;
+      positions.set(key, {
+        start: editor.selectionStart, end: editor.selectionEnd, direction: editor.selectionDirection,
+        top: editor.scrollTop, fingerprint: fingerprint(editor.value),
+      });
+      if (positions.size > 24) {
+        const oldest = positions.keys().next().value;
+        if (oldest !== undefined) positions.delete(oldest);
+      }
+    };
+  }, [path, ready, getEditor]);
+}
 export function getDraftNamespace(): string {
   return offlineQueueNamespaceForCredential(readPairingToken() ?? "");
 }
@@ -31,12 +77,14 @@ function readTextDraft(sessionPath: string | null, namespace: string, tolerateUn
       const value = parsed as Partial<SavedTextDraft>;
       if (value.format === "omp-recovered-draft-v1" && typeof value.text === "string"
         && Array.isArray(value.recoveries) && value.recoveries.every(id => typeof id === "string"))
-        return { format: value.format, text: value.text, recoveries: value.recoveries,
+        return {
+          format: value.format, text: value.text, recoveries: value.recoveries,
           references: Array.isArray(value.references) ? value.references.filter(reference =>
             reference && Number.isInteger(reference.start) && Number.isInteger(reference.end)
             && reference.start >= 0 && reference.end > reference.start && reference.end <= value.text!.length
             && typeof reference.imageId === "string") : [],
-          removedImages: Array.isArray(value.removedImages) ? value.removedImages.filter(id => typeof id === "string") : [] };
+          removedImages: Array.isArray(value.removedImages) ? value.removedImages.filter(id => typeof id === "string") : []
+        };
     }
   } catch { /* Legacy drafts are plain text. */ }
   return { format: "omp-recovered-draft-v1", text: raw, recoveries: [], references: [], removedImages: [] };
@@ -110,6 +158,7 @@ export function removeDraft(
     if (expected !== undefined && readTextDraft(sessionPath, namespace).text !== expected)
       return false;
     localStorage.removeItem(key);
+    if (expected === undefined || failedWrites.get(key)?.value === expected) failedWrites.delete(key);
     return localStorage.getItem(key) === null;
   } catch {
     return false;
@@ -146,7 +195,13 @@ export function removedDraftImages(sessionPath: string, namespace: string): stri
 }
 /** Remove only the drafts belonging to this device credential. Legacy unscoped keys are intentionally retained. */
 export function clearAllDrafts(namespace = getDraftNamespace()): void {
+  draftGeneration++;
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("app:drafts-cleared", { detail: namespace }));
+  clearBackgroundRecordings(namespace);
   const prefix = `${DRAFT_PREFIX}${namespace}:`;
+  for (const key of positions.keys()) if (key.startsWith(prefix)) positions.delete(key);
+  for (const key of failedWrites.keys()) if (key.startsWith(prefix)) failedWrites.delete(key);
+  clearTerminalHistory(namespace);
   const keys: string[] = [];
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
@@ -160,6 +215,17 @@ export function clearAllDrafts(namespace = getDraftNamespace()): void {
 }
 export function flushAllDraftWrites(): void {
   for (const flush of draftFlushers) flush();
+  // Mounted owners have flushed. Retry detached editors only if the baseline
+  // still matches. A concurrent edit needs the editor's merge path below.
+  const namespace = getDraftNamespace();
+  for (const [key, state] of failedWrites) {
+    if (!state.path || keyFor(state.path, namespace) !== key) continue;
+    if (readDraft(state.path, namespace) !== state.observed
+      || !writeDraft(state.path, state.value, namespace, state.recoveries, state.references, state.removedImages)) {
+      throw new Error("A draft is still unsaved. Free up space and try again before leaving.");
+    }
+    failedWrites.delete(key);
+  }
 }
 
 type DraftState = {
@@ -182,6 +248,7 @@ export function useDraft(sessionPath: string | null) {
   const namespace = namespaceRef.current;
   const [initialDraft] = useState(() => readTextDraft(sessionPath, namespace, true));
   const [text, setTextState] = useState(initialDraft.text);
+  const [storageError, setStorageError] = useState(false);
   // A requested path is not yet a committed editor lifetime. In particular,
   // feedback can arrive during the first attachment hydration/mount commit.
   // Do not let automatic placement race the initialization effect below.
@@ -212,7 +279,9 @@ export function useDraft(sessionPath: string | null) {
   const syncFromStorage = useCallback(() => {
     const state = stateRef.current;
     if (state.path == null) return;
-    const saved = readTextDraft(state.path, namespace, true);
+    let saved: SavedTextDraft;
+    try { saved = readTextDraft(state.path, namespace); }
+    catch { return; } // A blocked read is not a deletion in another window.
     const stored = saved.text;
     if (stored === state.observed) return;
     state.observed = stored;
@@ -249,9 +318,15 @@ export function useDraft(sessionPath: string | null) {
       setTextState(state.value);
     }
     state.foreign = null;
+    const key = keyFor(state.path, namespace)!;
     if (writeDraft(state.path, state.value, namespace, state.recoveries, state.references, state.removedImages)) {
       state.observed = state.value;
       state.dirty = false;
+      failedWrites.delete(key);
+      setStorageError(false);
+    } else {
+      failedWrites.set(key, state);
+      setStorageError(true);
     }
     return state.value;
   }, [namespace, syncFromStorage]);
@@ -268,7 +343,7 @@ export function useDraft(sessionPath: string | null) {
     const key = keyFor(state.path, namespace);
     // An explicit update may reload only after the current text is durable.
     // The convenience autosave path can fail, but this barrier cannot hide it.
-    if (key && readTextDraft(state.path, namespace).text !== saved) {
+    if (state.dirty || (key && readTextDraft(state.path, namespace).text !== saved)) {
       throw new Error(
         "Could not save the current draft. The app was not reloaded.",
       );
@@ -282,16 +357,17 @@ export function useDraft(sessionPath: string | null) {
     };
   }, [flush]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     cancelTimer();
     const state = stateRef.current;
     // Edits made here belong to the session they were made in. A view that
     // never edited carries nothing across, so it cannot rewrite the draft of
     // the session it is leaving.
     if (state.dirty) writePending();
+    const failed = failedWrites.get(keyFor(sessionPath, namespace) ?? "");
     const saved = readTextDraft(sessionPath, namespace, true);
-    const value = saved.text;
-    stateRef.current = {
+    const value = failed?.value ?? saved.text;
+    stateRef.current = failed ?? {
       path: sessionPath,
       value,
       observed: value,
@@ -301,11 +377,14 @@ export function useDraft(sessionPath: string | null) {
       references: saved.references,
       removedImages: saved.removedImages,
     };
+    setStorageError(Boolean(failed));
     setTextState(value);
     setDraftPath(sessionPath);
   }, [cancelTimer, namespace, sessionPath, writePending]);
 
-  useEffect(() => {
+  // Flush in the same commit phase that restores the next editor. Otherwise a
+  // remount before autosave reads the old prefix without its agent reference.
+  useLayoutEffect(() => {
     const persist = () => {
       try {
         flush();
@@ -323,6 +402,17 @@ export function useDraft(sessionPath: string | null) {
       const key = keyFor(stateRef.current.path, namespace);
       if (event.key === null || event.key === key) syncFromStorage();
     };
+    const clear = (event: Event) => {
+      if ((event as CustomEvent<string>).detail !== namespace) return;
+      cancelTimer();
+      stateRef.current = {
+        path: stateRef.current.path, value: "", observed: "", dirty: false,
+        foreign: null, recoveries: [], references: [], removedImages: [],
+      };
+      setTextState("");
+      setStorageError(false);
+    };
+    window.addEventListener("app:drafts-cleared", clear);
     window.addEventListener("pagehide", persist);
     window.addEventListener("beforeunload", persist);
     window.addEventListener("blur", persist);
@@ -330,6 +420,7 @@ export function useDraft(sessionPath: string | null) {
     window.addEventListener("storage", onStorage);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      window.removeEventListener("app:drafts-cleared", clear);
       window.removeEventListener("pagehide", persist);
       window.removeEventListener("beforeunload", persist);
       window.removeEventListener("blur", persist);
@@ -398,6 +489,8 @@ export function useDraft(sessionPath: string | null) {
       // composer's local edit revision. Keep its storage AND pending autosave.
       if (cleanup === "keep-current") return state.value;
       cancelTimer();
+      failedWrites.delete(keyFor(state.path, namespace)!);
+      setStorageError(false);
       // Send inside the 300ms autosave window can leave "hello" saved while
       // "hello!" was submitted. Clear that older autosave only when no foreign
       // draft was observed; a newly observed value is not proof of ownership.
@@ -421,7 +514,7 @@ export function useDraft(sessionPath: string | null) {
     [cancelTimer, namespace],
   );
 
-  return { text, setText, clearDraft, draftPath, flush, restoreText, remapReferences };
+  return { text, setText, clearDraft, draftPath, flush, restoreText, remapReferences, storageError };
 }
 
 export { readDraft };

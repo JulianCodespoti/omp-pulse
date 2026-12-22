@@ -443,6 +443,18 @@ impl SessionStateRegistry {
     /// adapter-receive order. `false` means no broadcast, activity mutation,
     /// receipt completion, or notification may be caused by this event.
     pub fn observe_event(&self, session: &str, stamp: &SourceStamp, event: &Value) -> bool {
+        self.observe_frame(session, stamp, event).is_some()
+    }
+
+    /// Pin the event's accepted authority while the binding lock is held. A
+    /// separate current() after admission could label a retired writer's last
+    /// update with its successor's epoch. Rejected events have no snapshot.
+    pub fn observe_frame(
+        &self,
+        session: &str,
+        stamp: &SourceStamp,
+        event: &Value,
+    ) -> Option<SessionState> {
         let mut sessions = self.lock();
         let Some(record) = sessions.get_mut(session) else {
             let seed = Seed {
@@ -470,20 +482,20 @@ impl SessionStateRegistry {
                     event_sequence: stamp.sequence,
                     retired_sources: HashSet::new(),
                     approval,
-                    state,
+                    state: state.clone(),
                 },
             );
-            return true;
+            return Some(state);
         };
 
         if record
             .retired_sources
             .contains(&SourceKey::from(&stamp.identity))
         {
-            return false;
+            return None;
         }
         if record.state.owner.kind == "ambiguous" && record.source_active {
-            return false;
+            return None;
         }
         let previous = record.state.clone();
         if record.source.as_ref() == Some(&stamp.identity) {
@@ -491,7 +503,7 @@ impl SessionStateRegistry {
                 || stamp.sequence < record.sequence
                 || stamp.sequence <= record.event_sequence
             {
-                return false;
+                return None;
             }
             record.sequence = stamp.sequence;
             record.event_sequence = stamp.sequence;
@@ -509,7 +521,7 @@ impl SessionStateRegistry {
             record.state.confidence = Confidence::Confirmed;
         } else {
             self.mark_ambiguous(&mut record.state);
-            return false;
+            return None;
         }
 
         record.state.connection = Connection::Connected;
@@ -524,7 +536,7 @@ impl SessionStateRegistry {
         } else {
             record.state.revision = previous.revision.saturating_add(1);
         }
-        true
+        Some(record.state.clone())
     }
 
     /// Fence the old desktop transport during its reconnect grace. Its last
@@ -1411,6 +1423,27 @@ mod tests {
         let state = registry.current("s").unwrap();
         assert_eq!(state.turn, Turn::Running);
         assert_eq!(state.connection, Connection::Reconnecting);
+    }
+
+    #[test]
+    fn checkpoint_authority_is_captured_before_a_rebind() {
+        let registry = SessionStateRegistry::default();
+        let path = "chat";
+        let first = SourceStamp {
+            identity: source(1, 41),
+            sequence: 1,
+        };
+        let second = SourceStamp {
+            identity: source(2, 42),
+            sequence: 1,
+        };
+        let event = json!({"type":"agent_start"});
+        let accepted = registry.observe_frame(path, &first, &event).unwrap();
+        registry.retire_source(path, &first.identity);
+        let newer = registry.observe_frame(path, &second, &event).unwrap();
+        assert!(newer.binding_epoch > accepted.binding_epoch);
+        assert_ne!(accepted.owner, newer.owner);
+        assert!(registry.observe_frame(path, &first, &event).is_none());
     }
 
     #[test]

@@ -1,8 +1,10 @@
 "use client";
 
-import { DownloadIcon, Share2Icon, XIcon } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { CheckIcon, DownloadIcon, MicIcon, Share2Icon, XIcon } from "lucide-react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { Microphone } from "../composer/DictationScope";
+import type { DictationCapture } from "../../runtime/dictation-capture";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { showToast } from "@/app/Notices";
 import { prefersReducedMotion } from "@/platform/appearance";
@@ -35,6 +37,21 @@ const DISMISS_FADE_PX = 400;
 
 type Point = { x: number; y: number };
 
+// Subscribe only while the viewer is open. A meter tick must not re-render
+// every thumbnail in a long conversation or disturb the zoom gesture.
+function ImageRecording({ capture }: { capture: DictationCapture }) {
+  const { status } = useSyncExternalStore(capture.subscribe, capture.getSnapshot);
+  if (status === "idle") return null;
+  return (
+    <button type="button" data-testid="image-dictation" aria-label="Finish dictation and insert into original draft"
+      className="pressable pointer-events-auto flex min-h-11 items-center gap-1.5 px-2 text-ui text-white"
+      disabled={status !== "recording"} onClick={capture.stop}>
+      <MicIcon aria-hidden className="size-4 text-red-400" />
+      {status === "recording" ? <>Done<CheckIcon aria-hidden className="size-4" /></> : status === "requesting" ? "Starting…" : "Finishing…"}
+    </button>
+  );
+}
+
 export function ImageViewer({
   src,
   alt,
@@ -48,6 +65,7 @@ export function ImageViewer({
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }) {
+  const capture = useContext(Microphone);
   const fileName = `image.${mimeType.split("/")[1]?.split("+")[0] || "png"}`;
   // Web Share with files exists on Android Chrome/WebView but not desktop
   // Firefox; offer Share only where the browser can actually do it.
@@ -390,6 +408,7 @@ export function ImageViewer({
           >
             <XIcon aria-hidden className="size-6" />
           </button>
+          {open && capture ? <ImageRecording capture={capture} /> : null}
           <div className="pointer-events-auto flex">
             {canShareFiles ? (
               <button

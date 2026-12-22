@@ -26,7 +26,7 @@ import java.util.ArrayList;
 import java.util.Locale;
 
 /**
- * Zero-RAM native Android dictation bridge backed by {@link SpeechRecognizer}.
+ * Android dictation bridge backed by {@link SpeechRecognizer}.
  *
  * Emits live partial results as the user speaks (speechPartial), audio level
  * updates (speechRms), final transcripts (speechFinal), and structured errors
@@ -43,7 +43,10 @@ import java.util.Locale;
 public class NativeSpeechPlugin extends Plugin {
     private static final String TAG = "OmpSpeech";
     private SpeechRecognizer recognizer;
-    private boolean listening = false;
+    // All composers share one Capacitor plugin. A cancelled recogniser can
+    // still deliver callbacks after a different chat has started listening.
+    private String activeTake;
+    private volatile String pendingTake;
     private long lastRmsAt = 0L;
     private String lastPartial = "";
 
@@ -70,6 +73,12 @@ public class NativeSpeechPlugin extends Plugin {
             call.reject("Speech recognition is not available on this device.", "unavailable");
             return;
         }
+        String takeId = call.getString("takeId");
+        if (takeId == null || takeId.isEmpty()) {
+            call.reject("Missing recording identity.", "error");
+            return;
+        }
+        pendingTake = takeId;
         boolean granted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO)
                 == PackageManager.PERMISSION_GRANTED;
         if (!granted) {
@@ -97,6 +106,12 @@ public class NativeSpeechPlugin extends Plugin {
             return;
         }
         getActivity().runOnUiThread(() -> {
+            String takeId = call.getString("takeId");
+            if (takeId == null || !takeId.equals(pendingTake)) {
+                call.reject("Recording cancelled.", "cancelled");
+                return;
+            }
+            pendingTake = null;
             try {
                 destroyRecognizerLocked();
                 Context ctx = getContext();
@@ -107,41 +122,38 @@ public class NativeSpeechPlugin extends Plugin {
                     sr = SpeechRecognizer.createSpeechRecognizer(ctx);
                 }
                 recognizer = sr;
-                listening = true;
+                activeTake = takeId;
                 lastPartial = "";
                 lastRmsAt = 0L;
 
                 sr.setRecognitionListener(new RecognitionListener() {
+                    private JSObject event() { return new JSObject().put("takeId", takeId); }
                     @Override public void onReadyForSpeech(Bundle params) {
-                        notifyListeners("speechReady", new JSObject(), false);
+                        if (sr != recognizer) return;
+                        notifyListeners("speechReady", event(), false);
                     }
                     @Override public void onBeginningOfSpeech() {}
                     @Override public void onRmsChanged(float rmsdB) {
+                        if (sr != recognizer) return;
                         long now = SystemClock.elapsedRealtime();
                         if (now - lastRmsAt < 66) return;
                         lastRmsAt = now;
                         // SpeechRecognizer rmsdB typically spans -2..10 dB.
                         float norm = Math.max(0f, Math.min(1f, (rmsdB + 2f) / 12f));
                         float stepped = Math.round(norm * 20f) / 20f;
-                        notifyListeners("speechRms", new JSObject().put("level", stepped), false);
+                        notifyListeners("speechRms", event().put("level", stepped), false);
                     }
                     @Override public void onBufferReceived(byte[] buffer) {}
                     @Override public void onEndOfSpeech() {
-                        notifyListeners("speechEndOfSpeech", new JSObject(), false);
+                        if (sr != recognizer) return;
+                        notifyListeners("speechEndOfSpeech", event(), false);
                     }
                     @Override public void onError(int error) {
-                        boolean wasListening = listening;
-                        listening = false;
+                        if (sr != recognizer) return;
+                        // A timeout is not a final result. The web client can
+                        // recover any words as a draft, never as a voice send.
                         String partial = lastPartial;
                         destroyRecognizerLocked();
-                        if (!wasListening) return;
-                        // If Android times out right after delivering a valid partial,
-                        // emit it as final instead of dropping what the user said.
-                        if ((error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)
-                                && partial != null && !partial.trim().isEmpty()) {
-                            notifyListeners("speechFinal", new JSObject().put("text", partial.trim()), false);
-                            return;
-                        }
                         String code;
                         String message;
                         switch (error) {
@@ -168,23 +180,25 @@ public class NativeSpeechPlugin extends Plugin {
                                 message = "Speech recognition failed (" + error + ").";
                                 break;
                         }
-                        JSObject ev = new JSObject();
+                        JSObject ev = event().put("partial", partial);
                         ev.put("code", code);
                         ev.put("message", message);
                         notifyListeners("speechError", ev, false);
                     }
                     @Override public void onResults(Bundle results) {
-                        listening = false;
+                        if (sr != recognizer) return;
                         String text = bestResult(results);
+                        boolean complete = !text.isEmpty();
                         if (text.isEmpty() && lastPartial != null) text = lastPartial.trim();
                         destroyRecognizerLocked();
-                        notifyListeners("speechFinal", new JSObject().put("text", text), false);
+                        notifyListeners("speechFinal", event().put("text", text).put("complete", complete), false);
                     }
                     @Override public void onPartialResults(Bundle partialResults) {
+                        if (sr != recognizer) return;
                         String text = bestResult(partialResults);
                         if (!text.isEmpty()) {
                             lastPartial = text;
-                            notifyListeners("speechPartial", new JSObject().put("text", text), false);
+                            notifyListeners("speechPartial", event().put("text", text), false);
                         }
                     }
                     @Override public void onEvent(int eventType, Bundle params) {}
@@ -215,7 +229,7 @@ public class NativeSpeechPlugin extends Plugin {
         }
         getActivity().runOnUiThread(() -> {
             try {
-                if (recognizer != null && listening) {
+                if (activeTake != null && activeTake.equals(call.getString("takeId"))) {
                     recognizer.stopListening();
                 }
             } catch (Throwable e) {
@@ -232,16 +246,16 @@ public class NativeSpeechPlugin extends Plugin {
             return;
         }
         getActivity().runOnUiThread(() -> {
-            listening = false;
-            lastPartial = "";
-            destroyRecognizerLocked();
+            String takeId = call.getString("takeId");
+            if (takeId != null && takeId.equals(pendingTake)) pendingTake = null;
+            if (takeId != null && takeId.equals(activeTake)) destroyRecognizerLocked();
             call.resolve();
         });
     }
 
     @Override
     protected void handleOnDestroy() {
-        listening = false;
+        pendingTake = null;
         if (getActivity() != null) {
             getActivity().runOnUiThread(this::destroyRecognizerLocked);
         }
@@ -249,10 +263,13 @@ public class NativeSpeechPlugin extends Plugin {
     }
 
     private void destroyRecognizerLocked() {
-        if (recognizer != null) {
-            try { recognizer.cancel(); } catch (Throwable ignore) {}
-            try { recognizer.destroy(); } catch (Throwable ignore) {}
-            recognizer = null;
+        SpeechRecognizer previous = recognizer;
+        recognizer = null;
+        activeTake = null;
+        lastPartial = "";
+        if (previous != null) {
+            try { previous.cancel(); } catch (Throwable ignore) {}
+            try { previous.destroy(); } catch (Throwable ignore) {}
         }
     }
 

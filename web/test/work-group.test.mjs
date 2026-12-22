@@ -97,6 +97,26 @@ test("live work fold opens fluidly inline with full unobstructed thinking, toggl
   assert.equal(f.q('[data-testid="work-step-detail"]') === null, true, "second tap folds step detail");
 });
 
+test("a running build has one title, with its diagnostic opening the full output", async (t) => {
+  const started = Date.now() - 12_000;
+  const run = (output) => ({
+    stretchKey: "run:build", live: true, toolsLive: true,
+    messages: [message([{ ...bash("call", "tsc", "running", started, undefined, output), intent: "Building with tsc" }])],
+  });
+  const f = await fixture(t, run("Compiling imports"));
+  const diagnostic = '[data-testid="live-diagnostic"]';
+  assert.equal(f.q(diagnostic), null, "routine output stays folded");
+  const log = "Compiling imports\nerror TS2307: Cannot find module 'retry'.\nWatching for updates";
+  await f.update(run(log));
+  assert.equal(f.q(diagnostic)?.textContent, "error TS2307: Cannot find module 'retry'.");
+  assert.equal(f.w.document.body.textContent.match(/Building with tsc/g)?.length, 1);
+  await f.click(diagnostic);
+  assert.equal(f.q(diagnostic), null);
+  assert.ok(f.q('[data-testid="work-steps"]'));
+  await f.update(run(log + "\nRetrying"));
+  assert.equal(f.q('[data-testid="turn-work-title"]').getAttribute("aria-expanded"), "true");
+});
+
 test("live fold caps visible tail to last 5 steps behind a +N overflow row that expands all steps on tap", async (t) => {
   const t0 = Date.now() - 20_000;
   const calls = Array.from({ length: 8 }, (_, i) =>
@@ -106,6 +126,8 @@ test("live fold caps visible tail to last 5 steps behind a +N overflow row that 
   );
   const f = await fixture(t, { stretchKey: "run:tail", messages: [message(calls)], live: true, toolsLive: true });
 
+  assert.equal(f.q('[data-testid="turn-work-title"]').getAttribute('aria-expanded'), 'false');
+  await f.click('[data-testid="turn-work-title"]');
   assert.equal(f.all('[data-testid="work-step"]').length, 5, "shows last 5 steps while live");
   const more = f.q('[data-testid="work-more"]');
   assert.ok(more, "overflow row shown for the 3 earlier steps");
@@ -186,4 +208,13 @@ test("tokenizeCommand splits program, flags, strings, env vars and shell operato
     ["cmd", "echo"],
     ["var", "$HOME"],
   ]);
+});
+
+test('a settled turn with a separate edit summary only counts changes on the review row', async t => {
+  const start = 1_000_000;
+  const msg = message([edit('e1', 'src/app.ts', 8, 2, start, start + 5000)]);
+  const f = await fixture(t, { stretchKey: 'recorded-edits', messages: [msg], live: false, toolsLive: false, hasEditSummary: true });
+  assert.doesNotMatch(f.q('[data-testid="turn-work-title"]').textContent, /\+8/);
+  await f.click('[data-testid="turn-work-title"]');
+  assert.match(f.q('[data-testid="work-step"]').textContent, /\+8/);
 });

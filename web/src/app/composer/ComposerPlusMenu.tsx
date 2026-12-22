@@ -1,4 +1,4 @@
-import { BookOpenIcon, CameraIcon, HistoryIcon, ImageIcon, PlusIcon, SquareSlashIcon } from "lucide-react";
+import { BookOpenIcon, CameraIcon, HistoryIcon, ImageIcon, PlusIcon, SmartphoneIcon, SquareSlashIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { Button } from "@/components/ui/button";
@@ -8,9 +8,10 @@ import { PluginMenuItems } from "../plugins/PluginMenuItems";
 import { usePluginSlot } from "../plugins/use-plugin-host";
 
 /** Live and draft editors share these actions; extra rows must come from real session capabilities. */
-export function ComposerPlusMenu({ images, onHistory, onInsertSkill, onCommands, disabled, children }: {
+export function ComposerPlusMenu({ images, onHistory, onDeviceContext, onInsertSkill, onCommands, disabled, children }: {
   images: { disabled: boolean; onAdd: () => void; onTake: () => void };
   onHistory: () => void;
+  onDeviceContext?: () => void;
   onInsertSkill?: () => void;
   onCommands?: () => void;
   disabled?: boolean;
@@ -31,11 +32,11 @@ export function ComposerPlusMenu({ images, onHistory, onInsertSkill, onCommands,
             size="icon"
             aria-label="More actions"
             data-testid="composer-plus-btn"
-            className="shrink-0 rounded-full text-foreground"
+            className="size-[40px] shrink-0 rounded-full text-foreground after:-inset-[2px]"
           />
         }
       >
-        <PlusIcon aria-hidden className="size-6" strokeWidth={1.75} />
+        <PlusIcon aria-hidden className={`size-[24px] transition-transform duration-150 motion-reduce:transition-none ${open ? "rotate-45" : ""}`} strokeWidth={1.75} />
       </DropdownMenuTrigger>
       <DropdownMenuContent side="top" align="start" sideOffset={10} className="w-72" data-testid="composer-plus-sheet">
         <DropdownMenuGroup>
@@ -45,6 +46,11 @@ export function ComposerPlusMenu({ images, onHistory, onInsertSkill, onCommands,
           <DropdownMenuItem data-testid="composer-take-photo" disabled={images.disabled} onClick={images.onTake}>
             <CameraIcon aria-hidden />Take photo
           </DropdownMenuItem>
+          {onDeviceContext ? (
+            <DropdownMenuItem data-testid="composer-device-context" onClick={onDeviceContext}>
+              <SmartphoneIcon aria-hidden />Device context
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuItem data-testid="composer-history" onClick={onHistory}>
             <HistoryIcon aria-hidden />History
           </DropdownMenuItem>

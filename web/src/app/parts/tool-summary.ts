@@ -53,7 +53,7 @@ const ERROR_WORDS = /\b(error|fatal|failed|failure|exception|panic|denied|not fo
 const ANSI = /\u001b\[[0-9;]*m/g;
 
 /** The line that says why a call failed: the first error-looking line near the top, else the first non-empty one. */
-export function firstErrorLine(output: string, max = 160): string {
+export function firstErrorLine(output: string, max = 160, fallback = true): string {
   const clip = (line: string) => (line.length > max ? `${line.slice(0, max - 1)}…` : line);
   let first = "";
   let index = 0;
@@ -67,7 +67,7 @@ export function firstErrorLine(output: string, max = 160): string {
     if (end === -1) break;
     index = end + 1;
   }
-  return clip(first);
+  return fallback ? clip(first) : "";
 }
 
 /**

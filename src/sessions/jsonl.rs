@@ -22,7 +22,10 @@ use listing::*;
 use page::*;
 use tail::*;
 
-pub use listing::{line_count, list_sessions};
+pub use listing::{
+    DIRECTOR_SESSION_DIR, director_session_dir, is_director_session, latest_director_session,
+    line_count, list_sessions,
+};
 pub(crate) use page::{RecentLines, pending_tool_approval};
 pub use page::{read_backward, read_forward, read_tool_result_output};
 pub use refile::{
@@ -45,6 +48,7 @@ use std::path::Path;
 #[derive(Debug, Clone, Default)]
 pub struct SessionHeader {
     pub id: Option<String>,
+    pub parent_session: Option<String>,
     pub title: Option<String>,
     pub cwd: Option<String>,
     chrome: bool,
@@ -231,6 +235,10 @@ pub fn parse_header(path: &Path) -> SessionHeader {
             {
                 out.chrome = obj.get("origin").and_then(Value::as_str) == Some("chrome");
                 out.id = Some(i.to_string());
+                out.parent_session = obj
+                    .get("parentSession")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
             }
             if out.cwd.is_none()
                 && let Some(c) = obj.get("cwd").and_then(|v| v.as_str())

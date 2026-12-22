@@ -12,25 +12,17 @@ import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Spinner } from "@/components/ui/spinner";
-import { readPairingToken } from "@/platform/browser-storage";
+import { getDraftNamespace } from "@/app/composer/use-draft";
+import { readTerminalHistory, rememberCommand } from "@/runtime/terminal-history";
+import { commandPending, startCommand, stopCommand, STOPPED_WAITING, watchCommand } from "@/runtime/terminal-run";
 import { useStoreValue } from "@/app/store-hooks";
 import { StatusDot, type StatusTone } from "@/app/ui/Status";
 import type { ConnectionState, OmpStoreApi } from "@/runtime/omp-store";
-import { DaemonApi, isOwnershipError } from "@/runtime/rpc-client";
+import { isOwnershipError } from "@/runtime/rpc-client";
 import { consumeTerminalRequest, rejectTerminalRequest, useTerminalRequest, useWorkspaceHost } from "./workspace-host";
 import { CARD_FORM, CARD_INPUT } from "./card-field";
 
-const HISTORY_KEY = "omp-bash-history";
-const HISTORY_LIMIT = 20;
-const STOPPED_WAITING = "Stopped waiting. The command may still be running; check before running it again.";
-/** Live output kept while a command runs; older text scrolls away first. */
-const LIVE_LIMIT = 64 * 1024;
-
-/** `text` appended to `live`, keeping the newest {@link LIVE_LIMIT} characters. */
-export function appendLiveOutput(live: string, text: string): string {
-  const next = live + text;
-  return next.length > LIVE_LIMIT ? next.slice(next.length - LIVE_LIMIT) : next;
-}
+export { appendLiveOutput } from "@/runtime/terminal-run";
 
 const CONNECTION_LINE: Record<ConnectionState, { tone: StatusTone; text: string }> = {
   open: { tone: "success", text: "Connected to your computer" },
@@ -64,75 +56,100 @@ type BashEntry = {
   excluded: boolean;
 };
 
-function loadHistory(): string[] {
-  try {
-    const arr: unknown = JSON.parse(localStorage.getItem(HISTORY_KEY) ?? "[]");
-    return Array.isArray(arr) ? arr.filter((s): s is string => typeof s === "string").slice(0, HISTORY_LIMIT) : [];
-  } catch {
-    return [];
-  }
-}
+type TerminalProps = { sessionPath: string; active: boolean };
 
 /** Runs a shell command in the session folder, without asking the agent. */
-export function TerminalTab({ sessionPath, active }: { sessionPath: string; active: boolean }): JSX.Element {
+export function TerminalTab(props: TerminalProps): JSX.Element {
+  const namespace = getDraftNamespace();
+  return <SessionTerminal key={`${namespace}:${props.sessionPath}`} {...props} namespace={namespace} />;
+}
+
+function SessionTerminal({ sessionPath, active, namespace }: TerminalProps & { namespace: string }): JSX.Element {
+  const key = `${namespace}:${sessionPath}`;
   const [command, setCommand] = useState("");
-  const [history, setHistory] = useState<string[]>(loadHistory);
+  const [history, setHistory] = useState<string[]>(() => readTerminalHistory(namespace));
+  const [exclude, setExclude] = useState(false);
+  const recall = useRef<{ index: number; draft: string } | null>(null);
   const [output, setOutput] = useState<BashEntry | null>(null);
-  const [running, setRunning] = useState(false);
+  const [runningCommand, setRunningCommand] = useState("");
+  const running = Boolean(runningCommand);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [isOwned, setIsOwned] = useState(false);
   // Output of the running command so far; the reply's output replaces it.
   const [live, setLive] = useState("");
-  const liveRun = useRef<string | null>(null);
   const liveView = useRef<HTMLPreElement | null>(null);
   const liveFollow = useRef(true);
   const host = useWorkspaceHost();
   const runRequest = useTerminalRequest();
   const seenIds = useRef<Set<string>>(new Set());
-  const generation = useRef(0);
-  const pending = useRef(false);
-  const view = useRef({ sessionPath });
-  view.current = { sessionPath };
   const commandRef = useRef(command);
   commandRef.current = command;
   const updateCommand = useCallback((value: string) => {
+    recall.current = null;
     commandRef.current = value;
     setCommand(value);
   }, []);
-  const invalidate = useCallback(() => {
-    generation.current++;
-    pending.current = false;
-    liveRun.current = null;
-    setLive("");
-    setRunning(false);
-    setStopping(false);
-  }, []);
 
-  // A different chat runs somewhere else: nothing from the last one carries over.
   useLayoutEffect(() => {
-    invalidate();
-    seenIds.current.clear();
-    setOutput(null);
-    setIsOwned(false);
-    setError(null);
-    return invalidate;
-  }, [sessionPath, invalidate]);
+    if (active) setHistory(readTerminalHistory(namespace));
+  }, [active, namespace]);
 
-  // Another tab or chat may have added to the shared history.
   useLayoutEffect(() => {
-    if (active) setHistory(loadHistory());
-  }, [active]);
-
-  // The open chat's controller carries every client's `bash_output` frames;
-  // only this run's id is shown, so another chat's commands never leak in.
-  const subscribeBashOutput = host?.controller.onBashOutput;
-  useEffect(() => {
-    if (!subscribeBashOutput) return;
-    return subscribeBashOutput((runId, text) => {
-      if (runId === liveRun.current) setLive((prev) => appendLiveOutput(prev, text));
+    let joining = true;
+    const detach = watchCommand(key, {
+      progress(run) {
+        if (joining) {
+          updateCommand(run.submitted);
+          setExclude(run.excluded);
+        }
+        setRunningCommand(run.submitted.trim());
+        setStopping(run.stopping);
+        setLive(run.live);
+      },
+      finished({ submitted, excluded }, outcome) {
+        setRunningCommand("");
+        setStopping(false);
+        setLive("");
+        if (namespace !== getDraftNamespace()) return;
+        if ("error" in outcome) {
+          if (joining) updateCommand(submitted);
+          setIsOwned(isOwnershipError(outcome.error));
+          setError(outcome.error);
+          return;
+        }
+        const { id, result } = outcome.reply;
+        if (id && seenIds.current.has(id)) return;
+        if (id) seenIds.current.add(id);
+        if (seenIds.current.size > 50) seenIds.current = new Set(Array.from(seenIds.current).slice(-20));
+        const cmd = submitted.trim();
+        setOutput({
+          command: cmd,
+          output: result?.output ?? "",
+          exitCode: typeof result?.exitCode === "number" ? result.exitCode : 0,
+          truncated: Boolean(result?.truncated),
+          cancelled: Boolean(result?.cancelled),
+          excluded,
+        });
+        if (!excluded && !joining) setHistory(rememberCommand(namespace, cmd));
+        if (commandRef.current === submitted) updateCommand("");
+      },
+      clear() {
+        updateCommand("");
+        setHistory([]);
+        setOutput(null);
+        setError(null);
+        setIsOwned(false);
+        setRunningCommand("");
+        setLive("");
+        setStopping(false);
+        setExclude(false);
+        seenIds.current.clear();
+      },
     });
-  }, [subscribeBashOutput]);
+    joining = false;
+    return detach;
+  }, [key, namespace, updateCommand]);
 
   // Follow new output unless the reader scrolled up to read earlier lines.
   useLayoutEffect(() => {
@@ -140,67 +157,15 @@ export function TerminalTab({ sessionPath, active }: { sessionPath: string; acti
     if (el && liveFollow.current) el.scrollTop = el.scrollHeight;
   }, [live]);
 
-  const pushHistory = useCallback((cmd: string) => {
-    setHistory((prev) => {
-      const next = [cmd, ...prev.filter((c) => c !== cmd)].slice(0, HISTORY_LIMIT);
-      try {
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
-      } catch {
-        // Quota: history is a convenience.
-      }
-      return next;
-    });
-  }, []);
-
-  const handleRun = useCallback(async (excludeFromContext = false) => {
+  const subscribe = host?.controller.onBashOutput;
+  const handleRun = useCallback((excluded = false) => {
     const submitted = commandRef.current;
-    const cmd = submitted.trim();
-    if (!cmd || pending.current || isOwned) return;
-    const request = ++generation.current;
-    pending.current = true;
-    const current = () => request === generation.current && view.current.sessionPath === sessionPath;
-    // Names this run's `bash_output` frames among every client's commands.
-    const runId = `bash-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-    liveRun.current = runId;
+    if (!submitted.trim() || commandPending(key) || isOwned) return;
     liveFollow.current = true;
-    setLive("");
-    setRunning(true);
     setError(null);
     setOutput(null);
-    try {
-      const res = await new DaemonApi(readPairingToken() ?? "").bash(sessionPath, cmd, excludeFromContext ? { excludeFromContext, runId } : { runId });
-      if (!current()) return;
-      if (res.id && seenIds.current.has(res.id)) return;
-      if (res.id) seenIds.current.add(res.id);
-      if (seenIds.current.size > 50) seenIds.current = new Set(Array.from(seenIds.current).slice(-20));
-      setOutput({
-        command: cmd,
-        output: res.result?.output ?? "",
-        exitCode: typeof res.result?.exitCode === "number" ? res.result.exitCode : 0,
-        truncated: Boolean(res.result?.truncated),
-        cancelled: Boolean(res.result?.cancelled),
-        excluded: excludeFromContext,
-      });
-      pushHistory(cmd);
-      if (commandRef.current === submitted) updateCommand("");
-    } catch (e) {
-      if (!current()) return;
-      if ((e as Error)?.name === "AbortError") {
-        setError(STOPPED_WAITING);
-      } else {
-        setIsOwned(isOwnershipError(e));
-        setError(e);
-      }
-    } finally {
-      if (current()) {
-        pending.current = false;
-        liveRun.current = null;
-        setLive("");
-        setRunning(false);
-        setStopping(false);
-      }
-    }
-  }, [sessionPath, isOwned, pushHistory, updateCommand]);
+    void startCommand(key, sessionPath, { submitted, excluded }, subscribe);
+  }, [key, sessionPath, isOwned, subscribe]);
 
   // A composer `!cmd` runs once per request, exactly as if typed here and Run
   // tapped. The run starts from a task, not the effect itself: a remount during
@@ -218,7 +183,7 @@ export function TerminalTab({ sessionPath, active }: { sessionPath: string; acti
         rejectTerminalRequest("The conversation changed before the command started.", runRequest.id);
         return;
       }
-      if (pending.current || isOwned) {
+      if (commandPending(key) || isOwned) {
         rejectTerminalRequest(isOwned
           ? "This conversation cannot run terminal commands here."
           : "A terminal command is already running. Your command is still in the composer.", runRequest.id);
@@ -226,26 +191,11 @@ export function TerminalTab({ sessionPath, active }: { sessionPath: string; acti
       }
       if (!consumeTerminalRequest(runRequest.id)) return;
       updateCommand(runRequest.command);
+      setExclude(runRequest.excludeFromContext);
       void handleRun(runRequest.excludeFromContext);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [runRequest, sessionPath, active, isOwned, handleRun, updateCommand]);
-
-  const handleStop = useCallback(async () => {
-    if (!pending.current || stopping) return;
-    const request = generation.current;
-    setStopping(true);
-    try {
-      // omp's `abort_bash` cancels the running user command; the run's own
-      // reply then arrives marked cancelled, so the tab keeps waiting for it.
-      await new DaemonApi(readPairingToken() ?? "").abortBash(sessionPath);
-    } catch {
-      if (request !== generation.current) return;
-      // No confirmed cancel: stop waiting without claiming the command stopped.
-      invalidate();
-      setError(STOPPED_WAITING);
-    }
-  }, [sessionPath, stopping, invalidate]);
+  }, [runRequest, sessionPath, active, isOwned, handleRun, updateCommand, key]);
 
   // The command whose output is shown already heads that output.
   const recent = history.filter((h) => h !== output?.command).slice(0, 8);
@@ -260,9 +210,18 @@ export function TerminalTab({ sessionPath, active }: { sessionPath: string; acti
             onChange={(e) => updateCommand(e.target.value)}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+              if (!e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+                const previous = recall.current ?? { index: -1, draft: commandRef.current };
+                const index = previous.index + (e.key === "ArrowUp" ? 1 : -1);
+                if (index < -1 || index >= history.length) return;
+                e.preventDefault();
+                updateCommand(index === -1 ? previous.draft : history[index]);
+                if (index >= 0) recall.current = { ...previous, index };
+                return;
+              }
               if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
-                if (!e.repeat && !running && command.trim() && !isOwned) void handleRun();
+                if (!e.repeat && !running && command.trim() && !isOwned) void handleRun(exclude);
               }
             }}
             placeholder="Run a command"
@@ -276,14 +235,14 @@ export function TerminalTab({ sessionPath, active }: { sessionPath: string; acti
             enterKeyHint="go"
           />
           {running ? (
-            <Button variant="secondary" size="icon" onClick={() => void handleStop()} disabled={stopping} aria-label={stopping ? "Stopping command" : "Stop command"} className="shrink-0">
+            <Button variant="secondary" size="icon" onClick={() => void stopCommand(key, sessionPath)} disabled={stopping} aria-label={stopping ? "Stopping command" : "Stop command"} className="shrink-0">
               {stopping ? <Spinner size={20} label={null} /> : <SquareIcon aria-hidden className="size-4" />}
             </Button>
           ) : isOwned ? null : (
             <Button
               variant={command.trim() ? "primary" : "secondary"}
               size="icon"
-              onClick={() => void handleRun()}
+              onClick={() => void handleRun(exclude)}
               disabled={!command.trim()}
               aria-label="Run command"
               className="shrink-0"
@@ -293,6 +252,10 @@ export function TerminalTab({ sessionPath, active }: { sessionPath: string; acti
             </Button>
           )}
         </div>
+        <label className="inline-flex min-h-11 items-center gap-2 text-meta text-muted-foreground">
+          <input type="checkbox" className="size-4 accent-primary" checked={exclude} disabled={running || isOwned} onChange={e => setExclude(e.target.checked)} />
+          Keep out of chat and recent commands
+        </label>
       </div>
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex flex-col gap-4 px-4 pb-6 pt-3">
@@ -306,7 +269,7 @@ export function TerminalTab({ sessionPath, active }: { sessionPath: string; acti
           {running && live ? (
             <section className="overflow-hidden rounded-lg border border-hairline bg-surface-1">
               <div className="flex min-w-0 items-center justify-between gap-2 border-b border-hairline bg-surface-2 px-3 py-2 font-mono text-code">
-                <span className="min-w-0 flex-1 truncate text-foreground">$ {command.trim()}</span>
+                <span className="min-w-0 flex-1 truncate text-foreground">$ {runningCommand}</span>
                 <span className="shrink-0 font-medium text-primary-text">running…</span>
               </div>
               <pre

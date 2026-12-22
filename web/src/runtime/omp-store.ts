@@ -1,7 +1,10 @@
-import { isRecoveredResponse, ResponseItemRecovery } from "../domain/response-item-provenance";
+import type { ReplyOffer } from "../domain/reply-offer";
+import { responseTextPair } from "../domain/stream-visibility";
+import { getAssistantDisplayBoundaries, getRawAssistantText, withRawAssistantText } from "../domain/message-provenance";
+import { isRecoveredResponse, observedStart, startCoordinates, ResponseItemRecovery } from "../domain/response-item-provenance";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
-import type { OmpActivity, OmpProjectSummary, OmpSessionAuthority, OmpSessionSummary, OmpTurnState } from "../domain/protocol";
+import type { OmpMessage, OmpActivity, OmpProjectSummary, OmpSessionAuthority, OmpSessionSummary, OmpTurnState } from "../domain/protocol";
 import { onPhoneClock, parseOmpActivity, parseSessionAuthority, sessionTurn } from "../domain/protocol";
 import { applyToolResults, inheritSlot, mergeToolParts, type UiAgentStatus, type UiContextBoundary, type UiMessage, type UiTodoPhase, type UiToolResult } from "../domain/messages";
 import { contextPercent, sessionCost } from "../domain/usage-meter";
@@ -19,22 +22,32 @@ import { localEchoIds, midStreamEchoIndex } from "./held-echo-presentation";
  * history hints are ignored unless a current owner supplies reliable identity.
  */
 function inheritLiveMarkdown(messages: readonly UiMessage[], owners: readonly (UiMessage | null)[]): UiMessage[] {
-  const ids = new Set<string>();
-  const responses = new Set<string>();
+  const ids = new Map<string, UiMessage>();
+  const responses = new Map<string, UiMessage>();
   for (const owner of owners) {
     if (owner?.role !== "assistant" || !owner.eagerMarkdown) continue;
-    if (owner.id?.trim() && !/^entry:\d+$/.test(owner.id)) ids.add(owner.id);
-    if (owner.responseKey?.trim()) responses.add(owner.responseKey);
+    if (owner.id?.trim() && !/^entry:\d+$/.test(owner.id)) ids.set(owner.id, owner);
+    if (owner.responseKey?.trim()) responses.set(owner.responseKey, owner);
   }
   return messages.map((message) => {
-    const eager = message.role === "assistant" && (
-      ids.has(message.id) || (!!message.responseKey && responses.has(message.responseKey))
-    );
-    if (eager) return message.eagerMarkdown ? message : { ...message, eagerMarkdown: true };
+    const owner = message.role === "assistant"
+      ? ids.get(message.id) ?? (message.responseKey ? responses.get(message.responseKey) : undefined)
+      : undefined;
+    if (owner) return inheritSlot(message.eagerMarkdown ? message : { ...message, eagerMarkdown: true }, owner);
     if (message.eagerMarkdown === undefined) return message;
     const { eagerMarkdown: _eagerMarkdown, ...history } = message;
     return history;
   });
+}
+
+/** If the file only saw a prefix, a transport idle signal is not a reason
+ * to throw away its suffix. A divergent canonical answer is still a correction. */
+function commitRevision(saved: UiMessage, live: UiMessage): UiMessage {
+  const raw = getRawAssistantText(live);
+  const [prefix, full] = responseTextPair(saved, live);
+  if (full.length <= prefix.length || !full.startsWith(prefix)) return mergeToolParts(saved, live);
+  const continued = mergeToolParts({ ...saved, text: live.text, parts: live.parts }, saved);
+  return withRawAssistantText(continued, raw, getAssistantDisplayBoundaries(live));
 }
 
 export type ConnectionState =
@@ -52,6 +65,8 @@ export interface SessionModel {
   effectiveThinkingLevel?: string;
   modelFallback?: ModelFallback | null;
   ctxPercent?: number | null;
+  /** Paired with ctxPercent. Session limits can be smaller than the catalogue window. */
+  measuredContext?: { used: number; window: number };
   contextMeasuredAfter?: number;
   /** The model's context window in tokens, when `get_state` reports one. */
   contextWindow?: number;
@@ -109,10 +124,16 @@ export function parseSessionModel(source: unknown): Partial<SessionModel> {
   const fallback = parseModelFallback(data.modelFallback);
   if (fallback || data.modelFallback === null) out.modelFallback = fallback;
   if (data.source === "file" && data.sessionModelPending === true) delete out.modelFallback;
-  const context = data.contextUsage;
-  const percent = context && typeof context === "object" ? (context as Record<string, unknown>).percent : undefined;
-  if (typeof percent === "number" && Number.isFinite(percent)) {
+  const context = data.contextUsage && typeof data.contextUsage === "object" ? data.contextUsage as Record<string, unknown> : null;
+  const used = context?.tokens;
+  const limit = context?.contextWindow;
+  const measured = typeof used === "number" && Number.isFinite(used) && used >= 0 &&
+    typeof limit === "number" && Number.isFinite(limit) && limit > 0 ? { used, window: limit } : undefined;
+  const percent = typeof context?.percent === "number" && Number.isFinite(context.percent)
+    ? context.percent : contextPercent(measured?.used, measured?.window);
+  if (percent !== undefined) {
     out.ctxPercent = percent;
+    if (measured) out.measuredContext = measured;
     if (typeof data.contextMeasuredAfter === "number" && Number.isFinite(data.contextMeasuredAfter))
       out.contextMeasuredAfter = data.contextMeasuredAfter;
   } else if (data.source === "file" && data.sessionModelPending !== true) {
@@ -148,7 +169,10 @@ export function parsePassiveSessionModel(
   for (const field of CONFIGURATION_FIELDS) {
     if (known[field] !== undefined && provenance[field] !== "file") delete parsed[field];
   }
-  if (!("ctxPercent" in parsed)) delete parsed.contextMeasuredAfter;
+  if (!("ctxPercent" in parsed)) {
+    delete parsed.contextMeasuredAfter;
+    delete parsed.measuredContext;
+  }
   return parsed;
 }
 
@@ -234,6 +258,7 @@ export interface OmpSessionState {
   messages: UiMessage[];
   /** Metadata-only transcript entries must repaint without inventing a message. */
   timelineRevision: number;
+  replyOffer: ReplyOffer | null;
   streamingMessage: UiMessage | null;
   /**
    * The local echoes on screen when the live reply began, `null` while none is
@@ -360,7 +385,9 @@ export interface OmpSessionActions {
   beginSession(path: string): void;
   setOpening(isOpening: boolean): void;
   setHistory(messages: UiMessage[]): void;
-  beginResponseLifecycle(): void;
+  beginResponseLifecycle(start?: OmpMessage): void;
+  /** A single arriving file revision may await producer confirmation. */
+  pendingFileEcho(): UiMessage | null;
   preflightResponseItems(messages: readonly UiMessage[]): void;
   /** Append/replace by id, preserving existing order. Used by live entries. */
   mergeMessages(messages: readonly UiMessage[]): void;
@@ -368,7 +395,7 @@ export interface OmpSessionActions {
   prependMessages(messages: readonly UiMessage[]): void;
   appendMessage(message: UiMessage): void;
   setStreamingMessage(message: UiMessage | null): void;
-  commitStreamingMessage(): void;
+  commitStreamingMessage(final?: OmpMessage): void;
   setAgentWorking(working: boolean, ingressSequence?: number): void;
   setConnection(connection: ConnectionState): void;
   /** File commits refresh only file-owned controls; live commits acquire ownership. */
@@ -488,6 +515,16 @@ export function selectSessionCapability(
   return null;
 }
 
+/** A desktop bridge can change settings too. Only a confirmed local child
+ * should receive an in-place retry. Otherwise use a separate branch. */
+export function selectCanRetryInPlace(state: OmpStore): boolean {
+  const path = state.sessionPath;
+  if (!path) return false;
+  const authority = selectSessionAuthority(state, path);
+  return authority?.confidence === "confirmed" && authority.owner.kind === "child" &&
+    authority.connection === "connected" && selectSessionCapability(state, path, "settings") === true;
+}
+
 /** Promotion exists only on the child RPC route, not the desktop bridge. */
 export function selectCanPromoteQueuedMessage(state: OmpStore, path: string): boolean {
   const authority = selectSessionAuthority(state, path);
@@ -526,11 +563,12 @@ export function selectContextPercent(state: OmpStore): number | undefined {
 }
 
 /**
- * The context fill as tokens, matching `selectContextPercent`: the newest
- * assistant's own prompt size, or the live percentage's share of the window
- * (omp reports only the percent live, so the count follows it).
+ * Prefer the owner's actual count. Multiplying a rounded percentage by the
+ * model catalogue's 1M maximum made a 68K/200K session say 340K/1M.
+ * For percent-only owners and file history, fall back to the model window.
  */
 export function selectContextTokens(state: OmpStore): { used: number; window: number } | undefined {
+  if (state.sessionModel?.ctxPercent != null && state.sessionModel.measuredContext) return state.sessionModel.measuredContext;
   const window = state.sessionModel?.contextWindow ?? contextWindowFor(state.sessionModel?.model);
   if (!window) return undefined;
   const live = state.sessionModel?.ctxPercent;
@@ -668,6 +706,10 @@ export function parseQueuedMessages(source: unknown): QueuedMessages | null {
       && marker >= 0 && marker <= steering.length ? (marker === 0 ? 0 : marker) : null;
   }
   const identities = (value: unknown, count: number): string[] | null => {
+    // The owner's first queue frame includes empty identity arrays. They
+    // name no rows, but replacing the empty snapshot rebuilt every pending
+    // echo and the transcript while the first frame was still settling.
+    if (count === 0) return null;
     const ids = strings(value);
     return ids && ids.length === count && ids.every(Boolean) && new Set(ids).size === ids.length ? ids : null;
   };
@@ -693,6 +735,7 @@ const EMPTY_SESSION: SessionScopedState = {
   contextBoundary: null,
   messages: [],
   timelineRevision: 0,
+  replyOffer: null,
   historyPages: [],
   evictedTop: null,
   trimmedTop: 0,
@@ -732,8 +775,21 @@ export function createOmpStore(): OmpStoreApi {
     return {
       ...merged, parts: fresh.length ? [...merged.parts, ...fresh] : merged.parts,
       errorMessage: merged.errorMessage ?? provisional.errorMessage,
+      stopReason: merged.stopReason ?? provisional.stopReason,
       ...(merged.eagerMarkdown || provisional.eagerMarkdown ? { eagerMarkdown: true } : {}),
     };
+  };
+  // An idle observation may commit an unsigned partial before the provider
+  // assigns its ID. Only the explicitly opened lifecycle can retire *that
+  // object*, never an equal timestamp, a cache copy or a second saved entry.
+  let started: string | null = null;
+  let echo: UiMessage | null = null;
+  let provisional: UiMessage | null = null;
+  const forgetResponse = () => {
+    started = null;
+    echo = null;
+    provisional = null;
+    responseRecovery.reset();
   };
   const responseRecovery = new ResponseItemRecovery(mergeRecoveredDetails);
   let daemonInstanceId: string | null = null;
@@ -820,7 +876,7 @@ export function createOmpStore(): OmpStoreApi {
         daemonInstanceId = authority.daemonInstanceId;
         daemonIngressSequence = Math.max(daemonIngressSequence, ingressSequence);
         if (changedDaemon || (path === state.sessionPath && !sameSessionBinding(previous ?? null, authority))) {
-          responseRecovery.reset();
+          forgetResponse();
           ownerTodos = undefined;
           todoEditingSupported = undefined;
         }
@@ -872,7 +928,12 @@ export function createOmpStore(): OmpStoreApi {
   /** The patch for a new or updated live message; `setStreamingMessage` adds the echo baseline to it. */
   const nextStreamingPatch = (state: OmpStore, message: UiMessage | null): Partial<OmpStore> => {
     if (!message || message.role !== "assistant") return { streamingMessage: message };
-    const observed = responseRecovery.observe({ ...message, eagerMarkdown: true });
+    const prior = state.streamingMessage ?? provisional;
+    const promoting = started && prior?.responseKey?.startsWith("started:") && observedStart(prior) === started
+      && observedStart(message) === started && message.responseKey?.startsWith("response:");
+    const same = prior && state.streamingMessage && prior.responseKey && prior.responseKey === message.responseKey;
+    const observed = responseRecovery.observe(inheritSlot({ ...message, eagerMarkdown: true }, promoting || same ? prior : null));
+    if (promoting) echo = null;
     const recovered = responseRecovery.needsReconcile
       ? responseRecovery.reconcile(state.messages, observed)
       : { messages: state.messages, streamingMessage: observed };
@@ -974,16 +1035,23 @@ export function createOmpStore(): OmpStoreApi {
       return { ...(path === state.sessionPath ? { activity: now, agentWorking: now !== null } : {}), legacySessionTurns, sessions };
     }),
     beginSession: (sessionPath) => {
-      responseRecovery.reset();
+      forgetResponse();
       set((state) => ({ ...EMPTY_SESSION, sessionPath, openGeneration: state.openGeneration + 1, connection: "connecting", isOpening: true }));
     },
-    beginResponseLifecycle: () => responseRecovery.start(),
+    beginResponseLifecycle: (start) => {
+      started = start && !start.responseId ? startCoordinates(start) : null;
+      echo = null;
+      provisional = null;
+      responseRecovery.start();
+    },
+    pendingFileEcho: () => echo,
     preflightResponseItems: (messages) => set((state) => {
       responseRecovery.preflight([...state.messages, ...messages], state.streamingMessage);
       return state;
     }),
     setOpening: (isOpening) => set({ isOpening }),
     setHistory: (messages) => set((state) => {
+      echo = null;
       const incoming = inheritLiveMarkdown(messages, [...state.messages, state.streamingMessage]);
       responseRecovery.preflight([...state.messages, ...incoming], state.streamingMessage);
       return responseRecovery.reconcile(incoming, state.streamingMessage, state.messages);
@@ -1036,6 +1104,17 @@ export function createOmpStore(): OmpStoreApi {
         const incoming = inheritLiveMarkdown(messages, [...state.messages, state.streamingMessage]);
         responseRecovery.preflight([...state.messages, ...incoming], state.streamingMessage);
         const known = new Set(state.messages.map((message) => message.id));
+        // The file may be one frame ahead of the final. Keep both in the
+        // store until the explicit final: even a scoped, exact text match is
+        // not proof. The UI can defer painting the newcomer for a short time.
+        const candidate = incoming.length === 1 ? incoming[0] : undefined;
+        const prior = state.streamingMessage ?? provisional;
+        echo = started && prior?.responseKey?.startsWith("started:") && candidate?.sourceEntryId
+          && observedStart(prior) === started && observedStart(candidate) === started
+          && candidate.responseKey?.startsWith("response:") && !known.has(candidate.id)
+          && prior.text && prior.text === candidate.text && (!provisional || state.messages.at(-1) === provisional)
+          && !state.messages.some(row => row !== prior && observedStart(row) === started)
+          ? candidate : null;
         const pending = state.messages.filter(isOptimistic);
         const claimed = new Set<string>();
         const settled = new Map<string, UiMessage>();
@@ -1149,19 +1228,34 @@ export function createOmpStore(): OmpStoreApi {
       if (state.streamingMessage === null) return { ...patch, streamEchoBaseline: localEchoIds(patch.messages ?? state.messages) };
       return patch;
     }),
-    commitStreamingMessage: () => set((state) => {
-      const streaming = state.streamingMessage;
-      if (!streaming) return state;
-      const recoveredIndex = state.messages.findIndex((message) => isRecoveredResponse(message, streaming));
-      const index = state.messages.findIndex((message) => message.id === streaming.id);
+    commitStreamingMessage: (final) => set((state) => {
+      const current = state.streamingMessage;
+      if (!current) return state;
+      const previous = final && provisional && started && started === startCoordinates(final)
+        && current.responseKey?.startsWith("response:") && state.messages.includes(provisional)
+        ? provisional : null;
+      const streaming = previous ? inheritSlot(mergeToolParts(current, previous), previous) : current;
+      if (final) { started = null; provisional = null; echo = null; }
+      else if (started && observedStart(current) === started && current.responseKey?.startsWith("started:") && current.id === `live:${current.responseKey}`) provisional = current;
+      const held = previous ? state.messages.filter(row => row !== previous) : state.messages;
+      const recoveredIndex = held.findIndex((message) => isRecoveredResponse(message, streaming));
+      const index = held.findIndex((message) => message.id === streaming.id);
       // The file can beat the stream: the persisted copy of this response is
       // already listed, so keep it (it owns the entry id) with live tool state.
       const persisted = index < 0 && streaming.responseKey
-        ? state.messages.findIndex((message) => message.responseKey === streaming.responseKey)
+        ? held.findIndex((message) => message.responseKey === streaming.responseKey)
         : -1;
-      const messages = state.messages.slice();
+      const messages = held.slice();
       if (recoveredIndex >= 0) messages[recoveredIndex] = mergeRecoveredDetails(messages[recoveredIndex], streaming);
-      else if (persisted >= 0) messages[persisted] = mergeToolParts(messages[persisted], streaming);
+      else if (persisted >= 0) {
+        const saved = messages[persisted];
+        const merged = commitRevision(saved, streaming);
+        messages[persisted] = {
+          ...merged,
+          errorMessage: merged.errorMessage ?? streaming.errorMessage,
+          stopReason: merged.stopReason ?? streaming.stopReason,
+        };
+      }
       else if (index < 0) {
         // A follow-up sent while this reply streamed goes after it, as omp writes it.
         const late = midStreamEchoIndex(messages, state.streamEchoBaseline);
@@ -1206,7 +1300,10 @@ export function createOmpStore(): OmpStoreApi {
           provenance[field] = source;
         }
       }
-      if (!("ctxPercent" in defined)) delete defined.contextMeasuredAfter;
+      if (!("ctxPercent" in defined)) {
+        delete defined.contextMeasuredAfter;
+        delete defined.measuredContext;
+      }
       if (Object.keys(defined).length === 0) return state;
       let modelAuthority = state.sessionModelAuthority;
       if (source === "live" && state.sessionPath && CONFIGURATION_FIELDS.some((field) => defined[field] !== undefined)) {
@@ -1222,11 +1319,17 @@ export function createOmpStore(): OmpStoreApi {
       const switched = defined.model !== undefined && state.sessionModel?.model !== undefined
         && windowKey(defined.model) !== windowKey(state.sessionModel.model);
       const base = switched
-        ? { ...state.sessionModel, contextWindow: undefined, ctxPercent: undefined, contextMeasuredAfter: undefined, fastModeActive: undefined, effectiveThinkingLevel: undefined }
-        : defined.ctxPercent !== undefined ? { ...state.sessionModel, contextMeasuredAfter: undefined } : state.sessionModel;
+        ? { ...state.sessionModel, contextWindow: undefined, ctxPercent: undefined, measuredContext: undefined, contextMeasuredAfter: undefined, fastModeActive: undefined, effectiveThinkingLevel: undefined }
+        : defined.ctxPercent !== undefined ? { ...state.sessionModel, measuredContext: undefined, contextMeasuredAfter: undefined } : state.sessionModel;
+      // A routine peek with identical counts must not churn the transcript.
+      const last = state.sessionModel?.measuredContext;
+      if (last && defined.measuredContext?.used === last.used && defined.measuredContext.window === last.window) {
+        defined.measuredContext = last;
+      }
       const sessionModel = { ...base, ...defined };
       if (sessionModel.model && sessionModel.contextWindow) rememberContextWindows([{ id: sessionModel.model, contextWindow: sessionModel.contextWindow }]);
       if (!switched && Object.entries(defined).every(([key, value]) => state.sessionModel?.[key as keyof SessionModel] === value)
+        && last === sessionModel.measuredContext
         && state.sessionModel?.contextMeasuredAfter === sessionModel.contextMeasuredAfter
         && provenance === state.sessionModelProvenance && modelAuthority === state.sessionModelAuthority) return state;
       return { sessionModel, sessionModelProvenance: provenance, sessionModelAuthority: modelAuthority };
@@ -1241,7 +1344,7 @@ export function createOmpStore(): OmpStoreApi {
       delete provenance.ctxPercent;
       return {
         contextBoundary: boundary,
-        sessionModel: state.sessionModel && { ...state.sessionModel, ctxPercent: undefined, contextMeasuredAfter: undefined },
+        sessionModel: state.sessionModel && { ...state.sessionModel, ctxPercent: undefined, measuredContext: undefined, contextMeasuredAfter: undefined },
         sessionModelProvenance: provenance,
       };
     }),
@@ -1296,7 +1399,7 @@ export function createOmpStore(): OmpStoreApi {
     setHistoryCursor: (historyCursor) => set({ historyCursor }),
     setEndOffset: (endOffset) => set({ endOffset }),
     setLoadingEarlier: (loadingEarlier) => set({ loadingEarlier }),
-    clearSession: () => { responseRecovery.reset(); set({ ...EMPTY_SESSION, connection: "closed" }); },
+    clearSession: () => { forgetResponse(); set({ ...EMPTY_SESSION, connection: "closed" }); },
     setOffline: (offline) => set({ offline }),
     setQueuedCount: (queuedCount) => set({ queuedCount }),
     setAutoRetry: (autoRetry) => set((state) => (state.autoRetry === autoRetry ? state : { autoRetry })),

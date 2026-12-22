@@ -650,6 +650,7 @@ mod tests {
             ws_queue_bytes: 1 << 20,
             child_idle_secs: 900,
             child_unwatched_secs: 300,
+            child_recent_secs: 0,
             child_rss_mb: 0,
             child_lean_js: false,
             prewarm_on_attach: false,
@@ -682,6 +683,8 @@ mod tests {
             busy_wake: Arc::new(Notify::new()),
             busy_rx: tokio::sync::watch::channel(BusyState::default()).1,
             child_added: Notify::new(),
+            director_token: String::new(),
+            director_loopback: std::sync::OnceLock::new(),
         };
         let child = super::super::tests::stand_in_child();
         child.streaming.store(true, Ordering::SeqCst);

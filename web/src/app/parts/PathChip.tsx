@@ -1,9 +1,11 @@
 "use client";
 
-import { useCallback, useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef } from "react";
 import type { JSX } from "react";
 
 import { showToast } from "@/app/Notices";
+import { usePageOpener } from "@/app/parts/SessionResources";
+import { pageLinkFromText } from "@/domain/page-link";
 import { cn } from "@/lib/utils";
 import { ClipboardAttempt } from "@/platform/clipboard";
 
@@ -11,11 +13,12 @@ import { ClipboardAttempt } from "@/platform/clipboard";
  * A path inside prose. It reads as the inline code it is (text-code on
  * surface-2, radius 6, wrapping with the sentence) rather than a bordered
  * pill, and stays tappable: tap opens it when a viewer is wired, otherwise
- * tap copies; hold always copies.
+ * tap copies; hold always copies. A path to an HTML file opens as a page
+ * (the page preview) wherever the transcript can open one.
  */
 export function PathChip({
   path,
-  onOpen,
+  onOpen: onOpenFile,
 }: {
   path: string;
   /**
@@ -25,6 +28,12 @@ export function PathChip({
    */
   onOpen?: (path: string) => void;
 }): JSX.Element {
+  const openPage = usePageOpener();
+  const page = useMemo(() => (openPage ? pageLinkFromText(path) : null), [openPage, path]);
+  const onOpen = useMemo(
+    () => (page && openPage ? () => openPage(page) : onOpenFile),
+    [page, openPage, onOpenFile],
+  );
   const lastCopyRef = useRef(0);
   const copyAttempt = useRef(new ClipboardAttempt()).current;
   const pressTimerRef = useRef<number | null>(null);
@@ -89,7 +98,7 @@ export function PathChip({
   );
   return (
     <button
-      aria-label={onOpen ? `Open file ${path}` : `Copy path ${path}`}
+      aria-label={page ? `Open page ${path}` : onOpen ? `Open file ${path}` : `Copy path ${path}`}
       className={cn(
         // Inline, so a long path wraps with the sentence like any code span.
         // The 44px tap target comes from a transparent inset that costs no

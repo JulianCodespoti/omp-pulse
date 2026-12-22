@@ -185,6 +185,7 @@ export function sessionTurn(session: Pick<OmpSessionSummary, "sessionState" | "r
 
 export interface OmpSessionSummary extends JsonObject {
   path: string;
+  parentSession?: string;
   sessionState?: OmpSessionAuthority;
   now?: OmpActivity | null;
   bridge?: boolean;
@@ -290,6 +291,8 @@ export interface OmpHistoryPage extends JsonObject {
 
 export interface OmpBundleFrame extends JsonObject {
   type: "bundle";
+  /** Optional first-screen cut, validated against sessionState before use. */
+  live?: { daemonInstanceId: string; bindingEpoch: number; sequence: number; message?: OmpMessage | null; tools?: JsonObject[] } | null;
   history: OmpHistoryPage;
   state?: JsonObject | null;
   etag?: string | null;

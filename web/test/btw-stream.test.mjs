@@ -182,6 +182,29 @@ test('dismiss/reopen fences an old follow-up but accepts current history and str
   assert.equal(f.rpc('btw').at(-1).args.recordId, 'current');
 });
 
+test('a typed side question awaits the cold session and preserves earlier questions', async t => {
+  const f = await sheet(t);
+  await f.finish(f.rpc('get_btw_history')[0], { records: [] });
+  await f.render({ seed: { question: '/next' } });
+  assert.equal(f.rpc('btw').length, 0, 'do not race the composer prewarm');
+  const earlier = record({ id: 'earlier', question: 'Earlier question', status: 'complete' });
+  await f.finish(f.rpc('get_btw_history')[1], { records: [earlier] });
+  const [call] = f.rpc('btw');
+  await f.finish(call, { record: record({ question: call.args.question }) });
+  await f.act(async () => f.w.document.querySelector('button[aria-label="All side questions"]').click());
+  const history = f.w.document.querySelector('[data-testid="btw-history"]').textContent;
+  assert.match(history, /Earlier question/);
+  assert.match(history, /\/next/);
+});
+
+test('closing a cold sheet before the session is ready cancels the unsent question', async t => {
+  const f = await sheet(t);
+  await f.render({ seed: { question: '/next' } });
+  await f.render({ open: false });
+  await f.finish(f.rpc('get_btw_history').at(-1), { records: [] });
+  assert.equal(f.rpc('btw').length, 0);
+});
+
 test('closing and reopening keeps the half-typed question per conversation', async t => {
   const f = await sheet(t);
   await f.type('half a ques');
@@ -206,6 +229,37 @@ for (const departure of ['credential', 'unmount']) {
     assert.equal(f.store.getState(), before);
   });
 }
+
+test('/next asks privately, keeps the focus visible and copies only the proposed prompt', async t => {
+  const f = await sheet(t);
+  const copied = [];
+  Object.defineProperty(f.w.navigator, 'clipboard', { value: { writeText: async text => copied.push(text) } });
+  await f.render({ seed: { question: '/next unseen cases' } });
+  await f.finish(f.rpc('get_btw_history').at(-1), { records: [] });
+  const [call] = f.rpc('btw');
+  assert.equal(call.path, '/a');
+  assert.match(call.args.question, /unseen cases$/);
+  assert.match(call.args.question, /Verify/);
+  const answer = 'Verify. Only training cases were measured.\n\nPrompt:\nCompare the baseline on fresh cases.';
+  await f.finish(call, { record: record({ question: call.args.question, answer, status: 'complete' }) });
+  const thread = f.w.document.querySelector('[data-testid="btw-thread"]');
+  assert.match(thread.textContent, /\/next unseen cases/);
+  assert.ok(!thread.textContent.includes(call.args.question));
+  await f.act(async () => thread.querySelector('[data-testid="btw-copy-answer"]').click());
+  assert.deepEqual(copied, ['Compare the baseline on fresh cases.']);
+});
+
+test('a refused /next can be retried without pasting the instructions back into the editor', async t => {
+  const f = await sheet(t);
+  await f.render({ seed: { question: '/next' } });
+  await f.finish(f.rpc('get_btw_history').at(-1), { records: [] });
+  const [first] = f.rpc('btw');
+  await f.fail(first);
+  assert.equal(f.input().value, '/next');
+  await f.ask(f.input().value);
+  assert.match(first.args.question, /Wait/);
+  assert.equal(f.rpc('btw')[1].args.question, first.args.question);
+});
 
 test('an answer can be copied as plain Markdown once it settles', async t => {
   const f = await sheet(t);

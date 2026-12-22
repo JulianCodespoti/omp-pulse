@@ -1,17 +1,20 @@
 import {
   Fragment,
+  createContext,
+  useContext,
   memo,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
-import { ChatInboxStrip } from "./inbox/ChatInboxStrip";
+import { ChatInboxStrip, ChatReadObserver } from "./inbox/ChatInboxStrip";
 import { FloatingNeedsYouCard } from "./inbox/FloatingNeedsYouCard";
-import { MoreHorizontalIcon, XIcon } from "lucide-react";
+import { GitBranchIcon, MoreHorizontalIcon, XIcon } from "lucide-react";
 import { Notice } from "./ui/Notice";
 import {
   flashTarget,
@@ -27,13 +30,12 @@ import {
   ConversationContent,
   type ConversationContentProps,
 } from "@/components/ai-elements/conversation";
-import { Message, MessageContent } from "@/components/ai-elements/message";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import type { UiMessage } from "../domain/messages";
 import { provisionalTextFromPartial, slotOf } from "../domain/messages";
-import { visibleStreamingMessage } from "../domain/stream-visibility";
+import { projectReply, streamingOwner, visibleStreamingMessage } from "../domain/stream-visibility";
 import { parseCompactionDraft, pluginPromptRefusal, routeComposerText, type CompactDraft, type CompactionChoice } from "../domain/composer-route";
 import { deliveryForSend, sendBlockedReason, type PromptDelivery } from "../domain/send-mode";
 import type { OmpSessionSummary } from "../domain/protocol";
@@ -49,7 +51,7 @@ import { OmpSessionController } from "../runtime/omp-session-controller";
 import { SessionHeader } from "./chat/SessionHeader";
 import { CloseOnLaptopDialog } from "./CloseOnLaptopDialog";
 import { ExtensionDialogSheet } from "./chat/ExtensionDialogSheet";
-import { ExtensionFeedback } from "./chat/ExtensionFeedback";
+import { ExtensionFeedback, ExtensionMenuItem, type ExtensionReader } from "./chat/ExtensionFeedback";
 import {
   dismissAllExtensionNotices,
   dismissExtensionNotice,
@@ -57,7 +59,16 @@ import {
   dismissExtensionWidget,
   expireExtensionNotices,
 } from "../runtime/extension-feedback";
-import { OpenReveal } from "./chat/OpenReveal";
+import { ModelPicker } from "./sessions/ModelPicker";
+import { ReadingPosition } from "./chat/ReadingPosition";
+import { TargetedReply } from "./chat/TargetedReply";
+import { useDirector, useDirectorDestination } from "./director/DirectorScope";
+import { DirectorHeader } from "./director/DirectorHeader";
+import { DirectorHero } from "./director/DirectorHero";
+import { DirectorProfileSheet } from "./director/DirectorProfileSheet";
+import { DirectorFleetSheet } from "./director/DirectorFleetSheet";
+import { dotAccentStyle, isDirectorSessionPath, type DirectorFleetChat } from "./director/director-state";
+import { QuoteSelection } from "./chat/QuoteSelection";
 import { ThumbNav } from "./chat/ThumbNav";
 import { ChatMessageRow, foldTurnWork, FoldedSteps, planStepFolds, SenderLine, summarizeTurns, TIMELINE_NAMES, turnHeads, useLiveWhileSheetOpen, type StepFolds, type TurnSummary, type WorkItem } from "./chat/TranscriptRows";
 import { EmptyChatHero } from "./chat/EmptyChatHero";
@@ -83,15 +94,17 @@ import { retryableLazy as lazy } from "./ui/retryable-lazy";
 import { useMessageActions } from "./parts/MessageActions";
 import { TranscriptMarkers } from "./parts/TranscriptMarkers";
 import { modelFallbackMarker } from "../domain/model-fallback";
-import { MessageParts } from "./parts/MessageParts";
+import { TurnError } from "./parts/MessageParts";
 import { RefusalNote, RetryNotice, TranscriptActionsContext, type TranscriptActions } from "./parts/TurnNotices";
 import { TurnWorkFold, WorkFold } from "./parts/WorkFold";
 import { EditSummary } from "./parts/EditSummary";
+import { SessionResources } from "./parts/SessionResources";
 import { TurnFooter } from "./parts/TurnFooter";
 import { TurnModel } from "./parts/TurnModel";
 import { scaledGap, transcriptGap, TURN_FOOTER_GAP } from "./parts/spacing";
 import { pendingQuickQuestion, type PendingAsk } from "./parts/run-summary";
-import { selectActiveAgentCount, selectBackgroundWork, selectContextPercent, selectContextTokens, selectSessionAuthority, selectSessionCapability, selectSessionCost, selectSessionTurn } from "../runtime/omp-store";
+import { useRunningAgents } from "./chat/session-tracking";
+import { selectBackgroundWork, selectCanRetryInPlace, selectContextPercent, selectContextTokens, selectSessionAuthority, selectSessionCapability, selectSessionCost, selectSessionTurn } from "../runtime/omp-store";
 import type { OmpStore, OmpStoreApi } from "../runtime/omp-store";
 import { planToggleTarget, type PlanModeState } from "../runtime/plan-state";
 import { BottomSheet, ConfirmSheet, SheetFooter } from "./ui/Sheet";
@@ -130,9 +143,7 @@ import {
   shortModel,
 } from "./session-format";
 import { rowUsage } from "./sessions/RowUsage";
-import { useKeyboardInset } from "./hooks/use-keyboard-inset";
-import type { MutableRefObject, ReactNode } from "react";
-import { retainMinHeight } from "./chat/retain-min-height";
+import type { ComponentProps, ReactNode, Ref } from "react";
 import { SendAnchor } from "./chat/SendAnchor";
 import { NotificationNudge } from "./chat/NotificationNudge";
 import { InterruptedBanner } from "./chat/InterruptedBanner";
@@ -166,10 +177,6 @@ const LazyCommandResultSheet = lazy(async () => {
   const module = await import("./commands/CommandResultSheet");
   return { default: module.CommandResultSheet };
 });
-const LazyModelPicker = lazy(async () => {
-  const module = await import("./sessions/ModelPicker");
-  return { default: module.ModelPicker };
-});
 const LazyBtwSheet = lazy(async () => {
   const module = await import("./chat/BtwSheet");
   return { default: module.BtwSheet };
@@ -178,9 +185,9 @@ const LazyGoalSheet = lazy(async () => {
   const module = await import("./chat/GoalSheet");
   return { default: module.GoalSheet };
 });
-const LazyLocalPreviewSheet = lazy(async () => {
-  const module = await import("./chat/LocalPreviewSheet");
-  return { default: module.LocalPreviewSheet };
+const LazyPagePreviewSheet = lazy(async () => {
+  const module = await import("./chat/PagePreviewSheet");
+  return { default: module.PagePreviewSheet };
 });
 const LazyContextBreakdownSheet = lazy(async () => {
   const module = await import("./chat/ContextBreakdownSheet");
@@ -199,14 +206,15 @@ import { PlanChip } from "./chat/PlanChip";
 import { daemonErrorCause, humanizeDaemonError } from "./ui/OwnedBySession";
 import { errorRecoveryAction } from "./ui/error-recovery";
 import { failedTurnToRetry } from "../domain/failed-turn";
-import { editPlacementProblem, planRedo, redoKind } from "../domain/turn-redo";
+import { classifyTurnError } from "../domain/turn-errors";
+import { editPlacementProblem, planRedo } from "../domain/turn-redo";
 import { redoTurn } from "../runtime/turn-redo";
 import { loadMessageImages } from "../runtime/message-images";
 import { canCancelRetry } from "../domain/run-status";
 // For chat-chunk.ts: warming the chat chunk also warms its rich markdown layer.
 export { preloadMarkdown } from "@/components/markdown";
 import { preloadCodePlugin } from "@/components/markdown";
-import { getPerformance } from "@/platform/performance";
+import { getPerformance, usePerformance } from "@/platform/performance";
 
 // The daemon names a dead agent process "agent process <why>" (exited, open
 // failure, terminated…). That is the one signal the child is gone, whatever
@@ -251,8 +259,6 @@ function useStoreSlice<T>(
   );
 }
 
-
-
 /**
  * The message being written while it is still a run step: thinking and calls,
  * no prose yet. Its reasoning streams inside the run's timeline instead of as
@@ -275,7 +281,7 @@ interface RunHostProps {
 /**
  * The live run at the transcript tail. The model's in-progress step joins it
  * here, so thoughts and tool calls stream once, in the timeline. Like
- * StreamingMessage it subscribes to the live message, so a streamed frame
+ * TranscriptMessage it subscribes to the live message, so a streamed frame
  * repaints only this run.
  */
 const LiveWorkFold = memo(function LiveWorkFold({
@@ -314,85 +320,42 @@ const LiveWorkFold = memo(function LiveWorkFold({
   );
 });
 
-/**
- * The live assistant bubble. It and LiveRunSummary are the ONLY components
- * that subscribe to `streamingMessage`, which changes every animation frame
- * while a reply streams (see the INVARIANT on ChatScreen's transcript slice).
- */
-const StreamingMessage = memo(function StreamingMessage({
-  store,
-  onOpenPath,
-  runHosted,
-  opensTurn,
-  previousModel,
-  ...host
-}: RunHostProps & {
-  store: OmpStoreApi;
-  onOpenPath?: (path: string) => void;
-  /** A live run at the tail already shows the in-progress step. */
-  runHosted: boolean;
-  /** Nothing of this turn is in the timeline yet: the live reply names its model, if it changed. */
-  opensTurn: boolean;
-  /** The newest assistant model already in the timeline. */
-  previousModel: string | undefined;
-}) {
-  const streaming = useStoreValue(store, (s) =>
-    visibleStreamingMessage(s.messages, s.streamingMessage),
-  );
-  const runStep = useStoreValue(store, selectLiveRunMessage);
-  const runMessages = useMemo(() => (runStep ? [runStep] : null), [runStep]);
-  const bubbles = useAppearance().messageStyle === "bubbles";
-  if (!streaming || (!streaming.text && streaming.parts.length === 0 && !streaming.errorMessage))
-    return null;
-  const head = bubbles
-    ? (opensTurn ? <SenderLine model={streaming.model ?? previousModel} /> : null)
-    : opensTurn && streaming.model && previousModel !== undefined && streaming.model !== previousModel ? <TurnModel model={streaming.model} /> : null;
-  if (runMessages) {
-    // A step with nothing before it in this run opens the run's fold itself,
-    // using the same `run:<slot>` key the timeline run will receive on commit.
-    return runHosted ? null : (
-      <div data-testid="chat-message" className="min-w-0">
-        {head}
-        <div className={bubbles ? AGENT_THREAD : undefined}>
-          <WorkFold
-            stretchKey={`run:${slotOf(runMessages[0]!)}`}
-            messages={runMessages}
-            live
-            toolsLive
-            latestThought
-            liveMessageId={runMessages[0]!.id}
-            {...host}
-          />
-        </div>
-      </div>
-    );
-  }
-  return (
-    <>
-      {head}
-      <RetainedHeight>
-        <Message className="max-w-full" from="assistant">
-          <MessageContent>
-            <MessageParts
-              isStreaming
-              latestThought
-              message={streaming}
-              sessionPath={host.sessionPath}
-              onOpenPath={onOpenPath}
-            />
-          </MessageContent>
-        </Message>
-      </RetainedHeight>
-    </>
-  );
+// A single React host owns a prose slot from its first token through the
+// file echo and commit. Only that slot subscribes to token publications.
+const noUpdates = () => () => { };
+const TranscriptMessage = memo(function TranscriptMessage({
+  stream, message: base, timing, ...props
+}: ComponentProps<typeof ChatMessageRow> & { stream?: OmpStoreApi; timing?: OmpSessionController["promptTiming"] }) {
+  const live = useSyncExternalStore(stream?.subscribe ?? noUpdates, () => stream?.getState().streamingMessage ?? null);
+  const message = !live ? base : base.sourceEntryId && base.id !== live.id ? projectReply(base, live) : live;
+  const reply = live ?? message;
+  const response = reply.role === "assistant" && reply.text ? reply.responseKey ?? reply.id : null;
+  // React commit of the matching text row, not an estimate of screen paint.
+  useLayoutEffect(() => { if (response) timing?.rendered(response); }, [timing, response]);
+  return <ChatMessageRow {...props} message={message} isStreaming={!!stream} />;
 });
 
-/** Mounted only while the reply streams, so the settled message releases the minimum in its own commit. */
-function RetainedHeight({ children }: { children: ReactNode }) {
-  const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => retainMinHeight(ref.current!), []);
-  return <div ref={ref} className="min-w-0">{children}</div>;
-}
+/** Tool-only steps continue to join their preceding run as they arrive. */
+const StreamingRun = memo(function StreamingRun({ store, opensTurn, previousModel, ...host }: RunHostProps & {
+  store: OmpStoreApi;
+  opensTurn: boolean;
+  previousModel?: string;
+}) {
+  const step = useStoreValue(store, selectLiveRunMessage);
+  const messages = useMemo(() => step ? [step] : [], [step]);
+  const bubbles = useAppearance().messageStyle === "bubbles";
+  if (!step) return null;
+  return (
+    <div data-testid="chat-message" className="min-w-0">
+      {opensTurn && (bubbles ? <SenderLine model={step.model ?? previousModel} />
+        : step.model && previousModel !== undefined && step.model !== previousModel ? <TurnModel model={step.model} /> : null)}
+      <div className={bubbles ? AGENT_THREAD : undefined}>
+        <WorkFold stretchKey={`run:${slotOf(step)}`} messages={messages} live toolsLive
+          latestThought liveMessageId={step.id} {...host} />
+      </div>
+    </div>
+  );
+});
 
 function ThinkingLine({ label }: { label: string }) {
   return (
@@ -424,82 +387,9 @@ function StreamFollow({ store }: { store: OmpStoreApi }) {
   return null;
 }
 
-// Bounded LRU of per-session scroll positions so switching between 2-3 active
-// chats restores where the user was reading instead of yanking to the bottom.
-const MAX_SAVED_SCROLLS = 24;
-const savedScrollPositions = new Map<string, { scrollTop: number; atBottom: boolean }>();
-let savedScrollToken: string | null = null;
-
-function syncScrollPositionScope(): void {
-  const token = readPairingToken() ?? "";
-  if (savedScrollToken !== null && savedScrollToken !== token) {
-    savedScrollPositions.clear();
-  }
-  savedScrollToken = token;
-}
-
-function rememberScrollPosition(path: string, scrollTop: number, atBottom: boolean): void {
-  syncScrollPositionScope();
-  savedScrollPositions.delete(path);
-  savedScrollPositions.set(path, { scrollTop, atBottom });
-  if (savedScrollPositions.size > MAX_SAVED_SCROLLS) {
-    const oldest = savedScrollPositions.keys().next().value;
-    if (oldest !== undefined) savedScrollPositions.delete(oldest);
-  }
-}
-
-/** Hands the transcript viewport to code outside the Conversation (the jump handler) and preserves scroll position across session switches. */
-function ViewportBridge({
-  target,
-  sessionPath,
-  ready,
-}: {
-  target: MutableRefObject<TranscriptViewport | null>;
-  sessionPath: string | null;
-  ready: boolean;
-}) {
-  const viewport = useTranscriptViewport();
-  const restoredForRef = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    target.current = viewport;
-    return () => { target.current = null; };
-  }, [target, viewport]);
-
-  // Save scroll position on scroll and when unmounting/switching chats.
-  useEffect(() => {
-    if (!sessionPath) return;
-    const scroller = viewport.scrollRef.current;
-    if (!scroller) return;
-    const capture = () => {
-      const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 64;
-      rememberScrollPosition(sessionPath, scroller.scrollTop, atBottom);
-    };
-    scroller.addEventListener("scroll", capture, { passive: true });
-    return () => {
-      scroller.removeEventListener("scroll", capture);
-      capture();
-    };
-  }, [sessionPath, viewport]);
-
-  // Restore saved mid-transcript scroll position once the chat's rows are ready.
-  useEffect(() => {
-    if (!sessionPath || !ready || restoredForRef.current === sessionPath) return;
-    restoredForRef.current = sessionPath;
-    syncScrollPositionScope();
-    const state = window.history.state as Record<string, unknown> | null;
-    if (typeof state?.jumpToEntry === "string" && state?.path === sessionPath) return;
-    const saved = savedScrollPositions.get(sessionPath);
-    if (!saved || saved.atBottom || saved.scrollTop <= 0) return;
-    const scroller = viewport.scrollRef.current;
-    if (!scroller) return;
-    window.requestAnimationFrame(() => {
-      if (viewport.scrollRef.current === scroller) {
-        scroller.scrollTop = saved.scrollTop;
-      }
-    });
-  }, [sessionPath, ready, viewport]);
-
-  return null;
+function questionKey(session: OmpSessionSummary): string | null {
+  const ask = session.pendingAsk;
+  return ask ? JSON.stringify([session.path, ask.id ?? ask.question, ask.index]) : null;
 }
 
 /** Tells the screen whether the reader is away from the end: someone reading older rows must not have them fold away. */
@@ -512,11 +402,168 @@ function ReaderAway({ onChange }: { onChange: (away: boolean) => void }) {
   return null;
 }
 
-function TranscriptContent({ className, ...props }: ConversationContentProps) {
+// The opening curtain changes once per visit. Lifting it used to synchronously
+// render the composer, header, all the timeline wrappers and the drawers again
+// before the browser could paint. Only consumers of the reveal state need to update.
+const Opening = createContext({ revealed: false, fade: false, onReveal: (_options?: { fade: boolean }) => { } });
+
+function ChatOpening({ visit, children }: { visit: string; children: ReactNode }) {
+  // Do not key this provider: switching sessions must not remount the pager
+  // and composer. A delayed measurement cannot reveal a different visit.
+  const [ready, setReady] = useState<{ visit: string; fade: boolean } | null>(null);
+  const onReveal = useCallback((options?: { fade: boolean }) => {
+    setReady({ visit, fade: options?.fade === true });
+  }, [visit]);
+  const value = useMemo(() => ({
+    revealed: ready?.visit === visit,
+    fade: ready?.visit === visit && ready.fade,
+    onReveal,
+  }), [ready, visit, onReveal]);
+  return <Opening.Provider value={value}>{children}</Opening.Provider>;
+}
+
+function OpeningPosition(props: Omit<ComponentProps<typeof ReadingPosition>, "revealed" | "onReveal">) {
+  const { revealed, onReveal } = useContext(Opening);
+  return <ReadingPosition {...props} revealed={revealed} onReveal={onReveal} />;
+}
+
+function EarlierPage(props: Omit<ComponentProps<typeof LoadEarlier>, "revealed">) {
+  return <LoadEarlier {...props} revealed={useContext(Opening).revealed} />;
+}
+
+function OpenInbox({ atLatest, ...props }: ComponentProps<typeof ChatInboxStrip>) {
+  const { revealed } = useContext(Opening);
+  return <ChatReadObserver {...props} atLatest={revealed && atLatest} />;
+}
+
+function TranscriptContent({ sessionPath, className, scrollClassName, ...props }: ConversationContentProps & { sessionPath: string | null }) {
+  const { revealed, fade } = useContext(Opening);
+  // The keyed Conversation owns this ref. Feeding its node back up through
+  // ChatScreen state forced a second render of the entire opening transcript.
+  useBlurComposerOnScroll(useTranscriptViewport().scrollRef);
   // --composer-height is the floating composer's own height (Composer writes it on <html>). Constant: the Down button now
   // appears only far from the end, where nothing needs the extra room, and a padding that toggled with it shifted the layout.
   // `relative`: SendAnchor's end marker is positioned against the transcript content.
-  return <ConversationContent {...props} className={cn(className, "relative pb-[calc(var(--composer-height,7rem)+1rem)]")} />;
+  return (
+    <SessionResources sessionPath={sessionPath}>
+      <ConversationContent
+        {...props}
+        className={cn(className, "relative pb-[calc(var(--composer-height,7rem)+1rem)]")}
+        scrollClassName={cn(
+          scrollClassName,
+          !revealed && "opacity-0",
+          fade && "transition-opacity duration-[120ms] ease-[var(--ease-smooth)] motion-reduce:transition-none",
+        )}
+      />
+    </SessionResources>
+  );
+}
+
+// Keep noisy hooks off ChatScreen's render path. The second subscriber
+// (the item count) only exists while the + menu is mounted.
+const ChatFeedback = memo(function ChatFeedback({ store, messages, reader, menu, quiet, activity }: {
+  store: OmpStoreApi;
+  messages: readonly UiMessage[];
+  reader: { current: ExtensionReader | null };
+  menu?: boolean;
+  quiet?: boolean;
+  activity?: React.ReactNode;
+}) {
+  const feedback = useStoreValue(store, (state) => state.extensionFeedback);
+  const visible = useMemo(() => {
+    // An extension can both notify and write a custom transcript entry. In
+    // that case the entry owns the message and the floating notice is a copy.
+    if (!feedback.notices.length) return feedback;
+    const written = new Set<string>();
+    for (const message of messages) if (message.customType !== undefined) written.add(message.text.trim());
+    const notices = feedback.notices.filter(notice => !written.has(notice.message.trim()));
+    return notices.length === feedback.notices.length ? feedback : { ...feedback, notices };
+  }, [messages, feedback]);
+  if (menu) return <ExtensionMenuItem feedback={visible} onOpen={() => reader.current?.open()} />;
+  return (
+    <ExtensionFeedback
+      reader={reader}
+      quiet={quiet}
+      activity={activity}
+      feedback={visible}
+      onDismissNotice={(id) => store.getState().setExtensionFeedback((s) => dismissExtensionNotice(s, id))}
+      onDismissAllNotices={() => store.getState().setExtensionFeedback(dismissAllExtensionNotices)}
+      onDismissStatus={(key) => store.getState().setExtensionFeedback((s) => dismissExtensionStatus(s, key))}
+      onDismissWidget={(key) => store.getState().setExtensionFeedback((s) => dismissExtensionWidget(s, key))}
+      onExpireInfoNotices={() => store.getState().setExtensionFeedback((s) => expireExtensionNotices(s))}
+    />
+  );
+});
+
+// Keep the menu and copy callbacks behind the memo boundary. Otherwise a
+// sheet opening or a composer resize rebuilds every reply's action strip.
+const ReplyFooter = memo(function ReplyFooter({
+  summary, settled, durationShown, onMore, onTryAgain, onTryAnotherModel, tryAgainDisabled, tokensPerSecond,
+}: {
+  summary: TurnSummary;
+  settled: boolean;
+  durationShown: boolean;
+  onMore: (reply: UiMessage) => void;
+} & Pick<ComponentProps<typeof TurnFooter>, "onTryAgain" | "onTryAnotherModel" | "tryAgainDisabled" | "tokensPerSecond">) {
+  const reply = summary.reply;
+  return (
+    <TurnFooter
+      running={false}
+      startedAt={settled ? summary.startedAt : undefined}
+      endedAt={settled ? summary.endedAt : undefined}
+      stopped={settled && summary.stopped}
+      error={settled && summary.error}
+      onCopy={reply ? () => copyText(reply.text) : undefined}
+      speakText={reply?.text}
+      onTryAgain={onTryAgain}
+      onTryAnotherModel={onTryAnotherModel}
+      tryAgainDisabled={tryAgainDisabled}
+      durationShown={durationShown}
+      tokensPerSecond={tokensPerSecond}
+      menu={reply ? (
+        // INVARIANT: assistant prose is entirely selectable text, so a
+        // long-press never finds a blank point to open the sheet on once tool
+        // cards collapse into a run. This button is the reliable way in.
+        <button
+          type="button"
+          aria-label="More actions"
+          data-testid="message-more"
+          className={cn(buttonVariants({ variant: "ghost", size: "icon-sm" }), "text-muted-foreground")}
+          onClick={() => onMore(reply)}
+        >
+          <MoreHorizontalIcon aria-hidden className="size-4" />
+        </button>
+      ) : undefined}
+    />
+  );
+});
+
+type ShowSettings = (page?: "spending") => void;
+
+// Only Down and the settings sheet care whether the latter is up. Keep
+// opening/closing state here rather than rendering the whole transcript on
+// both edges of a sheet transition. The Conversation key retires this handle.
+function SessionControls({ show, navigation, settings }: {
+  show: Ref<ShowSettings>;
+  navigation: ComponentProps<typeof ThumbNav>;
+  settings: Omit<ComponentProps<typeof LazySessionSettingsSheet>, "open" | "onOpenChange" | "initialPage">;
+}) {
+  const [open, setOpen] = useState(false);
+  const [page, setPage] = useState<"spending">();
+  const { revealed } = useContext(Opening);
+  useImperativeHandle(show, () => (initialPage) => {
+    setPage(initialPage);
+    setOpen(true);
+  }, []);
+  return (
+    <>
+      <ThumbNav {...navigation} hidden={!revealed || navigation.hidden || open} />
+      {revealed && !navigation.hidden && !open ? <HiddenUnderPanels><QuoteSelection /></HiddenUnderPanels> : null}
+      <LazyMount open={open} onClose={() => setOpen(false)}>
+        <LazySessionSettingsSheet {...settings} open={open} initialPage={page} onOpenChange={setOpen} />
+      </LazyMount>
+    </>
+  );
 }
 
 // Memoized: App re-renders on every drawer state change (opening the sessions
@@ -526,11 +573,16 @@ export const ChatScreen = memo(function ChatScreen({
   controller,
   onBack,
   takeStartedCommand,
+  directorMode = false,
+  bottomBar,
 }: {
   controller: OmpSessionController;
   onBack: () => void;
   takeStartedCommand?: (sessionPath: string) => CommandSelection | null;
+  directorMode?: boolean;
+  bottomBar?: ReactNode;
 }) {
+  const director = useDirector();
   const store = controller.getStore();
   const chatVisit = useRef(0);
   const navigationRequest = useRef(0);
@@ -564,17 +616,26 @@ export const ChatScreen = memo(function ChatScreen({
   // (present / has text / visible), never to the message itself. Every
   // streamed frame publishes a new `streamingMessage`; subscribing to it here
   // re-rendered the whole screen at frame rate — header, composer, ThumbNav,
-  // `StreamingMessage` and `LiveRunSummary` own that subscription instead, so
+  // `TranscriptMessage` and `LiveWorkFold` own that subscription instead, so
   // only the live bubble or live run renders per token.
   const transcriptSlice = useStoreSlice(
     store,
     (s) => {
       const live = s.streamingMessage;
-      const visibleLive = visibleStreamingMessage(s.messages, live);
+      const owner = live && streamingOwner(s.messages, live);
+      const prose = live && !isRunMessage(live) && (live.text || live.parts.length || live.errorMessage || live.stopReason === "error") ? live : null;
+      const visibleLive = prose ?? visibleStreamingMessage(s.messages, live);
       return {
         messages: s.messages,
+        pendingFileEcho: s.pendingFileEcho(),
+        // Only the initial shape is needed to create a keyed row. The live
+        // subscription inside it supplies all subsequent text revisions.
+        prose,
+        openingThought: live?.parts[0]?.kind === "thinking" && !prose ? live : null,
+        occupied: owner && !isRunMessage(owner) ? owner : null,
         streamingPresent: live !== null,
-        streamingVisible: !!visibleLive && (!!visibleLive.text || visibleLive.parts.length > 0 || !!visibleLive.errorMessage),
+        streamingTool: visibleLive?.role === "assistant" && visibleLive.parts.at(-1)?.kind === "tool",
+        streamingVisible: !!visibleLive && (!!visibleLive.text || visibleLive.parts.length > 0 || !!visibleLive.errorMessage || visibleLive.stopReason === "error"),
         turn: selectSessionTurn(s, s.sessionPath ?? ""),
         sendAllowed: selectSessionCapability(s, s.sessionPath ?? "", "send") !== false,
         stopAllowed: selectSessionCapability(s, s.sessionPath ?? "", "stop") !== false,
@@ -584,8 +645,13 @@ export const ChatScreen = memo(function ChatScreen({
     },
     (a, b) =>
       a.messages === b.messages &&
+      a.pendingFileEcho === b.pendingFileEcho &&
+      a.occupied === b.occupied &&
+      (a.openingThought ? slotOf(a.openingThought) : null) === (b.openingThought ? slotOf(b.openingThought) : null) &&
+      (a.prose ? slotOf(a.prose) : null) === (b.prose ? slotOf(b.prose) : null) &&
       a.streamingPresent === b.streamingPresent &&
       a.streamingVisible === b.streamingVisible &&
+      a.streamingTool === b.streamingTool &&
       a.turn === b.turn &&
       a.sendAllowed === b.sendAllowed &&
       a.stopAllowed === b.stopAllowed &&
@@ -593,20 +659,36 @@ export const ChatScreen = memo(function ChatScreen({
       a.partialText === b.partialText,
   );
   const {
-    messages,
+    messages: storedMessages,
+    pendingFileEcho,
     streamingPresent,
     streamingVisible,
+    prose,
+    openingThought,
+    occupied,
+    streamingTool,
     turn,
     sendAllowed,
     stopAllowed,
     partialText,
     isOpening,
   } = transcriptSlice;
+  // Do not flash an unconfirmed file echo. The deadline can only reveal
+  // more data; no timer ever decides that a real message may be deleted.
+  const [releasedEcho, setReleasedEcho] = useState<UiMessage | null>(null);
+  useEffect(() => {
+    if (!pendingFileEcho) { setReleasedEcho(null); return; }
+    const deadline = setTimeout(() => setReleasedEcho(pendingFileEcho), 750);
+    return () => clearTimeout(deadline);
+  }, [pendingFileEcho]);
+  const messages = useMemo(() => pendingFileEcho && pendingFileEcho !== releasedEcho && storedMessages.at(-1) === pendingFileEcho
+    ? storedMessages.slice(0, -1) : storedMessages, [storedMessages, pendingFileEcho, releasedEcho]);
   const agentWorking = turn === "running";
   // Primitive subscriptions: they change on owner switches and taps, never
   // with stream frames, so they stay out of the transcript slice.
   const sendMode = useStoreValue(store, (s) => s.sendMode);
-  const extensionFeedback = useStoreValue(store, (s) => s.extensionFeedback);
+  const extensionReader = useRef<ExtensionReader | null>(null);
+  const extensionDraft = useStoreValue(store, (s) => s.extensionFeedback.editorDraft);
   const canQueue = useStoreValue(store, (s) => selectSessionCapability(s, s.sessionPath ?? "", "queue"));
   const canInterrupt = useStoreValue(store, (s) => selectSessionCapability(s, s.sessionPath ?? "", "interrupt"));
   const openGeneration = useStoreValue(store, (s) => s.openGeneration);
@@ -615,11 +697,15 @@ export const ChatScreen = memo(function ChatScreen({
   useEffect(() => {
     if (!getPerformance().profile.preloadChunks) return;
     const win = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void };
+    const warm = () => {
+      preloadCodePlugin();
+      void LazySessionSettingsSheet.preload().catch(() => undefined);
+    };
     if (typeof win.requestIdleCallback === "function") {
-      const id = win.requestIdleCallback(() => preloadCodePlugin(), { timeout: 2500 });
+      const id = win.requestIdleCallback(warm, { timeout: 2500 });
       return () => win.cancelIdleCallback?.(id);
     }
-    const timer = window.setTimeout(() => preloadCodePlugin(), 1200);
+    const timer = window.setTimeout(warm, 1200);
     return () => window.clearTimeout(timer);
   }, []);
   const sessionSlice = useStoreSlice(
@@ -668,6 +754,12 @@ export const ChatScreen = memo(function ChatScreen({
     staleHistory,
   } = sessionSlice;
 
+  // Keep the paging observers attached through model, owner and link updates.
+  // A new callback tears down the heading listener and cancels its queued tick.
+  const prefetchEarlier = useCallback(() => controller.prefetchEarlier(), [controller]);
+  const loadEarlier = useCallback(() => evictedTop ? controller.reloadEvictedTop() : controller.loadEarlier(), [controller, evictedTop]);
+  const loadLater = useCallback(() => controller.advanceToLive(), [controller]);
+
   const readOutboxScope = useCallback(() => controller.getReceiptScope(), [controller]);
   const outboxScope = useSyncExternalStore(subscribeOutbox, readOutboxScope, () => "");
   const readOutbox = useCallback(() => controller.getReceiptScope()
@@ -676,6 +768,7 @@ export const ChatScreen = memo(function ChatScreen({
   const browserPending = !usesNativeOutbox();
   // Held follow-ups belong to their queued chip, including native outbox rows.
   const queuedMessages = useStoreValue(store, (s) => s.queuedMessages);
+  const replyOffer = useStoreValue(store, s => s.replyOffer);
   // Transcript rows are stamped by the computer's clock, retained sends by
   // this device's; the shift lets the projection compare them.
   const clockShift = outbox.length > 0 ? controller.getClockShift() : 0;
@@ -715,7 +808,7 @@ export const ChatScreen = memo(function ChatScreen({
   const compactOffer = useCompactOffer(store, sessionPath, agentWorking || compaction.phase !== null);
   const autoRetry = useStoreValue(store, (state) => state.autoRetry);
   const backgroundWork = useStoreValue(store, selectBackgroundWork);
-  const activeAgentCount = useStoreValue(store, (s) => selectActiveAgentCount(s, s.sessionPath ?? "") ?? 0);
+  const agents = useRunningAgents(store, sessionPath);
   const openAgentsTab = useCallback(() => openWorkspace("agents"), []);
   const retryCancellable = useStoreValue(store, (state) => canCancelRetry(selectSessionAuthority(state, state.sessionPath ?? "")?.owner.kind));
   const cancelRetry = useCallback(async () => {
@@ -738,7 +831,7 @@ export const ChatScreen = memo(function ChatScreen({
   // Keep unchanged runs memoized while the streaming tail changes every token.
   const previousTimeline = useRef<ReturnType<typeof buildTimeline>>([]);
   const timelineRevision = useStoreValue(store, (state) => state.timelineRevision);
-  const { timeline, lastAssistantId, lastTextAssistantId, latestThoughtId } = useMemo(() => {
+  const { timeline, lastAssistantId, lastTextAssistantId, latestThoughtId, plainRows } = useMemo(() => {
     const tl = buildTimeline(shownMessages, previousTimeline.current, TIMELINE_NAMES);
     previousTimeline.current = tl;
     let lastId: string | null = null;
@@ -761,7 +854,17 @@ export const ChatScreen = memo(function ChatScreen({
         break;
       }
     }
-    return { timeline: tl, lastAssistantId: lastId, lastTextAssistantId: lastTextId, latestThoughtId };
+    // Date dividers do not have a message body and cannot load rich content.
+    let plainRows = 0;
+    for (const item of tl) {
+      if (item.kind === "day") continue;
+      if (item.kind !== "message" || item.message.parts.length !== 1 || item.message.parts[0]?.kind !== "text") {
+        plainRows = 0;
+        break;
+      }
+      plainRows++;
+    }
+    return { timeline: tl, lastAssistantId: lastId, lastTextAssistantId: lastTextId, latestThoughtId, plainRows };
   }, [messages, shownMessages, timelineRevision]);
   const compactEntries = useMemo(() => timeline.flatMap((item) =>
     item.kind === "marker" && item.icon === "compaction" ? [{ key: item.key, at: item.at }] : []), [timeline]);
@@ -812,16 +915,17 @@ export const ChatScreen = memo(function ChatScreen({
   }, [readerAway, plannedFolds, timeline, openFolds]);
   // Only the newest failed turn offers Retry, and only until something newer
   // (including the retry's own echo) lands after it.
-  const failedTurn = useMemo(() => capFailure ? null : failedTurnToRetry(shownMessages), [capFailure, shownMessages]);
+  const atHead = !bottomDropped && !isOpening && !staleHistory;
+  const failedTurn = useMemo(() => capFailure || !atHead ? null : failedTurnToRetry(shownMessages), [capFailure, atHead, shownMessages]);
   const retryingRef = useRef(false);
-  const handleRetry = useCallback(async () => {
+  const retryPrompt = useCallback(async (prompt: UiMessage) => {
     // One tap, one re-run: the echo removes the action, but not before the
     // durable save resolves, so a quick second tap must not send again.
-    if (!failedTurn || !sessionPath || retryingRef.current) return;
+    if (!sessionPath || retryingRef.current) return;
     retryingRef.current = true;
     haptic("light");
     try {
-      const receipt = await controller.retryFailedTurn(failedTurn.prompt, sessionPath);
+      const receipt = await controller.retryFailedTurn(prompt, sessionPath);
       if (receipt?.state === "uncertain") showToast(UNCERTAIN_SEND_TOAST, "warn");
       else if (receipt && deliveryFailed(receipt)) showErrorToast(receipt.error);
     } catch (e) {
@@ -829,7 +933,10 @@ export const ChatScreen = memo(function ChatScreen({
     } finally {
       retryingRef.current = false;
     }
-  }, [controller, failedTurn, sessionPath]);
+  }, [controller, sessionPath]);
+  const handleRetry = useCallback(() => {
+    if (failedTurn) return retryPrompt(failedTurn.prompt);
+  }, [failedTurn, retryPrompt]);
   const openQuestionSheet = useCallback(() => setAnswerOpen(true), []);
   const refreshQuestions = useCallback(() => {
     // Where active, question polling owns background errors. An accepted answer's
@@ -858,20 +965,14 @@ export const ChatScreen = memo(function ChatScreen({
   const composerDraftActions = useRef<ComposerDraftActions | null>(null);
   // Side question sheet; `question` prefills (and asks) a typed `/btw …`.
   const [btwSeed, setBtwSeed] = useState<{ question: string } | null>(null);
-  const [sessionSettingsOpen, setSessionSettingsOpen] = useState(false);
-  const [settingsPage, setSettingsPage] = useState<"spending">();
+  const showSettings = useRef<ShowSettings>(null);
   const [dismissedCap, setDismissedCap] = useState<string | null>(null);
-  const openSpending = useCallback(() => {
-    setSettingsPage("spending");
-    setSessionSettingsOpen(true);
-  }, []);
-  const openSessionSettings = useCallback(() => {
-    setSettingsPage(undefined);
-    setSessionSettingsOpen(true);
-  }, []);
+  const openSpending = useCallback(() => showSettings.current?.("spending"), []);
+  const openSessionSettings = useCallback(() => showSettings.current?.(), []);
   const [compactPicker, setCompactPicker] = useState<{ draft: CompactDraft; current: () => boolean } | null>(null);
   const activeCompactPicker = compactPicker?.current() ? compactPicker : null;
-  const [hasExtensionDialog, setHasExtensionDialog] = useState(false);
+  const [extensionQuestion, setExtensionQuestion] = useState<string | null>(null);
+  const hasExtensionDialog = extensionQuestion !== null;
   const hasNativeRequest = useStoreValue(store, (s) => s.extensionDialogs.pending.length > 0);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [laptopOpenAttempt, setLaptopOpenAttempt] = useState<LaptopOpenAttempt | null>(null);
@@ -896,23 +997,23 @@ export const ChatScreen = memo(function ChatScreen({
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [contextSheetOpen, setContextSheetOpen] = useState(false);
-  const [targetSubagent, setTargetSubagent] = useState<ComposerSubagentTarget | null>(null);
-  useEffect(() => {
-    setTargetSubagent(null);
-  }, [sessionPath]);
+  const [recipient, setRecipient] = useState<{ path: string; generation: number; agent: ComposerSubagentTarget } | null>(null);
+  const targetSubagent = recipient && recipient.path === sessionPath && recipient.generation === openGeneration ? recipient.agent : null;
+  const selectTarget = useCallback((agent: ComposerSubagentTarget | null) => {
+    setRecipient(agent && sessionPath ? { path: sessionPath, generation: openGeneration, agent } : null);
+  }, [sessionPath, openGeneration]);
 
-  // Idle speculative warmup for the active chat: populate root Files, Changes
-  // (in max mode) and the model catalogue into L1 RAM while the user reads, so
-  // tapping Workspace or the model pill paints at 0 ms with zero skeletons.
+  // Require dwell time *before* asking for idle time. An idle callback can
+  // otherwise fire between rapid swipes, launching reads for every chat.
+  const warmupLevel = usePerformance().level;
   useEffect(() => {
     if (!sessionPath) return;
-    const perf = getPerformance();
-    if (perf.level === "saver") return;
+    if (warmupLevel === "saver") return;
     const token = readPairingToken();
     if (!token) return;
     const controller = new AbortController();
     const run = () => {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || document.hidden || readPairingToken() !== token) return;
       const api = new DaemonApi(token);
       if (!peekResource(token, resourceKeys.files(sessionPath, ""))) {
         const qs = new URLSearchParams({ session: sessionPath });
@@ -930,7 +1031,7 @@ export const ChatScreen = memo(function ChatScreen({
           })
           .catch(() => undefined);
       }
-      if (perf.level === "max" && !peekResource(token, resourceKeys.changes(sessionPath))) {
+      if (warmupLevel === "max" && !peekResource(token, resourceKeys.changes(sessionPath))) {
         void api
           .getChanges(sessionPath, controller.signal)
           .then((data) => {
@@ -942,7 +1043,7 @@ export const ChatScreen = memo(function ChatScreen({
       }
       if (!peekResource(token, resourceKeys.models())) {
         void api
-          .getAvailableModels(sessionPath, controller.signal)
+          .getAvailableModels(sessionPath, controller.signal, true)
           .then((models) => {
             if (!controller.signal.aborted && models.length > 0) {
               seedResource(token, resourceKeys.models(), models, { persist: true });
@@ -951,29 +1052,19 @@ export const ChatScreen = memo(function ChatScreen({
           .catch(() => undefined);
       }
     };
-    if (typeof window.requestIdleCallback === "function") {
-      const id = window.requestIdleCallback(run, { timeout: 2500 });
-      return () => {
-        window.cancelIdleCallback(id);
-        controller.abort();
-      };
-    }
-    const id = window.setTimeout(run, 800);
+    let idle: number | undefined;
+    const timer = window.setTimeout(() => {
+      if (typeof window.requestIdleCallback === "function") idle = window.requestIdleCallback(run, { timeout: 2500 });
+      else run();
+    }, 800);
     return () => {
-      window.clearTimeout(id);
+      window.clearTimeout(timer);
+      if (idle !== undefined) window.cancelIdleCallback(idle);
       controller.abort();
     };
-  }, [sessionPath]);
+  }, [sessionPath, warmupLevel]);
   // Each conversation's transcript stays hidden until its opening has settled (OpenReveal).
   const revealKey = `${sessionPath ?? "none"}:${openGeneration}`;
-  const [revealedState, setRevealedState] = useState<{ key: string; fade: boolean } | null>(null);
-  const revealed = revealedState?.key === revealKey;
-  const revealFade = revealed && revealedState?.fade === true;
-  const revealNow = useCallback((options?: { fade: boolean }) => {
-    setRevealedState({ key: revealKey, fade: options?.fade === true });
-  }, [revealKey]);
-  // A transcript scroller per session (the Conversation remounts on switch).
-  const [scroller, setScroller] = useState<HTMLElement | null>(null);
   // The composer's Stop, also offered by a running agent command (BashTool):
   // queued messages omp withdraws come back to this chat's composer.
   const [stopping, setStopping] = useState(false);
@@ -1016,6 +1107,7 @@ export const ChatScreen = memo(function ChatScreen({
   const [turnAnnouncement, setTurnAnnouncement] = useState("");
   const stoppedByUser = useRef(false);
   const turnSeen = useRef({ path: sessionPath, working: agentWorking });
+  const refreshDirector = director?.refresh;
   useEffect(() => {
     const prev = turnSeen.current;
     turnSeen.current = { path: sessionPath, working: agentWorking };
@@ -1025,9 +1117,20 @@ export const ChatScreen = memo(function ChatScreen({
     } else if (prev.working && !agentWorking) {
       setTurnAnnouncement(stoppedByUser.current ? "Response stopped" : "Response complete");
       stoppedByUser.current = false;
+      // Refresh on the turn edge, not on every Director context update.
+      // Each response replaces the fleet object and used to start another GET.
+      if (isDirectorSessionPath(sessionPath)) void refreshDirector?.();
     }
-  }, [sessionPath, agentWorking]);
+  }, [sessionPath, agentWorking, refreshDirector]);
   const transcriptActions = useMemo<TranscriptActions>(() => ({
+    quote: sessionPath && !targetSubagent && sendAllowed ? (text, source) => {
+      const state = store.getState();
+      const draft = composerDraftActions.current;
+      if (!draft || state.sessionPath !== sessionPath || state.openGeneration !== openGeneration) return false;
+      const problem = draft.quote(sessionPath, text, source);
+      if (problem) showToast(problem, "warn");
+      return !problem;
+    } : undefined,
     switchModel: () => setModelPickerOpen(true),
     editPrompt: (text) => {
       const problem = sessionPath
@@ -1037,7 +1140,7 @@ export const ChatScreen = memo(function ChatScreen({
     },
     stopTurn,
     dropOptimisticEcho: (commandId) => store.getState().dropOptimisticEcho(commandId),
-  }), [sessionPath, stopTurn, store]);
+  }), [sessionPath, openGeneration, targetSubagent, sendAllowed, stopTurn, store]);
   // `/plan`, its palette row and the settings switch all land here: plan mode
   // toggles through the daemon's `plan_mode`, never as text the model reads.
   // The tap-time session is captured so a reply cannot land on another chat.
@@ -1074,13 +1177,20 @@ export const ChatScreen = memo(function ChatScreen({
     null,
   );
   const [answerOpen, setAnswerOpen] = useState(false);
-  const [elsewhereAnswerPath, setElsewhereAnswerPath] = useState<string | null>(null);
-  const [dismissedElsewhereAsk, setDismissedElsewhereAsk] = useState<string | null>(null);
-  const elsewhereAsk = useStoreValue(store, (s) =>
-    s.sessions.find((row) => row.path !== sessionPath && Boolean(row.pendingAsk)) ?? null);
+  const [answerKey, setAnswerKey] = useState<string | null>(null);
+  const [dismissedAsks, setDismissedAsks] = useState<readonly string[]>([]);
+  const elsewhereAsk = useStoreValue(store, (s) => s.sessions.find(row => {
+    if (row.path === sessionPath || !row.pendingAsk) return false;
+    const key = questionKey(row);
+    return key !== null && !dismissedAsks.includes(key);
+  }) ?? null);
   const elsewhereAnswerSession = useStoreValue(store, (s) =>
-    elsewhereAnswerPath ? (s.sessions.find((row) => row.path === elsewhereAnswerPath) ?? null) : null);
-  const elsewhereAskKey = elsewhereAsk?.pendingAsk ? `${elsewhereAsk.path}:${elsewhereAsk.pendingAsk.id}` : null;
+    answerKey ? (s.sessions.find(row => questionKey(row) === answerKey) ?? null) : null);
+  const elsewhereAnswerPath = elsewhereAnswerSession?.path ?? null;
+  const elsewhereAskKey = elsewhereAsk && questionKey(elsewhereAsk);
+  useEffect(() => {
+    if (answerKey && !elsewhereAnswerSession) setAnswerKey(null);
+  }, [answerKey, elsewhereAnswerSession]);
   // A slash command that prints (omp runs it locally) opens a sheet. It is NOT
   // sent as a chat message: through /api/prompt `/usage` was echoed into the
   // conversation as if the user had typed it, and its output went nowhere.
@@ -1135,7 +1245,6 @@ export const ChatScreen = memo(function ChatScreen({
       patch({ error: humanizeDaemonError(e), recoveryError: e });
     }
   }, [sessionPath]);
-  const inset = useKeyboardInset();
 
   useEffect(() => {
     if (error === null) setDismissedError(null);
@@ -1198,13 +1307,6 @@ export const ChatScreen = memo(function ChatScreen({
       controller.setViewportMetrics(null);
     };
   }, [controller, sessionPath, openGeneration]);
-  // The scroller remounts per session (Conversation's key); the viewport owns its resizes.
-  useLayoutEffect(() => {
-    setScroller(document.querySelector<HTMLElement>(".chat-scroll"));
-  }, [sessionPath, openGeneration]);
-  // A downward drag of the transcript (reading back) drops the keyboard.
-  useBlurComposerOnScroll(scroller);
-
   // Native command names and aliases take precedence over project templates.
   const commands = useMemo(() => buildComposerCommands(rawCommands, planOn), [rawCommands, planOn]);
 
@@ -1454,6 +1556,15 @@ export const ChatScreen = memo(function ChatScreen({
 
   // Without a routed request, keep the listing fallback for file-only questions.
   const laptopAsk = !nativeQuestionRoute && summary !== null && sessionStatus(summary) === "waiting";
+  const localDecision = laptopAsk || hasExtensionDialog || !!summary?.sessionState?.pendingApproval;
+  // The dock has one attention slot. Notification history and passive status
+  // belong in Activity; never let them compete with a live decision.
+  const showInterruption = !!interruption && !agentWorking && !localDecision;
+  const showAgents = !localDecision && !showInterruption && (agents.working > 0 || agents.needsYou > 0);
+  const showElsewhereAsk = elsewhereAsk && elsewhereAskKey && !localDecision && !showInterruption && !showAgents && !compaction.phase;
+  const showBackground = !showAgents && !showInterruption && !agentWorking && !elsewhereAsk
+    && !localDecision && !compaction.phase && backgroundWork && dismissedBackgroundWork !== `${sessionPath ?? ""}:${backgroundWork}`;
+  const dockBusy = !!(localDecision || showInterruption || showAgents || showElsewhereAsk || showBackground || compaction.phase);
   const laptopAskKey = laptopAsk && filePendingAsk
     ? `${summary.path}\u0000${filePendingAsk.id ?? filePendingAsk.question ?? ""}\u0000${filePendingAsk.index ?? 0}`
     : null;
@@ -1547,12 +1658,8 @@ export const ChatScreen = memo(function ChatScreen({
       return fresh;
     });
   }, [messages, sessionPath]);
-  // No landing effect here on purpose. The scroller remounts per session
-  // (key below), so every switch — sessions list, recents drawer, branch —
-  // takes the same mount path with StickToBottom's own initial animation.
-  // A previous pass imposed a delayed scrollTop jump instead; on slow devices
-  // it fired mid-flight, desynced the library's bottom tracking, and the
-  // first Up presses walked 119,118,119,118 (verify-nav-paging caught it).
+  // Each visit owns a fresh viewport. ReadingPosition restores only an
+  // interrupted read, never another chat's scroll offset or following state.
 
   // Provisional live edge for turns the daemon only sees as file growth
   // (foreign-driven: laptop TUI, where tokens live in that process's memory
@@ -1580,8 +1687,11 @@ export const ChatScreen = memo(function ChatScreen({
   // other position (a marker or a queued prompt below it) keeps them apart.
   const tailItem = timeline.at(-1);
   const liveRunKey = liveEdge && tailItem?.kind === "run" && tailItem.messages.at(-1)?.id === lastAssistantId ? tailItem.key : null;
+  // The first thought belongs to the very same slot as the text that may
+  // follow it. Mount it there straight away, not under a separate tail host.
+  const liveProse = prose ?? (liveRunKey ? null : openingThought);
 
-  // The transcript's viewport, for jumps made from outside the Conversation (ViewportBridge fills it).
+  // The transcript's viewport, for jumps made from outside the Conversation.
   const viewportRef = useRef<TranscriptViewport | null>(null);
   const jumpRequest = useRef(0);
   const handleJump = useCallback((entryId: string) => {
@@ -1642,28 +1752,27 @@ export const ChatScreen = memo(function ChatScreen({
     handleJump(entryId);
   }, [isOpening, sessionPath, messages.length, handleJump]);
 
-  // Try again / Edit on the newest turn: rewind in place, or branch when the
-  // desktop owns the session (domain/turn-redo.ts, runtime/turn-redo.ts).
-  const canWriteInPlace = useStoreValue(store, (s) => selectSessionCapability(s, s.sessionPath ?? "", "settings") !== false);
+  const canWriteInPlace = useStoreValue(store, selectCanRetryInPlace);
   const redoPlan = useMemo(
-    () => planRedo(shownMessages, { running: liveEdge, sendAllowed, offline: link.kind !== "ok", canWriteInPlace }),
-    [shownMessages, liveEdge, sendAllowed, link.kind, canWriteInPlace],
+    () => planRedo(shownMessages, { atHead, running: liveEdge, sendAllowed, offline: link.kind !== "ok", canWriteInPlace }),
+    [shownMessages, atHead, liveEdge, sendAllowed, link.kind, canWriteInPlace],
   );
-  const [edit, setEdit] = useState<{ sessionPath: string; entryId: string; prompt: UiMessage } | null>(null);
-  // The chip belongs to one conversation and one newest message.
-  useEffect(() => {
-    if (edit && (edit.sessionPath !== sessionPath || redoPlan?.entryId !== edit.entryId)) setEdit(null);
-  }, [edit, sessionPath, redoPlan?.entryId]);
   const redoBusy = useRef(false);
   const tryAgain = useCallback(async () => {
     if (!redoPlan || redoPlan.disabled || !sessionPath || redoBusy.current) return;
     redoBusy.current = true;
+    const current = captureVisit();
     haptic("light");
     try {
       const authed = readPairingToken() ?? "";
       // Recover the photos before cutting anything: a missing one must abort, not lose the turn.
       const images = await loadMessageImages(redoPlan.prompt, (path) => fetch(path, { headers: authed ? { Authorization: `Bearer ${authed}` } : {} }));
+      const state = store.getState();
+      if (!current() || state.evictedBottom || state.isOpening || state.staleHistory || state.agentWorking) return;
+      const latest = state.messages.findLast(message => message.role === "user");
+      if (latest?.sourceEntryId !== redoPlan.entryId || (redoPlan.kind === "in-place" && !selectCanRetryInPlace(state))) return;
       const branch = await redoTurn(new DaemonApi(authed), controller, {
+        current,
         kind: redoPlan.kind,
         entryId: redoPlan.entryId,
         sessionPath,
@@ -1672,42 +1781,43 @@ export const ChatScreen = memo(function ChatScreen({
       });
       if (branch) showToast("Opened a branch to try again");
     } catch (e) {
-      showErrorToast(e);
+      if (current()) showErrorToast(e);
     } finally {
       redoBusy.current = false;
     }
-  }, [controller, redoPlan, sessionPath]);
+  }, [captureVisit, controller, redoPlan, sessionPath, store]);
   // "Try with another model…": the picker's next successful switch runs the redo.
-  const redoAfterModel = useRef(false);
+  const redoAfterModel = useRef<string | null>(null);
   const tryWithAnotherModel = useCallback(() => {
     if (!redoPlan || redoPlan.disabled) return;
-    redoAfterModel.current = true;
+    redoAfterModel.current = redoPlan.entryId;
     setModelPickerOpen(true);
   }, [redoPlan]);
-  const startEdit = useCallback(() => {
-    if (!redoPlan || redoPlan.disabled || !sessionPath) return;
-    const composer = composerDraftActions.current;
-    const problem = composer ? composer.beginEdit(sessionPath, redoPlan.prompt.text) : "The composer isn’t ready yet. Try again.";
-    if (problem) showToast(problem, "error");
-    else setEdit({ sessionPath, entryId: redoPlan.entryId, prompt: redoPlan.prompt });
-  }, [redoPlan, sessionPath]);
-  const messageActions = useMessageActions({
-    messages,
-    sessionPath,
-    edit: redoPlan ? { messageId: redoPlan.prompt.id, disabled: redoPlan.disabled, onEdit: startEdit } : undefined,
-    onBranched: (newPath: string) => {
-      showToast("Branched, opening new session");
-      void controller.openSession(newPath);
+  const handleBranched = useCallback((newPath: string) => {
+    showToast("Opening new branch");
+    void controller.openSession(newPath);
+  }, [controller]);
+  const directorVisit = useMemo(() => ({}), [sessionPath, openGeneration]);
+  const isDirector = Boolean(directorMode || isDirectorSessionPath(sessionPath));
+  const [directorProfileOpen, setDirectorProfileOpen] = useState(false);
+  const [directorFleetOpen, setDirectorFleetOpen] = useState(false);
+  useEffect(() => {
+    if (isDirector && !sessionPath && director?.sessionPath) {
+      void controller.openSession(director.sessionPath);
+    }
+  }, [isDirector, sessionPath, director?.sessionPath, controller]);
+  useDirectorDestination(!isDirector && sessionPath ? {
+    origin: { path: sessionPath, id: summary?.id, title: summary ? sessionTitle(summary) : "Conversation", visit: directorVisit },
+    insert: (text) => {
+      const state = store.getState();
+      const editor = composerDraftActions.current;
+      if (!editor || !sendAllowed || targetSubagent || state.sessionPath !== sessionPath || state.isOpening ||
+        state.openGeneration !== openGeneration || state.staleHistory) return "Open the original chat and choose its main agent first.";
+      return editor.insertBrief(sessionPath, text);
     },
-  });
-  const handleBranched = useCallback(
-    (newPath: string) => {
-      // Sentence case, no em dash.
-      showToast("Branched, opening new session");
-      void controller.openSession(newPath);
-    },
-    [controller],
-  );
+  } : null);
+  const messageActions = useMessageActions({ messages, sessionPath, onBranched: handleBranched });
+  const { bind: bindMessage, open: openReply, edit: editMessage } = messageActions;
   // A tree move reloads only this conversation. Prepared text uses the same
   // review inbox as native extensions, preserving any draft already being typed.
   const handleMovedHere = useCallback(
@@ -1749,6 +1859,7 @@ export const ChatScreen = memo(function ChatScreen({
       else if (picker === "agents") openWorkspace("agents");
       else if (picker === "timeline" || picker === "todo") openWorkspace("tasks");
       else if (picker === "btw") setBtwSeed({ question: "" });
+      else if (picker === "next") setBtwSeed({ question: "/next" });
       else if (picker === "goal") setGoalSeed({ objective: "" });
       else if (picker === "plan") void togglePlanMode();
       else if (picker === "files") openWorkspace("files");
@@ -1768,13 +1879,14 @@ export const ChatScreen = memo(function ChatScreen({
     controller,
     jumpTo: handleJump,
     onBranched: handleBranched,
+    editMessage,
     onMovedHere: handleMovedHere,
     prepareAgentResponse: (target, context) => {
       if (controller.getStore().getState().sessionPath !== target) return "The main session changed. Reopen this agent and try again.";
       const composer = composerDraftActions.current;
       return composer ? composer.prepareAgentResponse(target, context) : "The composer isn’t available. Close the workspace and try again.";
     },
-  }), [controller, handleJump, handleBranched, handleMovedHere]);
+  }), [controller, handleJump, handleBranched, editMessage, handleMovedHere]);
   useProvideWorkspaceHost(workspaceHost);
 
   const openCompact = useCallback((draft: CompactDraft = { style: "auto" }) => {
@@ -2087,7 +2199,7 @@ export const ChatScreen = memo(function ChatScreen({
     if (selection) void handlePaletteRun(selection.command, selection.subcommand);
   }, [sessionPath, takeStartedCommand, handlePaletteRun]);
 
-  // The ⋯ menu and the composer's context ring open the same Usage surface as /usage.
+  // The menu and the header gauge open the same Usage surface as /usage.
   const openUsage = (): void => void handlePaletteRun(classifyCommand({ name: "usage", source: "builtin" }));
 
   const handleRunCommand = useCallback(
@@ -2199,6 +2311,9 @@ export const ChatScreen = memo(function ChatScreen({
   // flight: a running turn, a file-growth tail, a retry wait, a compaction.
   // Uncertain state (offline, a dead child) is never reported as working.
   const tailLive = !childDied && liveTurn !== null;
+  // A streamed reply can contain prose followed by a tool. That step already
+  // has its own work fold even before the timeline sees a committed run.
+  const liveWorkShown = liveRunKey !== null || streamingTool;
   const turnSummaries = useMemo(() => summarizeTurns(timeline), [timeline]);
   const appearance = useAppearance();
   const bubbles = appearance.messageStyle === "bubbles";
@@ -2239,7 +2354,7 @@ export const ChatScreen = memo(function ChatScreen({
   // a turn that was still open when it died loses its duration.
   const tailUnsettled = liveEdge || (childDied && liveTurn !== null);
 
-  const messageCountForJump = messages.length + (streamingVisible ? 1 : 0);
+  const messageCountForJump = messages.length + (streamingVisible && !occupied ? 1 : 0);
   const fallback = sessionModel?.modelFallback;
   // Native events can precede their journal receipt. Keep their reason visible
   // until that exact durable entry is painted, without guessing an event identity.
@@ -2247,43 +2362,6 @@ export const ChatScreen = memo(function ChatScreen({
     ? { kind: "marker" as const, ...modelFallbackMarker(fallback, "live-model-fallback", fallback.at ?? 0) }
     : null;
   const chatEmpty = timeline.length === 0 && !fallbackNotice && messages.length === 0 && pendingSends.length === 0 && !streamingPresent && !isOpening;
-
-  // durationShown: the turn's work groups already say how long it worked.
-  const renderFooter = (summary: TurnSummary, settled: boolean, durationShown: boolean) => {
-    const reply = summary.reply;
-    const redoable = settled && !failedTurn && redoPlan?.replyId != null && reply?.id === redoPlan.replyId;
-    return (
-      <TurnFooter
-        running={false}
-        startedAt={settled ? summary.startedAt : undefined}
-        endedAt={settled ? summary.endedAt : undefined}
-        stopped={settled && summary.stopped}
-        error={settled && summary.error}
-        onCopy={reply ? () => copyText(reply.text) : undefined}
-        speakText={reply?.text}
-        onTryAgain={redoable ? tryAgain : undefined}
-        onTryAnotherModel={redoable ? tryWithAnotherModel : undefined}
-        tryAgainDisabled={redoPlan?.disabled}
-        durationShown={durationShown}
-        tokensPerSecond={settled && reply?.id === lastTextAssistantId ? turnTokenRate(messages) : null}
-        menu={reply ? (
-          // INVARIANT: assistant prose is entirely selectable text, so a
-          // long-press never finds a blank point to open the sheet on once tool
-          // cards collapse into a run. This button is the reliable way in.
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="More actions"
-            data-testid="message-more"
-            className="text-muted-foreground"
-            onClick={() => messageActions.open(reply)}
-          >
-            <MoreHorizontalIcon aria-hidden className="size-4" />
-          </Button>
-        ) : undefined}
-      />
-    );
-  };
 
   const renderRun = useCallback(
     (item: Pick<Extract<WorkItem, { kind: "run" }>, "key" | "messages" | "continued" | "reply">) => {
@@ -2308,6 +2386,204 @@ export const ChatScreen = memo(function ChatScreen({
     [liveEdge, lastAssistantId, sessionPath, latestThoughtId, filePendingAsk, openQuestionSheet, refreshQuestions],
   );
 
+  // A reconnect publishes ownership, link, model and command updates in
+  // separate commits. None should walk the history window and reconstruct
+  // every turn's wrappers. Keep the live fragment outside this memo.
+  const { localEntries } = pendingPresentation;
+  const savedRows = useMemo(() => {
+    const renderFooter = (summary: TurnSummary, settled: boolean, durationShown: boolean) => {
+      const redoable = settled && !failedTurn && redoPlan?.replyId != null && summary.reply?.id === redoPlan.replyId;
+      return (
+        <ReplyFooter
+          summary={summary}
+          settled={settled}
+          durationShown={durationShown}
+          onMore={openReply}
+          onTryAgain={redoable ? tryAgain : undefined}
+          onTryAnotherModel={redoable ? tryWithAnotherModel : undefined}
+          tryAgainDisabled={redoable && redoPlan.disabled}
+          tokensPerSecond={settled && summary.reply?.id === lastTextAssistantId ? turnTokenRate(messages) : null}
+        />
+      );
+    };
+
+    const rows = timeline.map((item, index) => {
+      const gap = { marginTop: scaledGap(transcriptGap(index > 0 ? timeline[index - 1]! : null, item)) };
+      // A turn with many narrated steps keeps its newest and folds the rest behind one line.
+      const foldHere = stepFolds.starts.get(index);
+      const foldLine = foldHere ? (
+        <div key={`fold:${foldHere.key}`} style={gap}>
+          <FoldedSteps fold={foldHere} onToggle={toggleFold} />
+        </div>
+      ) : null;
+      if (stepFolds.hidden.has(index)) return foldLine;
+      const summaryForTurn = turnSummaries.get(index);
+      const footer = summaryForTurn && !(tailLive && index === tailTurnIndex) ? (
+        <div key={`footer:${index}`} style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}>
+          {renderFooter(summaryForTurn, !(index === tailTurnIndex && tailUnsettled), workedTurns.has(index))}
+        </div>
+      ) : null;
+      const turnModel = turnModels.get(index);
+      const head = bubbles
+        ? (turnStarts.has(index) ? <SenderLine model={turnStarts.get(index)} /> : null)
+        : turnModel ? <TurnModel model={turnModel} /> : null;
+      const preStepsHere = preWorkSteps.get(index);
+      const preSteps = preStepsHere ? (
+        <div className={cn("mb-2", bubbles && AGENT_THREAD)}>
+          <TurnWorkFold
+            work={preStepsHere}
+            sessionPath={sessionPath}
+            latestThought={latestThoughtId !== null && preStepsHere.items.some((w) => w.messages.some((m) => m.id === latestThoughtId))}
+          />
+        </div>
+      ) : null;
+      const stepsHere = workSteps.get(index);
+      // A group after a message's text sits below it; a run's group stands in the run's place.
+      const steps = stepsHere ? (
+        <div className={cn(item.kind === "message" && "mt-2", bubbles && AGENT_THREAD)}>
+          <TurnWorkFold
+            work={stepsHere}
+            sessionPath={sessionPath}
+            latestThought={latestThoughtId !== null && stepsHere.items.some((w) => w.messages.some((m) => m.id === latestThoughtId))}
+          />
+        </div>
+      ) : null;
+      const row = item.kind === "message" ? (
+        // A flex column: the user bubble aligns itself to the end.
+        <div key={slotOf(item.message)} className="flex flex-col" style={gap} data-user-turn={item.message.role === "user" ? "" : undefined}>
+          {head}
+          {preSteps}
+          <TranscriptMessage
+            timing={controller.promptTiming}
+            stream={liveProse && item.message === occupied ? store : undefined}
+            animate={!item.message.eagerMarkdown && arrivingIds.has(slotOf(item.message))}
+            nearTail={index >= timeline.length - 3}
+            bindings={bindMessage(item.message)}
+            message={item.message}
+            sessionPath={sessionPath}
+            rowStatus={userRowStatus.get(item.message.id)}
+            localPendingEntry={localEntries.get(item.message)}
+            onOpenPath={handleOpenTranscriptPath}
+            toolsLive={liveEdge && item.message.id === lastAssistantId}
+            finalReply={item.message.role === "assistant" && item.message.id === lastTextAssistantId}
+            latestThought={item.message.id === latestThoughtId}
+            hideWork={workHidden.has(index)}
+            onRetry={item.message.id === failedTurn?.failedId ? handleRetry : undefined}
+            retryDisabled={item.message.id === failedTurn?.failedId && (liveEdge || !sendAllowed)}
+          />
+          {steps}
+          {userRowStatus.get(item.message.id)?.refused ? (
+            <div className="mt-4">
+              <RefusalNote onEdit={item.message.sourceEntryId ? () => editMessage(item.message) : undefined} />
+            </div>
+          ) : null}
+          {(() => {
+            // When omp fails a turn without writing an assistant error row to JSONL,
+            // the durable receipt (`agent_failed`) still knows why; render it inline
+            // where the reply would be instead of stopping in silence.
+            const errored = !capFailure ? userRowStatus.get(item.message.id)?.errored : null;
+            if (!errored) return null;
+            const raw = (errored.receipt?.error ?? errored.error ?? "").replace(/^agent_failed(?::\s*|$)/, "").trim();
+            const view = classifyTurnError({ errorMessage: raw || undefined, stopReason: "error" });
+            if (!view || view.hidden) return null;
+            const isLatest = index === timeline.length - 1;
+            return (
+              <div className="mt-1">
+                <TurnError
+                  view={view}
+                  raw={raw}
+                  onRetry={isLatest && view.retryable ? () => void retryPrompt(item.message) : undefined}
+                  retryDisabled={isLatest && (liveEdge || !sendAllowed)}
+                />
+              </div>
+            );
+          })()}
+        </div>
+      ) : item.kind === "run" ? (
+        workFolded.has(index) ? (
+          // Summary mode: the run's work lives in its stretch's group, drawn here when the stretch starts here.
+          steps ? <div key={item.key} data-testid="chat-message" data-entry-id={item.messages[0]?.sourceEntryId} data-reading-id={item.messages.at(-1)?.sourceEntryId} className="min-w-0" style={gap}>{head}{steps}</div> : null
+        ) : (
+          <div key={item.key} data-testid="chat-message" className="min-w-0" style={gap}>
+            {head}
+            <div className={bubbles ? AGENT_THREAD : undefined}>
+              {item.key === liveRunKey ? (
+                <LiveWorkFold
+                  store={store}
+                  stretchKey={item.key}
+                  messages={item.messages}
+                  sessionPath={sessionPath}
+                  liveMessageId={lastAssistantId}
+                  pendingAsk={filePendingAsk}
+                  onOtherQuestion={openQuestionSheet}
+                  onAnswerSent={refreshQuestions}
+                />
+              ) : renderRun(item)}
+            </div>
+          </div>
+        )
+      ) : item.kind === "edits" ? (
+        workFolded.has(index) ? (
+          steps ? <div key={item.key} data-entry-id={item.messages[0]?.sourceEntryId} data-reading-id={item.messages.at(-1)?.sourceEntryId} style={gap}>{head}{steps}</div> : null
+        ) : liveEdge && item.messages.at(-1)?.id === lastAssistantId ? null : (
+          <div key={item.key} style={gap}>
+            {head}
+            <EditSummary messages={item.messages} />
+          </div>
+        )
+      ) : item.kind === "retry" ? (
+        <div key={item.key} style={gap}>
+          <RetryNotice
+            messages={item.messages}
+            recovered={item.recovered}
+            live={autoRetry && item.messages.at(-1)?.id === lastAssistantId ? autoRetry : null}
+            onCancel={retryCancellable ? cancelRetry : undefined}
+          />
+        </div>
+      ) : item.kind === "marker" && item.icon === "model" && !item.detail && turnModels.has(index + 1) ? (
+        // Only a generic switch duplicates the turn's model label; fallback explanations must remain readable.
+        null
+      ) : (
+        <div key={item.key} style={gap}>
+          <TranscriptMarkers item={item} />
+        </div>
+      );
+      // A keyed Fragment, not `footer ? [row, footer] : row`: the footer
+      // appearing when a turn settles swapped the row between a keyed
+      // child and an index-keyed array, remounting the reply that had
+      // just finished streaming (reparse, a one-frame height jump).
+      return <Fragment key={item.kind === "message" ? slotOf(item.message) : item.key}>{foldLine}{row}{footer}</Fragment>;
+    });
+    if (liveProse && !occupied) {
+      // Match the keyed Fragment and row shape above. Separate arrays, even
+      // with identical child keys, would discard the live DOM at commit.
+      const slot = slotOf(liveProse);
+      const head = !tailOpen ? null : bubbles ? <SenderLine model={liveProse.model ?? tailModel} />
+        : liveProse.model && tailModel !== undefined && liveProse.model !== tailModel ? <TurnModel model={liveProse.model} /> : null;
+      rows.push(
+        <Fragment key={slot}>
+          {null}
+          <div key={slot} className="flex flex-col" style={{ marginTop: scaledGap(tailIsUser ? 16 : 4) }}>
+            {head}
+            {null}
+            <TranscriptMessage timing={controller.promptTiming} stream={store} message={liveProse} bindings={{}} animate={false}
+              sessionPath={sessionPath} nearTail toolsLive finalReply latestThought onOpenPath={handleOpenTranscriptPath} />
+          </div>
+          {null}
+        </Fragment>,
+      );
+    }
+    return rows;
+  }, [
+    controller, liveProse, occupied, tailOpen, tailModel, tailIsUser,
+    timeline, stepFolds, toggleFold, turnSummaries, tailLive, tailTurnIndex, tailUnsettled, workedTurns,
+    turnModels, bubbles, turnStarts, preWorkSteps, workSteps, workHidden, workFolded, sessionPath,
+    latestThoughtId, arrivingIds, bindMessage, userRowStatus, localEntries, handleOpenTranscriptPath,
+    liveEdge, lastAssistantId, lastTextAssistantId, failedTurn, handleRetry, sendAllowed, capFailure,
+    retryPrompt, liveRunKey, store, filePendingAsk, openQuestionSheet, refreshQuestions, renderRun,
+    autoRetry, retryCancellable, cancelRetry, redoPlan, openReply, editMessage, tryAgain, tryWithAnotherModel, messages,
+  ]);
+
   // The composer's Send path for this conversation. Extracted so a plugin's
   // prompt takes the same route (slash-command routing, receipts, outbox).
   const sendFromComposer = async (
@@ -2320,13 +2596,6 @@ export const ChatScreen = memo(function ChatScreen({
     fromPlugin = false,
   ): Promise<void> => {
     const trimmed = text.trim();
-    if (targetSubagent && target && trimmed) {
-      await new DaemonApi(readPairingToken() ?? "").steerSubagent(target, targetSubagent.id, trimmed);
-      void onSaved();
-      showToast(`Steered @${targetSubagent.name}`, "info");
-      setTargetSubagent(null);
-      return;
-    }
     const route = routeComposerText(text, commands, images.length > 0, agentReference);
     const pluginRefusal = fromPlugin ? pluginPromptRefusal(text, { kind: "open", commands }) : null;
     if (pluginRefusal !== null) throw new Error(pluginRefusal);
@@ -2340,6 +2609,7 @@ export const ChatScreen = memo(function ChatScreen({
       return;
     }
     if (route.kind === "invalid-compaction") throw new Error(route.message);
+    if (route.kind === "invalid-side-question") throw new Error(route.message);
     if (route.kind === "side-question") {
       void onSaved();
       setBtwSeed({ question: route.question });
@@ -2387,18 +2657,38 @@ export const ChatScreen = memo(function ChatScreen({
       await onSaved();
       return;
     }
-    if (!fromPlugin && edit && (target ?? sessionPath) === edit.sessionPath) {
-      const authed = readPairingToken() ?? "";
-      const kept = await loadMessageImages(edit.prompt, (path) => fetch(path, { headers: authed ? { Authorization: `Bearer ${authed}` } : {} }));
-      const branch = await redoTurn(new DaemonApi(authed), controller, {
-        kind: redoKind(canWriteInPlace),
-        entryId: edit.entryId,
-        sessionPath: edit.sessionPath,
-        text,
-        images: [...kept, ...images],
-        onSaved: () => { setEdit(null); return onSaved(); },
-      });
-      if (branch) showToast("Opened a branch with your edit");
+    if (isDirector) {
+      let promptText = text;
+      let promptImages = images;
+      const quoted = director?.consumePendingContext();
+      if (quoted) {
+        const originLabel = quoted.origin?.title
+          ? `"${quoted.origin.title}"${quoted.origin.path ? ` (${quoted.origin.path})` : ""}`
+          : "another chat";
+        const snippet = quoted.source.text.trim().slice(0, 1600);
+        promptText = `[Discussing reply from ${originLabel}]\n${snippet ? `> ${snippet.replace(/\n/g, "\n> ")}\n\n` : ""}${text}`;
+        const quotedImgs = quoted.source.images
+          .map((uri) => {
+            const match = /^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i.exec(uri);
+            return match ? { mimeType: match[1]!, data: match[2]! } : null;
+          })
+          .filter((img): img is { data: string; mimeType: string } => img !== null);
+        if (quotedImgs.length > 0) {
+          promptImages = [...quotedImgs, ...images].slice(0, 8);
+        }
+      }
+      let resolvedTarget = target && target !== "__director__" ? target : sessionPath;
+      if (!resolvedTarget && director) {
+        resolvedTarget = await director.ensureSession();
+        await controller.openSession(resolvedTarget);
+      }
+      await controller.sendPrompt(
+        promptText,
+        promptImages,
+        resolvedTarget,
+        onSaved,
+        delivery,
+      );
       return;
     }
     await controller.sendPrompt(
@@ -2439,47 +2729,93 @@ export const ChatScreen = memo(function ChatScreen({
   const headerModelLabel = useMemo(() => {
     // The held state names the model first; the listing row covers a cold open.
     const model = sessionModel?.model ?? (typeof summary?.model === "string" ? summary.model : null);
-    return model ? modelChipLabel(model, sessionModel?.thinkingLevel) : "";
+    const level = sessionModel?.thinkingLevel;
+    return model ? modelChipLabel(model, level && level !== "inherit" ? level : sessionModel?.effectiveThinkingLevel) : "";
   }, [sessionModel, summary]);
   const headerContextPercent = contextPercent ?? (summary ? getCtxPercent(summary) : null);
   const headerContextTokens = contextTokens?.used ?? (summary ? rowUsage(summary)?.usedTokens : undefined);
   const headerContextWindow = contextTokens?.window ?? (summary ? rowUsage(summary)?.windowTokens : undefined);
   const headerProject = cwd ? projectName(cwd) : null;
 
+  const handleOpenDirectorProfile = useCallback(() => setDirectorProfileOpen(true), []);
+  const handleOpenDirectorFleet = useCallback(() => setDirectorFleetOpen(true), []);
+  const handleDirectorMentionChat = useCallback(
+    (chat: DirectorFleetChat) => {
+      const targetKey = sessionPath ?? "__director__";
+      const snippet = `Regarding "${chat.title}" (${chat.path}): `;
+      const problem = editPlacementProblem(composerDraftActions.current, targetKey, snippet);
+      if (problem) showToast(problem, "error");
+    },
+    [sessionPath],
+  );
+
+  const feedbackReader = (
+    <ChatFeedback key={`updates:${sessionPath}`} store={store} messages={messages} reader={extensionReader}
+      quiet={!!targetSubagent || dockBusy || !!summary?.parentSession}
+      activity={<>
+        <ChatInboxStrip controller={controller} sessionPath={sessionPath} atLatest={false} />
+        <FloatingNeedsYouCard controller={controller} sessionPath={sessionPath} />
+        {compactOffer || compaction.phase ? <CompactPill phase={compaction.phase} offer={compactOffer}
+          onCompact={() => { extensionReader.current?.close(); openCompact(); }} onDismissOutcome={compaction.dismissOutcome} /> : null}
+        <NotificationNudge store={store} />
+      </>}
+    />
+  );
+
   const renderPagerHeader = useCallback(
-    (tracking: Parameters<React.ComponentProps<typeof SessionPager>["header"]>[0]) => (
-      <SessionHeader
-        store={store}
-        sessionPath={sessionPath}
-        summary={summary}
-        connection={connection}
-        controller={controller}
-        onRename={handleRename}
-        onOpenModelPicker={handleOpenModelPicker}
-        onOpenSessionSettings={openSessionSettings}
-        onOpenOnComputer={handleOpenOnComputer}
-        openOnComputerDisabled={openingOnLaptop}
-        onCloseOnComputer={handleCloseOnComputer}
-        closeOnComputerDisabled={agentWorking || openingOnLaptop}
-        onReload={handleReloadHistory}
-        onOpenContext={sessionPath ? handleOpenContext : undefined}
-        onOpenPreview={!isPhoneMode() ? handleOpenPreview : undefined}
-        modelLabel={headerModelLabel}
-        contextPercent={headerContextPercent}
-        contextTokens={headerContextTokens}
-        contextWindow={headerContextWindow}
-        cost={sessionCost}
-        onOpenUsage={openUsage}
-        tracking={tracking}
-        onOpenWorkspace={handleOpenWorkspace}
-        onNewChat={handleNewChat}
-        project={headerProject}
-      >
-        <GoalChip store={store} onOpen={handleOpenGoal} />
-        <PlanChip store={store} onOpen={openSessionSettings} />
-      </SessionHeader>
-    ),
+    (tracking: Parameters<React.ComponentProps<typeof SessionPager>["header"]>[0]) =>
+      isDirector ? (
+        <DirectorHeader
+          sessionPath={sessionPath}
+          store={store}
+          controller={controller}
+          activeStep={liveTurn?.currentStep ?? null}
+          onOpenProfile={handleOpenDirectorProfile}
+          onOpenFleet={handleOpenDirectorFleet}
+        />
+      ) : (
+        <SessionHeader
+          store={store}
+          sessionPath={sessionPath}
+          summary={summary}
+          connection={connection}
+          controller={controller}
+          onRename={handleRename}
+          onOpenModelPicker={handleOpenModelPicker}
+          onOpenSessionSettings={openSessionSettings}
+          onOpenOnComputer={handleOpenOnComputer}
+          openOnComputerDisabled={openingOnLaptop}
+          onCloseOnComputer={handleCloseOnComputer}
+          closeOnComputerDisabled={agentWorking || openingOnLaptop}
+          onReload={handleReloadHistory}
+          onOpenActivity={() => extensionReader.current?.open()}
+          linkStatus={linkDown || staleHistory ? (
+            <HiddenUnderPanels>
+              <ConnectionPill inline indicator={link} staleHistory={staleHistory !== null} onRetry={() => void controller.reloadHistory()} />
+            </HiddenUnderPanels>
+          ) : null}
+          onOpenContext={sessionPath ? handleOpenContext : undefined}
+          onOpenPreview={!isPhoneMode() ? handleOpenPreview : undefined}
+          modelLabel={headerModelLabel}
+          contextPercent={headerContextPercent}
+          contextTokens={headerContextTokens}
+          contextWindow={headerContextWindow}
+          cost={sessionCost}
+          onOpenUsage={openUsage}
+          tracking={tracking}
+          onOpenWorkspace={handleOpenWorkspace}
+          onNewChat={handleNewChat}
+          project={headerProject}
+        >
+          <GoalChip store={store} onOpen={handleOpenGoal} />
+          <PlanChip store={store} onOpen={openSessionSettings} />
+        </SessionHeader>
+      ),
     [
+      isDirector,
+      liveTurn?.currentStep,
+      handleOpenDirectorProfile,
+      handleOpenDirectorFleet,
       store,
       sessionPath,
       summary,
@@ -2493,6 +2829,8 @@ export const ChatScreen = memo(function ChatScreen({
       handleCloseOnComputer,
       agentWorking,
       handleReloadHistory,
+      link.kind,
+      staleHistory,
       handleOpenContext,
       handleOpenPreview,
       headerModelLabel,
@@ -2511,7 +2849,8 @@ export const ChatScreen = memo(function ChatScreen({
   return (
     <main
       className="relative flex h-[calc(100dvh-var(--kb,0px))] flex-col overflow-hidden bg-background outline-none"
-      style={{ "--kb": `${inset}px` } as React.CSSProperties}
+      data-director-room={isDirector ? "" : undefined}
+      style={isDirector ? dotAccentStyle(director?.accent ?? "blue") : undefined}
       ref={shellRef}
       tabIndex={-1}
     >
@@ -2534,562 +2873,465 @@ export const ChatScreen = memo(function ChatScreen({
       {/* Turn end for a screen reader: the transcript updates silently
           otherwise. Visually hidden; only a running-to-idle edge fills it. */}
       <span role="status" aria-live="polite" data-testid="turn-announcement" className="sr-only">{turnAnnouncement}</span>
-      <SessionPager
-        sessionPath={sessionPath}
-        controller={controller}
-        // The header renders inside the pager, which owns the tracking and
-        // panel reads: a badge or page change repaints the bar, not this whole
-        // screen. Re-rendering the chat then raced its first pin to the bottom
-        // and left the newest message 65px above the edge (verify-sync,
-        // verify-switch-landing).
-        header={renderPagerHeader}
-      >
-        <TranscriptActionsContext.Provider value={transcriptActions}>
-          <Conversation
-            key={`${sessionPath ?? "none"}:${openGeneration}`}
-            streaming={streamingPresent}
-            className="relative min-h-0 flex-1"
-          >
-            {/* Floating notices: the chat's error, then the ONE offline
-            indicator, stacked over the top of the transcript instead of
-            pushing it down. In flow, an error arriving after a chat opened
-            shrank the scroller mid-pin and left the newest message 64px above
-            the edge (verify-switch-landing). The error steps aside while the
-            slash palette is open, so at 150% text the palette, the field and
-            its send button all stay on screen. The header and the turn footer
-            stay quiet about connection state. */}
-            <InNoticeSlot>
-              <HiddenUnderPanels>
-                <div className="pointer-events-none flex w-full flex-col items-center gap-2 empty:hidden">
-                  <FloatingNeedsYouCard
-                    controller={controller}
-                    sessionPath={sessionPath}
-                    excludeSessionPath={
-                      elsewhereAsk && elsewhereAskKey && dismissedElsewhereAsk !== elsewhereAskKey && !summary?.sessionState?.pendingApproval
-                        ? elsewhereAsk.path
-                        : null
-                    }
-                    hidden={slashOpen}
-                  />
-                  {capFailure && capFailure.key !== dismissedCap && !slashOpen ? (
-                    <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)]">
-                      <Notice tone="warning" testId="chat-cost-cap" action={{ label: "Spending caps", onClick: openSpending }}
-                        onDismiss={() => setDismissedCap(capFailure.key)}>{capFailure.text}</Notice>
-                    </div>
-                  ) : null}
-                  {visibleErrorText && !slashOpen && !(capFailure && daemonErrorCause(visibleError) === "cost-cap") ? (
-                    <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)] motion-safe:animate-[fade-in_var(--dur-slow)_var(--ease-smooth)]">
-                      <Notice
-                        tone="danger"
-                        testId="chat-error"
-                        // Setup and access failures need their exact destination, not a
-                        // history reload that cannot repair credentials or select a model.
-                        action={daemonErrorCause(visibleError) === "cost-cap" ? { label: "Spending caps", onClick: openSpending } : errorRecoveryAction(visibleError, () => setModelPickerOpen(true)) ?? {
-                          label: "Reload",
-                          onClick: () => {
-                            setDismissedError(visibleError);
-                            void controller.reloadHistory();
-                          },
-                        }}
-                        onDismiss={() => setDismissedError(visibleError)}
-                      >
-                        {visibleErrorText}
-                      </Notice>
-                    </div>
-                  ) : null}
-                  {exporting ? (
-                    <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)]">
-                      <Notice tone="info" testId="chat-exporting">Preparing export…</Notice>
-                    </div>
-                  ) : null}
-                  <ConnectionPill
-                    indicator={link}
-                    staleHistory={staleHistory !== null}
-                    onRetry={() => void controller.reloadHistory()}
-                  />
-                </div>
-              </HiddenUnderPanels>
-            </InNoticeSlot>
-            <TranscriptContent
-              // The transcript is the app's output surface: without a live region a
-              // screen reader never hears the agent reply. `polite` so it does not
-              // interrupt, `aria-busy` while a turn is still streaming.
-              aria-busy={liveEdge}
-              aria-live="polite"
-              // No gap: each item carries its own top margin (parts/spacing.ts).
-              // Bottom clearance for the jump-to-latest button comes and goes with
-              // the button (TranscriptContent).
-              className={cn(
-                // Clears the floating header pills (SessionHeader): 56px row + safe area.
-                "mx-auto flex w-full max-w-[48rem] flex-col justify-start pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+4.5rem)]",
-                // An empty chat centres its hero in the whole transcript area.
-                chatEmpty && "min-h-full",
-              )}
-              // Both pan axes: a sideways swipe on the transcript pages to the
-              // next tab (SessionPager); pan-y alone pinned it to the chat.
-              scrollClassName={cn(
-                "chat-scroll no-scrollbar [touch-action:pan-x_pan-y]",
-                !revealed && "opacity-0",
-                revealFade && "transition-opacity duration-[120ms] ease-[var(--ease-smooth)] motion-reduce:transition-none",
-              )}
+      <ChatOpening visit={revealKey}>
+        <SessionPager
+          sessionPath={sessionPath}
+          controller={controller}
+          disableWorkspace={isDirector}
+          // The header renders inside the pager, which owns the tracking and
+          // panel reads: a badge or page change repaints the bar, not this whole
+          // screen. Re-rendering the chat then raced its first pin to the bottom
+          // and left the newest message 65px above the edge (verify-sync,
+          // verify-switch-landing).
+          header={renderPagerHeader}
+        >
+          <TranscriptActionsContext.Provider value={transcriptActions}>
+            <Conversation
+              key={revealKey}
+              readerOwnsPosition
+              streaming={streamingPresent}
+              className="relative min-h-0 flex-1"
             >
-              {chatEmpty ? (
-                <EmptyChatHero
-                  project={summary?.cwd ? projectLabel(summary) : null}
-                  onPick={(text) => {
-                    const problem = sessionPath ? editPlacementProblem(composerDraftActions.current, sessionPath, text) : "Open the conversation first.";
-                    if (problem) showToast(problem, "error");
-                  }}
-                />
-              ) : (
-                <>
-                  {trimmedTop > 0 && !evictedTop ? (
-                    <p className="mx-auto max-w-[30ch] text-balance py-2 text-center text-meta text-muted-foreground">
-                      {`${trimmedTop} oldest message${trimmedTop === 1 ? "" : "s"} trimmed to save memory`}
-                    </p>
-                  ) : null}
-                  {/* Earlier history loads by itself as the reader approaches the top,
+              {/* Recovery stays reachable without resizing a pinned transcript. */}
+              <InNoticeSlot>
+                <HiddenUnderPanels>
+                  <div className="pointer-events-none flex w-full flex-col items-center gap-2 empty:hidden">
+                    {capFailure && capFailure.key !== dismissedCap && !slashOpen ? (
+                      <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)]">
+                        <Notice tone="warning" testId="chat-cost-cap" action={{ label: "Spending caps", onClick: openSpending }}
+                          onDismiss={() => setDismissedCap(capFailure.key)}>{capFailure.text}</Notice>
+                      </div>
+                    ) : null}
+                    {visibleErrorText && !slashOpen && !(capFailure && daemonErrorCause(visibleError) === "cost-cap") ? (
+                      <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)] motion-safe:animate-[fade-in_var(--dur-slow)_var(--ease-smooth)]">
+                        <Notice
+                          tone="danger"
+                          testId="chat-error"
+                          // Setup and access failures need their exact destination, not a
+                          // history reload that cannot repair credentials or select a model.
+                          action={daemonErrorCause(visibleError) === "cost-cap" ? { label: "Spending caps", onClick: openSpending } : errorRecoveryAction(visibleError, () => setModelPickerOpen(true)) ?? {
+                            label: "Reload",
+                            onClick: () => {
+                              setDismissedError(visibleError);
+                              void controller.reloadHistory();
+                            },
+                          }}
+                          onDismiss={() => setDismissedError(visibleError)}
+                        >
+                          {visibleErrorText}
+                        </Notice>
+                      </div>
+                    ) : null}
+                    {exporting ? (
+                      <div className="pointer-events-auto w-full rounded-xl shadow-[var(--shadow-float)]">
+                        <Notice tone="info" testId="chat-exporting">Preparing export…</Notice>
+                      </div>
+                    ) : null}
+                    {isDirector ? <ConnectionPill indicator={link} staleHistory={staleHistory !== null} onRetry={() => void controller.reloadHistory()} /> : null}
+                  </div>
+                </HiddenUnderPanels>
+              </InNoticeSlot>
+              <OpeningPosition
+                controller={controller}
+                target={viewportRef}
+                sessionPath={sessionPath}
+                rowsReady={!isOpening}
+                plainRows={liveEdge || provisional || pendingSends.length ? 0 : plainRows}
+                hasEarlier={historyCursor !== null || evictedTop !== null}
+              >
+                <TranscriptContent
+                  sessionPath={sessionPath}
+                  // The transcript is the app's output surface: without a live region a
+                  // screen reader never hears the agent reply. `polite` so it does not
+                  // interrupt, `aria-busy` while a turn is still streaming.
+                  aria-busy={liveEdge}
+                  aria-live="polite"
+                  // No gap: each item carries its own top margin (parts/spacing.ts).
+                  // Bottom clearance for the jump-to-latest button comes and goes with
+                  // the button (TranscriptContent).
+                  className={cn(
+                    // Clears the floating header pills (SessionHeader): 56px row + safe area.
+                    "mx-auto flex w-full max-w-[48rem] flex-col justify-start pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+4.5rem)]",
+                    // An empty chat centres its hero in the whole transcript area.
+                    chatEmpty && "min-h-full",
+                  )}
+                  // Both pan axes: a sideways swipe on the transcript pages to the
+                  // next tab (SessionPager); pan-y alone pinned it to the chat.
+                  scrollClassName="chat-scroll no-scrollbar [touch-action:pan-x_pan-y]"
+                >
+                  {chatEmpty ? (
+                    isDirector ? (
+                      <DirectorHero
+                        onPick={(text) => {
+                          const targetKey = sessionPath ?? "__director__";
+                          const problem = editPlacementProblem(composerDraftActions.current, targetKey, text);
+                          if (problem) showToast(problem, "error");
+                        }}
+                      />
+                    ) : (
+                      <EmptyChatHero
+                        project={summary?.cwd ? projectLabel(summary) : null}
+                        onPick={(text) => {
+                          const problem = sessionPath ? editPlacementProblem(composerDraftActions.current, sessionPath, text) : "Open the conversation first.";
+                          if (problem) showToast(problem, "error");
+                        }}
+                      />
+                    )
+                  ) : (
+                    <>
+                      {trimmedTop > 0 && !evictedTop ? (
+                        <p className="mx-auto max-w-[30ch] text-balance py-2 text-center text-meta text-muted-foreground">
+                          {`${trimmedTop} oldest message${trimmedTop === 1 ? "" : "s"} trimmed to save memory`}
+                        </p>
+                      ) : null}
+                      {/* Earlier history loads by itself as the reader approaches the top,
                   including a span dropped to save memory: nothing to press. */}
-                  <LoadEarlier
-                    hasEarlier={historyCursor !== null || evictedTop !== null}
-                    paused={unreachable}
-                    loading={loadingEarlier}
-                    revealed={revealed}
-                    messageCount={messages.length}
-                    onLoadEarlier={() => (evictedTop ? controller.reloadEvictedTop() : controller.loadEarlier())}
+                      <EarlierPage
+                        hasEarlier={historyCursor !== null || evictedTop !== null}
+                        paused={unreachable}
+                        loading={loadingEarlier}
+                        messageCount={messages.length}
+                        onPrefetchEarlier={prefetchEarlier}
+                        onLoadEarlier={loadEarlier}
+                      />
+                      {savedRows}
+                      {/* The mirror of LoadEarlier: a window that dropped its newest rows
+                  reads them back by cursor as the reader nears the end, or reseeds
+                  from the tail when the cursor is unknown (advanceToLive). */}
+                      <LoadLater
+                        hasLater={bottomDropped}
+                        cursor={evictedBottomAfter}
+                        paused={unreachable}
+                        onLoadLater={loadLater}
+                      />
+                      {fallbackNotice ? (
+                        <div className="mt-4" role="status">
+                          <TranscriptMarkers item={fallbackNotice} />
+                        </div>
+                      ) : null}
+
+                      {streamingVisible && !liveProse && !liveRunKey && !occupied ? (
+                        <div style={{ marginTop: scaledGap(tailIsUser ? 16 : 4) }}>
+                          <StreamingRun store={store} sessionPath={sessionPath} opensTurn={tailOpen} previousModel={tailModel}
+                            pendingAsk={filePendingAsk} onOtherQuestion={openQuestionSheet} onAnswerSent={refreshQuestions} />
+                        </div>
+                      ) : null}
+
+                      {isOpening && !agentWorking ? (
+                        <div className="mt-4">
+                          <ThinkingLine label="Opening session…" />
+                        </div>
+                      ) : null}
+
+                      {provisional && !streamingPresent ? (
+                        <div style={{ marginTop: scaledGap(tailIsUser ? 16 : 12) }}>
+                          <PartialLine text={provisional} />
+                        </div>
+                      ) : null}
+
+                      {tailLive && liveTurn && (!liveWorkShown || liveTurn.action !== undefined) ? (
+                        // When a live WorkFold is already speaking above, don't duplicate
+                        // a second live timer/status line underneath (unless a retry action
+                        // needs its Cancel button).
+                        <div style={{ marginTop: scaledGap(tailIsUser && !streamingVisible && !provisional ? 16 : TURN_FOOTER_GAP) }}>
+                          <TurnFooter
+                            running
+                            startedAt={liveTurn.startedAt}
+                            currentStep={liveTurn.currentStep}
+                            stepShown={liveWorkShown && liveTurn.state === "running"}
+                            action={liveTurn.action}
+                            activityAt={liveTurn.activityAt}
+                          />
+                        </div>
+                      ) : null}
+                    </>
+                  )}
+                  {/* After the rows, inside the transcript: the send scroll (chat/SendAnchor.tsx). */}
+                  <SendAnchor
+                    sentId={tailEchoId}
                   />
-                  {timeline.map((item, index) => {
-                    const gap = { marginTop: scaledGap(transcriptGap(index > 0 ? timeline[index - 1]! : null, item)) };
-                    // A turn with many narrated steps keeps its newest and folds the rest behind one line.
-                    const foldHere = stepFolds.starts.get(index);
-                    const foldLine = foldHere ? (
-                      <div key={`fold:${foldHere.key}`} style={gap}>
-                        <FoldedSteps fold={foldHere} onToggle={toggleFold} />
-                      </div>
-                    ) : null;
-                    if (stepFolds.hidden.has(index)) return foldLine;
-                    const summaryForTurn = turnSummaries.get(index);
-                    const footer = summaryForTurn && !(tailLive && index === tailTurnIndex) ? (
-                      <div key={`footer:${index}`} style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}>
-                        {renderFooter(summaryForTurn, !(index === tailTurnIndex && tailUnsettled), workedTurns.has(index))}
-                      </div>
-                    ) : null;
-                    const turnModel = turnModels.get(index);
-                    const head = bubbles
-                      ? (turnStarts.has(index) ? <SenderLine model={turnStarts.get(index)} /> : null)
-                      : turnModel ? <TurnModel model={turnModel} /> : null;
-                    const preStepsHere = preWorkSteps.get(index);
-                    const preSteps = preStepsHere ? (
-                      <div className={cn("mb-2", bubbles && AGENT_THREAD)}>
-                        <TurnWorkFold
-                          work={preStepsHere}
-                          sessionPath={sessionPath}
-                          latestThought={latestThoughtId !== null && preStepsHere.items.some((w) => w.messages.some((m) => m.id === latestThoughtId))}
-                        />
-                      </div>
-                    ) : null;
-                    const stepsHere = workSteps.get(index);
-                    // A group after a message's text sits below it; a run's group stands in the run's place.
-                    const steps = stepsHere ? (
-                      <div className={cn(item.kind === "message" && "mt-2", bubbles && AGENT_THREAD)}>
-                        <TurnWorkFold
-                          work={stepsHere}
-                          sessionPath={sessionPath}
-                          latestThought={latestThoughtId !== null && stepsHere.items.some((w) => w.messages.some((m) => m.id === latestThoughtId))}
-                        />
-                      </div>
-                    ) : null;
-                    const row = item.kind === "message" ? (
-                      // A flex column: the user bubble aligns itself to the end.
-                      <div key={slotOf(item.message)} className="flex flex-col" style={gap} data-user-turn={item.message.role === "user" ? "" : undefined}>
-                        {head}
-                        {preSteps}
-                        <ChatMessageRow
-                          animate={arrivingIds.has(slotOf(item.message))}
-                          nearTail={index >= timeline.length - 3}
-                          bindings={messageActions.bind(item.message)}
-                          message={item.message}
-                          sessionPath={sessionPath}
-                          rowStatus={userRowStatus.get(item.message.id)}
-                          localPendingEntry={pendingPresentation.localEntries.get(item.message)}
-                          onOpenPath={handleOpenTranscriptPath}
-                          toolsLive={liveEdge && item.message.id === lastAssistantId}
-                          finalReply={item.message.role === "assistant" && item.message.id === lastTextAssistantId}
-                          latestThought={item.message.id === latestThoughtId}
-                          hideWork={workHidden.has(index)}
-                          onRetry={item.message.id === failedTurn?.failedId ? handleRetry : undefined}
-                          retryDisabled={item.message.id === failedTurn?.failedId && (liveEdge || !sendAllowed)}
-                        />
-                        {steps}
-                        {userRowStatus.get(item.message.id)?.refused ? (
-                          <div className="mt-4">
-                            <RefusalNote text={userRowStatus.get(item.message.id)!.refused!.text} />
+                </TranscriptContent>
+              </OpeningPosition>
+              <StreamFollow store={store} />
+              <ReaderAway onChange={setReaderAway} />
+              <SessionControls
+                show={showSettings}
+                navigation={{
+                  controller,
+                  messageCount: messageCountForJump,
+                  hidden: isOpening || messages.length === 0 || hasExtensionDialog || localAnswerOpen ||
+                    paletteOpen || inputOpen || commandResult !== null || modelPickerOpen || transcriptViewerOpen ||
+                    activeCompactPicker !== null || slashOpen,
+                }}
+                settings={{
+                  onStateChanged: store.getState().setSessionModel,
+                  sessionModelHint: sessionModel,
+                  sessionPath,
+                  project: summary ? projectLabel(summary) : null,
+                  cwd: cwd ?? undefined,
+                  compactionEvidence,
+                  planMode: planOn,
+                  onSetPlanMode: setPlanMode,
+                  onOpenModelPicker: () => setModelPickerOpen(true),
+                }}
+              />
+            </Conversation>
+          </TranscriptActionsContext.Provider>
+
+          {messageActions.sheet}
+
+          {/* pan-y: a sideways drag in the composer edits text, never pages. */}
+          <div className="shrink-0 touch-pan-y">
+            {targetSubagent && sessionPath ? (
+              <TargetedReply
+                store={store}
+                sessionPath={sessionPath}
+                agent={targetSubagent}
+                above={<>
+                  <ActiveAgentsPill store={store} sessionPath={sessionPath} onOpenAgents={openAgentsTab} targetAgent={targetSubagent} onSelectTargetAgent={selectTarget} />
+                  {feedbackReader}
+                </>}
+              />
+            ) : (
+              <Composer
+                draftActionsRef={composerDraftActions}
+                directorMode={isDirector}
+                replyOffer={atHead && !streamingPresent && !interruption && !hasNativeRequest && !filePendingAsk
+                  && !compaction.phase && !localDecision && !backgroundWork
+                  && !queuedMessages.steering.length && !queuedMessages.followUp.length ? replyOffer : null}
+                extensionDraft={extensionDraft}
+                onConsumeExtensionDraft={(id) => { if (sessionPath) controller.consumeEditorDraft(sessionPath, id); }}
+                controller={controller}
+                pendingSends={pendingSends}
+                busy={agentWorking}
+                predictionAllowed={ownerKind === "child"}
+                sendAllowed={isDirector && !sessionPath ? true : sendAllowed}
+                stopAllowed={stopAllowed}
+                runAction={canDeliverQueue && !stopping ? {
+                  kind: "deliverQueue",
+                  onClick: () => void runNativeControl("deliverQueue"),
+                  pending: runPending === runVisit,
+                } : canResume && !interruption ? {
+                  kind: "continue",
+                  onClick: () => void runNativeControl("continue"),
+                  pending: runPending === runVisit,
+                } : undefined}
+                onStopAndFork={canStopAndFork ? requestStopAndFork : undefined}
+                commands={isDirector ? [] : commands}
+                canQueue={canQueue}
+                canInterrupt={canInterrupt}
+                onOpenModelPicker={() => setModelPickerOpen(true)}
+                // A turn a kill cut off, a waiting question and extension notices sit
+                // on the composer, where the eye already is, and float with it.
+                above={<>
+                  {isDirector && director?.pendingContext ? (
+                    <div
+                      data-testid="director-quoted-source"
+                      className="mx-3 mb-1.5 flex min-w-0 items-start gap-2 rounded-lg bg-surface-1 px-3 py-2 ring-1 ring-inset ring-border-subtle"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[0.75rem] font-semibold text-foreground">
+                          From {director.pendingContext.origin?.title || "another chat"}
+                          {director.pendingContext.source.images.length > 0
+                            ? ` · ${director.pendingContext.source.images.length} ${director.pendingContext.source.images.length === 1 ? "image" : "images"}`
+                            : ""}
+                        </div>
+                        {director.pendingContext.source.text ? (
+                          <div className="mt-0.5 line-clamp-2 text-[0.8125rem] text-muted-foreground">
+                            {director.pendingContext.source.text}
                           </div>
                         ) : null}
                       </div>
-                    ) : item.kind === "run" ? (
-                      workFolded.has(index) ? (
-                        // Summary mode: the run's work lives in its stretch's group, drawn here when the stretch starts here.
-                        steps ? <div key={item.key} data-testid="chat-message" data-entry-id={item.messages[0]?.sourceEntryId} className="min-w-0" style={gap}>{head}{steps}</div> : null
-                      ) : (
-                        <div key={item.key} data-testid="chat-message" className="min-w-0" style={gap}>
-                          {head}
-                          <div className={bubbles ? AGENT_THREAD : undefined}>
-                            {item.key === liveRunKey ? (
-                              <LiveWorkFold
-                                store={store}
-                                stretchKey={item.key}
-                                messages={item.messages}
-                                sessionPath={sessionPath}
-                                liveMessageId={lastAssistantId}
-                                pendingAsk={filePendingAsk}
-                                onOtherQuestion={openQuestionSheet}
-                                onAnswerSent={refreshQuestions}
-                              />
-                            ) : renderRun(item)}
-                          </div>
-                        </div>
-                      )
-                    ) : item.kind === "edits" ? (
-                      workFolded.has(index) ? (
-                        steps ? <div key={item.key} data-entry-id={item.messages[0]?.sourceEntryId} style={gap}>{head}{steps}</div> : null
-                      ) : liveEdge && item.messages.at(-1)?.id === lastAssistantId ? null : (
-                        <div key={item.key} style={gap}>
-                          {head}
-                          <EditSummary messages={item.messages} />
-                        </div>
-                      )
-                    ) : item.kind === "retry" ? (
-                      <div key={item.key} style={gap}>
-                        <RetryNotice
-                          messages={item.messages}
-                          recovered={item.recovered}
-                          live={autoRetry && item.messages.at(-1)?.id === lastAssistantId ? autoRetry : null}
-                          onCancel={retryCancellable ? cancelRetry : undefined}
-                        />
-                      </div>
-                    ) : item.kind === "marker" && item.icon === "model" && !item.detail && turnModels.has(index + 1) ? (
-                      // Only a generic switch duplicates the turn's model label; fallback explanations must remain readable.
-                      null
-                    ) : (
-                      <div key={item.key} style={gap}>
-                        <TranscriptMarkers item={item} />
-                      </div>
-                    );
-                    // A keyed Fragment, not `footer ? [row, footer] : row`: the footer
-                    // appearing when a turn settles swapped the row between a keyed
-                    // child and an index-keyed array, remounting the reply that had
-                    // just finished streaming (reparse, a one-frame height jump).
-                    return <Fragment key={item.kind === "message" ? slotOf(item.message) : item.key}>{foldLine}{row}{footer}</Fragment>;
-                  })}
-                  {/* The mirror of LoadEarlier: a window that dropped its newest rows
-                  reads them back by cursor as the reader nears the end, or reseeds
-                  from the tail when the cursor is unknown (advanceToLive). */}
-                  <LoadLater
-                    hasLater={bottomDropped}
-                    cursor={evictedBottomAfter}
-                    paused={unreachable}
-                    onLoadLater={() => controller.advanceToLive()}
-                  />
-                  {fallbackNotice ? (
-                    <div className="mt-4" role="status">
-                      <TranscriptMarkers item={fallbackNotice} />
+                      <button
+                        type="button"
+                        aria-label="Remove quoted reply"
+                        data-testid="director-quoted-dismiss"
+                        onClick={() => director.clearPendingContext()}
+                        className="flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground active:bg-surface-2"
+                      >
+                        <XIcon aria-hidden className="size-4" />
+                      </button>
                     </div>
                   ) : null}
-
-                  {streamingVisible ? (
-                    // The reply opens under its prompt, or joins its own turn.
-                    <div style={{ marginTop: scaledGap(tailIsUser ? 16 : 4) }}>
-                      <StreamingMessage
-                        store={store}
-                        sessionPath={sessionPath}
-                        onOpenPath={handleOpenTranscriptPath}
-                        runHosted={liveRunKey !== null}
-                        opensTurn={tailOpen}
-                        previousModel={tailModel}
-                        pendingAsk={filePendingAsk}
-                        onOtherQuestion={openQuestionSheet}
-                        onAnswerSent={refreshQuestions}
-                      />
+                  {summary?.parentSession && !dockBusy ? (
+                    <div className="flex min-h-11 items-center gap-1.5 pl-4 pr-2 text-meta text-muted-foreground">
+                      <GitBranchIcon className="size-4" aria-hidden />
+                      <span className="min-w-0 flex-1 truncate">Branched chat</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        data-testid="view-original"
+                        className="min-h-11 shrink-0 text-meta text-primary-text"
+                        onClick={() => {
+                          if (summary.parentSession && sessionPath === store.getState().sessionPath) {
+                            void controller.openSession(summary.parentSession);
+                          }
+                        }}
+                      >
+                        View original
+                      </Button>
                     </div>
                   ) : null}
-
-                  {isOpening && !agentWorking ? (
-                    <div className="mt-4">
-                      <ThinkingLine label="Opening session…" />
-                    </div>
-                  ) : null}
-
-                  {provisional && !streamingPresent ? (
-                    <div style={{ marginTop: scaledGap(tailIsUser ? 16 : 12) }}>
-                      <PartialLine text={provisional} />
-                    </div>
-                  ) : null}
-
-                  {tailLive && liveTurn && (liveRunKey === null || liveTurn.action !== undefined) ? (
-                    // When a live WorkFold is already speaking above, don't duplicate
-                    // a second live timer/status line underneath (unless a retry action
-                    // needs its Cancel button).
-                    <div style={{ marginTop: scaledGap(tailIsUser && !streamingVisible && !provisional ? 16 : TURN_FOOTER_GAP) }}>
-                      <TurnFooter
-                        running
-                        startedAt={liveTurn.startedAt}
-                        currentStep={liveTurn.currentStep}
-                        stepShown={liveRunKey !== null && liveTurn.state === "running"}
-                        action={liveTurn.action}
-                        activityAt={liveTurn.activityAt}
-                      />
-                    </div>
-                  ) : null}
-                </>
-              )}
-              {/* After the rows, inside the transcript: the send scroll (chat/SendAnchor.tsx). */}
-              <SendAnchor
-                sentId={tailEchoId}
-              />
-            </TranscriptContent>
-            <StreamFollow store={store} />
-            <OpenReveal
-              rowsReady={!isOpening}
-              hasEarlier={historyCursor !== null || evictedTop !== null}
-              revealed={revealed}
-              onReveal={revealNow}
-            />
-            <ViewportBridge target={viewportRef} sessionPath={sessionPath} ready={!isOpening && messages.length > 0} />
-            <ReaderAway onChange={setReaderAway} />
-            <ThumbNav
-              controller={controller}
-              messageCount={messageCountForJump}
-              hidden={
-                isOpening ||
-                !revealed ||
-                messages.length === 0 ||
-                hasExtensionDialog ||
-                localAnswerOpen ||
-                paletteOpen ||
-                inputOpen ||
-                commandResult !== null ||
-                modelPickerOpen ||
-                transcriptViewerOpen ||
-                sessionSettingsOpen ||
-                activeCompactPicker !== null ||
-                slashOpen
-              }
-            />
-          </Conversation>
-        </TranscriptActionsContext.Provider>
-
-        {messageActions.sheet}
-
-        {/* pan-y: a sideways drag in the composer edits text, never pages. */}
-        <div className="shrink-0 touch-pan-y">
-          <Composer
-            draftActionsRef={composerDraftActions}
-            extensionDraft={extensionFeedback.editorDraft}
-            onConsumeExtensionDraft={(id) => { if (sessionPath) controller.consumeEditorDraft(sessionPath, id); }}
-            controller={controller}
-            pendingSends={pendingSends}
-            busy={agentWorking}
-            sendAllowed={sendAllowed}
-            stopAllowed={stopAllowed}
-            runAction={canDeliverQueue && !stopping ? {
-              kind: "deliverQueue",
-              onClick: () => void runNativeControl("deliverQueue"),
-              pending: runPending === runVisit,
-            } : canResume && !interruption ? {
-              kind: "continue",
-              onClick: () => void runNativeControl("continue"),
-              pending: runPending === runVisit,
-            } : undefined}
-            onStopAndFork={canStopAndFork ? requestStopAndFork : undefined}
-            commands={commands}
-            canQueue={canQueue}
-            canInterrupt={canInterrupt}
-            onOpenModelPicker={() => setModelPickerOpen(true)}
-            onModelChanged={() => void controller.reloadHistory()}
-            // A turn a kill cut off, a waiting question and extension notices sit
-            // on the composer, where the eye already is, and float with it.
-            above={<>
-              <NotificationNudge store={store} />
-              {edit ? (
-                <div role="status" data-testid="edit-chip" className="mx-3 mb-1 flex shrink-0 items-center gap-2 rounded-xl bg-surface-1 py-1 pl-4 pr-1 text-meta text-muted-foreground">
-                  <span className="min-w-0 flex-1 truncate">Editing message{edit.prompt.parts.some((part) => part.kind === "image") ? " · photos kept" : ""}</span>
-                  <button type="button" aria-label="Cancel edit" data-testid="edit-chip-cancel" onClick={() => { composerDraftActions.current?.cancelEdit(edit.sessionPath); setEdit(null); }} className="relative flex size-8 shrink-0 items-center justify-center rounded-full after:absolute after:-inset-1.5 after:content-[''] active:bg-surface-3">
-                    <XIcon aria-hidden className="size-4" />
-                  </button>
-                </div>
-              ) : null}
-              {interruption && !agentWorking ? (
-                <InterruptedBanner
-                  interruption={interruption}
-                  canSend={canContinueInterrupted}
-                  onContinue={continueInterrupted}
-                  onDismiss={dismissInterrupted}
-                />
-              ) : null}
-              <ChatInboxStrip controller={controller} sessionPath={sessionPath} />
-              <ActiveAgentsPill
-                store={store}
-                sessionPath={sessionPath}
-                onOpenAgents={openAgentsTab}
-                targetAgent={targetSubagent}
-                onSelectTargetAgent={setTargetSubagent}
-              />
-              {activeAgentCount === 0 && !agentWorking && backgroundWork && dismissedBackgroundWork !== `${sessionPath ?? ""}:${backgroundWork}` ? (
-                <div role="status" data-testid="background-work" data-state={backgroundWork} className="mx-3 mb-1 flex shrink-0 items-center gap-2 rounded-xl bg-surface-1 py-1 pl-4 pr-1 text-meta text-muted-foreground">
-                  <span className="min-w-0 flex-1 truncate">
-                    {backgroundWork === "pending"
-                      ? "Background work pending"
-                      : "Background work unconfirmed"}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Dismiss"
-                    data-testid="background-work-dismiss"
-                    onClick={() => setDismissedBackgroundWork(`${sessionPath ?? ""}:${backgroundWork}`)}
-                    className="relative flex size-8 shrink-0 items-center justify-center rounded-full after:absolute after:-inset-1.5 after:content-[''] active:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <XIcon aria-hidden className="size-4" />
-                  </button>
-                </div>
-              ) : null}
-              {elsewhereAsk && elsewhereAskKey && dismissedElsewhereAsk !== elsewhereAskKey && !summary?.sessionState?.pendingApproval ? (
-                <div
-                  role="status"
-                  data-testid="elsewhere-needs-you-pill"
-                  className="mx-3 mb-1 flex min-h-11 shrink-0 items-center gap-2 rounded-xl border border-hairline bg-surface-2 py-1 pl-3.5 pr-1 text-meta text-foreground shadow-[var(--shadow-card)]"
-                >
-                  <StatusDot tone="warning" size={8} />
-                  <span className="min-w-0 flex-1 truncate">
-                    <span className="font-medium text-warning">Needs you</span> · {sessionTitle(elsewhereAsk)}
-                  </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    data-testid="elsewhere-answer-open"
-                    onClick={() => setElsewhereAnswerPath(elsewhereAsk.path)}
-                  >
-                    Answer
-                  </Button>
-                  <button
-                    type="button"
-                    aria-label="Dismiss"
-                    onClick={() => setDismissedElsewhereAsk(elsewhereAskKey)}
-                    className="relative flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground after:absolute after:-inset-1.5 after:content-[''] active:bg-surface-3"
-                  >
-                    <XIcon aria-hidden className="size-4" />
-                  </button>
-                </div>
-              ) : null}
-              {summary?.sessionState?.pendingApproval ? (
-                <div
-                  role="status"
-                  data-testid="pending-approval-banner"
-                  className="mx-3 mb-1 flex min-h-11 shrink-0 items-center gap-2 rounded-xl border border-hairline bg-warning-tint px-4 py-1.5 text-meta text-warning"
-                >
-                  <span className="min-w-0 flex-1">
-                    Waiting for approval: <strong className="font-semibold">{summary.sessionState.pendingApproval.toolName}</strong>. Approve on your computer.
-                  </span>
-                  {agentWorking ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      disabled={stopping}
-                      onClick={() => void stopTurn().catch(() => undefined)}
-                    >
-                      {stopping ? "Stopping…" : "Stop"}
-                    </Button>
-                  ) : null}
-                </div>
-              ) : null}
-              <TrackStrip
-                sessionPath={sessionPath}
-                question={
-                  hasExtensionDialog || laptopAsk
-                    ? {
-                      onOpen: () => {
-                        if (!hasExtensionDialog) setAnswerOpen(true);
-                        else window.dispatchEvent(new CustomEvent("extension-dialog:show"));
-                      },
-                    }
-                    : null
-                }
-                compact={
-                  compaction.phase || compactOffer ? (
-                    <CompactPill
-                      phase={compaction.phase}
-                      offer={compactOffer}
-                      onCompact={() => openCompact()}
-                      onDismissOutcome={compaction.dismissOutcome}
+                  {interruption && showInterruption ? (
+                    <InterruptedBanner
+                      interruption={interruption}
+                      canSend={canContinueInterrupted}
+                      onContinue={continueInterrupted}
+                      onDismiss={dismissInterrupted}
                     />
-                  ) : null
-                }
-              />
-
-              <ExtensionFeedback
-                feedback={
-                  // Hooks like `rsm-session-hygiene` call `ctx.ui.notify(text)` AND
-                  // return `{ message: { customType, content: text, display: true } }`
-                  // in the same event; drop any floating notice already recorded in the
-                  // transcript so the reader never gets the same hook note twice.
-                  extensionFeedback.notices.some((n) => messages.some((m) => m.customType !== undefined && m.text.trim() === n.message.trim()))
-                    ? {
-                      ...extensionFeedback,
-                      notices: extensionFeedback.notices.filter(
-                        (n) => !messages.some((m) => m.customType !== undefined && m.text.trim() === n.message.trim()),
-                      ),
+                  ) : null}
+                  <OpenInbox controller={controller} sessionPath={sessionPath} atLatest={!isOpening && !readerAway && !bottomDropped} />
+                  {showAgents ? <ActiveAgentsPill
+                    key={`agents:${sessionPath}`}
+                    store={store}
+                    sessionPath={sessionPath}
+                    onOpenAgents={openAgentsTab}
+                    onSelectTargetAgent={runOwner === "bridge" ? selectTarget : undefined}
+                  /> : null}
+                  {showBackground ? (
+                    <div role="status" data-testid="background-work" data-state={backgroundWork} className="flex min-h-11 shrink-0 items-center gap-2 pl-4 pr-2 text-meta text-muted-foreground">
+                      <span className="min-w-0 flex-1 truncate">
+                        {backgroundWork === "pending"
+                          ? "Background work pending"
+                          : "Background work unconfirmed"}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Dismiss"
+                        data-testid="background-work-dismiss"
+                        onClick={() => setDismissedBackgroundWork(`${sessionPath ?? ""}:${backgroundWork}`)}
+                        className="flex size-11 shrink-0 items-center justify-center rounded-lg active:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <XIcon aria-hidden className="size-4" />
+                      </button>
+                    </div>
+                  ) : null}
+                  {showElsewhereAsk ? (
+                    <div
+                      role="status"
+                      data-testid="elsewhere-needs-you-pill"
+                      className="flex min-h-11 shrink-0 items-center gap-1.5 pl-4 pr-2 text-meta text-foreground"
+                    >
+                      <StatusDot tone="warning" size={8} />
+                      <span className="min-w-0 flex-1 truncate">
+                        <span className="font-medium text-warning">Needs you</span> · {sessionTitle(elsewhereAsk)}
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="min-h-11 px-2 text-meta text-primary-text"
+                        data-testid="elsewhere-answer-open"
+                        onClick={() => setAnswerKey(elsewhereAskKey)}
+                      >
+                        Answer
+                      </Button>
+                      <button
+                        type="button"
+                        aria-label="Dismiss"
+                        onClick={() => setDismissedAsks(previous => [...previous.slice(-31), elsewhereAskKey])}
+                        className="flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground active:bg-surface-3"
+                      >
+                        <XIcon aria-hidden className="size-4" />
+                      </button>
+                    </div>
+                  ) : null}
+                  {summary?.sessionState?.pendingApproval && !hasExtensionDialog && !laptopAsk ? (
+                    <div
+                      role="status"
+                      data-testid="pending-approval-banner"
+                      className="flex min-h-11 shrink-0 items-center gap-2 px-4 py-1.5 text-meta text-warning"
+                    >
+                      <span className="min-w-0 flex-1">
+                        Waiting for approval: <strong className="font-semibold">{summary.sessionState.pendingApproval.toolName}</strong>. Approve on your computer.
+                      </span>
+                      {agentWorking ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          disabled={stopping}
+                          onClick={() => void stopTurn().catch(() => undefined)}
+                        >
+                          {stopping ? "Stopping…" : "Stop"}
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <TrackStrip
+                    sessionPath={sessionPath}
+                    question={
+                      hasExtensionDialog || laptopAsk
+                        ? {
+                          prompt: extensionQuestion ?? filePendingAsk?.question,
+                          onOpen: () => {
+                            if (!hasExtensionDialog) setAnswerOpen(true);
+                            else window.dispatchEvent(new CustomEvent("extension-dialog:show"));
+                          },
+                        }
+                        : null
                     }
-                    : extensionFeedback
-                }
-                placement="aboveEditor"
-                onDismissNotice={(id) => store.getState().setExtensionFeedback((s) => dismissExtensionNotice(s, id))}
-                onDismissAllNotices={() => store.getState().setExtensionFeedback(dismissAllExtensionNotices)}
-                onDismissStatus={(key) => store.getState().setExtensionFeedback((s) => dismissExtensionStatus(s, key))}
-                onDismissWidget={(key) => store.getState().setExtensionFeedback((s) => dismissExtensionWidget(s, key))}
-                onExpireInfoNotices={() => store.getState().setExtensionFeedback((s) => expireExtensionNotices(s))}
+                    compact={
+                      compaction.phase && !localDecision && !showInterruption && !showAgents ? (
+                        <CompactPill
+                          phase={compaction.phase}
+                          offer={null}
+                          onCompact={() => openCompact()}
+                          onDismissOutcome={compaction.dismissOutcome}
+                        />
+                      ) : null
+                    }
+                  />
+
+                  {feedbackReader}
+                </>}
+                menuActions={<ChatFeedback menu store={store} messages={messages} reader={extensionReader} />}
+                onPrewarm={() => void controller.prewarm()}
+                // Forward the composer's tap-time session: the POST/abort must hit the
+                // conversation the user was looking at, not whatever is active when the
+                // async body runs (identical titles hide a mid-flight switch).
+                onSend={sendFromComposer}
+                onStop={runStop}
+                sessionPath={sessionPath}
+                onRunCommand={handleRunCommand}
+                onOpenPicker={handleOpenPicker}
+                sendMode={sendMode}
+                stopping={stopping || (agentWorking && runPending === runVisit)}
+                sendBlockedReason={sendBlockedMessage}
+                onSendModeChange={(mode) => store.getState().setSendMode(mode)}
+                onSlashOpenChange={setSlashOpen}
               />
-            </>}
-            below={
-              <ExtensionFeedback
-                feedback={extensionFeedback}
-                placement="belowEditor"
-                onDismissWidget={(key) => store.getState().setExtensionFeedback((s) => dismissExtensionWidget(s, key))}
-              />
-            }
-            store={store}
-            fallbackModel={typeof summary?.model === "string" ? summary.model : null}
-            contextPercent={contextPercent ?? (summary ? getCtxPercent(summary) : null)}
-            onOpenUsage={openUsage}
-            onPrewarm={() => void controller.prewarm()}
-            // Forward the composer's tap-time session: the POST/abort must hit the
-            // conversation the user was looking at, not whatever is active when the
-            // async body runs (identical titles hide a mid-flight switch).
-            onSend={sendFromComposer}
-            onStop={runStop}
-            sessionPath={sessionPath}
-            agent={
-              targetSubagent && sessionPath
-                ? {
-                  draftKey: `subagent:${sessionPath}:${targetSubagent.id}`,
-                  model: null,
-                  level: null,
-                  placeholder: `Steer @${targetSubagent.name}…`,
-                }
-                : undefined
-            }
-            onRunCommand={handleRunCommand}
-            onOpenPicker={handleOpenPicker}
-            sendMode={sendMode}
-            stopping={stopping || (agentWorking && runPending === runVisit)}
-            sendBlockedReason={sendBlockedMessage}
-            onSendModeChange={(mode) => store.getState().setSendMode(mode)}
-            onSlashOpenChange={setSlashOpen}
+            )}
+          </div>
+          {/* belowEditor widgets live inside Composer's `below` slot so `--composer-height` measures them and they never float beneath the composer card. */}
+        </SessionPager>
+      </ChatOpening>
+      {bottomBar}
+      {isDirector ? (
+        <>
+          <DirectorProfileSheet
+            open={directorProfileOpen}
+            onOpenChange={setDirectorProfileOpen}
+            modelLabel={headerModelLabel}
+            onOpenModelPicker={() => {
+              if (!sessionPath && director) {
+                void director
+                  .ensureSession()
+                  .then((path) => controller.openSession(path))
+                  .then(() => setModelPickerOpen(true))
+                  .catch((err) => showErrorToast(err));
+                return;
+              }
+              setModelPickerOpen(true);
+            }}
           />
-        </div>
-        {/* belowEditor widgets live inside Composer's `below` slot so `--composer-height` measures them and they never float beneath the composer card. */}
-      </SessionPager>
+          <DirectorFleetSheet
+            open={directorFleetOpen}
+            onOpenChange={setDirectorFleetOpen}
+            onMentionChat={handleDirectorMentionChat}
+          />
+        </>
+      ) : null}
 
       <ConfirmSheet
         open={forkConfirm?.visit === runVisit && forkConfirm.current()}
@@ -3137,7 +3379,7 @@ export const ChatScreen = memo(function ChatScreen({
           sessionPath={sessionPath}
         />
       </LazyMount>
-      <ExtensionDialogSheet controller={controller} onPendingChange={setHasExtensionDialog} />
+      <ExtensionDialogSheet controller={controller} onPendingChange={setExtensionQuestion} />
       <LazyMount open={inputOpen} onClose={() => setInputOpen(false)}>
         <LazyCommandInputSheet
           open={inputOpen}
@@ -3163,16 +3405,16 @@ export const ChatScreen = memo(function ChatScreen({
         />
       </LazyMount>
       <LazyMount open={previewOpen} onClose={() => setPreviewOpen(false)}>
-        <LazyLocalPreviewSheet open={previewOpen} onOpenChange={setPreviewOpen} />
+        <LazyPagePreviewSheet open={previewOpen} onOpenChange={setPreviewOpen} />
       </LazyMount>
       <LazyMount open={modelPickerOpen} onClose={() => setModelPickerOpen(false)}>
-        <LazyModelPicker
+        <ModelPicker
           sessionModelHint={pickerModelHint}
           onStateChanged={store.getState().setSessionModel}
           open={modelPickerOpen}
           onOpenChange={(open) => {
             // Dismissing the picker abandons a pending "try with another model".
-            if (!open) redoAfterModel.current = false;
+            if (!open) redoAfterModel.current = null;
             setModelPickerOpen(open);
           }}
           sessionPath={sessionPath}
@@ -3180,12 +3422,13 @@ export const ChatScreen = memo(function ChatScreen({
             typeof summary?.model === "string" ? summary.model : null
           }
           onChanged={() => {
-            if (!redoAfterModel.current) {
+            if (!redoAfterModel.current || redoAfterModel.current !== redoPlan?.entryId) {
+              redoAfterModel.current = null;
               void controller.reloadHistory();
               return;
             }
             // The redo reloads the branch itself, so it replaces the plain reload.
-            redoAfterModel.current = false;
+            redoAfterModel.current = null;
             setModelPickerOpen(false);
             void tryAgain();
           }}
@@ -3203,28 +3446,14 @@ export const ChatScreen = memo(function ChatScreen({
           }}
         />
       </LazyMount>
-      <LazyMount open={sessionSettingsOpen} onClose={() => setSessionSettingsOpen(false)}>
-        <LazySessionSettingsSheet
-          onStateChanged={store.getState().setSessionModel}
-          sessionModelHint={sessionModel}
-          onOpenChange={setSessionSettingsOpen}
-          open={sessionSettingsOpen}
-          sessionPath={sessionPath}
-          project={summary ? projectLabel(summary) : null}
-          cwd={cwd ?? undefined}
-          initialPage={settingsPage}
-          compactionEvidence={compactionEvidence}
-          planMode={planOn}
-          onSetPlanMode={setPlanMode}
-          onOpenModelPicker={() => {
-            setSessionSettingsOpen(false);
-            setModelPickerOpen(true);
-          }}
-        />
-      </LazyMount>
       <LazyMount open={commandResult !== null} onClose={() => setCommandResult(null)}>
         <LazyCommandResultSheet
           result={commandResult}
+          contextFallback={commandResult?.command === "/usage" && headerContextPercent != null ? {
+            percent: headerContextPercent,
+            used: headerContextTokens,
+            window: headerContextWindow,
+          } : undefined}
           onOpenChange={(v) => {
             if (!v) setCommandResult(null);
           }}
@@ -3232,21 +3461,22 @@ export const ChatScreen = memo(function ChatScreen({
           onRetryLimits={commandResult?.command === "/usage" ? () => void showUsageResult(commandResult) : undefined}
         />
       </LazyMount>
-      <LazyMount open={answerSheetOpen} onClose={() => { setAnswerOpen(false); setElsewhereAnswerPath(null); }}>
+      <LazyMount open={answerSheetOpen} onClose={() => { setAnswerOpen(false); setAnswerKey(null); }}>
         <LazyAnswerSheet
+          key={answerKey ?? laptopAskKey}
           session={elsewhereAnswerPath !== null ? elsewhereAnswerSession : summary}
           open={answerSheetOpen}
           onOpenChange={(open) => {
             if (!open) {
               setAnswerOpen(false);
-              setElsewhereAnswerPath(null);
+              setAnswerKey(null);
             }
           }}
           onSent={refreshQuestions}
           onOpenSession={() => {
             const targetPath = elsewhereAnswerPath;
             setAnswerOpen(false);
-            setElsewhereAnswerPath(null);
+            setAnswerKey(null);
             if (targetPath) {
               void controller.openSession(targetPath);
             } else {

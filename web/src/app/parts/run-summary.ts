@@ -15,12 +15,6 @@ export interface RunPhoto {
   inline: boolean;
 }
 
-/** Whether the reply names the file a screenshot was read from. */
-function namedIn(reply: string, path: string): boolean {
-  if (!reply || !path) return false;
-  const base = path.split(/[/\\]/).at(-1) ?? "";
-  return reply.includes(path) || (base.includes(".") && reply.includes(base));
-}
 
 type ToolUiPart = Extract<UiPart, { kind: "tool" }>;
 export type RunKind = "read" | "commands" | "edited" | "searched" | "web" | "delegated" | "planned" | "used" | "steps";
@@ -127,10 +121,10 @@ interface Tally {
  * the failure the turn ended on (`finalFailureId`), and only that is red. A
  * live run has not ended, so nothing in it is final yet.
  *
- * Photos: only the newest tool screenshot stays in the chat flow, with any
- * the `reply` names by file and any image the agent posted itself. A phone
- * run stacked 19 full-width screenshots (14,000 px) above its reply; the rest
- * now sit with their steps.
+ * Photos: every picture the run looked at, as Tern shows them: 80 px boxes
+ * over the run's head (WorkFold caps the strip and counts the rest). A phone
+ * run once stacked 19 full-width screenshots (14,000 px) above its reply, so
+ * they stay thumbnails; a tap opens the full picture.
  */
 export function summarizeRun(messages: readonly UiMessage[], { continued = false, live = false, reply = "" }: { continued?: boolean; live?: boolean; reply?: string } = {}): {
   /** Past tense with counts: "Read 3 files, ran 5 commands"; a lone named call is spelled out ("Ran git status"). */
@@ -155,11 +149,9 @@ export function summarizeRun(messages: readonly UiMessage[], { continued = false
   let plan: UiTodoPhase[] | null = null;
   const photos: RunPhoto[] = [];
   const seenPhotos = new Set<string>();
-  let newestToolPhoto = -1;
   const addPhoto = (photo: RunPhoto, deduplicate = true): void => {
     if (deduplicate && photo.src && seenPhotos.has(photo.src)) return;
     if (deduplicate && photo.src) seenPhotos.add(photo.src);
-    if (photo.callId !== null) newestToolPhoto = photos.length;
     photos.push(photo);
   };
   for (const message of messages) {
@@ -183,16 +175,14 @@ export function summarizeRun(messages: readonly UiMessage[], { continued = false
       const name = kind === "steps" || kind === "planned" || kind === "delegated" ? "" : finishedName(part, kind);
       if (name && !tally.names.includes(name)) tally.names.push(name);
       const generated = shortName(part.name) === "generate_image";
-      const named = generated || ((part.images?.length ?? 0) > 0 && namedIn(reply, filePath(part)));
+      // Tern puts every picture a run looked at over the run's head, small: an agent that takes
+      // screenshots (Freehand's bash `images`) looks at a dozen, and only the newest was showing.
       for (let imageIndex = 0; imageIndex < (part.images?.length ?? 0); imageIndex++) {
         const image = part.images![imageIndex]!;
-        addPhoto({ key: `${part.callId}:${imageIndex}`, ...image, caption, callId: part.callId, inline: named }, !generated);
+        addPhoto({ key: `${part.callId}:${imageIndex}`, ...image, caption: image.caption ?? caption, callId: part.callId, inline: true }, !generated);
       }
     }
   }
-  // Every image of the newest screenshot's call, not just its last one.
-  const newestCall = newestToolPhoto >= 0 ? photos[newestToolPhoto]!.callId : null;
-  for (const photo of photos) if (newestCall !== null && photo.callId === newestCall) photo.inline = true;
   const labels: string[] = [];
   let first: RunKind | null = null;
   for (const kind of KIND_ORDER) {

@@ -27,8 +27,26 @@ function stripPidAndCmdline(s: string): string {
 }
 
 // Daemon replies often surface as the raw response body, sometimes behind a
-// status prefix (`503: {"ok":false,"error":"index unavailable"}`). Pull the
-// human field out so no JSON ever reaches the screen.
+// status prefix (`503: {"ok":false,"error":"index unavailable"}`), and model
+// providers wrap their message one level deeper (`{"type":"error","error":{"message":"..."}}`).
+// Pull the human field out so no JSON ever reaches the screen.
+function extractJsonMessage(value: unknown, depth = 0): string {
+  if (depth > 3 || value === null || typeof value !== "object") return "";
+  const r = value as Record<string, unknown>;
+  for (const key of ["message", "error", "detail", "reason"]) {
+    const v = r[key];
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  for (const key of ["error", "detail", "reason", "message"]) {
+    const v = r[key];
+    if (v !== null && typeof v === "object") {
+      const nested = extractJsonMessage(v, depth + 1);
+      if (nested) return nested;
+    }
+  }
+  return "";
+}
+
 function unwrapJsonBody(raw: string): string {
   const start = raw.indexOf("{");
   const end = raw.lastIndexOf("}");
@@ -36,13 +54,8 @@ function unwrapJsonBody(raw: string): string {
   try {
     const body = JSON.parse(raw.slice(start, end + 1)) as unknown;
     if (body !== null && typeof body === "object") {
-      const r = body as Record<string, unknown>;
-      for (const key of ["error", "message", "detail", "reason"]) {
-        const v = r[key];
-        if (typeof v === "string" && v.trim()) return v.trim();
-      }
       // No human field: the caller falls back to the generic sentence.
-      return "";
+      return extractJsonMessage(body);
     }
   } catch {
     // Not JSON after all; fall through with the original text.
@@ -275,6 +288,10 @@ export function humanizeDaemonError(e: unknown): string {
   const status = statusOf(e);
   if (status !== null && status >= 500) return byStatus(status) ?? GENERIC;
 
+  // A provider HTML error page (`502 <html>...`) must never reach the screen verbatim.
+  if (status === null && /^\s*(?:\d{3}\s+)?<(?:!doctype|html|head|body)\b/i.test(original)) {
+    return sentence(providerErrorSummary(original));
+  }
   // Any other snake_case prefix — strip code, keep human remainder
   let text = raw;
   const snake = raw.match(/^([a-z][a-z0-9_]*):\s*([\s\S]*)$/);
@@ -285,7 +302,13 @@ export function humanizeDaemonError(e: unknown): string {
     text = stripPidAndCmdline(raw);
     if (/session file is held open/i.test(text)) return NO_REASON_OWNED;
   }
-  if (!text || looksRaw(text)) return byStatus(statusOf(e)) ?? GENERIC;
+  if (!text || looksRaw(text)) {
+    if (status === null && looksLikeProviderBody(original)) {
+      const summary = providerErrorSummary(original).trim();
+      if (summary && !looksRaw(summary)) return sentence(summary);
+    }
+    return byStatus(statusOf(e)) ?? GENERIC;
+  }
   return sentence(text);
 }
 

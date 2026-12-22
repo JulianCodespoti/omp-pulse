@@ -2,7 +2,6 @@ import {
   ArrowLeftIcon,
   ArrowUpIcon,
   CheckIcon,
-  ChevronDownIcon,
   ChevronRightIcon,
   FolderGit2Icon,
   FolderIcon,
@@ -21,6 +20,7 @@ import { haptic } from "../../platform/haptic";
 import { projectName, recentProjects, type RecentProject } from "../../domain/recent-projects";
 import type { OmpSessionSummary } from "../../domain/protocol";
 import { insertSkill } from "../../domain/skill-insertion";
+import { leadsWithCommand, slashCommandName } from "../../domain/composer-route";
 import type { BrowseResult } from "../../runtime/api-types";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { DaemonApi, startSession, StartSessionError } from "../../runtime/rpc-client";
@@ -32,16 +32,21 @@ import { buildComposerCommands, normalizeRawCommands, type OmpCommand } from "..
 import type { CommandSelection } from "../commands/palette";
 import { AttachmentStrip } from "../composer/AttachmentStrip";
 import { COMPOSER_CARD_CLASS } from "../composer/composer-card";
+import { useDeviceContext } from "../composer/DeviceContext";
+import { withDeviceContext } from "../../platform/device-context";
 import { ComposerPlusMenu } from "../composer/ComposerPlusMenu";
 import { DictationBar } from "../composer/DictationBar";
 import { HistorySheet } from "../composer/HistorySheet";
 import { recordPromptHistory } from "../composer/prompt-history-store";
 import { SkillPicker } from "../composer/SkillPicker";
+import { voiceReviewReason } from "../../domain/composer-route";
+import { dictatedText } from "../../domain/voice-intent";
+import { saveVoiceRecovery, VoiceRecovery } from "../composer/VoiceRecovery";
 import { getDraftNamespace, restoredDraftText } from "../composer/use-draft";
 import { VoiceButton } from "../composer/VoiceButton";
 import { useDictation } from "../composer/use-dictation";
 import { intakeFiles, MAX_IMAGES } from "../composer/image-intake";
-import { activeTime, relativeTime, sessionTitle, shortModel } from "../session-format";
+import { activeTime, relativeTime, sessionTitle } from "../session-format";
 import { sessionStatus } from "../session-status";
 import { useStoreValue } from "../store-hooks";
 import { Chip } from "../ui/Chip";
@@ -58,7 +63,8 @@ import { openSwitcher } from "../nav/panels";
 import { NeedsYouDot } from "./NeedsYouDot";
 import { BottomSheet, SheetSearch } from "../ui/Sheet";
 import { ModelPicker, modelKey, rememberRecentModel, useModelCatalogue } from "./ModelPicker";
-import { levelAfterModelSwitch, modelChipLabel, thinkingButtonLabel } from "./thinking-levels";
+import { HeaderModelButton } from "../composer/ComposerChips";
+import { levelAfterModelSwitch } from "./thinking-levels";
 
 /** The folder the browser last showed (and the one last chosen from it). */
 const DIRP_LAST_KEY = "omp-dirp-last";
@@ -405,7 +411,7 @@ export function ProjectSheet({
 const DRAFT_COMMAND_LIVE = { agentWorking: false };
 const NO_COMMANDS: OmpCommand[] = [];
 const OMIT_DRAFT_PICKERS: readonly OmpCommand["picker"][] = ["agents", "export", "new-session", "timeline"];
-const TRANSCRIPT_COMMANDS = ["compact", "snapcompact", "shake", "branch", "fork"];
+const TRANSCRIPT_COMMANDS = ["compact", "snapcompact", "shake", "branch", "fork", "next"];
 
 type DraftPicker = "commands" | "skills";
 type DraftCatalogue = { cwd: string; commands: OmpCommand[] } | { cwd: string; error: unknown };
@@ -476,7 +482,7 @@ export function NewSessionScreen({
   const lastStart = useRef<{ empty: boolean; selection?: CommandSelection }>({ empty: false });
 
   const mounted = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; generation.current++; };
   }, []);
@@ -485,6 +491,7 @@ export function NewSessionScreen({
   // else home (a fresh install, where starting there is what "new session"
   // always did).
   const project = chosenProject ?? projects[0]?.cwd ?? home;
+  const device = useDeviceContext(draft.namespace, project, text, sending || transferredSessionPath !== null);
   const needHome = project === null;
   useEffect(() => {
     if (project !== null && draft.getSnapshot().value.project === null) draft.update({ project });
@@ -584,34 +591,30 @@ export function NewSessionScreen({
     choiceTouched.current = true;
   }, [catalogue]);
 
-  const voiceSend = useRef(false);
-  const startRef = useRef<(empty: boolean, transcript?: string) => Promise<void>>(async () => { });
+  const [worktree, setWorktree] = useState(false);
+  const [voiceReview, setVoiceReview] = useState<string | null>(null);
   const dictation = useDictation({
-    onTranscribed: (words) => {
-      // A finished recording can outlive this screen, but must never create
-      // a session after Back or append to a later new-session draft.
-      if (!mounted.current) return;
-      const draft = textRef.current;
-      const next = draft + (draft && !/\s$/.test(draft) ? " " : "") + words;
-      textRef.current = next;
-      setText(next);
-      const send = voiceSend.current;
-      voiceSend.current = false;
-      if (send) void startRef.current(false, next);
-      else inputRef.current?.focus();
+    scope: NEW_SESSION_DRAFT_PATH,
+    readPrefix: () => draft.getSnapshot().value.text,
+    onTranscribed: (words, _scope, quality, prefix) => {
+      if (draft.namespace !== getDraftNamespace()) return;
+      const original = draft.getSnapshot().value;
+      const message = dictatedText(prefix ?? original.text, words);
+      if (original.transferredSessionPath || (prefix !== undefined && original.text !== prefix)) {
+        saveVoiceRecovery(NEW_SESSION_DRAFT_PATH, draft.namespace, message);
+        return;
+      }
+      textRef.current = message;
+      setText(message);
+      if (mounted.current) setVoiceReview(voiceReviewReason(message, quality));
     },
-    onError: () => { voiceSend.current = false; },
   });
   const dictating = dictation.status === "requesting" || dictation.status === "recording" || dictation.status === "transcribing";
-  const stopDictation = (send: boolean) => {
-    voiceSend.current = send;
-    dictation.stop();
-  };
-  const cancelDictation = () => {
-    voiceSend.current = false;
-    dictation.cancel();
-  };
-  const [worktree, setWorktree] = useState(false);
+  const interim = dictation.interimText ?? "";
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (input && interim && document.activeElement !== input) input.scrollTop = input.scrollHeight;
+  }, [interim]);
   const [dismissedDictationError, setDismissedDictationError] = useState<string | null>(null);
   useEffect(() => {
     if (dictating) setDismissedDictationError(null);
@@ -622,10 +625,11 @@ export function NewSessionScreen({
     (dictation.status === "idle" && dictation.canRetry ? "Transcription cancelled." : null);
 
   const prompt = text.trim();
-  const canSend = project !== null && attachmentState.restored && !sending && !transferredSessionPath && !dictating && !intakePending && (prompt.length > 0 || images.length > 0);
+  const needsConversation = slashCommandName(prompt) === "next";
+  const canSend = project !== null && attachmentState.restored && !sending && !transferredSessionPath && !dictating && !intakePending && !needsConversation && !device.conflict && (prompt.length > 0 || images.length > 0);
 
-  const start = async (empty: boolean, transcript?: string, selection?: CommandSelection) => {
-    if (project === null || !attachmentState.restored || pending.current || intakePending || (dictating && transcript === undefined)) return;
+  const start = async (empty: boolean, selection?: CommandSelection) => {
+    if (project === null || !attachmentState.restored || pending.current || intakePending || dictating) return;
     const current = ++generation.current;
     const isCurrent = () => current === generation.current && mounted.current && draft.namespace === getDraftNamespace();
     const submitted = draft.getSnapshot().value;
@@ -645,9 +649,11 @@ export function NewSessionScreen({
       } finally { pending.current = false; }
       return;
     }
+    if (!empty && slashCommandName(textRef.current) === "next") return;
+    if (!empty && device.snapshot && (leadsWithCommand(textRef.current) || draft.namespace !== getDraftNamespace())) return;
     const lease = attachments.beginSend(() => draft.clearConsumed(submitted.revision));
     if (!lease) return;
-    const message = empty ? "" : (transcript ?? textRef.current).trim();
+    const message = empty ? "" : textRef.current.trim();
     pending.current = true;
     lastStart.current = selection ? { empty, selection } : { empty };
     setError(null);
@@ -661,6 +667,7 @@ export function NewSessionScreen({
           draft.update({ createdSessionPath: null });
         }
       } else {
+        if (!empty) device.clear();
         draft.markTransferred(submitted.revision, path);
         const committed = lease.commit();
         // commit's lifetime promise survives failed cleanup. Await this attempt
@@ -680,7 +687,7 @@ export function NewSessionScreen({
         sessionPath: submitted.createdSessionPath ?? undefined,
         model: selected ? { provider: selected.model.provider, id: selected.model.id, speed } : undefined,
         thinkingLevel: selected?.thinkingLevel || undefined,
-        prompt: message,
+        prompt: empty || selection ? "" : withDeviceContext(message, device.snapshot),
         attachments: (empty ? [] : lease.images).map(({ data, mimeType }) => ({ data, mimeType })),
       });
       if (result.receipt && draft.namespace === getDraftNamespace()) recordPromptHistory(message, draft.namespace);
@@ -708,12 +715,11 @@ export function NewSessionScreen({
       pending.current = false;
     }
   };
-  startRef.current = start;
 
   const selectCommand = (command: OmpCommand, subcommand?: string) => {
     if (command.picker === "model") setModelOpen(true);
     else if (command.picker === "recent") openSwitcher();
-    else void start(true, undefined, { command, subcommand });
+    else void start(true, { command, subcommand });
   };
   const catalogueNotice = !catalogueOpen ? undefined : project === null ? (
     <Notice testId="draft-command-project" tone="warning" action={{ label: "Choose project", onClick: () => { setPicker(null); setProjectOpen(true); } }}>
@@ -740,7 +746,7 @@ export function NewSessionScreen({
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter is a newline on a phone keyboard; Ctrl/Cmd+Enter sends.
-    if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && canSend) {
+    if (!event.nativeEvent.isComposing && event.key === "Enter" && (event.ctrlKey || event.metaKey) && canSend) {
       event.preventDefault();
       void start(false);
     }
@@ -761,21 +767,14 @@ export function NewSessionScreen({
   }, [sessions]);
 
   const projectLabel = project !== null ? baseName(project) : "Choose project";
-  const modelName = choice ? shortModel(choice.model.name || choice.model.id) : "";
-  const modelEffort = choice?.thinkingLevel && choice.thinkingLevel !== "inherit" ? thinkingButtonLabel(choice.thinkingLevel) : "";
-  const modelLabel = choice ? modelChipLabel(choice.model.name || choice.model.id, choice.thinkingLevel) : "Default";
-
   return (
     <div data-testid="new-session-screen" className="flex h-full min-h-0 flex-col bg-background">
-      {/* The chat header's floating chrome: only the round ≡. The project sits
-          in the composer beside the model: both are "where this message goes",
-          and a pill at the top read as a title, not a control. */}
       <header className="box-content flex h-14 shrink-0 items-center gap-2 px-3 pt-[env(safe-area-inset-top)]">
         <Button
           aria-label="Open sessions"
           aria-describedby={needsYouHint}
           data-testid="new-session-menu"
-          className="relative size-11 shrink-0 rounded-full glass-pill text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] motion-reduce:transition-none"
+          className="relative size-11 shrink-0 rounded-full text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.94] motion-reduce:transition-none"
           onClick={openSwitcher}
           size="icon"
           type="button"
@@ -784,12 +783,21 @@ export function NewSessionScreen({
           <MenuIcon className="size-[22px]" strokeWidth={1.9} aria-hidden />
           <NeedsYouDot controller={controller} currentPath={null} hintId={needsYouHint} />
         </Button>
+        <div className="flex min-w-0 flex-1 justify-center">
+          <HeaderModelButton
+            draft
+            model={choice ? choice.model.name || choice.model.id : "Default"}
+            level={choice?.thinkingLevel}
+            disabled={sending || transferredSessionPath !== null}
+            onOpen={() => setModelOpen(true)}
+          />
+        </div>
         <Button
           variant="ghost"
           size="sm"
           data-testid="new-session-start-empty"
           aria-label="Start without a message"
-          className="ml-auto h-11 rounded-full glass-pill px-3.5 text-meta font-medium text-foreground transition-transform duration-[var(--dur-fast)] active:scale-[0.96] motion-reduce:transition-none"
+          className="h-11 shrink-0 rounded-lg px-2 text-meta font-medium text-primary-text transition-transform duration-[var(--dur-fast)] active:scale-[0.96] motion-reduce:transition-none"
           disabled={project === null || !attachmentState.restored || sending || transferredSessionPath !== null || dictating || intakePending}
           onClick={() => void start(true)}
         >
@@ -797,7 +805,7 @@ export function NewSessionScreen({
         </Button>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-5 overflow-y-auto px-6 text-center">
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-5 overflow-y-auto px-6 text-center">
         {/* In the scrolling part, not above the card: a cold start with the
             computer unreachable said nothing, and a banner beside the composer
             would move it (and the keyboard layout) when the link drops. */}
@@ -827,7 +835,7 @@ export function NewSessionScreen({
         ) : null}
         {/* Typing replaces the starting points, as in ChatGPT; a chip never
             has to merge with a draft. When live agents are running, keep focus on them. */}
-        {prompt === "" && images.length === 0 && (liveFleet.length === 0 || continueChat) ? (
+        {!dictating && prompt === "" && images.length === 0 && (liveFleet.length === 0 || continueChat) ? (
           <div className="flex flex-wrap justify-center gap-2" role="group" aria-label="Suggestions">
             {continueChat ? (
               <button
@@ -861,16 +869,21 @@ export function NewSessionScreen({
 
       {/* Notices float above the card instead of joining the flow, so an error
           never shoves the centred hint up the screen. */}
-      <div className="relative shrink-0 px-3 pb-[calc(env(safe-area-inset-bottom)+0.5rem)] pt-1">
-        {error || attachError || draftState.error || transferredSessionPath || dictationNotice ? (
+      <div className="composer-dock relative shrink-0 px-3 pt-1">
+        {!dictating && !sending && !transferredSessionPath ? (
+          <VoiceRecovery path={NEW_SESSION_DRAFT_PATH} namespace={draft.namespace} reason={voiceReview} onDismiss={() => setVoiceReview(null)}
+            onInsert={words => setText(restoredDraftText(words, draft.getSnapshot().value.text))} />
+        ) : null}
+        {needsConversation || error || attachError || draftState.error || transferredSessionPath || dictationNotice ? (
           // Opaque page fill behind the tinted notices: the hint may sit under them.
           <div className="absolute inset-x-3 bottom-full z-raised space-y-2 bg-background pb-2">
+            {needsConversation ? <Notice tone="warning">Open a conversation to ask /next.</Notice> : null}
             {error ? (
               <Notice
                 tone="danger"
                 title={createdSessionPath ? "Couldn’t finish starting the session." : "Couldn’t start the session."}
                 testId="new-session-error"
-                action={errorRecoveryAction(error, () => setModelOpen(true)) ?? { label: "Try again", onClick: () => void start(lastStart.current.empty, undefined, lastStart.current.selection) }}
+                action={errorRecoveryAction(error, () => setModelOpen(true)) ?? { label: "Try again", onClick: () => void start(lastStart.current.empty, lastStart.current.selection) }}
                 onDismiss={() => setError(null)}
               >
                 {humanizeDaemonError(error)}
@@ -905,10 +918,7 @@ export function NewSessionScreen({
               <DictationNotice
                 dictation={dictation}
                 message={dictationNotice}
-                onRetry={() => {
-                  voiceSend.current = false;
-                  dictation.retry();
-                }}
+                onRetry={dictation.retry}
                 onDismiss={() => {
                   setDismissedDictationError(dictationNotice);
                   dictation.discardRetry();
@@ -917,108 +927,105 @@ export function NewSessionScreen({
             ) : null}
           </div>
         ) : null}
-        {/* The chat composer's card (Composer.tsx): one rounded surface, no
-            border, two rows. Starting a chat should feel like sending in one. */}
+        {/* Keep the destination visible without taking width from the draft. */}
+        {!dictating ? (
+          <div className="mb-1 flex min-h-11 items-center gap-1">
+            <Chip
+              testId="new-session-project"
+              leading={<FolderIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
+              aria-label={project !== null ? `Project ${projectLabel}. Change project` : "Choose project"}
+              disabled={sending || createdSessionPath !== null || transferredSessionPath !== null}
+              onClick={() => setProjectOpen(true)}
+              className="min-w-0 max-w-[70%] shrink bg-surface-3/60 px-2 font-medium text-foreground"
+            >
+              {projectLabel}
+            </Chip>
+            {project !== null ? (
+              <button
+                type="button"
+                data-testid="new-session-worktree"
+                aria-pressed={worktree}
+                aria-label={worktree ? "Isolated worktree branch enabled" : "Run in an isolated Git worktree branch"}
+                disabled={sending || createdSessionPath !== null || transferredSessionPath !== null}
+                onClick={() => {
+                  haptic("selection");
+                  setWorktree((prev) => !prev);
+                }}
+                className={cn(
+                  "press-bounce relative inline-flex h-9 shrink-0 items-center gap-1 rounded-full px-2 text-meta font-medium outline-none after:absolute after:-inset-y-1 after:inset-x-0 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
+                  worktree ? "bg-primary/15 text-primary-text" : "text-muted-foreground",
+                )}
+              >
+                <FolderGit2Icon aria-hidden className="size-3.5 shrink-0" />
+                <span className="inline">Branch</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         <fieldset
           disabled={sending || transferredSessionPath !== null}
           data-testid="new-session-card"
           className={COMPOSER_CARD_CLASS}
         >
+          {device.chip}
           {images.length > 0 ? (
             <div className="px-3 pt-3">
               <AttachmentStrip images={images} onRemove={(index) => attachments.removeImage(index)} max={MAX_IMAGES} />
             </div>
           ) : null}
-          <div className="px-2 pt-1.5">
+          <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-end p-1">
+            {!dictating ? (
+              <ComposerPlusMenu
+                disabled={sending || transferredSessionPath !== null}
+                images={{
+                  disabled: !attachmentState.restored || images.length >= MAX_IMAGES || intakePending,
+                  onAdd: () => fileRef.current?.click(),
+                  onTake: () => cameraRef.current?.click(),
+                }}
+                onHistory={() => setHistoryOpen(true)}
+                onDeviceContext={device.edit}
+                onInsertSkill={openSkills}
+                onCommands={() => setPicker("commands")}
+              />
+            ) : null}
             <textarea
               ref={inputRef}
+              data-composer-input=""
               data-testid="new-session-input"
               aria-label="Message"
-              placeholder={project === null ? "Describe a task" : `Describe a task in ${projectLabel}`}
-              value={text}
+              placeholder="Describe a task"
+              value={dictatedText(text, interim)}
               onChange={(event) => {
+                setVoiceReview(null);
+                if (interim) dictation.cancel();
                 textRef.current = event.target.value;
                 setText(event.target.value);
               }}
               onKeyDown={onKeyDown}
               rows={1}
-              className="field-sizing-content block max-h-40 min-h-11 w-full resize-none bg-transparent px-2 py-[0.6875rem] text-body caret-primary outline-none placeholder:text-tertiary"
+              className={cn("field-sizing-content block min-w-0 max-h-40 min-h-11 w-full resize-none bg-transparent px-1 py-2.5 text-body caret-primary outline-none placeholder:text-tertiary", dictating && "col-span-full pl-3")}
             />
-          </div>
-          <div className="flex min-h-12 items-center gap-0.5 px-1.5 pb-1.5">
             {dictating ? (
-              <div className="min-w-0 flex-1">
-                <DictationBar
-                  dictation={{ ...dictation, cancel: cancelDictation }}
-                  onInsert={() => stopDictation(false)}
-                  onInsertAndSend={() => stopDictation(true)}
-                  sendDisabled={project === null || !attachmentState.restored || intakePending}
-                />
+              <div className="col-span-full min-w-0">
+                <DictationBar dictation={dictation} />
               </div>
             ) : (
-              <>
-                <ComposerPlusMenu
-                  disabled={sending || transferredSessionPath !== null}
-                  images={{
-                    disabled: !attachmentState.restored || images.length >= MAX_IMAGES || intakePending,
-                    onAdd: () => fileRef.current?.click(),
-                    onTake: () => cameraRef.current?.click(),
-                  }}
-                  onHistory={() => setHistoryOpen(true)}
-                  onInsertSkill={openSkills}
-                  onCommands={() => setPicker("commands")}
-                />
-                <Chip
-                  testId="new-session-project"
-                  leading={<FolderIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />}
-                  aria-label={project !== null ? `Project ${projectLabel}. Change project` : "Choose project"}
-                  disabled={createdSessionPath !== null}
-                  onClick={() => setProjectOpen(true)}
-                  className="min-w-0 max-w-[7.5rem] shrink-0 bg-surface-3/60 px-2 font-medium text-foreground"
-                >
-                  {projectLabel}
-                </Chip>
-                {project !== null ? (
-                  <button
-                    type="button"
-                    data-testid="new-session-worktree"
-                    aria-pressed={worktree}
-                    aria-label={worktree ? "Isolated worktree branch enabled" : "Run in an isolated Git worktree branch"}
-                    disabled={createdSessionPath !== null}
-                    onClick={() => {
-                      haptic("selection");
-                      setWorktree((prev) => !prev);
-                    }}
-                    className={cn(
-                      "press-bounce relative inline-flex h-9 shrink-0 items-center gap-1 rounded-full px-2 text-meta font-medium outline-none after:absolute after:-inset-y-1 after:inset-x-0 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50",
-                      worktree ? "bg-primary/15 text-primary-text" : "text-muted-foreground",
-                    )}
-                  >
-                    <FolderGit2Icon aria-hidden className="size-3.5 shrink-0" />
-                    <span className="hidden @[22rem]:inline">Branch</span>
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  data-testid="new-session-model"
-                  aria-label={`Model ${modelLabel}. Change model`}
-                  onClick={() => setModelOpen(true)}
-                  className="press-bounce relative inline-flex h-9 min-w-0 shrink items-center rounded-full px-1 text-meta font-medium text-foreground outline-none after:absolute after:-inset-y-1 after:inset-x-0 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-                >
-                  <span className="min-w-0 truncate">{modelName || modelEffort || "Default"}</span>
-                  {modelName && modelEffort ? (
-                    <span data-testid="new-session-model-effort" className="shrink-0 whitespace-pre text-muted-foreground">
-                      {` · ${modelEffort}`}
-                    </span>
-                  ) : null}
-                  <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-                </button>
-                <span className="min-w-0 flex-1" />
+              <div className="flex items-center gap-1">
                 <VoiceButton dictation={dictation} />
-                <Button variant={canSend ? "primary" : "secondary"} size="icon" aria-label={intakePending ? "Preparing images" : "Start session"} aria-busy={sending || intakePending} data-testid="new-session-send" disabled={!canSend} onClick={() => void start(false)} className="rounded-full">
+                <Button
+                  variant={canSend ? "primary" : "secondary"}
+                  size="icon"
+                  aria-label={intakePending ? "Preparing images" : "Start session"}
+                  aria-busy={sending || intakePending}
+                  data-testid="new-session-send"
+                  disabled={!canSend}
+                  onPointerDown={(event) => event.preventDefault()}
+                  onClick={() => void start(false)}
+                  className="size-[40px] rounded-full after:-inset-[2px]"
+                >
                   {sending || intakePending ? <Spinner size={20} label={intakePending ? "Preparing images" : "Starting"} /> : <ArrowUpIcon aria-hidden className="size-5" />}
                 </Button>
-              </>
+              </div>
             )}
           </div>
         </fieldset>
@@ -1026,6 +1033,7 @@ export function NewSessionScreen({
 
       <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={(event) => void addFiles(event)} />
       <input ref={cameraRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={(event) => void addFiles(event)} />
+      {device.sheet}
       <HistorySheet open={historyOpen} onOpenChange={setHistoryOpen} api={api} sessionPath={null} prepareInsert={prepareHistoryInsert} />
       <SkillPicker
         open={picker === "skills"}

@@ -1,19 +1,40 @@
 # Dictation
 
-This page covers local speech-to-text: how the composer's microphone turns a
-recording into editable text without sending audio off the machine, and why the model
-is Parakeet. The overview is in [architecture.md](architecture.md); installing the
-model is in the user docs ([configuration](../user/configuration.md)).
+Tap the microphone in a conversation or a new chat. **Done** puts the words in
+the draft. Only **Send** submits it. Cancelling a recording discards the spoken
+words and leaves the original draft and photos alone.
 
-## How it works
+## While you look around
 
-Both the chat composer and the new-session composer include a microphone.
-Audio is transcribed LOCALLY: `POST /api/transcribe` hands the recording to `src/server/asr.rs`, which
-decodes it with ffmpeg to 16 kHz mono and passes it to a warm Python sidecar
-(`src/server/asr-server.py`) running NVIDIA Parakeet 0.6B int8 through sherpa-onnx.
-Nothing leaves the machine, and the daemon gains no Rust dependency, which is what
-keeps the Windows and musl targets building (see the dependency rules in
-`AGENTS.md`).
+On Android you can pause to think, open a screenshot, zoom in and keep talking.
+Done works in the image viewer too. The keyboard stays closed. Editing a live
+word ends recognition and keeps your correction.
+
+If you open another chat, the microphone still belongs to the chat you started
+in. Pulse hides the words in the other chat. If you replace a draft while its
+transcription is pending, Pulse keeps the transcript separately for you to
+copy or insert. Leaving Pulse stops the microphone. Returning never switches
+it back on without a tap.
+
+## Where recognition runs
+
+The Android app uses `SpeechRecognizer`. It prefers on-device recognition on
+Android 12 and later. Otherwise Android's configured speech service handles the
+audio and may use the network. Android can report a final phrase, no match or
+a speech timeout during a pause. Pulse keeps the words and starts listening
+for the next phrase, with a fresh ID to reject late callbacks. After Done,
+Pulse waits up to 1.5 seconds for the last result. If it has only a partial
+result, it flags the text for review.
+
+Browsers and devices without native recognition record audio for the paired
+daemon. This path returns text after recording stops. The browser keeps up to
+15 minutes of audio in memory. It splits the recording into four-minute files
+so the decoder's five-minute limit never cuts off the end. Pulse transcribes
+the files in order when you finish. `POST /api/transcribe`
+hands the recording to `src/server/asr.rs`, which decodes it with ffmpeg to
+16 kHz mono and passes it to a Python sidecar (`src/server/asr-server.py`)
+running NVIDIA Parakeet 0.6B int8 through sherpa-onnx. The daemon processes the
+audio locally and needs no new Rust dependency.
 
 The sidecar exists only around dictation: the phone calls `POST /api/transcribe/warm`
 as recording starts so the model load overlaps the speech, `/api/transcribe` spawns
@@ -22,25 +43,19 @@ it itself if that was missed, and it is reaped after 3 minutes idle because it h
 dictation is one-at-a-time per person, so a mutex is simpler and more predictable
 than a correlation map, and concurrent callers never start a second model.
 
-Insert adds the transcript to the current draft for review; Insert and send
-explicitly sends the whole draft. In an existing chat, the transcript always
-belongs to the chat the recording started in: opening another chat remounts the
-composer, but a recording already stopped still transcribes and goes to its own
-chat's live editor or saved draft. A recording still running is discarded.
-
-Before a session exists, the new-session screen uses the same recording controls
-and transcription hook. Insert and send creates the session with the selected
-project and model, then sends the full draft through the durable outbox. Leaving
-the screen ignores a late transcript and never creates a session. Retrying a
-cancelled or failed transcription only inserts its words; it does not retain a
-previous send intent.
-
 The upload has its own deadline, 30 s plus the audio's length (the shared request
 deadline covers reads only). Cancelling the upload, the deadline, or a failure keeps
 the recording so Retry can post it again without speaking again; a new recording, a
-send, dismissing, or leaving that chat drops it.
+send, dismissing the notice or leaving that chat drops it. Retry only inserts the
+transcript.
 
-Dictation needs a secure context, so it is unavailable on a plain-HTTP origin; see
+If the upload fails after you switch chats, Pulse can offer Retry when you
+return. It holds up to three recordings in memory for up to five minutes, with an
+8 MiB limit per recording. Clearing offline data or closing the app removes them.
+Android's native recogniser returns text, not audio, so this retry applies
+only to browser recordings.
+
+Browser dictation needs a secure context, so it is unavailable on a plain-HTTP origin; see
 [web-client.md](web-client.md#https-is-a-feature-not-a-detail).
 
 ## Why Parakeet and not Whisper

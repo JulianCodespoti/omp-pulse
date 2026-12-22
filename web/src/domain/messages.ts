@@ -710,6 +710,22 @@ function messageId(entry: OmpEntry, message: OmpMessage, index: number): string 
 export interface UiToolImage {
   src: string | null;
   mimeType: string;
+  /** What the picture is, from the note just before it ("cb1.png", "lab screenshot"). */
+  caption?: string;
+}
+
+/**
+ * Notes a harness puts just before an image in a result for the model: Freehand's
+ * "[image /tmp/a.png: attached for this turn only; …]" and "[looked at: <caption>]". They are
+ * not the command's output; the phone shows the picture, and the note becomes its caption.
+ */
+const IMAGE_NOTE = /^\s*\[(?:image (\S[^\]]*?): (?:attached|not attached)[^\]]*|looked at: ([^\]]*))\]\s*$/;
+
+export function imageNoteCaption(text: string): string | null {
+  const m = IMAGE_NOTE.exec(text);
+  if (!m) return null;
+  if (m[2] !== undefined) return m[2].trim();
+  return m[1]!.split("/").pop()!.trim();
 }
 
 export type UiShellOutcome =
@@ -845,11 +861,20 @@ export function parseToolImages(name: string, content: unknown, details: unknown
   // Live results may still be inline; persisted OMP results use cheap blob refs.
   // Bound retained inline data per call, without silently dropping unavailable slots.
   let remaining = 16 * 1024 * 1024;
+  const captions = new Map<unknown, string>();
+  if (!generated && Array.isArray(content)) {
+    for (let i = 1; i < content.length; i++) {
+      const before = content[i - 1];
+      const caption = isJsonObject(before) && before.type === "text" && typeof before.text === "string" ? imageNoteCaption(before.text) : null;
+      if (caption) captions.set(content[i], caption);
+    }
+  }
   const images = records.map((raw): UiToolImage => {
     const block = isJsonObject(raw) ? raw : {};
     const src = imageSrc(block, Math.min(8 * 1024 * 1024, remaining));
     if (src && !src.startsWith("blob:")) remaining -= src.length;
-    return { src, mimeType: typeof block.mimeType === "string" ? block.mimeType : "image/png" };
+    const caption = captions.get(raw);
+    return { src, mimeType: typeof block.mimeType === "string" ? block.mimeType : "image/png", ...(caption ? { caption } : {}) };
   });
   // A generated image whose record was dropped still has its path; keep its slot visible.
   if (generated && isJsonObject(details) && Array.isArray(details.imagePaths)) {
@@ -892,7 +917,7 @@ export function toolResultFromEntry(message: OmpMessage, at?: number): UiToolRes
       if (block && typeof block === "object" && block.type === "text" && typeof block.text === "string") {
         // Freehand mode appends its meter ("[harness] turn 12 | context …") to every result for the
         // model; it is not the command's output, and on a phone it buried the last lines of it.
-        if (HARNESS_NOTE.test(block.text)) continue;
+        if (HARNESS_NOTE.test(block.text) || imageNoteCaption(block.text) !== null) continue;
         textual.push(block.text);
         continue;
       }
@@ -1113,6 +1138,16 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
       : durationMs !== undefined && (completedAt ?? createdAt)
         ? Math.round((completedAt ?? createdAt)!.getTime() - durationMs)
         : undefined;
+  const rawError =
+    typeof message?.errorMessage === "string" && message.errorMessage.trim()
+      ? message.errorMessage
+      : typeof message?.error === "string" && message.error.trim()
+        ? message.error
+        : isJsonObject(message?.error) && typeof message.error.message === "string" && message.error.message.trim()
+          ? message.error.message
+          : typeof message?.errorMessage === "string"
+            ? message.errorMessage
+            : undefined;
   const uiMessage: UiMessage = {
     id: messageId(entry, message ?? {}, index),
     // Execution turns render on the assistant side; UiRole has no separate kind
@@ -1125,8 +1160,7 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
     completedAt,
     sourceEntryId: entry.id,
     model: typeof message?.model === "string" ? message.model : undefined,
-    errorMessage:
-      typeof message?.errorMessage === "string" ? message.errorMessage : undefined,
+    errorMessage: rawError,
     stopReason: typeof message?.stopReason === "string" ? message.stopReason : undefined,
     responseKey,
     ...(usage ? { usage } : {}),

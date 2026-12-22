@@ -52,6 +52,16 @@ async function fixture(t) {
   };
 }
 
+test('the header gauge still shows the active context when stats only report totals',async t=>{
+  const f=await fixture(t);
+  await f.act(async()=>f.w.fixture.store.setState({sessionModel:{ctxPercent:34,contextWindow:200000}}));
+  await f.click('header [data-testid="composer-context"]');
+  const meter=f.w.document.querySelector('[data-testid="usage-context"]');
+  assert.equal(meter?.getAttribute('aria-label'),'Context 34% used');
+  assert.match(meter.textContent,/68K \/ 200K/);
+  await f.finish(0,'');
+});
+
 test('old provider limits cannot replace a reopened Usage result',async t=>{
   const f=await fixture(t);await f.open();assert.equal(f.calls.length,1);
   await f.close();await f.open();assert.equal(f.calls.length,2);

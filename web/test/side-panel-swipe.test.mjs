@@ -13,10 +13,11 @@ const code = await bundleDomFixture(`
   function Harness() {
     const [open, setOpen] = useState(false);
     const [row, setRow] = useState(0);
+    window.fixture.setOpen = setOpen;
     window.fixture.replaceRow = () => setRow((n) => n + 1);
     return h("div", null,
       h("p", { key: row, "data-testid": "row" }, "streaming row " + row),
-      h(SidePanel, { open, onOpenChange: (next) => { changes.push(next); setOpen(next); }, label: "Workspace", swipeOpen: true, side: "right", testId: "panel", keepMounted: window.fixture.keepMounted === true }, h("p", null, "panel body")));
+      h(SidePanel, { open, variant: window.fixture.variant, onOpenChange: (next) => { changes.push(next); setOpen(next); }, label: "Workspace", swipeOpen: () => !window.fixture.covered, side: "right", testId: "panel", keepMounted: window.fixture.keepMounted === true }, h("p", null, "panel body")));
   }
   window.fixture = { act, changes, mount: () => { const r = createRoot(document.getElementById('root')); r.render(h(Harness)); return { unmount: () => r.unmount() }; } };
 `);
@@ -35,6 +36,14 @@ test("a swipe whose start row is replaced mid-drag still opens the drawer fully"
   await act(async () => { mounted = w.fixture.mount(); });
   t.after(async () => { await act(async () => mounted.unmount()); dom.close(); });
   const row = w.document.querySelector('[data-testid="row"]');
+  w.fixture.covered = true;
+  await act(async () => {
+    row.dispatchEvent(touchEvent(w, "touchstart", 380));
+    row.dispatchEvent(touchEvent(w, "touchmove", 220));
+    row.dispatchEvent(touchEvent(w, "touchend", 220));
+  });
+  assert.deepEqual(Array.from(changes), [], "a pushed screen owns the gesture");
+  w.fixture.covered = false;
   await act(async () => { row.dispatchEvent(touchEvent(w, "touchstart", 380)); });
   await act(async () => { row.dispatchEvent(touchEvent(w, "touchmove", 340)); row.dispatchEvent(touchEvent(w, "touchmove", 300)); });
   assert.deepEqual(Array.from(changes), [true], "the claimed swipe opens the drawer");
@@ -102,6 +111,25 @@ async function mountKeptDrawer(t) {
   const touch = (type, x) => act(async () => { w.document.querySelector('[data-testid="row"]').dispatchEvent(touchEvent(w, type, x)); });
   return { w, act, changes, runs, wait, touch, advance: (ms) => { clock += ms; } };
 }
+
+test("a session choice releases the modal before the next tap, without speeding up the swipe", async (t) => {
+  const { w, act, runs } = await mountKeptDrawer(t);
+  w.fixture.variant = "nova";
+  await act(async () => w.fixture.setOpen(true));
+  const panel = w.document.querySelector('[data-testid="panel"]');
+  const opening = runs.find(run => run.el === panel);
+  assert.ok(opening.options.duration > 150, "the opening spring still settles naturally");
+  await act(async () => opening.onfinish());
+  runs.length = 0;
+  await act(async () => w.fixture.setOpen(false));
+  const closing = runs.find(run => run.el === panel);
+  assert.ok(closing.options.duration <= 120, "the exiting popup must not catch taps for 460ms");
+  assert.ok(closing.frames.length > 2, "the chat tap follows the drawer spring, not a linear slide");
+  const opacity = closing.frames.map(frame => Number(frame.opacity));
+  assert.ok(opacity.every((value, i) => value >= 0 && (i === 0 || value <= opacity[i - 1])), "a tap never rebounds over the chat");
+  assert.equal(closing.frames.at(-1).opacity, "0");
+  assert.ok(runs.every(run => run.options.duration === closing.options.duration));
+});
 
 test("a swipe-open on a mounted drawer commits nothing to React until release", async (t) => {
   const { w, changes, runs, wait, touch } = await mountKeptDrawer(t);

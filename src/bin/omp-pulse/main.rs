@@ -26,7 +26,7 @@ use omp_pulse::server::delta::DeltaEncoder;
 use omp_pulse::server::device_auth::{DeviceRegistry, DeviceRole};
 use omp_pulse::server::http::AppState;
 use omp_pulse::server::push::{self, Push};
-use omp_pulse::server::ws::{Collapse, WsHub};
+use omp_pulse::server::ws::{Collapse, FrameText, WsHub};
 use omp_pulse::service::ServiceState;
 use omp_pulse::sessions::watcher::Watcher;
 use omp_pulse::types::{ChildEvent, CliOverrides, Config, SharedConfig, WatchEvent};
@@ -745,6 +745,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     let addr = listener
         .local_addr()
         .map_err(|e| format!("local_addr: {e}"))?;
+    state.children.set_director_loopback(addr);
     // Loopback verdict from the ACTUAL bound address, never the configured
     // string, so the log cannot diverge from what the listener accepted.
     let loopback = addr.ip().is_loopback();
@@ -1058,16 +1059,16 @@ fn trim_for_wire(event: &serde_json::Value) -> Option<serde_json::Value> {
     Some(serde_json::Value::Object(out))
 }
 
-/// Wire envelope serialized directly from borrowed `&Value` / `&SessionState`
+/// Wire envelope shares the immutable event and authority with the router
 /// so streaming tokens never deep-clone the accumulating `event` tree into an
 /// intermediate `serde_json::Value`.
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
-struct EventEnvelope<'a> {
+struct EventEnvelope {
     #[serde(rename = "type")]
     kind: &'static str,
-    event: &'a serde_json::Value,
-    session_state: Option<&'a omp_pulse::authority::session_state::SessionState>,
+    event: Arc<serde_json::Value>,
+    session_state: Option<Arc<omp_pulse::authority::session_state::SessionState>>,
     now: Option<serde_json::Value>,
     at: u64,
 }
@@ -1096,6 +1097,7 @@ fn handle_child_event(
                     .session_states
                     .release_source(&session, &source.identity)
                 {
+                    hub.forget_stream(&session);
                     omp_pulse::authority::activity::publish_idle(&session);
                 }
                 omp_pulse::sessions::index::trigger_refresh(state);
@@ -1106,18 +1108,19 @@ fn handle_child_event(
                 &event,
             )
             .is_some();
-            if !state
+            let Some(accepted) = state
                 .session_states
-                .observe_event(&session, &source, &event)
-            {
+                .observe_frame(&session, &source, &event)
+            else {
                 if roster_changed {
                     // A newer HTTP snapshot can fence this event, but then
                     // the cached listing and open chat still need its count.
                     publish_roster_projection(state, &session);
                 }
                 return;
-            }
-            if event.get("bridgeLost").and_then(serde_json::Value::as_bool) == Some(true) {
+            };
+            let lost = event.get("bridgeLost").and_then(serde_json::Value::as_bool) == Some(true);
+            if lost {
                 if event
                     .get("reconnectGrace")
                     .and_then(serde_json::Value::as_bool)
@@ -1138,25 +1141,37 @@ fn handle_child_event(
             if roster_changed && let Some(fields) = event.as_object_mut() {
                 fields.remove("activeAgents");
             }
-            let authority = state.session_states.current(&session);
+            let authority = if lost {
+                hub.forget_stream(&session);
+                state.session_states.current(&session)
+            } else {
+                Some(accepted)
+            }
+            .map(Arc::new);
+            clip_tool_update(&mut event);
+            let event = Arc::new(event);
+            if let Some(current) = authority.as_ref() {
+                hub.observe_stream(&session, current, source.sequence, &event);
+            }
             // Skip O(N^2) wire serialization and delta work on the single router
             // task when nobody is attached to this session; authority, activity,
             // turn journal, listing refresh and push notifications still run below.
             if hub.client_count(&session) > 0 {
-                clip_tool_update(&mut event);
                 let wire = trim_for_wire(&event);
                 let envelope = EventEnvelope {
                     kind: "event",
-                    event: wire.as_ref().unwrap_or(&event),
-                    session_state: authority.as_ref(),
+                    event: wire.map(Arc::new).unwrap_or_else(|| Arc::clone(&event)),
+                    session_state: authority.clone(),
                     now: authority.as_ref().map(|state| state.legacy_now()),
                     at: omp_pulse::authority::activity::now_ms(),
                 };
-                let frame = Arc::<str>::from(
-                    serde_json::to_string(&envelope).expect("event envelope serializes"),
+                let mut out = delta.encode_event(
+                    hub,
+                    &session,
+                    |defer| FrameText::json(envelope, defer),
+                    &event,
                 );
-                let mut out = delta.encode_event(hub, &session, frame, &event);
-                delta.stamp_delta_authority(&session, &mut out, authority.as_ref());
+                delta.stamp_delta_authority(&session, &mut out, authority.as_deref());
                 hub.broadcast_frame(&session, out);
             } else if matches!(
                 event.get("type").and_then(|t| t.as_str()),
@@ -1358,7 +1373,7 @@ fn handle_child_event(
             let out = delta.encode_plain(hub, &session, frame, Collapse::None);
             hub.broadcast_frame(&session, out);
         }
-        ChildEvent::Notice {
+        ChildEvent::Exited {
             session,
             message,
             source,
@@ -1375,25 +1390,16 @@ fn handle_child_event(
             // this death notice included, and the dead child then stayed its
             // active source for good: the desktop never got the session back.
             // `retire_source` only touches the record's current source.
-            if message.starts_with("agent process ")
-                && state
-                    .session_states
-                    .retire_source(&session, &source.identity)
+            if state
+                .session_states
+                .retire_source(&session, &source.identity)
             {
                 publish_roster_projection(state, &session);
             }
             if !accepted {
                 return;
             }
-            // A child-death notice (child.rs `finish_child` formats it as
-            // "agent process <why>") is the one daemon-side death signal that
-            // reaches the router — a crashed agent strands a phone user just
-            // as surely as a failed prompt. The "agent process " prefix is
-            // owned solely by finish_child's format string (the other Notice
-            // producer, child stderr, is arbitrary text); the empty-session
-            // guard skips the never-registered catalogue-query children.
-            let child_died = !session.is_empty() && message.starts_with("agent process ");
-            if child_died {
+            if !session.is_empty() {
                 // A dead turn is over whatever the event stream last said.
                 omp_pulse::authority::activity::end(&session);
                 // Notify-only-on-agent-end: child_died pushes are disabled per
@@ -1437,6 +1443,7 @@ fn handle_child_event(
                 .session_states
                 .release_source(&session, &source.identity)
             {
+                hub.forget_stream(&session);
                 omp_pulse::authority::activity::publish_idle(&session);
                 omp_pulse::sessions::index::trigger_refresh(state);
             }
@@ -1536,6 +1543,7 @@ async fn router_task(
                     // (paged/compressed) and delta chains reset via seq 0.
                     warn!(lagged = n, "child event channel lagged; forcing resync");
                     omp_pulse::metrics::inc("router_lagged_child");
+                    hub.forget_streams();
                     hub.resync_all("lagged");
                 }
                 Err(broadcast::error::RecvError::Closed) => {

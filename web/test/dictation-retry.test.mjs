@@ -65,7 +65,7 @@ function fixture(scope = "/synthetic/a") {
     onTranscribed: (text, origin) => texts.push(`${origin}:${text}`), onError: (error) => errors.push(error) });
   const record = async (ms) => { const before = calls.length; await hook.start(); now += ms; hook.stop(); for (let i = 0; i < 5 && calls.length === before; i++) await tick(); };
   const restore = () => { Date.now = realNow; hook.cancel(); };
-  return { hook, texts, errors, calls, timers, record, restore };
+  return { hook, texts, errors, calls, timers, record, restore, advance: ms => { now += ms; } };
 }
 
 test("the transcribe deadline is 30 s plus the audio's length", () => {
@@ -158,5 +158,24 @@ test("a new recording replaces the kept one", { timeout: 2000 }, async () => {
     f.calls[1].reply.reject(new TypeError("Failed to fetch")); await tick();
     f.hook.retry(); await tick();
     assert.equal(await f.calls[2].blob.text(), "recording-2");
+  } finally { f.restore(); }
+});
+
+
+test('long recordings cross the old cutoff and a decoder boundary without posting until Done', async () => {
+  const f = fixture();
+  try {
+    await f.hook.start();
+    for (const timer of [...f.timers]) {
+      if (timer.ms <= 240_000 && !timer.cleared) { f.advance(timer.ms); timer.fn(); await tick(); }
+    }
+    assert.equal(f.calls.length, 0);
+    f.advance(30_000);
+    f.hook.stop(); await tick();
+    assert.equal(f.calls.length, 1);
+    f.calls[0].reply.resolve('first phrase'); await tick();
+    assert.deepEqual(f.texts, []);
+    f.calls[1].reply.resolve('second phrase'); await tick();
+    assert.deepEqual(f.texts, ['/synthetic/a:first phrase second phrase']);
   } finally { f.restore(); }
 });

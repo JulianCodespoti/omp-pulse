@@ -133,6 +133,9 @@ pub(super) fn try_retire_child(
         } => {
             // The hub's visibility lock is a leaf (it never reaches back into
             // the registry or a child gate), so asking under the gate is safe.
+            // Keep the always-on Director warm when you switch to another chat
+            // (it still honours idle TTL, memory pressure and RSS limits).
+            let director = crate::sessions::jsonl::is_director_session(std::path::Path::new(path));
             let watched = viewers.is_none_or(|watching| watching(path));
             if watched {
                 child.last_viewed.store(now, Ordering::SeqCst);
@@ -142,7 +145,8 @@ pub(super) fn try_retire_child(
                 watched,
                 ..view
             };
-            maintenance_decision(rules, view, idle, unwatched, pressure)
+            let effective_unwatched = if director { 0 } else { unwatched };
+            maintenance_decision(rules, view, idle, effective_unwatched, pressure)
         }
     }?;
     gate.phase = ChildPhase::Terminating;
@@ -265,9 +269,69 @@ fn pressure_victims(available_mb: Option<u64>, floor_mb: u64, views: &[ReapView]
     victims
 }
 
-/// Host `MemAvailable` in MiB, or None where `/proc/meminfo` is missing.
+// systemd can cap Pulse well below the host's available RAM. The inactive
+// file cache is reclaimable; counting it all as pinned would continually
+// retire children on a busy but healthy SSD-backed service.
+fn cgroup_available_mb(dir: &std::path::Path) -> Option<u64> {
+    let bytes = |name| {
+        std::fs::read_to_string(dir.join(name))
+            .ok()?
+            .trim()
+            .parse::<u64>()
+            .ok()
+    };
+    let limit = [bytes("memory.max"), bytes("memory.high")]
+        .into_iter()
+        .flatten()
+        .min()?;
+    let used = bytes("memory.current")?;
+    let inactive = std::fs::read_to_string(dir.join("memory.stat"))
+        .ok()
+        .and_then(|stat| {
+            stat.lines()
+                .find_map(|line| line.strip_prefix("inactive_file ")?.parse::<u64>().ok())
+        })
+        .unwrap_or(0);
+    Some(limit.saturating_sub(used.saturating_sub(inactive)) >> 20)
+}
+
 fn mem_available_mb() -> Option<u64> {
-    parse_mem_available_mb(&std::fs::read_to_string("/proc/meminfo").ok()?)
+    let host = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| parse_mem_available_mb(&s));
+    let groups = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    let Some(group) = groups.lines().find_map(|line| line.strip_prefix("0::/")) else {
+        return host;
+    };
+    let root = std::path::Path::new("/sys/fs/cgroup");
+    let mut dir = root.to_owned();
+    for component in std::path::Path::new(group).components() {
+        let std::path::Component::Normal(name) = component else {
+            return host;
+        };
+        dir.push(name);
+    }
+    dir.ancestors()
+        .take_while(|p| p.starts_with(root))
+        .filter_map(cgroup_available_mb)
+        .chain(host)
+        .min()
+}
+
+// Oldest first. Director already has its own policy. Never grant grace at
+// capacity, under pressure, or when memory availability is unknown.
+fn recent_slot(
+    available: Option<u64>,
+    spare: bool,
+    views: &[ReapView],
+    director: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    if !spare || available? < PRESSURE_AVAILABLE_MB + 512 {
+        return None;
+    }
+    (0..views.len())
+        .rev()
+        .find(|&i| !views[i].busy && !views[i].watched && !director(i))
 }
 
 fn parse_mem_available_mb(meminfo: &str) -> Option<u64> {
@@ -413,7 +477,12 @@ impl ChildManager {
         // its kills on the conversations least likely to be resumed.
         candidates.sort_by_key(|c| c.view.last_seen_ms);
         let views: Vec<ReapView> = candidates.iter().map(|c| c.view).collect();
-        let pressure = pressure_victims(mem_available_mb(), PRESSURE_AVAILABLE_MB, &views);
+        let available = mem_available_mb();
+        let pressure = pressure_victims(available, PRESSURE_AVAILABLE_MB, &views);
+        let spare = self.occupied.load(Ordering::SeqCst) < self.config.max_children;
+        let recent = recent_slot(available, spare, &views, |i| {
+            crate::sessions::jsonl::is_director_session(std::path::Path::new(&candidates[i].path))
+        });
         for (i, cand) in candidates.into_iter().enumerate() {
             if self.shutting_down.load(Ordering::SeqCst) {
                 break;
@@ -427,7 +496,11 @@ impl ChildManager {
             let policy = RetirementPolicy::Maintenance {
                 rules: ReapRules {
                     idle_secs,
-                    unwatched_secs,
+                    unwatched_secs: if recent == Some(i) && unwatched_secs > 0 {
+                        unwatched_secs.max(self.config.child_recent_secs)
+                    } else {
+                        unwatched_secs
+                    },
                     rss_limit_mb,
                 },
                 view,
@@ -600,6 +673,39 @@ mod tests {
         assert_eq!(pressure_victims(Some(0), 5000, &views), vec![0, 3, 4]);
         // Unknown MemAvailable (no /proc/meminfo) never reaps.
         assert!(pressure_victims(None, 800, &views).is_empty());
+    }
+
+    #[test]
+    fn grace_is_for_one_recent_coding_chat_only_with_headroom() {
+        let rows = [
+            view(false, false, 1, 300),
+            view(false, false, 2, 300),
+            view(true, false, 3, 300),
+            view(false, true, 4, 300),
+            view(false, false, 5, 300),
+        ];
+        assert_eq!(recent_slot(Some(1800), true, &rows, |i| i == 4), Some(1));
+        for (mb, spare) in [(Some(900), true), (None, true), (Some(3000), false)] {
+            assert_eq!(recent_slot(mb, spare, &rows, |_| false), None);
+        }
+    }
+
+    #[test]
+    fn service_headroom_counts_reclaimable_cache_and_lower_high_limit() {
+        let dir =
+            std::env::temp_dir().join(format!("pulse-group-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir(&dir).unwrap();
+        let set = |name: &str, value: &str| std::fs::write(dir.join(name), value).unwrap();
+        set("memory.max", "4294967296");
+        set("memory.high", "3221225472");
+        set("memory.current", "3221225472");
+        set("memory.stat", "anon 10\ninactive_file 1073741824\n");
+        assert_eq!(cgroup_available_mb(&dir), Some(1024));
+        set("memory.high", "max");
+        assert_eq!(cgroup_available_mb(&dir), Some(2048));
+        set("memory.max", "max");
+        assert_eq!(cgroup_available_mb(&dir), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

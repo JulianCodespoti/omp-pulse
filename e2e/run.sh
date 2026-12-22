@@ -47,7 +47,8 @@ for suite in "${suites[@]}"; do
   esac
   case "$suite" in
   e2e/android/*) harness=(e2e/with-test-daemon.sh e2e/with-emulator.sh) ;;
-  */verify-ask-compat.mjs|*/verify-desktop-control.py) harness=(e2e/with-test-daemon.sh --isolated-agent) ;;
+  */verify-director.mjs) harness=(env OMP_BIN="$PWD/e2e/lib/director-omp.sh" e2e/with-test-daemon.sh --isolated-agent) ;;
+  */verify-stream-continuity.mjs|*/verify-ask-compat.mjs|*/verify-desktop-control.py|*/verify-desktop-dialogs.py) harness=(e2e/with-test-daemon.sh --isolated-agent) ;;
   *) harness=(e2e/with-test-daemon.sh) ;;
   esac
   printf '  %-52s' "$suite"
@@ -63,7 +64,10 @@ for suite in "${suites[@]}"; do
   else
     echo "FAIL ($((SECONDS - started))s)"
     failed+=("$suite")
-    echo "$output" | tail -25 | sed 's/^/      /'
+    # A failed harness appends 30 lines of daemon output. Taking the last
+    # 25 hid every check and the exception that actually failed the suite.
+    report="${output%%--- test daemon log (tail) ---*}"
+    printf '%s\n' "${report:-$output}" | tail -25 | sed 's/^/      /'
   fi
   rm -rf "$scratch"
 done

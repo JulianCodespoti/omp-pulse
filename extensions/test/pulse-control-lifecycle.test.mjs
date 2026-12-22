@@ -1801,3 +1801,25 @@ test('a widget can hand the phone its own lines while the terminal draws somethi
   assert.equal((await phone.next()).widgetLines, undefined);
   await phone.reader.cancel();
 });
+
+test('watching a paused desktop restores the last unwatched update without another token', async t => {
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const watch = watching => stream.socket.onmessage({data:JSON.stringify({type:'watch',watching})});
+  watch(false);
+  const message = {role:'assistant',responseId:'r1',content:[{type:'text',text:'paused'}]};
+  await f.emit('message_update',{type:'message_update',message,assistantMessageEvent:{type:'text_delta',delta:'paused'}});
+  assert.equal((await stream.next()).type,'message_mark');
+  watch(true);
+  const restored = await stream.next();
+  assert.equal(restored.type,'message_update');
+  assert.deepEqual(restored.message,message);
+  assert.equal(restored.assistantMessageEvent?.delta,undefined,'a recovered snapshot must not append old deltas');
+  watch(false);
+  await f.emit('message_end',{type:'message_end',message});
+  assert.equal((await stream.next()).type,'message_end');
+  watch(true);
+  await new Promise(resolve=>setTimeout(resolve,12));
+  await f.emit('agent_end',{messages:[],willContinue:false});
+  assert.equal((await stream.next()).type,'agent_end');
+});

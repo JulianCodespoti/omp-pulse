@@ -382,7 +382,8 @@ export class AttachmentDraft {
 
   beginSend(cleanup: () => boolean) {
     this.start();
-    if (this.disposed || this.snapshot.loading || this.snapshot.pending || this.lease || this.unsavedRecoveryText.length) return null;
+    if (this.disposed || this.snapshot.loading || this.lease || this.unsavedRecoveryText.length) return null;
+    if (this.snapshot.pending) return null;
     let resolve!: (cleared: boolean) => void, settleEnqueue!: () => void;
     const lease: SendLease = {
       generation: this.generation, images: [...this.snapshot.images], committed: false, cleanup,

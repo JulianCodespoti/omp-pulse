@@ -1,3 +1,5 @@
+import type { TranscriptQuality } from "./voice-intent";
+
 /**
  * Where a composer submission goes. The omp TUI treats leading shapes
  * specially and RPC `prompt` treats none of them, so the phone
@@ -81,6 +83,7 @@ export type ComposerRoute =
   | { kind: "compact"; choice: CompactionChoice }
   | { kind: "invalid-compaction"; message: string }
   | { kind: "side-question"; question: string }
+  | { kind: "invalid-side-question"; message: string }
   | { kind: "goal"; objective: string }
   | { kind: "shell"; command: string; excludeFromContext: boolean };
 
@@ -119,6 +122,13 @@ export function leadsWithCommand(text: string): boolean {
   return /^[/!?]/.test(text.trimStart());
 }
 
+/** Flag a risky draft before the separate Send or Run action. */
+export function voiceReviewReason(text: string, quality: TranscriptQuality): string | null {
+  if (quality !== "final") return "The transcript may be incomplete. Check it before sending.";
+  if (leadsWithCommand(text)) return "This looks like a command. Check it before continuing.";
+  return null;
+}
+
 /**
  * Images always travel with a message: neither a shell command nor a printing
  * builtin can carry them, and silently dropping a photo is worse than sending
@@ -132,6 +142,10 @@ export function routeComposerText(
   hasImages = false,
   hasAgentReference = false,
 ): ComposerRoute {
+  // Never turn a request for private advice into a message with attachments.
+  if (hasImages && slashCommandName(text) === "next") {
+    return { kind: "invalid-side-question", message: "Remove photos before asking /next. Nothing was sent." };
+  }
   if (hasImages || hasAgentReference) return { kind: "prompt" };
   const trimmed = text.trim();
   if (trimmed.startsWith("?")) return { kind: "side-question", question: trimmed.slice(1).trim() };
@@ -145,6 +159,7 @@ export function routeComposerText(
   if (!name) return { kind: "prompt" };
   const args = trimmed.replace(/^\/[^\s:]+:?\s*/, "");
   if (name === "btw") return { kind: "side-question", question: args };
+  if (name === "next") return { kind: "side-question", question: args ? `/next ${args}` : "/next" };
   if (name === "goal") return { kind: "goal", objective: args };
   // The standalone handoff command prints asynchronously, rather than using
   // the completion-aware `/compact handoff` path.
@@ -172,6 +187,7 @@ export function composerAction(
       description: `${route.excludeFromContext ? "Output stays out of model context." : "Output enters model context."} OMP configured user shell · piped output (no terminal PTY).`,
     };
   }
+  if (route.kind === "invalid-side-question") return { label: "Ask", description: route.message };
   if (route.kind === "side-question") {
     return { label: "Ask", description: "The answer stays out of this conversation." };
   }
@@ -224,6 +240,7 @@ export function pluginPromptRefusal(text: string, target: PluginPromptTarget): s
       return "Plugins cannot run built-in commands; use session.rpc";
     case "native":
     case "side-question":
+    case "invalid-side-question":
     case "goal":
       return PLUGIN_SCREEN_REFUSAL;
     case "shell":

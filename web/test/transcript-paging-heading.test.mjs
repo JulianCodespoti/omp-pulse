@@ -19,11 +19,12 @@ const code = await bundleDomFixture(`
   import { Conversation, ConversationContent } from ${JSON.stringify(resolve(root, 'web/src/components/ai-elements/conversation.tsx'))};
   import { LoadEarlier } from ${JSON.stringify(resolve(root, 'web/src/app/LoadEarlier.tsx'))};
   import { LoadLater } from ${JSON.stringify(resolve(root, 'web/src/app/LoadLater.tsx'))};
-  const calls = { earlier: 0, later: 0 };
+  const calls = { earlier: 0, later: 0, warmed: 0 };
   function Harness() {
     return h(Conversation, { streaming: false },
       h(ConversationContent, { scrollClassName: 'chat-scroll' },
         h(LoadEarlier, { hasEarlier: true, paused: false, loading: false, revealed: true, messageCount: 12,
+          onPrefetchEarlier: () => { calls.warmed += 1; },
           onLoadEarlier: () => { calls.earlier += 1; return true; } }),
         Array.from({ length: 12 }, (_, i) => h('div', { key: i, 'data-entry-id': 'r-' + i }, 'row ' + i)),
         h(LoadLater, { hasLater: true, cursor: 500, paused: false,
@@ -43,6 +44,9 @@ function touch(w, target, type, y) {
 test('the earlier and later loaders page only in the reader heading, so neither undoes the other', async (t) => {
   const dom = createDomFixture(code), w = dom.window, { act, calls } = w.fixture;
   w.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  let idle;
+  w.requestIdleCallback = (run) => { idle = run; return 1; };
+  w.cancelIdleCallback = () => { idle = undefined; };
   const observers = [];
   w.IntersectionObserver = class {
     constructor(cb) { this.cb = cb; this.targets = []; observers.push(this); }
@@ -57,6 +61,12 @@ test('the earlier and later loaders page only in the reader heading, so neither 
   // A short window: both sentinels are in range, as in a tool-heavy chat.
   Object.defineProperties(scroller, { scrollHeight: { get: () => 1400 }, clientHeight: { get: () => 800 } });
   scroller.scrollTo = () => {};
+  scroller.scrollTop = 600;
+  // Less than PRELOAD_PX above the fold, but the viewport is already full.
+  // A callback that mounts these rows drops frames on every short chat open.
+  await act(async () => { idle(); });
+  assert.equal(calls.warmed, 1);
+  assert.equal(calls.earlier, 0, 'a speculative read never mounts older rows');
   scroller.scrollTop = 300;
   const bothInRange = () => act(async () => {
     for (const io of observers) if (io.targets.length > 0) io.cb([{ isIntersecting: true }]);

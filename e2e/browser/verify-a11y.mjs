@@ -45,7 +45,7 @@ const dir = `${SESSIONS}/-tmp-verify-a11y`;
 mkdirSync(dir, { recursive: true });
 const file = `${dir}/2026-08-20T12-50-00-000Z_019ff400-0000-7000-0000-0000000000e1.jsonl`;
 const entries = [
-  { type: "session", id: "019ff400-0000-7000-0000-0000000000e1", cwd: "/tmp/verify-a11y", title: "Accessibility audit fixture" },
+  { type: "session", id: "019ff400-0000-7000-0000-0000000000e1", cwd: dir, title: "Accessibility audit fixture" },
   { type: "message", message: { role: "user", content: [{ type: "text", text: "Run a build and show me the diff" }] } },
   {
     type: "message",
@@ -70,15 +70,6 @@ try {
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  const clickLabel = (needle) =>
-    page.evaluate((n) => {
-      const hit = Array.from(document.querySelectorAll("button,[role='button']")).find((e) =>
-        `${e.getAttribute("aria-label") || ""} ${e.title || ""} ${e.textContent || ""}`.toLowerCase().includes(n),
-      );
-      if (hit instanceof HTMLElement) { hit.click(); return true; }
-      return false;
-    }, needle);
-
   await openPairedPage(page, webApp.url, TOKEN, { waitUntil: "networkidle0" });
   await page.reload({ waitUntil: "networkidle0" });
   await showSessionsList(page);
@@ -89,10 +80,12 @@ try {
   const scan = async (name) => { all[name] = await page.evaluate(UI_PROBE); };
 
   await scan("sessions");
-  // New session is home now; Settings is a drawer row (≡ on home), and the list is a pushed page again afterwards.
-  await clickLabel("new session"); await wait(1400); await scan("new-session");
-  await page.click("[data-testid='new-session-menu']");
-  await page.waitForSelector("[data-testid='switcher-settings']", { timeout: 5000 });
+  await page.click("[data-testid='switcher-new-chat']");
+  await page.waitForSelector("[data-testid='new-session-menu']", { visible: true });
+  await page.waitForSelector("[data-testid='session-switcher']", { hidden: true });
+  await scan("new-session");
+  await showSessionsList(page);
+  await page.waitForSelector("[data-testid='session-switcher'][data-open] [data-testid='switcher-settings']", { timeout: 5000 });
   await page.evaluate(() => document.querySelector("[data-testid='switcher-settings']")?.click());
   await wait(1400); await scan("settings");
   await page.keyboard.press("Escape"); await wait(900);
@@ -105,15 +98,14 @@ try {
   });
   await wait(3000); await scan("chat");
 
-  // The chat header: floating pills inside one landmark row. The menu button
-  // opens the session drawer, there is no visible title (the h1 stays for
-  // screen readers), and the ⋮ button announces the menu it opens.
+  // The project below the title distinguishes two chats with the same name.
   const header = await page.evaluate(() => {
     // The chat's own header landmark, not one left mounted by another screen.
     const el = document.querySelector("[data-testid='session-back']")?.closest("header");
     const attr = (id, name) => el?.querySelector(`[data-testid='${id}']`)?.getAttribute(name) ?? null;
     return {
-      h1: el?.parentElement?.querySelector("h1")?.textContent ?? null,
+      h1: el?.querySelector("h1[data-testid='chat-heading'] > span:first-child")?.textContent ?? null,
+      project: el?.querySelector("h1 [data-testid='chat-heading-project']")?.textContent ?? null,
       menu: attr("session-back", "aria-label"),
       newChat: attr("session-new-chat", "aria-label"),
       title: attr("session-actions", "aria-label"),
@@ -122,6 +114,7 @@ try {
     };
   });
   check("the chat keeps its title as the page heading", header.h1 === "Accessibility audit fixture", JSON.stringify(header));
+  check("the heading identifies the project", header.project === "-tmp-verify-a11y", JSON.stringify(header));
   check("the menu button is named Open sessions and new chat is named", header.menu === "Open sessions" && header.newChat === "New chat", JSON.stringify(header));
   check(
     "the more button is named Session actions",

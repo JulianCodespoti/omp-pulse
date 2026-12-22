@@ -10,7 +10,7 @@
 //   3. Completing the line with a newline commits it: provisional row leaves,
 //      committed message row arrives.
 
-import { mkdirSync, writeFileSync, appendFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
+import { mkdirSync, writeFileSync, appendFileSync, utimesSync, mkdtempSync, rmSync, symlinkSync } from "fs";
 import { spawn } from "child_process";
 import { tmpdir } from "os";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
@@ -51,9 +51,10 @@ const shiftTs = (iso) => new Date(Date.parse(iso) + SHIFT_MS).toISOString();
 const DIR = "-tmp-verify-partial";
 const FILE = "2026-08-20T12-10-00-000Z_019ff400-0000-7000-0000-0000000000d3.jsonl";
 
+const scratch = mkdtempSync(`${tmpdir()}/omp-partial-`);
 const entries = [
   { type: "title", title: "Partial fixture" },
-  { type: "session", id: "019ff400-0000-7000-0000-0000000000d3", cwd: "/tmp/verify-partial", title: "Partial fixture" },
+  { type: "session", id: "019ff400-0000-7000-0000-0000000000d3", cwd: scratch, title: "Partial fixture" },
   {
     id: "p-e-u-1", type: "message", timestamp: shiftTs("2026-08-20T12:00:00.000Z"),
     message: { id: "p-m-u-1", role: "user", content: [{ type: "text", text: "Say hello slowly." }] },
@@ -81,13 +82,21 @@ writeFileSync(fixture, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
 // needs /proc/1 and a start time computed from /proc/stat: neither is readable
 // in containers such as proot. Its environment is minimal on purpose: an owner
 // carrying a terminal identity (HERDR_PANE_ID, ...) is resolved to that pane.
-// Scratch for the holder's argv0 and home and the browser profile; removed at exit.
-const scratch = mkdtempSync(`${tmpdir()}/omp-partial-`);
+// Linux filters on comm before reading argv. `exec -a` alone leaves comm
+// as bash, so use the fixture's omp name for the executable as well.
+const entry = `${scratch}/omp`;
+symlinkSync("/bin/bash", entry);
 const holder = spawn(
-  "/bin/bash",
-  ["-c", 'exec -a "$1/omp" /bin/bash -c \'exec 3< "$1"; while read -r line; do :; done\' _ "$2"', "_", scratch, fixture],
-  { env: { PATH: "/usr/bin:/bin", HOME: scratch }, stdio: ["pipe", "ignore", "ignore"] },
+  entry,
+  ["-c", 'exec 3< "$1" || exit 1; echo ready; while read -r line; do :; done', "_", fixture],
+  { env: { PATH: "/usr/bin:/bin", HOME: scratch }, stdio: ["pipe", "pipe", "ignore"] },
 );
+// A first probe before the holder opens its descriptor can start a writer.
+await new Promise((resolve, reject) => {
+  holder.once("error", reject);
+  holder.once("exit", () => reject(new Error("The terminal fixture exited before opening the session")));
+  holder.stdout.once("data", resolve);
+});
 const when = new Date(Date.now() - 2 * 60 * 1000);
 utimesSync(fixture, when, when);
 

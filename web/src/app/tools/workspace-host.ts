@@ -1,5 +1,6 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 
+import type { UiMessage } from "@/domain/messages";
 import type { AgentDiscussionReference } from "@/domain/agent-discussion";
 import type { OmpSessionController } from "@/runtime/omp-session-controller";
 
@@ -15,6 +16,8 @@ export interface WorkspaceHost {
   /** Scroll the chat to a transcript entry (the caller has closed the panel). */
   jumpTo: (entryId: string) => void;
   onBranched: (sessionPath: string) => void;
+  /** Use the transcript editor without changing the live conversation. */
+  editMessage: (message: UiMessage) => void;
   /**
    * A committed tree move changed `sessionPath` in place. `editorText` is
    * prepared text for review, never a replacement for the user's draft.

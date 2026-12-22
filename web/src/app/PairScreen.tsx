@@ -13,6 +13,7 @@ import { connectLaptop, getOmpLocal, leaveComputer } from "@/platform/local-mode
 
 import { useBackLayer } from "./back-layer";
 import { ConnectComputer } from "./ConnectComputer";
+import { RunOnSwitcher } from "./RunOnSwitcher";
 import { PairColumn, PairHeader } from "./PairSplash";
 import { defaultDeviceName, isPairingLink, pairingCodeFrom } from "./pairing-link";
 import { canScanQr, QrScanner } from "./QrScanner";
@@ -194,17 +195,20 @@ export function PairScreen({
     );
   }
 
-  // In the Android app an unpaired computer shows the same connect flow as
-  // Settings › Run on (scan once, it pairs), not this page's older code form.
-  // A code that arrived with the page (#pair=…&connect=1) is redeemed by the
-  // effect above while this shows.
-  if (native && !unacknowledged && !error) {
+  // A plain Android link still needs confirmation. Showing the scanner here
+  // hid the supplied code after App had already removed it from the URL.
+  // Codes scanned in Pulse are redeemed by the effect above instead.
+  const confirmLink = Boolean(initialCode) && !autoConnect;
+  if (native && !confirmLink && !unacknowledged && !error) {
     return (
       <PairColumn testId="pair-screen">
         <header className="flex flex-col gap-6 motion-safe:animate-fade-up">
-          <Button variant="ghost" size="icon" aria-label="Back" data-testid="pair-back" className="-ml-3 -mb-4" onClick={() => leaveComputer(native)}>
-            <ArrowLeftIcon className="size-5" />
-          </Button>
+          <div className="flex items-center justify-between gap-2 -mb-4">
+            <Button variant="ghost" size="icon" aria-label="Back" data-testid="pair-back" className="-ml-3" onClick={() => leaveComputer(native)}>
+              <ArrowLeftIcon className="size-5" />
+            </Button>
+            <RunOnSwitcher />
+          </div>
           <h1 className="text-large-title font-semibold text-balance">{busy ? "Connecting\u2026" : "Connect your computer"}</h1>
         </header>
         {busy ? null : <ConnectComputer bridge={native} />}
@@ -219,16 +223,24 @@ export function PairScreen({
     <Column testId="pair-screen">
       <header className="flex flex-col gap-6 motion-safe:animate-fade-up">
         {native ? (
-          // The way back out: an unpaired computer used to be a dead end.
-          <Button variant="ghost" size="icon" aria-label="Back" data-testid="pair-back" className="-ml-3 -mb-4" onClick={() => leaveComputer(native)}>
-            <ArrowLeftIcon className="size-5" />
-          </Button>
+          // The way back out (and direct switch to other paired machines):
+          // an unpaired or failed computer must never be a dead end.
+          <div className="flex items-center justify-between gap-2 -mb-4">
+            <Button variant="ghost" size="icon" aria-label="Back" data-testid="pair-back" className="-ml-3" onClick={() => leaveComputer(native)}>
+              <ArrowLeftIcon className="size-5" />
+            </Button>
+            <RunOnSwitcher />
+          </div>
         ) : null}
         {repair ? null : <PairHeader />}
         <div className="flex flex-col gap-2">
           {repair ? null : <h1 className="text-large-title font-semibold text-balance">Connect to your computer</h1>}
           <p className="text-body text-muted-foreground">
-            Run <code className="font-mono text-code text-foreground">omp-pulse pair</code> on your computer, then {mode === "enter" || !scannable ? "enter" : "scan"} the code it shows.{repair ? " Your saved work is kept." : ""}
+            {confirmLink && !repair ? (
+              "Check that the code matches the one on your computer before you connect."
+            ) : (
+              <>Run <code className="font-mono text-code text-foreground">omp-pulse pair</code> on your computer, then {mode === "enter" || !scannable ? "enter" : "scan"} the code it shows.{repair ? " Your saved work is kept." : ""}</>
+            )}
           </p>
         </div>
       </header>

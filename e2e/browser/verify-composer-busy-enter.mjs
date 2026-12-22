@@ -58,15 +58,18 @@ try {
   const page = await browser.newPage();
   await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
   await page.setRequestInterception(true);
-  page.on("request", (request) => {
+  let transcriptGate;
+  page.on("request", async (request) => {
     const path = new URL(request.url()).pathname;
     if (path === "/__harness")
       return request.respond({
         contentType: "text/html",
         body: '<!doctype html><html><body><div id="root"></div></body></html>',
       });
-    if (path === "/api/transcribe")
+    if (path === "/api/transcribe") {
+      await transcriptGate;
       return request.respond({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, text: "voice transcript" }) });
+    }
     if (path.startsWith("/api") || path.startsWith("/ws")) return request.abort();
     return request.continue();
   });
@@ -140,16 +143,22 @@ try {
     stops: window.__stops,
     sends: window.__sends,
     draft: document.querySelector(sel).value,
-    sendVisible: !!document.querySelector("[data-testid='composer-send-btn']"),
+    sendDisabled: document.querySelector("[data-testid='composer-send-btn']")?.disabled,
     stopVisible: !!document.querySelector("[data-testid='composer-stop-btn']"),
   }), box);
   check("Enter while the agent works steers without stopping the turn", busyEnter.stops === 0 && busyEnter.sends[0] === "and also check the tests", JSON.stringify(busyEnter));
   check("the busy Send clears only the durably saved draft", busyEnter.draft === "", JSON.stringify(busyEnter.draft));
-  check("Stop takes the action slot back once the draft is sent", busyEnter.stopVisible && !busyEnter.sendVisible, JSON.stringify(busyEnter));
+  check("Send stays disabled in its own slot after submission", busyEnter.stopVisible && busyEnter.sendDisabled, JSON.stringify(busyEnter));
 
   await page.focus(box);
   await page.keyboard.type("button follow-up");
-  check("typing while busy turns the slot into Send", await page.evaluate(() => !!document.querySelector("[data-testid='composer-send-btn']") && !document.querySelector("[data-testid='composer-stop-btn']")));
+  // A typed follow-up keeps a separate compact Stop next to Send. Requiring
+  // Stop to disappear here contradicted the composer-scaling contract.
+  check("typing while busy offers enabled Send and Stop buttons", await page.evaluate(() => {
+    const send = document.querySelector("[data-testid='composer-send-btn']");
+    const stop = document.querySelector("[data-testid='composer-stop-btn']");
+    return send?.type === "submit" && !send.disabled && stop?.type === "button" && !stop.disabled;
+  }));
   await page.click("[data-testid='composer-send-btn']");
   await page.waitForFunction(() => window.__sends.length === 2);
   check("the busy Send button steers the draft into the turn",
@@ -157,7 +166,7 @@ try {
   await page.click("[data-testid='composer-stop-btn']");
   await sleep(200);
   const stopped = await page.evaluate(() => window.__stops);
-  check("Stop in the empty slot stops the turn", stopped === 1, `stops=${stopped}`);
+  check("Stop above the empty draft stops the turn", stopped === 1, `stops=${stopped}`);
 
   await page.evaluate(() => window.__render(false));
   await sleep(200);
@@ -172,6 +181,9 @@ try {
   await sleep(300);
   await page.focus(box);
   await page.keyboard.type("durable original");
+  await page.click("[data-testid='composer-stop-btn']");
+  check("Stop alongside Send preserves the draft and cannot submit it", await page.evaluate(sel =>
+    window.__stops === 2 && window.__sends.length === 3 && document.querySelector(sel).value === "durable original", box));
   await page.click("[data-testid='composer-send-btn']");
   await page.waitForFunction(() => window.__sends.length === 4);
   await page.focus(box);
@@ -201,12 +213,17 @@ try {
     delayedSave.text === "new draft during save" && delayedSave.stored === delayedSave.text && delayedSave.count === 4, JSON.stringify(delayedSave));
   await page.evaluate(() => { window.__delaySave = false; window.__render(false); });
   await sleep(250);
-  // Dictation: a tap on the mic records; "Insert and send" sends the whole
-  // draft through the ordinary durable send.
-  const dictateAndSend = async () => {
+  const dictate = async () => {
     await page.click("[data-testid=voice-button]");
-    await page.waitForSelector("[data-testid=dictation-send]", { timeout: 10_000 });
-    await page.click("[data-testid=dictation-send]");
+    await page.waitForSelector("[data-testid=dictation-insert]", { timeout: 10_000 });
+    await page.click("[data-testid=dictation-insert]");
+  };
+  const dictateAndSend = async () => {
+    const before = await page.evaluate(() => window.__sends.length);
+    await dictate();
+    await page.waitForFunction(sel => document.querySelector(sel).value.endsWith("voice transcript") && !!document.querySelector("[data-testid=composer-send-btn]"), {}, box);
+    check("Done only inserts a draft", await page.evaluate(() => window.__sends.length) === before);
+    await page.click("[data-testid=composer-send-btn]");
   };
   await page.evaluate(() => { window.__voiceFail = true; });
   await dictateAndSend();
@@ -235,7 +252,7 @@ try {
   await page.evaluate(() => { window.__skipSaved = true; window.__rejectVoice = null; });
   await dictateAndSend();
   await page.waitForFunction(() => window.__rejectVoice !== null, { timeout: 10_000 });
-  check("Insert and send sends the existing draft with the dictated words",
+  check("a separate Send submits the existing draft with the dictated words",
     await page.evaluate(() => window.__sends.at(-1)) === "new-session draft voice transcript");
   await page.evaluate(() => window.__rejectVoice());
   await page.waitForFunction(() => document.querySelector("textarea[name=message]").value === "new-session draft voice transcript");
@@ -269,6 +286,33 @@ try {
   await sleep(250);
   const sourceAfterSend = await page.$$eval("img[alt^='omp-composer-image-']", (imgs) => imgs.length);
   check("a durably sent attachment is removed only from its own draft", sourceAfterSend === 0, `images=${sourceAfterSend}`);
+
+  // The next draft is user input, not an extension to the first utterance.
+  // Delay the actual microphone upload behind a deterministic barrier.
+  let resume;
+  transcriptGate = new Promise(resolve => { resume = resolve; });
+  const beforeVoice = await page.evaluate(() => {
+    window.__voiceFail = false;
+    window.__skipSaved = false;
+    window.__render(false, "/tmp/voice-continuation.jsonl");
+    return window.__sends.length;
+  });
+  await page.focus(box);
+  await page.keyboard.type("Check");
+  await dictate();
+  await page.waitForSelector('[data-testid="dictation-cancel"]');
+  await page.focus(box);
+  await page.keyboard.down("Control"); await page.keyboard.press("a"); await page.keyboard.up("Control");
+  await page.keyboard.type("!echo");
+  await page.keyboard.press("Enter");
+  check("Enter on the new draft cannot submit during transcription", await page.evaluate(() => window.__sends.length) === beforeVoice);
+  resume();
+  await page.waitForSelector('[data-testid="voice-recovery"]');
+  const continuation = await page.evaluate(sel => ({ count: window.__sends.length, draft: document.querySelector(sel).value,
+    recovered: document.querySelector('[data-testid="voice-recovery"]').textContent }), box);
+  check("the transcript is recoverable, the new command stays separate and neither is sent",
+    continuation.count === beforeVoice && continuation.recovered.includes("Check voice transcript") && continuation.draft.trim() === "!echo");
+
 } finally {
   await browser?.close();
   vite.kill("SIGTERM");

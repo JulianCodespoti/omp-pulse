@@ -27,6 +27,6 @@ default = "80"
 
 [[options]]
 id = "composer_chip"
-label = "Show a chip beside the composer"
+label = "Show usage in Extensions"
 type = "bool"
 default = true

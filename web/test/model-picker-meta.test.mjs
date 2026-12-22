@@ -101,9 +101,19 @@ test('Tern metadata helpers format price, multiplier, speed, intelligence, and h
   ]);
 });
 
-test('ModelPicker renders right-aligned metrics, sleek thinking slider, provider dropdown, and sort dropdown', async (t) => {
+test('ModelPicker discloses metrics without selecting a model and retains the effort slider, provider and sort filters', async (t) => {
   const { w, act } = await fixture(t);
-  const metrics = Array.from(w.document.querySelectorAll('[data-testid="model-metrics"]')).map((el) => el.textContent);
+  const metrics = [];
+  const picked = () => w.document.querySelector('[data-testid="model-current-check"]')?.closest('button')?.dataset.model;
+  const initial = picked();
+  assert.equal(w.document.querySelector('[data-testid="model-metrics"]'), null);
+  for (const button of w.document.querySelectorAll('[data-testid="model-info"]')) {
+    await act(async () => button.click());
+    assert.equal(button.getAttribute('aria-expanded'), 'true');
+    assert.equal(w.document.querySelectorAll('[data-testid="model-metrics"]').length, 1);
+    metrics.push(w.document.querySelector('[data-testid="model-metrics"]').textContent);
+    assert.equal(picked(), initial);
+  }
   assert.ok(metrics.some((text) => text.includes('1M') && text.includes('$8/$40')), JSON.stringify(metrics));
   assert.ok(metrics.some((text) => text.includes('200K') && text.includes('0.33×')), JSON.stringify(metrics));
 

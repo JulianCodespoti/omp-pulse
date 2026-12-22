@@ -399,7 +399,13 @@ public final class LocalModeBridge {
         if (runtime.mode() == LocalRuntime.Mode.PHONE && origin.equals(NativeConfig.originOf(runtime.appUrl()))) {
             return true;
         }
-        return origin.equals(NativeConfig.originOf(NativeConfig.laptopUrl(activity)));
+        if (origin.equals(NativeConfig.originOf(NativeConfig.laptopUrl(activity)))) {
+            return true;
+        }
+        for (String saved : NativeConfig.computers(activity)) {
+            if (origin.equals(NativeConfig.originOf(saved))) return true;
+        }
+        return false;
     }
 
     /** The guest reaches /sdcard through the host's view of shared storage. */

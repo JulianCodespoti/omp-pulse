@@ -47,6 +47,22 @@ test('btw and goal open their sheets with the rest of the line', () => {
   assert.deepEqual(routeComposerText('/goal ship it', catalogue), { kind: 'goal', objective: 'ship it' });
 });
 
+test('/next stays a side question even when the desktop advertises the file command', () => {
+  for (const raw of [[], [{ name: 'next', source: 'prompt' }], [{ name: '/Next', source: 'file' }]]) {
+    const commands = buildComposerCommands(raw, false);
+    assert.deepEqual(commands.filter(c => c.name.toLowerCase() === 'next').map(c => c.picker), ['next']);
+    for (const text of ['/next', '/next what is unproven?']) {
+      assert.equal(composerAction(text, commands).label, 'Ask');
+      assert.deepEqual(routeComposerText(text, commands), { kind: 'side-question', question: text });
+    }
+  }
+  assert.deepEqual(routeComposerText(' /NEXT:  compare\nboth runs ', undefined),
+    { kind: 'side-question', question: '/next compare\nboth runs' });
+  assert.equal(routeComposerText('/next with a photo', [], true).kind, 'invalid-side-question');
+  assert.equal(routeComposerText('/next-step', []).kind, 'prompt');
+  assert.equal(routeComposerText('/next/file', []).kind, 'prompt');
+});
+
 test('a leading question mark asks a side question and advertises that before sending', () => {
   for (const text of ['?why is it slow', '  ?  why is it slow  ']) {
     assert.deepEqual(routeComposerText(text, []), { kind: 'side-question', question: 'why is it slow' });

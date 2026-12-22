@@ -16,11 +16,15 @@ import {
 
 import { closePanels, openSettingsPage, openSwitcher, openWorkspace } from "@/app/nav/panels";
 import { ChangeCounts, DiffView } from "@/app/parts/DiffPart";
+import { LazyFileViewer } from "@/app/parts/SessionResources";
+import { LazyMount } from "@/app/ui/LazyMount";
+import { changedFilePath } from "@/domain/workspace-file-path";
 import { EmptyState } from "@/app/ui/EmptyState";
 import { Notice } from "@/app/ui/Notice";
 import { humanizeDaemonError } from "@/app/ui/OwnedBySession";
 import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import { RowSkeleton, RowTile } from "@/app/ui/Row";
+import { SearchField } from "@/app/ui/SearchField";
 import { BottomSheet } from "@/app/ui/Sheet";
 import { Button } from "@/components/ui/button";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -73,7 +77,7 @@ function FilePath({ path, stacked }: { path: string; stacked: boolean }): JSX.El
   const dir = cut === -1 ? "" : trimmed.slice(0, cut + 1);
   const name = cut === -1 ? trimmed : trimmed.slice(cut + 1);
   // Collapsed: the name is the title and the directory its one muted line, so
-  // a long path never crowds the name. Expanded (a 30px pinned header) both
+  // a long path never crowds the name. Expanded (a pinned header) both
   // share a line, the directory giving way first.
   if (stacked) {
     return (
@@ -102,7 +106,7 @@ function FileBody({ file, wrap, onAnnotate }: { file: WorkspaceChangedFile; wrap
   }
   return (
     <div className="min-w-0">
-      <DiffView patch={file.patch} wrap={wrap} onAnnotate={onAnnotate} />
+      <DiffView path={file.path} patch={file.patch} wrap={wrap} onAnnotate={onAnnotate} />
       {file.patchTruncated ? (
         <p className="px-4 py-3 text-meta text-muted-foreground">Diff too large. The rest isn’t shown.</p>
       ) : null}
@@ -115,6 +119,7 @@ function ChangedFile({
   expanded,
   wrap,
   onToggle,
+  onOpenFile,
   onFileNote,
   onLineNote,
 }: {
@@ -122,6 +127,7 @@ function ChangedFile({
   expanded: boolean;
   wrap: boolean;
   onToggle: () => void;
+  onOpenFile?: () => void;
   onFileNote?: () => void;
   onLineNote?: (line: ReviewLineAnchor) => void;
 }): JSX.Element {
@@ -138,10 +144,9 @@ function ChangedFile({
         onClick={onToggle}
         className={cn(
           "relative flex min-w-0 items-center gap-3 text-left text-ui outline-none pressable focus-visible:bg-surface-2",
-          // Expanded, the row shrinks to a 30px header that stays pinned while
-          // its diff scrolls under it; the hit area keeps 44px.
+          // A real 44px target does not cover the first line of the diff.
           expanded
-            ? "sticky top-0 z-sticky h-[30px] w-full bg-background px-4 text-meta after:absolute after:inset-x-0 after:-inset-y-2 after:content-['']"
+            ? "sticky top-0 z-sticky min-h-11 w-full bg-background px-4 text-meta"
             : "pressable mx-1 min-h-14 w-[calc(100%-0.5rem)] rounded-xl px-3 py-2",
         )}
       >
@@ -166,7 +171,12 @@ function ChangedFile({
       {expanded ? (
         <>
           {conflictLabel ? <p className="px-4 py-2 text-meta text-muted-foreground">Git still has unmerged index entries. Removing conflict markers alone does not mark this file resolved.</p> : null}
-          {onFileNote ? <div className="px-4 pt-2"><Button type="button" variant="ghost" className="min-h-12" onClick={onFileNote}>Add file note</Button></div> : null}
+          {onOpenFile || onFileNote ? (
+            <div className="flex flex-wrap gap-2 px-4 pt-1">
+              {onOpenFile ? <Button type="button" variant="ghost" className="min-h-12" data-testid="changes-open-file" onClick={onOpenFile}>Open file</Button> : null}
+              {onFileNote ? <Button type="button" variant="ghost" className="min-h-12" onClick={onFileNote}>Add file note</Button> : null}
+            </div>
+          ) : null}
           <FileBody file={file} wrap={wrap} onAnnotate={onLineNote} />
         </>
       ) : null}
@@ -183,6 +193,8 @@ export function ChangesTab({ sessionPath, active }: { sessionPath: string; activ
   });
   const [refreshing, setRefreshing] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
+  const [viewer, setViewer] = useState<{ key: string; path: string } | null>(null);
+  const [filter, setFilter] = useState("");
   const [wrap, setWrap] = useState(() => getAppearance().wrapCode);
   const request = useRef<AbortController | null>(null);
   const namespace = getOfflineQueueNamespace();
@@ -203,6 +215,7 @@ export function ChangesTab({ sessionPath, active }: { sessionPath: string; activ
 
   useEffect(() => {
     setEditor(null);
+    setViewer(null);
     setNoteError(null);
     try { setSaved({ key: scopeKey, notes: readReviewNotes({ namespace, sessionPath }) }); }
     catch (error) { setSaved({ key: scopeKey, notes: [] }); setNoteError(error instanceof Error ? error.message : String(error)); }
@@ -243,6 +256,7 @@ export function ChangesTab({ sessionPath, active }: { sessionPath: string; activ
     const cached = peekResource<WorkspaceChanges>(token, resourceKeys.changes(sessionPath))?.data;
     setLoad(cached ? { state: "ready", data: cached } : { state: "loading" });
     setExpanded(new Set());
+    setFilter("");
     setRefreshing(false);
     setPreparing(false);
     return () => {
@@ -387,16 +401,24 @@ export function ChangesTab({ sessionPath, active }: { sessionPath: string; activ
   } else if (load.data.files.length === 0) {
     body = <EmptyState icon={<GitCompareIcon />} title="No changes" description="The working tree matches the last commit." />;
   } else {
-    const { files } = load.data;
+    const { files, repoRoot, cwd } = load.data;
+    const needle = filter.trim().toLowerCase();
+    const matches = needle ? files.filter(file => file.path.toLowerCase().includes(needle)) : files;
     body = (
       <div className="-mx-4 flex min-w-0 flex-col" data-testid="changes-list">
-        {files.map((file) => (
-          <ChangedFile
-            key={file.path} file={file} expanded={expanded.has(file.path)} wrap={wrap} onToggle={() => toggle(file.path)}
-            onFileNote={notesMode && active ? () => openNote(file) : undefined}
-            onLineNote={notesMode && active ? (line) => openNote(file, line) : undefined}
-          />
-        ))}
+        {(files.length > 1 || filter) && <SearchField testId="changes-filter" placeholder="Filter changed files" className="mx-4 mb-2" value={filter} onChange={setFilter} />}
+        {needle && <p role="status" className="px-4 py-2 text-meta text-muted-foreground">{matches.length ? matches.length + " of " + files.length + " files" : "No matching changes"}</p>}
+        {matches.map((file) => {
+          const path = expanded.has(file.path) && active ? changedFilePath(repoRoot, cwd, file) : null;
+          return (
+            <ChangedFile
+              key={file.path} file={file} expanded={expanded.has(file.path)} wrap={wrap} onToggle={() => toggle(file.path)}
+              onOpenFile={path ? () => { if (current()) setViewer({ key: scopeKey, path }); } : undefined}
+              onFileNote={notesMode && active ? () => openNote(file) : undefined}
+              onLineNote={notesMode && active ? (line) => openNote(file, line) : undefined}
+            />
+          );
+        })}
         {load.data.truncated && files.length >= 1000 ? (
           <p className="px-4 py-3 text-meta text-muted-foreground">Showing the first 1,000 files.</p>
         ) : null}
@@ -460,21 +482,21 @@ export function ChangesTab({ sessionPath, active }: { sessionPath: string; activ
         <div key={load.state === "loading" ? "loading" : "ready"} className="px-4 pb-6 pt-3 motion-safe:animate-fade-in">
           {ready ? null : <div className="mb-3 flex items-center justify-end gap-1">{toolbar}</div>}
           {ready ? (
-            <div data-testid="changes-summary" className="mb-3 flex flex-col gap-2 rounded-lg border border-hairline bg-surface-1 px-3.5 py-2.5">
+            <div data-testid="changes-summary" className="mb-2 flex flex-col gap-1.5 pb-2">
               <div className="flex items-center gap-2">
                 <span className="min-w-0 flex-1 truncate text-ui font-semibold text-foreground">
                   {ready.files.length === 0 ? "No changes" : ready.files.length === 1 ? "1 file" : `${ready.files.length} files`}
                 </span>
                 {toolbar}
               </div>
-              {totals && totals.additions + totals.deletions > 0 ? (
+              {totals && ready.files.length > 1 && totals.additions + totals.deletions > 0 ? (
                 <div aria-hidden className="flex h-1 overflow-hidden rounded-full bg-surface-3">
                   <span className="bg-success" style={{ width: `${(totals.additions / (totals.additions + totals.deletions)) * 100}%` }} />
                   <span className="flex-1 bg-danger" />
                 </div>
               ) : null}
               <div className="flex min-w-0 items-center gap-3 text-meta text-muted-foreground">
-                {totals && ready.files.length > 0 ? <ChangeCounts added={totals.additions} removed={totals.deletions} /> : null}
+                {totals && ready.files.length > 1 ? <ChangeCounts added={totals.additions} removed={totals.deletions} /> : null}
                 <span className="flex min-w-0 items-center gap-1.5">
                   <GitBranchIcon aria-hidden className="size-3.5 shrink-0" />
                   <span className="min-w-0 truncate">{ready.branch ?? "Detached HEAD"}</span>
@@ -510,6 +532,15 @@ export function ChangesTab({ sessionPath, active }: { sessionPath: string; activ
             {!host ? <Button type="button" variant="ghost" className="min-h-12" onClick={openSwitcher}>Choose session</Button> : ready && notes.some((note) => !reviewNoteIsCurrent(note, ready)) ? <Button type="button" variant="ghost" className="min-h-12" onClick={() => { const note = notes.find((note) => !reviewNoteIsCurrent(note, ready)); if (note) setEditor({ note, text: note.text, saved: true }); }}>Review stale notes</Button> : null}
           </p>
         </div>
+      ) : null}
+      {active && viewer?.key === scopeKey ? (
+        <LazyMount open onClose={() => setViewer(null)}>
+          <LazyFileViewer open path={viewer.path} sessionPath={sessionPath} onOpenChange={(open) => {
+            if (open || !current()) return;
+            setViewer(null);
+            void refresh();
+          }} />
+        </LazyMount>
       ) : null}
       <BottomSheet
         open={active && editor !== null}

@@ -397,6 +397,10 @@ function changesEnvelope(data: Partial<WorkspaceChangesSummary>): Omit<Workspace
 
 // ─── DaemonApi ─────────────────────────────────────────────────────────
 
+// Pickers and prefetchers can own different API instances. Share only an
+// identical pending catalogue read, never a settled result or a mutation.
+const modelReads = new Map<string, { request: Promise<ModelInfo[]>; abort: AbortController; readers: number }>();
+
 export class DaemonApi {
   private token: string;
   private baseUrl: string;
@@ -679,6 +683,17 @@ export class DaemonApi {
     return { url: data.url, port: data.port ?? port };
   }
 
+  // POST /api/preview/file  src/server/http/preview/folder.rs
+  /** Open an HTML file the conversation at `session` names, as a page preview. */
+  async createFilePreview(session: string, path: string): Promise<{ url: string; name: string }> {
+    const data = await this.fetchJson<{ ok: boolean; url?: string; name?: string }>(
+      "/api/preview/file",
+      { method: "POST", body: JSON.stringify({ session, path }) },
+    );
+    if (!data.url) throw new Error("missing preview url");
+    return { url: data.url, name: data.name ?? "" };
+  }
+
   // ── Prewarm ──────────────────────────────────────────────────────────
   // POST /api/prewarm  src/server/http.rs:2773 .route("/prewarm", post(prewarm))
   //                handler src/server/http.rs:1366 ok(json!({ "ok": true }))
@@ -901,11 +916,41 @@ export class DaemonApi {
 
   // ── getAvailableModels ───────────────────────────────────────────────
   // Tolerates both { models:[...] } and bare [...]
-  async getAvailableModels(sessionPath: string, signal?: AbortSignal): Promise<ModelInfo[]> {
+  async getAvailableModels(sessionPath: string, signal?: AbortSignal, cacheOnly = false): Promise<ModelInfo[]> {
+    signal?.throwIfAborted();
+    const key = JSON.stringify([this.baseUrl, this.token, sessionPath, cacheOnly]);
+    let flight = modelReads.get(key);
+    if (!flight) {
+      const abort = new AbortController();
+      const request = this.readModels(sessionPath, abort.signal, cacheOnly).finally(() => {
+        if (modelReads.get(key)?.request === request) modelReads.delete(key);
+      });
+      flight = { request, abort, readers: 0 };
+      modelReads.set(key, flight);
+    }
+    flight.readers++;
+    let cancel: (() => void) | undefined;
+    try {
+      if (!signal) return await flight.request;
+      const aborted = new Promise<never>((_, reject) => {
+        cancel = () => reject(signal.reason);
+        signal.addEventListener("abort", cancel, { once: true });
+      });
+      return await Promise.race([flight.request, aborted]);
+    } finally {
+      if (cancel) signal?.removeEventListener("abort", cancel);
+      if (--flight.readers === 0 && modelReads.get(key) === flight) {
+        modelReads.delete(key);
+        flight.abort.abort();
+      }
+    }
+  }
+
+  private async readModels(sessionPath: string, signal: AbortSignal, cacheOnly: boolean): Promise<ModelInfo[]> {
     const data = await this.rpc<unknown>(
       sessionPath,
       "get_available_models",
-      {},
+      cacheOnly ? { cacheOnly: true } : {},
       undefined,
       signal,
     );
@@ -1898,7 +1943,7 @@ export class DaemonApi {
       },
     );
     const data = res.data;
-    const raw =
+    const raw = typeof data?.suffix === "string" ? data.suffix :
       typeof data?.suggestion === "string"
         ? data.suggestion
         : typeof data?.word === "string"
@@ -1913,6 +1958,8 @@ export class DaemonApi {
 
   async predictWordFeedback(
     sessionPath: string,
+    text: string,
+    cursor: number,
     accepted: boolean,
     suggestion: string,
   ): Promise<void> {
@@ -1921,7 +1968,7 @@ export class DaemonApi {
       body: JSON.stringify({
         sessionPath,
         command: "predict_word_feedback",
-        params: { accepted, suggestion },
+        params: { text, cursor, accepted, suggestion },
       }),
     }).catch(() => undefined);
   }

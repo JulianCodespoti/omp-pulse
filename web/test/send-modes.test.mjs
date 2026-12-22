@@ -105,7 +105,7 @@ test('Steer | Queue arrives with focus, not on the first keystroke', async t => 
   assert.equal(modeRow(node), null);
   await f.act(async () => node.querySelector('textarea').focus());
   assert.ok(modeRow(node), 'focusing the field while a turn runs shows the choice');
-  assert.deepEqual([...modeRow(node).querySelectorAll('[data-value]')].map(b => b.textContent), ['Send now', 'After this reply']);
+  assert.deepEqual([...modeRow(node).querySelectorAll('[data-value]')].map(b => b.textContent), ['Steer', 'Queue']);
 });
 
 test('Steer | Queue arrives with focus, not on the first keystroke', async t => {
@@ -114,7 +114,7 @@ test('Steer | Queue arrives with focus, not on the first keystroke', async t => 
   assert.equal(modeRow(node), null);
   await f.act(async () => node.querySelector('textarea').focus());
   assert.ok(modeRow(node), 'focusing the field while a turn runs shows the choice');
-  assert.deepEqual([...modeRow(node).querySelectorAll('[data-value]')].map(b => b.textContent), ['Send now', 'After this reply']);
+  assert.deepEqual([...modeRow(node).querySelectorAll('[data-value]')].map(b => b.textContent), ['Steer', 'Queue']);
 });
 
 test('tapping a segment reports the choice without sending', async t => {
@@ -126,19 +126,18 @@ test('tapping a segment reports the choice without sending', async t => {
   assert.equal(sends.length, 0);
 });
 
-test('the one action slot morphs between Send and an accent (never danger) Stop', async t => {
+test('Stop stays out of the Send slot as a running chat gains or loses a draft', async t => {
   const { f, render } = await fixture(t);
   const idleEmpty = await render(() => f.composer());
   assert.equal(sendButton(idleEmpty).disabled, true, 'an empty idle box shows a disabled Send, never a gap');
   assert.equal(sendButton(idleEmpty).dataset.variant, 'secondary', 'disabled Send is grey, not dim violet');
   assert.equal(stopButton(idleEmpty), null);
   const runningEmpty = await render(() => f.composer({ busy: true }));
-  assert.equal(sendButton(runningEmpty), null, 'running with nothing typed: Stop owns the slot');
-  // ChatGPT-style: the same round accent circle, a square glyph instead of the arrow.
-  assert.equal(stopButton(runningEmpty).dataset.variant, 'primary', 'stop takes the accent circle');
-  assert.notEqual(stopButton(runningEmpty).dataset.variant, 'destructive', 'stopping is not destructive');
+  assert.equal(sendButton(runningEmpty).disabled, true, 'a second tap on Send cannot stop the turn');
+  assert.equal(stopButton(runningEmpty).textContent, 'Stop');
+  assert.equal(stopButton(runningEmpty).closest('form'), null);
   const runningText = await render(() => f.composer({ busy: true, text: 'redirect please' }));
-  assert.equal(stopButton(runningText).dataset.variant, 'secondary', 'with a draft Stop is compact and beside Send');
+  assert.equal(stopButton(runningText).closest('form'), null, 'Stop stays outside the draft');
   assert.equal(sendButton(runningText).dataset.variant, 'primary');
   const noSend = await render(() => f.composer({ busy: true, text: 'typed', sendAllowed: false }));
   assert.ok(stopButton(noSend), 'a draft that cannot be sent never hides Stop');
@@ -150,7 +149,7 @@ test('Stop reports its pending state without hiding a sendable draft', async t =
   assert.ok(sendButton(node));
   assert.equal(stopButton(node).disabled, true);
   assert.equal(stopButton(node).getAttribute('aria-busy'), 'true');
-  assert.equal(stopButton(node).getAttribute('aria-label'), 'Stopping');
+  assert.equal(stopButton(node).textContent, 'Stopping');
 });
 
 test('Send and Stop prevent pointer focus transfer', async t => {
@@ -298,8 +297,10 @@ test('the error notice offers Retry with a 44px hit area, disabled while a turn 
   assert.equal(offered.textContent.includes('Provider error'), false);
   const retry = notice.querySelector('[data-testid="retry-turn"]');
   assert.equal(retry?.textContent, 'Retry');
-  // A text action reaches 44px through its pseudo-element hit area, not its box.
-  assert.equal(retry.className.includes('after:-inset-y-3'), true);
+  // The old pseudo-element measured only 40px at compact text sizes.
+  for (const action of notice.querySelectorAll('button')) {
+    assert.ok(action.classList.contains('min-h-11') && action.classList.contains('min-w-11'), action.textContent);
+  }
   await f.act(async () => retry.click());
   assert.equal(taps, 1);
   const details = [...notice.querySelectorAll('button')].find(b => b.textContent === 'Details');

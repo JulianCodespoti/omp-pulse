@@ -144,8 +144,8 @@ export function EffortGaugeSlider({
       const el = railRef.current;
       if (!el || choices.length === 0) return { index: 0, ratio: 0 };
       const rect = el.getBoundingClientRect();
-      // Inset by half the 36px thumb width so edges align cleanly at 0% and 100%.
-      const inset = 18;
+      // Inset by 4px of track padding plus half the 36px thumb width so edges align cleanly at 0% and 100%.
+      const inset = 22;
       const span = Math.max(1, rect.width - inset * 2);
       const ratio = Math.max(0, Math.min(1, (clientX - rect.left - inset) / span));
       const index = Math.round(ratio * (choices.length - 1));
@@ -222,7 +222,7 @@ export function EffortGaugeSlider({
     });
   };
 
-  // Thumb center moves across [18px, 100% - 18px] inside the inner 26px-tall capsule track.
+  // Thumb center moves across [18px, 100% - 18px] inside the inner 32px-tall capsule track.
   const thumbCenterExpr = `calc(18px + (100% - 36px) * ${visualRatio.toFixed(4)})`;
   const fillWidthExpr = `calc(36px + (100% - 36px) * ${visualRatio.toFixed(4)})`;
 
@@ -255,7 +255,7 @@ export function EffortGaugeSlider({
         onPointerMove={handlePointerMove}
         onPointerUp={(event) => finishDrag(event, true)}
         onPointerCancel={(event) => finishDrag(event, false)}
-        className="relative h-8 min-w-0 touch-none rounded-full bg-surface-2/90 p-[3px] ring-1 ring-inset ring-border-subtle shadow-[inset_0_1px_2px_oklch(0_0_0/0.28)]"
+        className="relative h-10 min-w-0 touch-none rounded-full bg-surface-2/90 p-1 ring-1 ring-inset ring-border-subtle shadow-[inset_0_1px_2px_oklch(0_0_0/0.28)]"
       >
         {/* Floating scrub callout popup (ModelPickerSliderPopup) */}
         {scrubbing && activeChoice ? (
@@ -263,7 +263,7 @@ export function EffortGaugeSlider({
             aria-hidden
             data-testid="effort-slider-popup"
             className="pointer-events-none absolute bottom-full z-raised mb-2 -translate-x-1/2 whitespace-nowrap rounded-full bg-foreground px-2.5 py-1 text-meta font-semibold text-background shadow-[var(--shadow-float)] animate-in fade-in-0 zoom-in-90 duration-150"
-            style={{ left: thumbCenterExpr }}
+            style={{ left: `clamp(2rem, ${thumbCenterExpr}, 100% - 2rem)` }}
           >
             {thinkingButtonLabel(activeChoice)}
           </div>
@@ -305,14 +305,14 @@ export function EffortGaugeSlider({
             );
           })}
 
-          {/* l6p0 26px gliding pill thumb carrying the live EffortGaugeIcon */}
+          {/* l6p0 32px gliding pill thumb carrying the live EffortGaugeIcon */}
           {activeIndex >= 0 ? (
             <span
               data-testid="effort-slider-indicator"
               className={cn(
-                "pointer-events-none absolute top-1/2 flex h-[26px] w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-foreground text-background shadow-[0_2px_6px_oklch(0_0_0/0.35),inset_0_1px_0_oklch(1_0_0/0.4)]",
+                "pointer-events-none absolute top-1/2 flex h-8 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-foreground text-background shadow-[0_2px_6px_oklch(0_0_0/0.35),inset_0_1px_0_oklch(1_0_0/0.4)]",
                 scrubbing
-                  ? "scale-x-[1.12] scale-y-[1.06] transition-transform duration-[180ms] ease-[cubic-bezier(0.22,1.25,0.36,1)]"
+                  ? "scale-x-[1.12] scale-y-[1.06] motion-reduce:transition-none transition-transform duration-[180ms] ease-[cubic-bezier(0.22,1.25,0.36,1)]"
                   : "scale-100 transition-[left,transform] duration-[220ms] ease-[cubic-bezier(0.22,1.08,0.36,1)] motion-reduce:transition-none",
               )}
               style={{ left: thumbCenterExpr }}
@@ -323,7 +323,7 @@ export function EffortGaugeSlider({
         </div>
 
         {/* Accessible tap zones spanning each stop (extended hit height to 44px) */}
-        <div className="absolute inset-x-0 -inset-y-1 flex items-stretch">
+        <div className="absolute inset-x-0 -inset-y-0.5 flex items-stretch">
           {choices.map((choice, idx) => {
             const fullLabel = thinkingButtonLabel(choice);
             return (

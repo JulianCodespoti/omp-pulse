@@ -138,3 +138,13 @@ test('long paths keep the full identity in the file header', async t => {
   const header = file.querySelector(`[title="${path}"]`); assert.ok(header, 'full path title');
   assert.equal(header.textContent, path);
 });
+
+test('Review opens even a short recorded patch in one tap without expanding the transcript', async t => {
+  const f = await fixture(t, [edit('a', 'src/app.ts')]);
+  await f.click('edit-summary-review');
+  assert.equal(f.el('edit-summary-toggle').getAttribute('aria-expanded'), 'false');
+  assert.equal(f.el('edit-summary-sheet').querySelectorAll('[data-testid="diff-line"]').length, 3);
+  await f.click('code-reader-done');
+  assert.equal(f.el('edit-summary-sheet'), null);
+  assert.equal(f.el('edit-summary-files'), null);
+});
