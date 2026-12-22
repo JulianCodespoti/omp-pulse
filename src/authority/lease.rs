@@ -125,7 +125,7 @@ mod tests {
         let run = |value: Option<&str>| {
             let mut command = std::process::Command::new("cat");
             command.stdin(Stdio::piped()).stdout(Stdio::piped());
-            command.env_remove(STATE_HOME);
+            command.env("PATH", env!("PATH")).env_remove(STATE_HOME);
             if let Some(value) = value {
                 command.env(STATE_HOME, value);
             }

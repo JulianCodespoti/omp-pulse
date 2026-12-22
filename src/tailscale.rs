@@ -690,7 +690,7 @@ mod tests {
     fn a_command_that_waits_for_approval_is_ended_and_its_words_kept() {
         let started = Instant::now();
         let reply = run_bounded(
-            Command::new("sh").args([
+            Command::new("sh").env("PATH", env!("PATH")).args([
                 "-c",
                 "echo visit https://login.tailscale.com/f/x; exec sleep 30",
             ]),

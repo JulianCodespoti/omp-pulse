@@ -12,7 +12,14 @@ use std::path::PathBuf;
 /// such command. Told to stop, it adds a line to its file, as omp does, or
 /// takes no notice while `stubborn` exists. `/session delete` leaves it on a
 /// session nobody asked for.
-const SCRIPT: &str = r#"#!/bin/sh
+///
+/// It has a PATH of its own because configuration tests change the one of this
+/// process while others run. Started just then it had no `cat` to read `held`
+/// with, and said that nobody holds the chat.
+const SCRIPT: &str = concat!(
+    "#!/bin/sh\nPATH='",
+    env!("PATH"),
+    r#"'
 here=${0%/*}
 file=
 trap 'while [ -e "$here/stubborn" ]; do sleep 0.02; done; [ -z "$file" ] || echo "{}" >> "$file"; exit' TERM
@@ -45,7 +52,8 @@ while IFS= read -r line; do
     printf '{"type":"response","id":"%s","success":true,"data":{"sessionFile":"%s","sessionId":"%s","isCompacting":false%s}}\n' "$id" "$file" "${session%.jsonl}" "$slash"
   fi
 done
-"#;
+"#
+);
 
 pub(in crate::omp::child) struct Scripted {
     pub(in crate::omp::child) manager: Arc<ChildManager>,

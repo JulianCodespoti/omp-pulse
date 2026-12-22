@@ -908,12 +908,22 @@ fn lock(child: &Mutex<Child>) -> MutexGuard<'_, Child> {
 /// early (git is then killed). A watchdog kills git when `deadline` passes;
 /// that closes stdout, so `consume` can never block past it. stderr drains on
 /// its own thread so a chatty git cannot fill the pipe and stall.
+///
+/// Git is not started past the deadline. A quick one ended before the watchdog
+/// got to it, so it was up to the scheduler whether the collection went on.
 fn run_streaming(
     dir: &Path,
     args: &[String],
     deadline: Instant,
     consume: impl FnOnce(&mut BufReader<ChildStdout>) -> bool,
 ) -> Result<Finished, String> {
+    if Instant::now() >= deadline {
+        return Ok(Finished {
+            success: false,
+            stderr: String::new(),
+            timed_out: true,
+        });
+    }
     let mut child = git_command(dir).args(args).spawn().map_err(|e| {
         if e.kind() == io::ErrorKind::NotFound {
             "git is not installed on this computer".to_string()
