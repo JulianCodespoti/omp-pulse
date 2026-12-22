@@ -532,6 +532,11 @@ async fn handle_ws(
                             || !send_frame(&mut sink, caps, &state.cfg, text).await {
                             break;
                         }
+                        if caps.bundle && hub_rx.take_owed_live()
+                            && let Some(live) = state.hub.live_frame(&session, caps.lean)
+                            && !send_frame(&mut sink, caps, &state.cfg, live).await {
+                            break;
+                        }
                     }
                     None => break,
                 }
