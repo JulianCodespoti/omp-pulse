@@ -221,7 +221,12 @@ test('an answer counts only when the finger came down on that same button of the
  const yes = f.el('extension-dialog-yes'); await down(yes); await f.show('/a', confirm('two', 'Push to main?'));
  await lift(yes, f.el('extension-dialog-yes'));
  assert.equal(f.requests.length, 0, 'the question was answered on the computer, and the next one had taken its place');
- const beside = f.el('extension-dialog-yes').parentElement; await down(beside); await lift(beside, beside, f.el('extension-dialog-yes'));
+ // Beside the button there is only the sheet, which stays for the next question. Within reach of the finger is this one's.
+ const sheet = () => f.el('extension-dialog-yes').closest('[data-sheet-panel]');
+ const downBeside = () => f.act(async () => { const yes = f.el('extension-dialog-yes'), on = sheet(); const event = new f.w.Event('touchstart', { bubbles: true }); event.touches = [{ clientX: 100, clientY: 700 }]; f.w.document.elementFromPoint = (x, y) => (y < 700 ? yes : on); on.dispatchEvent(event) });
+ await downBeside(); await f.show('/a', confirm('three', 'Tag it?')); await lift(sheet(), sheet(), f.el('extension-dialog-yes'));
+ assert.equal(f.requests.length, 0, 'the next question\'s button was not there when the finger came down');
+ await f.show('/a', confirm('two', 'Push to main?')); await downBeside(); await lift(sheet(), sheet(), f.el('extension-dialog-yes'));
  assert.equal(JSON.stringify(f.requests.map(r => [r.id, r.response])), JSON.stringify([['two', { confirmed: true }]]), 'right beside the button is on it');
  await f.show('/a', confirm('three', 'Tag it?')); await f.click('extension-dialog-no');
  assert.equal(JSON.stringify(f.requests.at(-1).response), JSON.stringify({ confirmed: false }), 'a key or a screen reader needs no finger');

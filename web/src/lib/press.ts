@@ -51,14 +51,17 @@ export class Press {
    * What the finger came down on, when the click is for something that has come under it since. `null` leaves the click to the
    * browser: it is not this finger's, or nothing has moved. A finger that came down just beside a button gets the button, and
    * only the browser knows which: going by what was exactly under it, such a tap did nothing at all. Nor did one beside Down
-   * while the text behind the button was on its way somewhere.
+   * while the text behind the button was on its way somewhere. A button that was not there yet is not that one, whatever is
+   * under the finger: beside "Yes" there is only the sheet, and the next question's "Yes" was given the tap.
    */
   missed({ target, timeStamp }: { readonly target: EventTarget | null; readonly timeStamp: number }): Element | null {
     const { on, beside } = this;
     this.on = null;
     if (!on || timeStamp - this.lifted > CLICK_AFTER_MS) return null;
-    if (on.isConnected && document.elementFromPoint(this.x, this.y) === on) return null;
     const given = target instanceof Element ? target.closest(CONTROL) : null;
-    return given && !on.closest(CONTROL) && beside.has(given) ? null : on;
+    const own = on.closest(CONTROL);
+    const known = !given || given === own || beside.has(given);
+    if (known && on.isConnected && document.elementFromPoint(this.x, this.y) === on) return null;
+    return given && !own && known ? null : on;
   }
 }

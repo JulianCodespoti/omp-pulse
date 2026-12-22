@@ -1,12 +1,11 @@
 "use client";
 
 import { Fragment, useEffect, useRef, useState } from "react";
-import type { JSX, MouseEvent as ReactMouseEvent } from "react";
+import type { JSX } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { CONTROL, Press } from "@/lib/press";
 import { haptic } from "@/platform/haptic";
 
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
@@ -35,6 +34,7 @@ import { BottomSheet, ConfirmSheet } from "../ui/Sheet";
 import { ErrorNotice } from "../ui/ErrorNotice";
 import { LinkedText } from "../ui/LinkedText";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
+import { useMeantPress } from "../ui/use-meant-press";
 
 // Closing hides a question without answering it. Cancelling an `ask` (a
 // whole form or any field of an older RPC ask) ends the turn and discards
@@ -180,25 +180,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
     return () => window.cancelAnimationFrame(frame);
   }, [open, dialogKey, initialIndex]);
 
-  // Heard for the whole page: the finger may come down before there is a question.
-  const [press] = useState(() => new Press());
-  useEffect(() => {
-    const down = (event: TouchEvent): void => press.down(event);
-    document.addEventListener("touchstart", down, { capture: true, passive: true });
-    return () => document.removeEventListener("touchstart", down, { capture: true });
-  }, [press]);
-  /**
-   * An answer has to be meant. The browser clicks what is there when the finger lifts, and by then that can be another button:
-   * the sheet comes up under a thumb on the composer, the next question takes the place of the one that was just answered on
-   * the computer, or a line is added above the choices. A tap that began on anything else answers nothing.
-   */
-  const onlyIfMeant = (event: ReactMouseEvent): void => {
-    const pressed = press.missed(event);
-    const clicked = event.target instanceof Element ? event.target.closest(CONTROL) : null;
-    if (!pressed || !clicked || (pressed.isConnected && pressed.closest(CONTROL) === clicked)) return;
-    event.preventDefault();
-    event.stopPropagation();
-  };
+  const onlyIfMeant = useMeantPress();
 
   if (!dialog || dialogKey === null) return null;
   const stopsTurn = dialog.method === "ask" || askRunning;

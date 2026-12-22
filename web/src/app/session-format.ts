@@ -302,6 +302,8 @@ export function matchesQuery(
 // ---------------------------------------------------------------------------
 const PIN_KEY = "omp-pins";
 const SEEN_PREFIX = "omp-seen:";
+/** When the reader last opened a chat's brief (chat/Narration.tsx). */
+export const BRIEF_SEEN_PREFIX = "narration-seen:";
 
 export function getPinnedPaths(): string[] {
   try {
@@ -367,7 +369,7 @@ export function getLocalStateVersion(): number {
 /** This phone is no longer paired with the computer these chats are on. */
 export function forgetPinsAndSeen(): void {
   try {
-    for (const key of Object.keys(localStorage)) if (key === PIN_KEY || key.startsWith(SEEN_PREFIX)) localStorage.removeItem(key);
+    for (const key of Object.keys(localStorage)) if (key === PIN_KEY || key.startsWith(SEEN_PREFIX) || key.startsWith(BRIEF_SEEN_PREFIX)) localStorage.removeItem(key);
   } catch {
     // No storage, nothing kept.
   }

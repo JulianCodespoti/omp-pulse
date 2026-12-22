@@ -28,10 +28,11 @@ test('an unpaired phone keeps no name of a chat, a folder, a file or a picture o
   f.watchChat(chat);
   f.writeBrowserPreference(f.DIRP_LAST_KEY, '/home/me/secret');
   f.writeBrowserPreference(f.DIRP_HOME_KEY, '/home/me');
+  storage.setItem(`narration-seen:${chat}`, '1');
   storage.setItem('omp-appearance', '{"theme":"dark"}');
   await Promise.resolve();
   const naming = () => Object.entries(storage).filter((entry) => /secret|\/home\/me/.test(entry.join())).map(([key]) => key);
-  assert.equal(naming().length, 7, naming().join());
+  assert.equal(naming().length, 8, naming().join());
 
   // There is no database here to clear saved conversations from. The names go first, so they are gone all the same.
   await assert.rejects(f.controller.clearOfflineData(), /storage is unavailable/);

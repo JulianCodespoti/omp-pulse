@@ -612,13 +612,12 @@ test('a tap is for what the finger came down on, whatever has slid under it sinc
     return made;
   };
   const allow = button('e1.0', 'allow'), deny = button('e2.0', 'deny'), text = f.block('e3.0');
-  // `under`: what is there by the time the finger lifts, which is what the browser clicks. `given`: what it clicks instead,
-  // because the finger is right beside it.
-  const tap = async (down, under, given = under) => f.act(async () => {
+  // `under`: what is there by the time the finger lifts, which is what the browser clicks.
+  const tap = async (down, under) => f.act(async () => {
     touch(f.w, down, 'touchstart', 300);
     touch(f.w, down, 'touchend', 300);
     f.w.document.elementFromPoint = () => under;
-    given?.dispatchEvent(new f.w.MouseEvent('click', { bubbles: true, cancelable: true }));
+    under?.dispatchEvent(new f.w.MouseEvent('click', { bubbles: true, cancelable: true }));
   });
   await tap(deny, deny);
   await tap(deny, allow);
@@ -626,18 +625,18 @@ test('a tap is for what the finger came down on, whatever has slid under it sinc
   assert.deepEqual(done.splice(0), ['deny', 'deny', 'deny']);
   await tap(text, allow);
   assert.deepEqual(done, [], 'a tap on text presses nothing that slides under it');
-  await tap(text, text, allow);
-  assert.deepEqual(done.splice(0), ['allow'], 'a tap right beside a button presses it');
-  // Beside a button that stands still, with the text behind it going by.
-  await f.act(async () => {
-    const start = new f.w.Event('touchstart', { bubbles: true });
-    start.touches = [{ clientX: 100, clientY: 300 }];
-    f.w.document.elementFromPoint = (x, y) => (y > 304 ? allow : text);
-    text.dispatchEvent(start);
-    f.w.document.elementFromPoint = (x, y) => (y > 304 ? allow : f.block('e2.0'));
-    allow.dispatchEvent(new f.w.MouseEvent('click', { bubbles: true, cancelable: true }));
-  });
-  assert.deepEqual(done.splice(0), ['allow'], 'it was there when the finger came down');
+  // Right beside a button, which the browser gives the tap to: with the text there still in its place, and going by.
+  for (const later of [text, f.block('e2.0')]) for (const was of [allow, deny]) {
+    await f.act(async () => {
+      const start = new f.w.Event('touchstart', { bubbles: true });
+      start.touches = [{ clientX: 100, clientY: 300 }];
+      f.w.document.elementFromPoint = (x, y) => (y > 304 ? was : text);
+      text.dispatchEvent(start);
+      f.w.document.elementFromPoint = (x, y) => (y > 304 ? allow : later);
+      allow.dispatchEvent(new f.w.MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    assert.deepEqual(done.splice(0), was === allow ? ['allow'] : [], 'only if it was there when the finger came down');
+  }
   // The browser had looked at a page that had changed since it was painted, and was not put right yet.
   const start = new f.w.Event('touchstart', { bubbles: true });
   start.touches = [{ clientX: 100, clientY: 300 }];
