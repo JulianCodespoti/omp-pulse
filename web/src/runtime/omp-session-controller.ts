@@ -1,7 +1,7 @@
 import { readPairingToken } from "../platform/browser-storage";
 import { DaemonApi } from "./rpc-client";
 import { NotificationInbox, browserInboxStorage } from "./notification-inbox";
-import { commandBehind, heldQueueCounts, isPendingIntent, madeBetween } from "./browser-pending-presentation";
+import { heldQueueCounts, isPendingIntent, madeBetween, sentBehind } from "./browser-pending-presentation";
 import { capturePairingRecovery, clearPairingRecovery } from "./offline-queue";
 import { withLocalSendOwner } from "../domain/local-send-provenance";
 import { ReceiptValidationError, RECEIPT_BINDING_CAPABILITY, validateBoundReceiptResponse, retainedReceiptBinding } from "./command-receipt";
@@ -2871,13 +2871,17 @@ export class OmpSessionController {
     const namespace = this.queueNamespace;
     const sessionPath = this.activeSession;
     const gen = this.generation;
-    const told = new Set(this.getSavedPrompts().flatMap(({ commandId, receipt }) =>
-      receipt && receipt.createdAt + this.clockShift <= this.queueAsOf ? [`local:${commandId}`] : []));
-    const command = commandBehind(this.store.getState().queuedMessages, this.transcript.waiting, itemId, told);
+    const { queuedMessages, apply } = this.store.getState();
+    const had = new Map<string, boolean>();
+    for (const { commandId, state, receipt } of this.getSavedPrompts()) {
+      if (state === "failed") had.set(`local:${commandId}`, false);
+      else if (receipt) had.set(`local:${commandId}`, receipt.createdAt + this.clockShift <= this.queueAsOf);
+    }
+    const sent = sentBehind(queuedMessages, this.transcript.waiting, itemId, had);
     const result = (await this.execRpc("remove_queued_message", { itemId, queue })) as JsonObject;
     const data = result.data as JsonObject | undefined;
     // The chip goes with omp's word of its queue. The bubble of a message sent from here nobody else takes away.
-    if ((data?.removed === true || data?.recoveryPending === true) && sessionPath && this.isCurrent(gen, sessionPath)) this.store.getState().apply({ type: "withdrawn", ...(command ? { id: command } : { texts: [message] }) });
+    if ((data?.removed === true || data?.recoveryPending === true) && sessionPath && this.isCurrent(gen, sessionPath)) apply({ type: "withdrawn", ...(sent ? { id: sent } : { texts: [message] }) });
     if (data?.recoveryPending === true && sessionPath) {
       if (restore) await this.recoverWithdrawnQueue(sessionPath, namespace);
       else await this.acknowledgeQueueRecovery(sessionPath, typeof data.recoveryId === "string" ? data.recoveryId : undefined, namespace);

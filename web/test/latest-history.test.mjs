@@ -600,6 +600,22 @@ for (const removed of [true, false])
     assert.equal(store.getState().transcript.waiting.length, removed ? 0 : 1);
   });
 
+for (const [which, prompts, chips, itemId, left] of [
+  ["the first", [], ["one", "two"], "one", "local:b"],
+  ["the second", [], ["one", "two"], "two", "local:a"],
+  ["the only one, beside one that was never sent,", [{ commandId: "a", state: "failed" }, { commandId: "b", state: "received", receipt: { createdAt: 1_000 } }], ["one"], "one", "local:a"],
+])
+  test(`Remove on ${which} of equal messages in omp's queue takes that one out of the chat`, async () => {
+    const { store, controller } = fixture();
+    Object.assign(controller, {
+      queueNamespace: getOfflineQueueNamespace(), noteLocalActivity: () => {}, getSavedPrompts: () => prompts, execRpc: async () => ({ data: { removed: true, text: "Go on" } }),
+    });
+    for (const id of ["a", "b"]) store.getState().apply({ type: "sent", message: sent(id, "Go on"), waits: true });
+    controller.handleFrame({ type: "event", at: 2_000, event: { type: "queue_update", steering: [], followUp: chips.map(() => "Go on"), followUpIds: chips } }, 1, path);
+    await controller.removeQueuedMessage("followUp", "Go on", itemId);
+    assert.deepEqual(store.getState().transcript.waiting.map((message) => message.id), [left]);
+  });
+
 test("Remove on a command omp has written out takes that one out of the chat, not one omp got since", async () => {
   const queuedMessages = { steering: [], followUp: ["Look over it with care"], followUpIds: ["item"], liveSteered: 0 };
   // An event says when omp told of its queue. An answer can hold what got there after the question.

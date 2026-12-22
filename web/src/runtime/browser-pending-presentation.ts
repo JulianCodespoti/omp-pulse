@@ -121,17 +121,21 @@ function windowSpan(messages: readonly UiMessage[], clockShift: number): { first
 }
 
 /**
- * Which command of the ones waiting a queued message is that has none of their words. They stand in omp's queue written
- * out, in the order they were sent; what ran at once was sent before those. `told`: the messages the computer had when omp
- * told of that queue. One it got since is not in it.
+ * Which of the messages sent from here one in omp's queue is. A command stands there written out, so in nobody's words. Of
+ * several it can be, omp holds the last ones in the order they were sent: it takes the first ones first. `had`: whether the
+ * computer had a message when omp told of that queue, as far as is known. One it got since is not in it.
  */
-export function commandBehind(queued: QueuedMessages, waiting: readonly UiMessage[], itemId: string, told: ReadonlySet<string>): string | undefined {
-  const items = [...queued.steering.map((text, index) => ({ text, id: queued.steeringIds?.[index] })), ...queued.followUp.map((text, index) => ({ text, id: queued.followUpIds?.[index] }))];
-  const texts = new Set(items.map(({ text }) => text.trim())), mine = new Set(waiting.map(({ text }) => text.trim()));
-  const others = items.filter(({ text }) => !mine.has(text.trim()));
-  const commands = waiting.filter(({ id, text }) => told.has(id) && text.startsWith("/") && !texts.has(text.trim()));
-  const at = others.findIndex(({ id }) => id === itemId), queuedLast = commands.slice(-others.length);
-  return at < 0 ? undefined : queuedLast[Math.min(at, queuedLast.length - 1)]?.id;
+export function sentBehind(queued: QueuedMessages, waiting: readonly UiMessage[], itemId: string, had: ReadonlyMap<string, boolean>): string | undefined {
+  const chips = [...queued.steering.map((text, index) => ({ text: text.trim(), id: queued.steeringIds?.[index] })), ...queued.followUp.map((text, index) => ({ text: text.trim(), id: queued.followUpIds?.[index] }))];
+  const item = chips.find(({ id }) => id === itemId);
+  if (!item) return undefined;
+  const sent = waiting.filter(({ id }) => had.get(id) !== false).map(({ id, text }) => ({ id, text: text.trim() }));
+  const texts = new Set(chips.map(({ text }) => text)), mine = new Set(waiting.map(({ text }) => text.trim())), isWrittenOut = !mine.has(item.text);
+  const alike = chips.filter(({ text }) => isWrittenOut ? !mine.has(text) : text === item.text);
+  const all = sent.filter(({ text }) => isWrittenOut ? text.startsWith("/") && !texts.has(text) : text === item.text);
+  const known = all.filter(({ id }) => had.get(id));
+  const last = (known.length < alike.length ? all : known).slice(-alike.length);
+  return last[Math.min(alike.indexOf(item), last.length - 1)]?.id;
 }
 
 /** How many messages of each text omp's own queue still holds. */
