@@ -1,0 +1,120 @@
+#!/usr/bin/env node
+// A chat never moves by itself under its reader. The production viewport and loaders run in Chromium around generated rows,
+// touches go through the browser's own input pipeline, and every painted frame is judged by e2e/lib/scroll-replay/invariants.mjs.
+// Pictures load, folds open, older pages arrive, replies stream, the keyboard comes and goes: at any moment, also under a finger.
+//
+//   node e2e/browser/verify-reading-position.mjs                               under a minute
+//   OMP_PULSE_SCROLL_SEEDS=1500 [OMP_PULSE_SCROLL_FROM=1] node …               a longer search of new schedules
+//   OMP_PULSE_SCROLL_SEEDS=1 OMP_PULSE_SCROLL_FROM=2597 node …                 one of them again
+//
+// A failure prints the rule, its seed and the shortest schedule found that still breaks it. No daemon, no network, no model.
+
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium, loadPuppeteer } from "../lib/env.mjs";
+import { serveReplayPage } from "../lib/scroll-replay/build.mjs";
+import { openReplayPage, play } from "../lib/scroll-replay/drive.mjs";
+import { judge } from "../lib/scroll-replay/invariants.mjs";
+import { describe, scheduleFor, smaller } from "../lib/scroll-replay/schedule.mjs";
+
+const SEEDS = Number(process.env.OMP_PULSE_SCROLL_SEEDS || 0);
+const FROM = Number(process.env.OMP_PULSE_SCROLL_FROM || 1);
+/** Two pages at a time: one as fast as this computer, one with a phone's fractional pixels and a phone's dropped frames. */
+const TABS = [{ scale: 1 }, { scale: 2.625, slower: 4 }];
+const SHRINK_MS = SEEDS ? 120_000 : 30_000;
+
+const plain = { rows: 160, held: 40, page: 24, cap: 90, latency: 60, composer: 112, arrive: 0, place: 0, streaming: null };
+const up = (at, dy, ms = 300) => ({ at, do: "drag", y: 260, dy, ms, rest: 160 });
+const has = (text) => (frames) => frames.some((f) => f.notes.some((note) => note.includes(text)));
+/** `count` taps on one and the same fold, the first by someone who was (or was not) at the end. */
+const foldsTapped = (count, following) => (frames) => {
+  const taps = frames.flatMap((f, i) => (f.notes.some((note) => note.includes("lands on fold")) ? [frames[Math.max(0, i - 1)].follow] : []));
+  const toggles = frames.flatMap((f) => f.notes.filter((note) => note.endsWith(" toggles")));
+  return taps.length === count && taps[0] === following && toggles.length === count && new Set(toggles).size === 1;
+};
+
+/** What readers reported, each by itself. `happened` keeps a case from passing because nothing took place. */
+const REPORTED = [
+  { name: "a fold tapped further up opens and closes under the thumb, while a picture above it loads", happened: foldsTapped(2, false),
+    schedule: { open: { ...plain, seed: 1 }, finger: [up(100, 380), { at: 700, do: "tapFold", which: 0.4 }, { at: 1500, do: "tapFold", which: 0.4 }], app: [{ at: 760, do: "resize", where: "above", by: 140 }, { at: 1560, do: "resize", where: "above", by: -90 }] } },
+  { name: "a fold tapped at the end opens under the thumb instead of being flung up", happened: foldsTapped(1, true),
+    schedule: { open: { ...plain, seed: 3 }, finger: [{ at: 100, do: "tapFold", which: 0.9 }], app: [{ at: 160, do: "resize", where: "above", by: 120 }] } },
+  { name: "a fold tapped a little above the end opens under the thumb", happened: foldsTapped(1, false),
+    schedule: { open: { ...plain, seed: 1 }, finger: [up(100, 60), { at: 700, do: "tapFold", which: 0.9 }], app: [] } },
+  { name: "rows that arrive over a slow link are first seen at the newest message", happened: (frames) => frames.findIndex((f) => f.shown) > 10,
+    schedule: { open: { ...plain, seed: 21, arrive: 1200 }, finger: [], app: [] } },
+  { name: "pictures that load, and older pages that arrive, leave the newest message in view", happened: has("older rows above"),
+    schedule: { open: { ...plain, seed: 21 }, finger: [], app: [{ at: 200, do: "resize", where: "upper", by: 340 }, { at: 500, do: "older", rows: 24, trim: 0 }, { at: 700, do: "resize", where: "far", by: 900 }] } },
+  { name: "a reader further up is not moved by a reply being written, older pages, or rows dropped from the window", happened: has("older rows above"),
+    schedule: { open: { ...plain, seed: 21, streaming: { ms: 1800, every: 30, chunk: 12 } }, finger: [up(100, 420)], app: [{ at: 700, do: "older", rows: 30, trim: 0 }, { at: 1100, do: "trim", end: "top", rows: 12 }, { at: 1300, do: "resize", where: "above", by: 400 }] } },
+  { name: "a finger resting on a chat that is being written holds it still", happened: has("finger: rest"),
+    schedule: { open: { ...plain, seed: 21, streaming: { ms: 1500, every: 30, chunk: 30 } }, finger: [{ at: 200, do: "rest", y: 400, ms: 900 }], app: [{ at: 500, do: "keyboard", open: true }] } },
+  { name: "leaving a chat part-way up and coming back lands on the same line", happened: has("the chat is read again"),
+    schedule: { open: { ...plain, seed: 21 }, finger: [up(100, 400), up(700, 300)], app: [{ at: 1500, do: "leave", rows: 2, away: 120, kept: false }] } },
+];
+
+/** One schedule for each cause found so far: seeds of `scheduleFor` that broke before it was understood. */
+const FOUND = [2, 14, 22, 30, 2109, 2165, 2281, 2358, 2536, 2597, 3002, 3039, 3125, 3150, 3204, 3752];
+
+const named = (seed) => ({ name: `seed ${seed}`, seed, schedule: scheduleFor(seed) });
+const cases = SEEDS ? Array.from({ length: SEEDS }, (_, i) => named(FROM + i)) : [...REPORTED, ...FOUND.map(named)];
+
+const puppeteer = await loadPuppeteer();
+const site = await serveReplayPage();
+const browser = await puppeteer.launch({
+  headless: true,
+  executablePath: chromium(),
+  args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(join(tmpdir(), "omp-scroll-"))}`],
+});
+
+async function run(tab, schedule) {
+  const frames = await play(tab, schedule);
+  const [error] = tab.errors.splice(0);
+  return { frames, broken: error ? [{ rule: "page error", t: 0, text: error, notes: [] }] : judge(frames) };
+}
+
+/** The shortest schedule that still breaks a rule. Timing is part of it, so each gets three chances to. */
+async function shortest(tab, schedule, broken) {
+  const until = performance.now() + SHRINK_MS;
+  let best = { schedule, broken };
+  for (let found = true; found;) {
+    found = false;
+    for (const candidate of smaller(best.schedule)) {
+      for (let i = 0; i < 3 && !found && performance.now() < until; i++) {
+        const { broken: still } = await run(tab, candidate);
+        if (still.length) { best = { schedule: candidate, broken: still }; found = true; }
+      }
+      if (found || performance.now() >= until) break;
+    }
+  }
+  return best;
+}
+
+const failed = [];
+let next = 0;
+let frames = 0;
+await Promise.all(TABS.map(async (options) => {
+  const tab = await openReplayPage(browser, site.url, options);
+  while (next < cases.length) {
+    const { name, seed, schedule, happened } = cases[next++];
+    const played = await run(tab, schedule);
+    frames += played.frames.length;
+    const idle = happened && !happened(played.frames);
+    const ok = !idle && played.broken.length === 0;
+    if (ok && SEEDS) continue;
+    console.log(`${ok ? "ok  " : "FAIL"}  ${name}${idle ? " (it did not take place: the generated rows changed)" : ""}`);
+    if (ok) continue;
+    failed.push(name);
+    if (idle) continue;
+    const short = failed.length === 1 ? await shortest(tab, schedule, played.broken) : { schedule, broken: played.broken };
+    for (const { rule, t, text, notes } of short.broken.slice(0, 3)) console.log(`      ${rule} at ${Math.round(t)} ms: ${text}${notes.length ? ` (${notes.join("; ")})` : ""}`);
+    console.log(describe({ seed: name, ...short.schedule }).replace(/^/gm, "      "));
+    if (seed !== undefined) console.log(`      again: OMP_PULSE_SCROLL_SEEDS=1 OMP_PULSE_SCROLL_FROM=${seed} node e2e/browser/verify-reading-position.mjs`);
+  }
+}));
+await browser.close();
+site.stop();
+
+console.log(failed.length ? `\n${failed.length} of ${cases.length} schedules moved the reader` : `\n${cases.length} schedules, ${frames} painted frames, none moved the reader`);
+process.exit(failed.length ? 1 : 0);
