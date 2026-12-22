@@ -101,7 +101,8 @@ Every child also loads the helper extension `extensions/omp-pulse-child.ts`; see
 
 `src/authority/interrupted.rs` keeps `turns-in-flight.json` in the state dir. The
 router records a session when the daemon's own child starts a turn and drops it when
-the authority record goes idle. At startup every turn still recorded, whose
+the authority record goes idle, or the daemon gives the child up on purpose. At startup
+every turn still recorded, whose
 transcript tail does not show a closing reply for it, becomes interrupted (cause
 `restart`); a child that exits mid-turn does the same at once (cause `exited`). A
 daemon that stops aborts the turns of its agents, and leaves them recorded: an aborted
@@ -110,6 +111,12 @@ dropped. Each gets one `agent_end` notification. Listing rows, history pages and
 carry `interrupted: {startedAt, detectedAt, cause}` (hidden while a live owner runs a
 turn) until a new turn starts or `POST /api/interrupted/dismiss` clears it. The chat
 offers Continue; nothing is resent automatically.
+
+The file also names the sessions whose agent has stopped and waits for background work.
+That work ends with the agent, which then never goes on, so it gets one `agent_end`
+notification of its own: from the daemon itself when it stops in good order, from the
+next one when it was killed, and at once when only the agent died. Nothing was cut off
+in the chat, which therefore shows no banner.
 
 ## Mid-turn prompt delivery
 

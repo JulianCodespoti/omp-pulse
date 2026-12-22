@@ -36,18 +36,26 @@ impl Daemon {
         Self::start(own_folder(), idle)
     }
 
-    /// The daemon is killed, and another starts with the inbox it has saved.
-    fn killed(self) -> Self {
+    /// The daemon is killed, and another starts `later` with the inbox it has
+    /// saved.
+    fn killed(self, later: Duration) -> Self {
         // The tasks of the old one live on in the test, so it is a copy.
         let root = own_folder();
         let inbox = "notifications.json";
-        std::fs::copy(self.root.join(inbox), root.join(inbox)).unwrap();
+        let saved = std::fs::read_to_string(self.root.join(inbox)).unwrap();
+        let mut saved: Value = serde_json::from_str(&saved).unwrap();
+        for record in saved["notifications"].as_array_mut().unwrap() {
+            record["at"] = json!(record["at"].as_u64().unwrap() - later.as_millis() as u64);
+        }
+        std::fs::write(root.join(inbox), saved.to_string()).unwrap();
         let next = Self::start(root, || None);
         next.state.push.take_over();
         next
     }
 
     fn start(root: PathBuf, idle: fn() -> Option<Duration>) -> Self {
+        // The process has one turn journal, whichever test comes first.
+        let _ = interrupted::init(&root);
         let cfg: SharedConfig = Arc::new(Config {
             host: "127.0.0.1".into(),
             port: 0,
@@ -161,6 +169,35 @@ impl Daemon {
             Arc::clone(state),
         )
         .await;
+    }
+
+    /// The agent's process dies.
+    fn agent_dies(&mut self) {
+        let source = Some(self.stamp());
+        self.route(ChildEvent::Exited {
+            session: self.chat.clone(),
+            message: "killed".into(),
+            source,
+        });
+    }
+
+    /// A phone loads the chat, and is shown a turn that is over ahead of the
+    /// events that say so.
+    fn is_shown_at_rest(&mut self) {
+        let source = self.stamp();
+        let states = &self.state.session_states;
+        let shown = Seed {
+            owner: states.current(&self.chat).unwrap().owner,
+            turn: Turn::Idle,
+            confidence: Confidence::Confirmed,
+            connection: Connection::Connected,
+            activity: None,
+            active_agents: 0,
+            capabilities: Default::default(),
+            source: Some(source.identity),
+            sequence: source.sequence,
+        };
+        assert_eq!(states.project(&self.chat, shown).turn, Turn::Idle);
     }
 
     /// What buzzed the phone once `secs` have gone by.
@@ -374,15 +411,9 @@ async fn a_question_leaves_the_phone_with_whoever_asked_it() {
         daemon.send(json!({"type": "agent_start"}));
         daemon.send(asks("Deploy?"));
         assert_eq!(daemon.buzzes_after(5).await, ["Deploy?"], "{gone}");
-        let source = Some(daemon.stamp());
-        let session = daemon.chat.clone();
         match gone {
             "turn" => daemon.send(json!({"type": "prompt_result", "status": "error"})),
-            "agent" => daemon.route(ChildEvent::Exited {
-                session,
-                message: "killed".into(),
-                source,
-            }),
+            "agent" => daemon.agent_dies(),
             "chat" => daemon.send(json!({"type": "session_binding_retired"})),
             // The answer was among what the router missed.
             _ => daemon.loses_events().await,
@@ -412,27 +443,20 @@ async fn a_turn_that_ended_among_lost_events_is_told() {
 }
 
 /// A phone that loads the chat just then is shown how it stands, ahead of the
-/// events that say so. Those were dropped, and the alert with them.
+/// events that say so. Those were dropped, and the alert with them. The turn was
+/// also still written down as running, and was called cut off when its agent or
+/// the daemon went, hours later.
 #[tokio::test(start_paused = true)]
 async fn a_turn_that_ends_as_a_phone_opens_the_chat_is_told() {
     let mut daemon = Daemon::new();
+    // As a transcript looks before the last reply is in it.
+    let asked = json!({"type": "message", "message": {"role": "user", "content": "go"}});
+    std::fs::write(&daemon.chat, format!("{asked}\n")).unwrap();
     daemon.send(json!({"type": "agent_start"}));
     daemon.send(reply("Tests pass."));
     let end = daemon.stamp();
     let settled = daemon.stamp();
-    let states = &daemon.state.session_states;
-    let shown = Seed {
-        owner: states.current(&daemon.chat).unwrap().owner,
-        turn: Turn::Idle,
-        confidence: Confidence::Confirmed,
-        connection: Connection::Connected,
-        activity: None,
-        active_agents: 0,
-        capabilities: Default::default(),
-        source: Some(settled.identity.clone()),
-        sequence: settled.sequence,
-    };
-    assert_eq!(states.project(&daemon.chat, shown).turn, Turn::Idle);
+    daemon.is_shown_at_rest();
     for (event, source) in [
         (turn_ends(), end),
         (json!({"type": "session_settled"}), settled),
@@ -444,19 +468,86 @@ async fn a_turn_that_ends_as_a_phone_opens_the_chat_is_told() {
         });
     }
     assert_eq!(daemon.buzzes_after(3600).await, ["Tests pass."]);
+    daemon.agent_dies();
+    assert_eq!(daemon.buzzes_after(5).await, NOTHING);
+
+    // One that nobody was shown the end of is.
+    daemon.owner = owner(SourceKind::Child, 2);
+    daemon.send(json!({"type": "agent_start"}));
+    daemon.agent_dies();
+    assert_eq!(
+        daemon.buzzes_after(5).await,
+        ["The agent stopped while it was working."]
+    );
+}
+
+/// The background work of an agent dies with it, and nobody was told that the
+/// agent would never go on.
+#[tokio::test(start_paused = true)]
+async fn background_work_that_dies_with_its_agent_is_told() {
+    let waits = |daemon: &mut Daemon| {
+        daemon.send(json!({"type": "agent_start"}));
+        daemon.send(reply("The dev server is up."));
+        daemon.send(stops_with_background_work());
+        daemon.send(json!({"type": "prompt_result", "sessionSettled": false}));
+    };
+    let mut daemon = Daemon::new();
+    waits(&mut daemon);
+    assert_eq!(daemon.buzzes_after(120).await.len(), 1);
+    daemon.agent_dies();
+    assert_eq!(
+        daemon.buzzes_after(5).await,
+        ["The agent stopped, and its background work with it."]
+    );
+
+    // Not when it was done by then, whoever heard of that.
+    for over in ["done", "done as a phone opened the chat", "events", "agent"] {
+        let mut daemon = Daemon::new();
+        waits(&mut daemon);
+        let done = json!({"type": "session_settled"});
+        match over {
+            "done" => daemon.send(done),
+            "events" => daemon.loses_events().await,
+            "agent" => {
+                let source = Some(daemon.stamp());
+                daemon.route(ChildEvent::Stopped {
+                    session: daemon.chat.clone(),
+                    why: "idle".into(),
+                    source,
+                });
+            }
+            _ => {
+                let source = daemon.stamp();
+                daemon.is_shown_at_rest();
+                daemon.route(ChildEvent::Event {
+                    session: daemon.chat.clone(),
+                    event: done,
+                    source: Some(source),
+                });
+            }
+        }
+        daemon.buzzes_after(20).await;
+        daemon.agent_dies();
+        assert_eq!(daemon.buzzes_after(5).await, NOTHING, "{over}");
+    }
 }
 
 /// A finished turn is held back while someone uses the computer. Nobody was
-/// told of it when the daemon was killed within that half minute.
+/// told of it when the daemon was killed within that half minute. It is no news
+/// on Monday when that was on Friday, and the app lists it all the same.
 #[tokio::test(start_paused = true)]
 async fn a_turn_that_was_held_back_is_told_by_the_next_daemon() {
-    let mut daemon = Daemon::at_a_computer(|| Some(Duration::ZERO));
-    daemon.owner = owner(SourceKind::Desktop, 2);
-    daemon.send(reply("Tests pass."));
-    daemon.send(turn_ends());
-    assert_eq!(daemon.buzzes_after(5).await, NOTHING);
-    let mut daemon = daemon.killed();
-    assert_eq!(daemon.buzzes_after(5).await, ["Tests pass."]);
-    let mut daemon = daemon.killed();
-    assert_eq!(daemon.buzzes_after(5).await, NOTHING);
+    for (minutes, told) in [(9, &["Tests pass."][..]), (11, &NOTHING)] {
+        let mut daemon = Daemon::at_a_computer(|| Some(Duration::ZERO));
+        daemon.owner = owner(SourceKind::Desktop, 2);
+        daemon.send(reply("Tests pass."));
+        daemon.send(turn_ends());
+        assert_eq!(daemon.buzzes_after(5).await, NOTHING);
+        let mut daemon = daemon.killed(Duration::from_secs(60 * minutes));
+        assert_eq!(daemon.buzzes_after(5).await, told, "{minutes} minutes");
+        let mut daemon = daemon.killed(Duration::ZERO);
+        assert_eq!(daemon.buzzes_after(5).await, NOTHING);
+        let listed = daemon.state.push.inbox().unread(push::KIND_AGENT_END);
+        assert_eq!(listed.len(), 1, "{minutes} minutes");
+    }
 }

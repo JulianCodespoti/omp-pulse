@@ -30,6 +30,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use p256::elliptic_curve::rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
@@ -77,6 +78,13 @@ struct Record {
     /// Quiet until it is decided whether to tell it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     held_back: bool,
+    /// Some browser may not have been sent the alert yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unsent: bool,
+    /// When it was recorded, or told if that came later (epoch ms). A file from
+    /// before this was kept has none, which makes the record old.
+    #[serde(default)]
+    at: u64,
     /// Revisions it was alerted under before. A phone that was away since may
     /// still show it under the id of one of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -93,6 +101,11 @@ impl Record {
     /// Still worth alerting for.
     fn alerts(&self) -> bool {
         self.unread() && !self.quiet
+    }
+
+    /// By the wall clock, as a restart may lie in between.
+    fn age(&self) -> Duration {
+        Duration::from_millis(now_millis().saturating_sub(self.at))
     }
 
     /// The wire `Notification`: the push payload plus identity and shared state.
@@ -307,6 +320,8 @@ impl Inbox {
     /// live state and is announced. A failed write therefore changes nothing,
     /// issues no id and sends no event, and the inbox in memory never runs
     /// ahead of the file (so no id can be handed out twice after a restart).
+    /// `mutate` returns the events that announce its change: none for one that
+    /// no client can see, and `None` when nothing changed.
     ///
     /// Changes run one at a time behind `writer`, so at most one blocking
     /// thread is ever busy with inbox I/O. The work is spawned, so a caller
@@ -314,7 +329,7 @@ impl Inbox {
     /// memory by abandoning the step half way.
     async fn commit<R, E>(
         self: &Arc<Self>,
-        mutate: impl FnOnce(&mut State) -> Result<(R, Vec<Event>), E> + Send + 'static,
+        mutate: impl FnOnce(&mut State) -> Result<(R, Option<Vec<Event>>), E> + Send + 'static,
         write_failed: fn(String) -> E,
     ) -> Result<R, E>
     where
@@ -326,9 +341,9 @@ impl Inbox {
             let _writer = this.writer.acquire().await;
             let mut next = this.lock().clone();
             let (result, events) = mutate(&mut next)?;
-            if events.is_empty() {
+            let Some(events) = events else {
                 return Ok(result);
-            }
+            };
             if let Some(path) = this.path.clone() {
                 let json = serialise(&next).map_err(write_failed)?;
                 tokio::task::spawn_blocking(move || super::write_atomic(&path, &json))
@@ -385,6 +400,8 @@ impl Inbox {
                     dismissed: false,
                     quiet,
                     held_back: quiet,
+                    unsent: true,
+                    at: now_millis(),
                     earlier: Vec::new(),
                     payload,
                 };
@@ -404,7 +421,7 @@ impl Inbox {
                         next.floor = next.floor.max(evicted.updated);
                     }
                 }
-                Ok((view, vec![event]))
+                Ok((view, Some(vec![event])))
             },
             std::convert::identity,
         )
@@ -421,7 +438,7 @@ impl Inbox {
             move |next| {
                 let index = next.records.iter().position(|r| r.id == id && r.unread());
                 let Some(mut record) = index.and_then(|index| next.records.remove(index)) else {
-                    return Ok((None, Vec::new()));
+                    return Ok((None, None));
                 };
                 next.rev += 1;
                 let rev = next.rev;
@@ -433,6 +450,8 @@ impl Inbox {
                 record.updated = rev;
                 record.quiet = false;
                 record.held_back = false;
+                record.unsent = true;
+                record.at = now_millis();
                 let view = record.view(&next.daemon_id);
                 let event = Event {
                     rev,
@@ -440,7 +459,7 @@ impl Inbox {
                     id: record.id.clone(),
                 };
                 next.records.push_back(record);
-                Ok((Some(view), vec![event]))
+                Ok((Some(view), Some(vec![event])))
             },
             std::convert::identity,
         )
@@ -449,35 +468,48 @@ impl Inbox {
 
     /// Nobody will be told of `id`, which was recorded quietly.
     pub async fn keep_quiet(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        self.clear(id, |record| &mut record.held_back).await
+    }
+
+    /// Every browser has been sent the alert `id`, or never will be.
+    pub async fn sent(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        self.clear(id, |record| &mut record.unsent).await
+    }
+
+    /// Take a mark off a record that only the next daemon would look at.
+    async fn clear(
+        self: &Arc<Self>,
+        id: &str,
+        mark: fn(&mut Record) -> &mut bool,
+    ) -> Result<(), String> {
         let id = id.to_string();
         self.commit(
             move |next| {
-                let mut held_back = next.records.iter_mut().filter(|r| r.held_back);
-                let Some(record) = held_back.find(|r| r.id == id) else {
-                    return Ok(((), Vec::new()));
-                };
-                next.rev += 1;
-                record.held_back = false;
-                record.updated = next.rev;
-                let event = Event {
-                    rev: next.rev,
-                    kind: EventKind::State,
-                    id,
-                };
-                Ok(((), vec![event]))
+                let record = next.records.iter_mut().find(|r| r.id == id);
+                let marked = record.is_some_and(|record| std::mem::take(mark(record)));
+                Ok(((), marked.then(Vec::new)))
             },
             std::convert::identity,
         )
         .await
     }
 
-    /// The ids of what was recorded quietly and never decided: the daemon was
-    /// killed first.
-    pub fn held_back(&self) -> Vec<String> {
+    /// The ids of what was recorded quietly and never decided, because the
+    /// daemon was killed first, and how long ago that was.
+    pub fn held_back(&self) -> Vec<(String, Duration)> {
         let state = self.lock();
         let held_back = |r: &&Record| r.held_back && r.unread();
         let records = state.records.iter().filter(held_back);
-        records.map(|r| r.id.clone()).collect()
+        records.map(|r| (r.id.clone(), r.age())).collect()
+    }
+
+    /// The alerts that may not have gone out to every browser, unless they are
+    /// older than `oldest`.
+    pub fn unsent(&self, oldest: Duration) -> Vec<Value> {
+        let state = self.lock();
+        let unsent = |r: &&Record| r.unsent && r.alerts() && r.age() <= oldest;
+        let records = state.records.iter().filter(unsent);
+        records.map(|r| r.view(&state.daemon_id)).collect()
     }
 
     /// The ids of the notifications of `kind` that nobody has read.
@@ -542,7 +574,7 @@ impl Inbox {
                     cursor: cursor_for(&next.daemon_id, next.rev),
                     updated,
                 };
-                Ok((ack, events))
+                Ok((ack, (!events.is_empty()).then_some(events)))
             },
             AckError::Persist,
         )

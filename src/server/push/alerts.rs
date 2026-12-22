@@ -13,7 +13,7 @@ use tracing::{info, warn};
 
 use super::policy::{Alert, Effect, Event, Policy, Reason, Run, Ticket};
 use super::webpush::push_payload;
-use super::{AckState, Purpose, Push, or_unrecorded, summarise_assistant};
+use super::{AckState, Push, or_unrecorded, summarise_assistant};
 use crate::authority::session_state::SourceIdentity;
 use crate::omp::ui_dialog;
 use crate::sessions::jsonl;
@@ -38,6 +38,11 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Longest that a daemon which is stopping waits for its last alerts to go out.
 /// They are in the inbox by then, and a restart must not hang on a push service.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long an alert that a daemon did not get to is still told by the next one.
+/// A computer that loses power on a Friday must not ring on Monday. For the
+/// turns that an omp in a terminal finished meanwhile, `UNHEARD_END_MS` in
+/// extensions/omp-pulse-control.ts is the same limit.
+const STILL_NEWS: Duration = Duration::from_secs(600);
 
 /// The policy, the one timer that wakes it, and what carrying out its decisions
 /// takes.
@@ -102,6 +107,12 @@ impl Push {
         });
     }
 
+    /// Whether the user is told if the background work that `session` waits for
+    /// ends with this daemon or its agent.
+    pub fn would_miss_work(&self, session: &str) -> bool {
+        self.alerts().policy.would_miss_work(session)
+    }
+
     /// The chats with a run that is not over, as far as is known here.
     pub fn open_runs(&self) -> Vec<String> {
         self.alerts().policy.open_runs()
@@ -117,20 +128,35 @@ impl Push {
     /// Settle what the last daemon left open. Its questions leave every phone:
     /// those of its own agents died with it, and a desktop omp asks its open ones
     /// again once it links up, under new ids, so the one-tap answers of the old
-    /// alerts lead nowhere. A finished turn that it was holding back when it was
-    /// killed is told.
+    /// alerts lead nowhere. What it had not got through to every browser, and a
+    /// finished turn that it was holding back when it was killed, is told while it
+    /// is news.
     pub fn take_over(self: &Arc<Self>) {
         let old = self.inbox.unread(KIND_NEEDS_INPUT);
         let held_back = self.inbox.held_back();
+        let mut unsent = self.inbox.unsent(STILL_NEWS);
+        unsent.retain(|alert| alert["kind"] != KIND_NEEDS_INPUT);
         let push = Arc::clone(self);
         self.then(async move {
             if !old.is_empty() {
                 push.withdraw(old).await;
             }
-            for record in held_back {
-                match push.inbox.announce(&record).await {
-                    Ok(Some(notification)) => push.send_alert(notification),
-                    Ok(None) => {}
+            for alert in unsent {
+                info!(record = record_id(&alert), "alert is sent again");
+                push.send_alert(alert);
+            }
+            for (record, age) in held_back {
+                let told = if age <= STILL_NEWS {
+                    push.inbox.announce(&record).await
+                } else {
+                    push.inbox.keep_quiet(&record).await.map(|()| None)
+                };
+                match told {
+                    Ok(Some(alert)) => {
+                        crate::metrics::inc("alert_sent");
+                        push.send_alert(alert);
+                    }
+                    Ok(None) => info!(record, ?age, "no alert, as it was read or is no news"),
                     Err(error) => warn!(error, "a finished turn is listed, and was not told"),
                 }
             }
@@ -197,12 +223,8 @@ impl Push {
     }
 
     fn send_alert(self: &Arc<Self>, notification: Value) {
-        crate::metrics::inc("alert_sent");
         let push = Arc::clone(self);
-        self.send(async move {
-            let session = notification["sessionPath"].as_str().unwrap_or_default();
-            push.deliver(session, &notification, Purpose::Alert).await;
-        });
+        self.send(async move { push.deliver_alert(&notification).await });
     }
 
     fn wake_at(self: &Arc<Self>, at: Instant) -> AbortHandle {
@@ -290,6 +312,7 @@ impl Push {
             Err(e) => Err(e),
         };
         let notification = or_unrecorded(notification, payload);
+        crate::metrics::inc("alert_sent");
         info!(%session, ?ticket, kind, "alert");
         self.remember_question(ticket, kind, record_id(&notification).map(str::to_owned));
         self.send_alert(notification);
@@ -307,14 +330,10 @@ impl Push {
 
     /// Take questions that need no answer any more off every phone.
     async fn withdraw(self: &Arc<Self>, records: Vec<String>) {
-        // Only what a phone may be showing is worth a push: not what was read,
-        // which took it down, nor what a later alert has replaced. An iPhone
-        // puts up a placeholder for each, so a needless one is seen.
-        let shown = |record: &&String| {
-            let standing = self.inbox.standing(record);
-            standing.unread && standing.latest
-        };
-        let shown: Vec<String> = records.iter().filter(shown).cloned().collect();
+        // What was read has been taken down by that. An iPhone puts up a note
+        // for every push, so a needless one is seen.
+        let unread = |record: &&String| self.inbox.standing(record).unread;
+        let shown: Vec<String> = records.iter().filter(unread).cloned().collect();
         let daemon = self.inbox.daemon_id();
         let dismissed = self
             .inbox
@@ -329,11 +348,7 @@ impl Push {
         };
         views.retain(|view| shown.iter().any(|shown| record_id(view) == Some(shown)));
         let push = Arc::clone(self);
-        self.send(async move {
-            for view in &views {
-                push.deliver_state(view, Purpose::Withdrawal).await;
-            }
-        });
+        self.send(async move { push.push_state(&views).await });
     }
 
     /// How long nobody has touched the computer, if that can be told in time.
