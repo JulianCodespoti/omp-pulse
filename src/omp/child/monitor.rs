@@ -576,12 +576,26 @@ pub(super) fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Chi
             // the TUI's editor is free. A printing slash command
             // (`pulse-command:*`, `agentInvoked: false`) never ran the agent
             // and must not end a real turn. Mirrors session_state's reducer.
-            let resolved_prompt = t == "prompt_result"
+            let prompt_outcome = t == "prompt_result"
                 && v.get("agentInvoked").and_then(Value::as_bool) != Some(false)
                 && !v
                     .get("id")
                     .and_then(Value::as_str)
                     .is_some_and(|id| id.starts_with("pulse-command:"));
+            // omp tells of a run's prompts once the run has yielded, after its
+            // `agent_end`. An outcome that comes in the middle of a run is
+            // about a message taken back from the queue (omp >= 19.4.8), or
+            // about the run before this one, and ends nothing. Taken for the
+            // end, it hid Stop, froze the reply and closed open questions.
+            if t == "agent_start" {
+                gate.in_run = true;
+            } else if t == "session_settled"
+                || t == "agent_end" && v.get("yielded").and_then(Value::as_bool) != Some(false)
+            {
+                gate.in_run = false;
+            }
+            let of_another_run = prompt_outcome && gate.in_run;
+            let resolved_prompt = prompt_outcome && !of_another_run;
             let terminal = (t == "agent_end"
                 && v.get("isTerminal").and_then(Value::as_bool) != Some(false)
                 && v.get("bridgeLost").and_then(Value::as_bool) != Some(true))
@@ -620,6 +634,7 @@ pub(super) fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Chi
             // (rpc-mode settle check: no queued messages, no pending async
             // work). Until then the child is busy for reaping and eviction.
             if t == "prompt_result"
+                && !of_another_run
                 && v.get("sessionSettled").and_then(Value::as_bool) == Some(false)
             {
                 gate.stream_generation = gate.stream_generation.wrapping_add(1);
@@ -717,6 +732,10 @@ pub(super) fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Chi
                 lock_poisoned(&child.dialog_scope).take();
             }
             let mut event = phone_request.unwrap_or_else(|| v.clone());
+            if of_another_run {
+                // Still the outcome of that message, for its receipt.
+                event["type"] = json!("prompt_settled");
+            }
             let command_id = if t == "prompt_result" {
                 let id = v
                     .get("id")
@@ -1125,6 +1144,10 @@ mod tests {
         observe(
             &mut rx,
             json!({"type":"subagent_lifecycle","payload":{"id":"a","status":"started"}}),
+        );
+        observe(
+            &mut rx,
+            json!({"type":"agent_end","isTerminal":false,"yielded":true}),
         );
         let idle = observe(
             &mut rx,
@@ -1742,6 +1765,50 @@ mod tests {
             lock_poisoned(&child.pending_ui).contains_key("broken-write"),
             "an uncertain handoff preserves the question"
         );
+    }
+
+    /// A message taken back from omp's queue is told of as an aborted prompt
+    /// while the turn goes on, and so can the last run's prompt be once the
+    /// next run has begun.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_outcome_of_another_prompt_does_not_end_the_running_turn() {
+        let child = stand_in_child();
+        let (tx, mut rx) = broadcast::channel(16);
+        let outcome = |id: &str, status: &str| json!({"type": "prompt_result", "id": id, "agentInvoked": true, "status": status, "sessionSettled": false});
+        dispatch_value(&tx, &child, &json!({"type": "agent_start"}));
+        dispatch_value(
+            &tx,
+            &child,
+            &json!({"type": "extension_ui_request", "method": "confirm", "id": "q1"}),
+        );
+        while rx.try_recv().is_ok() {}
+        for (id, status) in [
+            ("pulse-prompt:back", "aborted"),
+            ("pulse-prompt:before", "completed"),
+        ] {
+            dispatch_value(&tx, &child, &outcome(id, status));
+            assert!(child.streaming.load(Ordering::SeqCst), "{status}");
+            assert!(
+                lock_poisoned(&child.pending_ui).contains_key("q1"),
+                "{status}"
+            );
+            let ChildEvent::Event { event, .. } = rx.try_recv().unwrap() else {
+                panic!("an event")
+            };
+            assert_eq!(event["type"], "prompt_settled");
+            assert_eq!(event["status"], status);
+            assert_eq!(event["commandId"], id.trim_start_matches("pulse-prompt:"));
+        }
+        // Its own prompt, once the run has yielded to a background job.
+        dispatch_value(
+            &tx,
+            &child,
+            &json!({"type": "agent_end", "isTerminal": false, "yielded": true}),
+        );
+        dispatch_value(&tx, &child, &outcome("pulse-prompt:own", "completed"));
+        assert!(!child.streaming.load(Ordering::SeqCst));
+        assert!(lock_poisoned(&child.pending_ui).is_empty());
     }
 
     /// Background work omp reports after the turn (`prompt_result` with

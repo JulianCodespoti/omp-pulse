@@ -287,7 +287,8 @@ pub(super) async fn watch_child_receipt(
                 // outcome. `sessionSettled` describes the SESSION, not this
                 // prompt: omp reports a prompt when the agent yields its work
                 // and `session_settled` follows only once background jobs drain.
-                if typ == "prompt_result" {
+                // `prompt_settled` is one that ended no run (`child/monitor.rs`).
+                if matches!(typ, "prompt_result" | "prompt_settled") {
                     if event.get("agentInvoked").and_then(Value::as_bool) == Some(false) {
                         settle_received(&ledger, &command_id, None);
                         return;

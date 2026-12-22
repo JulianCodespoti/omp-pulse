@@ -4530,6 +4530,10 @@ export class OmpSessionController {
         }
         return;
       }
+      // How a message ended that no run was about: taken back from omp's queue, or answered before this run.
+      case "prompt_settled":
+        this.askForOutcomes();
+        return;
       case "prompt_response": {
         // Also when omp dealt with it and no turn follows.
         if (event.success === false || isJsonObject(event.data) && event.data.agentInvoked === false) this.askForOutcomes();

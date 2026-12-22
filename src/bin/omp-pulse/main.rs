@@ -1140,6 +1140,9 @@ fn handle_child_event(
                 .session_states
                 .retire_source(&session, &source.identity)
             {
+                // What it was saying goes with it: a client whose queue
+                // overflowed later would be sent it again, as still written.
+                hub.forget_stream(&session);
                 publish_roster_projection(state, &session);
             }
             push.owner_gone(&session, &source.identity);
