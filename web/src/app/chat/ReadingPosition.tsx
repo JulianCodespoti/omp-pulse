@@ -3,34 +3,49 @@ import { useNavigationOwnership } from "@/components/ai-elements/navigation-owne
 import { useTranscriptViewport, type ReadingPlace, type TranscriptViewport } from "@/components/ai-elements/transcript-viewport";
 import type { OmpSessionController } from "@/runtime/omp-session-controller";
 import { OpenReveal } from "./OpenReveal";
+import type { Steps } from "./step-folds";
 
-const places = new WeakMap<OmpSessionController, Map<string, ReadingPlace>>();
+/** Where a reader left a chat, and which of its steps were in view: the place is not there to come back to behind a fold. */
+interface Left {
+  readonly place: ReadingPlace;
+  readonly steps: Steps;
+}
+
+const places = new WeakMap<OmpSessionController, Map<string, Left>>();
 const MAX_PLACES = 24;
 // An interrupted read may take several requests. Give it a bounded chance
 // before falling back, but never jump underneath someone reading the fallback.
 const RESTORE_TIMEOUT_MS = 4000;
+
+const chatKey = (controller: OmpSessionController, sessionPath: string): string => JSON.stringify([controller.getReceiptScope(), sessionPath]);
+
+/** Where the reader left a chat in the middle, until the visit that takes them back there has begun. */
+export const placeLeft = (controller: OmpSessionController, sessionPath: string | null): Left | undefined =>
+  sessionPath ? places.get(controller)?.get(chatKey(controller, sessionPath)) : undefined;
 
 type Props = ComponentProps<typeof OpenReveal> & {
   children: ReactNode;
   target: RefObject<TranscriptViewport | null>;
   sessionPath: string | null;
   controller: OmpSessionController;
+  /** The steps as last drawn (step-folds.ts). */
+  drawn: RefObject<{ readonly steps: Steps }>;
 };
 
 /** Mounted once per Conversation visit, outside the scroller so layout cleanup
  * can still measure the old rows. A pixel scrollTop belongs to one particular
  * history window; the next visit may start with an entirely different page. */
-export function ReadingPosition({ children, target, sessionPath, controller, rowsReady, ...reveal }: Props) {
+export function ReadingPosition({ children, target, sessionPath, controller, drawn, rowsReady, ...reveal }: Props) {
   const viewport = useTranscriptViewport();
   const { readingPlace, resume } = viewport;
   const { setActive } = useNavigationOwnership();
-  const [key] = useState(() => sessionPath && JSON.stringify([controller.getReceiptScope(), sessionPath]));
-  // Null: nowhere to go back to, or no longer trying.
-  const [saved, setSaved] = useState(() => {
+  const [key] = useState(() => sessionPath && chatKey(controller, sessionPath));
+  const [left] = useState(() => {
     const state = window.history.state;
-    if (!key || (state?.path === sessionPath && typeof state.jumpToEntry === "string")) return null;
-    return places.get(controller)?.get(key) ?? null;
+    return state?.path === sessionPath && typeof state.jumpToEntry === "string" ? undefined : placeLeft(controller, sessionPath);
   });
+  // Null: nowhere to go back to, or no longer trying.
+  const [saved, setSaved] = useState(left?.place ?? null);
   const [restoring, setRestoring] = useState(Boolean(saved));
   const giveUp = useCallback(() => {
     setSaved(null);
@@ -56,10 +71,10 @@ export function ReadingPosition({ children, target, sessionPath, controller, row
     const place = readingPlace();
     if (!place) return;
     const next = cache ?? new Map();
-    next.set(key, place);
+    next.set(key, { place, steps: drawn.current.steps });
     if (!cache) places.set(controller, next);
     if (next.size > MAX_PLACES) next.delete(next.keys().next().value);
-  }, [controller, key, readingPlace]);
+  }, [controller, drawn, key, readingPlace]);
 
   // Asked for once, and the viewport does the rest: rows kept from the last visit show the place at once, a page still being
   // read brings it later. Asking again after that read had answered took back readers who had scrolled on meanwhile. Until

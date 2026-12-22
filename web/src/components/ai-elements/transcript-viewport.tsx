@@ -115,6 +115,8 @@ export interface TranscriptViewport {
   nearBottom: boolean;
   /** Always-current reads for effects and event handlers. */
   isFollowing(): boolean;
+  /** In the middle of the chat, or on the way back to a place there that is not on the page yet. */
+  isReading(): boolean;
   distanceFromBottom(): number;
   /** The reader's heading (see ReaderHeading). An always-current read; never React state, so a flip re-renders nothing. */
   heading(): ReaderHeading;
@@ -358,6 +360,8 @@ class ViewportEngine {
   // ---- What the app can ask ------------------------------------------------
 
   readonly isFollowing = (): boolean => this.following;
+
+  readonly isReading = (): boolean => !this.following || (this.back !== null && !this.back.there);
 
   /**
    * To the end of the content, not of the scroll area: blank room under a sent
@@ -1041,6 +1045,7 @@ export function TranscriptViewportRoot({ children, onClickCapture, streaming, ..
       following: snapshot.following,
       nearBottom: snapshot.nearBottom,
       isFollowing: engine.isFollowing,
+      isReading: engine.isReading,
       readingPlace: engine.readingPlace,
       resume: engine.resume,
       heading: engine.heading,

@@ -59,7 +59,8 @@ import {
   expireExtensionNotices,
 } from "../runtime/extension-feedback";
 import { ModelPicker } from "./sessions/ModelPicker";
-import { ReadingPosition } from "./chat/ReadingPosition";
+import { placeLeft, ReadingPosition } from "./chat/ReadingPosition";
+import { useStepFolds } from "./chat/step-folds";
 import { TargetedReply } from "./chat/TargetedReply";
 import { useDirector, useDirectorDestination } from "./director/DirectorScope";
 import { DirectorHeader } from "./director/DirectorHeader";
@@ -69,7 +70,7 @@ import { DirectorFleetSheet } from "./director/DirectorFleetSheet";
 import { dotAccentStyle, isDirectorSessionPath, type DirectorFleetChat } from "./director/director-state";
 import { QuoteSelection } from "./chat/QuoteSelection";
 import { ThumbNav } from "./chat/ThumbNav";
-import { ChatMessageRow, foldTurnWork, FoldedSteps, planStepFolds, SenderLine, summarizeTurns, TIMELINE_NAMES, turnHeads, useLiveWhileSheetOpen, type StepFolds, type TurnSummary, type WorkItem } from "./chat/TranscriptRows";
+import { ChatMessageRow, foldTurnWork, FoldedSteps, SenderLine, summarizeTurns, TIMELINE_NAMES, turnHeads, useLiveWhileSheetOpen, type TurnSummary, type WorkItem } from "./chat/TranscriptRows";
 import { EmptyChatHero } from "./chat/EmptyChatHero";
 import { TrackStrip } from "./chat/TrackStrip";
 import { ActiveAgentsPill, type ComposerSubagentTarget } from "./chat/ActiveAgentsPill";
@@ -382,7 +383,7 @@ function questionKey(session: OmpSessionSummary): string | null {
   return ask ? JSON.stringify([session.path, ask.id ?? ask.question, ask.index]) : null;
 }
 
-/** Tells the screen whether the reader is away from the end: someone reading older rows must not have them fold away. */
+/** Tells the screen whether the reader is away from the end. */
 function ReaderAway({ onChange }: { onChange: (away: boolean) => void }) {
   const { following, nearBottom } = useTranscriptViewport();
   const away = !following && !nearBottom;
@@ -878,26 +879,11 @@ export const ChatScreen = memo(function ChatScreen({
     }
     return null;
   }, [messages, outbox, sessionPath]);
-  // Which folds of many narrated steps the reader has opened. Keyed by the first folded item, which
-  // stays put while the turn grows, so a fold opened mid-turn stays open as more steps arrive.
-  const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(() => new Set());
-  const toggleFold = useCallback((key: string) => {
-    setOpenFolds((previous) => {
-      const next = new Set(previous);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
-  }, []);
-  // The folds follow the newest steps, but never move rows out from under a reader who has scrolled up to
-  // them: while the reader is away the plan stays as it was (as long as it still describes this timeline).
   const [readerAway, setReaderAway] = useState(false);
-  const plannedFolds = useMemo(() => planStepFolds(timeline, openFolds), [timeline, openFolds]);
-  const heldFolds = useRef<{ plan: StepFolds; first: unknown; length: number; open: ReadonlySet<string> } | null>(null);
-  const held = heldFolds.current;
-  const stepFolds = readerAway && held && held.first === timeline[0] && held.length <= timeline.length && held.open === openFolds ? held.plan : plannedFolds;
-  useLayoutEffect(() => {
-    if (!readerAway) heldFolds.current = { plan: plannedFolds, first: timeline[0], length: timeline.length, open: openFolds };
-  }, [readerAway, plannedFolds, timeline, openFolds]);
+  // The transcript's viewport, for whatever is outside the Conversation.
+  const viewportRef = useRef<TranscriptViewport | null>(null);
+  const { folds: stepFolds, drawn: drawnSteps, toggle: toggleFold, show: showStep } =
+    useStepFolds(timeline, sessionPath, viewportRef, () => placeLeft(controller, sessionPath)?.steps);
   // Only the newest failed turn offers Retry, and only until something newer
   // (including the retry's own echo) lands after it.
   const atHead = !bottomDropped && !isOpening && !staleHistory;
@@ -1673,8 +1659,6 @@ export const ChatScreen = memo(function ChatScreen({
   // follow it. Mount it there straight away, not under a separate tail host.
   const liveProse = prose ?? (liveRunKey ? null : openingThought);
 
-  // The transcript's viewport, for jumps made from outside the Conversation.
-  const viewportRef = useRef<TranscriptViewport | null>(null);
   const jumpRequest = useRef(0);
   const handleJump = useCallback((entryId: string) => {
     closePanels();
@@ -1687,6 +1671,10 @@ export const ChatScreen = memo(function ChatScreen({
       const viewport = viewportRef.current;
       const scroller = viewport?.scrollRef.current;
       if (!viewport || !scroller) return;
+      // Two frames: React commits the rows, then they lay out.
+      const drawn = () => new Promise<void>((resolve) => {
+        window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()));
+      });
       try {
         let [target] = readTargets(scroller, [entryId]);
         if (!target) {
@@ -1698,12 +1686,16 @@ export const ChatScreen = memo(function ChatScreen({
               : "That turn is too far back to load here");
             return;
           }
-          // Two frames: React commits the loaded rows, then they lay out.
-          await new Promise<void>((resolve) => {
-            window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()));
-          });
+          await drawn();
           if (!isCurrent()) return;
           [target] = readTargets(scroller, [entryId]);
+          // Behind "N earlier steps" there is no row to go to: a search hit on such a step left the chat at its end.
+          const hit = target ? undefined : store.getState().messages.find((message) => message.sourceEntryId === entryId);
+          if (hit && showStep(slotOf(hit))) {
+            await drawn();
+            if (!isCurrent()) return;
+            [target] = readTargets(scroller, [entryId]);
+          }
           if (!target) return;
         }
         const { element } = target;
@@ -1713,7 +1705,7 @@ export const ChatScreen = memo(function ChatScreen({
         controller.releaseRevealedEntry(entryId, isCurrent);
       }
     }, 200);
-  }, [controller, captureVisit]);
+  }, [controller, captureVisit, showStep, store]);
 
   // A Messages search hit opens the chat AT the matched message: App leaves
   // its entry id in the history entry, consumed once the first page lands.
@@ -2968,6 +2960,7 @@ export const ChatScreen = memo(function ChatScreen({
               <OpeningPosition
                 controller={controller}
                 target={viewportRef}
+                drawn={drawnSteps}
                 sessionPath={sessionPath}
                 rowsReady={!isOpening}
                 plainRows={liveEdge || provisional || pendingSends.length ? 0 : plainRows}
