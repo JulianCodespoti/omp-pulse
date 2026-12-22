@@ -3015,6 +3015,7 @@ export const ChatScreen = memo(function ChatScreen({
                   including a span dropped to save memory: nothing to press. */}
                       <EarlierPage
                         hasEarlier={historyCursor !== null}
+                        connected={connection === "open"}
                         paused={unreachable}
                         loading={loadingEarlier}
                         messageCount={shownMessages.length}
@@ -3027,6 +3028,7 @@ export const ChatScreen = memo(function ChatScreen({
                       <LoadLater
                         hasLater={bottomDropped}
                         cursor={evictedBottomAfter}
+                        connected={connection === "open"}
                         paused={unreachable}
                         onLoadLater={loadLater}
                       />

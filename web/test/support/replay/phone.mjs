@@ -43,6 +43,7 @@ export class Phone {
   #earlierFailed = false;
   #laterFailed = false;
   #laterLoading = false;
+  #connected = false;
   #timeline = [];
   /** The entries nearest the top and the bottom edge of the screen as last drawn. */
   #onScreen = { atEnd: true };
@@ -75,7 +76,7 @@ export class Phone {
     this.#anchor = null;
     this.#heading = null;
     this.#earlierPages = this.#laterPages = 0;
-    this.#earlierFailed = this.#laterFailed = this.#laterLoading = false;
+    this.#earlierFailed = this.#laterFailed = this.#laterLoading = this.#connected = false;
     this.#timeline = [];
     void this.controller.openSession(this.#path);
     this.controller.setViewportMetrics(() => ({
@@ -264,7 +265,9 @@ export class Phone {
   /** What the loaders' observers do between gestures. */
   observe() {
     if (!this.open || this.jumping) return;
-    const state = this.store.getState();
+    const state = this.store.getState(), connected = state.connection === "open";
+    if (connected && !this.#connected) this.#earlierFailed = this.#laterFailed = false;
+    this.#connected = connected;
     if (state.messages.length === 0 && state.historyCursor === null) return;
     const layout = this.#layout(), top = this.#scroll(layout), { total } = layout;
     const full = total > SCREEN + FILL_PX, bare = this.shown().messages.length === 0;

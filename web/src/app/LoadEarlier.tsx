@@ -77,6 +77,7 @@ const NEAR_TOP_PX = 160;
  */
 export function LoadEarlier({
   hasEarlier,
+  connected,
   paused,
   loading,
   revealed = true,
@@ -85,6 +86,7 @@ export function LoadEarlier({
   onPrefetchEarlier,
 }: {
   hasEarlier: boolean;
+  connected: boolean;
   /** The computer is unreachable: nothing is requested, and the top says why. */
   paused: boolean;
   loading: boolean;
@@ -102,6 +104,11 @@ export function LoadEarlier({
   const sentinel = useRef<HTMLDivElement>(null);
   const unattended = useRef(0);
   const [failed, setFailed] = useState(false);
+  // A page lost with the connection is worth another try once it is back. Left failed, a chat whose first
+  // page held no row of the conversation stayed empty until somebody tapped retry.
+  useEffect(() => {
+    if (connected) setFailed(false);
+  }, [connected]);
   /** Any page requested on this thread yet (sentinel, idle prefetch). */
   const requestedAny = useRef(false);
 

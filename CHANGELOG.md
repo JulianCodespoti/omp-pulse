@@ -40,6 +40,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An attempt that failed or was refused makes way for the next one, and its error shows once.
 - A reply cut short by a slow connection completes by itself.
 - Opening a chat on a slow connection no longer leaves it stuck on the messages saved on the phone.
+- Older messages that failed to load when the connection dropped load by themselves once it is back.
 - A chat stays up to date when omp rewrites its file, for example after a failed attempt.
 - Android stops saying "Thinking" about a chat where only a background job, such as a dev server, is still running.
 - The background service finds omp's files where your terminal does when you have moved them with `XDG_*` variables. omp could not see that a chat was open in the other place, so both could write to it. Run `omp-pulse service install` again to pick this up.

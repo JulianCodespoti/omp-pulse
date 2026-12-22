@@ -218,11 +218,11 @@ class Replay {
   /** Leave it alone, on a good connection and on the screen, until nothing moves. */
   async settle(quiet = 4000) {
     this.#visibility("visible");
-    // A message omp has in hand starts its turn at once: only the steps of a schedule can hold it up there.
-    if (!this.omp.running && !this.omp.idle) this.omp.step(0.5);
     this.omp.flush();
     let still = 0;
     for (let waited = 0; still < quiet && waited < 200_000; waited += 200) {
+      // A message omp has in hand starts its turn at once: only the steps of a schedule can hold it up there.
+      if (!this.omp.running && !this.omp.idle) this.omp.step(0.5);
       const busy = await this.#flow();
       await clock.advance(200);
       const open = !this.phone.open || this.phone.store.getState().connection === "open" && !this.#link?.muted;
@@ -283,7 +283,7 @@ class Replay {
       this.#kept(before, seen, rows, state, during);
     phone.paint();
     this.before = {
-      visit: phone.visit, jumping: phone.jumping, top: state.historyCursor, to: state.transcript.to, seen, list: list(rows),
+      visit: phone.visit, jumping: phone.jumping, top: state.historyCursor, last: state.transcript.lines.findLast((line) => line.id)?.id ?? "", seen, list: list(rows),
       rows: new Map(rows.flatMap(({ row }) => (row ? [[row.uid, row]] : []))),
       visible: phone.visible(),
     };
@@ -294,7 +294,8 @@ class Replay {
     const held = [...seen].flatMap(([uid, message]) => message.id.startsWith("local:") ? [] : before.rows.get(uid)?.seq ?? []);
     const oldest = Math.min(...held), newest = Math.max(...held);
     // Following a chat that has moved on past what was held, with lines between that nobody has read.
-    if (phone.following && state.transcript.from > before.to) return;
+    // Told by the ids, which count up: a rewrite in between moves every offset.
+    if (phone.following && (state.transcript.lines.find((line) => line.id)?.id ?? "") > before.last) return;
     for (const [uid, was] of before.seen) {
       const now = seen.get(uid);
       if (now) {
