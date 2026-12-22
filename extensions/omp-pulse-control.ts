@@ -3181,6 +3181,15 @@ function approvePlan(prompt: unknown): DialogPlan | undefined {
   };
 }
 
+/**
+ * omp before 18.11.3 takes only `true` from `approve` and denies on anything
+ * else, so allowing a tool on the phone refused it.
+ */
+function approvalForHost(state: BridgeState, answer: unknown): unknown {
+  const [major = 0, minor = 0, patch = 0] = (ownerHost(state)?.VERSION ?? "").split(".").map(Number);
+  return major === 18 && (minor < 11 || (minor === 11 && patch < 3)) ? answer !== "deny" : answer;
+}
+
 function planDialog(method: DialogMethod, args: unknown[]): DialogPlan | undefined {
   const title = args[0];
   switch (method) {
@@ -3428,7 +3437,7 @@ function raceDialog(
     settle: (response) => {
       const value = response.cancelled === true ? plan.cancelled : plan.answered(response);
       withdrawDialog(state, dialog);
-      phone.resolve(value);
+      phone.resolve(method === "approve" ? approvalForHost(state, value) : value);
     },
   };
   state.dialogs.set(frame.id, dialog);

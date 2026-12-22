@@ -1261,6 +1261,10 @@ test('phone answers become exactly what each terminal method returns', async (t)
   assert.deepEqual((await settle(f.ui.approve(prompt), { value: 'Always approve for build/' })).value, { grant: 'folder', always: true });
   assert.equal((await settle(f.ui.approve({ full: 'Allow tool: bash' }), { value: 'Approve' })).value, 'once');
   assert.equal((await settle(f.ui.approve(prompt), { cancelled: true })).value, 'deny', 'dismissing an approval denies it');
+  f.host.VERSION = '18.11.2'; // the last omp that took a plain yes or no
+  assert.equal((await settle(f.ui.approve({ full: 'Allow tool: bash' }), { value: 'Approve' })).value, true);
+  assert.equal((await settle(f.ui.approve({ full: 'Allow tool: bash' }), { value: 'Deny' })).value, false);
+  f.host.VERSION = '19.4.1';
 
   assert.equal((await settle(f.ui.confirm('Sure?'), { cancelled: true })).value, false);
   assert.equal((await settle(f.ui.input('Name', 'e.g. main'), { value: 'release' })).value, 'release');
