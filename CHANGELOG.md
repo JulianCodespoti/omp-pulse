@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On omp 19.8.3 and later, reopening a chat in plan mode showed it as off, and reopening it again really ended it.
 - Output a background job was asked to report appears in the chat again.
 - Text widgets from desktop extensions reach the phone on omp 19.
+- Questions an MCP server asks in a chat open on your computer now reach the phone. On omp 19.4.1 and later they showed only in the terminal.
 - To-do changes made by helper agents, scripts or `/todo` update at once.
 - Advisor notes show who wrote them and how serious they are, instead of reading as the agent's reply.
 - Composer word suggestions now read omp's `suffix` response and send the original text and cursor with acceptance feedback. Data Saver skips predictions.
