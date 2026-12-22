@@ -32,6 +32,7 @@ import { CAPTURE_SVG, CLOCK, gradientPng } from "./fixtures.mjs";
 
 const MAIN = "Fix double retries";
 const PARTS = "Capture: part variants";
+const MADE = "Capture: files made";
 /** Stub and frame timestamps: the page clock is pinned to CLOCK (fixtures.mjs). */
 const now = CLOCK;
 const PROTOCOL = JSON.parse(readFileSync(new URL("../../../protocol-version.json", import.meta.url), "utf8"));
@@ -243,6 +244,11 @@ const USAGE_TEXT = [
   "GitHub Copilot", "  Models with usage data", "    github-copilot/gpt-5",
   "- Premium Requests — Monthly", "  me: 314.00 requests used (of 1500)", "  [█████░░░░░░░░░░░░░░░░░░░] 21%", "  resets in 18d",
 ].join("\n");
+// The daemon's answer for the "files made" fixture: every POST is stubbed, this read included.
+const MADE_STUB = {
+  method: "POST", path: "/api/file-info",
+  body: { ok: true, files: [["out/summary.md", 312], ["out/retries.csv", 78], ["out/chart.svg", 640], ["out/screen.png", 1_840]].map(([path, size]) => ({ path, size, mtime: now - 3_600_000 })) },
+};
 const USAGE_STUB = { method: "POST", path: "/api/command", body: { ok: true, output: USAGE_TEXT, agentInvoked: false } };
 /** get_state with every field the Session settings sheet can show (the default stub omits auto-retry and slow mode). */
 const FULL_STATE = { ok: true, data: { model: { provider: "anthropic", id: "claude-opus-4-1", name: "Claude Opus 4.1" }, thinkingLevel: "medium", isStreaming: false, steeringMode: "one-at-a-time", followUpMode: "one-at-a-time", interruptMode: "immediate", autoCompactionEnabled: true, autoRetryEnabled: true, fastModeEnabled: false, slowModeSupported: true, slowModeEnabled: false, contextUsage: { percent: 34, tokens: 68_000, contextWindow: 200_000 }, messageCount: 84, queuedMessageCount: 0 } };
@@ -2099,6 +2105,31 @@ export const RECIPES = [
   {
     id: "file-editor", group: "Session sheets", title: "File editor", setup: (env) => ({ hash: env.chatHash(MAIN) }),
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.clickText("README.md", { within: "[data-testid='files-tab']", exact: true }); await ui.click("[data-testid='file-edit']"); await ui.el("[data-testid='file-editor']"); }
+  },
+  {
+    id: "made-files", group: "Conversation", title: "Files a reply made, listed under it", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
+    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='made-files-all']"); await ui.click("[data-testid='made-files-all']"); await ui.page.waitForFunction(() => document.querySelectorAll("[data-testid='made-file']").length === 4 && document.querySelector("[data-testid='made-file'] img")?.naturalWidth > 0); }
+  },
+  {
+    id: "file-viewer-markdown", group: "Session sheets", title: "File viewer: Markdown, formatted", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
+    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='made-file'][aria-label='Open summary.md']"); await ui.el("[data-testid='file-markdown'] table"); }
+  },
+  {
+    id: "file-viewer-table", group: "Session sheets", title: "File viewer: a CSV as a table, one cell picked", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
+    run: async (ui) => { await ui.chat(); await ui.click("[data-testid='made-file'][aria-label='Open retries.csv']"); await ui.el("[data-testid='sheet-grid']"); await ui.page.evaluate(() => document.querySelectorAll("[data-testid='sheet-grid'] td")[4].click()); }
+  },
+  {
+    id: "watch-working", group: "Conversation", title: "Watching another chat: working",
+    setup: (env) => ({
+      hash: env.chatHash(MADE), storage: { "omp-pulse-watched-chat": JSON.stringify({ path: env.path(MAIN), corner: "top-right" }) },
+      stubs: [MADE_STUB, env.listingStub((r) => r.title?.includes(MAIN) ? { sessionState: undefined, status: "streaming", streaming: true, running: true, now: { state: "tool", tool: "Bash", label: "npm test -- payments", since: now - 9_000, turnStartedAt: now - 252_000, tools: 6 }, snippet: { role: "assistant", text: "The pool no longer retries. Running the payments suite to check the webhook path." } } : null)],
+    }),
+    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='watch-card'][data-tone='running']"); }
+  },
+  {
+    id: "watch-done", group: "Conversation", title: "Watching another chat: done, in a lower corner",
+    setup: (env) => ({ hash: env.chatHash(MADE), storage: { "omp-pulse-watched-chat": JSON.stringify({ path: env.path(MAIN), corner: "bottom-left" }) }, stubs: [MADE_STUB] }),
+    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='watch-card'][data-tone='success']"); }
   },
   {
     id: "file-viewer-svg", group: "Session sheets", title: "File viewer: an .svg as a picture", setup: (env) => ({ hash: env.chatHash(MAIN) }),

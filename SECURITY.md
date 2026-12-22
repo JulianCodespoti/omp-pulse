@@ -29,6 +29,10 @@ transcripts and files, and a credential with control rights can send prompts, wh
 make the agent run commands on your machine. Treat every credential as equivalent to a shell
 account at the level of its role.
 
+A credential with control rights reads files through a chat. That is confined to the chat's project
+folder, with one read-only exception: a file elsewhere opens when that chat's own transcript names its
+exact path. Writing is always confined to the project folder.
+
 ### Credentials
 
 - **Owner credential.** A desktop-only administration credential stored in the daemon's state

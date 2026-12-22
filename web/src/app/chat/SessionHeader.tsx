@@ -9,6 +9,7 @@ import {
   MonitorIcon,
   MonitorOffIcon,
   PencilIcon,
+  PictureInPicture2Icon,
   RefreshCwIcon,
   Share2Icon,
   SlidersHorizontalIcon,
@@ -49,6 +50,7 @@ import { PluginMenuItems } from "../plugins/PluginMenuItems";
 import { toPluginSession } from "../plugins/session-info";
 import { usePluginKey } from "../plugins/use-plugin-host";
 import type { SessionTracking } from "./session-tracking";
+import { stopWatching, useWatchedChat, watchChat, WATCH_TOAST } from "./watched-chat";
 import { ContextMeter, formatTokens } from "../ui/ContextMeter";
 
 /** Models whose window was already requested this run: one catalogue call each. */
@@ -418,6 +420,7 @@ export function SessionHeader({
               <DropdownMenuChoice data-testid="session-settings" disabled={!sessionPath} onClick={onOpenSessionSettings} icon={<SlidersHorizontalIcon />} title="Session settings" />
               <DropdownMenuSeparator className="my-1.5" />
               <DropdownMenuChoice data-testid="session-rename" disabled={!sessionPath} onClick={onRename} icon={<PencilIcon />} title="Rename" />
+              {sessionPath ? <WatchMenuItem path={sessionPath} /> : null}
               {onOpenOnComputer ? <DropdownMenuChoice data-testid="session-open-on-computer" disabled={openOnComputerDisabled} onClick={onOpenOnComputer} icon={<MonitorIcon />} title={onCloseOnComputer ? "Show on computer" : "Open on computer"} /> : null}
               {onCloseOnComputer ? <DropdownMenuChoice data-testid="session-close-on-computer" disabled={closeOnComputerDisabled} onClick={onCloseOnComputer} icon={<MonitorOffIcon />} title="Close on computer" /> : null}
               <DropdownMenuChoice data-testid="session-copy-path" disabled={!sessionPath} onClick={copyPath} icon={<CopyIcon />} title="Copy path" />
@@ -436,6 +439,25 @@ export function SessionHeader({
       </header>
       <div className="pointer-events-auto flex items-center bg-background px-2 empty:hidden">{children}</div>
     </div>
+  );
+}
+
+/** Its own subscriber, so the header does not redraw for a card it never shows. */
+function WatchMenuItem({ path }: { path: string }) {
+  const watching = useWatchedChat()?.path === path;
+  return (
+    <DropdownMenuChoice
+      data-testid="session-watch"
+      icon={<PictureInPicture2Icon />}
+      title={watching ? "Stop watching" : "Watch"}
+      subtitle={watching ? undefined : "Stays live in the corner of your other chats"}
+      onClick={() => {
+        if (watching) { stopWatching(); return; }
+        watchChat(path);
+        // Nothing shows here: the card belongs to the other chats.
+        showToast("Watching. Open another chat and this one stays in the corner.", "info", undefined, { group: WATCH_TOAST });
+      }}
+    />
   );
 }
 

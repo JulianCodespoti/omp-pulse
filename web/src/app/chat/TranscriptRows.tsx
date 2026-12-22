@@ -10,6 +10,7 @@ import { Message, MessageContent } from "@/components/ai-elements/message";
 import { cn } from "@/lib/utils";
 import { useAppearance } from "@/platform/appearance";
 import { hasReplyActions } from "@/domain/reply-actions";
+import { wroteFile } from "@/domain/made-files";
 import { messageStartMs, slotOf, type UiMessage } from "@/domain/messages";
 import { hasStreamed } from "@/domain/stream-pacing";
 import type { TimelineItem } from "@/domain/timeline";
@@ -36,7 +37,11 @@ export interface TurnSummary {
   error: boolean;
   /** The turn's final prose reply, which Copy and ⋯ act on. */
   reply: UiMessage | null;
+  /** The turn's messages that saved a file with `write`, for the files it made. */
+  writes: readonly UiMessage[];
 }
+
+const NO_WRITES: readonly UiMessage[] = [];
 
 /**
  * Group the timeline into turns (a user message up to the next one) and key
@@ -49,6 +54,7 @@ export function summarizeTurns(timeline: readonly TimelineItem[]): Map<number, T
   let lastIndex = -1;
   let last: UiMessage | null = null;
   let reply: UiMessage | null = null;
+  let writes: UiMessage[] = [];
   const close = (): void => {
     if (lastIndex < 0 || !last) return;
     const ended = (last.completedAt ?? last.createdAt)?.getTime();
@@ -58,6 +64,7 @@ export function summarizeTurns(timeline: readonly TimelineItem[]): Map<number, T
       stopped: last.stopReason === "aborted",
       error: last.stopReason === "error" || !!last.errorMessage,
       reply,
+      writes,
     });
   };
   timeline.forEach((item, index) => {
@@ -68,13 +75,18 @@ export function summarizeTurns(timeline: readonly TimelineItem[]): Map<number, T
       lastIndex = -1;
       last = null;
       reply = null;
+      writes = [];
       return;
     }
     const messages = item.kind === "message" ? [item.message] : item.kind === "run" || item.kind === "edits" ? item.messages : null;
     if (!messages || messages.length === 0) return;
     lastIndex = index;
     last = messages.at(-1)!;
-    for (const message of messages) if (hasReplyActions(message)) reply = message;
+    for (const message of messages) {
+      if (hasReplyActions(message)) reply = message;
+      // An `edits` item repeats messages its run already gave.
+      if (wroteFile(message) && !writes.includes(message)) writes.push(message);
+    }
   });
   close();
   return out;
@@ -187,7 +199,7 @@ function stretchSummary(items: readonly WorkItem[], endedAt: number | undefined)
   }
   const end = endedAt ?? lastEnd;
   return startedAt !== undefined && end !== undefined && end > startedAt
-    ? { startedAt, endedAt: end, stopped: false, error: false, reply: null }
+    ? { startedAt, endedAt: end, stopped: false, error: false, reply: null, writes: NO_WRITES }
     : undefined;
 }
 

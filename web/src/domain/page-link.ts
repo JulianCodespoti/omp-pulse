@@ -74,6 +74,36 @@ export function pageLinkFromHref(href: string): PageLink | null {
   return htmlFile(href);
 }
 
+const FILE_ROOT_RE = /^(?:~|\/(?:home|Users|tmp|etc|usr|var|opt|mnt|srv|root|private|Volumes))\//;
+
+/**
+ * The file on the computer a Markdown link destination names, or null for an
+ * ordinary link: `out/report.pdf`, `/tmp/shot.png`, `file:///home/me/notes.md`.
+ * As an anchor it asked the daemon's own web server for that path. Kept as
+ * written, percent-escapes and all, because the daemon opens a file outside
+ * the project only by the exact name the conversation used.
+ */
+export function filePathFromHref(href: string): string | null {
+  if (!href || href.length > MAX_LENGTH || CONTROL_RE.test(href) || /^(?:[#?]|\/\/|www\.)/i.test(href)) return null;
+  const local = href.replace(/^file:\/\/(?=\/)/i, "").replace(/^\/(?=[a-z]:\/)/i, "");
+  if (SCHEME_RE.test(local) && !DRIVE_RE.test(local)) return null;
+  const path = local.replace(/[?#].*$/, "").replace(/(?::\d+){1,2}$/, "");
+  const name = path.split(/[\\/]/).pop()!;
+  return name && (/\.[a-z0-9]{1,10}$/i.test(name) || FILE_ROOT_RE.test(path)) ? path : null;
+}
+
+/** `path` as a document in `folder` ("" or ending in a separator) means it; absolute paths stay as they are. */
+export function resolveInFolder(folder: string, path: string): string {
+  if (/^(?:[\\/]|~\/)/.test(path) || SCHEME_RE.test(path)) return path;
+  const root = /^[\\/]/.test(folder) ? "/" : "";
+  const segments: string[] = [];
+  for (const segment of `${folder}${path}`.split("/")) {
+    if (segment === ".." && segments.length && segments.at(-1) !== "..") segments.pop();
+    else if (segment && segment !== ".") segments.push(segment);
+  }
+  return root + segments.join("/");
+}
+
 /**
  * The page a bare token in prose or inline code opens. Stricter than a link
  * destination: a word such as `index.html` alone stays text, so a file path

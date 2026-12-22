@@ -687,6 +687,11 @@ pub fn router(state: Arc<AppState>) -> Router {
                 .post(post_file)
                 .layer(DefaultBodyLimit::max(files::MAX_FILE_SAVE_BODY)),
         )
+        .route(
+            "/file-info",
+            // Up to 64 paths: a few KiB in practice.
+            post(file_info).layer(DefaultBodyLimit::max(512 * 1024)),
+        )
         .route("/raw", get(raw))
         .route("/image", get(session_image))
         .route(

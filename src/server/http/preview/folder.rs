@@ -6,9 +6,9 @@
 //! - a path inside the conversation's project folder (relative, absolute or a
 //!   `file://` URL) is granted with the project folder as its root, so
 //!   `../assets/app.css` from a nested page still loads;
-//! - an absolute path outside it opens only when a user or assistant message
-//!   names it verbatim (agents write reports to `/tmp`), rooted at the file's
-//!   own folder.
+//! - an absolute path outside it opens only when the conversation names it
+//!   verbatim (agents write reports to `/tmp`), rooted at the file's own
+//!   folder.
 //!
 //! Serving is read-only and narrow: `GET`/`HEAD`, web file types only, no
 //! hidden segment (`.env`, `.git/…`), no symlink out of the root, 16 MiB per
@@ -155,9 +155,9 @@ fn resolve_spelling(session: &Path, written: &str, spelling: &str) -> Result<Pag
     let (root, data_files) = match cwd.filter(|cwd| file.starts_with(cwd)) {
         Some(cwd) => (cwd, true),
         None => {
-            match image_embeds::file_mentions_text(session, written) {
-                Ok(true) => {}
-                Ok(false) => {
+            match image_embeds::file_names_paths(session, &[written]) {
+                Ok(named) if named == [true] => {}
+                Ok(_) => {
                     return Err(refuse(
                         StatusCode::FORBIDDEN,
                         "this page is outside the project folder and the conversation does not name it",

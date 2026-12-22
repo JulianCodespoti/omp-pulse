@@ -162,7 +162,7 @@ test('holding a row opens its action menu instead of switching', async t => {
  assert.deepEqual(Array.from(f.calls.switch), []);
  assert.ok(f.byId('drawer-actions'));
  assert.deepEqual(Array.from(f.w.document.querySelectorAll('[data-testid="drawer-actions"] [role="menuitem"]')).map(i => i.dataset.testid),
-  ['drawer-action-rename', 'drawer-action-pin', 'drawer-action-duplicate', 'drawer-action-delete', 'drawer-action-more']);
+  ['drawer-action-rename', 'drawer-action-pin', 'drawer-action-watch', 'drawer-action-duplicate', 'drawer-action-delete', 'drawer-action-more']);
  await f.act(async () => f.byId('drawer-action-pin').click());
  assert.equal(f.byId('drawer-actions'), null);
  assert.deepEqual(f.sections(), [['Pinned', ['/synthetic/s1.jsonl']], ['Recent', ['/synthetic/s0.jsonl']]]);

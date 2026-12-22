@@ -49,7 +49,8 @@ test('a reply link opens originating-session bytes in the actual read-only FileV
   assert.equal(request.searchParams.get('path'), 'local://PLAN.md');
   assert.equal(f.requests[0].options.headers.get('Authorization'), 'Bearer synthetic-resource-token');
   await f.complete(0, 'A’s private plan\n');
-  assert.equal(f.content(), 'A’s private plan\n');
+  // A plan is Markdown, so it opens formatted.
+  assert.equal(f.w.document.querySelector('[data-testid="file-markdown"]').textContent.trim(), 'A’s private plan');
   assert.equal(f.w.document.querySelector('[data-testid="file-edit"]'), null);
   assert.match(f.w.document.body.textContent, /Read-only session file/);
   assert.equal(f.w.document.querySelector('a[href^="local:"],a[href^="artifact:"]'), null);

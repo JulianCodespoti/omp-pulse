@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { showToast } from "@/app/Notices";
-import type { PageLink } from "@/domain/page-link";
+import { resolveInFolder, type PageLink } from "@/domain/page-link";
 import { retryableLazy as lazy } from "../ui/retryable-lazy";
 import { LazyMount } from "../ui/LazyMount";
 
@@ -25,6 +25,13 @@ export function usePageOpener(): ((page: PageLink) => void) | null {
 // embedded by a computer path only for the transcript that embeds it.
 const ResourceSessionContext = createContext<string | null>(null);
 
+/**
+ * The folder of the document being read ("" for the project folder itself), or
+ * null in a conversation. A document's links and pictures are relative to it,
+ * a conversation's to the project folder.
+ */
+export const DocumentFolder = createContext<string | null>(null);
+
 export function useResourceSession(): string | null {
   return useContext(ResourceSessionContext);
 }
@@ -37,14 +44,15 @@ export function isSessionResource(uri: string): boolean {
 export function SessionResources({ sessionPath, children }: { sessionPath?: string | null; children: ReactNode }) {
   const [selection, setSelection] = useState<{ sessionPath: string; uri: string } | null>(null);
   const [open, setOpen] = useState(false);
+  const folder = useContext(DocumentFolder);
   const activate = useCallback((uri: string) => {
     if (!sessionPath) {
       showToast("This conversation’s saved files are unavailable.", "warn");
       return;
     }
-    setSelection({ sessionPath, uri });
+    setSelection({ sessionPath, uri: folder === null || isSessionResource(uri) ? uri : resolveInFolder(folder, uri) });
     setOpen(true);
-  }, [sessionPath]);
+  }, [sessionPath, folder]);
   const [page, setPage] = useState<PageLink | null>(null);
   const [pageOpen, setPageOpen] = useState(false);
   useLayoutEffect(() => {
@@ -52,9 +60,9 @@ export function SessionResources({ sessionPath, children }: { sessionPath?: stri
     setPageOpen(false);
   }, [sessionPath]);
   const openPage = useCallback((link: PageLink) => {
-    setPage(link);
+    setPage(link.kind === "file" && folder !== null ? { ...link, path: resolveInFolder(folder, link.path) } : link);
     setPageOpen(true);
-  }, []);
+  }, [folder]);
   return <ResourceContext.Provider value={activate}>
     <PageContext.Provider value={openPage}>
       <ResourceSessionContext.Provider value={sessionPath ?? null}>{children}</ResourceSessionContext.Provider>
@@ -69,8 +77,9 @@ export function SessionResources({ sessionPath, children }: { sessionPath?: stri
 }
 
 // Keep links on the prose baseline. The same invisible padding as PathChip
-// lets a thumb hit an inline preview without making every line 44px tall.
-const RESOURCE_LINK = "relative inline min-w-11 break-all text-left underline decoration-primary/30 underline-offset-2 after:absolute after:inset-x-0 after:-inset-y-3 after:content-['']";
+// lets a thumb hit an inline preview without making every line 44px tall, or
+// leaving a gap in the sentence after a short word.
+const RESOURCE_LINK = "relative inline break-all text-left underline decoration-primary/30 underline-offset-2 after:absolute after:-inset-y-3 after:left-1/2 after:w-full after:min-w-11 after:-translate-x-1/2 after:content-['']";
 
 /**
  * A link to a page on the computer: a button that opens the page preview,
@@ -87,6 +96,7 @@ export function PageLinkButton({ page, children }: { page: PageLink; children: R
   >{children}</button>;
 }
 
+/** A file this conversation can open: one it saved (`local:`, `artifact:`), or a path on the computer. */
 export function SessionResourceLink({ uri, children }: { uri: string; children: ReactNode }) {
   const activate = useContext(ResourceContext);
   const onClick = useMemo(() => () => {
