@@ -80,6 +80,10 @@ case "$url" in
     case ${PULSE_TEST_BUSY:-0} in
       malformed) printf '{bad json\n';;
       unreachable) exit 7;;
+      gap|lost)
+        if [[ ! -e $PULSE_TEST_ROOT/slept ]]; then printf '{"busyChildren":["/fixture/sessions/active"]}\n'
+        elif [[ $PULSE_TEST_BUSY == lost || ! -e $PULSE_TEST_ROOT/missed ]]; then touch "$PULSE_TEST_ROOT/missed"; exit 28
+        else printf '{"busyChildren":[]}\n'; fi;;
       wait)
         if [[ ! -e $PULSE_TEST_ROOT/slept ]]; then printf '{"busyChildren":["/fixture/sessions/active"]}\n'
         else printf '{"busyChildren":[]}\n'; fi;;
@@ -218,6 +222,15 @@ PULSE_TEST_EXPECT_SCOPE=system PULSE_TEST_BUSY=wait "$fixture/scripts/deploy/pul
 [[ -e $fixture/slept && -e $fixture/restarted ]]
 cmp "$fixture/installed" "$fixture/target/release/omp-pulse"
 grep -q '^RESULT ok: release release-new' "$fixture/system-cutover.log"
+
+# One missed answer during the wait is retried; a daemon that never answers again is not restarted.
+reset_case
+PULSE_TEST_EXPECT_SCOPE=system PULSE_TEST_BUSY=gap "$fixture/scripts/deploy/pulse-restart.sh" --run >"$fixture/gap.log" 2>&1
+[[ -e $fixture/missed && -e $fixture/restarted ]]
+grep -q '^RESULT ok: release release-new' "$fixture/gap.log"
+reset_case
+PULSE_TEST_BUSY=lost expect_refusal lost-busy
+grep -q '^RESULT failed: busy telemetry unavailable' "$fixture/lost-busy.log"
 
 # User service is selected and restarted in user scope, not as system.
 reset_case
