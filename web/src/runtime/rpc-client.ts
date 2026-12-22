@@ -12,6 +12,7 @@ import { deliveryFailed } from "./receipt-outcome";
 import { CATALOGUE_READ_TIMEOUT_MS, fetchWithDeadline, readJsonResponse, readRequestSignal } from "./request";
 import { startVisibleInterval } from "./visible-interval";
 import { parsePlanModeReply, type PlanModeState } from "./plan-state";
+import type { FileInfo } from "../domain/made-files";
 import { isJsonObject } from "../domain/protocol";
 import { isModelSpeed, readModelSpeedChoices } from "./api-types";
 /**
@@ -1498,6 +1499,7 @@ export class DaemonApi {
       binary?: boolean;
       truncated?: boolean;
       size?: number;
+      readOnly?: boolean;
     }>(`/api/file?${qs}`);
     const preview: FileContent = {
       content: data.content ?? "",
@@ -1506,7 +1508,21 @@ export class DaemonApi {
       size: Number(data.size ?? 0),
     };
     if (typeof data.name === "string") preview.name = data.name;
+    if (data.readOnly === true) preview.readOnly = true;
     return preview;
+  }
+
+  // POST /api/file-info  src/server/http/files.rs file_info
+  /** Size and time of the files among `paths` this chat could open; the others are left out. */
+  async fileInfo(sessionPath: string, paths: readonly string[]): Promise<FileInfo[]> {
+    const data = await this.fetchJson<{ files?: unknown }>("/api/file-info", {
+      method: "POST",
+      body: JSON.stringify({ sessionPath, paths }),
+    });
+    const files: unknown[] = Array.isArray(data.files) ? data.files : [];
+    return files.filter((file): file is FileInfo =>
+      typeof file === "object" && file !== null && "path" in file && typeof file.path === "string" &&
+      "size" in file && typeof file.size === "number" && "mtime" in file && typeof file.mtime === "number");
   }
 
   /** Optional early feedback only: writeFile's server precondition is authoritative. */

@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useScrimDismiss } from "@/app/hooks/use-scrim-dismiss";
 import type { JSX } from "react";
-import { CopyPlusIcon, EllipsisIcon, PencilIcon, PinIcon, PinOffIcon, Trash2Icon } from "lucide-react";
+import { CopyPlusIcon, EllipsisIcon, PencilIcon, PictureInPicture2Icon, PinIcon, PinOffIcon, Trash2Icon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
@@ -11,6 +11,7 @@ import type { OmpSessionController } from "../../runtime/omp-session-controller"
 import { selectSessionCapability } from "../../runtime/omp-store";
 import { DaemonApi } from "../../runtime/rpc-client";
 import { useBackLayer } from "../back-layer";
+import { stopWatching, watchChat, watchedChat } from "../chat/watched-chat";
 import { getDraftNamespace } from "../composer/use-draft";
 import { restoreWithdrawnDraft } from "../composer/withdrawn-draft";
 import { showToast } from "../Notices";
@@ -100,6 +101,7 @@ export function DrawerRowActions({
 
   const session = target?.session ?? null;
   const pinned = session ? isPinned(session.path) : false;
+  const watched = session !== null && watchedChat()?.path === session.path;
   const working = session ? sessionTurn(session) === "running" : false;
 
   const duplicate = async (source: OmpSessionSummary): Promise<void> => {
@@ -128,6 +130,13 @@ export function DrawerRowActions({
       label: pinned ? "Unpin" : "Pin",
       // The row moving is the feedback; a toast only repeated it.
       run: () => togglePin(session.path),
+    },
+    {
+      key: "watch",
+      testId: "drawer-action-watch",
+      icon: <PictureInPicture2Icon aria-hidden />,
+      label: watched ? "Stop watching" : "Watch",
+      run: () => (watched ? stopWatching() : watchChat(session.path)),
     },
     { key: "duplicate", testId: "drawer-action-duplicate", icon: <CopyPlusIcon aria-hidden />, label: "Duplicate", run: () => void duplicate(session) },
     // A session open on the computer is closed there first (the sheet explains); a working one cannot be deleted.

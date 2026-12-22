@@ -9,10 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A reply lists the files its turn made, ready to open. Pictures, PDFs, Word and Excel files, CSV tables, STL models, videos and formatted Markdown now show on the phone. They used to say "Binary file, not shown", or appear as raw text.
+- **Watch**, in a chat's menu, keeps that chat live in a corner while you read another: what its agent is doing, its last words, and when it is done or needs you. Drag it to another corner, or tap it to open the chat.
 - **+ → Device context** previews a one-time snapshot of local time, time zone, platform, battery (where supported) or location for a message. Location starts off and supports rounded or precise coordinates.
 
 ### Changed
 
+- File paths in backticks and Markdown links to files on your computer open in Pulse. A file outside the chat's folder opens too, read-only, when the chat names it.
 - Director now fetches one compact chat overview per prompt, outside the system prompt, and skips repeating unchanged snapshots in recent context.
 - Open **Activity** from the chat menu for notifications, extension updates and context suggestions. The composer prioritizes one action at a time, and a lost connection shows Retry in the header instead of covering the conversation.
 - Pulse skips redundant state requests and connection checks. It distinguishes rejected messages from missing acknowledgements and keeps recovery actions and Undo ahead of routine confirmations.

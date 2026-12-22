@@ -521,6 +521,62 @@ a restarted daemon has them. Manual Retry stays. `/api/blob` answers a full 64-h
 hash with `Cache-Control: private, max-age=31536000, immutable`; a shorter prefix is
 not cached.
 
+## Files an agent made
+
+An agent's results are files: a report, a spreadsheet, a chart, a model. The
+phone reads them itself instead of sending the reader back to the computer.
+
+**What opens.** `web/src/domain/file-kind.ts` maps a name to how it is read.
+`FileViewer` draws a picture, PDF, Word document, workbook, STL model or video
+from its bytes (`RichFileView`, `GET /api/raw`), and Markdown, SVG and CSV from
+their text with a **Preview | Source** switch. Anything else is text, or a
+binary file with Share/Download as the way out. Each reader under
+`web/src/app/tools/viewers/` is its own chunk, loaded by the first file that
+needs it: pdf.js alone is larger than the chat screen.
+
+**A document is untrusted.** It is drawn on the page that holds the pairing
+token, so no reader turns a document's text into HTML. The Word and Excel
+parsers return data that React draws, a link survives only when it is http(s)
+or mailto, a picture is an `<img>` over a blob URL, and pdf.js runs in its own
+worker without scripting. Declared sizes are checked before a zip is unpacked.
+
+**What is left out, on purpose.** A Word document is reflowed to the phone's
+width: page layout, headers and footers are dropped. A sheet is its first 2,000
+rows and 100 columns, and a formula saved without a result (which is how
+openpyxl writes them) shows as the formula. PowerPoint and the old `.doc`/`.xls`
+formats are not drawn. Every reader keeps Share, so the original is one tap away.
+
+**Paths that open.** A path in prose or in backticks, a Markdown link to a
+local file and a tool's path all open the same viewer. Inline code has to be one
+file path and nothing else (`isFileCode` in `markdown.tsx`); links are told
+from web addresses by `filePathFromHref`. Inside a Markdown document, links and
+pictures resolve from the document's own folder (`DocumentFolder`).
+
+**Files outside the project folder** open read-only when the conversation names
+them: the exact path in a user or assistant message, or the target of the
+agent's own `write` call (`src/server/http/files/readable.rs`). Tool output,
+thinking and a longer path that contains this one grant nothing, and a link
+inside the project that leads out of it is refused even when named. Saving is
+always confined to the project folder.
+
+**The list under a reply** (`web/src/app/chat/MadeFiles.tsx`) offers what that
+turn produced. The reply's named result files are candidates, and
+`POST /api/file-info` says which exist and when they changed: only a file
+changed since the turn began is offered, so a mention is not mistaken for a
+result. Files the agent created with `write` count without being named. A file
+made by a script and never named is not found. Source code stays in "Edited N
+files".
+
+## Watching a chat
+
+**Watch** (the chat's ⋯ menu, a row's menu) keeps one chat on screen in a corner
+of the others: its current step and time, its last words, and Done, Stopped
+early or the question it is waiting on. `WatchCard` opens no connection of its
+own; everything on it arrives on `/ws/sessions`, which every open chat holds. A
+drag moves it to another corner, a tap opens the chat, and it survives a reload
+(`watched-chat.ts`). While it is up, that chat's "Reply ready" toast stays quiet:
+the card already changed.
+
 ## Page links: localhost and HTML files
 
 An agent's links often mean its own computer: `http://localhost:5173`, or a
@@ -535,16 +591,16 @@ first loaded the phone's own localhost and the second nothing.
 - inline code that is wholly one of those (bare text needs a folder, so
   `index.html` alone stays code).
 
-Any other path chip still opens the file viewer, and outside a transcript the
-links stay ordinary anchors. The session menu's **Preview localhost…** opens
+A path to any other file opens the file viewer ([above](#files-an-agent-made)),
+and outside a transcript the links stay ordinary anchors. The session menu's **Preview localhost…** opens
 the same sheet with no target, as a port picker: one route for both.
 
 The sheet asks the daemon for a capability path (`src/server/http/preview.rs`):
 `POST /api/preview/session {port}` for a dev server, `POST /api/preview/file
 {session, path}` for a file. A file inside the project folder is granted with
 the project folder as its root, so `../assets/app.css` still loads; a file
-outside it opens only when a user or assistant message names it verbatim, and
-its own folder becomes the root. A folder grant serves web file types only,
+outside it opens only when the conversation names it, by the same rule as any
+other file, and its own folder becomes the root. A folder grant serves web file types only,
 never a hidden name or a symlink out of the root, and refuses data files
 (JSON, CSV, text) when the root is the filesystem root or the home folder.
 Every `/p/` response carries `Content-Security-Policy: sandbox`, so a page is

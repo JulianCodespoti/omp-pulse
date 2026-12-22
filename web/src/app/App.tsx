@@ -56,6 +56,8 @@ import { useStoreValue } from "./store-hooks";
 import { NativeUpgradeBoundary } from "./NativeUpgradeBoundary";
 import { useBackLayer } from "./back-layer";
 import { activeTime, sessionTitle } from "./session-format";
+import { WatchCard } from "./chat/WatchCard";
+import { watchedChat } from "./chat/watched-chat";
 import { detectReplyReady, replyPreview, replyRow } from "./reply-ready";
 import type { ReplyWatch } from "./reply-ready";
 import { sessionStatus } from "./session-status";
@@ -1059,6 +1061,8 @@ export function App() {
       // drop the rest of two replies finishing together. The group lets the
       // next batch update it in place.
       const finished = result.ready.flatMap((done) => {
+        // The card in the corner already turned to "Done".
+        if (current !== null && done.path === watchedChat()?.path) return [];
         const row = state.sessions.find((session) => session.path === done.path);
         return row ? [{ done, row }] : [];
       });
@@ -1321,6 +1325,9 @@ export function App() {
             </div>
           </ScreenActivityContext.Provider>
         </ScreenBoundary>
+        <ScreenActivityContext.Provider value={!covered}>
+          <WatchCard controller={controller} currentPath={openPath} onOpen={handleSwitch} aboveTabs={!hideTabs} />
+        </ScreenActivityContext.Provider>
         {switcher}
         {layers}
         </PairingScope>

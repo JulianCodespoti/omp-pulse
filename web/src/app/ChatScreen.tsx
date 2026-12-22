@@ -97,6 +97,7 @@ import { modelFallbackMarker } from "../domain/model-fallback";
 import { TurnError } from "./parts/MessageParts";
 import { RefusalNote, RetryNotice, TranscriptActionsContext, type TranscriptActions } from "./parts/TurnNotices";
 import { TurnWorkFold, WorkFold } from "./parts/WorkFold";
+import { MadeFiles } from "./chat/MadeFiles";
 import { EditSummary } from "./parts/EditSummary";
 import { SessionResources } from "./parts/SessionResources";
 import { TurnFooter } from "./parts/TurnFooter";
@@ -2418,9 +2419,17 @@ export const ChatScreen = memo(function ChatScreen({
       ) : null;
       if (stepFolds.hidden.has(index)) return foldLine;
       const summaryForTurn = turnSummaries.get(index);
+      const settled = !(index === tailTurnIndex && tailUnsettled);
       const footer = summaryForTurn && !(tailLive && index === tailTurnIndex) ? (
         <div key={`footer:${index}`} style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}>
-          {renderFooter(summaryForTurn, !(index === tailTurnIndex && tailUnsettled), workedTurns.has(index))}
+          {/* Asked once the turn is over: until then its files are still being written. */}
+          {settled && sessionPath && summaryForTurn.reply ? (
+            <div className={cn("mt-1 mb-2 empty:hidden", bubbles && AGENT_THREAD)}>
+              <MadeFiles session={sessionPath} reply={summaryForTurn.reply} writes={summaryForTurn.writes}
+                startedAt={summaryForTurn.startedAt} onOpen={handleOpenTranscriptPath} />
+            </div>
+          ) : null}
+          {renderFooter(summaryForTurn, settled, workedTurns.has(index))}
         </div>
       ) : null;
       const turnModel = turnModels.get(index);

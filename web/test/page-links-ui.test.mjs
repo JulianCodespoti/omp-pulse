@@ -37,7 +37,7 @@ window.fixture = { act, ready: markdownReady, mount(text, session) {
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 const REPLY = 'Running at http://localhost:5173/app. Report: [the report](/tmp/report.html), API on `http://127.0.0.1:8000`, '
-  + 'page out/index.html, source src/main.ts and [docs](https://example.com/guide).';
+  + 'page out/index.html, source src/main.ts and [docs](https://example.com/guide). See [the figures](out/figures.csv).';
 
 async function mount(t, session = '/s/session.jsonl') {
   const dom = createDomFixture(code), w = dom.window, { act } = w.fixture;
@@ -72,6 +72,10 @@ test('localhost URLs and HTML paths an agent sends open as page previews of its 
   await openFrom(source);
   assert.equal(JSON.stringify(w.opened), '["src/main.ts"]');
 
+  // A file beside the project opens in the file viewer; hardening it as an address wrote "[blocked]".
+  assert.equal(q('button[title="out/figures.csv"]').map((b) => b.textContent).join(), 'the figures');
+  assert.doesNotMatch(w.document.body.textContent, /\[blocked\]/);
+
   // An ordinary link to another host stays an anchor.
   assert.equal(q('a[href="https://example.com/guide"]').length, 1);
   assert.equal(q('a[href^="http://localhost"]').length, 0);
@@ -81,6 +85,8 @@ test('outside a conversation the links stay as they were', async (t) => {
   const { q } = await mount(t, null);
   assert.equal(q('[data-testid="page-link"]').length, 0);
   assert.equal(q('a[href="http://localhost:5173/app"]').length, 1);
+  // A file has nowhere to open here, so it is only its words.
+  assert.equal(q('a[href="out/figures.csv"], button[title="out/figures.csv"]').length, 0);
 });
 
 

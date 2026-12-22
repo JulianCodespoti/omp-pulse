@@ -21,6 +21,7 @@ mod file_search;
 mod file_write;
 pub(super) mod image_embeds;
 mod internal_resource;
+mod readable;
 
 const MAX_FILE_READ: u64 = 1024 * 1024;
 // A conditional save carries two 1 MiB strings. JSON can escape each input
@@ -308,7 +309,7 @@ pub(super) async fn file(
     State(state): State<Arc<AppState>>,
     Query(q): Query<FilesQuery>,
 ) -> Response {
-    file_io_response(file_io::run(move || file_sync(&state, q)).await)
+    file_io_response(file_io::run(move || file_sync(&state.cfg, q)).await)
 }
 
 fn file_io_response(result: Result<Response, file_io::Error>) -> Response {
@@ -323,11 +324,11 @@ fn file_io_response(result: Result<Response, file_io::Error>) -> Response {
     }
 }
 
-fn file_sync(state: &AppState, q: FilesQuery) -> Response {
+fn file_sync(cfg: &Config, q: FilesQuery) -> Response {
     let Some(raw) = q.session.as_deref() else {
         return err("invalid session path");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
+    let Some(path) = resolve_session_path(cfg, raw) else {
         return err("invalid session path");
     };
     let rel = q.path.unwrap_or_default();
@@ -339,17 +340,15 @@ fn file_sync(state: &AppState, q: FilesQuery) -> Response {
     } else {
         None
     };
-    let target = if let Some(resource) = &resource {
-        resource.path.clone()
-    } else {
-        let cwd = match project_cwd(&path) {
-            Ok(cwd) => cwd,
-            Err(response) => return *response,
-        };
-        let Some(target) = resolve_under_cwd(&cwd, &rel) else {
-            return err("path escapes session cwd");
-        };
-        target
+    let (target, read_only) = match &resource {
+        Some(resource) => (resource.path.clone(), true),
+        None => match readable::resolve(&path, &cfg.home, &rel) {
+            Ok(file) => (file.path, file.read_only),
+            // 200 with `ok: false`, like every other refusal here: the phone
+            // reads a 403 as "this device may only watch".
+            Err(readable::Refusal::Path(message)) => return err(message),
+            Err(readable::Refusal::Unavailable(response)) => return *response,
+        },
     };
     let meta = match std::fs::metadata(&target) {
         Ok(m) => m,
@@ -379,7 +378,7 @@ fn file_sync(state: &AppState, q: FilesQuery) -> Response {
         "mtime": index::mtime_ms(&meta),
         "binary": binary,
         "truncated": truncated,
-        "readOnly": resource.is_some(),
+        "readOnly": read_only,
     });
     if !binary {
         out["content"] = json!(String::from_utf8_lossy(&buf));
@@ -391,30 +390,23 @@ pub(super) async fn raw(
     State(state): State<Arc<AppState>>,
     Query(q): Query<FilesQuery>,
 ) -> Response {
-    file_io_response(file_io::run(move || raw_sync(&state, q)).await)
+    file_io_response(file_io::run(move || raw_file(&state.cfg, q.session, q.path)).await)
 }
 
-fn raw_sync(state: &AppState, q: FilesQuery) -> Response {
-    let Some(raw) = q.session.as_deref() else {
+/// The bytes of one file, for both raw routes: `/api/raw`, and the public
+/// `/raw` that authenticates itself.
+fn raw_file(cfg: &Config, session: Option<String>, path: Option<String>) -> Response {
+    let Some(session) = session.and_then(|raw| resolve_session_path(cfg, &raw)) else {
         return err_status(StatusCode::BAD_REQUEST, "invalid session path");
     };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
-        return err_status(StatusCode::BAD_REQUEST, "invalid session path");
-    };
-    if let Some(rel) = q
-        .path
-        .as_deref()
-        .filter(|rel| internal_resource::is_internal(rel))
-    {
-        return raw_resource(&path, rel);
+    let rel = path.unwrap_or_default();
+    if internal_resource::is_internal(&rel) {
+        return raw_resource(&session, &rel);
     }
-    let cwd = match project_cwd(&path) {
-        Ok(cwd) => cwd,
-        Err(response) => return *response,
-    };
-    let rel = q.path.unwrap_or_default();
-    let Some(target) = resolve_under_cwd(&cwd, &rel) else {
-        return err_status(StatusCode::FORBIDDEN, "path escapes session cwd");
+    let target = match readable::resolve(&session, &cfg.home, &rel) {
+        Ok(file) => file.path,
+        Err(readable::Refusal::Path(message)) => return err_status(StatusCode::FORBIDDEN, message),
+        Err(readable::Refusal::Unavailable(response)) => return *response,
     };
     let meta = match std::fs::metadata(&target) {
         Ok(meta) => meta,
@@ -436,39 +428,53 @@ fn raw_sync(state: &AppState, q: FilesQuery) -> Response {
         Ok(d) => d,
         Err(error) => return download_error(&error),
     };
-    let ext = target
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    let mime = match ext.as_str() {
-        "html" | "htm" => "text/html",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "svg" => "image/svg+xml",
-        "css" => "text/css",
-        "js" => "application/javascript",
-        "json" => "application/json",
-        "webp" => "image/webp",
-        "ico" => "image/x-icon",
-        _ => "application/octet-stream",
-    };
+    let mime = readable::raw_mime(&target);
     let mut res = axum::response::Response::new(axum::body::Body::from(data));
-    if let Ok(v) = mime.parse() {
-        res.headers_mut()
-            .insert(axum::http::header::CONTENT_TYPE, v);
-    }
+    res.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static(mime),
+    );
     res.headers_mut().insert(
         axum::http::header::CACHE_CONTROL,
-        "private, no-store".parse().unwrap(),
+        axum::http::HeaderValue::from_static("private, no-store"),
     );
     protect_raw_document(res, mime)
 }
+
+/// `POST /api/file-info {sessionPath, paths}`: size and modification time of
+/// the files among `paths` that this chat could open. The phone asks it which
+/// of the files a reply names really exist, and which that turn wrote, before
+/// offering them under the reply.
+pub(super) async fn file_info(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<Value>>,
+) -> Response {
+    file_io_response(file_io::run(move || file_info_sync(&state.cfg, body)).await)
+}
+
+fn file_info_sync(cfg: &Config, body: Option<Json<Value>>) -> Response {
+    let body = body_value(body);
+    let Some(session) =
+        session_path_from_body(&body).and_then(|raw| resolve_session_path(cfg, raw))
+    else {
+        return err_status(StatusCode::BAD_REQUEST, "invalid session path");
+    };
+    let paths: Vec<&str> = body["paths"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if paths.len() > readable::MAX_INFO_PATHS {
+        return err_status(StatusCode::BAD_REQUEST, "too many paths");
+    }
+    ok(json!({ "ok": true, "files": readable::info(&session, &cfg.home, &paths) }))
+}
+
 /// An image the agent embedded by its absolute path on this computer, e.g.
 /// `![After](/tmp/omp-image-15c0.webp)`. The phone cannot fetch a computer
-/// path, and `/raw` is confined to the project folder, so such replies showed
-/// "Couldn't load image" for every picture.
+/// path, and `/raw` needs control rights a watching device does not have, so
+/// such replies showed "Couldn't load image" for every picture.
 ///
 /// INVARIANT: this is not a file reader. It serves only an image file whose
 /// exact path the session's own transcript embeds as a Markdown image.
@@ -720,79 +726,7 @@ pub(super) async fn raw_public(
     if !context.can_control() {
         return err_status(axum::http::StatusCode::FORBIDDEN, "forbidden");
     }
-    file_io_response(file_io::run(move || raw_public_sync(&state, q)).await)
-}
-
-fn raw_public_sync(state: &AppState, q: RawQuery) -> Response {
-    let Some(raw) = q.session.as_deref() else {
-        return err_status(StatusCode::BAD_REQUEST, "invalid session path");
-    };
-    let Some(path) = resolve_session_path(&state.cfg, raw) else {
-        return err_status(StatusCode::BAD_REQUEST, "invalid session path");
-    };
-    if let Some(rel) = q
-        .path
-        .as_deref()
-        .filter(|rel| internal_resource::is_internal(rel))
-    {
-        return raw_resource(&path, rel);
-    }
-    let cwd = match project_cwd(&path) {
-        Ok(cwd) => cwd,
-        Err(response) => return *response,
-    };
-    let rel = q.path.clone().unwrap_or_default();
-    let Some(target) = resolve_under_cwd(&cwd, &rel) else {
-        return err_status(StatusCode::FORBIDDEN, "path escapes session cwd");
-    };
-    let meta = match std::fs::metadata(&target) {
-        Ok(meta) => meta,
-        Err(error) => return download_error(&error),
-    };
-    if !meta.is_file() {
-        return err_status(StatusCode::BAD_REQUEST, "not a file");
-    }
-    // Bound raw reads so downloading a build artifact or recording cannot OOM
-    // the daemon or trigger Android LMK.
-    const MAX_RAW_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
-    if meta.len() > MAX_RAW_DOWNLOAD_BYTES {
-        return err_status(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "file exceeds 64 MiB download cap",
-        );
-    }
-    let data = match std::fs::read(&target) {
-        Ok(d) => d,
-        Err(error) => return download_error(&error),
-    };
-    let ext = target
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-    let mime = match ext.as_str() {
-        "html" | "htm" => "text/html",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "svg" => "image/svg+xml",
-        "css" => "text/css",
-        "js" => "application/javascript",
-        "json" => "application/json",
-        "webp" => "image/webp",
-        "ico" => "image/x-icon",
-        _ => "application/octet-stream",
-    };
-    let mut res = axum::response::Response::new(axum::body::Body::from(data));
-    if let Ok(v) = mime.parse() {
-        res.headers_mut()
-            .insert(axum::http::header::CONTENT_TYPE, v);
-    }
-    res.headers_mut().insert(
-        axum::http::header::CACHE_CONTROL,
-        "private, no-store".parse().unwrap(),
-    );
-    protect_raw_document(res, mime)
+    file_io_response(file_io::run(move || raw_file(&state.cfg, q.session, q.path)).await)
 }
 
 fn raw_resource(session: &FsPath, uri: &str) -> Response {
@@ -904,7 +838,8 @@ fn post_file_sync(cfg: &Config, body: Option<Json<Value>>) -> Response {
             Ok(cwd) => cwd,
             Err(response) => return *response,
         };
-        let Some(target) = resolve_under_cwd(&cwd, rel) else {
+        // A project file opened by its `~/` path is saved by that path too.
+        let Some(target) = resolve_under_cwd(&cwd, &readable::expand_home(&cfg.home, rel)) else {
             return err("path escapes session cwd");
         };
         match file_write::save(&target, content, expected) {

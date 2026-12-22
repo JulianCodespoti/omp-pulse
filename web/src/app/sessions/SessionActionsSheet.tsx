@@ -4,6 +4,7 @@ import {
   MonitorIcon,
   MonitorOffIcon,
   PencilIcon,
+  PictureInPicture2Icon,
   PinIcon,
   PinOffIcon,
   SparklesIcon,
@@ -21,6 +22,7 @@ import { isPhoneMode } from "@/platform/local-mode";
 import { sessionTurn, type OmpSessionSummary } from "../../domain/protocol";
 import { haptic } from "../../platform/haptic";
 import { showToast } from "../Notices";
+import { stopWatching, watchChat, watchedChat } from "../chat/watched-chat";
 import { readPairingToken } from "../../platform/browser-storage";
 import { DaemonApi, isOwnershipError } from "../../runtime/rpc-client";
 import {
@@ -147,6 +149,13 @@ export function SessionActionsSheet({
     onChanged();
     closeSheet();
   }, [session, onChanged, closeSheet]);
+
+  const handleWatch = useCallback(() => {
+    if (!session) return;
+    if (watchedChat()?.path === session.path) stopWatching();
+    else watchChat(session.path);
+    closeSheet();
+  }, [session, closeSheet]);
 
   const handleCopyPath = useCallback(async () => {
     if (!session || copyAttempt.busy) return;
@@ -412,6 +421,15 @@ export function SessionActionsSheet({
                 leadingSize="sm-tile"
                 leading={<RowTile>{session && isPinned(session.path) ? <PinOffIcon aria-hidden /> : <PinIcon aria-hidden />}</RowTile>}
                 title={session && isPinned(session.path) ? "Unpin" : "Pin"}
+              />
+              <Row
+                testId="action-watch"
+                onClick={handleWatch}
+                disabled={busy}
+                leadingSize="sm-tile"
+                leading={<RowTile><PictureInPicture2Icon aria-hidden /></RowTile>}
+                title={session && watchedChat()?.path === session.path ? "Stop watching" : "Watch"}
+                subtitle="Live in the corner of your other chats"
               />
               <Row
                 testId="action-duplicate"

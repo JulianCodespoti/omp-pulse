@@ -1,7 +1,7 @@
 "use client";
 
 import { ImageOffIcon } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -20,7 +20,9 @@ import {
   safeImageWidth,
   savedImageUrl,
 } from "@/runtime/saved-image";
-import { useResourceSession } from "./SessionResources";
+import { rawFileUrl } from "@/runtime/raw-file";
+import { resolveInFolder } from "@/domain/page-link";
+import { DocumentFolder, useResourceSession } from "./SessionResources";
 
 type ImagePartProps = {
   src: string | null;
@@ -109,6 +111,7 @@ function ImageResource({ src, alt, mimeType, width, session, near, anchorRef, at
   const imgRef = useRef<HTMLImageElement>(null);
   const fromHeight = useRef(0);
   const source = classifyImageSrc(src);
+  const folder = useContext(DocumentFolder);
   const widthPx = safeImageWidth(width);
   // The daemon URL to read, if any: a `blob:sha256:<hash>` from omp's blob dir,
   // a file on the computer for this conversation (absolute or relative to its
@@ -118,6 +121,9 @@ function ImageResource({ src, alt, mimeType, width, session, near, anchorRef, at
     switch (source.kind) {
       case "blob": return `/api/blob/${source.hash}`;
       case "computer":
+        if (!session) return "";
+        // `/api/image` serves what the conversation embeds; a document's own pictures are files beside it.
+        return folder === null ? localImageUrl(session, source.path) : rawFileUrl(session, resolveInFolder(folder, source.path));
       case "sandbox": return session ? localImageUrl(session, source.path) : "";
       // Only an address the computer can save has a saved copy to look for.
       case "remote": return session && source.saveKey ? savedImageUrl(session, source.saveKey) : "";

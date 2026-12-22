@@ -99,6 +99,11 @@ export function expire(stack: readonly Toast[], id: number): readonly Toast[] {
   return stack.some(t => t.id === id) ? stack.filter(t => t.id !== id) : stack;
 }
 
+/** What a group announced has happened; its toast has nothing left to say. */
+export function dropGroup(stack: readonly Toast[], group: string): readonly Toast[] {
+  return stack.some(t => t.group === group) ? stack.filter(t => t.group !== group) : stack;
+}
+
 /**
  * A hidden page drops its undo toasts: their countdown never pauses (the
  * delete fires on its own timer), so one left behind would show an Undo that
