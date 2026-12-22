@@ -50,6 +50,7 @@ public final class NotificationHelper {
     public static final String CH_NEEDS_INPUT = "omp_needs_input";
     public static final String CH_ALERTS = "omp_alerts";
     public static final String CH_PROGRESS = "omp_progress";
+    public static final String CH_CALL = "omp_call";
 
     // IDs
     public static final int FG_ID = 1001;
@@ -136,6 +137,15 @@ public final class NotificationHelper {
         alerts.enableVibration(true);
         safeSetAllowBubbles(alerts, true);
         nm.createNotificationChannel(alerts);
+
+        // The user started the call, so its notification never makes a sound.
+        NotificationChannel call = new NotificationChannel(CH_CALL, "Voice calls", NotificationManager.IMPORTANCE_DEFAULT);
+        call.setDescription("Shown during a voice call with omp, with a button to hang up");
+        call.setShowBadge(false);
+        call.enableVibration(false);
+        call.setSound(null, null);
+        safeSetAllowBubbles(call, false);
+        nm.createNotificationChannel(call);
 
         // A running turn's ongoing status. LOW is the whole point: updates and
         // the chronometer must never buzz, and the user can hide the channel.

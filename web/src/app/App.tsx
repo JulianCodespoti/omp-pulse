@@ -44,13 +44,17 @@ import { pluginPromptRefusal } from "../domain/composer-route";
 import { getNewSessionDraft } from "../runtime/new-session-draft";
 import { consumeNewChatLink, readDeepLink, readNewChatLink } from "./deep-link";
 import { DirectorScope, type DirectorScopeProps } from "./director/DirectorScope";
-import { isDirectorSessionPath } from "./director/director-state";
+import { nativeCallPlugin } from "../platform/native-call";
+import { voiceCall } from "../runtime/voice-call";
+import { ensureDirectorSession, isDirectorSessionPath } from "./director/director-state";
 import { DictationScope } from "./composer/DictationScope";
 import { CallReturnBar } from "./call/CallReturnBar";
 import { CallScope } from "./call/CallScope";
+import { startCall } from "./call/start-call";
 import { MainTabBar } from "./nav/MainTabBar";
 import { useKeyboardInset } from "./hooks/use-keyboard-inset";
 import { Notices, showToast } from "./Notices";
+import { humanizeDaemonError } from "./ui/OwnedBySession";
 import { updateClientNow } from "./update-client";
 import { importChatScreen, preloadChat } from "./chat-chunk";
 import { getPerformance } from "../platform/performance";
@@ -995,6 +999,35 @@ export function App() {
     },
     [controller, handleOpen],
   );
+
+  // "Call omp" on the widget or the app icon. Director knows about every chat,
+  // so it is who you call without choosing one.
+  const callingDirector = useRef(false);
+  const callDirector = useCallback(async () => {
+    setLaunching(false);
+    const { sessionPath: inCall } = voiceCall.getSnapshot();
+    if (inCall) { handleSwitch(inCall); return; }
+    if (callingDirector.current) return;
+    callingDirector.current = true;
+    try {
+      const { sessionPath } = await ensureDirectorSession(token);
+      if (!sessionPath) throw new Error("Director couldn’t be opened.");
+      directorSessionPath.current = sessionPath;
+      handleEnterDirector(sessionPath);
+      const problem = startCall(sessionPath);
+      if (problem) showToast(problem, "warn");
+    } catch (error) {
+      showToast(humanizeDaemonError(error), "error");
+    } finally {
+      callingDirector.current = false;
+    }
+  }, [handleEnterDirector, handleSwitch, token]);
+  useEffect(() => {
+    const plugin = nativeCallPlugin();
+    if (!plugin || !nativeReady) return;
+    const listener = plugin.addListener("callRequested", () => void callDirector());
+    return () => { void listener.then((handle) => handle.remove()).catch(() => undefined); };
+  }, [callDirector, nativeReady]);
 
   // Stable: a new element here redraws the whole chat (memo) on every App
   // render, such as each step of the drawer or the keyboard opening.

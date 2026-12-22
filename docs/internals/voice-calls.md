@@ -36,8 +36,37 @@ else the next renewal says that the call is over, and why.
 ## While you look around
 
 The call lives outside the screens. In another chat a bar above the tabs leads
-back to it or hangs up. A browser tab keeps the call in the background. The
-Android app freezes a hidden page, so leaving Pulse there ends the call.
+back to it or hangs up. A browser tab keeps the call in the background.
+
+A WebRTC connection made with one offer does not survive a change of network,
+such as a phone leaving its Wi-Fi. The page then places the call again in the
+same chat for up to a minute. omp gives the new call the conversation so far.
+
+## On Android
+
+From Android 14 the app makes the call one the phone knows about
+(`TelecomCall.java`, through `VoiceCallPlugin.java`):
+
+- A car or headset shows it, carries its sound and can hang it up or mute it.
+  Hands-free Bluetooth sends a number, not a name, so the car may show the call
+  without one.
+- `CallService` is a `phoneCall|microphone` foreground service, so the call
+  goes on with the screen locked or another app in front. Its notification has
+  **Hang up**. `OmpShellActivity` leaves the hidden page running meanwhile and
+  pauses it when the call ends.
+- Answering a phone call ends the omp call. It bills by the minute, so it does
+  not wait on hold.
+- Telecom owns audio routing. Do not call `setCommunicationDevice` or
+  `startBluetoothSco`. Without a car or headset the call starts on the speaker;
+  the call bar offers the other places when there are any.
+
+On older Android, `start` answers `carried: false`. The page is frozen when
+hidden there, so leaving Pulse ends the call.
+
+**Call omp** on the home-screen widget and in the app icon's menu calls
+Director, which knows about every chat. Both go through `CallActivity`, which is
+not exported. INVARIANT: no link may start a call. Any app or web page can open
+one, and a call switches the microphone on and costs money.
 
 ## In the transcript
 

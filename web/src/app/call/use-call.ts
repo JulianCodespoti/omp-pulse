@@ -9,6 +9,7 @@ const ACTIVITY_LABEL = { listening: "Listening", working: "Working", speaking: "
 
 export function callLabel(call: CallSnapshot): string {
   if (call.status === "connecting") return "Connecting…";
+  if (call.status === "reconnecting") return "Reconnecting…";
   if (call.muted && call.activity === "listening") return "Muted";
   return ACTIVITY_LABEL[call.activity];
 }

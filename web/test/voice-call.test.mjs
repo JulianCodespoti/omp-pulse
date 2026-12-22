@@ -37,9 +37,10 @@ window.fixture = { act, voiceCall, startCall, entriesToTranscript, starts, ends,
 } };
 `);
 
-async function fixture(t) {
+async function fixture(t, android) {
   const dom = createDomFixture(`window.indexedDB=(${memoryIndexedDb.toString()})().indexedDB;` + code), w = dom.window, f = w.fixture;
   install(w);
+  const phone = android && installAndroid(w, android);
   Object.assign(w, { Headers, TextEncoder, TextDecoder });
   const settle = () => f.act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
   let mounted;
@@ -50,7 +51,7 @@ async function fixture(t) {
   const q = selector => w.document.querySelector(selector);
   const id = name => q(`[data-testid="${name}"]`);
   const s = {
-    f, w, id, open, settle, audio: w.audio,
+    f, w, id, open, settle, audio: w.audio, phone,
     async tap(name) { await f.act(async () => id(name).click()); await settle(); },
     async type(text) {
       const input = id('composer-input');
@@ -99,6 +100,22 @@ function install(w) {
   };
   w.clearInterval = id => { audio.timers = audio.timers.filter(timer => timer.id !== id); clear(id); };
 }
+
+/** The Android app's half of a call: Telecom answers, then the car can act on it. */
+function installAndroid(w, start) {
+  const told = [], listeners = {}, phone = { listeners, told: () => JSON.stringify(told) };
+  const say = name => async options => { told.push(options ? [name, Object.values(options)[0]] : [name]); };
+  w.Capacitor = { isNativePlatform: () => true, Plugins: { OmpCall: {
+    start: async ({ id }) => { told.push(['start']); phone.id = id; return start(w); },
+    connected: say('connected'), setMuted: say('muted'), setRoute: say('route'), end: say('end'),
+    addListener: async (event, listener) => { listeners[event] = body => listener({ id: phone.id, ...body }); return { remove: async () => {} }; },
+  } } };
+  return phone;
+}
+const hide = w => {
+  Object.defineProperty(w.document, 'visibilityState', { configurable: true, value: 'hidden' });
+  w.document.dispatchEvent(new w.Event('visibilitychange'));
+};
 
 test('an empty message box offers a call, and the draft survives one', async t => {
   const s = await fixture(t);
@@ -194,16 +211,88 @@ test('mute silences the microphone, even when tapped before it opened', async t 
   assert.equal(s.audio.track.enabled, true);
 });
 
-test('hiding the page ends a call in the Android app, which freezes it, but not in a browser', async t => {
+test('hiding the page ends a call Android does not carry, but not one in a browser', async t => {
   for (const native of [false, true]) {
     const s = await fixture(t);
     if (native) s.w.Capacitor = { isNativePlatform: () => true };
     await s.connect();
-    Object.defineProperty(s.w.document, 'visibilityState', { configurable: true, value: 'hidden' });
-    await s.f.act(async () => s.w.document.dispatchEvent(new s.w.Event('visibilitychange')));
+    await s.f.act(async () => hide(s.w));
     assert.equal(s.audio.track.stopped, native);
     assert.equal(s.f.ends.length, native ? 1 : 0);
   }
+});
+
+test('a call Android carries survives the screen locking, and the car can mute and end it', async t => {
+  const s = await fixture(t, () => ({ carried: true }));
+  await s.connect();
+  assert.equal(s.phone.told(), '[["start"],["connected"]]');
+  await s.f.act(async () => hide(s.w));
+  assert.equal(s.audio.track.stopped, false);
+  await s.f.act(async () => s.phone.listeners.callMuted({ muted: true }));
+  assert.equal(s.audio.track.enabled, false);
+  assert.equal(s.id('call-status').textContent, 'Muted');
+  await s.tap('call-mute');
+  assert.equal(s.audio.track.enabled, true);
+  await s.f.act(async () => s.phone.listeners.callEnded({ id: s.phone.id - 1 })); await s.settle();
+  assert.equal(s.audio.track.stopped, false, 'the end of an earlier call is not this one’s');
+  await s.f.act(async () => s.phone.listeners.callEnded({})); await s.settle();
+  assert.equal(s.audio.track.stopped, true);
+  assert.equal(s.f.ends.length, 1);
+  assert.equal(s.phone.told(), '[["start"],["connected"],["muted",false]]', 'Android is not told to end what it ended');
+});
+
+test('Android refusing or outlasting a cancelled call leaves nothing running', async t => {
+  const busy = await fixture(t, w => { throw new w.Error('Finish your phone call first.'); });
+  await busy.tap('composer-call-btn');
+  assert.deepEqual([...busy.f.notices], ['Finish your phone call first.']);
+  assert.equal(busy.audio.grant, null, 'the microphone was never opened');
+  let answer;
+  const slow = await fixture(t, () => new Promise(resolve => { answer = resolve; }));
+  await slow.tap('composer-call-btn');
+  await slow.tap('call-end');
+  assert.equal(slow.phone.told(), '[["start"],["end"]]', 'Android is told at once, not when it answers');
+  await slow.f.act(async () => answer({ carried: true })); await slow.settle();
+  assert.equal(slow.phone.told(), '[["start"],["end"],["end"]]');
+  assert.equal(slow.audio.grant, null);
+});
+
+test('the sound can move to the car only when Android offers more than one place', async t => {
+  const s = await fixture(t, () => ({ carried: true }));
+  await s.connect();
+  assert.equal(s.id('call-route'), null);
+  const options = [{ id: '1', name: 'Speaker', kind: 'speaker' }, { id: '2', name: 'Tesla Model 3', kind: 'bluetooth' }];
+  await s.f.act(async () => s.phone.listeners.callRoutes({ options, current: '2' }));
+  assert.equal(s.id('call-route').getAttribute('aria-label'), 'Audio: Tesla Model 3');
+});
+
+test('changing network places the call again with the same microphone and Android call', async t => {
+  const s = await fixture(t, () => ({ carried: true }));
+  await s.connect();
+  const track = s.audio.track;
+  await s.f.act(async () => s.audio.state('failed')); await s.settle();
+  assert.equal(s.id('call-status').textContent, 'Reconnecting…');
+  assert.ok(s.id('call-timer'), 'the call is the same one');
+  assert.equal(s.audio.peers[0].closed, true);
+  await s.f.act(async () => s.f.starts[1].answer('call-2')); await s.settle();
+  await s.f.act(async () => s.audio.state('connected')); await s.settle();
+  assert.equal(s.id('call-status').textContent, 'Listening');
+  assert.equal(track.stopped, false);
+  assert.equal(s.phone.told(), '[["start"],["connected"]]');
+  await s.tap('call-end');
+  assert.equal(JSON.stringify(s.f.ends.map(e => e[1])), '["call-1","call-2"]');
+  assert.deepEqual([...s.f.notices], []);
+});
+
+test('hanging up while reconnecting ends the call that then answers', async t => {
+  const s = await fixture(t);
+  await s.connect();
+  s.f.daemon.status = { active: false, reason: 'lost' };
+  await s.tick(10_000);
+  assert.equal(s.id('call-status').textContent, 'Reconnecting…');
+  await s.tap('call-end');
+  await s.f.act(async () => s.f.starts[1].answer('call-2')); await s.settle();
+  assert.equal(s.audio.track.stopped, true);
+  assert.equal(JSON.stringify(s.f.ends.map(e => e[1])), '["call-1","call-2"]');
 });
 
 test('/live never drops a running call or calls from a chat that does not exist yet', async t => {

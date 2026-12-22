@@ -2,6 +2,7 @@
 <resources>
     <string name="app_name">OMP Pulse</string>
     <string name="title_activity_main">OMP Pulse</string>
+    <string name="shortcut_call">Call omp</string>
     <string name="shortcut_choose_run_on">Choose where to run</string>
     <string name="package_name">com.omppulse.app</string>
     <string name="custom_url_scheme">com.omppulse.app</string>
