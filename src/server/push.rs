@@ -31,6 +31,7 @@ use crate::types::SharedConfig;
 
 mod alerts;
 mod inbox;
+mod policy;
 pub mod progress;
 mod turns;
 mod webpush;
@@ -44,16 +45,9 @@ pub use inbox::{
 
 pub use alerts::{
     KIND_AGENT_END, KIND_CHILD_DIED, KIND_LINK_LOST, KIND_NEEDS_INPUT, KIND_PROMPT_FAILED,
-    desktop_user_recently_active, maybe_push_alert, maybe_push_needs_input,
-    maybe_push_needs_input_with_actions, maybe_push_needs_input_with_req_id, rearm_needs_input,
     session_title,
 };
-pub use turns::{
-    LAST_ASSISTANT_TEXT, LAST_TURN_FAILED, TURN_FAILED_STALENESS, clear_turn_aborted,
-    clear_turn_failed, note_assistant_text, note_turn_aborted, note_turn_failed,
-    strip_notify_markup, summarise_assistant, take_assistant_text, take_turn_aborted,
-    take_turn_failed, turn_was_aborted,
-};
+pub use turns::{strip_notify_markup, summarise_assistant};
 
 /// What a Web Push is for: who is sent it, how urgent it is and how long a
 /// push service holds it for a phone it cannot reach.
@@ -281,6 +275,8 @@ pub struct Push {
     /// Every notification raised here lives in this inbox first; Web Push and
     /// the SSE streams only announce what it holds. See [`inbox`].
     inbox: Arc<Inbox>,
+    /// What every chat's owner has reported, as far as alerts care.
+    policy: Mutex<policy::Policy>,
 }
 
 impl Push {
@@ -506,6 +502,7 @@ impl Push {
             agent: provider_agent(),
             turns: Mutex::default(),
             inbox,
+            policy: Mutex::default(),
         });
         if migrated {
             let guard = push
@@ -654,28 +651,15 @@ impl Push {
     /// per-subscription failures are logged; 404/410 responses prune the dead
     /// subscription.
     pub async fn notify(&self, session_path: &str, title: &str, body: &str, kind: &str) {
-        self.notify_with_req_id(session_path, title, body, kind, None)
+        self.notify_with_actions(session_path, title, body, kind, None, None)
             .await;
     }
 
-    /// Like [`notify`], with an OPTIONAL `reqId` (a blocking dialog's id)
-    /// carried in the payload so a notification tap can land on the exact
-    /// question. The field is omitted entirely when `None`, per the contract.
-    pub async fn notify_with_req_id(
-        &self,
-        session_path: &str,
-        title: &str,
-        body: &str,
-        kind: &str,
-        req_id: Option<u64>,
-    ) {
-        self.notify_with_actions(session_path, title, body, kind, req_id, None)
-            .await;
-    }
-
-    /// Like [`notify_with_req_id`], plus optional compact `quickActions` for
-    /// one-tap approval/answer buttons in native notifications.
-    pub async fn notify_with_actions(
+    /// Like [`notify`], with a question's OPTIONAL `reqId`, so a tap can land
+    /// on that question, and its compact `quickActions`, the one-tap answers of
+    /// native notifications. Both are left out of the payload when `None`, per
+    /// the contract.
+    async fn notify_with_actions(
         &self,
         session_path: &str,
         title: &str,
@@ -688,9 +672,8 @@ impl Push {
         // built by `push_payload_with_actions` is recorded in the inbox (made durable)
         // and only then sent to Web Push and the SSE streams. Every kind
         // (`agent_end`, `needs_input`, `prompt_failed`, `link_lost`,
-        // `child_died`) eventually calls this function (or `notify` which
-        // delegates here), so the debounce the callers apply covers every
-        // transport without duplication, and a Web Push can never name a
+        // `child_died`) goes through here, so one rule covers every
+        // transport, and a Web Push can never name a
         // notification a restart would forget. SSE delivery must not depend
         // on having a Web Push subscription, so the inbox record comes before
         // any Web-Push-specific early return (empty subs, bad VAPID, etc.).
@@ -964,6 +947,7 @@ impl Push {
             agent: provider_agent(),
             turns: Mutex::default(),
             inbox: Inbox::open(dir.join(INBOX_FILE)),
+            policy: Mutex::default(),
         })
     }
 }

@@ -48,6 +48,16 @@ The Android app loads the same React interface and chat runtime in a Capacitor
 WebView. `OmpNotify` connects pairing and settings to the native service,
 notification channels, event switches and quiet hours.
 
+## What earns an alert
+
+`src/server/push/policy.rs` answers every turn end and every question with one alert
+or one named reason for silence. It is a pure state machine: `push/alerts.rs` reads
+omp's events for it, passes the time in and carries out what it decides. What it knows
+about a chat sits in one entry, dropped when the chat's owner goes. The daemon's log
+has a line for each outcome (`alert`, or `no alert` with its `reason`) and
+`/api/status` counts them (`alert_sent`, `alert_silent_*`), because "it never told me"
+could not be answered from a log that knew only what had been sent.
+
 ## Catch-up is not a new alert
 
 Each daemon owns its bounded notification inbox. The laptop and Pi do not exchange
@@ -66,9 +76,9 @@ pairing can inspect the inbox but cannot change its shared state.
 
 ## The inbox on the daemon
 
-`src/server/push/inbox.rs` owns the inbox. `Push::notify_with_req_id` records each
-notification there, durably, before Web Push or any stream announces it, so no
-transport names a notification a restart would forget. A change is made on a copy,
+`src/server/push/inbox.rs` owns the inbox. Each notification is recorded there,
+durably, before Web Push or any stream announces it, so no transport names a
+notification a restart would forget. A change is made on a copy,
 written to disk off the async workers (one at a time) and only then becomes live and
 is announced, so a failed write issues no id and sends no event, and memory never
 runs ahead of the file. The completion alert is not lost, though: it goes out as a
@@ -212,8 +222,8 @@ even with the app open, and nothing here suppresses a notification.
 
 `BigTextStyle` and `MessagingStyle` render plain text, so markdown (`**bold**`,
 `` `code` ``, `# heading`, `> quote`, links) must never reach a payload.
-`strip_notify_markup` in `src/server/push.rs` is the one scrub function; assistant
-replies reach it through `summarise_assistant`, which builds every `agent_end` body.
-Session titles (`session_title`) and dialog prompts (`maybe_push_needs_input`) are
-passed through as they are. A new notification kind or body source that can carry
+`strip_notify_markup` in `src/server/push/turns.rs` is the one scrub function;
+assistant replies reach it through `summarise_assistant`. Session titles
+(`session_title`) and dialog prompts (`question` in `push/alerts.rs`) are passed
+through as they are. A new notification kind or body source that can carry
 markdown must call it; a notification showing `**` or a backtick is a bug.

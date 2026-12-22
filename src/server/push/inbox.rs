@@ -2,9 +2,9 @@
 //! notifications with shared read/dismissed state, and the cursor-addressed
 //! stream clients resume from.
 //!
-//! Every notification the daemon raises (`Push::notify_with_req_id` is the one
-//! caller) is recorded here BEFORE it reaches a transport, so a push or SSE
-//! event never names a notification that a restart could forget. Each daemon
+//! Every notification the daemon raises is recorded here BEFORE it reaches a
+//! transport, so a push or SSE event never names a notification that a restart
+//! could forget. Each daemon
 //! has one inbox and a durable `daemonId`; paired devices share its read and
 //! dismissed state, and a client that knows two computers keeps one cursor per
 //! `daemonId`.

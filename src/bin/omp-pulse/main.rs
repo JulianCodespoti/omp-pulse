@@ -836,31 +836,6 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     Ok(())
 }
 
-/// Best-effort `needs_input` push for a child `extension_ui_request` event:
-/// only blocking dialogs (`ui_dialog::BLOCKING_METHODS`, `ask` included)
-/// warrant a push; setWidget/notify/setStatus/setTitle/... are
-/// fire-and-forget UI pushes, not questions. The body is the question itself
-/// (`ui_dialog::question_text`), never the method name: every such request
-/// carries `method`, so trying it first made every push read "confirm". The
-// The debounce and 120-char cap live in `push::maybe_push_needs_input`.
-// The dialog's id travels as the payload's optional `reqId` so a
-// notification tap can land on the exact question.
-fn maybe_push_needs_input(push: &Arc<Push>, session: &str, event: &serde_json::Value) {
-    use omp_pulse::omp::ui_dialog;
-    if !ui_dialog::is_blocking(event.get("method").and_then(|m| m.as_str())) {
-        return;
-    }
-    let body = ui_dialog::question_text(event).unwrap_or_else(|| "agent needs your input".into());
-    let quick_actions = ui_dialog::quick_actions(event);
-    push::maybe_push_needs_input_with_actions(
-        push,
-        session,
-        &body,
-        extension_req_id(event),
-        quick_actions,
-    );
-}
-
 /// The one notification for a turn that was cut off. It goes out as
 /// `agent_end`, the kind the phone already treats as "this turn is over":
 /// it clears the live working notification and offers Reply, and the user
@@ -873,27 +848,12 @@ fn notify_interrupted(
 ) {
     let push = Arc::clone(push);
     let title = push::session_title(session);
-    // A partial reply the dead turn noted must not become a later turn's body.
-    push::take_assistant_text(session);
     let body = omp_pulse::authority::interrupted::notice(cause).to_string();
     let session = session.to_string();
     tokio::spawn(async move {
         push.notify(&session, &title, &body, push::KIND_AGENT_END)
             .await;
     });
-}
-
-/// The child's `extension_ui_request` id is a 16-hex-char snowflake STRING on
-/// the wire (rpc-types.ts `Snowflake`), but the push contract carries a
-/// numeric `reqId` — parse it here so a tap can land on the exact dialog.
-/// `None` when the id is not numeric (the payload field is optional).
-fn extension_req_id(event: &serde_json::Value) -> Option<u64> {
-    let id = event.get("id")?.as_str()?;
-    if id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
-        u64::from_str_radix(id, 16).ok()
-    } else {
-        id.parse().ok()
-    }
 }
 
 /// Tail kept from each text block of a `tool_execution_update`'s partial
@@ -1093,6 +1053,7 @@ fn handle_child_event(
             {
                 // An idle child moved to another chat (retarget): like a
                 // planned stop, this chat is simply no longer held.
+                push.owner_gone(&session, &source.identity);
                 if state
                     .session_states
                     .release_source(&session, &source.identity)
@@ -1215,117 +1176,7 @@ fn handle_child_event(
             {
                 omp_pulse::sessions::index::trigger_refresh(state);
             }
-            match event.get("type").and_then(|t| t.as_str()) {
-                Some("agent_end") => {
-                    let is_terminal = event
-                        .get("isTerminal")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(true)
-                        && event.get("bridgeLost").and_then(serde_json::Value::as_bool)
-                            != Some(true);
-                    // conversation as done. Intermediate tool-loop iterations
-                    // have isTerminal:false — the "numerous requests" case
-                    // the user asked not to be notified for.
-                    tracing::info!(session=%session, clients=hub.client_count(&session), is_terminal, "agent_end seen");
-                    // INVARIANT: a terminal turn always notifies, even while the
-                    // app is foregrounded. Previous versions suppressed this
-                    // when a client was attached to the session (`has_headroom`,
-                    // then `client_count > 0`, then a `watching` flag) — which
-                    // made the buzz unreliable exactly when it was wanted: a
-                    // quick background after sending raced the flag flip, and
-                    // the user asked for "notify whether or not im in the
-                    // app". Nothing may be reintroduced here without that
-                    // decision changing.
-                    if is_terminal {
-                        // The turn's dialogs are gone; the next turn's first
-                        // question must buzz.
-                        push::rearm_needs_input(&session);
-                        if push::turn_was_aborted(
-                            &session,
-                            Some(&source.identity),
-                            event.get("commandId").and_then(serde_json::Value::as_str),
-                            event.get("stopReason").and_then(serde_json::Value::as_str),
-                        ) {
-                            push::take_assistant_text(&session);
-                        } else if push::take_turn_failed(&session) {
-                            // The failed-turn marker was consumed; prompt_failed
-                            // owns the buzz.
-                        } else {
-                            let push = Arc::clone(push);
-                            let title = push::session_title(&session);
-                            // Say what it actually replied. Falls back only
-                            // when the turn produced no readable text at all.
-                            let body = push::take_assistant_text(&session)
-                                .unwrap_or_else(|| "agent finished".to_string());
-                            tokio::spawn(async move {
-                                // Skip buzzing the phone for a desktop-owned turn if the user is
-                                // actively typing/mousing at the computer right now.
-                                if omp_pulse::omp::desktop::live_pid(&session).is_some()
-                                    && push::desktop_user_recently_active().await
-                                {
-                                    return;
-                                }
-                                push.notify(&session, &title, &body, push::KIND_AGENT_END)
-                                    .await;
-                            });
-                        }
-                    }
-                }
-                Some("agent_start") => {
-                    // A new run supersedes any un-consumed failure marker (a
-                    // run that died between message_end and agent_end): this
-                    // run's completion must buzz normally.
-                    push::clear_turn_failed(&session);
-                    push::clear_turn_aborted(&session);
-                }
-                Some("message_end") => {
-                    // stopReason "error" is the wire signal for a failed or
-                    // refused turn (the PWA renders it as the red stop chip).
-                    // Record it as the turn's failure marker; the alert itself
-                    // was disabled per user preference, so `prompt_failed`
-                    // pushes nothing and only the marker survives, consumed by
-                    // the `agent_end` that follows.
-                    let message = event.get("message");
-                    let stop = message
-                        .and_then(|m| m.get("stopReason"))
-                        .and_then(|s| s.as_str());
-                    let failed = stop == Some("error");
-                    if failed {
-                        push::note_turn_failed(&session);
-                        // Notify-only-on-agent-end: the prompt_failed alert is
-                        // disabled per user preference, so a failed turn keeps
-                        // only the marker the `agent_end` consumes.
-                        push::take_assistant_text(&session);
-                    } else if stop == Some("aborted") {
-                        push::clear_turn_failed(&session);
-                        push::note_turn_aborted(
-                            &session,
-                            Some(&source.identity),
-                            event.get("commandId").and_then(serde_json::Value::as_str),
-                        );
-                        push::take_assistant_text(&session);
-                    } else if stop.is_some() {
-                        // An assistant message that ended cleanly (or was
-                        // aborted) supersedes a failure marker; a USER
-                        // message_end carries no stopReason and must not
-                        // disturb the marker of the turn still settling.
-                        push::clear_turn_failed(&session);
-                        if let Some(text) = message.and_then(push::summarise_assistant) {
-                            push::note_assistant_text(&session, text);
-                        }
-                    }
-                }
-                Some("extension_ui_request") => {
-                    // A cancel resolves a dialog: omp's own (abort, timeout)
-                    // or the daemon's when a client answered it.
-                    if event.get("method").and_then(serde_json::Value::as_str) == Some("cancel") {
-                        push::rearm_needs_input(&session);
-                    } else {
-                        maybe_push_needs_input(push, &session, &event);
-                    }
-                }
-                _ => {}
-            }
+            push.observe(&session, &source.identity, &event);
         }
         ChildEvent::BashResult {
             session,
@@ -1396,6 +1247,7 @@ fn handle_child_event(
             {
                 publish_roster_projection(state, &session);
             }
+            push.owner_gone(&session, &source.identity);
             if !accepted {
                 return;
             }
@@ -1438,6 +1290,7 @@ fn handle_child_event(
             if session.is_empty() {
                 return;
             }
+            push.owner_gone(&session, &source.identity);
             tracing::debug!(%session, %why, "child stopped as planned");
             if state
                 .session_states
