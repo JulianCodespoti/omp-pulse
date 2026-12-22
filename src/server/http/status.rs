@@ -179,7 +179,7 @@ fn resolved_https_origin(state: &Arc<AppState>) -> Option<String> {
         let port = state.cfg.port;
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
             handle.spawn_blocking(move || {
-                let detected = crate::cli::detect_front_door(&host, port);
+                let detected = crate::tailscale::front_door(&host, port);
                 let mut g = CACHE.lock().unwrap_or_else(|p| p.into_inner());
                 *g = Some(CachedOrigin {
                     at: Instant::now(),

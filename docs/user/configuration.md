@@ -14,7 +14,7 @@ indexed in [docs/README.md](../README.md).
 | Command | Purpose |
 |---|---|
 | `omp-pulse serve` | run the daemon in the foreground |
-| `omp-pulse setup [--bind HOST] [--port PORT]` | first-run configuration: writes `config.toml`, creates the desktop owner credential, installs the desktop-control extension, prints a one-use enrollment QR |
+| `omp-pulse setup [--bind HOST] [--port PORT] [--yes] [--no-service] [--no-tailscale]` | everything the computer needs: writes `config.toml`, creates the desktop owner credential, installs the desktop-control extension, then (after asking, or with `--yes`) starts the background service and creates the Tailscale HTTPS address, and prints a one-use enrollment QR. Safe to run again. Without a terminal and without `--yes` it changes only Pulse's own files |
 | `omp-pulse pair [--role admin\|control\|read] [--name NAME]` | ask the running daemon for a five-minute, single-use enrollment QR (default role `admin`) |
 | `omp-pulse doctor` | walk the live-sync chain and print one line per check, with a remedy on every failure |
 | `omp-pulse service install [--bind HOST] [--port PORT]` / `status` / `uninstall` | run as a background service: systemd user unit on Linux, launchd on macOS, Task Scheduler on Windows |

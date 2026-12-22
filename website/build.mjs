@@ -781,28 +781,28 @@ function buildLandingPage() {
         <li class="setup-step">
           <span class="step-num" aria-hidden="true">2</span>
           <div class="step-body">
-            <h3>Start it.</h3>
+            <h3>Set it up.</h3>
             <div class="install-box">
               ${renderCommandRow("setup-start-cmd", "omp-pulse setup")}
-              ${renderCommandRow("setup-service-cmd", "omp-pulse service install")}
             </div>
-            <p class="step-note">Setup prepares Pulse and connects it to omp. The service starts Pulse in the background whenever you log in.</p>
+            <p class="step-note">Setup connects Pulse to omp, starts it in the background and gives it a private address through Tailscale. It asks first.</p>
           </div>
         </li>
         <li class="setup-step">
           <span class="step-num" aria-hidden="true">3</span>
           <div class="step-body">
             <h3>Pair your phone.</h3>
+            <p class="step-note">Scan the QR code setup prints, then turn on notifications when Pulse offers. Each code works once and expires after five minutes.</p>
             <div class="install-box">
               ${renderCommandRow("setup-pair-cmd", "omp-pulse pair")}
             </div>
-            <p class="step-note">Scan the QR code with your phone, or type the code into the Android app. Each code works once and expires after five minutes.</p>
+            <p class="step-note">This prints a new code whenever you need one.</p>
           </div>
         </li>
       </ol>
 
       <div class="setup-asides">
-        <div class="callout-note">${rich("**Away from home?** Put Pulse behind Tailscale with one command and you get a private, secure address that works anywhere. [Networking guide](docs/networking.html)")}</div>
+        <div class="callout-note">${rich("**Away from home?** Sign in to Tailscale on both devices before setup, and Pulse gets a private, secure address that works anywhere. [Networking guide](docs/networking.html)")}</div>
         <div class="callout-note">${rich("**Phone only?** Skip all of this: install the Android app and tap **Run on this phone**.")}</div>
       </div>
 

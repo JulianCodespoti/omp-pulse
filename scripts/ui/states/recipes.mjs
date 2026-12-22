@@ -769,6 +769,16 @@ export const RECIPES = [
     }
   },
   {
+    id: "pair-notifications", group: "Pairing", title: "Paired: offer notifications", note: "the last step; a phone that cannot be asked skips it",
+    setup: (env) => ({ unpaired: true, hash: "#pair=483920", stubs: [{ method: "POST", path: "/api/pair", body: { ok: true, token: env.token } }], notificationPermission: "default" }),
+    run: async (ui) => { await ui.clickText("Connect", { exact: true }); await ui.el("[data-testid='paired-notifications']"); }
+  },
+  {
+    id: "pair-iphone-tab", group: "Pairing", title: "iPhone: Safari tab, before the code is used",
+    setup: { unpaired: true, hash: "#pair=483920", userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1" },
+    run: (ui) => ui.el("[data-testid='pair-home-screen']")
+  },
+  {
     id: "pair-lazy-splash", group: "Pairing", title: "Pairing chunk loading", note: "Suspense fallback while the PairScreen chunk is in flight",
     setup: { unpaired: true, hold: [/PairScreen/] },
     run: (ui) => ui.el("main svg")

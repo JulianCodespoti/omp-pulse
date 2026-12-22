@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 
 import { NativeHandoff, PairSplash } from "./PairSplash";
+import { PairedNotifications } from "./PairedNotifications";
 
 import {
   clearPairingCode,
@@ -180,6 +181,8 @@ export function App() {
   const [pairCode, setPairCode] = useState(readPairingCode);
   const [pairAutoConnect, setPairAutoConnect] = useState(readPairingAutoConnect);
   const [token, setToken] = useState(() => readPairingToken());
+  // Pairing just finished on this page: its last step offers notifications.
+  const [justPaired, setJustPaired] = useState(false);
   // A captured boot destination never owns a temporary sessions subscription.
   // Readiness and the cancellable effect below still own opening its transport.
   const [screen, setScreen] = useState<"home" | "chat">(initialDeepLink ? "chat" : "home");
@@ -1126,6 +1129,7 @@ export function App() {
               // credential, so the paired UI opens without a second hand-off.
               setAcknowledged(credential);
               setToken(credential);
+              setJustPaired(true);
               if (replacing) setPairingGeneration(value => value + 1);
             }}
           />
@@ -1146,6 +1150,15 @@ export function App() {
           retrying={nativeSyncing}
           onRetry={() => setSyncAttempt((attempt) => attempt + 1)}
         />
+      </>
+    );
+  }
+
+  if (justPaired) {
+    return (
+      <>
+        <Notices />
+        <PairedNotifications onDone={() => setJustPaired(false)} />
       </>
     );
   }

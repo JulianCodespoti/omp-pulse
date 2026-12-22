@@ -93,20 +93,17 @@ You need [omp](https://github.com/can1357/oh-my-pi) working first. The [Getting 
    irm https://raw.githubusercontent.com/JulianCodespoti/omp-pulse/main/install.ps1 | iex
    ```
 
-2. **Start it.**
+2. **Set it up.** Sign in to [Tailscale](https://tailscale.com) on your computer and phone first, so Pulse gets a private HTTPS address and notifications work. Then:
 
    ```sh
    omp-pulse setup
-   omp-pulse service install
    ```
 
-3. **Give it a secure address**, so notifications work. With [Tailscale](https://tailscale.com) on your computer and phone:
+   Setup starts Pulse in the background, gives it the address and prints a QR code. It asks before it does the first two.
 
-   ```sh
-   tailscale serve --bg --set-path / http://127.0.0.1:7681
-   ```
+3. **Scan the QR code.** On Android, install the [app](https://github.com/JulianCodespoti/omp-pulse/releases/latest/download/omp-pulse.apk), tap **Connect a computer** and scan. On iPhone, open the code in Safari, add Pulse to your Home Screen, then scan again from there. Tap **Turn on notifications** when Pulse offers.
 
-4. **Pair your phone.** Run `omp-pulse pair` and scan the QR code. On iPhone, add Pulse to your Home Screen; on Android, install the [app](https://github.com/JulianCodespoti/omp-pulse/releases/latest/download/omp-pulse.apk) and tap **Connect a computer**. This pairs your phone as an admin; to pair another device with less access, see [pairing roles](docs/user/configuration.md#pairing-roles).
+This pairs your phone as an admin; to pair another device with less access, see [pairing roles](docs/user/configuration.md#pairing-roles).
 
 ### On your phone
 

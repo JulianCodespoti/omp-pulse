@@ -91,6 +91,7 @@ async function runRecipe(context, recipe, env, opts, baseline, marks = null) {
   try {
     const setup = typeof recipe.setup === "function" ? recipe.setup(env) : (recipe.setup ?? {});
     if (!setup.enforceCsp) await page.setBypassCSP(true);
+    if (setup.userAgent) await page.setUserAgent(setup.userAgent);
     await page.setViewport({ width: opts.width, height: opts.height, deviceScaleFactor: opts.scale, isMobile: true, hasTouch: true });
     await page.emulateMediaFeatures([
       { name: "prefers-reduced-motion", value: "reduce" },

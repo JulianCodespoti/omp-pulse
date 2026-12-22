@@ -39,9 +39,11 @@ Get-FileHash .\omp-pulse-<version>-x86_64-pc-windows-msvc.zip -Algorithm SHA256
 omp-pulse.exe setup
 ```
 
-That creates the owner credential, writes a config file, installs the desktop
-extension and prints a pairing URL with a QR code. Nothing is exposed yet: the
-default bind is `127.0.0.1`, which only this machine can reach.
+That creates the owner credential, writes a config file and installs the desktop
+extension. Setup then asks once before it starts Pulse in the background and, if
+Tailscale is signed in, gives it a private HTTPS address. It ends with a QR code
+for your phone, or with what is missing before a phone can connect. The default
+bind is `127.0.0.1`, which only this machine can reach directly.
 
 Configuration and state both live in `%APPDATA%\omp-pulse\` (`config.toml`,
 the owner credential `token`, which you should treat like a password, and the
@@ -68,12 +70,12 @@ the trade-offs; the commands are the same on Windows. In short:
 
 ### Tailscale (recommended)
 
-Install Tailscale on the Windows machine and on the phone, keep the daemon on
-its default `127.0.0.1` bind, and let `tailscale serve` provide HTTPS:
+Install Tailscale on the Windows machine and on the phone, sign in on both, and
+run setup. It keeps the daemon on its default `127.0.0.1` bind and uses
+`tailscale serve` for HTTPS:
 
 ```powershell
-omp-pulse.exe serve
-tailscale serve --bg --set-path / http://127.0.0.1:7681
+omp-pulse.exe setup
 ```
 
 Binding the daemon to the tailnet address instead (`--bind` with
@@ -110,17 +112,21 @@ screen and notifications will not arrive.
 
 ## 4. Pair the phone
 
+Scan the QR code setup printed. On an iPhone, add Pulse to the Home Screen first
+and scan from there. For a new code, run:
+
 ```powershell
 omp-pulse.exe pair
 ```
 
-Scan the QR code or open the printed URL and submit the enrollment form.
 The code expires after five minutes and can be used once. The phone receives
 an independent credential, an admin by default (it can add model providers and
 manage devices); use `pair --role control` or `pair --role read` for a device
 with less access. Keep enrollment links private.
 
-## 5. Start it automatically
+## 5. The background task
+
+Setup offers to install this. To do it separately, or check on it:
 
 ```powershell
 omp-pulse.exe service install
