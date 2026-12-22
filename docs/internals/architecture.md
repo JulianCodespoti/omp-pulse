@@ -111,10 +111,10 @@ The desktop link and laptop handoff are described in
 [desktop-integration.md](desktop-integration.md); the child pool, its admission and
 reaping in [session-state.md](session-state.md#the-child-pool).
 
-**INVARIANT: the file tail is suppressed only while a child is streaming.** Not
-merely while a child is alive. The user's own prompt row reaches the phone through
-the file, and suppressing on liveness dropped it: a bug the browser suite caught as
-a pill that never appeared.
+**INVARIANT: the file tail is always forwarded, also while a child is streaming.** Two
+narrower rules were tried, and each lost rows that reach the phone only through the file,
+such as the user's own prompt. The phone knows a saved line it has already heard live
+(`handle_watch_event` in `main.rs`).
 
 ## Boundaries (stated as absences, because that is what is load-bearing)
 
