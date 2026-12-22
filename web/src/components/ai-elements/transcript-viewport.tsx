@@ -494,8 +494,12 @@ class ViewportEngine {
 
   readonly press = ({ touches }: ReactTouchEvent<HTMLElement>): void => {
     // The page may have changed since it was painted, and the browser goes by what is there now. The finger was aimed at what
-    // was on the screen, and that is back in its place first.
+    // was on the screen, and that is back in its place first, held as under any finger: rows that had just arrived at the end
+    // took the text away from under it.
+    const { finger } = this;
+    this.finger = true;
     this.settle();
+    this.finger = finger;
     this.pressed = touches.length === 1 ? document.elementFromPoint(touches[0].clientX, touches[0].clientY) : null;
   };
 
