@@ -383,15 +383,16 @@ for (const name of ["scrollTo", "scroll", "scrollBy", "scrollIntoView"]) {
 window.addEventListener("scroll", (event) => {
   if (event.target !== watched || !watched) return;
   const top = nativeTop(watched);
-  // A scroller that grew taller, or was turned, was first clamped to its new end: that is not the finger.
-  const most = watched.scrollHeight - watched.clientHeight;
-  const clamped = watched.clientWidth !== seen.width ? top - known : watched.clientHeight > seen.height ? Math.min(0, most - known) : 0;
+  // A scroller that grew taller, or was turned, was first clamped to its new end: that is not the finger. The end it was
+  // clamped to is that of the last frame or the one now, whatever else has changed since.
+  const lowest = Math.min(seen.area, watched.scrollHeight) - watched.clientHeight;
+  const clamped = watched.clientWidth !== seen.width ? top - known : watched.clientHeight > seen.height ? Math.min(0, Math.max(top, lowest) - known) : 0;
   since.clamped += clamped;
   since.reader += top - known - clamped;
   known = top;
 }, { capture: true, passive: true });
-/** The scroller's size in the last painted frame. */
-const seen = { width: 0, height: 0 };
+/** The scroller's size in the last painted frame, and that of what it scrolls. */
+const seen = { width: 0, height: 0, area: 0 };
 /** Half the width of what a finger covers. */
 const FINGER_PX = 16;
 window.addEventListener("touchstart", (event) => {
@@ -459,6 +460,7 @@ function sample(frameTime) {
   known = top;
   seen.width = el.clientWidth;
   seen.height = el.clientHeight;
+  seen.area = el.scrollHeight;
   since = fresh();
 }
 
