@@ -1,5 +1,106 @@
 use super::*;
+use axum::body::Bytes;
+use axum::http::{HeaderMap, StatusCode};
 use p256::ecdsa::SigningKey;
+
+/// A push service on loopback: gives every message the same answer and keeps
+/// what it was sent, decrypted the way the subscribed browser would.
+struct Provider {
+    origin: String,
+    received: Arc<Mutex<Vec<Received>>>,
+}
+
+struct Received {
+    headers: HeaderMap,
+    payload: Value,
+}
+
+impl Provider {
+    async fn answering(status: StatusCode, body: &'static str) -> Self {
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&received);
+        let app = axum::Router::new().fallback(move |headers: HeaderMap, sent: Bytes| {
+            let browser = SigningKey::from_slice(&BROWSER_KEY).unwrap();
+            let payload = decrypt_body(&browser, BROWSER_SECRET, &sent).unwrap();
+            log.lock().unwrap().push(Received {
+                headers,
+                payload: serde_json::from_slice(&payload).unwrap(),
+            });
+            async move { (status, body) }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self { origin, received }
+    }
+
+    /// A browser subscribed here under `device`, a capability only it and we know.
+    fn subscription(&self, device: &str) -> Value {
+        test_subscription(&format!("{}/{device}", self.origin))
+    }
+}
+
+/// Everything this thread logs while [`Log::capture`]'s guard lives.
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Log {
+    fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(line)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+        let log = Self::default();
+        let writer = log.clone();
+        let guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_max_level(tracing::Level::TRACE)
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+        (log, guard)
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+/// Apple turned away every iPhone alert and all the log kept was "403": the
+/// reason was in a body nobody read. The endpoint and our signed token are
+/// capabilities, so they stay out of it.
+#[tokio::test]
+async fn a_refused_push_is_logged_with_its_reason_and_without_secrets() {
+    let push = Push::for_test();
+    let apple = Provider::answering(StatusCode::FORBIDDEN, r#"{"reason":"BadJwtToken"}"#).await;
+    let subscription = apple.subscription("secret-device-token");
+    push.subscribe(&subscription, &PushPrincipal::Owner, None)
+        .unwrap();
+
+    let (log, guard) = Log::capture();
+    push.notify("/sessions/refused.jsonl", "T", "B", KIND_AGENT_END)
+        .await;
+    drop(guard);
+
+    let log = log.text();
+    assert!(log.contains("status=403"), "{log}");
+    assert!(log.contains("BadJwtToken"), "{log}");
+    let received = apple.received.lock().unwrap();
+    let token = received[0].headers["authorization"].to_str().unwrap();
+    for secret in ["secret-device-token", token] {
+        assert!(!log.contains(secret), "{log}");
+    }
+    assert!(
+        push.has_device_subscription(),
+        "a refused message is no reason to forget the device"
+    );
+}
 
 /// One notification, one inbox record: the same notification is what Web Push
 /// encrypts and what the SSE stream delivers, and it is retained even with no
@@ -66,18 +167,21 @@ fn inbox_capability_is_declared_by_the_request_and_never_by_the_subscription() {
     );
 }
 
+const BROWSER_KEY: [u8; 32] = [11; 32];
+const BROWSER_SECRET: &[u8; 16] = b"authsecret123456";
+
 fn test_subscription(endpoint: &str) -> Value {
     json!({
         "endpoint": endpoint,
         "keys": {
             "p256dh": b64url_encode(
-                SigningKey::from_slice(&[11u8; 32])
+                SigningKey::from_slice(&BROWSER_KEY)
                     .unwrap()
                     .verifying_key()
                     .to_encoded_point(false)
                     .as_bytes()
             ),
-            "auth": b64url_encode(b"authsecret123456"),
+            "auth": b64url_encode(BROWSER_SECRET),
         }
     })
 }
@@ -108,38 +212,37 @@ fn legacy_store_discards_unbound_endpoints() {
     assert!(current.get("/sessions/one.jsonl").is_none());
 }
 
-/// A subscription added while one session is open is sent from the
-/// device bucket for a never-opened session, and a simulated provider 410
-/// removes it durably rather than retrying it forever.
-#[test]
-fn device_scope_encrypts_and_prunes_gone_endpoint() {
+/// A subscription added while one session is open is sent alerts for a
+/// never-opened session too, and a provider's 410 removes it durably rather
+/// than retrying it forever.
+#[tokio::test]
+async fn a_device_hears_about_every_chat_until_its_endpoint_is_gone() {
     let push = Push::for_test();
-    let endpoint = "https://fcm.example/device";
-    let subscription = test_subscription(endpoint);
-    push.subscribe(&subscription, &PushPrincipal::Owner, None)
-        .expect("device subscription persists");
-
-    let payload = push_payload(
-        "Never opened",
-        "Reply summary",
-        "/sessions/never-opened.jsonl",
-        KIND_AGENT_END,
+    let provider = Provider::answering(StatusCode::GONE, "").await;
+    push.subscribe(
+        &provider.subscription("device"),
+        &PushPrincipal::Owner,
         None,
-    );
-    let payload_bytes = serde_json::to_vec(&payload).unwrap();
-    let (_, p256dh, auth) = subscription_keys(&subscription).unwrap();
-    let encrypted = encrypt_payload(&p256dh, &auth, &payload_bytes).expect("payload encrypts");
-    assert!(encrypted.len() > payload_bytes.len());
-    assert_eq!(payload["sessionPath"], "/sessions/never-opened.jsonl");
+    )
+    .expect("device subscription persists");
 
-    let gone = ureq::Error::StatusCode(410);
-    assert!(push.prune_if_dead("/sessions/never-opened.jsonl", endpoint, &gone));
+    let session = "/sessions/never-opened.jsonl";
+    push.notify(session, "Never opened", "Reply summary", KIND_AGENT_END)
+        .await;
+    {
+        let received = provider.received.lock().unwrap();
+        assert_eq!(received.len(), 1);
+        assert_eq!(received[0].payload["sessionPath"], session);
+        assert_eq!(received[0].payload["body"], "Reply summary");
+    }
+
     assert!(!push.has_device_subscription());
     let persisted: Value =
         serde_json::from_str(&fs::read_to_string(&push.store_path).unwrap()).unwrap();
     assert_eq!(persisted["version"], PUSH_STORE_VERSION);
     assert!(persisted["devices"].as_array().unwrap().is_empty());
 }
+
 /// Browser metadata cannot choose its owner. Active endpoint conflicts are
 /// rejected, while a revoked previous device permits deliberate
 /// same-browser re-enrollment; revoked devices become ineligible without

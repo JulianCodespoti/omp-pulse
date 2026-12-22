@@ -48,6 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Retry** and **Reload** work when a chat could not be loaded at all.
 - After pairing again, chats open promptly and show when they are working.
 - A message to Director that cannot be sent keeps the reply you were asking about. Returning home from Director stays home after a reload.
+- Alerts reach iPhones. Apple refused every one of them because of the contact address Pulse gave. When a push service turns an alert away, the daemon's log now says why.
 
 ## [0.4.1] - 2026-12-16
 

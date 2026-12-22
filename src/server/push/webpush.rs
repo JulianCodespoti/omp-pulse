@@ -1,6 +1,7 @@
 //! Web Push implemented in-house: RFC 8291 payload encryption in RFC 8188
 //! records, VAPID (RFC 8292) authorization and the notification payload.
 
+use std::io::Read;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use aes_gcm::aead::Aead;
@@ -18,9 +19,11 @@ use p256::elliptic_curve::rand_core::{OsRng, RngCore};
 use serde_json::{Value, json};
 use sha2::Sha256;
 
-/// VAPID `sub` claim. Kept byte-identical to the old client so push services
-/// see the same contact they did before.
-const VAPID_SUB: &str = "mailto:omp@localhost";
+/// VAPID `sub` claim: how a push service reaches whoever runs this sender. It
+/// is Pulse's own page, so there is nothing to configure. It used to be
+/// `mailto:omp@localhost`, and Apple refuses a localhost contact with
+/// `403 BadJwtToken`, so no iPhone ever got an alert (issue 17).
+const VAPID_SUB: &str = env!("CARGO_PKG_HOMEPAGE");
 /// VAPID JWT lifetime: 12 hours (web-push's default).
 const VAPID_EXPIRY_SECS: u64 = 12 * 60 * 60;
 /// RFC 8188 record size. Push is always a single record; rs must exceed
@@ -30,6 +33,9 @@ const RECORD_SIZE: u32 = 4096;
 /// Length of the `idlen`/`keyid` fields in the aes128gcm header: the
 /// 65-byte uncompressed P-256 point (RFC 8291 §4 mandates this form).
 const AS_PUBLIC_LEN: usize = 65;
+/// Most of a refusal's body worth reading for its reason; Apple's whole answer
+/// is under 50 bytes.
+const REFUSAL_BODY_MAX: u64 = 1024;
 
 /// The JSON payload sent to the push service: `{title, body, sessionPath,
 /// kind, tag}` plus an OPTIONAL `reqId` (a blocking dialog's id) when one is
@@ -167,8 +173,7 @@ pub(super) fn origin_of_endpoint(endpoint: &str) -> Option<String> {
 }
 
 /// Build the `Authorization: vapid t=<jwt>,k=<key>` header (RFC 8292) for a
-/// subscription whose origin is already known. The `sub` claim and the
-/// 12-hour `exp` match the old web-push client exactly.
+/// subscription whose origin is already known.
 pub(super) fn vapid_authorization(vapid_key: &SigningKey, origin: &str) -> Result<String, String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -197,6 +202,19 @@ pub(super) fn vapid_authorization(vapid_key: &SigningKey, origin: &str) -> Resul
         b64url_encode(signature.to_bytes().as_slice()),
         b64url_encode(public_point.as_bytes())
     ))
+}
+
+/// Why a push service refused a message, in its own word: Apple answers
+/// `{"reason":"BadJwtToken"}`. Only a short plain word is taken, so nothing a
+/// provider quotes back at us (the endpoint, our token) can reach the log.
+pub(super) fn refusal_reason(body: impl Read) -> Option<String> {
+    let mut raw = Vec::new();
+    body.take(REFUSAL_BODY_MAX).read_to_end(&mut raw).ok()?;
+    let answer: Value = serde_json::from_slice(&raw).ok()?;
+    let reason = answer.get("reason")?.as_str()?;
+    let plain =
+        (1..=64).contains(&reason.len()) && reason.bytes().all(|byte| byte.is_ascii_alphanumeric());
+    plain.then(|| reason.to_string())
 }
 
 /// Pull `endpoint`, `keys.p256dh` and `keys.auth` out of a browser
@@ -350,7 +368,7 @@ fn b64url_decode(s: &str) -> Vec<u8> {
 /// nonce from the user-agent private key and decrypt the body, stripping the
 /// 0x02 padding delimiter. Test-only: the daemon never decrypts.
 #[cfg(test)]
-fn decrypt_body(
+pub(super) fn decrypt_body(
     ua_private: &SigningKey,
     auth_secret: &[u8],
     body: &[u8],
@@ -571,7 +589,11 @@ mod tests {
 
         let payload: Value = serde_json::from_slice(&b64url_decode(segments[1])).unwrap();
         assert_eq!(payload["aud"], "https://fcm.example.com");
-        assert_eq!(payload["sub"], "mailto:omp@localhost");
+        // Apple refuses a localhost contact whatever the key (issue 17).
+        let contact = payload["sub"].as_str().unwrap();
+        assert_eq!(contact, env!("CARGO_PKG_HOMEPAGE"));
+        let host = contact.strip_prefix("https://").unwrap().split('/').next();
+        assert!(host.unwrap().contains('.'), "a public address: {contact}");
         let exp = payload["exp"].as_u64().unwrap();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -596,6 +618,31 @@ mod tests {
         let k_bytes = b64url_decode(k);
         assert_eq!(k_bytes.len(), AS_PUBLIC_LEN);
         assert_eq!(k_bytes, verifying_key.to_encoded_point(false).as_bytes());
+    }
+
+    /// Only a provider's own short word is repeated in the log, never what it
+    /// quotes, and never at the price of reading a body without end.
+    #[test]
+    fn a_refusals_reason_is_one_plain_word_from_a_bounded_read() {
+        let reason = |body: &str| refusal_reason(body.as_bytes());
+        assert_eq!(
+            reason(r#"{"reason":"BadJwtToken"}"#).as_deref(),
+            Some("BadJwtToken")
+        );
+        for unusable in [
+            "",
+            "<html>Forbidden</html>",
+            r#"{"error":"no reason"}"#,
+            r#"{"reason":""}"#,
+            r#"{"reason":"no device at https://web.push.apple.com/QOsecret"}"#,
+        ] {
+            assert_eq!(reason(unusable), None, "{unusable}");
+        }
+        assert_eq!(
+            reason(&format!(r#"{{"reason":"{}"}}"#, "A".repeat(65))),
+            None
+        );
+        assert_eq!(refusal_reason(std::io::repeat(b' ')), None);
     }
 
     /// The VAPID `aud` claim is the endpoint origin, with default ports

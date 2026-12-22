@@ -422,14 +422,6 @@ impl Push {
             Err(_) => (HashMap::new(), false), // missing store file = empty map
         };
 
-        // Bound the send so a dead push service cannot pin a blocking thread
-        // forever; the old hyper client had no explicit timeout.
-        let agent = ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .timeout_global(Some(Duration::from_secs(20)))
-            .build()
-            .new_agent();
-
         // Daemons keep the notification inbox on disk. One-shot CLI commands use
         // a volatile one, so they never write over (or race) the daemon's file.
         let inbox = if persistent_inbox {
@@ -446,7 +438,7 @@ impl Push {
             store_path: config.push_store_path.clone(),
             devices,
             owner_binding,
-            agent,
+            agent: provider_agent(),
             inbox,
         });
         if migrated {
@@ -743,14 +735,19 @@ impl Push {
             let send_endpoint = endpoint.clone();
             let urgency = if state_only { "very-low" } else { "normal" };
             let handle = tokio::task::spawn_blocking(move || {
-                agent
+                let response = agent
                     .post(send_endpoint.as_str())
                     .header("TTL", PUSH_TTL)
                     .header("Urgency", urgency)
                     .header("Content-Encoding", "aes128gcm")
                     .header("Content-Type", "application/octet-stream")
                     .header("Authorization", auth_header.as_str())
-                    .send(encrypted.as_slice())
+                    .send(encrypted.as_slice())?;
+                let status = response.status();
+                let refusal = (!status.is_success())
+                    .then(|| refusal_reason(response.into_body().into_reader()))
+                    .flatten();
+                Ok::<_, ureq::Error>((status.as_u16(), refusal))
             });
             jobs.push((endpoint, handle));
         }
@@ -763,23 +760,31 @@ impl Push {
 
         for (endpoint, send_result) in results {
             match send_result {
-                Ok(Ok(response)) => {
+                Ok(Ok((status @ 200..=299, _))) => {
                     // Record the provider's status. "No error logged" is not
                     // evidence of delivery, and after replacing the push crate
                     // with an in-house RFC 8291 implementation the only way to
                     // know the crypto is accepted is to see the provider's own
                     // 201. Counters land in /api/status.
-                    let status = response.status().as_u16();
                     crate::metrics::inc("push_sent");
                     debug!(session_path, status, "push accepted by provider");
                 }
-                // 410 Gone / 404 Not Found: the endpoint is dead. Prune it
-                // (ureq surfaces both as StatusCode errors).
+                // Not Found and Gone: the subscription is dead.
+                Ok(Ok((404 | 410, _))) => {
+                    // INVARIANT: never log push endpoints (capability URLs).
+                    info!("pruning dead push subscription");
+                    self.prune(&endpoint);
+                }
+                // The provider's own reason, because a status alone is not one:
+                // Apple turned away every iPhone alert and the log said "403".
+                Ok(Ok((status, reason))) => {
+                    crate::metrics::inc("push_failed");
+                    let reason = reason.as_deref().unwrap_or("not given");
+                    warn!(session_path, status, reason, "push refused by provider");
+                }
                 Ok(Err(e)) => {
-                    if !self.prune_if_dead(session_path, &endpoint, &e) {
-                        crate::metrics::inc("push_failed");
-                        warn!(session_path, error = %e, "push send failed");
-                    }
+                    crate::metrics::inc("push_failed");
+                    warn!(session_path, error = %e, "push send failed");
                 }
                 Err(e) => {
                     crate::metrics::inc("push_failed");
@@ -798,19 +803,6 @@ impl Push {
             let mut payload = view.clone();
             payload["type"] = json!("notification_state");
             self.deliver("notification_state", &payload, true).await;
-        }
-    }
-    /// Return true and prune when a provider says an endpoint is gone. Kept
-    /// separate from the HTTP loop so the exact 404/410 contract can be
-    /// regression-tested without contacting FCM.
-    fn prune_if_dead(&self, _session_path: &str, endpoint: &str, error: &ureq::Error) -> bool {
-        if matches!(error, ureq::Error::StatusCode(404 | 410)) {
-            // INVARIANT: never log push endpoints (capability URLs).
-            info!("pruning dead push subscription");
-            self.prune(endpoint);
-            true
-        } else {
-            false
         }
     }
 
@@ -862,11 +854,6 @@ impl Push {
         let vapid_json: Value = serde_json::from_str(&vapid_raw).unwrap();
         let public_key = vapid_json["publicKey"].as_str().unwrap().to_string();
         let private_key = vapid_json["privateKey"].as_str().unwrap().to_string();
-        let agent = ureq::Agent::config_builder()
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .timeout_global(Some(Duration::from_secs(20)))
-            .build()
-            .new_agent();
         Arc::new(Self {
             vapid: VapidKeys {
                 public_key,
@@ -878,10 +865,22 @@ impl Push {
                 DeviceRegistry::open(&dir.join("devices")).expect("test device registry"),
             ),
             owner_binding: Some("test-owner".to_string()),
-            agent,
+            agent: provider_agent(),
             inbox: Inbox::open(dir.join(INBOX_FILE)),
         })
     }
+}
+
+/// The HTTP client for push providers. Bounded, so a dead push service cannot
+/// pin a blocking thread forever; a refusal comes back as a response rather
+/// than an error, because only its body says what was wrong.
+fn provider_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(20)))
+        .http_status_as_error(false)
+        .build()
+        .new_agent()
 }
 
 /// Write `contents` to `path` atomically: a tmp file in the same directory,

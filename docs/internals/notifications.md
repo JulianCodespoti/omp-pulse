@@ -13,10 +13,14 @@ replacement tag and optional question ID. Each new notification has its own ID
 within its daemon's inbox. Both transports refer to that same notification:
 
 - **Web Push** (browser): `PushManager` and the service worker. The RFC 8291
-  `aes128gcm` encryption and RFC 8292 VAPID signing are implemented in `push.rs`
-  itself, not through a crate, so no dependency pulls OpenSSL. The subscription list
-  is device-scoped (`DEVICE_SCOPE`), and the `tag` `omp-<kind>-<hash>` makes a new
-  notification replace the previous one of the same kind for the same session.
+  `aes128gcm` encryption and RFC 8292 VAPID signing are implemented in
+  `push/webpush.rs`, not through a crate, so no dependency pulls OpenSSL. The
+  subscription list is device-scoped (`DEVICE_SCOPE`), and the `tag`
+  `omp-<kind>-<hash>` makes a new notification replace the previous one of the same
+  kind for the same session. The VAPID contact (`sub`) is Cargo's `homepage`: Apple
+  answers a localhost address with `403 BadJwtToken`, so while it was
+  `mailto:omp@localhost` no iPhone was alerted. A refused push logs the status and
+  the provider's own one-word `reason`, never the endpoint or the signed token.
 - **Native stream** (Android app): `NotifyService` holds `/api/notify/stream` open
   (Server-Sent Events, with `Last-Event-ID` replay). Android 14+ uses the
   `remoteMessaging` foreground service type for cross-device conversation
