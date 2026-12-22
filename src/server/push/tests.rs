@@ -2,7 +2,6 @@ use super::*;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use p256::ecdsa::SigningKey;
-use std::sync::LazyLock;
 use tracing::{Dispatch, subscriber::NoSubscriber};
 
 use crate::authority::session_state::{SourceIdentity, SourceKind};
@@ -552,12 +551,11 @@ impl Write for Log {
 }
 
 impl Log {
-    fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+    fn capture() -> (Self, impl Sized) {
         // While there is one subscriber, tracing asks only the thread that gets
         // to a log line first whether anyone wants it. That was another test
         // at times, and this log stayed empty.
-        static SECOND: LazyLock<Dispatch> = LazyLock::new(|| Dispatch::new(NoSubscriber::new()));
-        LazyLock::force(&SECOND);
+        let second = Dispatch::new(NoSubscriber::new());
         let log = Self::default();
         let writer = log.clone();
         let guard = tracing::subscriber::set_default(
@@ -567,7 +565,7 @@ impl Log {
                 .with_writer(move || writer.clone())
                 .finish(),
         );
-        (log, guard)
+        (log, (guard, second))
     }
 
     fn text(&self) -> String {

@@ -39,7 +39,8 @@ A push service holds what it cannot deliver yet, and how is decided by three hea
 - **`Topic`** is a hash of the tag, so a phone that comes back is told the latest per
   chat and kind instead of everything it missed. A `notification_state` push takes the
   topic of its alert, which also takes back an alert still waiting there, unless a later
-  one has the slot by then. Whichever message arrives last is the one kept, so
+  one has the slot by then. An iPhone is sent that for a question and for nothing else
+  (below). Whichever message arrives last is the one kept, so
   `Push::send_in_turn` sends to one subscription under one topic one at a time, and
   skips an alert that was read, dismissed or replaced before its turn came. Firebase
   documents four collapse keys per device and counts `Topic` as one, so a browser on
