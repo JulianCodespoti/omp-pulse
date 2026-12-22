@@ -2411,7 +2411,7 @@ function selectPlan(title: unknown, items: unknown, given: unknown): DialogPlan 
     details.push(isRecord(item) && typeof item.description === "string" ? { description: item.description } : {});
   }
   const described = details.some((detail) => detail.description !== undefined);
-  const { selectionMarker, checkedIndices, markableCount, initialIndex } = isRecord(given) ? given : {};
+  const { selectionMarker, checkedIndices, markableCount, initialIndex, approval, toolCallId, parentToolCallId } = isRecord(given) ? given : {};
   return {
     request: {
       method: "select", title, options: labels, ...(described ? { optionDetails: details } : {}),
@@ -2419,6 +2419,10 @@ function selectPlan(title: unknown, items: unknown, given: unknown): DialogPlan 
       ...(Array.isArray(checkedIndices) && checkedIndices.every(Number.isSafeInteger) ? { checkedIndices: [...checkedIndices] } : {}),
       ...(Number.isSafeInteger(markableCount) ? { markableCount } : {}),
       ...(Number.isSafeInteger(initialIndex) ? { initialIndex } : {}),
+      // As omp's own RPC host forwards them (rpc-mode.ts requestRpcDialog).
+      ...(approval === true ? { approval } : {}),
+      ...(typeof toolCallId === "string" ? { toolCallId } : {}),
+      ...(typeof parentToolCallId === "string" ? { parentToolCallId } : {}),
     },
     answered: (response) => {
       const value = answerText(response);
@@ -2510,7 +2514,7 @@ function approvePlan(prompt: unknown): DialogPlan | undefined {
     "Deny",
   ];
   return {
-    request: { method: "select", title: prompt.full, options: labels },
+    request: { method: "select", title: prompt.full, options: labels, approval: true },
     answered: (response) => {
       const choice = answerText(response);
       if (choice === once) return "once";

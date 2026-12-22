@@ -2645,7 +2645,7 @@ export const ChatScreen = memo(function ChatScreen({
       // A refusal keeps the draft; never let the task run with write access.
       if (target && target !== sessionPath) throw new Error("The conversation changed. Send the plan again.");
       const visit = captureVisit();
-      await setPlanMode(true);
+      if (!(await setPlanMode(true)).enabled) throw new Error("Plan mode didn’t turn on, so the task wasn’t sent.");
       if (!visit()) throw new Error("The conversation changed before the plan was sent.");
       await controller.sendPrompt(task, [], sessionPath, onSaved, delivery);
       return;
@@ -2748,6 +2748,11 @@ export const ChatScreen = memo(function ChatScreen({
   const handleNewChat = useCallback(() => openNewSession(cwd), [cwd]);
   const handleOpenGoal = useCallback(() => setGoalSeed({ objective: "" }), []);
   const handleOpenLoop = useCallback(() => setLoopOpen(true), []);
+  // Between repeats there is no turn whose end would clear the Stop button.
+  const pauseLoop = useCallback(async () => {
+    await stopTurn();
+    if (!store.getState().agentWorking) setStopping(false);
+  }, [stopTurn, store]);
   // `/loop off` ends a loop in any state; a bare `/loop` would start one when none is on.
   const endLoop = useCallback(async () => {
     if (!sessionPath) return;
@@ -3529,7 +3534,7 @@ export const ChatScreen = memo(function ChatScreen({
         />
       </LazyMount>
       <LazyMount open={loopOpen} onClose={() => setLoopOpen(false)}>
-        <LazyLoopSheet open={loopOpen} onOpenChange={setLoopOpen} store={store} onPause={stopTurn} onEnd={endLoop} />
+        <LazyLoopSheet open={loopOpen} onOpenChange={setLoopOpen} store={store} onPause={pauseLoop} onEnd={endLoop} />
       </LazyMount>
       <LazyMount open={goalSeed !== null} onClose={() => setGoalSeed(null)}>
         <LazyGoalSheet

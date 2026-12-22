@@ -1138,6 +1138,7 @@ test('phone answers become exactly what each terminal method returns', async (t)
     grants: [{ label: 'Approve for build/', alwaysLabel: 'Always approve for build/', scope: 'folder' }],
   };
   const once = await settle(f.ui.approve(prompt), { value: 'Approve Once' });
+  assert.equal(once.asked.approval, true);
   assert.deepEqual(once.asked.options, ['Approve for build/', 'Always approve for build/', 'Approve Once', 'Approve bash for this session', 'Deny']);
   assert.equal(once.asked.title, prompt.full);
   assert.equal(once.value, 'once');

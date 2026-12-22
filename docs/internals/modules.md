@@ -37,7 +37,7 @@ Last verified: 2026-12-22
 | `omp/ansi.rs` | 163 | Terminal escape stripping for text omp prints for a terminal. |
 | `omp/autotitle.rs` | 299 | Titles for conversations the daemon's own RPC children run. |
 | `omp/child.rs` | 1786 | ChildManager — lazy-spawned `omp --mode rpc-ui` child processes. |
-| `omp/child/admission.rs` | 271 | Pool admission: reserving a slot under the cap, retiring the least recently used child for room, and trimming the pool back to the cap. |
+| `omp/child/admission.rs` | 280 | Pool admission: reserving a slot under the cap, retiring the least recently used child for room, and trimming the pool back to the cap. |
 | `omp/child/agents.rs` | 402 | Bounded agent conversation discovery for one native child binding. |
 | `omp/child/busy.rs` | 470 | Versioned CPU-work signal for the phone wake lock: every OMP child (including boots and one-shot scopes), native maintenance and active ASR. |
 | `omp/child/catalogue.rs` | 975 | Read-only command and model catalogues cached per project. |
@@ -48,7 +48,7 @@ Last verified: 2026-12-22
 | `omp/child/plan_transition.rs` | 287 | Private extension handshake around native fresh-plan session creation. |
 | `omp/child/reap.rs` | 882 | Maintenance: the ticker that reaps idle, unwatched or oversized children and recycles them under memory pressure, and the policy that decides which. |
 | `omp/child/registered.rs` | 161 | Durable physical ownership for registered child admission, separate from routing. |
-| `omp/child/retarget.rs` | 382 | Re-keying a live child to another file: retargeting an idle child at the cap or following omp's fork, with an explicit stop before a busy fork. |
+| `omp/child/retarget.rs` | 384 | Re-keying a live child to another file: retargeting an idle child at the cap or following omp's fork, with an explicit stop before a busy fork. |
 | `omp/child/rpc.rs` | 645 | Sending RPC requests to a child: request ids, framing, timeouts, and waiting for the correlated response. |
 | `omp/child/spawn.rs` | 1015 | Spawning and opening children: the boot handshake, registration, the command line and settings overlay, and the monitor task's start. |
 | `omp/child/teardown.rs` | 383 | Teardown helpers: killing and gracefully terminating children, submitting signals, and recording how a child exited. |
@@ -150,7 +150,7 @@ Last verified: 2026-12-22
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1365 | Shared types for the omp-pulse daemon. |
 
-Totals: 141 module files, 83606 lines (test-only files excluded).
+Totals: 141 module files, 83617 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

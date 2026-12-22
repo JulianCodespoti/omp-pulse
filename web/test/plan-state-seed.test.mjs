@@ -73,3 +73,21 @@ test('the live agent settles an unknown plan mode and never overrides a known on
   assert.equal(store.getState().planMode.enabled, true, 'its entry or reply is newer evidence');
   assert.equal(store.getState().loop, null);
 });
+
+test('a loop never outlives the worker that ran it', async (t) => {
+  const { store, controller } = open(t);
+  const path = '/s.jsonl';
+  store.getState().beginSession(path);
+  controller.activeSession = path;
+  const loop = { state: 'running' };
+  store.setState({ loop });
+  // The passive answer once no worker is live: the file says nothing of loops.
+  controller.peekSessionState = async () => ({ source: 'file', model: 'x' });
+  await controller.seedQueuedMessages(controller.generation, path);
+  assert.equal(store.getState().loop, null);
+  // A desktop or older omp does not report loops at all.
+  store.setState({ loop });
+  controller.peekSessionState = async () => ({ model: 'x' });
+  await controller.seedQueuedMessages(controller.generation, path);
+  assert.equal(store.getState().loop, loop);
+});

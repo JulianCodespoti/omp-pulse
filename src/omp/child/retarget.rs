@@ -13,6 +13,8 @@ fn retarget_ready(child: &Child, gate: &ChildGate) -> bool {
     child.alive.load(Ordering::SeqCst)
         && !child_busy_locked(child, gate, now_ms())
         && lock_poisoned(&child.active_prompt).command_id().is_none()
+        // A switch ends a waiting or paused loop, which only this omp holds.
+        && !background_pending(child.loop_held_since.load(Ordering::SeqCst), now_ms())
 }
 
 #[derive(PartialEq, Eq)]

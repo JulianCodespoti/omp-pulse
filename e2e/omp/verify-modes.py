@@ -160,7 +160,13 @@ else:
     assert rpc('get_state')['loop']['state'] == 'waiting'
     command('/loop off')
     assert rpc('get_state')['loop'] is None, '`/loop off` is what End loop sends'
-    print('ok a loop repeats, stops at its limit and ends on request')
+    # A slow condition holds the loop between turns, where Pause must still work.
+    command("/loop --while 'sleep 6' Say ok slowly")
+    until('the gap between two repeats', lambda: (lambda s: s['loop'] and not s['isStreaming'])(rpc('get_state')))
+    assert request('/api/abort', {'sessionPath': str(session), 'restoreQueue': True})['ok']
+    assert rpc('get_state')['loop']['state'] == 'paused'
+    command('/loop off')
+    print('ok a loop repeats, stops at its limit pauses between turns and ends on request')
 
 # --- goal text commands (omp 19.8.7)
 listed = [entry['name'] for entry in rpc('get_available_commands')['commands']]

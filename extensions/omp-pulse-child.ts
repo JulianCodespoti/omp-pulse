@@ -1089,6 +1089,7 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
    */
   const keepPlanJournal = (ctx: ExtensionContext, session: LiveSession, generation: number): void => {
     if (!session.waitForSessionTransition) return;
+    const file = manager(ctx).getSessionFile?.();
     void session.waitForSessionTransition()
       // The phone orders mode changes by a millisecond stamp and ignores an
       // equal one, so never share omp's.
@@ -1096,7 +1097,8 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
       .then(async () => {
         const state = session.getPlanModeState?.();
         const sm = manager(ctx);
-        if (generation !== lifecycle || !state?.enabled || sm.buildSessionContext?.()?.mode === "plan") return;
+        // A fresh-context approval changes the file without a new generation.
+        if (generation !== lifecycle || sm.getSessionFile?.() !== file || !state?.enabled || sm.buildSessionContext?.()?.mode === "plan") return;
         sm.appendModeChange?.("plan", planJournalData(state.planFilePath, memoryFor(session).prePlan));
         await sm.flush?.();
       })

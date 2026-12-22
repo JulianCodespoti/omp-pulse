@@ -65,7 +65,7 @@ export function optionalCompactStyles(commands: readonly CatalogueCommand[] | un
   return OPTIONAL_STYLES.filter((style) => listed.some((entry) => entry.name.toLowerCase() === style));
 }
 
-export function parseCompactionDraft(name: string, args: string, optional: readonly OptionalCompactStyle[] = []): CompactDraft | null {
+export function parseCompactionDraft(name: string, args: string, optional: readonly OptionalCompactStyle[] | "unknown" = []): CompactDraft | null {
   const keyword = (args.split(/\s/, 1)[0] ?? "").toLowerCase();
   if (name === "shake") {
     const shake = args.toLowerCase();
@@ -76,6 +76,10 @@ export function parseCompactionDraft(name: string, args: string, optional: reado
   }
   if (name !== "compact") return null;
   const focus = args.slice(keyword.length).trimStart();
+  if (optional === "unknown") {
+    if (OPTIONAL_STYLES.some((entry) => entry === keyword)) return { style: "auto", warning: "Commands are still loading. Try again in a moment." };
+    optional = [];
+  }
   if (keyword === "snapcompact") {
     return focus
       ? { style: "snapcompact", warning: "Snapcompact doesn’t accept focus instructions." }
@@ -198,7 +202,9 @@ export function routeComposerText(
   // the completion-aware `/compact handoff` path.
   if (name === "handoff") return { kind: "command", name };
   if (name === "compact" && !args) return { kind: "compact-picker" };
-  const compact = parseCompactionDraft(name, args, optionalCompactStyles(commands));
+  const compact = parseCompactionDraft(name, args,
+    // Before the catalogue arrives the word may be a style or a focus.
+    findCatalogueCommand(commands, "compact") ? optionalCompactStyles(commands) : "unknown");
   if (compact?.warning) return { kind: "invalid-compaction", message: compact.warning };
   if (compact) return { kind: "compact", choice: compactionChoice(compact.style, compact.focus ?? "", compact.shake ?? "elide") };
   const command = findCatalogueCommand(commands, name);

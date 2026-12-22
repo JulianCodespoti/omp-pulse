@@ -154,5 +154,6 @@ test("a newer compaction style is a style only where omp lists it", () => {
   assert.deepEqual(routeComposerText("/compact smolscan keep the API", listed), { kind: "compact", choice: { style: "smolscan", focus: "keep the API" } });
   assert.equal(compactionCommand({ style: "smolscan", focus: "keep the API" }), "/compact smolscan keep the API");
   assert.deepEqual(routeComposerText("/compact spotlight the auth work", listed), { kind: "compact", choice: { style: "auto", focus: "spotlight the auth work" } });
+  assert.equal(routeComposerText("/compact smolscan", undefined).kind, "invalid-compaction", "never guess before the catalogue loads");
   assert.deepEqual(routeComposerText("/compact smolscan", catalogue), { kind: "compact", choice: { style: "auto", focus: "smolscan" } });
 });

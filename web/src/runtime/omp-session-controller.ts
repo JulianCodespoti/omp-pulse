@@ -2733,7 +2733,8 @@ export class OmpSessionController {
       }
       if (this.isCurrent(generation, path) && this.store.getState().sessionPath === path && isJsonObject(snapshot)) {
         // Neither may undo a change that arrived while this read was in flight.
-        const loop = loopFromReport(snapshot);
+        // Only a live worker can loop, so a file-only answer means there is none.
+        const loop = snapshot.source === "file" ? null : loopFromReport(snapshot);
         if (loop !== undefined && this.store.getState().loop === startingState.loop) this.store.setState({ loop });
         const { planModeEnabled } = snapshot;
         const known = this.store.getState().planMode;

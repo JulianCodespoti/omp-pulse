@@ -812,6 +812,7 @@ export function createOmpStore(): OmpStoreApi {
     let sessionModelProvenance = state.sessionModelProvenance;
     let sessionModelAuthority = state.sessionModelAuthority;
     let ownerTodos = state.ownerTodos;
+    let loop = state.loop;
     let todoEditingSupported = state.todoEditingSupported;
     let positions: Map<string, number> | undefined;
     const accepted: boolean[] = [];
@@ -884,6 +885,9 @@ export function createOmpStore(): OmpStoreApi {
           ownerTodos = undefined;
           todoEditingSupported = undefined;
         }
+        // A loop lives in one worker's memory, and a worker that dies says nothing.
+        if (changedDaemon || (path === state.sessionPath
+          && (authority.owner.kind === "none" || (previous && !sameSessionBinding(previous, authority))))) loop = null;
         if (changedDaemon) {
           sessionAuthorities = {};
           legacySessionTurns = {};
@@ -926,7 +930,7 @@ export function createOmpStore(): OmpStoreApi {
     }
     return {
       accepted,
-      state: accepted.some(Boolean) ? { sessionAuthorities, legacySessionTurns, sessions, activity, agentWorking, sessionModel, sessionModelProvenance, sessionModelAuthority, ownerTodos, todoEditingSupported } : state,
+      state: accepted.some(Boolean) ? { sessionAuthorities, legacySessionTurns, sessions, activity, agentWorking, sessionModel, sessionModelProvenance, sessionModelAuthority, ownerTodos, loop, todoEditingSupported } : state,
     };
   };
   /** The patch for a new or updated live message; `setStreamingMessage` adds the echo baseline to it. */
