@@ -35,6 +35,7 @@ use std::{
 };
 use tower_http::compression::CompressionLayer;
 
+mod attachment;
 mod auth;
 mod bootstrap;
 mod control;
@@ -693,6 +694,12 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(file)
                 .post(post_file)
                 .layer(DefaultBodyLimit::max(files::MAX_FILE_SAVE_BODY)),
+        )
+        .route(
+            "/attachment",
+            post(attachment::save_attachment)
+                .route_layer(middleware::from_fn(attachment::size_limit))
+                .layer(DefaultBodyLimit::max(attachment::MAX_BYTES)),
         )
         .route("/raw", get(raw))
         .route("/image", get(session_image))

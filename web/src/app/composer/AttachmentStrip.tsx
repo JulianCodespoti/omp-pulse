@@ -10,8 +10,8 @@ export interface AttachmentStripProps {
   /** Optional tap handler to open the touch markup annotator on a photo. */
   onAnnotate?: (index: number) => void;
   max?: number;
-  /** Photos still being decoded: one neutral tile each, so a batch shows at once. */
-  pendingFiles?: readonly { id: number; name: string }[];
+  /** Photos still being decoded and files still uploading: one neutral tile each, so a batch shows at once. */
+  pendingFiles?: readonly { id: number; name: string; upload?: unknown }[];
   onCancelPending?: (id: number) => void;
 }
 
@@ -72,7 +72,7 @@ export function AttachmentStrip({ images, pendingFiles = [], onCancelPending, on
           key={`pending-${file.id}`}
           data-testid="attachment-pending"
           role="status"
-          aria-label="Adding photo"
+          aria-label={file.upload ? `Adding ${file.name}` : "Adding photo"}
           className="relative grid size-14 shrink-0 place-items-center rounded-md bg-surface-3"
         >
           <Spinner size={16} label={null} />

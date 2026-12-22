@@ -77,7 +77,7 @@ pub fn last_snippet(path: &Path) -> Option<Snippet> {
     let raw = extract_message_text(msg.get("content"))?;
     Some(Snippet {
         role: role.to_string(),
-        text: truncate_snippet(&collapse_ws(&raw)),
+        text: truncate_snippet(&collapse_ws(&without_block_markers(&raw))),
         at: entry_time_ms(&hit),
     })
 }

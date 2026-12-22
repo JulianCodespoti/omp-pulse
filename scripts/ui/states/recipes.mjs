@@ -139,6 +139,66 @@ const ASK_FORM_FRAMES = (dialog) => [
   ev({ type: "extension_ui_request", id: "cap-ask-field", ...dialog }),
 ];
 
+const RICH_BLOCKS = `Search is about four times faster, but one test still fails.
+
+:::stats
+- 240 → 61 ms · response
+- 14 → 2 · errors
+- 512 → 190 MB · memory
+:::
+
+:::steps
+- ✓ Unit tests passed
+- ✓ Lint passed
+- ✗ Sign-in test timed out after \`30 s\`
+- ○ Load test not run
+:::
+
+:::warning Before shipping
+Re-run the **sign-in** test. It may be a real failure:
+
+1. Check \`src/auth/session.ts\`
+2. Look for a slow redirect
+:::
+
+:::cards
+:::card 1. Keep the cache
+Simple, and fast enough for now.
+:::
+:::card 2. Move it to SQLite
+Survives a restart, but needs a migration.
+:::
+:::
+
+:::tab Bash
+\`\`\`sh
+npm test -- auth
+\`\`\`
+:::
+:::tab PowerShell
+\`npm test\`
+:::
+
+:::details Full timings
+All runs were on the same machine.
+:::`;
+const RICH_CHARTS = `| Step | Time |
+| --- | ---: |
+| Index read | 31 ms |
+| Ranking with the new scorer | 18 ms |
+| Snippets | 12 ms |
+| Total | 61 ms |
+
+| Metric | Before | After |
+| --- | ---: | ---: |
+| Latency | 240 ms | 61 ms |
+| Memory | 512 MB | 190 MB |
+
+| Model | Cost | Latency | Notes |
+| --- | ---: | ---: | --- |
+| Opus | $1.20 | 3.2 s | best answers |
+| Muse | $0.40 | 900 ms | fastest |
+| Astra | $0.90 | 2.1 s | steady |`;
 const DEVICE_ADMIN = { device: { id: "owner", name: "Desktop owner", role: "admin", lastSeenAt: now - 60_000 } };
 const DEVICES = {
   devices: [
@@ -1125,6 +1185,31 @@ export const RECIPES = [
       await ui.frames("chat", streamingFrames([{ type: "text", text: `The flow:\n\n\`\`\`svg\n${CAPTURE_SVG}\`\`\`\n\nAnd the next one, still arriving:\n\n\`\`\`svg\n<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">` }]));
       await ui.el("[data-testid='svg-fence-preview'] img");
       await ui.page.waitForFunction(() => document.querySelector("[data-testid='svg-fence-preview'] img")?.naturalWidth > 0);
+    }
+  },
+  // The whole reply is taller than the screen: dark shows its first half, light its end.
+  ...["dark", "light"].flatMap((theme) => [["blocks", RICH_BLOCKS, "[data-rich='stats']"], ["charts", RICH_CHARTS, "[data-testid='table-chart']"]].map(([part, text, ready]) => ({
+    id: `chat-rich-${part}-${theme}`, group: "Conversation", title: `Rich reply (${part}), ${theme}`,
+    setup: (env) => ({ hash: env.chatHash(MAIN), ...(theme === "light" ? { storage: { "omp-appearance": JSON.stringify({ background: "light" }) } } : {}) }),
+    run: async (ui) => {
+      await ui.chat(); await ui.socket("chat");
+      await ui.frames("chat", streamingFrames([{ type: "text", text: theme === "dark" ? text.split("\n\n:::cards")[0] : text }]));
+      await ui.el(ready);
+    }
+  }))),
+  {
+    id: "composer-pdf-attached", group: "Composer", title: "A PDF saved on the computer and referenced by the draft",
+    setup: (env) => ({ hash: env.chatHash(MAIN), stubs: [{ method: "POST", path: "/api/attachment", body: { ok: true, name: "Building report.pdf" } }] }),
+    run: async (ui) => {
+      await ui.chat();
+      const input = await ui.page.waitForSelector("input[type=file]:not([accept])");
+      await input.evaluate((el) => {
+        const files = new DataTransfer();
+        files.items.add(new File(["%PDF-1.7"], "Building report.pdf", { type: "application/pdf" }));
+        el.files = files.files;
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      await ui.text("Building report.pdf");
     }
   },
   {

@@ -449,5 +449,40 @@ fn collapse_ws(s: &str) -> String {
     out
 }
 
+/// Drop the markers of rich blocks (`:::stats`, `:::warning Title`, `:::`,
+/// `> [!NOTE]`) for surfaces that show one plain line. Titles and content stay. Run
+/// it before whitespace is collapsed: a marker is only a marker on its own line.
+pub fn without_block_markers(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(":::") && !text.contains("[!") {
+        return text.into();
+    }
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        if let Some((_, title)) = line
+            .trim_start()
+            .strip_prefix('>')
+            .and_then(|quote| quote.trim_start().strip_prefix("[!"))
+            .and_then(|callout| callout.split_once(']'))
+        {
+            out.push_str(title.trim());
+            out.push('\n');
+            continue;
+        }
+        let marker = line.trim_start().trim_start_matches("- ");
+        let rest = marker.trim_start_matches(':');
+        if marker.len() - rest.len() < 3 {
+            out.push_str(line);
+        } else {
+            let rest = rest.trim_start();
+            let name = rest
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+                .unwrap_or(rest.len());
+            out.push_str(rest[name..].trim());
+        }
+        out.push('\n');
+    }
+    out.into()
+}
+
 #[cfg(test)]
 mod tests;

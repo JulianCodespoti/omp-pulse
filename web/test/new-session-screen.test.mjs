@@ -738,7 +738,7 @@ test('the draft plus opens without creating a chat and opens separate image and 
  await s.act(async () => s.q('[data-testid="composer-plus-btn"]').click());
  const menu = s.q('[data-testid="composer-plus-sheet"]');
  assert.deepEqual(Array.from(menu.querySelectorAll('[role="menuitem"]'), row => row.textContent), [
-  'Add image', 'Take photo', 'Device context', 'History', 'Insert skill', 'Commands',
+  'Add image', 'Take photo', 'Add file', 'Device context', 'History', 'Insert skill', 'Commands',
  ]);
  assert.deepEqual(s.routes(), []);
  await s.act(async () => s.f.back());

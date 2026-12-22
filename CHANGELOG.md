@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Replies can draw callouts, before-and-after figures, checklists, cards, tabs and folded details. Agents in Pulse-hosted chats are told the phone can show them; GitHub `> [!WARNING]` callouts draw too.
+- A table of figures also shows as a chart. It opens first when the chart holds everything in the table; otherwise tap **Chart**. Copy still copies the table.
+- **+ → Add file** attaches PDFs up to 32 MB, and text files. A PDF is saved with the conversation on the computer, where the agent opens it.
 - **+ → Device context** previews a one-time snapshot of local time, time zone, platform, battery (where supported) or location for a message. Location starts off and supports rounded or precise coordinates.
 - A chat that is looping shows **Loop** under its header with the repeats or time left. Tap it to pause or end the loop. Needs omp 19.8.7.
 - `/plan fix the login bug` turns plan mode on and sends the task. `/goal pause`, `resume`, `drop`, `show` and `budget` act on the current goal instead of naming a new one.
@@ -30,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `/pause`, `/schedule`, `/status` and other commands that only work in omp's terminal no longer go to the agent as a message. Pulse says so and keeps your draft.
 - Rewinding or forking a very large chat could use several gigabytes of memory and take the whole service down. It now needs a few megabytes.
 - iPhone notifications: Apple refused every one because of the contact address Pulse sent. A refused push also logs the service's reason.
 - A moment without connection no longer ends the wait for a chat to open on the laptop.
