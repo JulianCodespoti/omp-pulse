@@ -234,10 +234,15 @@ function keyDirection(event: KeyboardEvent): "up" | "down" | null {
   }
 }
 
-/** Where a block belongs once the screen has another shape: as much of it above the reading line as there was. */
+/**
+ * Where a block belongs once the screen has another shape: as much of it above the reading line as there was. One that is not at
+ * the line, for want of anything there, is as far from it as part of the screen: a message with room under it was cut off.
+ */
 function reshaped(offset: number, was: number, tall: number, from: number, to: number): number {
+  const line = to * READING_LINE;
   const into = from * READING_LINE - offset;
-  return to * READING_LINE - (into > 0 && was > 0 ? (into * tall) / was : into);
+  if (into < 0) return line - (into * to) / from;
+  return into <= was ? line - (into * tall) / Math.max(1, was) : line - tall - ((into - was) * to) / from;
 }
 
 /** How much of a fold being opened the composer would cover, as far as the tapped row can rise to show it. */

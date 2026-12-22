@@ -316,6 +316,20 @@ test('turning the phone keeps the reader as far down the paragraph as they were'
   assert.equal(f.at('e3.0'), -80);
 });
 
+test('turning the phone does not cut off a short message with room under it', async t => {
+  const f = await open(t, { rows: [...rows(0, 9), { id: 'e9', parts: [80] }] });
+  await f.act(async () => { void f.viewport().hold(f.block('e9.0'), 40, { room: true }) });
+  await f.layout.frames(60);
+  assert.equal(f.at('e9.0'), 40);
+  // Their finger has been on it: it is not held where it was put any more.
+  await f.touch('touchstart', 300);
+  await f.touch('touchend');
+  await f.layout.frame();
+  f.block('e9.0').dataset.h = 60;
+  await f.layout.resize({ view: 300, width: 700 });
+  assert.equal(f.at('e9.0'), 0, 'its end was 120 px above a reading line at 240, and is 60 px above one at 120');
+});
+
 // ---- The finger ------------------------------------------------------------
 
 test('nothing moves under a finger: not the end, not the keyboard, not a jump', async t => {
