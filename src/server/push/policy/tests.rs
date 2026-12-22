@@ -2,6 +2,8 @@ use super::*;
 use crate::authority::session_state::SourceKind;
 use crate::server::push::KIND_NEEDS_INPUT;
 
+mod any_order;
+
 const CHAT: &str = "/sessions/chat.jsonl";
 const NOTHING: [&str; 0] = [];
 

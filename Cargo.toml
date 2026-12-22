@@ -64,6 +64,8 @@ tokio = { version = "1.53.1", features = ["full", "test-util"] }
 # The saved-image tests run a real local HTTPS upstream. rustls is already in
 # the tree through ureq (same version, ring provider); this adds no package.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+# The alert policy is held to its promise in random orders of events.
+proptest = { version = "1", default-features = false, features = ["std"] }
 
 # build.rs parses the shared protocol-version.json. serde_json is already a
 # runtime dependency, so this adds no new package to the tree.
