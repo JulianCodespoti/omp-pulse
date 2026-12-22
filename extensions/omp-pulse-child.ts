@@ -10,14 +10,21 @@ import { refreshModels, refreshProviderModels, type ModelRegistryRefresh } from 
 /**
  * Phone-only TUI parity for omp children the omp-pulse daemon drives.
  *
- * omp's RPC protocol has no in-place tree navigation, no entry labels and no
- * `!!` (bash kept out of the model's context). Its plan mode (omp 19.8.3)
- * offers only approve or refine, keeps the session's model and does not survive
- * a respawn, so the phone's fuller plan review stays here. The TUI does all
- * four through internals it owns. This file is passed with `-e` ONLY to the
- * daemon's own `--mode rpc-ui` children (src/omp/child.rs), never to the user's
- * terminal omp, and exposes each capability as a slash command the daemon
- * sends as an RPC `prompt`:
+ * omp's RPC protocol covers part of each job below, but not what the phone
+ * needs from it (checked against omp 19.8.9):
+ * - tree moves (`navigate_tree`, 18.13.2) refuse a question that would be asked
+ *   again, and leave nothing in the file for a respawned child to continue from
+ *   (see GOTO_MARKER);
+ * - labels (`set_label`, 18.13.2) are complete: that command is a drop-in for
+ *   `/pulse-label`;
+ * - `bash` keeps output out of the model's context (`excludeFromContext`,
+ *   18.18.1), but does not stream it or run the user's own shell;
+ * - plan mode (19.8.3) offers only approve or refine, keeps the session's model
+ *   and does not survive a respawn.
+ *
+ * This file is passed with `-e` ONLY to the daemon's own `--mode rpc-ui`
+ * children (src/omp/child.rs), never to the user's terminal omp, and exposes
+ * each capability as a slash command the daemon sends as an RPC `prompt`:
  *
  *   /pulse-plan  <reqId> {"enabled":bool}
  *   /pulse-goto  <reqId> {"entryId":string}
@@ -33,7 +40,7 @@ import { refreshModels, refreshProviderModels, type ModelRegistryRefresh } from 
  * as `setStatus` frames keyed `omp-pulse-out:<stream>` (RPC `bash` has no
  * output stream); the daemon re-sends those as `bash_output` events.
  *
- * What is official and what is not (omp 18.8.6):
+ * What is official and what is not:
  * - official: `ctx.navigateTree`, `ctx.sessionManager` (the live
  *   SessionManager: appendLabelChange/appendModeChange/appendCustomEntry),
  *   `ctx.ui.select`, session lifecycle events.
@@ -43,6 +50,7 @@ import { refreshModels, refreshProviderModels, type ModelRegistryRefresh } from 
  *   same singleton omp registers every session in. Every access is
  *   feature-detected; a missing method fails that one command with a
  *   sentence the phone shows, never a crash of the agent.
+ *   extensions/README.md lists every such surface and what checks it.
  */
 
 const REPLY_KEY_PREFIX = "omp-pulse:";

@@ -1,19 +1,87 @@
 # Keep the ordinary gate independent of published omp binaries and network model accounts.
 name: Upstream omp compatibility
 
+# omp publishes about nine releases a week. The weekly run alone let a break sit
+# for 23 days, so every day asks for the newest release and tests it if it is new.
 on:
   schedule:
     - cron: '23 5 * * 1'
+    - cron: '23 5 * * 0,2-6'
   workflow_dispatch:
+    inputs:
+      versions:
+        description: omp versions to test, such as "19.3.0 latest" (blank for the weekly set)
+        type: string
 
 permissions:
   contents: read
 
+# Two runs would each open an issue for the same break.
+concurrency:
+  group: omp-compat
+  cancel-in-progress: false
+
 jobs:
-  phone-and-desktop:
-    name: Ask and desktop link (Linux x64)
+  release:
+    name: Is there an omp release to test?
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 5
+    outputs:
+      versions: ${{ steps.choose.outputs.versions }}
+      latest: ${{ steps.latest.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api repos/can1357/oh-my-pi/releases/latest --jq .tag_name)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+      # The cache holds one empty file per release already tested. If GitHub drops
+      # one, that release is tested once more.
+      - id: tested
+        uses: actions/cache/restore@v6
+        with:
+          path: tested-omp-release
+          key: tested-omp-${{ steps.latest.outputs.tag }}
+          lookup-only: true
+      - id: choose
+        env:
+          ASKED: ${{ inputs.versions }}
+          DAILY: ${{ github.event.schedule == '23 5 * * 0,2-6' }}
+          LATEST: ${{ steps.latest.outputs.tag }}
+          TESTED: ${{ steps.tested.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          pinned=$(jq -er '.abis["arm64-v8a"].omp.version' mobile/android/app/src/main/assets/runtime/runtime.json)
+          if [[ -n $ASKED ]]; then
+            versions=$ASKED
+          elif [[ $DAILY != true ]]; then
+            # One known release for each way omp asks a question, even as Android and latest move.
+            versions="18.10.4 19.0.0 19.1.0 $pinned latest"
+          elif [[ $TESTED == true ]]; then
+            versions=
+          else
+            versions=latest
+          fi
+          chosen=()
+          for version in $versions; do
+            [[ $version == latest ]] && version=$LATEST
+            [[ $version =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not an omp version: $version"; exit 1; }
+            chosen+=("v${version#v}")
+          done
+          versions=$(printf '%s\n' "${chosen[@]}" | sort -uV | xargs)
+          echo "versions=$versions" >>"$GITHUB_OUTPUT"
+          echo "Testing: ${versions:-nothing, $LATEST has been tested}" >>"$GITHUB_STEP_SUMMARY"
+
+  phone-and-desktop:
+    name: Phone, worker and desktop link (Linux x64)
+    needs: release
+    if: needs.release.outputs.versions != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -31,44 +99,91 @@ jobs:
       - name: Download and verify published omp binaries
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSIONS: ${{ needs.release.outputs.versions }}
         run: |
           set -euo pipefail
           repo=can1357/oh-my-pi
-          pinned=$(jq -er '.abis["arm64-v8a"].omp.version' mobile/android/app/src/main/assets/runtime/runtime.json)
-          # Keep one known release for each wire even as Android and latest move.
-          for version in tags/v18.10.4 tags/v19.0.0 tags/v19.1.0 "tags/$pinned" latest; do
-            metadata=$(gh api "repos/$repo/releases/$version")
-            tag=$(jq -er .tag_name <<<"$metadata")
-            [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          for tag in $VERSIONS; do
             dir="$RUNNER_TEMP/omp-releases/$tag"
-            if [[ -x "$dir/omp" ]]; then continue; fi
-            digest=$(jq -er '.assets[] | select(.name == "omp-linux-x64") | .digest | select(test("^sha256:[a-f0-9]{64}$")) | ltrimstr("sha256:")' <<<"$metadata")
+            digest=$(gh api "repos/$repo/releases/tags/$tag" |
+              jq -er '.assets[] | select(.name == "omp-linux-x64") | .digest | select(test("^sha256:[a-f0-9]{64}$")) | ltrimstr("sha256:")')
             mkdir -p "$dir"
             gh release download "$tag" --repo "$repo" --pattern omp-linux-x64 --output "$dir/omp"
             echo "$digest  $dir/omp" | sha256sum -c -
             chmod +x "$dir/omp"
           done
-      - name: Check ask replay, modes across a respawn and desktop-link controls
+      - name: Check asks, modes, desktop controls and every private omp surface
+        id: suites
+        env:
+          VERSIONS: ${{ needs.release.outputs.versions }}
         run: |
           set -euo pipefail
           OMP_PULSE_CHROMIUM=$(command -v google-chrome)
           export OMP_PULSE_CHROMIUM
+          export OMP_PULSE_SURFACE_REPORT="$RUNNER_TEMP/broken-surfaces.jsonl"
+          touch "$OMP_PULSE_SURFACE_REPORT"
           result=0
-          for binary in "$RUNNER_TEMP"/omp-releases/*/omp; do
-            dir=${binary%/omp}
-            case "${dir##*/}" in
+          for tag in $VERSIONS; do
+            case "$tag" in
               v18.10.4) wire=questions ;;
               v19.0.0) wire=fields ;;
               v19.1.0) wire=form ;;
               *) wire= ;;
             esac
-            "$binary" --version
-            OMP_BIN="$binary" OMP_PULSE_TEST_ASK_WIRE="$wire" \
-              e2e/run.sh e2e/browser/verify-ask-compat.mjs e2e/omp/verify-desktop-control.py \
-              e2e/omp/verify-modes.py || result=1
+            echo "== omp $tag"
+            for suite in e2e/omp/verify-private-surfaces.py e2e/browser/verify-ask-compat.mjs \
+              e2e/omp/verify-desktop-control.py e2e/omp/verify-modes.py; do
+              reported=$(wc -l <"$OMP_PULSE_SURFACE_REPORT")
+              OMP_BIN="$RUNNER_TEMP/omp-releases/$tag/omp" OMP_PULSE_TEST_ASK_WIRE="$wire" e2e/run.sh "$suite" && continue
+              result=1
+              # The surfaces suite reports each break itself, unless it died before it could.
+              [[ $(wc -l <"$OMP_PULSE_SURFACE_REPORT") -gt $reported ]] && continue
+              jq -nc --arg omp "${tag#v}" --arg suite "$suite" \
+                '{omp: $omp, surface: $suite, loses: "whatever this suite checks; its output is in the run", detail: "the suite failed"}' \
+                >>"$OMP_PULSE_SURFACE_REPORT"
+            done
           done
+          echo finished=true >>"$GITHUB_OUTPUT"
           # New settings are upkeep, not breakage: say so without failing.
-          newest=$(printf '%s\n' "$RUNNER_TEMP"/omp-releases/*/omp | sort -V | tail -1)
-          node scripts/omp/settings-catalog.mjs --check --omp "$newest" ||
+          node scripts/omp/settings-catalog.mjs --check --omp "$RUNNER_TEMP/omp-releases/${VERSIONS##* }/omp" ||
             echo "::warning::The omp settings catalogue is behind; run scripts/omp/settings-catalog.mjs --write"
           exit "$result"
+      - uses: actions/upload-artifact@v7
+        if: always() && steps.suites.outputs.finished == 'true'
+        with:
+          name: broken-surfaces
+          path: ${{ runner.temp }}/broken-surfaces.jsonl
+      # A failing release counts as tested: its issue is open. A run that stopped
+      # early does not, so the next day tries again.
+      - id: mark
+        if: always() && steps.suites.outputs.finished == 'true' && contains(format(' {0} ', needs.release.outputs.versions), format(' {0} ', needs.release.outputs.latest))
+        run: touch tested-omp-release
+      - if: always() && steps.mark.outcome == 'success'
+        uses: actions/cache/save@v6
+        with:
+          path: tested-omp-release
+          key: tested-omp-${{ needs.release.outputs.latest }}
+
+  report:
+    name: Open or update the issue
+    needs: [release, phone-and-desktop]
+    # A manual run on a branch tests that branch, not what users have.
+    if: failure() && needs.phone-and-desktop.result == 'failure' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v7
+      # Absent when the run stopped before the suites finished; the issue then says so.
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: broken-surfaces
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          VERSIONS: ${{ needs.release.outputs.versions }}
+        run: node scripts/omp/compat-issue.mjs broken-surfaces.jsonl

@@ -3007,10 +3007,11 @@ const DIALOG_OPTIONS_INDEX = {
   editor: 2,
   askDialog: 1,
   formDialog: 1,
+  declinableFormDialog: 1,
   approve: 1,
 } as const;
 type DialogMethod = keyof typeof DIALOG_OPTIONS_INDEX;
-const DIALOG_METHODS: readonly DialogMethod[] = ["select", "confirm", "input", "editor", "askDialog", "formDialog", "approve"];
+const DIALOG_METHODS: readonly DialogMethod[] = ["select", "confirm", "input", "editor", "askDialog", "formDialog", "declinableFormDialog", "approve"];
 type DialogFunction = (...args: unknown[]) => unknown;
 type DialogUI = Partial<Record<DialogMethod, DialogFunction>>;
 /** A dialog larger than this stays terminal-only rather than ride every hello. */
@@ -3182,6 +3183,15 @@ function approvePlan(prompt: unknown): DialogPlan | undefined {
   };
 }
 
+/**
+ * omp before 18.11.3 takes only `true` from `approve` and denies on anything
+ * else, so allowing a tool on the phone refused it.
+ */
+function approvalForHost(state: BridgeState, answer: unknown): unknown {
+  const [major = 0, minor = 0, patch = 0] = (ownerHost(state)?.VERSION ?? "").split(".").map(Number);
+  return major === 18 && (minor < 11 || (minor === 11 && patch < 3)) ? answer !== "deny" : answer;
+}
+
 function planDialog(method: DialogMethod, args: unknown[]): DialogPlan | undefined {
   const title = args[0];
   switch (method) {
@@ -3217,6 +3227,9 @@ function planDialog(method: DialogMethod, args: unknown[]): DialogPlan | undefin
     case "askDialog":
       return askPlan(title);
     case "formDialog":
+    // An MCP server's questions (omp 19.4.1+) come through here and not
+    // `formDialog`, so a phone never saw them and the server waited.
+    case "declinableFormDialog":
       // omp 18.18.6+ raises `ask` as an HTML form. The daemon reads the form
       // and turns a phone's answers into its field values.
       if (typeof title !== "string" || title.length === 0) return undefined;
@@ -3226,7 +3239,8 @@ function planDialog(method: DialogMethod, args: unknown[]): DialogPlan | undefin
           if (!isRecord(response.data)) throw invalidAnswer("a form answer carries its field values");
           return { data: response.data };
         },
-        cancelled: undefined,
+        // Dismissing on the phone is not an answer, so never omp's "decline".
+        cancelled: method === "declinableFormDialog" ? "cancel" : undefined,
       };
     case "approve":
       return approvePlan(title);
@@ -3425,7 +3439,7 @@ function raceDialog(
     settle: (response) => {
       const value = response.cancelled === true ? plan.cancelled : plan.answered(response);
       withdrawDialog(state, dialog);
-      phone.resolve(value);
+      phone.resolve(method === "approve" ? approvalForHost(state, value) : value);
     },
   };
   state.dialogs.set(frame.id, dialog);
