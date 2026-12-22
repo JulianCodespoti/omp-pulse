@@ -218,6 +218,8 @@ class Replay {
   /** Leave it alone, on a good connection and on the screen, until nothing moves. */
   async settle(quiet = 4000) {
     this.#visibility("visible");
+    // A message omp has in hand starts its turn at once: only the steps of a schedule can hold it up there.
+    if (!this.omp.running && !this.omp.idle) this.omp.step(0.5);
     this.omp.flush();
     let still = 0;
     for (let waited = 0; still < quiet && waited < 200_000; waited += 200) {
