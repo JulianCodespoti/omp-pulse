@@ -692,7 +692,9 @@ export const ChatScreen = memo(function ChatScreen({
         // Track list reloads only for unlisted chats (opened from search/notification) so
         // heartbeats from OTHER desktop sessions never re-render the open ChatScreen.
         unlistedRefreshKey: s.sessionPath && !listedSummary ? s.sessionsUpdatedAt : null,
-        historyCursor: s.historyCursor,
+        // A saved copy shorter than the screen is shown as it is. Reading further back at once kept it hidden for
+        // 800 ms, and held up the computer's answer, which says what is new.
+        historyCursor: s.isSavedCopy ? null : s.historyCursor,
         loadingEarlier: s.loadingEarlier,
         evictedBottomAfter: s.evictedBottomAfter,
         bottomDropped: s.evictedBottom > 0,

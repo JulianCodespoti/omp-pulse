@@ -292,10 +292,11 @@ export class Phone {
     const state = this.store.getState(), connected = state.connection === "open";
     if (connected && !this.#connected) this.#earlierFailed = this.#laterFailed = false;
     this.#connected = connected;
-    if (state.messages.length === 0 && state.historyCursor === null) return;
+    const historyCursor = state.isSavedCopy ? null : state.historyCursor;
+    if (state.messages.length === 0 && historyCursor === null) return;
     const layout = this.#layout(), top = this.#scroll(layout), { total } = layout;
     const full = total > SCREEN + FILL_PX, bare = this.shown().messages.length === 0;
-    if (state.historyCursor !== null && !state.loadingEarlier && !this.#earlierFailed && top <= EARLIER_PX && (this.#heading !== "down" || bare)
+    if (historyCursor !== null && !state.loadingEarlier && !this.#earlierFailed && top <= EARLIER_PX && (this.#heading !== "down" || bare)
       && !(this.following && full) && (bare || this.#earlierPages < (total > SCREEN + 48 ? PAGES : FILL_PAGES))) {
       this.#earlierPages += 1;
       const visit = this.visit;

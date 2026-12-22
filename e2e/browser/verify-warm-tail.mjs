@@ -320,7 +320,7 @@ try {
   const warmPaint = await timeToPaint(20000);
   check(
     "the cached tail paints while the page is still in flight",
-    warmPaint < 900 && tailResponses === resBefore,
+    warmPaint < 400 && tailResponses === resBefore,
     `paint=${warmPaint}ms, page already back=${tailResponses !== resBefore}`,
   );
   // Park the reader mid-list and let layout settle BEFORE the page lands, so
@@ -390,7 +390,7 @@ try {
   const probeOnPaint = await hasProbe(PROBE);
   check(
     "the stale tail paints warm too",
-    stalePaint < 900 && staleRows === 3 && probeOnPaint,
+    stalePaint < 400 && staleRows === 3 && probeOnPaint,
     `paint=${stalePaint}ms with ${staleRows} rows, probe=${probeOnPaint}`,
   );
   for (let i = 0; i < 300 && tailResponses === resBeforeStale; i++) await sleep(50);

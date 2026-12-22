@@ -2035,7 +2035,7 @@ export class OmpSessionController {
     const state = this.store.getState();
     if (cached.contextBoundary !== undefined) state.setContextBoundary(cached.contextBoundary);
     state.apply({ type: "page", page });
-    state.setOpening(false);
+    state.setOpening(false, true);
     track("open.copy", { ms: Math.round(performance.now() - opening.startedAt), held: cached.messages.length, savedMs: Date.now() - cached.savedAt });
     opening.painted = true;
   }

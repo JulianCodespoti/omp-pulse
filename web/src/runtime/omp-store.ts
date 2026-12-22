@@ -240,6 +240,8 @@ export interface OmpSessionState {
   /** Sends whose answer was lost and that the computer, asked by id, says it never had. */
   neverArrived: ReadonlySet<string>;
   isOpening: boolean;
+  /** What is shown is the copy saved on this phone, and the computer has not answered for the chat yet. */
+  isSavedCopy: boolean;
   error: string | null;
   /** Bumped on every `beginSession` so reopening the same session over All Chats resets per-open UI state. */
   openGeneration: number;
@@ -325,7 +327,7 @@ export interface OmpSessionActions {
   setSendMode(mode: SendMode): void;
   patchActivity(path: string, now: OmpActivity | null, ingressSequence?: number): void;
   beginSession(path: string): void;
-  setOpening(isOpening: boolean): void;
+  setOpening(isOpening: boolean, isSavedCopy?: boolean): void;
   /** The only way anything reaches the transcript. */
   apply(change: TranscriptChange): void;
   setAgentWorking(working: boolean, ingressSequence?: number): void;
@@ -650,6 +652,7 @@ const EMPTY_SESSION: SessionScopedState = {
   queuedMessages: NO_QUEUED_MESSAGES,
   neverArrived: new Set(),
   isOpening: false,
+  isSavedCopy: false,
   error: null,
   loadingEarlier: false,
   offline: false,
@@ -896,7 +899,7 @@ export function createOmpStore(): OmpStoreApi {
       // chat reopened mid-turn read as idle, without Stop, until something did.
       agentWorking: selectSessionAuthority(state, sessionPath)?.turn === "running",
     })),
-    setOpening: (isOpening) => set({ isOpening }),
+    setOpening: (isOpening, isSavedCopy = false) => set({ isOpening, isSavedCopy }),
     apply: (change) => set((state) => {
       const transcript = applyChange(state.transcript, change);
       return transcript === state.transcript ? state : shownOf(transcript);
