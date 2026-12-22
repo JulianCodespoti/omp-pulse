@@ -509,9 +509,11 @@ function takeMessage(held: TranscriptRecord, { text, startKey, at, unconfirmed, 
   const next = finishLive(held);
   const mine = sentAs(next.waiting, text, at, { unconfirmed, command: held.asked ? undefined : command });
   if (mine < 0) return next.asked ? next : { ...next, asked: true };
+  const row = next.waiting[mine]!;
   return {
     ...next, asked: true, waiting: next.waiting.toSpliced(mine, 1),
-    unsaved: [...next.unsaved, startKey ? { ...next.waiting[mine]!, startKey } : next.waiting[mine]!],
+    // Dated when omp took it, as its line will be. By when it was sent, one that waited long seemed older than every row held, and went.
+    unsaved: [...next.unsaved, { ...row, ...(startKey ? { startKey } : {}), ...(at !== undefined ? { createdAt: new Date(at) } : {}) }],
   };
 }
 

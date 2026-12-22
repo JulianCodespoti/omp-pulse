@@ -591,3 +591,13 @@ for (const [who, view, rowsHeld] of [
     await f.controller.closeGap(newest);
     assert.deepEqual(ids(f.store), rowsHeld);
   });
+
+test("a message that waited long for its turn stays when the newest page comes without its line yet", () => {
+  const { store, controller } = fixture({ cap: 60 });
+  store.getState().apply({ type: "sent", message: sent("a", "Wait"), waits: true });
+  const now = 1_700_000_000_000;
+  controller.hearMessage({ role: "user", timestamp: now, content: [{ type: "text", text: "Wait" }] }, false);
+  const page = { entries: [{ ...entry(48), timestamp: now - 9_000 }, { ...entry(49), timestamp: now - 5_000 }], nextBefore: 480, endOffset: 500 };
+  controller.takeTail(page, true);
+  assert.deepEqual(store.getState().messages.map((message) => message.id), ["u48", "u49", "local:a"]);
+});

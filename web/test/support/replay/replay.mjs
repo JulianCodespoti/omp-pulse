@@ -295,7 +295,7 @@ class Replay {
       this.#kept(before, seen, rows, state, during);
     phone.paint();
     this.before = {
-      visit: phone.visit, isLeaving: phone.isLeaving, top: state.historyCursor, last: state.transcript.lines.findLast((line) => line.id)?.id ?? "", seen, list: list(rows),
+      visit: phone.visit, isLeaving: phone.isLeaving, top: state.historyCursor, last: state.transcript.lines.findLast((line) => /^e\d/.test(line.id))?.id ?? "", seen, list: list(rows),
       rows: new Map(rows.flatMap(({ row }) => (row ? [[row.uid, row]] : []))),
       visible: phone.visible(),
     };
