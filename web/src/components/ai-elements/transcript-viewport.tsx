@@ -738,8 +738,9 @@ class ViewportEngine {
     if (this.following) {
       if (this.travelling) return bottom;
       if (this.resting) return still;
-      // Blank room fills before the view moves on. Closing it would pull the conversation down.
-      return this.left < -1 ? Math.max(bottom, still) : bottom;
+      // Blank room fills before the view moves on. Closing it would pull the conversation down. What a short chat leaves of the
+      // screen is none: kept free while older rows came in above, it passed for text, and the chat was shown half empty.
+      return this.left < -1 && this.top > 0 ? Math.max(bottom, still) : bottom;
     }
     // With nothing left of what was on the screen, not even a finger holds the view past the end.
     if (!anchor || (asked && !asked.room)) return Math.min(rest, Math.max(anchor ? still : 0, bottom));

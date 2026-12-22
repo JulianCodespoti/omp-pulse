@@ -635,6 +635,17 @@ test('a reader who has scrolled on is not taken back to their place', async t =>
   assert.equal(again.at('e3.1'), before);
 });
 
+test('a chat shorter than the screen fills from the top while older rows arrive, and is not taken for a full one', async t => {
+  const f = await open(t, { rows: [{ id: 'e9', parts: [200] }] });
+  assert.ok(f.layout.left < 0);
+  for (const id of ['e8', 'e7']) {
+    await f.change(state => ({ rows: [{ id, parts: [60] }, ...state.rows] }));
+    await f.layout.frame();
+    assert.equal(f.layout.top, 0);
+    assert.equal(f.scroller.scrollHeight, f.scroller.clientHeight, 'nothing to scroll: the opening curtain goes by it');
+  }
+});
+
 test('the recording tells a correction nobody saw from text that was painted out of place', async t => {
   const f = await open(t, { recording: true });
   const seen = () => [...f.w.fixture.takeRows().rows].filter(row => row.k === 'scroll.fix' || row.k === 'scroll.seen').map(row => `${row.k} ${row.px}`);
