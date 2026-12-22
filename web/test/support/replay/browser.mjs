@@ -248,8 +248,10 @@ async function bundle() {
       resolveId: (id) => (id === "replay" ? "\0replay" : null),
       load: (id) => (id === "\0replay" ? `
         export { OmpSessionController } from ${src("runtime/omp-session-controller.ts")};
-        export { createOmpStore } from ${src("runtime/omp-store.ts")};
+        export { createOmpStore, selectSessionTurn } from ${src("runtime/omp-store.ts")};
         export { projectPendingIntents } from ${src("runtime/browser-pending-presentation.ts")};
+        export { pendingIntentActions } from ${src("runtime/browser-pending-actions.ts")};
+        export { writtenAt } from ${src("runtime/transcript-record.ts")};
         export { filterAbandoned } from ${src("runtime/branch-view.ts")};
         export { entriesToTranscript, slotOf } from ${src("domain/messages.ts")};
         export { buildTimeline } from ${src("domain/timeline.ts")};
@@ -288,5 +290,11 @@ export async function freshPhone(seed) {
   document.visibilityState = "visible";
   // One length for every name: they are part of what is weighed on its way to the phone.
   const name = String(++session).padStart(8, "0");
-  return { app, token: `token-${name}`, path: `/sessions/replay-${name}.jsonl` };
+  return {
+    app, token: `token-${name}`, path: `/sessions/replay-${name}.jsonl`,
+    /** The chats saved on the device, as the release before this one left them: without a word on where their rows stand. */
+    age: () => {
+      for (const database of databases.values()) for (const { place, ...record } of database.rows("history")) if (place) database.inject(record, "history");
+    },
+  };
 }

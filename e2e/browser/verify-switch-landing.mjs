@@ -3,7 +3,7 @@
 // instead recover the entry and the selection, even if the file grew and
 // Chromium went offline in the background. No model calls or live profiles.
 
-import { appendFileSync, mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 
 import { openPairedPage } from "../lib/browser-pairing.mjs";
@@ -219,6 +219,15 @@ try {
   const draft = "Preserve this unfinished thought";
   await page.type(input, draft);
   await page.$eval(input, field => { field.setSelectionRange(2, 8, "backward"); field.blur(); });
+  // Typing starts omp for this chat. Its first lines follow the reply that was the last one when it read the
+  // file. Written after the row this test adds, they left that on a branch the chat rightly does not show.
+  const inFile = () => readFileSync(`${SESSIONS}/${DIR}/${alpha}`, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
+  let started = false;
+  for (let i = 0; i < 300 && !started; i++) {
+    started = inFile().some((entry) => entry.customType === "session_activation");
+    if (!started) await sleep(100);
+  }
+  check("omp has started for the chat with the draft", started);
   // One page of collapsed tools can be shorter than one screen. A reader
   // keeps scrolling as pages arrive, not just setting scrollTop to zero once.
   await page.mouse.move(170, 350);
@@ -263,7 +272,7 @@ try {
   await page.setOfflineMode(true);
   await page.waitForFunction(() => document.hidden && !navigator.onLine, { polling: 50 });
   appendFileSync(`${SESSIONS}/${DIR}/${alpha}`, JSON.stringify({
-    id: "alpha-arrival", parentId: "019ff400-0000-7000-0000-0000000000e1-a-060", type: "message", timestamp: shiftTs("2026-08-20T12:00:02.000Z"),
+    id: "alpha-arrival", parentId: inFile().at(-1).id, type: "message", timestamp: shiftTs("2026-08-20T12:00:02.000Z"),
     message: { role: "assistant", content: [{ type: "text", text: "Arrived while away" }] },
   }) + "\n");
   await page.setOfflineMode(false);

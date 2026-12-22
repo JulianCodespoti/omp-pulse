@@ -189,7 +189,7 @@ function edit(old, next) {
 // ---- the daemon itself --------------------------------------------------------------
 
 /** A chat no agent has been heard in. */
-const IDLE = { daemonInstanceId: "daemon", revision: 0, bindingEpoch: 0, owner: { kind: "none" }, turn: "idle", confidence: "confirmed", connection: "connected", activity: null, capabilities: { read: true, send: true } };
+const IDLE = { revision: 0, bindingEpoch: 0, owner: { kind: "none" }, turn: "idle", confidence: "confirmed", connection: "connected", activity: null, capabilities: { read: true, send: true } };
 
 export class SimDaemon {
   /** Events omp sent that the router has not reached. File changes race them. */
@@ -206,6 +206,12 @@ export class SimDaemon {
   #sentTo = new Map();
   #cap;
   #owner;
+  /** Null once the process that had the chat is gone, until the next one is started. */
+  #pid = 7;
+  #pids = 7;
+  #instance = "daemon-1";
+  /** Whether a run has begun that has not ended (src/omp/child/monitor.rs). */
+  #running = false;
   #binding = 1;
   #revision = 1;
   #turn = "idle";
@@ -231,6 +237,14 @@ export class SimDaemon {
 
   /** The desktop link (extensions/omp-pulse-control.ts): with nobody looking, tokens become marks. */
   #hear(event) {
+    // Only an omp the daemon started tells how each prompt ended. That of one taken back, or told of when the next
+    // run has begun, is about that prompt alone.
+    if (event.type === "prompt_result") {
+      if (this.#owner === "child") this.inbox.push(this.#running ? { ...event, type: "prompt_settled" } : event);
+      return;
+    }
+    if (event.type === "agent_start") this.#running = true;
+    else if (event.type === "agent_end") this.#running = false;
     if (this.#owner === "bridge" && event.type === "message_update" && !this.#watching) {
       const kind = event.assistantMessageEvent?.type;
       if (!kind || kind === this.#marked) return;
@@ -263,11 +277,11 @@ export class SimDaemon {
   }
   authority(path = this.#here) {
     return path === this.#here ? {
-      daemonInstanceId: "daemon", revision: this.#revision, bindingEpoch: this.#binding,
-      owner: { kind: this.#owner, pid: 7 }, turn: this.#turn, confidence: "confirmed", connection: "connected",
+      daemonInstanceId: this.#instance, revision: this.#revision, bindingEpoch: this.#binding,
+      owner: this.#pid === null ? { kind: "none" } : { kind: this.#owner, pid: this.#pid }, turn: this.#turn, confidence: "confirmed", connection: "connected",
       observedAt: clock.now, activity: this.#activity,
       capabilities: { read: true, stream: true, control: true, send: true, stop: true, queue: true, interrupt: true },
-    } : path === this.#path || !this.#left ? { ...IDLE, observedAt: clock.now } : this.#left;
+    } : path === this.#path || !this.#left ? { ...IDLE, daemonInstanceId: this.#instance, observedAt: clock.now } : this.#left;
   }
   #turnFields(path = this.#here) {
     const activity = path === this.#here ? this.#activity : null;
@@ -285,6 +299,12 @@ export class SimDaemon {
   }
   #route(event) {
     if (event.type === "session_follow") return this.#follow(event.from);
+    if (event.type === "exited") return this.#exited();
+    if (this.#pid === null) {
+      this.#pid = this.#pids += 1;
+      this.#binding += 1;
+      this.#revision += 1;
+    }
     this.#sequence += 1;
     this.#observe(event);
     this.#record(event);
@@ -329,7 +349,7 @@ export class SimDaemon {
     if (event.type === "agent_start") {
       this.#turn = "running";
       this.#activity = { source: this.#owner, kind: "thinking", observedAt: at, since: at, turnStartedAt: at, tools: 0, stale: false };
-    } else if (event.type === "agent_end" && event.isTerminal !== false) {
+    } else if (event.type === "agent_end" && event.isTerminal !== false || event.type === "prompt_result") {
       this.#turn = "idle";
       this.#activity = null;
     } else if (event.type === "tool_execution_start") phase("tool", { tool: event.toolName, since: at });
@@ -360,6 +380,45 @@ export class SimDaemon {
       if (event.type !== "tool_execution_end") tools = [...tools, event].slice(-8);
     } else message = event.type !== "message_end" && event.message.content.length > 0 ? event.message : null;
     this.#cut = message || tools.length > 0 ? { message, tools, sequence: this.#sequence, turnStart: this.#activity?.turnStartedAt } : null;
+  }
+  /** Its agent is gone, and what it was saying with it. */
+  #exited() {
+    this.#chains.clear();
+    this.#pid = null;
+    this.#binding += 1;
+    this.#revision += 1;
+    this.#turn = "idle";
+    this.#activity = this.#cut = null;
+    this.#broadcast(this.#plain({ type: "error", message: "agent process exited" }));
+    this.#broadcast(this.#plain({ type: "activity", path: this.#here, ...this.#turnFields() }));
+  }
+  /** An omp the daemon started dies. */
+  crash() {
+    if (this.#owner !== "child") return;
+    this.#omp.crash();
+    this.#running = false;
+    this.inbox.push({ type: "exited" });
+  }
+  /** The daemon itself is replaced: an omp it started goes with it, one on the desktop links again. */
+  restart() {
+    this.inbox = [];
+    if (this.#owner === "child") {
+      this.#omp.crash(true);
+      this.#running = false;
+      this.#pid = null;
+    }
+    const { live, running } = this.#omp;
+    Object.assign(this, { viewers: new Map() });
+    this.#instance = `daemon-${Number(this.#instance.slice(7)) + 1}`;
+    this.#here = this.#path;
+    this.#left = this.#cut = this.#stamped = this.#marked = this.#lastEntries = null;
+    this.#revision = this.#binding = 1;
+    this.#seq = this.#epoch = this.#sequence = 0;
+    this.#watching = false;
+    this.#chains.clear();
+    this.#tails.clear();
+    this.#turn = running ? "running" : "idle";
+    this.#activity = running ? { source: this.#owner, kind: live ? "writing" : "thinking", observedAt: clock.now, since: clock.now, turnStartedAt: clock.now, tools: 0, stale: false } : null;
   }
   #encode(event) {
     const type = event.type;
@@ -472,7 +531,7 @@ export class SimDaemon {
     return viewer;
   }
   #live(cut) {
-    return cut && { sequence: cut.sequence, daemonInstanceId: "daemon", bindingEpoch: this.#binding, message: cut.message, tools: cut.tools };
+    return cut && { sequence: cut.sequence, daemonInstanceId: this.#instance, bindingEpoch: this.#binding, message: cut.message, tools: cut.tools };
   }
   detach(socket) {
     const path = this.viewers.get(socket)?.path;
@@ -531,8 +590,13 @@ export class SimDaemon {
       return this.#receipt(body.commandId);
     }
     if (url.pathname.startsWith("/api/receipts/")) return this.#receipt(decodeURIComponent(url.pathname.slice("/api/receipts/".length)));
+    if (url.pathname === "/api/rpc" && body.command === "remove_queued_message") {
+      const prompt = body.sessionPath === this.#path ? this.#omp.withdraw(body.params.itemId) : null;
+      return { ok: true, data: { removed: prompt !== null, ...(prompt ? { text: prompt.text } : {}) } };
+    }
     if (url.pathname === "/api/rpc" && body.command === "get_state")
-      return { data: { queuedMessages: body.sessionPath === this.#path ? this.#omp.queue() : { steering: [], followUp: [] }, sessionModelPending: false, source: "live" } };
+      return { data: this.#pid === null ? { sessionModelPending: false, source: "file" }
+        : { queuedMessages: body.sessionPath === this.#path ? this.#omp.queue() : { steering: [], followUp: [] }, sessionModelPending: false, source: "live" } };
     if (url.pathname === "/api/abort") {
       this.#omp.abort();
       return { stopped: true };
@@ -540,11 +604,14 @@ export class SimDaemon {
     return {};
   }
   #receipt(commandId) {
-    const progress = this.#omp.progress(commandId), sessionPath = this.#sentTo.get(commandId);
+    let progress = this.#omp.progress(commandId);
+    const sessionPath = this.#sentTo.get(commandId);
+    // Of a prompt handed to a desktop nobody tells the daemon more than that (src/server/http/prompt.rs send_to_desktop).
+    if (progress && this.#owner === "bridge") progress = { createdAt: progress.createdAt, updatedAt: progress.createdAt, state: "forwarded" };
     // The phone asks after a prompt whose answer it lost. "Never heard of it" is what makes it send again.
     return progress && {
       ok: true,
-      receipt: { commandId, sessionPath, ...progress, updatedAt: clock.now },
+      receipt: { commandId, sessionPath, ...progress },
       receiptBinding: { version: 1, requestedSessionPath: sessionPath, canonicalSessionPath: sessionPath },
     };
   }

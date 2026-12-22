@@ -219,7 +219,9 @@ file yet, then the reply being written, then the messages omp has not taken.
   (`isSavedCopy`), and nothing further back is asked for until the computer has answered.
   `OpenReveal` would otherwise keep a copy shorter than the screen hidden while older pages
   fill it. A copy from a release that did not note where its rows stand in the file ends at
-  offset 0: it is shown, never saved again, and the first page read takes its place.
+  offset 0: it is shown, never saved again, and the first page read takes its place. A copy
+  brings the lines between its messages along (`TailPlace.markers`), such as a change of
+  model: that stretch of the file is not read again.
 - **A call's result outlives a cut.** The run is cut at the start of a page, which can fall
   between a call and its result. The first line held then keeps the results of the calls
   above it (`results`), for when their page is read again.
@@ -228,13 +230,26 @@ A message omp has not taken yet is in exactly one place
 (`projectPendingIntents` in `browser-pending-presentation.ts`): omp's own queue shows it when
 it holds it; the queue bar while a turn that answers something else runs; otherwise the
 transcript, as what the next reply answers. omp can take a command in other words than it was
-sent in. A skill's row notes how it was asked for (`typedText`). Any other words are taken for
-a waiting command's only while omp works on nothing else and the computer is known to have the
-command. After a restart the outbox is all there is until
+sent in. A skill's row notes how it was asked for (`typedText`). For any other words the time
+says it: omp makes a message as it gets the prompt, whatever the message waits for then, so a
+row made just after the computer had the command is that command's (`madeBetween`). Both times
+are the computer's. They also tell two messages with the same words apart. After a restart the
+outbox is all there is until
 the file has the message, and the bar shows it. A delivered message leaves the bar when its
 row arrives, or when its row cannot be among those held: it was sent before everything the
-chat still shows and omp's queue no longer holds it, omp is at work on it while the reader
-is too far up for the newest rows to be held, or omp went on with it in a copy of the chat.
+chat still shows and omp's queue no longer holds it, or omp is idle; omp is at work on it
+while the reader is too far up for the newest rows to be held; or omp went on with it in a
+copy of the chat.
+
+omp's queue lives in its process. A message still in it when the agent dies, or when the daemon
+that runs the agent is started again, is nowhere on the computer. The bar then shows it as
+Interrupted, with Edit and Discard, once the rows held go past the moment without it. What was
+sent in turns that a tree move left behind, or in rows let go while the reader is far up, is
+remembered for that (`left`). Nobody reports the same of an omp in a terminal that exits.
+
+Nor does anybody report that a command handed to such an omp has run when it leaves no message
+(`/note`). It waits in the bar as Queued until omp's queue is heard to be without it, for which
+the phone asks as the turn ends.
 
 One state is known to be wrong for a moment. When frames are lost in the middle of a turn,
 the news that omp took a message can be among them. The message then stands below the reply
@@ -243,7 +258,8 @@ message that is still on its way while omp answers something else looks the same
 common, so the phone does not guess.
 
 `web/test/transcript-replay.test.mjs` checks these rules over whole conversations and bad
-links; see [testing.md](../contributing/testing.md#web-unit-tests).
+links; see [testing.md](../contributing/testing.md#web-unit-tests). What it is known to find
+still is listed at the top of `web/test/support/replay/replay.mjs`, by what a reader sees.
 
 ## The session listing
 

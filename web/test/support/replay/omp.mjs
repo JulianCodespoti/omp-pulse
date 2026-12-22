@@ -50,6 +50,16 @@ export class SimOmp {
   #retrying = 0;
   /** When each prompt from the phone came, by command. */
   #taken = new Map();
+  /** How those that never got a row ended: "ran", "withdrawn" from the queue, or "lost" with the process. */
+  #ends = new Map();
+  /** Those the process had in hand as it died: when, and whether the daemon went with it. */
+  #cut = new Map();
+  /** When the last turn ended. */
+  #stopped = 0;
+  /** Calls that had come to an end, though the process died before it wrote how. */
+  lost = new Set();
+  /** Commands of the last turn whose outcome is still to be told: omp gets to it once its queue has moved on. */
+  #owed = [];
   /** The first row of the running turn. */
   #turnFrom = 0;
 
@@ -146,15 +156,18 @@ export class SimOmp {
 
   /** Take the next step. `r` in [0, 1) decides which, so a schedule is a list of numbers. */
   step(r) {
+    const { size } = this;
     this.flush();
-    const roll = prng(Math.floor(r * 2 ** 32));
+    const roll = prng(Math.floor(r * 2 ** 32)), owed = this.#owed.splice(0);
     // Nothing a model or a tool does is over in no time, and the phone tells some things apart by when they were.
     clock.freeze(300);
     if (!this.running) this.#rest(roll);
     else if (this.#phase === "ask") this.#start(roll);
     else if (this.#phase === "reply") this.#grow(roll);
     else this.#work(roll);
-    if (this.#unwritten.length === 0 && this.lines.length > 2 && roll() < 0.03) this.torn = true;
+    for (const command of owed) this.#tellOutcome(command, "completed");
+    // Only a line of this step can be half there: one that readers have seen whole stays so.
+    if (this.#unwritten.length === 0 && this.size > size && roll() < 0.05) this.torn = true;
   }
   /** Run whole steps until nothing is left to do. */
   finish(r) {
@@ -192,7 +205,11 @@ export class SimOmp {
       return this.#announceQueue();
     }
     const x = roll();
-    if (x < 0.66) return this.#begin({ text: this.#words(roll), command: null }, roll);
+    // Nobody at the computer writes in the same moment as the phone, which is how a command's message is known.
+    if (x < 0.66) {
+      clock.freeze(Math.max(0, Math.max(0, ...this.#taken.values()) + 3_000 - clock.now));
+      return this.#begin({ text: this.#words(roll), command: null }, roll);
+    }
     if (x < 0.76) return void this.#append({ type: "title_change", title: `Synthetic ${this.#made}` });
     if (x < 0.84) return void this.#append({ type: "model_change", model: `${this.#provider.provider}/${this.#provider.model}`, role: "default" });
     if (x < 0.92) {
@@ -217,12 +234,24 @@ export class SimOmp {
     if (prompt) this.#hear(prompt, roll);
   }
   #hear(prompt, roll) {
-    const id = this.#id();
-    this.#row(id, "user", { command: prompt.command, words: prompt.text });
-    const message = { role: "user", content: [{ type: "text", text: prompt.text }], timestamp: clock.now, attribution: "user" };
+    const id = this.#id(), soon = roll() < 0.3, [, name, args] = /^\/skill:(\w+) (.*)/.exec(prompt.text) ?? [];
+    this.#row(id, "user", { command: prompt.command, words: prompt.text, at: clock.now });
+    if (name) {
+      // A skill is a message of its own kind: what the skill says, with a note of how it was asked for.
+      const said = { customType: "skill-prompt", content: `Skill ${name} says a lot`, display: true, details: { name, path: "/synthetic", args, prompt: prompt.text, lineCount: 3 }, attribution: "user" };
+      this.emit({ type: "message_start", message: { role: "custom", ...said, timestamp: clock.now } });
+      this.emit({ type: "message_end", message: { role: "custom", ...said, timestamp: clock.now } });
+      return void this.#append({ type: "custom_message", ...said }, { id, soon });
+    }
+    // Dated when it was made: one that waited in the queue is older than what it now stands under.
+    const message = { role: "user", content: [{ type: "text", text: chip(prompt) }], timestamp: prompt.at ?? clock.now, attribution: "user" };
     this.emit({ type: "message_start", message });
     this.emit({ type: "message_end", message });
-    this.#append({ type: "message", message }, { id, soon: roll() < 0.3 });
+    this.#append({ type: "message", message }, { id, soon });
+  }
+  /** One per prompt, once it is over (rpc-prompt-results.ts). */
+  #tellOutcome(command, status) {
+    this.emit({ type: "prompt_result", id: `pulse-prompt:${command}`, commandId: command, agentInvoked: true, status, sessionSettled: this.idle });
   }
 
   #start() {
@@ -376,7 +405,9 @@ export class SimOmp {
     this.#retrying = 0;
     this.#calls = [];
     this.running = false;
-    this.emit({ type: "agent_end", messages: [], isTerminal: true });
+    this.#stopped = clock.now;
+    this.emit({ type: "agent_end", messages: [], isTerminal: true, yielded: true });
+    this.#owed.push(...this.rows.slice(this.#turnFrom).flatMap((row) => row.command ?? []));
     // Usage is written beside the conversation: it names the leaf, it does not become it.
     if (this.leaf) this.#append({ type: "model_usage", activeLeafId: this.leaf, usage: { input: 1, output: 1 } }, { keepLeaf: true });
     // What was steered at a turn that has just ended starts the next one.
@@ -391,6 +422,9 @@ export class SimOmp {
   /** A prompt from the phone. `delivery` only matters while the agent works. */
   take(prompt, delivery) {
     this.#taken.set(prompt.command, clock.now);
+    // An extension's own command runs beside whatever omp is at.
+    if (prompt.text.startsWith("/note")) return void this.#ends.set(prompt.command, "ran");
+    Object.assign(prompt, { at: clock.now, item: `q${this.#taken.size}` });
     if (this.idle) {
       this.flush();
       this.#begin(prompt, prng(this.#made));
@@ -402,7 +436,25 @@ export class SimOmp {
     }
   }
   queue() {
-    return { steering: this.steering.map((item) => item.text), followUp: this.followUp.map((item) => item.text), liveSteered: 0 };
+    const { steering, followUp } = this;
+    return {
+      steering: steering.map(chip), steeringIds: steering.map(({ item }) => item),
+      followUp: followUp.map(chip), followUpIds: followUp.map(({ item }) => item), liveSteered: 0,
+    };
+  }
+  /** One of them is taken back. Null when omp has taken it already. */
+  withdraw(item) {
+    const queue = [this.steering, this.followUp].find((prompts) => prompts.some((prompt) => prompt.item === item));
+    if (!queue) return null;
+    const [prompt] = queue.splice(queue.findIndex((other) => other.item === item), 1);
+    this.#ends.set(prompt.command, "withdrawn");
+    this.#announceQueue();
+    this.#tellOutcome(prompt.command, "aborted");
+    return prompt;
+  }
+  /** Why a prompt will never have a row, or null. */
+  fate(command) {
+    return this.#ends.get(command) ?? null;
   }
   #announceQueue() {
     this.emit({ type: "queue_update", ...this.queue() });
@@ -422,13 +474,40 @@ export class SimOmp {
     for (const job of this.#calls) if (job.state !== "done") this.#report(job, "Aborted", true);
     this.#stop();
   }
+  /** The process dies, of itself or with the daemon. What it had not written is gone, and so is its queue. */
+  crash(withDaemon = false) {
+    const unwritten = new Set(this.#unwritten.map((line) => line.id));
+    for (const command of this.#taken.keys()) if (this.progress(command).state !== "completed") this.#cut.set(command, { at: clock.now, withDaemon });
+    for (const row of this.rows) if (unwritten.has(row.uid) && row.command) this.#ends.set(row.command, "lost");
+    for (const row of this.rows) if (row.uid === this.#reply?.id || unwritten.has(row.uid)) row.gone = row.isCut = true;
+    for (const { message } of this.#unwritten) if (message?.role === "toolResult") this.lost.add(message.toolCallId);
+    this.leaf = this.lines.findLast(({ entry }) => entry.id && entry.type !== "model_usage")?.entry.id ?? null;
+    // Of a tree move only omp knew until it wrote on the new branch: the file still ends on the one before.
+    const branch = new Set();
+    for (let id = this.leaf; id; id = this.#byId.get(id)?.parentId) branch.add(id);
+    for (const row of this.rows) if (branch.has(row.uid)) row.gone = false;
+    for (const { command } of [...this.waiting.splice(0), ...this.steering.splice(0), ...this.followUp.splice(0)]) this.#ends.set(command, "lost");
+    this.#unwritten = this.#abandoned = [];
+    this.#calls = [];
+    this.#owed = [];
+    this.#reply = null;
+    this.#retrying = 0;
+    this.torn = this.running = false;
+    // Whoever writes next has seen it stop.
+    clock.freeze(3_000);
+  }
   /** How far a prompt has got: `ReceiptState`, as the daemon learns it from omp. Null for one that never came. */
   progress(command) {
     const createdAt = this.#taken.get(command), row = this.rows.find((other) => other.command === command);
     if (createdAt === undefined) return null;
+    // src/server/http/receipts.rs as an agent exits, src/authority/command_ledger.rs as the next daemon starts.
+    const cut = this.#cut.get(command);
+    if (cut) return { createdAt, updatedAt: cut.at, ...(cut.withDaemon ? { state: "forwarded", code: "agent_accepted_outcome_untracked" } : { state: "completed", code: "agent_interrupted", error: "Synthetic" }) };
+    const end = this.#ends.get(command);
+    if (end) return { createdAt, updatedAt: createdAt, state: "completed", ...(end === "ran" ? {} : { code: "agent_aborted", error: "Synthetic" }) };
     // `running` is only for the one its turn began with: what omp takes on the way stays `received` until the end.
-    const isOver = row && !(this.running && row.seq >= this.#turnFrom);
-    return { createdAt, state: isOver ? "completed" : row?.seq === this.#turnFrom ? "running" : "received" };
+    if (row && !(this.running && row.seq >= this.#turnFrom)) return { createdAt, updatedAt: Math.max(row.at, this.#stopped), state: "completed" };
+    return row?.seq === this.#turnFrom ? { createdAt, updatedAt: row.at, state: "running" } : { createdAt, updatedAt: createdAt, state: "received" };
   }
   /** `/tree`: go back to before one of the user's own messages. `noted` is the phone's "Go here", which writes a marker. */
   move(r, noted) {
@@ -455,6 +534,11 @@ export class SimOmp {
     this.rewrite((entry, index, count) => index < count - 6 && entry.message?.role === "toolResult"
       ? { ...entry, message: { ...entry.message, content: [{ type: "text", text: "[pruned]" }], prunedAt: 1 } } : entry);
   }
+}
+
+/** A prompt as omp's queue lists it, and as it will say it: a template stands there written out, a skill as it was typed. */
+export function chip({ text }) {
+  return text.startsWith("/review") ? `Look over${text.slice(7)} with care` : text;
 }
 
 function snapshot(message) {

@@ -5,6 +5,8 @@
 // uses, and the page loaders fire by the rules in LoadEarlier.tsx and
 // LoadLater.tsx, from heights that are invented but sized like a real chat's
 // (a folded run of a hundred steps is one short row).
+import { chip } from "./omp.mjs";
+
 const SCREEN = 720;
 const GAP = 12;
 /** transcript-viewport.tsx: the pull that leaves the end, and how near it a reader heading down is taken along again. */
@@ -28,6 +30,8 @@ export class Phone {
   sent = new Map();
   /** The chat each was sent to. */
   sentTo = new Map();
+  /** Those taken back before they left. */
+  takenBack = new Set();
   /** What was on the screen when the last gesture ended. */
   arrived = [];
   /** The reader asked for the newest messages: the window may be replaced under them. */
@@ -164,8 +168,10 @@ export class Phone {
     }
     const { waiting, asked, live: replying } = state.transcript;
     const { messages, pending } = app.projectPendingIntents(state.messages, outbox, state.sessionPath, scope, this.controller, {
-      queued: state.queuedMessages, queueHeardAt: state.queueHeardAt, clockShift: this.controller.getClockShift(), waiting,
-      busy: asked || replying !== null || state.evictedBottom > 0, hasEarlier: state.historyCursor !== null, hasLater: state.evictedBottom > 0, neverArrived: state.neverArrived,
+      queued: state.queuedMessages, queueHeardAt: state.queueHeardAt, clockShift: this.controller.getClockShift(), writtenAt: app.writtenAt(state.transcript), waiting, left: state.transcript.left,
+      isStale: state.isSavedCopy || state.transcript.adrift || state.transcript.behind,
+      busy: asked || replying !== null || state.evictedBottom > 0, isIdle: app.selectSessionTurn(state, state.sessionPath) === "idle",
+      hasEarlier: state.historyCursor !== null, hasLater: state.evictedBottom > 0, neverArrived: state.neverArrived,
       movedOn: this.#omp.original !== null && this.path === this.#origin,
     });
     const live = state.streamingMessage;
@@ -175,7 +181,7 @@ export class Phone {
   queued(command) {
     const { pending } = this.shown(), { queuedMessages } = this.store.getState();
     return pending.some((entry) => entry.commandId === command)
-      || [...queuedMessages.steering, ...queuedMessages.followUp].includes(this.sent.get(command));
+      || [...queuedMessages.steering, ...queuedMessages.followUp].includes(chip({ text: this.sent.get(command) ?? "" }));
   }
   /** Whether another message has the same words, so that with frames missing one can be taken for the other. */
   hasTwin({ uid, words }) {
@@ -296,6 +302,22 @@ export class Phone {
     this.#goesAlong = this.store.getState().evictedBottom > 0;
     return this.controller.sendPrompt(text, [], undefined, undefined, delivery);
   }
+  /** QueuedMessagesBar.tsx: Edit or Remove on one of the messages in the bar. */
+  async takeBack(r, edits) {
+    if (!this.open) return;
+    const { pending } = this.shown(), { queuedMessages } = this.store.getState();
+    const rows = [
+      ...pending.filter((entry) => entry.state === "saved" || entry.state === "failed").map((entry) => async () => {
+        const actions = this.#app.pendingIntentActions(entry);
+        if (!await (edits && entry.state === "saved" ? actions.edit(async () => undefined) : actions.cancel())) return;
+        this.takenBack.add(entry.commandId);
+        this.store.getState().apply({ type: "withdrawn", id: `local:${entry.commandId}` });
+      }),
+      ...["steering", "followUp"].flatMap((kind) => (queuedMessages[`${kind}Ids`] ?? [])
+        .map((item, index) => () => this.controller.removeQueuedMessage(kind, queuedMessages[kind][index], item, edits))),
+    ];
+    await rows[Math.floor(r * rows.length)]?.();
+  }
   /** The down button. */
   latest() {
     if (!this.open || this.jumping) return;
@@ -313,7 +335,7 @@ export class Phone {
   }
   /** Nothing is on the screen but "Tap to retry". */
   retry() {
-    if (this.open && this.#earlierFailed && this.shown().messages.length === 0) this.#earlierFailed = false;
+    if (this.open && this.#earlierFailed && this.store.getState().transcript.saved.length === 0) this.#earlierFailed = false;
   }
   /** What the loaders' observers do between gestures. */
   observe() {
@@ -324,7 +346,7 @@ export class Phone {
     const historyCursor = state.isSavedCopy ? null : state.historyCursor;
     if (state.messages.length === 0 && historyCursor === null) return;
     const layout = this.#layout(), top = this.#scroll(layout), { total } = layout;
-    const full = total > SCREEN + FILL_PX, bare = this.shown().messages.length === 0;
+    const full = total > SCREEN + FILL_PX, bare = state.transcript.saved.length === 0;
     if (historyCursor !== null && !state.loadingEarlier && !this.#earlierFailed && top <= EARLIER_PX && (this.#heading !== "down" || bare)
       && !(this.following && full) && (bare || this.#earlierPages < (total > SCREEN + 48 ? PAGES : FILL_PAGES))) {
       this.#earlierPages += 1;

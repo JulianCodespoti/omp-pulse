@@ -4,6 +4,7 @@ import type { UiContextBoundary, UiMessage, UiPart, UiToolResult } from "../doma
 import { withoutRawAssistantText } from "../domain/message-provenance";
 import { isJsonObject } from "../domain/protocol";
 import type { OmpProjectSummary, OmpSessionSummary } from "../domain/protocol";
+import type { TimelineMarkerInput } from "../domain/timeline";
 import { offlineQueueNamespaceForCredential } from "./offline-queue";
 import { runFrom, type TranscriptLine, type TranscriptPage, type TranscriptRecord } from "./transcript-record";
 
@@ -36,6 +37,8 @@ export interface TailPlace {
   to: number;
   /** Every line of the run in file order; `draws` is the index of its message. */
   lines: readonly (Omit<TranscriptLine, "row"> & { draws?: number })[];
+  /** The lines between the messages (a model change, a compaction): nothing on this stretch is read again. */
+  markers?: readonly TimelineMarkerInput[];
 }
 export interface CachedTail {
   messages: UiMessage[];
@@ -502,8 +505,14 @@ function sanitizeContextBoundary(value: unknown): UiContextBoundary | null | und
 function sanitizePlace(value: unknown, messages: number): TailPlace | undefined {
   if (!isJsonObject(value) || !Array.isArray(value.lines) || !(value.from === null || Number.isSafeInteger(value.from)) || !Number.isSafeInteger(value.to)) return undefined;
   const lines = value.lines as TailPlace["lines"];
-  return lines.every((line) => isJsonObject(line) && (line.draws === undefined || (Number.isSafeInteger(line.draws) && line.draws! < messages)))
-    ? { from: value.from as number | null, to: value.to as number, lines: lines.map((line) => line.results?.length ? { ...line, results: line.results.map(sanitizeResult) } : line) } : undefined;
+  if (!lines.every((line) => isJsonObject(line) && (line.draws === undefined || (Number.isSafeInteger(line.draws) && line.draws! < messages)))) return undefined;
+  const markers = (Array.isArray(value.markers) ? value.markers : []).filter((marker): marker is TimelineMarkerInput =>
+    isJsonObject(marker) && typeof marker.key === "string" && typeof marker.label === "string" && Number.isFinite(marker.at));
+  return {
+    from: value.from as number | null, to: value.to as number,
+    lines: lines.map((line) => line.results?.length ? { ...line, results: line.results.map(sanitizeResult) } : line),
+    ...(markers.length > 0 ? { markers } : {}),
+  };
 }
 
 async function writeTail(

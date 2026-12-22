@@ -105,6 +105,7 @@ import { pendingQuickQuestion, type PendingAsk } from "./parts/run-summary";
 import { useRunningAgents } from "./chat/session-tracking";
 import { selectBackgroundWork, selectCanRetryInPlace, selectContextPercent, selectContextTokens, selectSessionAuthority, selectSessionCapability, selectSessionCost, selectSessionTurn } from "../runtime/omp-store";
 import type { OmpStore, OmpStoreApi } from "../runtime/omp-store";
+import { writtenAt } from "../runtime/transcript-record";
 import { planToggleTarget, type PlanModeState } from "../runtime/plan-state";
 import { BottomSheet, ConfirmSheet, SheetFooter } from "./ui/Sheet";
 import { StatusDot } from "./ui/Status";
@@ -744,8 +745,12 @@ export const ChatScreen = memo(function ChatScreen({
   const queueHeardAt = useStoreValue(store, (s) => outbox.length > 0 ? s.queueHeardAt : 0);
   // Both change when omp takes a message or a turn begins or ends, never with a reply's tokens.
   const waitingSends = useStoreValue(store, (s) => s.transcript.waiting);
+  const leftBehind = useStoreValue(store, (s) => s.transcript.left);
+  const fileWrittenAt = useStoreValue(store, (s) => outbox.length > 0 ? writtenAt(s.transcript) : 0);
   const busyElsewhere = useStoreValue(store, (s) => s.transcript.asked || s.transcript.live !== null || s.evictedBottom > 0);
   const hasEarlier = useStoreValue(store, (s) => s.historyCursor !== null);
+  const isStale = useStoreValue(store, (s) => s.isSavedCopy || s.transcript.adrift || s.transcript.behind);
+  const savedCount = useStoreValue(store, (s) => s.transcript.saved.length);
   const neverArrived = useStoreValue(store, (s) => s.neverArrived);
   // The open conversation's listing row (`listedSummary` comes directly from
   // `sessionSlice` so unrelated session updates never re-render this screen).
@@ -766,8 +771,8 @@ export const ChatScreen = memo(function ChatScreen({
   const summary = listedSummary ?? (ownRow?.path === sessionPath ? ownRow : null);
   const movedOn = summary?.continuedIn !== undefined;
   const pendingPresentation = useMemo(() => projectPendingIntents(messages, outbox, sessionPath, outboxScope, controller, {
-    queued: queuedMessages, queueHeardAt, clockShift, waiting: waitingSends, busy: busyElsewhere, hasEarlier, hasLater: bottomDropped, neverArrived, movedOn,
-  }), [messages, outbox, sessionPath, outboxScope, controller, queuedMessages, queueHeardAt, clockShift, waitingSends, busyElsewhere, hasEarlier, bottomDropped, neverArrived, movedOn]);
+    queued: queuedMessages, queueHeardAt, clockShift, writtenAt: fileWrittenAt, isStale, waiting: waitingSends, left: leftBehind, busy: busyElsewhere, isIdle: turn === "idle", hasEarlier, hasLater: bottomDropped, neverArrived, movedOn,
+  }), [messages, outbox, sessionPath, outboxScope, controller, queuedMessages, queueHeardAt, clockShift, fileWrittenAt, isStale, waitingSends, leftBehind, busyElsewhere, turn, hasEarlier, bottomDropped, neverArrived, movedOn]);
   const { messages: shownMessages, pending: pendingSends } = pendingPresentation;
 
   const chromeSlice = useStoreSlice(
@@ -3024,7 +3029,7 @@ export const ChatScreen = memo(function ChatScreen({
                         connected={connection === "open"}
                         paused={unreachable}
                         loading={loadingEarlier}
-                        messageCount={shownMessages.length}
+                        messageCount={savedCount}
                         onPrefetchEarlier={prefetchEarlier}
                         onLoadEarlier={loadEarlier}
                       />

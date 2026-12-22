@@ -201,6 +201,8 @@ pub(super) enum Verdict {
 #[derive(Default)]
 pub(super) struct ChildGate {
     pub(super) phase: ChildPhase,
+    /// A run has begun and has not yielded yet.
+    pub(super) in_run: bool,
     next_token: u64,
     pub(super) stream_generation: u64,
     /// A command acknowledgement is not completion of native maintenance.
