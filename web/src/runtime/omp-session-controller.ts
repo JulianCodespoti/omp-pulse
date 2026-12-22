@@ -3206,10 +3206,15 @@ export class OmpSessionController {
     if (!sessionPath) return false;
     const gen = this.generation;
     track("history", { read: "latest" });
+    const { heard } = this.transcript;
     try {
       const page = await this.fetchHistory(sessionPath, { limit: HISTORY_PAGE });
       if (!this.isCurrent(gen, sessionPath) || !shouldApply()) return false;
-      if (alone || this.transcript.below > 0 || !this.takeTail(page)) this.takeTail(page, true);
+      // Every line heard of by then was in the file. One that ends before it has got shorter: what was heard says nothing
+      // now, and the rows held would wait for ever for the rest.
+      const isShorter = (normalizeOffset(page.endOffset) ?? 0) < heard;
+      if (isShorter) this.store.getState().apply({ type: "adrift" });
+      if (alone || isShorter || this.transcript.below > 0 || !this.takeTail(page)) this.takeTail(page, true);
       this.store.getState().setError(null);
       this.recordSuccess();
       return true;

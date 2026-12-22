@@ -123,6 +123,16 @@ test("an older page does not make the chat forget that newer rows follow", async
   assert.equal(f.store.getState().evictedBottom, 0, "until the file has no more");
 });
 
+test("a jump to the newest rows gets there in a file that has got shorter, and the chat goes on with it", async () => {
+  const f = fixture({ atBottom: false, last: 29 });
+  assert.ok(f.store.getState().evictedBottom > 0);
+  f.last = 10;
+  assert.equal(await f.controller.jumpToLatest(), true);
+  assert.equal(f.store.getState().evictedBottom, 0);
+  f.grow(1);
+  assert.deepEqual(ids(f.store), rows(9, 11));
+});
+
 test("an older page says nothing of where a rewritten file ends now", async () => {
   const f = fixture({ last: 9 });
   f.store.getState().apply({ type: "adrift" });
