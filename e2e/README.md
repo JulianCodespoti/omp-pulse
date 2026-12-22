@@ -119,7 +119,7 @@ Two further scripts are not suites:
   The terminal handoff suites keep omp's own agent directory, so the daemon
   must not rewrite the developer's installed `pulse-plugin` skill.
 
-`--isolated-agent` also gives the daemon and suite a scratch home, agent directory
+`--isolated-agent` drops provider keys from the environment and also gives the daemon and suite a scratch home, agent directory
 and configuration, and `--scripted-model` adds the local model to it. `e2e/run.sh`
 passes one or the other for every suite except the terminal handoffs and Android.
 If you run a suite by hand, pass the same flag before the command. Suites with a

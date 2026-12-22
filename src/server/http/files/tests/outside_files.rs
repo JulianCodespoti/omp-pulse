@@ -119,7 +119,7 @@ async fn a_file_the_chat_names_opens_read_only_and_cannot_be_saved() {
         "sessionPath": fx.session, "path": path,
         "content": "overwritten", "expectedContent": "report.md",
     });
-    let response = post_file_sync(&fx.cfg, Some(Json(save)));
+    let response = post_file_sync(&fx.cfg, |_| false, Some(Json(save)));
     let body: Value =
         serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
     assert_eq!(body["ok"], false);
