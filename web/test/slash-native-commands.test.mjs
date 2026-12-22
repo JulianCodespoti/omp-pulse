@@ -158,6 +158,22 @@ test("a newer compaction style is a style only where omp lists it", () => {
   assert.deepEqual(routeComposerText("/compact smolscan", catalogue), { kind: "compact", choice: { style: "auto", focus: "smolscan" } });
 });
 
+test('/live starts a call and never reaches the agent as text', () => {
+  assert.deepEqual(routeComposerText(' /LIVE ', undefined), { kind: 'call' });
+  assert.equal(routeComposerText('/live why did it fail', []).kind, 'invalid-call', 'the words would be lost');
+  assert.equal(routeComposerText('/live', [], true).kind, 'invalid-call', 'so would a photo');
+  assert.equal(routeComposerText('/lively', []).kind, 'prompt');
+  assert.match(pluginPromptRefusal('/live', { kind: 'open', commands: [] }), /cannot run/, 'a plugin never opens the microphone');
+  const rows = buildComposerCommands(catalogue, false);
+  assert.equal(rows.filter((row) => row.name === 'live').length, 1);
+  for (const typed of ['li', 'live']) {
+    const ranked = rankSlashMatches(rows, typed);
+    assert.equal(ranked.items[0].name, 'live', typed);
+    assert.equal(ranked.autoPick, true, typed);
+  }
+  assert.ok(rankSlashMatches(rows, 'call').items.some((row) => row.name === 'live'), 'found by what it does');
+});
+
 test('a terminal-only omp command is refused, never sent as a message', () => {
   for (const text of ['/pause', '/schedule 2h run the tests', '/secrets add KEY value', '/status']) {
     const route = routeComposerText(text, []);

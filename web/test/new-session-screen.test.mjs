@@ -302,6 +302,18 @@ test('/next needs an existing conversation and cannot become a first message', a
  assert.equal(s.q('[data-testid="new-session-send"]').disabled, false);
 });
 
+test('/live opens a new chat on a call, sending no message and leaving no draft', async t => {
+ const s = await screen(t);
+ await s.type('/live and fix it');
+ assert.equal(s.q('[data-testid="new-session-send"]').disabled, true);
+ assert.match(s.q('[data-testid="new-session-command-refused"]').textContent, /by itself/);
+ await s.type('/live'); await s.tap(s.q('[data-testid="new-session-send"]')); await s.release();
+ assert.ok(!s.routes().includes('/api/prompt'));
+ assert.deepEqual(Array.from(s.f.started), ['/s/new.jsonl']);
+ assert.equal(s.f.selections[0].command.picker, 'call');
+ assert.equal(s.f.draft().value.text, '');
+});
+
 test('defaults to the latest project and the last used model; send starts and opens the session', async t => {
  const s = await screen(t);
  assert.equal(s.q('[data-testid="new-session-project"]').textContent, 'alpha');

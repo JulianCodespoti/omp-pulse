@@ -30,7 +30,7 @@ import { getAttachmentDraft } from "../../runtime/attachment-draft";
 import { draftSpeedForCatalogue, getNewSessionDraft, NEW_SESSION_DRAFT_PATH, readLastSessionChoice, rememberLastSessionChoice, type DraftModelChoice } from "../../runtime/new-session-draft";
 import { useBackLayer } from "../back-layer";
 import { CommandPalette } from "../commands/CommandPalette";
-import { buildComposerCommands, normalizeRawCommands, type OmpCommand } from "../commands/command-registry";
+import { buildComposerCommands, LIVE_COMMAND, normalizeRawCommands, type OmpCommand } from "../commands/command-registry";
 import type { CommandSelection } from "../commands/palette";
 import { AttachmentStrip } from "../composer/AttachmentStrip";
 import { COMPOSER_CARD_CLASS } from "../composer/composer-card";
@@ -637,8 +637,8 @@ export function NewSessionScreen({
   const prompt = text.trim();
   const needsConversation = slashCommandName(prompt) === "next";
   const route = routeComposerText(prompt, projectCommands, images.length > 0);
-  const terminalOnly = route.kind === "terminal-only" ? route.message : null;
-  const canSend = project !== null && attachmentState.restored && !sending && !transferredSessionPath && !dictating && !intakePending && !needsConversation && !terminalOnly && !device.conflict && (prompt.length > 0 || images.length > 0 || documents.length > 0);
+  const refusal = route.kind === "terminal-only" || route.kind === "invalid-call" ? route.message : null;
+  const canSend = project !== null && attachmentState.restored && !sending && !transferredSessionPath && !dictating && !intakePending && !needsConversation && !refusal && !device.conflict && (prompt.length > 0 || images.length > 0 || documents.length > 0);
 
   const start = async (empty: boolean, selection?: CommandSelection) => {
     if (project === null || !attachmentState.restored || pending.current || intakePending || dictating) return;
@@ -732,6 +732,14 @@ export function NewSessionScreen({
     }
   };
 
+  const submit = () => {
+    if (route.kind !== "call") { void start(false); return; }
+    // The call opens in the new chat, so `/live` must not stay behind as this screen's draft.
+    textRef.current = "";
+    setText("");
+    void start(true, { command: LIVE_COMMAND });
+  };
+
   const selectCommand = (command: OmpCommand, subcommand?: string) => {
     if (command.picker === "model") setModelOpen(true);
     else if (command.picker === "recent") openSwitcher();
@@ -776,7 +784,7 @@ export function NewSessionScreen({
     // Enter is a newline on a phone keyboard; Ctrl/Cmd+Enter sends.
     if (!event.nativeEvent.isComposing && event.key === "Enter" && (event.ctrlKey || event.metaKey) && canSend) {
       event.preventDefault();
-      void start(false);
+      submit();
     }
   };
 
@@ -902,11 +910,11 @@ export function NewSessionScreen({
           <VoiceRecovery path={NEW_SESSION_DRAFT_PATH} namespace={draft.namespace} reason={voiceReview} onDismiss={() => setVoiceReview(null)}
             onInsert={words => setText(restoredDraftText(words, draft.getSnapshot().value.text))} />
         ) : null}
-        {needsConversation || terminalOnly || error || attachError || draftState.error || transferredSessionPath || dictationNotice ? (
+        {needsConversation || refusal || error || attachError || draftState.error || transferredSessionPath || dictationNotice ? (
           // Opaque page fill behind the tinted notices: the hint may sit under them.
           <div className="absolute inset-x-3 bottom-full z-raised space-y-2 bg-background pb-2">
             {needsConversation ? <Notice tone="warning">Open a conversation to ask /next.</Notice> : null}
-            {terminalOnly ? <Notice tone="warning" testId="new-session-terminal-only">{terminalOnly}</Notice> : null}
+            {refusal ? <Notice tone="warning" testId="new-session-command-refused">{refusal}</Notice> : null}
             {error ? (
               <Notice
                 tone="danger"
@@ -1067,7 +1075,7 @@ export function NewSessionScreen({
                   data-testid="new-session-send"
                   disabled={!canSend}
                   onPointerDown={(event) => event.preventDefault()}
-                  onClick={() => void start(false)}
+                  onClick={submit}
                   className="size-[40px] rounded-full after:-inset-[2px]"
                 >
                   {sending || intakePending ? <Spinner size={20} label={intakePending ? "Preparing images" : "Starting"} /> : <ArrowUpIcon aria-hidden className="size-5" />}

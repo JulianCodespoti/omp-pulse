@@ -102,9 +102,9 @@ import {
 } from "./use-draft";
 import { VoiceButton } from "./VoiceButton";
 import { CallBar } from "../call/CallBar";
+import { startCall } from "../call/start-call";
 import { useCall } from "../call/use-call";
-import { callSupported, voiceCall } from "../../runtime/voice-call";
-import { stopSpeaking } from "../../platform/speech";
+import { callSupported } from "../../runtime/voice-call";
 import { saveVoiceRecovery, VoiceRecovery } from "./VoiceRecovery";
 import { dictatedText, type TranscriptQuality } from "../../domain/voice-intent";
 import { composerAction, findCatalogueCommand, leadsWithCommand, voiceReviewReason } from "../../domain/composer-route";
@@ -1847,11 +1847,7 @@ export function Composer({
                   className="size-[40px] rounded-full after:-inset-[2px]"
                   aria-label="Start a voice call"
                   data-testid="composer-call-btn"
-                  onClick={() => {
-                    haptic("light");
-                    stopSpeaking();
-                    void voiceCall.start(dictationApi, sessionPath!);
-                  }}
+                  onClick={() => setInlineError(startCall(sessionPath))}
                 >
                   <PhoneIcon aria-hidden />
                 </Button> : <Button

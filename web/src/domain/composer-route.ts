@@ -104,6 +104,8 @@ export type ComposerRoute =
   | { kind: "goal"; objective: string }
   | { kind: "goal-op"; op: GoalRouteOp }
   | { kind: "invalid-goal"; message: string }
+  | { kind: "call" }
+  | { kind: "invalid-call"; message: string }
   | { kind: "terminal-only"; message: string }
   | { kind: "shell"; command: string; excludeFromContext: boolean };
 
@@ -157,7 +159,7 @@ export function findCatalogueCommand<T extends CatalogueCommand>(
  * turn instead of pausing. Those with a screen here are TUI_ONLY_COMMANDS
  * (app/commands/command-registry.ts), not in this list.
  */
-const TERMINAL_ONLY = /^(?:branch|cleanse|collab|copy|debug|delete|exit|extended-context|extensions|git|hotkeys|hub|join|leave|live|local|login|logout|omfg|open|pause|plan-review|precise|providers|q|queue|quit|record|restart|rewind|schedule|secrets|setup|skillful|skills|slow|status|subagents|tan|temperature|top_k|vibe)$/;
+const TERMINAL_ONLY = /^(?:branch|cleanse|collab|copy|debug|delete|exit|extended-context|extensions|git|hotkeys|hub|join|leave|local|login|logout|omfg|open|pause|plan-review|precise|providers|q|queue|quit|record|restart|rewind|schedule|secrets|setup|skillful|skills|slow|status|subagents|tan|temperature|top_k|vibe)$/;
 
 /**
  * A draft whose leading shape takes it out of the normal conversation.
@@ -192,6 +194,9 @@ export function routeComposerText(
   if (hasImages && slashCommandName(text) === "next") {
     return { kind: "invalid-side-question", message: "Remove photos before asking /next. Nothing was sent." };
   }
+  if (hasImages && slashCommandName(text) === "live") {
+    return { kind: "invalid-call", message: "Remove photos before starting a call. Nothing was sent." };
+  }
   if (hasImages || hasAgentReference) return { kind: "prompt" };
   const trimmed = text.trim();
   if (trimmed.startsWith("?")) return { kind: "side-question", question: trimmed.slice(1).trim() };
@@ -206,6 +211,9 @@ export function routeComposerText(
   const args = trimmed.replace(/^\/[^\s:]+:?\s*/, "");
   if (name === "btw") return { kind: "side-question", question: args };
   if (name === "next") return { kind: "side-question", question: args ? `/next ${args}` : "/next" };
+  if (name === "live") {
+    return args ? { kind: "invalid-call", message: "/live starts a call and takes no message. Send /live by itself." } : { kind: "call" };
+  }
   if (name === "goal") return goalRoute(args, commands);
   // The standalone handoff command prints asynchronously, rather than using
   // the completion-aware `/compact handoff` path.
@@ -245,7 +253,8 @@ export function composerAction(
   }
   if (route.kind === "compact-picker") return { label: "Run", description: "Choose how to compact this conversation." };
   if (route.kind === "compact") return { label: "Run", description: null };
-  if (route.kind === "invalid-compaction" || route.kind === "invalid-goal" || route.kind === "terminal-only") return { label: "Run", description: route.message };
+  if (route.kind === "invalid-compaction" || route.kind === "invalid-goal" || route.kind === "invalid-call" || route.kind === "terminal-only") return { label: "Run", description: route.message };
+  if (route.kind === "call") return { label: "Run", description: "Start a voice call with omp." };
   const shellText = routeComposerText(text, commands).kind === "shell";
   return {
     label: "Send",
@@ -292,6 +301,8 @@ export function pluginPromptRefusal(text: string, target: PluginPromptTarget): s
     case "terminal-only":
       return "Plugins cannot run built-in commands; use session.rpc";
     case "native":
+    case "call":
+    case "invalid-call":
     case "side-question":
     case "invalid-side-question":
     case "goal":
