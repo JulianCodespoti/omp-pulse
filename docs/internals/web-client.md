@@ -228,13 +228,24 @@ A message omp has not taken yet is in exactly one place
 (`projectPendingIntents` in `browser-pending-presentation.ts`): omp's own queue shows it when
 it holds it; the queue bar while a turn that answers something else runs; otherwise the
 transcript, as what the next reply answers. omp can take a command in other words than it was
-sent in. A skill's row notes how it was asked for (`typedText`). Any other words are taken for
-a waiting command's only while omp works on nothing else and the computer is known to have the
-command. After a restart the outbox is all there is until
+sent in. A skill's row notes how it was asked for (`typedText`). For any other words the time
+says it: omp makes a message as it gets the prompt, whatever the message waits for then, so a
+row made just after the computer had the command is that command's (`madeBetween`). Both times
+are the computer's. They also tell two messages with the same words apart. After a restart the
+outbox is all there is until
 the file has the message, and the bar shows it. A delivered message leaves the bar when its
 row arrives, or when its row cannot be among those held: it was sent before everything the
 chat still shows and omp's queue no longer holds it, omp is at work on it while the reader
 is too far up for the newest rows to be held, or omp went on with it in a copy of the chat.
+
+omp's queue lives in its process. A message still in it when the agent dies, or when the daemon
+that runs the agent is started again, is nowhere on the computer. The bar then shows it as
+Interrupted, with Edit and Discard, once the rows held go past the moment without it. Nobody
+reports the same of an omp in a terminal that exits.
+
+Nor does anybody report that a command handed to such an omp has run when it leaves no message
+(`/note`). It waits in the bar as Queued until omp's queue is heard to be without it, for which
+the phone asks as the turn ends.
 
 One state is known to be wrong for a moment. When frames are lost in the middle of a turn,
 the news that omp took a message can be among them. The message then stands below the reply

@@ -66,9 +66,12 @@ export interface UiMessage {
   /**
    * Epoch ms when the assistant response began (from `message.timestamp` or
    * `completedAt - duration`), distinct from `createdAt` which records when
-   * the JSONL entry was persisted on completion.
+   * the JSONL entry was persisted on completion. On a message of the user's,
+   * when it was made: one that waited in omp's queue was persisted much later.
    */
   startedAt?: number;
+  /** Client only: when omp told that it had taken this message sent from here, on this device's clock. */
+  takenAt?: number;
   /** Wall time when the daemon marked this turn complete, when present. */
   completedAt?: Date;
   sourceEntryId?: string;
@@ -80,7 +83,7 @@ export interface UiMessage {
   localAttachmentCount?: number;
   /** The provider's id for this reply, or where it started when it never got one. See `reply-identity.ts`. */
   responseKey?: string;
-  /** Where this reply started, or when omp took this message of the user's: the one name its live and saved copies always share. */
+  /** Where this reply started, or when this message of the user's was made and how it begins: the one name its live and saved copies always share. */
   startKey?: string;
   /**
    * The id this row had on screen before the message that replaced it took its place
@@ -1170,8 +1173,10 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
   const rawDuration = (message as JsonObject | undefined)?.duration;
   // Entry timestamps record persistence, not response start.
   const startedAt = dateFromValue(message?.timestamp);
+  const text = textFromParts(parts);
+  // Several messages can reach omp at once.
   const startKey = role === "assistant" ? replyStart(message as JsonObject)
-    : role === "user" && typeof message.timestamp === "number" ? `said:${message.timestamp}` : undefined;
+    : role === "user" && typeof message.timestamp === "number" ? `said:${message.timestamp}:${text.length}:${text.slice(0, 40)}` : undefined;
   const responseKey = role !== "assistant" ? undefined
     : typeof message?.responseId === "string" && message.responseId ? `response:${message.responseId}` : startKey;
   const createdAt = dateFromValue(entry.timestamp ?? message?.timestamp);
@@ -1179,7 +1184,7 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
   const durationMs = role === "assistant" && typeof rawDuration === "number" && Number.isFinite(rawDuration) && rawDuration > 0
     ? rawDuration
     : undefined;
-  const startedAtMs = role !== "assistant" ? undefined
+  const startedAtMs = role === "user" ? startedAt?.getTime() : role !== "assistant" ? undefined
     : startedAt ? startedAt.getTime()
       : durationMs !== undefined && (completedAt ?? createdAt)
         ? Math.round((completedAt ?? createdAt)!.getTime() - durationMs)
@@ -1199,7 +1204,7 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
     // Execution turns render on the assistant side; UiRole has no separate kind
     // and inventing one would touch every renderer for no visible gain.
     role: isExecution || isFileMention ? "assistant" : role,
-    text: textFromParts(parts),
+    text,
     parts,
     createdAt,
     ...(startedAtMs !== undefined ? { startedAt: startedAtMs } : {}),

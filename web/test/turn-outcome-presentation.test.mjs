@@ -151,7 +151,8 @@ test('receipt codes say how a received turn ended; old failed receipts read the 
   assert.equal(outcome('completed', 'agent_failed', 'socket closed'), 'errored');
   assert.equal(outcome('failed', 'agent_rejected', 'Agent is already processing.'), null);
   assert.equal(outcome('failed', undefined, 'agent_failed'), 'errored');
-  assert.equal(outcome('forwarded', 'agent_accepted_outcome_untracked', undefined), null);
+  assert.equal(outcome('forwarded', 'agent_accepted_outcome_untracked', undefined), 'interrupted');
+  assert.equal(outcome('forwarded', undefined, undefined), null);
 });
 
 test('status binds to the echo by command id and to transcript rows newest-first, image-only included', async t => {

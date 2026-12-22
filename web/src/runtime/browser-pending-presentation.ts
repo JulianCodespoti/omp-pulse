@@ -1,4 +1,4 @@
-import { slotOf, type UiMessage } from "../domain/messages";
+import { slotOf, typedText, type UiMessage } from "../domain/messages";
 import { ownsLocalSend } from "../domain/local-send-provenance";
 import type { QueuedPrompt } from "./offline-queue";
 import { NO_QUEUED_MESSAGES, type QueuedMessages } from "./omp-store";
@@ -31,36 +31,78 @@ const CLOCK_SLACK_MS = 1_000;
  * way. One the daemon does not know (`neverArrived`) is none of the rows,
  * whatever they say; "continue" sent twice used to lose the one that was lost. */
 function canonicalIntents(
-  messages: readonly UiMessage[], entries: readonly QueuedPrompt[], echoed: ReadonlySet<string>, clockShift: number,
-  neverArrived: ReadonlySet<string>,
+  messages: readonly UiMessage[], entries: readonly QueuedPrompt[], { taken, notTaken }: Record<"taken" | "notTaken", ReadonlySet<string>>,
+  clockShift: number, neverArrived: ReadonlySet<string>,
 ): Set<string> {
   const rows = new Map<string, UiMessage[]>(), matched = new Set<string>();
+  /** The rows that are none of these messages, by their words. */
+  const others = new Set<UiMessage>();
   const lost = new Set(entries.filter((entry) => entry.state === "uncertain" && neverArrived.has(entry.commandId)).map((entry) => `local:${entry.commandId}`));
+  const byId = new Map(entries.map((entry) => [`local:${entry.commandId}`, entry]));
   for (const message of messages) {
-    if (message.role !== "user" || isEcho(message)) continue;
+    const words = typedText(message);
+    if (words === null || isEcho(message)) continue;
     const slot = slotOf(message);
-    if (slot.startsWith("local:") && !lost.has(slot)) {
+    if (slot.startsWith("local:") && !lost.has(slot) && !isOlder(message, byId.get(slot))) {
       matched.add(slot);
       continue;
     }
-    const key = rowKey(message.text, message.parts.filter(part => part.kind === "image").length);
+    others.add(message);
+    const key = rowKey(words, message.parts.filter(part => part.kind === "image").length);
     const bucket = rows.get(key);
     if (bucket) bucket.push(message); else rows.set(key, [message]);
   }
+  const isOpen = (id: string) => !taken.has(id) && !matched.has(id) && !lost.has(id);
   for (const entry of [...entries].sort((a, b) => b.createdAt - a.createdAt)) {
-    if (echoed.has(`local:${entry.commandId}`) || matched.has(`local:${entry.commandId}`) || lost.has(`local:${entry.commandId}`) || entry.state === "saved" || entry.state === "dispatching"
+    const id = `local:${entry.commandId}`;
+    if (!isOpen(id) || notTaken.has(id) || entry.state === "saved" || entry.state === "dispatching"
       || (entry.state === "failed" && !turnOutcome(entry)) || entry.receipt?.code === "agents_busy") continue;
     const bucket = rows.get(rowKey(entry.text, entry.imageCount));
-    const row = bucket?.at(-1);
+    const row = bucket?.findLast((other) => isMade(other, entry)) ?? bucket?.findLast((other) => !isOlder(other, entry));
     // A known older transcript row is never evidence for this newer intent.
     // Compared on the phone's clock: a computer running behind (WSL drifts)
     // stamped its row before the phone sent it, so the raw comparison never
     // matched and the delivered message sat in the bar for good.
     if (!row || (row.createdAt && row.createdAt.getTime() + clockShift + CLOCK_SLACK_MS < entry.createdAt)) continue;
-    bucket!.pop();
-    matched.add(`local:${entry.commandId}`);
+    bucket!.splice(bucket!.indexOf(row), 1);
+    others.delete(row);
+    matched.add(id);
+  }
+  for (const entry of entries) {
+    const id = `local:${entry.commandId}`;
+    if (!isOpen(id) || !isCommand(entry)) continue;
+    for (const row of others) if (isMade(row, entry)) {
+      others.delete(row);
+      matched.add(id);
+      break;
+    }
   }
   return matched;
+}
+
+/** omp can say a command in other words than it was sent in (a prompt template stands for more), or run it and say nothing. */
+const isCommand = ({ text }: QueuedPrompt) => text.startsWith("/");
+
+/** How long omp takes at most to make a message of a prompt once it has it, and an agent to start for one. */
+const MADE_WITHIN_MS = 2_000, SLOWEST_START_MS = 30_000;
+/**
+ * When omp made this prompt into a message, on the computer's clock. It does that as it gets the prompt, whatever the message
+ * waits for then, so this names a message whose words do not.
+ */
+export function madeBetween(entry: QueuedPrompt): readonly [from: number, to: number] | undefined {
+  const { receipt } = entry;
+  if (isPendingIntent(entry) || entry.state === "failed" && !turnOutcome(entry)) return undefined;
+  // How a turn ended says nothing of how long the prompt was on its way.
+  return receipt && [receipt.createdAt, (turnOutcome(entry) ? receipt.createdAt : Math.min(receipt.updatedAt, receipt.createdAt + SLOWEST_START_MS)) + MADE_WITHIN_MS];
+}
+/** Whether a row was made before the computer had this message, by the computer's own clock: whatever its words, it is another one. */
+function isOlder({ startedAt }: UiMessage, entry: QueuedPrompt | undefined): boolean {
+  const had = entry && madeBetween(entry)?.[0];
+  return startedAt !== undefined && had !== undefined && startedAt < had;
+}
+function isMade({ startedAt, createdAt }: UiMessage, entry: QueuedPrompt): boolean {
+  const span = madeBetween(entry), at = startedAt ?? createdAt?.getTime();
+  return span !== undefined && at !== undefined && span[0] <= at && at <= span[1];
 }
 
 /** When the first and the last saved row, and the last row of any kind, were written, on the phone's clock. */
@@ -76,6 +118,18 @@ function windowSpan(messages: readonly UiMessage[], clockShift: number): { first
     last = Math.max(last, at);
   }
   return { first, lastSaved, last };
+}
+
+/**
+ * Which command of the ones waiting a queued message is that has none of their words. They stand in omp's queue written
+ * out, in the order they were sent; what ran at once was sent before those.
+ */
+export function commandBehind(queued: QueuedMessages, waiting: readonly UiMessage[], itemId: string): string | undefined {
+  const items = [...queued.steering.map((text, index) => ({ text, id: queued.steeringIds?.[index] })), ...queued.followUp.map((text, index) => ({ text, id: queued.followUpIds?.[index] }))];
+  const texts = new Set(items.map(({ text }) => text.trim())), mine = new Set(waiting.map(({ text }) => text.trim()));
+  const others = items.filter(({ text }) => !mine.has(text.trim())), commands = waiting.filter(({ text }) => text.startsWith("/") && !texts.has(text.trim()));
+  const at = others.findIndex(({ id }) => id === itemId), queuedLast = commands.slice(-others.length);
+  return at < 0 ? undefined : queuedLast[Math.min(at, queuedLast.length - 1)]?.id;
 }
 
 /** How many messages of each text omp's own queue still holds. */
@@ -101,7 +155,14 @@ interface ChatView {
   /** When omp told of that queue, on the phone's clock. */
   queueHeardAt?: number;
   clockShift?: number;
+  /** When the file's newest message was written, on the computer's clock: it need not be on the branch shown. */
+  writtenAt?: number;
+  /** What is held need not reach the end of the file as it is now. */
+  isStale?: boolean;
   waiting?: readonly UiMessage[];
+  /** What was sent in the turns a tree move left behind: omp had it, though the chat does not show it. */
+  left?: readonly UiMessage[];
+  /** The next reply answers something else. */
   busy?: boolean;
   hasEarlier?: boolean;
   neverArrived?: ReadonlySet<string>;
@@ -128,10 +189,14 @@ interface ChatView {
  *
  * Chips pair one-to-one with waiting messages of the same trimmed text, oldest
  * first. A failed send never reached omp, nor did one the computer says it does
- * not know, so neither stands behind a chip. */
+ * not know, so neither stands behind a chip. A chip that has nobody's words is
+ * a command, written out: the last ones sent, since omp runs one at once if it can.
+ *
+ * What still waited in omp's queue as its agent died never ran. It is in the
+ * bar, to be sent again: nothing else has the words. */
 export function projectPendingIntents(
   messages: UiMessage[], entries: readonly QueuedPrompt[], sessionPath: string | null, scope: string, controller: object,
-  { queued, queueHeardAt = Infinity, clockShift = 0, waiting = NONE, busy = false, hasEarlier = true, hasLater = false, neverArrived = NO_SENDS, movedOn = false }: ChatView = {},
+  { queued, queueHeardAt = Infinity, clockShift = 0, writtenAt = -Infinity, isStale = false, waiting = NONE, left = NONE, busy = false, hasEarlier = true, hasLater = false, neverArrived = NO_SENDS, movedOn = false }: ChatView = {},
 ): { messages: UiMessage[]; pending: QueuedPrompt[]; localEntries: Map<UiMessage, QueuedPrompt> } {
   const localEntries = new Map<UiMessage, QueuedPrompt>();
   const scoped = scope && sessionPath ? entries.filter(entry => entry.sessionPath === sessionPath) : [];
@@ -140,55 +205,66 @@ export function projectPendingIntents(
   const notTaken = new Set(waiting.map(message => message.id));
   // omp heard these and the file does not have them yet.
   const taken = new Set(messages.filter(message => isEcho(message) && !notTaken.has(message.id)).map(message => message.id));
-  const canonical = canonicalIntents(messages, scoped, new Set([...notTaken, ...taken]), clockShift, neverArrived);
+  const canonical = canonicalIntents(left.length > 0 ? [...left, ...messages] : messages, scoped, { taken, notTaken }, clockShift, neverArrived);
   // The transcript is a window on the end of the conversation. A delivered message sent before everything it
   // still shows has been consumed long since (a steer lands at the next step, a follow-up when the turn ends
   // and omp's own queue, below, still holds it until then). Its row is further up: waiting to match it left
   // "Queued" and "Delivered" rows in the bar for the rest of a long turn. A chat held from its first row has
   // nothing further up, so there the message is still to come.
-  const { first, lastSaved, last } = windowSpan(messages, clockShift);
+  const { first, last, ...span } = windowSpan(messages, clockShift), lastSaved = Math.max(span.lastSaved, writtenAt + clockShift);
   // A send can take a while to get there: what counts is when the computer had it, and what omp told of its queue since.
-  const reachedAtOf = ({ createdAt, receipt }: QueuedPrompt) => receipt ? receipt.createdAt + clockShift : createdAt;
-  const isQueueKnown = (entry: QueuedPrompt) => queued !== undefined && queued !== NO_QUEUED_MESSAGES && queueHeardAt > reachedAtOf(entry);
+  const reachedAt = ({ createdAt, receipt }: QueuedPrompt) => receipt ? receipt.createdAt + clockShift : createdAt;
+  const isQueueKnown = (entry: QueuedPrompt) => queued !== undefined && queued !== NO_QUEUED_MESSAGES && queueHeardAt > reachedAt(entry);
+  const isFurtherUp = (entry: QueuedPrompt) => hasEarlier && first !== Infinity && reachedAt(entry) + CLOCK_SLACK_MS < first;
+  const hasReached = ({ state }: QueuedPrompt) => state === "received" || state === "running" || state === "completed" || state === "forwarded";
   const passed = (entry: QueuedPrompt) => {
-    const { state } = entry, reachedAt = reachedAtOf(entry), queueKnown = isQueueKnown(entry);
-    const reached = state === "received" || state === "running" || state === "completed";
-    if (movedOn) return reached || turnOutcome(entry) !== null;
+    const { state } = entry;
+    if (movedOn) return hasReached(entry) || turnOutcome(entry) !== null;
     // What omp has taken has its row, below the ones held. Of a message that it took on the way the computer says
     // no more than that omp received it, until the turn ends: it is taken once omp's queue is without it.
-    if (hasLater && reached && (state !== "received" || queueKnown)) return true;
-    return (reached || state === "accepted") && queueKnown && hasEarlier && first !== Infinity && reachedAt + CLOCK_SLACK_MS < first;
+    if (hasLater && (state === "running" || state === "completed" || hasReached(entry) && isQueueKnown(entry))) return true;
+    return (hasReached(entry) || state === "accepted") && isQueueKnown(entry) && isFurtherUp(entry);
   };
+  /** Its agent died, and what is held of the file goes from before it was sent to after that, or to the end, without it. */
+  const isCutOff = (entry: QueuedPrompt) => turnOutcome(entry) === "interrupted" && !canonical.has(`local:${entry.commandId}`) && !isFurtherUp(entry)
+    && (!isStale && !hasLater || entry.receipt !== undefined && entry.receipt.updatedAt + clockShift < lastSaved);
   const held = queued ? heldQueueCounts(queued) : new Map<string, number>();
   const heldIds = new Set<string>();
-  const inQueue = (commandId: string, text: string): boolean => {
+  const inQueue = (commandId: string, text: string): void => {
     const count = held.get(text.trim()) ?? 0;
-    if (count > 0) {
-      heldIds.add(commandId);
-      held.set(text.trim(), count - 1);
-    }
-    return count > 0;
+    if (count === 0) return;
+    heldIds.add(commandId);
+    held.set(text.trim(), count - 1);
   };
-  const inBar = new Set<string>(), consumed = new Set<string>();
   for (const message of waiting) {
     const commandId = message.id.slice(6), entry = sent.get(commandId);
-    const isKnown = !(entry?.state === "failed" && !turnOutcome(entry) || entry?.state === "uncertain" && neverArrived.has(commandId));
-    if (isKnown && inQueue(commandId, message.text)) continue;
-    if (!entry) continue;
-    const sentAt = entry.createdAt + CLOCK_SLACK_MS;
-    // A command can have run in other words than the ones sent (a prompt template), or leave no row. Once
-    // it is done, whatever the file gained since is what it had to show. Of one handed to a desktop nobody says
-    // that it is done, but it no longer waits when omp's queue is without it, or when nothing runs.
-    const isDone = entry.state === "completed" || entry.state === "forwarded" && entry.text.startsWith("/") && (!busy || isQueueKnown(entry));
-    if (passed(entry) || isDone && sentAt < lastSaved) consumed.add(commandId);
-    else if ((busy || sentAt < last) && entry.state !== "forwarded" && !turnOutcome(entry)) inBar.add(commandId);
+    if (!(entry?.state === "failed" && !turnOutcome(entry) || entry?.state === "uncertain" && neverArrived.has(commandId))) inQueue(commandId, message.text);
   }
   // The app restarts and forgets its echoes; what it saved of a delivered message is all there is until the row comes.
+  const isDelivered = ({ state }: QueuedPrompt) => state === "accepted" || state === "received" || state === "running";
+  const isOpen = (entry: QueuedPrompt) => {
+    const id = `local:${entry.commandId}`;
+    return !heldIds.has(entry.commandId) && !canonical.has(id) && !taken.has(id) && (notTaken.has(id) || isDelivered(entry));
+  };
+  for (const entry of scoped) if (isOpen(entry) && !notTaken.has(`local:${entry.commandId}`)) inQueue(entry.commandId, entry.text);
+  let chips = [...held.values()].reduce((sum, count) => sum + count, 0);
+  for (const entry of scoped.toReversed()) if (chips > 0 && isOpen(entry) && isCommand(entry) && hasReached(entry) && isQueueKnown(entry)) {
+    heldIds.add(entry.commandId);
+    chips -= 1;
+  }
+  const inBar = new Set<string>(), consumed = new Set<string>();
   for (const entry of scoped) {
-    if (movedOn && passed(entry)) consumed.add(entry.commandId);
-    if (entry.state !== "accepted" && entry.state !== "received" && entry.state !== "running") continue;
-    if (canonical.has(`local:${entry.commandId}`) || heldIds.has(entry.commandId) || taken.has(`local:${entry.commandId}`)) continue;
-    if (!inQueue(entry.commandId, entry.text) && passed(entry)) consumed.add(entry.commandId);
+    const { commandId, state } = entry, id = `local:${commandId}`, waits = notTaken.has(id);
+    if (movedOn && passed(entry) || waits && canonical.has(id)) consumed.add(commandId);
+    else if (isCutOff(entry)) inBar.add(commandId);
+    if (consumed.has(commandId) || inBar.has(commandId) || !isOpen(entry)) continue;
+    const sentAt = entry.createdAt + CLOCK_SLACK_MS;
+    // A command can leave no row. Once it is done, whatever the file gained since is what it had to show. Of one handed to a
+    // desktop nobody says that it is done, but it no longer waits when omp's queue is without it.
+    const isDone = waits && state === "completed" || isCommand(entry) && state === "forwarded" && isQueueKnown(entry);
+    if (passed(entry) || isDone && sentAt < lastSaved || hasLater && isCommand(entry) && state === "forwarded") consumed.add(commandId);
+    // Nor does anybody say of another one that it still waits, so with nothing running it is not said to.
+    else if (waits && (busy || sentAt < last && state !== "forwarded") && !turnOutcome(entry)) inBar.add(commandId);
   }
   const intents = new Map(scoped.filter(entry => isPendingIntent(entry)
     || entry.state === "accepted" || entry.state === "received" || entry.state === "running"
@@ -200,7 +276,7 @@ export function projectPendingIntents(
     const message = messages[index]!;
     const commandId = isEcho(message) ? message.id.slice(6) : "";
     const entry = commandId ? sent.get(commandId) : undefined;
-    if (notTaken.has(message.id) && (heldIds.has(commandId) || inBar.has(commandId) || consumed.has(commandId))
+    if (inBar.has(commandId) || notTaken.has(message.id) && (heldIds.has(commandId) || consumed.has(commandId))
       || entry && (heldIds.has(commandId)
         || !ownsLocalSend(message, entry, scope, controller) || owned.has(commandId))) {
       filtered ??= messages.slice(0, index);

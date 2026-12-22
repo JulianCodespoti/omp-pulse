@@ -538,7 +538,7 @@ const sent = (id, text) => ({ id: `local:${id}`, role: "user", text, parts: [{ k
 const written = (text) => ({ type: "message", id: "asked", parentId: "u9", timestamp: 6_000, message: { role: "user", timestamp: 5_000, content: [{ type: "text", text }] } });
 test("a command omp writes out stands above its answer, and its line takes its place", () => {
   const { store, controller } = fixture({ cap: 60 }), { apply } = store.getState();
-  controller.getSavedPrompts = () => [{ commandId: "a", state: "forwarded" }];
+  controller.getSavedPrompts = () => [{ commandId: "a", text: "/review it", state: "forwarded", receipt: { createdAt: 4_900, updatedAt: 5_000 } }];
   apply({ type: "sent", message: sent("a", "/review it"), waits: false });
   controller.hearMessage(written("Look over it with care").message, false);
   assert.deepEqual(store.getState().transcript.waiting, []);
@@ -548,15 +548,36 @@ test("a command omp writes out stands above its answer, and its line takes its p
   assert.equal(last.text, "Look over it with care");
   assert.equal(store.getState().transcript.unsaved.length, 0);
 });
-for (const [when, state, waits] of [["is still on its way", "dispatching", false], ["waits behind a running turn", "forwarded", true]])
+for (const [when, state, receipt] of [["is still on its way", "dispatching"], ["omp got at another time", "forwarded", { createdAt: 1_000, updatedAt: 1_100 }]])
   test(`a command that ${when} is not taken for what somebody typed at the computer`, () => {
     const { store, controller } = fixture({ cap: 60 });
-    controller.getSavedPrompts = () => [{ commandId: "a", state }];
-    store.getState().apply({ type: "sent", message: sent("a", "/review it"), waits });
+    controller.getSavedPrompts = () => [{ commandId: "a", text: "/review it", state, receipt }];
+    store.getState().apply({ type: "sent", message: sent("a", "/review it"), waits: false });
     controller.hearMessage(written("something else").message, false);
     controller.takePage([written("something else")], { from: 100, to: 110, isNews: true });
     assert.deepEqual(store.getState().transcript.waiting.map((message) => message.id), ["local:a"]);
   });
+test("of two messages with the same words omp takes the one it got as it made its own", () => {
+  const { store, controller } = fixture({ cap: 60 });
+  const receipt = (createdAt) => ({ state: "received", receipt: { createdAt, updatedAt: createdAt } });
+  controller.getSavedPrompts = () => [{ commandId: "a", text: "Go on", ...receipt(1_000) }, { commandId: "b", text: "Go on", ...receipt(5_000) }];
+  for (const id of ["a", "b"]) store.getState().apply({ type: "sent", message: sent(id, "Go on"), waits: true });
+  controller.hearMessage(written("Go on").message, false);
+  assert.deepEqual(store.getState().transcript.unsaved.map((message) => message.id), ["local:b"]);
+  // Somebody at the computer had typed the same before either was there.
+  controller.hearMessage({ ...written("Go on").message, timestamp: 900 }, false);
+  assert.deepEqual(store.getState().transcript.waiting.map((message) => message.id), ["local:a"]);
+});
+test("messages omp got in the same moment each keep their place", () => {
+  const { store, controller } = fixture({ cap: 60 });
+  controller.getSavedPrompts = () => [];
+  for (const id of ["One", "Two"]) {
+    store.getState().apply({ type: "sent", message: sent(id, id), waits: true });
+    controller.hearMessage(written(id).message, false);
+  }
+  controller.takePage([written("One")], { from: 100, to: 110, isNews: true });
+  assert.deepEqual(store.getState().transcript.unsaved.map((message) => message.id), ["local:Two"]);
+});
 test("a skill is known by how it was asked for", () => {
   const { store, controller } = fixture({ cap: 60 });
   controller.getSavedPrompts = () => [];
@@ -576,6 +597,53 @@ for (const removed of [true, false])
     await controller.removeQueuedMessage("followUp", "Wait", "item");
     assert.equal(store.getState().transcript.waiting.length, removed ? 0 : 1);
   });
+
+test("Remove on a command omp has written out takes the command out of the chat", async () => {
+  const { store, controller } = fixture();
+  store.getState().apply({ type: "sent", message: sent("a", "/review it"), waits: true });
+  store.getState().setQueuedMessages({ steering: [], followUp: ["Look over it with care"], followUpIds: ["item"], liveSteered: 0 });
+  controller.execRpc = async () => ({ data: { removed: true, text: "Look over it with care" } });
+  await controller.removeQueuedMessage("followUp", "Look over it with care", "item");
+  assert.deepEqual(store.getState().transcript.waiting, []);
+});
+
+for (const [what, owner, isGone] of [["ends", { kind: "none" }, true], ["is followed by another", { kind: "child", pid: 6 }, true], ["goes on", { kind: "child", pid: 5 }, false]])
+  test(`omp's queue is ${isGone ? "gone" : "still there"} when its process ${what}`, () => {
+    const { store, controller } = fixture(), queued = { steering: ["Wait"], followUp: [], liveSteered: 0 };
+    let asked = 0;
+    Object.assign(controller, { askForOutcomes: () => { asked += 1; }, commitStreamingMessage: () => {}, sessionStateEvidence: (source) => source });
+    const state = (revision, owner) => ({ sessionState: {
+      daemonInstanceId: "one", revision, bindingEpoch: 1, observedAt: revision, owner, turn: "running", confidence: "confirmed", connection: "connected",
+      activity: null, capabilities: { read: true, send: true, queue: true },
+    } });
+    assert.ok(controller.reconcileSessionState(path, state(1, { kind: "child", pid: 5 })));
+    store.getState().setQueuedMessages(queued);
+    assert.ok(controller.reconcileSessionState(path, state(2, owner)));
+    assert.deepEqual(store.getState().queuedMessages.steering, isGone ? [] : ["Wait"]);
+    assert.equal(asked, isGone ? 1 : 0, "the daemon knows what became of the messages in it");
+  });
+
+for (const [state, asks] of [["forwarded", 1], ["completed", 0]])
+  test(`after lost frames omp is asked for its queue ${asks ? "while a message can be in it" : "no more once every message is done"}`, (t) => {
+    globalThis.document = { visibilityState: "visible" };
+    t.after(() => { delete globalThis.document; });
+    const { controller } = fixture();
+    let asked = 0;
+    Object.assign(controller, {
+      runningAgentCount: { invalidate: () => {} }, catchUp: async () => {}, seedQueuedMessages: async () => { asked += 1; },
+      getSavedPrompts: () => [{ commandId: "a", sessionPath: path, text: "Wait", state }],
+    });
+    controller.handleFrame({ type: "resync", reason: "overflow" }, 1, path);
+    assert.equal(asked, asks);
+  });
+
+test("what a dead process had begun to say does not stand under the message sent after it", () => {
+  const { store, controller } = fixture({ cap: 60 });
+  store.getState().apply({ type: "reply", reply: { id: "live", role: "assistant", text: "Half a", parts: [{ kind: "text", text: "Half a" }], startKey: "start:3000", startedAt: 3_000 }, begins: true });
+  assert.ok(store.getState().transcript.live);
+  controller.takePage([written("Again")], { from: 100, to: 110, isNews: true });
+  assert.equal(store.getState().transcript.live, null);
+});
 
 for (const [who, view, rowsHeld] of [
   ["who has not touched it is taken to the end", { awaitsNewest: true, onScreen: () => ({ first: "u8", last: "u9", atEnd: true }) }, rows(48, 49)],

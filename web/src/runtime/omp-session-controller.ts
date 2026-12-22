@@ -1,7 +1,7 @@
 import { readPairingToken } from "../platform/browser-storage";
 import { DaemonApi } from "./rpc-client";
 import { NotificationInbox, browserInboxStorage } from "./notification-inbox";
-import { heldQueueCounts, isPendingIntent } from "./browser-pending-presentation";
+import { commandBehind, heldQueueCounts, isPendingIntent, madeBetween } from "./browser-pending-presentation";
 import { capturePairingRecovery, clearPairingRecovery } from "./offline-queue";
 import { withLocalSendOwner } from "../domain/local-send-provenance";
 import { ReceiptValidationError, RECEIPT_BINDING_CAPABILITY, validateBoundReceiptResponse, retainedReceiptBinding } from "./command-receipt";
@@ -1757,6 +1757,14 @@ export class OmpSessionController {
       // Reuse metadata catch-up if a listing carried the release without a fold.
       this.configurationPending = true;
     }
+    if (accepted && isCurrent() && path === this.activeSession) {
+      const was = selectSessionAuthority(before, path)?.owner, now = selectSessionAuthority(this.store.getState(), path)?.owner;
+      if (was && was.kind !== "none" && now && (now.kind !== was.kind || now.pid !== was.pid || now.processStart !== was.processStart)) {
+        // omp's queue went with its process, and what this phone had there will never run.
+        this.store.getState().setQueuedMessages(NO_QUEUED_MESSAGES);
+        this.askForOutcomes();
+      }
+    }
     if (accepted && isCurrent() && path === this.activeSession && this.socket && this.socket.readyState === WebSocket.OPEN) {
       const state = this.store.getState();
       const writer = selectSessionAuthority(state, path);
@@ -2856,10 +2864,11 @@ export class OmpSessionController {
     const namespace = this.queueNamespace;
     const sessionPath = this.activeSession;
     const gen = this.generation;
+    const command = commandBehind(this.store.getState().queuedMessages, this.transcript.waiting, itemId);
     const result = (await this.execRpc("remove_queued_message", { itemId, queue })) as JsonObject;
     const data = result.data as JsonObject | undefined;
     // The chip goes with omp's word of its queue. The bubble of a message sent from here nobody else takes away.
-    if ((data?.removed === true || data?.recoveryPending === true) && sessionPath && this.isCurrent(gen, sessionPath)) this.store.getState().apply({ type: "withdrawn", texts: [message] });
+    if ((data?.removed === true || data?.recoveryPending === true) && sessionPath && this.isCurrent(gen, sessionPath)) this.store.getState().apply({ type: "withdrawn", ...(command ? { id: command } : { texts: [message] }) });
     if (data?.recoveryPending === true && sessionPath) {
       if (restore) await this.recoverWithdrawnQueue(sessionPath, namespace);
       else await this.acknowledgeQueueRecovery(sessionPath, typeof data.recoveryId === "string" ? data.recoveryId : undefined, namespace);
@@ -4152,8 +4161,9 @@ export class OmpSessionController {
         this.lastCatchUpAt = 0;
         this.store.getState().apply({ type: "adrift" });
         void this.catchUp("resync");
-        // The end of a turn can be among what was dropped.
+        // The end of a turn can be among what was dropped, and omp's last word on its queue.
         this.outcomeTicks = OUTCOME_TICKS;
+        if (this.hasOpenSends(path) || heldQueueCounts(this.store.getState().queuedMessages).size > 0) void this.seedQueuedMessages(generation, path);
         // Events (including the matching retry/compaction end) were dropped
         // with the rest; a stale "Retrying in 3s" must not outlive them.
         this.store.getState().setAutoRetry(null);
@@ -4414,6 +4424,7 @@ export class OmpSessionController {
     if (!this.isCurrent(generation, path) || this.store.getState().sessionPath !== path
       || this.store.getState().authRejected || this.queueNamespace !== getOfflineQueueNamespace()) return;
     const message = eventMessage(event);
+    const toldAt = typeof frame.at === "number" ? frame.at + this.clockShift : Date.now();
     const closesDialogs = event.type === "session_binding_retired" || event.type === "session_settled"
       || event.type === "agent_end" && event.isTerminal !== false && event.bridgeLost !== true
       || event.type === "prompt_result" && event.agentInvoked !== false
@@ -4464,10 +4475,10 @@ export class OmpSessionController {
         return;
       case "message_start":
         if (message?.role === "custom" || message?.role === "hookMessage") {
-          this.hearMessage(message, false);
+          this.hearMessage(message, false, toldAt);
           return;
         }
-        if (message?.role === "user") this.hearMessage(message, false);
+        if (message?.role === "user") this.hearMessage(message, false, toldAt);
         this.setWorking(true);
         if (message?.role === "assistant") this.setStreamingMessage(message, "begins");
         return;
@@ -4480,13 +4491,13 @@ export class OmpSessionController {
         return;
       case "message_end":
         if (message?.role === "assistant") this.commitStreamingMessage(message);
-        else if (message?.role === "user") this.hearMessage(message, true);
+        else if (message?.role === "user") this.hearMessage(message, true, toldAt);
         else if (message) {
           // A mention outcome has no live renderer; the saved row does.
           if (message.role === "fileMention") void this.catchUp("poll");
           const custom = customMessageToTranscript(message);
           if (custom) {
-            if (custom.messages.some((row) => typedText(row) !== null)) this.hearMessage(message, true);
+            if (custom.messages.some((row) => typedText(row) !== null)) this.hearMessage(message, true, toldAt);
             this.store.getState().settleAgents(custom.settledAgents);
             // Native custom ends carry message timestamps, not persisted entry
             // identity. Read canonical appends instead of inventing duplicates.
@@ -4502,6 +4513,8 @@ export class OmpSessionController {
         this.store.getState().setCompacting(null);
         // omp's own word on the prompt follows, and the computer waits for it.
         this.outcomeTicks = OUTCOME_TICKS;
+        // Of a command handed to a desktop nobody says that it is done. It is when omp's queue is without it.
+        if (this.hasUntoldCommand()) void this.seedQueuedMessages(generation, path);
         return;
       case "prompt_result": {
         if (typeof event.id === "string" && (event.id.startsWith("pulse-command:") || event.id.startsWith("pulse-ext:"))) return;
@@ -4576,7 +4589,7 @@ export class OmpSessionController {
         const queued = parseQueuedMessages(event as JsonObject);
         if (queued) {
           this.queueSeedTicket = null;
-          this.store.getState().setQueuedMessages(queued, typeof frame.at === "number" ? frame.at + this.clockShift : Date.now());
+          this.store.getState().setQueuedMessages(queued, toldAt);
         }
         return;
       }
@@ -4716,31 +4729,43 @@ export class OmpSessionController {
     this.scheduleStreamFlush(generation, path);
   }
 
-  /** What the outbox and omp's queue say of the messages shown as sent that omp has not taken yet. */
+  /** Whether something sent to this chat may still wait there. */
+  private hasOpenSends(path: string): boolean {
+    return this.getSavedPrompts().some(({ sessionPath, state }) => sessionPath === path && state !== "completed" && state !== "failed");
+  }
+
+  /** Whether a command that waits here was handed to a desktop, and nothing has been heard of omp's queue since. */
+  private hasUntoldCommand(): boolean {
+    const waiting = new Set(this.transcript.waiting.map(({ id }) => id)), { queueHeardAt } = this.store.getState();
+    return this.getSavedPrompts().some(({ commandId, text, state, receipt }) => state === "forwarded" && text.startsWith("/") && waiting.has(`local:${commandId}`)
+      && receipt !== undefined && receipt.createdAt + this.clockShift >= queueHeardAt);
+  }
+
+  /** What the outbox says of the messages shown as sent that omp has not taken yet. */
   private waitingSends(): WaitingSends {
     const { waiting } = this.transcript;
-    if (waiting.length < 2 && !waiting[0]?.text.startsWith("/")) return {};
+    if (waiting.length === 0) return {};
     const sends = new Map<string, QueuedPrompt>(this.getSavedPrompts().map((entry) => [`local:${entry.commandId}`, entry]));
-    const queued = heldQueueCounts(this.store.getState().queuedMessages);
-    const unconfirmed = new Set([...sends].filter(([, entry]) => isPendingIntent(entry) || entry.state === "failed").map(([id]) => id));
     return {
-      unconfirmed,
-      // One still on its way is not it: somebody at the computer has typed something.
-      command: waiting.find(({ id, text }) => text.startsWith("/") && !unconfirmed.has(id) && !queued.has(text.trim()))?.id,
+      unconfirmed: new Set([...sends].filter(([, entry]) => isPendingIntent(entry) || entry.state === "failed").map(([id]) => id)),
+      words: new Set([...sends.values()].map((entry) => entry.text.trim())),
+      made: new Map(waiting.flatMap(({ id }) => {
+        const entry = sends.get(id), span = entry && madeBetween(entry);
+        return span ? [[id, [span[0] + this.clockShift, span[1] + this.clockShift]] as const] : [];
+      })),
     };
   }
 
   /** omp took a message. Its start and its end both say so, and a socket can miss either. */
-  private hearMessage(message: OmpMessage, ended: boolean): void {
+  private hearMessage(message: OmpMessage, ended: boolean, toldAt = Date.now()): void {
     const row = entryToUiMessage({ type: "message", message }, 0), text = message.role === "user" ? row?.text ?? "" : row && typedText(row);
     const heard = JSON.stringify([message.timestamp, text]);
     const known = ended && this.hearing === heard;
     this.hearing = ended ? null : heard;
     if (known) return;
-    const { unconfirmed, command } = this.waitingSends();
     this.store.getState().apply({
-      type: "taken", text, startKey: row?.startKey, at: typeof message.timestamp === "number" ? message.timestamp + this.clockShift : undefined,
-      unconfirmed, command: message.attribution === "agent" ? undefined : command,
+      type: "taken", text, startKey: row?.startKey, at: typeof message.timestamp === "number" ? message.timestamp + this.clockShift : undefined, toldAt,
+      ...(message.attribution === "agent" ? {} : this.waitingSends()),
     });
     if (text === null) return;
     // One that waited for a free agent, or behind this chat's turn, waits no more.
