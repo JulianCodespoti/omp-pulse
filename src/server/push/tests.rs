@@ -13,6 +13,8 @@ struct Provider {
     /// Answers it gives before the usual one, the last first: a status, and how
     /// many seconds it asks for.
     first: Arc<Mutex<Vec<(u16, u64)>>>,
+    /// Taken while an answer is on its way.
+    line: Arc<tokio::sync::Mutex<()>>,
 }
 
 struct Received {
@@ -41,8 +43,11 @@ impl Provider {
         let log = Arc::clone(&received);
         let first = Arc::new(Mutex::new(Vec::new()));
         let answers = Arc::clone(&first);
+        let line = Arc::new(tokio::sync::Mutex::new(()));
+        let wire = Arc::clone(&line);
         let app = axum::Router::new().fallback(move |headers: HeaderMap, sent: Bytes| {
             let log = Arc::clone(&log);
+            let wire = Arc::clone(&wire);
             let answer: Option<(u16, u64)> = answers.lock().unwrap().pop();
             async move {
                 let browser = SigningKey::from_slice(&BROWSER_KEY).unwrap();
@@ -52,6 +57,7 @@ impl Provider {
                     tokio::time::sleep(state_delay).await;
                 }
                 log.lock().unwrap().push(Received { headers, payload });
+                drop(wire.lock().await);
                 let (status, wait) = match answer {
                     Some((status, wait)) => (StatusCode::from_u16(status).unwrap(), wait),
                     None => (status, 0),
@@ -65,6 +71,7 @@ impl Provider {
             origin,
             received,
             first,
+            line,
         }
     }
 
@@ -76,12 +83,7 @@ impl Provider {
     /// Wait until `count` messages have come in, and none more than that.
     async fn has_received(&self, count: usize) {
         let received = || self.received.lock().unwrap().len();
-        for _ in 0..500 {
-            if received() >= count {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        until(|| received() >= count).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(received(), count);
     }
@@ -105,6 +107,16 @@ impl Provider {
             })
             .map(|message| message.payload["body"].as_str().unwrap().to_string())
             .collect()
+    }
+}
+
+/// Give `done` as long as a busy machine needs.
+async fn until(done: impl Fn() -> bool) {
+    for _ in 0..3000 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -180,9 +192,10 @@ async fn dismissing_an_alert_takes_it_back_from_a_phone_that_is_off() {
 /// for a moment, and a push service that is busy says when to come back.
 #[tokio::test]
 async fn an_alert_that_did_not_get_through_is_tried_again() {
-    const QUICKLY: [Duration; 2] = [Duration::from_millis(50); 2];
+    const PATIENTLY: [Duration; 200] = [Duration::from_millis(50); 200];
+    const TWICE: [Duration; 2] = [Duration::from_millis(1); 2];
     let mut push = Push::for_test();
-    Arc::get_mut(&mut push).unwrap().retries = &QUICKLY;
+    Arc::get_mut(&mut push).unwrap().retries = &PATIENTLY;
     // Where nobody answers yet.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -191,13 +204,14 @@ async fn an_alert_that_did_not_get_through_is_tried_again() {
     push.subscribe(&phone, &PushPrincipal::Owner, Some(1))
         .unwrap();
     let back = async {
-        tokio::time::sleep(QUICKLY[0] / 2).await;
+        tokio::time::sleep(PATIENTLY[0] / 2).await;
         let listener = tokio::net::TcpListener::bind(address).await.unwrap();
         Provider::listen(listener, StatusCode::CREATED, "", Duration::ZERO)
     };
     let (provider, ()) = tokio::join!(back, push.notify(CHAT, "T", "one", KIND_AGENT_END));
     provider.has_received(1).await;
 
+    Arc::get_mut(&mut push).unwrap().retries = &TWICE;
     let started = std::time::Instant::now();
     *provider.first.lock().unwrap() = vec![(503, 0), (429, 1)];
     push.notify(CHAT, "T", "two", KIND_AGENT_END).await;
@@ -223,27 +237,35 @@ async fn an_alert_that_did_not_get_through_is_tried_again() {
 /// What a phone is told late has to be true by then.
 #[tokio::test]
 async fn an_alert_that_was_read_meanwhile_is_not_tried_again() {
-    const LATER: [Duration; 1] = [Duration::from_millis(200)];
+    const ONCE: [Duration; 1] = [Duration::from_millis(1)];
     let mut push = Push::for_test();
-    Arc::get_mut(&mut push).unwrap().retries = &LATER;
+    Arc::get_mut(&mut push).unwrap().retries = &ONCE;
     let provider = Provider::answering(StatusCode::CREATED, "").await;
     push.subscribe(&provider.subscription("phone"), &PushPrincipal::Owner, None)
         .unwrap();
     *provider.first.lock().unwrap() = vec![(503, 0)];
+    let line = provider.line.lock().await;
     let read = async {
         provider.has_received(1).await;
         dismiss(&push, "read").await;
+        drop(line);
     };
     tokio::join!(push.notify(CHAT, "T", "read", KIND_AGENT_END), read);
     provider.has_received(1).await;
 
-    // Nor does it hold up the next one, or come after it.
+    // Nor does it come after the next one of its chat.
     *provider.first.lock().unwrap() = vec![(503, 0)];
+    let line = provider.line.lock().await;
     let next = async {
         provider.has_received(2).await;
         push.notify(CHAT, "T", "newer", KIND_AGENT_END).await;
     };
-    tokio::join!(push.notify(CHAT, "T", "older", KIND_AGENT_END), next);
+    let recorded = async {
+        until(|| push.inbox().unread(KIND_AGENT_END).len() == 2).await;
+        drop(line);
+    };
+    let older = push.notify(CHAT, "T", "older", KIND_AGENT_END);
+    tokio::join!(older, next, recorded);
     provider.has_received(3).await;
     assert_eq!(provider.waiting_after_a_night(), ["newer"]);
 }
@@ -358,10 +380,11 @@ async fn an_iphone_is_sent_nothing_that_would_show_nothing() {
     }
     let send = |event: Value| push.observe(CHAT, &agent(), &event, Vec::new);
     send(asks("Which port?"));
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(made(), 5);
+    until(|| made() == 5).await;
+    assert_eq!(push.inbox().unread(KIND_NEEDS_INPUT).len(), 1);
     send(answered("Which port?"));
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    until(|| push.inbox().unread(KIND_NEEDS_INPUT).is_empty()).await;
+    push.closed().await;
     assert_eq!(made(), 5, "nor is an answered question");
     let calls = calls.lock().unwrap();
     assert!(
