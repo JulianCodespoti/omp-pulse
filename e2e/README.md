@@ -170,6 +170,8 @@ The emulator's overrides (`ANDROID_SDK_ROOT`, `OMP_PULSE_EMU_AVD`,
 - `ux-fixture.mjs`: the synthetic session corpus used by several browser suites,
   the UI state capture and the review daemon.
 - `jump-latest.mjs`: the jump-to-latest gesture used by the navigation suites.
+- `session-file.mjs`: `currentFormat()` links fixture entries so omp has no older
+  format to rewrite under an open chat.
 - `scripted-model.mjs`: the local model described above.
 - `png.mjs`: a small decodable picture for photo suites.
 - `file-write-validation.py`: file-write checks the smoke suite runs.
