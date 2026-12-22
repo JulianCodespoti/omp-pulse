@@ -41,7 +41,6 @@ const stamp = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
 for (const [i, title] of ["Link Alpha", "Link Beta"].entries()) {
   const sid = `019ff500-0000-7000-0000-00000000000${i + 1}`;
   const entries = [
-    { type: "title", title },
     { type: "session", id: sid, cwd: CWD, title },
     { id: `${sid}-u`, type: "message", timestamp: stamp, message: { id: `${sid}-mu`, role: "user", content: [{ type: "text", text: "hi" }] } },
   ];

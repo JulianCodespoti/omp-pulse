@@ -14,7 +14,7 @@
 //   phone Stop   -> the laptop's running turn ends within seconds;
 //   laptop dies  -> the row stops claiming a link and ownership is released.
 //
-// Runs under e2e/with-test-daemon.sh. Costs real model calls: run it alone.
+// Runs under e2e/with-test-daemon.sh. Uses the scripted model.
 // Exit code = number of failures.
 import { spawn } from "child_process";
 import { randomUUID } from "crypto";

@@ -76,7 +76,6 @@ const MARKDOWN = [
 ].join("\n");
 
 const entries = [
-  { type: "title", title: "Markdown regression fixture" },
   { type: "session", id: "019ff400-0000-7000-0000-0000000000c1", cwd: "/tmp/verify-markdown", title: "Markdown regression fixture" },
   {
     id: "e-u-01",

@@ -76,7 +76,6 @@ const NAV_DIR = "-tmp-verify-nav";
 const NAV_FILE = "2026-08-20T12-10-00-000Z_019ff400-0000-7000-0000-0000000000b1.jsonl";
 
 const entries = [];
-entries.push({ type: "title", title: "Nav regression fixture" });
 entries.push({ type: "session", id: "019ff400-0000-7000-0000-0000000000b1", cwd: "/tmp/verify-nav", title: "Nav regression fixture" });
 
 const assistantTexts = [

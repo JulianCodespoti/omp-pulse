@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Subagent transcripts must be readable from the phone: create a session the
-// way the owner would, spawn one real subagent through a real model call,
+// way the owner would, spawn one real subagent,
 // open the chat's Agents tab, open the subagent's row, and read its reply in
-// the read-only conversation. Costs model calls by construction; run alone.
+// the read-only conversation. Uses the scripted model.
 import { mkdtempSync } from "fs";
 import { tmpdir } from "os";
 import { randomUUID } from "crypto";
@@ -62,7 +62,8 @@ try {
   await page.reload({ waitUntil: "networkidle0" });
   await showSessionsList(page);
   await sleep(2500);
-  check("new-session control is reachable", await clickLabel("new session"));
+  // With no chats yet the app opens on the new-chat screen itself.
+  check("the app opens on a new chat", Boolean(await page.waitForSelector("[data-testid='new-session-screen']", { timeout: 15000 }).catch(() => null)));
   await sleep(1800);
   check("a session can be started", await clickLabel("start without a message"));
   await sleep(9000);

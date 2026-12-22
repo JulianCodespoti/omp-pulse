@@ -47,7 +47,6 @@ mkdirSync(`${SESSIONS}/${DIR}`, { recursive: true });
 writeFileSync(
   sessionPath,
   [
-    { type: "title", title: TITLE },
     { type: "session", id: SID, cwd: "/tmp/verify-shared-drafts", title: TITLE },
   ].map((entry) => JSON.stringify(entry)).join("\n") + "\n",
 );

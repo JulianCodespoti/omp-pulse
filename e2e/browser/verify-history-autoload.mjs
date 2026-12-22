@@ -46,7 +46,6 @@ const stamp = () => new Date(BASE_MS + tick++ * 1000).toISOString();
 
 function buildSession({ turns, toolsPerTurn, tailTools, title }) {
   const entries = [
-    { type: "title", title },
     { type: "session", id: "019ff400-0000-7000-0000-0000000000e1", cwd: "/tmp/verify-history-autoload", title },
   ];
   let n = 0;

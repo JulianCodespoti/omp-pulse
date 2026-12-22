@@ -8,8 +8,8 @@
 
 import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
 import { tmpdir } from "os";
-import { execFileSync } from "child_process";
 import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
+import { solidPng } from "../lib/png.mjs";
 
 const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
@@ -38,7 +38,6 @@ const check = (name, ok, detail = "") => {
 const DIR = "-tmp-verify-image-stash";
 const mkSession = (file, sid, title) => {
   const entries = [
-    { type: "title", title },
     { type: "session", id: sid, cwd: "/tmp/verify-image-stash", title },
     {
       id: `${sid}-u`, type: "message", timestamp: "2026-08-20T12:00:00.000Z",
@@ -64,7 +63,7 @@ utimesSync(`${SESSIONS}/${DIR}`, when, when);
 
 // A real decodable PNG for the intake (canvas downscale runs in-browser).
 const png = `${tmpdir()}/omp-stash-test.png`;
-execFileSync("python3", ["-c", "from PIL import Image; Image.new('RGB', (800, 600), (200, 40, 40)).save('__PNG__')".replace("__PNG__", png)]);
+writeFileSync(png, solidPng(800, 600, [200, 40, 40]));
 
 const webApp = await startWebApp({ base: BASE, port: 5336 });
 

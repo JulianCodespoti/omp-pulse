@@ -46,8 +46,9 @@ const DIR = "-tmp-verify-switch-landing";
 // timestamps tie and their order is arbitrary.
 const mkSession = (file, sid, title, turns, minute = 0) => {
   const entries = [
-    { type: "title", title },
-    { type: "session", id: sid, cwd: `${SESSIONS}/${DIR}`, title },
+    // Version 3 with a parent chain: omp rewrites an older file on first open
+    // and gives every entry a new id, and the ids are what this suite follows.
+    { type: "session", version: 3, id: sid, timestamp: shiftTs("2026-08-20T12:00:00.000Z"), cwd: `${SESSIONS}/${DIR}`, title },
   ];
   for (let i = 1; i <= turns; i++) {
     const t = String(i).padStart(3, "0");
@@ -80,6 +81,7 @@ const mkSession = (file, sid, title, turns, minute = 0) => {
       message: { id: `${sid}-ma-${t}`, role: "assistant", content: [{ type: "text", text: `${title} reply ${t}.` }] },
     });
   }
+  for (let i = 1; i < entries.length; i++) entries[i].parentId = i > 1 ? entries[i - 1].id : null;
   writeFileSync(`${SESSIONS}/${DIR}/${file}`, entries.map((e) => JSON.stringify(e)).join("\n") + "\n");
 };
 
@@ -261,7 +263,7 @@ try {
   await page.setOfflineMode(true);
   await page.waitForFunction(() => document.hidden && !navigator.onLine, { polling: 50 });
   appendFileSync(`${SESSIONS}/${DIR}/${alpha}`, JSON.stringify({
-    id: "alpha-arrival", type: "message", timestamp: shiftTs("2026-08-20T12:00:02.000Z"),
+    id: "alpha-arrival", parentId: "019ff400-0000-7000-0000-0000000000e1-a-060", type: "message", timestamp: shiftTs("2026-08-20T12:00:02.000Z"),
     message: { role: "assistant", content: [{ type: "text", text: "Arrived while away" }] },
   }) + "\n");
   await page.setOfflineMode(false);

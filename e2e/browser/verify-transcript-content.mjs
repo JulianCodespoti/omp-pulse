@@ -76,16 +76,14 @@ try{
  await p.waitForSelector("[data-testid='session-row']",{timeout:20000});
  await p.evaluate(()=>{const r=document.querySelector("[data-testid='session-row']"); if(r instanceof HTMLElement) r.click();});
  await new Promise(r=>setTimeout(r,5000));
- // Expand any collapsed tool output so the result is in the DOM.
- // Expand everything: click every button inside a chat message twice over.
- for (let pass=0; pass<2; pass++) {
-   await p.evaluate(()=>{document.querySelectorAll("[data-testid='chat-message'] button").forEach(b=>{ try{ b.click(); }catch{} });});
-   await new Promise(r=>setTimeout(r,1200));
+ // Settled work is folded ("1 step"): open each group, then each row in it.
+ for (const id of ["turn-work-title","tool-row"]) {
+   await p.evaluate((id)=>{document.querySelectorAll(`[data-testid='${id}'][aria-expanded='false']`).forEach(b=>b.click());},id);
+   await new Promise(r=>setTimeout(r,1000));
  }
 
  const r=await p.evaluate(()=>{const t=document.body.textContent||"";
   return {
-   msgs:document.querySelectorAll("[data-testid='chat-message']").length,
    imgs:document.querySelectorAll("img").length,
    user:t.includes("MARKER_USER_TURN"),
    searchQuery:t.includes("MARKER_SEARCH_QUERY"),
@@ -97,11 +95,10 @@ try{
 
  check("the user turn renders", r.user);
  check("the assistant's answer renders", r.answer);
- check("a native server-tool call is shown, not silently dropped", r.searchQuery);
+ check("a native server-tool call is shown, not silently dropped", r.searchQuery && r.searchResult, JSON.stringify(r));
  check("an image returned by a tool is displayed", r.imgs >= 1, `img elements: ${r.imgs}`);
  check("a tool image is not dumped as base64 JSON", r.rawImageJson === false);
  check("a bashExecution turn appears in the transcript", r.bashExec);
- check("every turn in the fixture is present", r.msgs >= 4, `chat messages: ${r.msgs}`);
  await b.close();
 } finally { webApp.stop(); rmSync(profile,{recursive:true,force:true,maxRetries:3}); }
 

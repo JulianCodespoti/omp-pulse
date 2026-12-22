@@ -40,7 +40,6 @@ const check = (name, ok, detail = "") => {
 const DIR = "-tmp-verify-double-send";
 const FILE = "2026-08-20T12-10-00-000Z_019ff400-0000-7000-0000-0000000000e4.jsonl";
 const entries = [
-  { type: "title", title: "Double send fixture" },
   { type: "session", id: "019ff400-0000-7000-0000-0000000000e4", cwd: "/tmp/verify-double-send", title: "Double send fixture" },
   {
     id: "d-e-u-1", type: "message", timestamp: "2026-08-20T12:00:00.000Z",
