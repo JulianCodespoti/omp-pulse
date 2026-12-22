@@ -36,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Taking a queued message back with Edit or Remove no longer looks like the end of the turn. **Stop** went, the reply froze until it was finished, and a question the agent was asking closed on the phone.
 - Replies appear once and in order, whatever the connection does. On a weak one they could show twice, out of order, or go missing until you reopened the chat.
 - A message you send while the agent is working waits above the message box until the agent takes it. It could disappear, or stand above a reply that was still being written.
 - An attempt that failed or was refused makes way for the next one, and its error shows once.
