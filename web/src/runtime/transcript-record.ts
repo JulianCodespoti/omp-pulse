@@ -251,7 +251,8 @@ function takePage(held: TranscriptRecord, { page, alone, clockShift = 0, unconfi
   const heard = page.isNews ? Math.max(held.heard, page.to) : held.heard;
   // Lines the file has just gained can come before its first page. Held as the whole chat, they showed an empty one.
   const joined = alone || (held.lines.length === 0 && held.to === 0 && !page.isNews) ? hold(held, page) : join(held, page);
-  if (!joined) return heard === held.heard ? held : { ...held, heard };
+  // The file as it is now has none of these lines, or they are far apart: where it ended before says nothing either.
+  if (!joined) return heard === held.heard && (held.adrift || page.isNews) ? held : { ...held, heard, adrift: held.adrift || !page.isNews };
   const next = settleCalls(settleCopies({
     ...held, lines: joined.lines, from: joined.from, to: joined.to, heard, adrift: held.adrift && !joined.isCurrent,
     behind: held.behind && !alone && joined.to < heard,
@@ -293,8 +294,9 @@ function join(held: TranscriptRecord, page: TranscriptPage): Joined | null {
 
   if (head < 0) {
     const { length } = held.lines, whole = page.lines.map((_, index) => index);
-    // A frame says only which bytes it is. After a rewrite equal numbers mean nothing.
-    if (page.after !== undefined ? page.after === held.lines.at(-1)?.id : !held.adrift && (page.from ?? 0) === held.to) {
+    // A frame says only which bytes it is, and follows the last one as long as none was lost. Any other page
+    // was read apart from the held run, maybe after a rewrite, when equal numbers mean nothing.
+    if (page.after !== undefined ? page.after === held.lines.at(-1)?.id : page.isNews && !held.adrift && (page.from ?? 0) === held.to) {
       return {
         lines: whole.length > 0 ? [...held.lines, ...page.lines] : held.lines,
         from: held.from, to: page.to, added: whole.map((index) => length + index), newer: length, isCurrent: true,
