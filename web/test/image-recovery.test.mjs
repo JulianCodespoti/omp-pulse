@@ -50,6 +50,16 @@ test('fetch failure offers an in-place Retry and recovers the same image',async 
  await f.retry();assert.equal(f.requests.length,2);assert.equal(f.requests[1].path,f.requests[0].path);
  assert.equal(f.w.document.querySelector('[role="alert"]') === null, true);await f.resolve(1);assert.equal(f.img().getAttribute('src'),'blob:synthetic-0');
 });
+test('a picture that was seen before has its own box from the start',async t=>{
+ const f=await fixture(t),box=()=>f.w.document.querySelector('[data-testid="image-tile"],[data-testid="image-open"]').style.aspectRatio;
+ const load=async(width,height)=>{const img=f.img();Object.defineProperties(img,{naturalWidth:{value:width},naturalHeight:{value:height}});await f.act(async()=>img.dispatchEvent(new f.w.Event('load')))};
+ assert.ok(!box(),'nobody knows it yet');
+ await f.resolve(0);await load(1080,2340);
+ await f.change(B);assert.ok(!box(),'another picture');
+ await f.change(A);assert.equal(box(),'1080 / 2340','while it is read');
+ await f.resolve(2);assert.equal(box(),'1080 / 2340','and while it is drawn');
+ await load(1080,2340);assert.ok(!box(),'from then on it is as large as it is');
+});
 test('replacement after failure starts fresh rather than inheriting the old error',async t=>{
  const f=await fixture(t);await f.reject(0);await f.change(B);assert.equal(f.w.document.querySelector('[role="alert"]') === null, true);
  assert.ok(f.w.document.querySelector('[role="status"]'));await f.resolve(1);assert.ok(f.img());

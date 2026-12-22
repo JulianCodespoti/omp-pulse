@@ -100,7 +100,8 @@ try {
   await page.evaluate(() => {
     const el = [...document.querySelectorAll('.chat-scroll')].at(-1);
     window.__historyFrames = []; window.__historyRun = true;
-    const tick = () => { if (!window.__historyRun) return; window.__historyFrames.push(el.scrollHeight - el.scrollTop - el.clientHeight); requestAnimationFrame(tick); }; requestAnimationFrame(tick);
+    // After the paint, as above: an animation frame sees the page that has arrived before the viewport has made up for it.
+    const tick = () => setTimeout(() => { if (!window.__historyRun) return; window.__historyFrames.push(el.scrollHeight - el.scrollTop - el.clientHeight); requestAnimationFrame(tick); }, 0); requestAnimationFrame(tick);
   });
   // Finger moves down: read upwards into older history, as in the audit driver.
   for (let swipe = 0; swipe < 30 && landed === 0; swipe++) {

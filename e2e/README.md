@@ -146,6 +146,7 @@ Machine-specific inputs are resolved in one place, the header of
 | Variable | Meaning | Default |
 |---|---|---|
 | `OMP_PULSE_CHROMIUM` | browser executable | puppeteer's, else `/usr/bin/chromium` |
+| `OMP_PULSE_HEADLESS_SHELL` | `chrome-headless-shell`, for the 120 Hz phone of `verify-reading-position.mjs` (`npx playwright install chromium-headless-shell`) | the one Playwright keeps beside `OMP_PULSE_CHROMIUM`, else that phone runs at 60 Hz |
 | `OMP_PULSE_PUPPETEER` | puppeteer module file | `web/node_modules` |
 | `OMP_PULSE_WS` | `ws` module file | `web/node_modules` |
 | `OMP_PULSE_OMP_MODULES` | an omp checkout's `node_modules` to borrow puppeteer-core and ws from | unset |
@@ -154,6 +155,7 @@ Machine-specific inputs are resolved in one place, the header of
 | `OMP_PULSE_SUITE_LIMIT` | seconds before a suite is stopped and fails | `300` |
 | `OMP_PULSE_E2E_FAILURES` | folder that keeps the whole output and screenshots of each failed suite | unset |
 | `OMP_PULSE_TEST_REQUIRE_TERN` | `1` turns the Tern suite's named SKIP (missing optional prerequisite) into a failure | unset: skip and exit 0 |
+| `OMP_PULSE_SCROLL_SEEDS`, `OMP_PULSE_SCROLL_FROM` | how many new schedules `verify-reading-position.mjs` searches, and the first seed | unset: its fixed cases |
 
 The emulator's overrides (`ANDROID_SDK_ROOT`, `OMP_PULSE_EMU_AVD`,
 `OMP_PULSE_EMU_PORT`, `ANDROID_AVD_HOME`, `OMP_PULSE_JDK`) are in the header of
@@ -170,6 +172,8 @@ The emulator's overrides (`ANDROID_SDK_ROOT`, `OMP_PULSE_EMU_AVD`,
 - `ux-fixture.mjs`: the synthetic session corpus used by several browser suites,
   the UI state capture and the review daemon.
 - `jump-latest.mjs`: the jump-to-latest gesture used by the navigation suites.
+- `scroll-replay/`: the chats, the finger and the rules of `verify-reading-position.mjs`.
+  `invariants.mjs` says what each rule tolerates and why.
 - `session-file.mjs`: `currentFormat()` links fixture entries so omp has no older
   format to rewrite under an open chat.
 - `scripted-model.mjs`: the local model described above.
@@ -240,6 +244,7 @@ failures.
 | `verify-plugin-slots.mjs` | browser | plugin slots and tap rules: review facts, options, row chips, conversation menus, composer actions, tool and message cards, host action refusals | no |
 | `verify-plugins.mjs` | browser | plugins: review and enable, drawer and page slots, sandbox isolation probes, runaway and changed plugins | no |
 | `verify-queue.mjs` | browser | queued follow-ups show as removable chips | scripted |
+| `verify-reading-position.mjs` | browser | generated chats replayed with real touches while pictures load, folds open, history arrives and replies stream: no painted frame moves the text being read, and nothing moves under a finger. Needs no daemon | no |
 | `verify-recording.mjs` | browser | the opt-in recording: off until asked, both sides arrive, no message text in it, the report reads it, off and delete work | no |
 | `verify-reliability-transitions.mjs` | browser | cross-layer reliability transitions | scripted |
 | `verify-resync-turn.mjs` | browser | a turn whose end frames were dropped still ends on screen | scripted |

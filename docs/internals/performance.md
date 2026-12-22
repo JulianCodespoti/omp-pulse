@@ -242,13 +242,25 @@ hidden page or reduced motion shows everything at once. Settings → Diagnostics
 **Following a long reply after a send.** The send anchor holds the sent message
 at the top and the reply grows into the room below. Once the reply outgrows
 that room the view follows it (Auto-scroll "Follow"), unless the reader has
-touched the transcript since the send. Two things broke this when measured in a
-browser: the hold cannot be the signal (it ends when the echo's element is
-swapped for the committed one), and removing the marker shortens the scroll
-area, so the browser clamps `scrollTop` a few pixels and the viewport read that
-as the reader scrolling up. `TranscriptViewport` now ignores an upward scroll
-explained by `scrollHeight` shrinking. Measured on a long Muse Spark reply the
-gap behind the end stayed under about 60 px and ended at 0.
+touched the transcript since the send. The hold survives the echo's element being
+swapped for the saved one, and ends on the reader's touch or scroll alone, so its
+being there is the signal. `verify-reading-position.mjs` holds the follow to
+showing every new piece of text within a quarter of a second.
+
+**What holding the reader's place costs.** Once in each frame in which something
+moved, `settle` reads three rectangles and, when the paragraph at the reading line
+has changed, looks for the new one by bisection. Measured in a chat of 400 rows at
+4x CPU throttling, median of five runs against the viewport it replaced:
+
+| Main thread per frame | Before | After |
+|---|---|---|
+| A reply streaming at the end | 5.47 ms | 5.29 ms |
+| Reading further up while it streams | 2.01 ms | 1.86 ms |
+| Flinging upwards | 1.34 ms | 1.53 ms |
+| At rest | 0.71 ms | 0.68 ms |
+
+Neither missed a frame. At rest the viewport runs nothing; the rest is the page's own
+frame loop.
 
 **Lifecycle events are trimmed for the phone.** On a four-tool turn `turn_end`
 was 55 KB, `agent_end` 69 KB and an assistant `message_end` about 10 KB, against
@@ -267,8 +279,8 @@ blank room under the sent message and keeps it after a short reply. Distance
 from the bottom, the Jump to latest button and the follow target were all
 measured to the end of the scroll area, so with a tall history above, a short
 reply showed the button with nothing below, and tapping it scrolled everything
-off the screen into blank room. `contentEnd` in `transcript-viewport.tsx` bounds
-all three by the content's own end.
+off the screen into blank room. `transcript-viewport.tsx` measures all three to
+the content's own end.
 
 **The Down button keeps measuring while the reply grows.** Its "far enough to show"
 test (half a viewport plus the composer from the end) ran only on a scroll or a
@@ -753,7 +765,7 @@ A second pass, on a 14-step narrated job, took the rest:
 
 | Found | Change | Measured after |
 |---|---|---|
-| Sending cut to the new message in one frame (540 px in a step) | The send hold eases: each frame closes a fifth of the remaining distance for 420 ms (`hold(..., { ease: true })`), reduced motion keeps the cut | One send scrolled 2490 to 2903 px over 25 frames, no step over 100 px |
+| Sending cut to the new message in one frame (540 px in a step) | The send hold eases: each frame closes a fifth of the remaining distance for 420 ms (now a spring: `hold(..., { glide: true })`), reduced motion keeps the cut | One send scrolled 2490 to 2903 px over 25 frames, no step over 100 px |
 | Twelve narrated steps left twelve sentences and twelve "Worked for" lines | Past six narrated steps in a turn the older ones fold behind one "N earlier steps" line; the newest three stay, a tap opens it in place (`planStepFolds`) | A 12-step turn read as one fold line plus the last two steps |
 | The "new version is ready" banner faded in and out over the transcript, text showing through | The banner moves and scales but never changes opacity | Not re-recorded: the banner did not appear in the second pass |
 | An arriving reply both faded up and typed in | A row whose text types in skips the fade | One motion per arrival |

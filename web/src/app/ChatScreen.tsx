@@ -59,7 +59,8 @@ import {
   expireExtensionNotices,
 } from "../runtime/extension-feedback";
 import { ModelPicker } from "./sessions/ModelPicker";
-import { ReadingPosition } from "./chat/ReadingPosition";
+import { placeLeft, ReadingPosition } from "./chat/ReadingPosition";
+import { useStepFolds } from "./chat/step-folds";
 import { TargetedReply } from "./chat/TargetedReply";
 import { useDirector, useDirectorDestination } from "./director/DirectorScope";
 import { DirectorHeader } from "./director/DirectorHeader";
@@ -69,7 +70,7 @@ import { DirectorFleetSheet } from "./director/DirectorFleetSheet";
 import { dotAccentStyle, isDirectorSessionPath, type DirectorFleetChat } from "./director/director-state";
 import { QuoteSelection } from "./chat/QuoteSelection";
 import { ThumbNav } from "./chat/ThumbNav";
-import { ChatMessageRow, foldTurnWork, FoldedSteps, planStepFolds, SenderLine, summarizeTurns, TIMELINE_NAMES, turnHeads, useLiveWhileSheetOpen, type StepFolds, type TurnSummary, type WorkItem } from "./chat/TranscriptRows";
+import { ChatMessageRow, foldTurnWork, FoldedSteps, SenderLine, summarizeTurns, TIMELINE_NAMES, turnHeads, useLiveWhileSheetOpen, type TurnSummary, type WorkItem } from "./chat/TranscriptRows";
 import { EmptyChatHero } from "./chat/EmptyChatHero";
 import { TrackStrip } from "./chat/TrackStrip";
 import { ActiveAgentsPill, type ComposerSubagentTarget } from "./chat/ActiveAgentsPill";
@@ -373,7 +374,7 @@ function StreamFollow({ store }: { store: OmpStoreApi }) {
   const stay = useAppearance().autoScroll === "stay";
   const streaming = useStoreValue(store, (s) => s.streamingMessage !== null);
   useEffect(() => {
-    if (stay && streaming) release("program");
+    if (stay && streaming) release();
   }, [stay, streaming, release]);
   return null;
 }
@@ -383,7 +384,7 @@ function questionKey(session: OmpSessionSummary): string | null {
   return ask ? JSON.stringify([session.path, ask.id ?? ask.question, ask.index]) : null;
 }
 
-/** Tells the screen whether the reader is away from the end: someone reading older rows must not have them fold away. */
+/** Tells the screen whether the reader is away from the end. */
 function ReaderAway({ onChange }: { onChange: (away: boolean) => void }) {
   const { following, nearBottom } = useTranscriptViewport();
   const away = !following && !nearBottom;
@@ -884,26 +885,11 @@ export const ChatScreen = memo(function ChatScreen({
     }
     return null;
   }, [messages, outbox, sessionPath]);
-  // Which folds of many narrated steps the reader has opened. Keyed by the first folded item, which
-  // stays put while the turn grows, so a fold opened mid-turn stays open as more steps arrive.
-  const [openFolds, setOpenFolds] = useState<ReadonlySet<string>>(() => new Set());
-  const toggleFold = useCallback((key: string) => {
-    setOpenFolds((previous) => {
-      const next = new Set(previous);
-      if (!next.delete(key)) next.add(key);
-      return next;
-    });
-  }, []);
-  // The folds follow the newest steps, but never move rows out from under a reader who has scrolled up to
-  // them: while the reader is away the plan stays as it was (as long as it still describes this timeline).
   const [readerAway, setReaderAway] = useState(false);
-  const plannedFolds = useMemo(() => planStepFolds(timeline, openFolds), [timeline, openFolds]);
-  const heldFolds = useRef<{ plan: StepFolds; first: unknown; length: number; open: ReadonlySet<string> } | null>(null);
-  const held = heldFolds.current;
-  const stepFolds = readerAway && held && held.first === timeline[0] && held.length <= timeline.length && held.open === openFolds ? held.plan : plannedFolds;
-  useLayoutEffect(() => {
-    if (!readerAway) heldFolds.current = { plan: plannedFolds, first: timeline[0], length: timeline.length, open: openFolds };
-  }, [readerAway, plannedFolds, timeline, openFolds]);
+  // The transcript's viewport, for whatever is outside the Conversation.
+  const viewportRef = useRef<TranscriptViewport | null>(null);
+  const { folds: stepFolds, drawn: drawnSteps, toggle: toggleFold, show: showStep } =
+    useStepFolds(timeline, sessionPath, viewportRef, () => placeLeft(controller, sessionPath)?.steps);
   // Only the newest failed turn offers Retry, and only until something newer
   // (including the retry's own echo) lands after it.
   const atHead = !bottomDropped && !isOpening && !staleHistory;
@@ -1273,8 +1259,6 @@ export const ChatScreen = memo(function ChatScreen({
   useEffect(() => {
     if (pushedCommands) setRawCommands(normalizeRawCommands([...pushedCommands]));
   }, [pushedCommands]);
-  // The transcript's viewport, for what is asked of it from outside the Conversation.
-  const viewportRef = useRef<TranscriptViewport | null>(null);
   // The reader last moved up by hand. A message they send takes them back to the end (SendAnchor).
   const wentUp = useRef(false);
   // Viewport edge for transcript windowing: eviction always drops the FAR end
@@ -1705,6 +1689,10 @@ export const ChatScreen = memo(function ChatScreen({
       const viewport = viewportRef.current;
       const scroller = viewport?.scrollRef.current;
       if (!viewport || !scroller) return;
+      // Two frames: React commits the rows, then they lay out.
+      const drawn = () => new Promise<void>((resolve) => {
+        window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()));
+      });
       try {
         let [target] = readTargets(scroller, [entryId]);
         if (!target) {
@@ -1716,12 +1704,16 @@ export const ChatScreen = memo(function ChatScreen({
               : "That turn is too far back to load here");
             return;
           }
-          // Two frames: React commits the loaded rows, then they lay out.
-          await new Promise<void>((resolve) => {
-            window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()));
-          });
+          await drawn();
           if (!isCurrent()) return;
           [target] = readTargets(scroller, [entryId]);
+          // Behind "N earlier steps" there is no row to go to: a search hit on such a step left the chat at its end.
+          const hit = target ? undefined : store.getState().messages.find((message) => message.sourceEntryId === entryId);
+          if (hit && showStep(slotOf(hit))) {
+            await drawn();
+            if (!isCurrent()) return;
+            [target] = readTargets(scroller, [entryId]);
+          }
           if (!target) return;
         }
         const { element } = target;
@@ -1731,7 +1723,7 @@ export const ChatScreen = memo(function ChatScreen({
         controller.releaseRevealedEntry(entryId, isCurrent);
       }
     }, 200);
-  }, [controller, captureVisit]);
+  }, [controller, captureVisit, showStep, store]);
 
   // A Messages search hit opens the chat AT the matched message: App leaves
   // its entry id in the history entry, consumed once the first page lands.
@@ -2409,19 +2401,18 @@ export const ChatScreen = memo(function ChatScreen({
       );
     };
 
-    const rows = timeline.map((item, index) => {
+    const rows: ReactNode[] = [];
+    timeline.forEach((item, index) => {
       const gap = { marginTop: scaledGap(transcriptGap(index > 0 ? timeline[index - 1]! : null, item)) };
       // A turn with many narrated steps keeps its newest and folds the rest behind one line.
-      const foldHere = stepFolds.starts.get(index);
-      const foldLine = foldHere ? (
-        <div key={`fold:${foldHere.key}`} style={gap}>
-          <FoldedSteps fold={foldHere} onToggle={toggleFold} />
-        </div>
-      ) : null;
-      if (stepFolds.hidden.has(index)) return foldLine;
+      const fold = stepFolds.starts.get(index);
+      // Beside the rows, also when they are shown: inside the first of them it was another line once tapped, and the one under
+      // the thumb was gone.
+      if (fold) rows.push(<div key={`fold:${fold.key}`} style={gap}><FoldedSteps fold={fold} onToggle={toggleFold} /></div>);
+      if (stepFolds.hidden.has(index)) return;
       const summaryForTurn = turnSummaries.get(index);
       const footer = summaryForTurn && !(tailLive && index === tailTurnIndex) ? (
-        <div key={`footer:${index}`} style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}>
+        <div key="footer" style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}>
           {renderFooter(summaryForTurn, !(index === tailTurnIndex && tailUnsettled), workedTurns.has(index))}
         </div>
       ) : null;
@@ -2553,7 +2544,7 @@ export const ChatScreen = memo(function ChatScreen({
       // appearing when a turn settles swapped the row between a keyed
       // child and an index-keyed array, remounting the reply that had
       // just finished streaming (reparse, a one-frame height jump).
-      return <Fragment key={item.kind === "message" ? slotOf(item.message) : item.key}>{foldLine}{row}{footer}</Fragment>;
+      rows.push(<Fragment key={item.kind === "message" ? slotOf(item.message) : item.key}>{row}{footer}</Fragment>);
     });
     if (liveProse) {
       // Match the keyed Fragment and row shape above. Separate arrays, even
@@ -2563,7 +2554,6 @@ export const ChatScreen = memo(function ChatScreen({
         : liveProse.model && tailModel !== undefined && liveProse.model !== tailModel ? <TurnModel model={liveProse.model} /> : null;
       rows.push(
         <Fragment key={slot}>
-          {null}
           <div key={slot} className="flex flex-col" style={{ marginTop: scaledGap(tailIsUser ? 16 : 4) }}>
             {head}
             {null}
@@ -2941,7 +2931,6 @@ export const ChatScreen = memo(function ChatScreen({
           <TranscriptActionsContext.Provider value={transcriptActions}>
             <Conversation
               key={revealKey}
-              readerOwnsPosition
               streaming={streamingPresent}
               className="relative min-h-0 flex-1"
             >
@@ -2987,6 +2976,7 @@ export const ChatScreen = memo(function ChatScreen({
               <OpeningPosition
                 controller={controller}
                 target={viewportRef}
+                drawn={drawnSteps}
                 sessionPath={sessionPath}
                 rowsReady={!isOpening}
                 plainRows={liveEdge || provisional || pendingSends.length ? 0 : plainRows}

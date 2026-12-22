@@ -5,41 +5,37 @@
 "use client";
 // Ported from use-stick-to-bottom 1.1.6 (MIT, StackBlitz) and rewritten for omp-pulse. The licence text is in NOTICE in this directory.
 
-import { createContext, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
-import type { ComponentProps, MouseEvent, RefObject } from "react";
+import { createContext, useContext, useMemo, useState, useSyncExternalStore } from "react";
+import type { ComponentProps, MouseEvent, TouchEvent as ReactTouchEvent, RefObject } from "react";
 
 import { prefersReducedMotion } from "@/platform/appearance";
-import { tally, track } from "@/platform/telemetry";
+import { tally, telemetryOn, track } from "@/platform/telemetry";
+
+import {
+  addressOf, blockAt, blockAtAddress, draw, findAgain, layoutScale, offsetOf, ROW, scrollsItself, takeBearings, type Address, type Bearings,
+} from "./scroll-anchor";
 
 /**
- * One owner of the transcript's scroll position.
+ * One owner of the transcript's scroll position, and one place that writes it.
  *
- * Seven places wrote the scroller's scrollTop (the use-stick-to-bottom spring,
- * the toggled-row hold, the send anchor, the load-earlier restore loop,
- * keepBottomOnShrink, message navigation's settle loop and the Down button's
- * jump), each patched against the others. Measured on a 150-turn chat, that
- * gave: a first paint 5,546 px above the newest message that then travelled for
- * 730-790 ms; an older page landing yanked the reader back DOWN by up to 964 px
- * (the anchor was re-asserted against the finger); the library re-locking to the
- * bottom within 70 px on ANY downward movement or content shrink; and PageUp
- * unable to leave a streaming reply.
+ * The view FOLLOWS the newest message, or the reader is READING. Either way it is
+ * anchored to one block of the transcript: the one at the reading line, or the one
+ * the reader last asked for (the fold they tapped, the message they jumped to or
+ * sent). In every frame in which anything moved, `settle` runs once, after layout
+ * and before paint:
  *
- * The rules, in short (the lock decision itself is `decideLock`):
- * - The reader frees the view by an upward drag, wheel, key or mouse selection,
- *   or a scroll event that moved up outside a resize window. Only the reader's
- *   own downward scroll to within RELOCK_PX of the end, or `follow()`, locks it
- *   again. A `release("program")` stays until one of those two.
- * - Opening is instant, inside the first measurement, so no frame shows the top.
- * - A scroller resize (soft keyboard, composer growth) moves the view with it.
- * - `hold()` keeps one element at an offset while layout settles, and never
- *   fights a finger.
- * - A free reader's place is kept by `placeTick`: one transcript row is
- *   measured every frame while the view moves or its layout changes, and any
- *   shift of that row that was not the reader's own scrolling is written back.
- *   Native scroll anchoring is off (`overflow-anchor: none`) so this is the only
- *   answer, identically in every browser. It covers prepended pages (including
- *   one that lands in the same commit as a bottom trim, which leaves the row
- *   count unchanged), rows above the view re-measuring, and late images.
+ * 1. What moved the scroll position since the last frame was the reader. Nothing
+ *    else can: the scroll area never ends above the bottom of the view (`reach`),
+ *    so the browser has no reason to clamp it.
+ * 2. What moved the anchor besides that was layout: an older page, a late image,
+ *    a diagram, an estimate that resolved. That much is written back, in the
+ *    frame it happened in.
+ * 3. A following view goes on to the end. While a finger is on the glass it waits.
+ *
+ * Before this, five callbacks wrote the position, each guessing whether a scroll
+ * event was the reader or a clamp, and two of them often wrote in the same frame.
+ * Replayed in a browser, more than half of the generated conversations had the view
+ * move by itself (e2e/browser/verify-reading-position.mjs).
  */
 
 /** The UI's "near the end" (Down button, unread count). It is not a lock rule. */
@@ -50,116 +46,59 @@ export const NEAR_BOTTOM_PX = 70;
  * shrink, so a reader still reading 60 px above the end was taken over by the
  * next shrink or the next token.
  */
-export const RELOCK_PX = 24;
-/** A content shrink that leaves the view this close to the end undoes a READER release. */
-const SHRINK_RELOCK_PX = 2;
-/** After the first measurement, growth is followed instantly for this long (or until the first gesture). */
+const RELOCK_PX = 24;
+/** Growth is followed instantly for this long after the rows first appear or the app comes back, or until the first gesture. */
 const OPEN_SETTLE_MS = 500;
-/** Before a scroller resize, a view this close to the end counts as pinned to it. */
-const PINNED_BEFORE_RESIZE_PX = 48;
+/**
+ * How far down the screen the reader is taken to be reading: what is above this line may change height without moving the
+ * text at it. The anchor used to be the first row that STARTED on screen. Inside a long reply that is the message after the
+ * one being read, so an image or a diagram arriving above the eye moved the text.
+ */
+const READING_LINE = 0.4;
 
 /**
- * How the view follows growth. Firmer than the library's default ("smooth":
- * damping 0.7, stiffness 0.05, mass 1.25), which trailed a streaming reply by a
- * floaty ~150ms time constant. These are DeepSeek's catch-up spring (critically
- * damped, stiffness 700) mapped onto the library's per-frame model: critically
- * damped there at 60 Hz and overdamped at 120 Hz, so it never overshoots the
- * bottom on either.
+ * How the view travels. Firmer than the library's default ("smooth": damping
+ * 0.7, stiffness 0.05, mass 1.25), which trailed a streaming reply by a floaty
+ * ~150ms time constant. These are DeepSeek's catch-up spring (critically damped,
+ * stiffness 700) mapped onto the library's per-frame model: critically damped
+ * there at 60 Hz and overdamped at 120 Hz, so it never overshoots on either.
  */
-const SPRING = { damping: 0.41, stiffness: 0.13, mass: 1 } as const;
+const SPRING = { damping: 0.41, stiffness: 0.13 } as const;
 const SIXTY_FPS_INTERVAL_MS = 1000 / 60;
-/** Growth arrives in bursts (a streaming reply, a late image); a loop that outlives each burst keeps its velocity. */
-const RETAIN_ANIMATION_MS = 350;
+/** How long a page coasts after a finger has thrown it, at most. */
+const COAST_MS = 1_500;
 
-/** How long a hold lasts unless the caller says otherwise. */
-const HOLD_MS = 600;
-/** Sub-pixel drift is rounding, not movement. */
-const HOLD_DRIFT_PX = 0.5;
-/** A hold ends once the scroll height has not changed for this many frames (rows above the view re-measure over several). */
-const HOLD_STABLE_FRAMES = 8;
-/** A hold that eases in takes this long at most; after it, the target is placed exactly. */
-const HOLD_EASE_MS = 420;
-/** Share of the remaining distance an easing hold covers per 60 fps frame: about 250 ms to be within a pixel or two of a 500 px move. */
-const HOLD_EASE_RATE = 0.2;
-/** A row that moved by less than this against the reader's own scrolling is rounding, not layout. */
-const PLACE_DRIFT_PX = 0.5;
-/** Frames without a scroll or a layout shift before the place-keeper stops asking for frames. */
-const PLACE_QUIET_FRAMES = 12;
-/** The transcript's rows: whatever carries the id of the entry it shows. */
-const PLACE_ROW = "[data-entry-id]";
+/** What folds in place. A popup menu does not change the transcript. */
+const DISCLOSURE = "[aria-expanded]:not([aria-haspopup]), [data-testid='show-all']";
+/** What a tap does something to. */
+const CONTROL = "a, button, input, label, summary, [role='button']";
 /** Finger travel before a drag counts as intent rather than a tap's jitter. */
 const DRAG_ESCAPE_PX = 12;
 /** Vertical travel within one drag that sets (or reverses) the reader's heading. */
 const HEADING_STEP_PX = 8;
-/** How long after the finger lifts the scroll is still the reader's fling. */
-const FLING_HEADING_MS = 1_500;
-/** The browser's `scrollend` is not guaranteed (a scroll of 0 px emits none); this is the fallback. */
-const SMOOTH_SETTLE_MS = 700;
-/** Anything the reader does themselves takes the scroll position back from a hold. */
-const INTERRUPTS = ["pointerdown", "touchstart", "wheel", "keydown"] as const;
-
-export type ReleaseBy = "reader" | "program";
-
-/** Following the newest message, or free (and who freed it). */
-export type LockMode = { readonly kind: "following" } | { readonly kind: "free"; readonly by: ReleaseBy };
-
-/** What can change the mode. "reader-up" is any upward input; "reader-down" is the reader's own downward scroll. */
-export type LockEvent =
-  | { readonly kind: "reader-up" }
-  | { readonly kind: "reader-down" }
-  | { readonly kind: "shrink" }
-  | { readonly kind: "follow" }
-  | { readonly kind: "release"; readonly by: ReleaseBy };
-
-const FOLLOWING: LockMode = { kind: "following" };
-const FREE_BY_READER: LockMode = { kind: "free", by: "reader" };
-const FREE_BY_PROGRAM: LockMode = { kind: "free", by: "program" };
-
-/**
- * The lock decision, without a DOM.
- *
- * - `reader-up` always frees a following view; a view that is already free keeps
- *   whoever freed it.
- * - `reader-down` follows again within RELOCK_PX of the end, whoever freed it.
- * - `shrink` (the content got shorter) follows again within 2 px of the end, but
- *   only for a READER release: a program release (a send, a navigation jump)
- *   exists to keep the view where the program put it, and a shorter reply must
- *   not undo it.
- * - `follow` always follows. `release` by the program always becomes a program
- *   release; `release` by the reader never downgrades a program release.
- *
- * Returns `mode` itself when nothing changes, so callers can compare identity.
- */
-export function decideLock(mode: LockMode, event: LockEvent, distanceFromEnd: number): LockMode {
-  switch (event.kind) {
-    case "follow":
-      return FOLLOWING;
-    case "release":
-      if (event.by === "program") return mode.kind === "free" && mode.by === "program" ? mode : FREE_BY_PROGRAM;
-      return mode.kind === "following" ? FREE_BY_READER : mode;
-    case "reader-up":
-      return mode.kind === "following" ? FREE_BY_READER : mode;
-    case "reader-down":
-      return mode.kind === "free" && distanceFromEnd <= RELOCK_PX ? FOLLOWING : mode;
-    case "shrink":
-      return mode.kind === "free" && mode.by === "reader" && distanceFromEnd <= SHRINK_RELOCK_PX ? FOLLOWING : mode;
-    default: {
-      const unreachable: never = event;
-      return unreachable;
-    }
-  }
-}
 
 /**
  * Which way the reader last asked the transcript to move, from their own input
  * (a drag, the wheel, a scroll key, a scrollbar drag); `null` until they do.
- * Program writes, anchoring and clamps never change it.
+ * Program writes and layout never change it.
  */
 export type ReaderHeading = "up" | "down" | null;
 
-export interface ReadingPlace {
-  entryId: string;
-  offset: number;
+/** Where a reader was: the block they were reading, and where on the screen its top edge was. */
+export interface ReadingPlace extends Address {
+  readonly offset: number;
+  readonly height: number;
+  /** How tall the transcript was on the screen. */
+  readonly view: number;
+}
+
+export interface HoldOptions {
+  /** Travel there over several frames, for a reader who should see where the view went. */
+  glide?: boolean;
+  /** Leave blank room under the content when the target cannot reach its offset without it. */
+  room?: boolean;
+  /** Asked once what comes after the target has outgrown the screen: follow it from there? Not after the reader has touched the transcript. */
+  thenFollow?: () => boolean;
 }
 
 export interface TranscriptViewport {
@@ -167,25 +106,34 @@ export interface TranscriptViewport {
   scrollRef: RefObject<HTMLElement | null>;
   /** Save an interrupted read, never a transient offset while following the tail. */
   readingPlace(): ReadingPlace | null;
+  /**
+   * Take the reader back to a saved place: now, or as soon as its row is on the page. It stands until they move or ask for
+   * something else. `onFound` is told whether the view is at the place, or has too little above it for now. Returns the way to
+   * call it off.
+   */
+  resume(place: ReadingPlace, onFound: (there: boolean) => void): () => void;
   /** React state: following the newest message. */
   following: boolean;
   /** React state: within NEAR_BOTTOM_PX (70) of the end. For UI only (Down button, unread reset). */
   nearBottom: boolean;
   /** Always-current reads for effects and event handlers. */
   isFollowing(): boolean;
+  /** In the middle of the chat, on the way back to a place there that is not on the page yet, or with a finger on what is shown. */
+  isReading(): boolean;
   distanceFromBottom(): number;
   /** The reader's heading (see ReaderHeading). An always-current read; never React state, so a flip re-renders nothing. */
   heading(): ReaderHeading;
   /** Called on every change of heading, and on the first heading of each drag even when unchanged (a new drag is a new request). Returns the unsubscribe. */
   onHeading(listener: (heading: ReaderHeading) => void): () => void;
-  /** Stop following. "program" releases stay until the reader returns to the end or follow() is called. Defaults to "program": reader releases come from the reader's own input, which is handled here. */
-  release(by?: "reader" | "program"): void;
-  /** Follow again and go to the end. Resolves true on arrival, false when the reader took over. Defaults to "smooth". */
-  follow(behavior?: "instant" | "smooth"): Promise<boolean>;
-  /** A program write: never read as the reader scrolling, never changes the mode. `smooth` uses the browser's smooth scroll and ignores its scroll events for lock decisions until `scrollend` (or 700 ms). */
-  scrollTo(top: number, options?: { smooth?: boolean }): void;
-  /** Keep `target` at `offsetPx` from the scroller's top edge while layout settles. See the rules at the top of this file. */
-  hold(target: Element, offsetPx: number, options?: HoldOptions): { cancel(): void; done: Promise<void> };
+  /** Stop following. The view stays where it is until the reader returns to the end or `follow` is called. */
+  release(): void;
+  /** Follow again and go to the end. Resolves true on arrival, false when something else took over. */
+  follow(): Promise<boolean>;
+  /**
+   * Stop following and rest `target` at `offsetPx` from the scroller's top edge, whatever the layout does, until the reader
+   * scrolls. Resolves true on arrival, false when something else took over.
+   */
+  hold(target: Element, offsetPx: number, options?: HoldOptions): Promise<boolean>;
 }
 
 interface Snapshot {
@@ -197,35 +145,38 @@ interface Drag {
   readonly x: number;
   readonly y: number;
   readonly nested: boolean;
-  done: boolean;
+  /** Where the drag last decided the heading, so one that reverses mid-gesture is read as such. */
+  headingY: number;
 }
 
-interface HoldOptions {
-  maxMs?: number;
-  persistent?: boolean;
-  ease?: boolean;
-  /** A saved position on a new, still-hidden scroller. Input cancels it as usual. */
-  restore?: boolean;
-}
-
-interface ActiveHold {
-  readonly target: Element;
-  /** Where `target` should sit, from the scroller's top edge. Adopted anew whenever someone else moves the view. */
+/** The block that stays where it is on the screen while everything around it changes. */
+interface Anchor {
+  node: Element;
+  /** Where its top edge was last painted, from the scroller's top edge. */
+  offset: number;
+  /** Where its top edge belongs. The two differ only while the view travels. */
   goal: number;
-  readonly persistent: boolean;
-  readonly restore: boolean;
-  readonly deadline: number;
-  /** While `performance.now()` is before this, the hold travels to its goal over several frames instead of one. 0: not easing. */
-  readonly easeUntil: number;
-  /** When the hold last wrote, for scaling an easing step by the real frame gap. */
-  lastWrite: number;
-  /** scrollTop after the hold's own last write (or last observation): anything else is somebody else moving the view. */
-  lastTop: number;
-  lastHeight: number;
-  stableFrames: number;
-  frame: number | null;
-  stopListening: () => void;
-  readonly finish: () => void;
+  /** Its height when last painted. A turned phone re-wraps it, and the reader is still the same share of the way down. */
+  height: number;
+  /** Set when the reader asked for this block. It then stays the anchor until they scroll, wherever on the screen it is. */
+  asked: Asked | null;
+  bearings: Bearings;
+}
+
+interface Asked extends HoldOptions {
+  /** Placed from the top edge (a send, a jump), so a keyboard resizing the view from below does not move it. */
+  readonly fromTop: boolean;
+  /** A fold being opened: once its content is laid out, bring that into view. */
+  opens: boolean;
+  /** Where the content ended once the target was laid out. */
+  end: number | null;
+}
+
+/** The way back to a saved place. */
+interface Return {
+  readonly place: ReadingPlace;
+  readonly onFound: (there: boolean) => void;
+  there: boolean;
 }
 
 function listen<K extends keyof HTMLElementEventMap>(
@@ -233,26 +184,22 @@ function listen<K extends keyof HTMLElementEventMap>(
   type: K,
   handler: (event: HTMLElementEventMap[K]) => void,
   options: AddEventListenerOptions,
-): () => void;
+): void;
 function listen<K extends keyof DocumentEventMap>(
   target: Document,
   type: K,
   handler: (event: DocumentEventMap[K]) => void,
   options: AddEventListenerOptions,
-): () => void;
-function listen(target: EventTarget, type: string, handler: () => void, options: AddEventListenerOptions): () => void;
-function listen(target: EventTarget, type: string, handler: (event: never) => void, options: AddEventListenerOptions): () => void {
+): void;
+function listen(target: EventTarget, type: string, handler: (event: never) => void, options: AddEventListenerOptions): void {
   // The overloads above tie `handler` to the event type; this is the one place that has to forget it.
-  const listener = handler as EventListener;
-  target.addEventListener(type, listener, options);
-  return () => target.removeEventListener(type, listener, options);
+  target.addEventListener(type, handler as EventListener, options);
 }
 
 /** True when `target` sits inside a scroller of its own, so a drag or key there is not ours. */
 function insideNestedScroller(target: EventTarget | null, scroller: HTMLElement): boolean {
   for (let node = target instanceof Element ? target : null; node && node !== scroller; node = node.parentElement) {
-    const { overflowY } = getComputedStyle(node);
-    if ((overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight) return true;
+    if (scrollsItself(node)) return true;
   }
   return false;
 }
@@ -262,7 +209,7 @@ function inEditable(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest('input, textarea, [contenteditable]:not([contenteditable="false"])') !== null;
 }
 
-/** A mouse selection that touches the transcript (the library's `isSelecting`, minus the collapsed caret a plain click leaves). */
+/** A selection that touches the transcript (the library's `isSelecting`, minus the collapsed caret a plain click leaves). */
 function selectionWithin(scroller: HTMLElement): boolean {
   const selection = window.getSelection();
   if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return false;
@@ -287,157 +234,157 @@ function keyDirection(event: KeyboardEvent): "up" | "down" | null {
   }
 }
 
-// The sessions drawer scales the whole chat down while it is open. DOMRects
-// include that transform, but the scroll position and the offset on a later
-// visit are in unscaled CSS pixels. Never convert a drawer animation into drift.
-function layoutScale(scroller: HTMLElement, box: DOMRect): number {
-  const height = scroller.offsetHeight;
-  return height && box.height > 0 && Math.abs(box.height - height) > 0.5 ? box.height / height : 1;
-}
-
-function offsetOf(target: Element, scroller: HTMLElement): number {
-  const box = scroller.getBoundingClientRect();
-  return (target.getBoundingClientRect().top - box.top) / layoutScale(scroller, box);
-}
-
-// A page can start partway through a run of tools. The first call changes as
-// earlier pages arrive. The end of that same folded row stays put.
-function readingId(row: Element): string | null {
-  return row.getAttribute("data-reading-id") ?? row.getAttribute("data-entry-id");
-}
-
 /**
- * Where the content ends, from the scroller's top. The scroll area can end well
- * beyond it: the send anchor leaves a viewport of room under the sent message so
- * it can rest at the top, and that room stays after a short reply. It scrolls but
- * holds nothing, so measuring "the bottom" to it showed Jump to latest with the
- * whole reply in view, and tapping it scrolled the reply off the screen into a
- * blank one. A box with no layout (zero) says nothing, and the area's own end applies.
+ * Where a block belongs once the screen has another shape: as much of it above the reading line as there was. One that is not at
+ * the line, for want of anything there, is as far from it as part of the screen: a message with room under it was cut off.
  */
-function contentEnd(scroller: HTMLElement, content: HTMLElement | null): number {
-  const end = scroller.scrollHeight;
-  if (!content) return end;
-  const box = content.getBoundingClientRect();
-  if (box.height <= 0) return end;
-  const viewport = scroller.getBoundingClientRect();
-  const bottom = (box.bottom - viewport.top) / layoutScale(scroller, viewport) + scroller.scrollTop;
-  return bottom > 0 && bottom < end ? Math.ceil(bottom) : end;
+function reshaped(offset: number, was: number, tall: number, from: number, to: number): number {
+  const line = to * READING_LINE;
+  const into = from * READING_LINE - offset;
+  if (into < 0) return line - (into * to) / from;
+  return into <= was ? line - (into * tall) / Math.max(1, was) : line - tall - ((into - was) * to) / from;
 }
 
-/** The spring's goal. One short of the true end, as the library has it, so sub-pixel scroll sizes still arrive. */
-function targetTop(scroller: HTMLElement, content: HTMLElement | null): number {
-  return contentEnd(scroller, content) - 1 - scroller.clientHeight;
+/** How much of a fold being opened the composer would cover, as far as the tapped row can rise to show it. */
+function hiddenByFold(trigger: Element, offset: number, height: number): number {
+  const composer = parseFloat(document.documentElement.style.getPropertyValue("--composer-height")) || 0;
+  const usable = height - composer;
+  const container =
+    trigger.closest(
+      "[data-testid='turn-work'], [data-testid='work-step'], [data-testid='thought'], [data-testid='edit-summary'], [data-testid='diff-part'], [data-testid='tool-output']",
+    ) ?? trigger.parentElement;
+  if (!container || usable <= 0) return 0;
+  const row = trigger.getBoundingClientRect();
+  // The fold is still on its way open: its content already has its full height.
+  const content = container.querySelector(":scope > .fluid-collapse[data-open='true'] > .fluid-collapse-inner");
+  const opened = content?.scrollHeight || container.getBoundingClientRect().bottom - row.bottom;
+  if (opened <= 0) return 0;
+  const hidden = offset + row.height + Math.min(opened, 260, Math.max(120, usable * 0.45)) + 20 - usable;
+  const rise = Math.min(hidden, offset - usable * 0.25);
+  return rise < 6 ? 0 : rise;
 }
 
 /**
- * The scroll position's one owner. Plain class, not hooks: every timer, frame,
- * observer and listener it starts is registered here, so `stopAll()` can end
- * them all when the scroller goes away.
+ * The scroll position's one owner. Plain class, not hooks: every observer,
+ * listener and frame it starts ends with the scroller it was started for.
  */
 class ViewportEngine {
   readonly scrollRef: RefObject<HTMLElement | null> = { current: null };
+  private content: HTMLElement | null = null;
+  private floor: HTMLElement | null = null;
+  private observer: ResizeObserver | null = null;
+  private mutations: MutationObserver | null = null;
+  private listeners: AbortController | null = null;
+  private frame: number | null = null;
 
-  private contentObserver: ResizeObserver | null = null;
-  private contentEl: HTMLElement | null = null;
-  private scrollerObserver: ResizeObserver | null = null;
-  private teardown: Array<() => void> = [];
+  // The state.
+  private following = true;
+  private anchor: Anchor | null = null;
+  private back: Return | null = null;
+  /** A finger is on the glass: nothing under it may move. */
+  private finger = false;
+  /** Following, but where the reader stopped, up to RELOCK_PX short of the end. The next thing to arrive takes the view along. */
+  private resting = false;
+  /** On the way to the end, to be seen going there: `follow`, or a finger lifted from a view that fell behind. */
+  private travelling = false;
+  /** `undefined` = unspecified (growth glides); `false` = idle, so growth is a late image or an older page and never glides. */
+  streaming: boolean | undefined = undefined;
 
-  private mode: LockMode = FOLLOWING;
-  private near = true;
-  private snapshot: Snapshot = { following: true, nearBottom: true };
-  private readonly listeners = new Set<() => void>();
+  // What the last frame left behind.
+  private top = 0;
+  private width = 0;
+  private height = 0;
+  private end = 0;
+  /** From the bottom of the view to the end of the content. Negative: blank room. */
+  private left = 0;
+  /** Where the scroll area ends (`reach`). */
+  private reached = 0;
+  /** Another block may be the one at the reading line. */
+  private relook = false;
+  private populated = false;
+  private openUntil = 0;
+  /** How far the reader has moved in one direction. Rounding goes both ways, so it never adds up to a pixel. */
+  private drift = 0;
 
-  // Everything scheduled goes through frame() / timer().
-  private readonly frames = new Set<number>();
-  private readonly timers = new Set<number>();
-
-  // The spring.
-  private springFrame: number | null = null;
+  // Travelling.
   private velocity = 0;
-  private accumulated = 0;
-  private lastTick: number | undefined;
-  private retainUntil = 0;
-  private forceInstant = false;
+  private steppedAt = 0;
+  /** An animation frame has come for the next step. A step taken whenever the page is laid out was sometimes two in one frame. */
+  private due = false;
   private arrivals: Array<(arrived: boolean) => void> = [];
 
-  // Telling the reader from the layout.
-  private lastTop = 0;
-  private ignoreTop: number | undefined;
-  private scrollerHeight: number | undefined;
-  private contentHeight: number | undefined;
-  private committedScrollHeight: number | undefined;
-  /** `scrollHeight` as of the last scroll event or content resize: what a clamp is measured against. */
-  private scrollHeightSeen = 0;
-  private openingUntil = 0;
-  private populatedSeen = false;
-  /** `undefined` = legacy/unspecified (spring after openingUntil); `false` = idle/static (always pin synchronously). */
-  readerOwnsPosition = false;
-  streaming: boolean | undefined = undefined;
-  private touching = false;
+  // The reader's input.
+  private touches: AbortController | null = null;
   private drag: Drag | null = null;
+  /** What the last finger came down on, anywhere under the root: the button that goes to the end is beside the scroller. */
+  private pressed: Element | null = null;
   private mouseDown = false;
-  // The reader's heading: see ReaderHeading. `headingY` is where the current
-  // drag last decided it, so a drag that reverses mid-gesture is read as such.
-  // `headingFresh`: this drag has not reported a heading yet. `flingUntil`:
-  // a fling after the finger lifts is still the reader's scroll.
+  /** Until then the view may move with nobody touching it: a fling, or a wheel or key the browser smooths. */
+  private coastsUntil = 0;
   private headingValue: ReaderHeading = null;
-  private headingY: number | null = null;
+  /** This drag has not reported a heading yet. */
   private headingFresh = false;
-  private flingUntil = 0;
+  /** The listeners have not been told of `headingValue` yet. */
+  private headingNews = false;
   private readonly headingListeners = new Set<(heading: ReaderHeading) => void>();
-  private resizing = false;
-  private resizeTicket = 0;
-  private smoothing = false;
-  private smoothTimer: number | null = null;
-  private scrollDecisionTimer: number | null = null;
-  private scrollDecision: { startTop: number; endTop: number; shrinkPx: number } | null = null;
 
-  private activeHold: ActiveHold | null = null;
+  /** For the recording: what was being read when the last frame was painted, and where the reader has scrolled that to since. */
+  private sight: Pick<Anchor, "node" | "offset" | "bearings"> | null = null;
+  /** Asks what is known of the last frame, and stops looking (`witness`). */
+  private unwatch: (() => void) | null = null;
 
-  // Keeping a free reader's place (see placeTick).
-  private place: { row: Element; offset: number; top: number } | null = null;
-  private placeFrame: number | null = null;
-  private placeQuiet = 0;
-  private placeLastTop = 0;
-  private contentMutations: MutationObserver | null = null;
-
-  // ---- React binding -------------------------------------------------------
+  // React.
+  private settling = false;
+  private snapshot: Snapshot = { following: true, nearBottom: true };
+  private readonly subscribers = new Set<() => void>();
 
   readonly subscribe = (listener: () => void): (() => void) => {
-    this.listeners.add(listener);
+    this.subscribers.add(listener);
     return () => {
-      this.listeners.delete(listener);
+      this.subscribers.delete(listener);
     };
   };
 
   readonly getSnapshot = (): Snapshot => this.snapshot;
 
-  private publish(): void {
-    const following = this.mode.kind === "following";
-    if (following === this.snapshot.following && this.near === this.snapshot.nearBottom) return;
-    this.snapshot = { following, nearBottom: this.near };
-    track("follow", { following, near: this.near });
-    for (const listener of this.listeners) listener();
+  /**
+   * Nobody is told anything while `settle` runs. React answers there and then, in the middle of the frame, with whatever else it
+   * had waiting: a picture let in that way moved the text by 230 px after it had been put right.
+   */
+  private tell(): void {
+    const nearBottom = this.left <= NEAR_BOTTOM_PX;
+    const changed = this.following !== this.snapshot.following || nearBottom !== this.snapshot.nearBottom;
+    if (!changed && !this.headingNews) return;
+    if (this.settling) {
+      this.nextFrame();
+      return;
+    }
+    if (this.headingNews) {
+      this.headingNews = false;
+      for (const listener of [...this.headingListeners]) listener(this.headingValue);
+    }
+    if (!changed) return;
+    this.snapshot = { following: this.following, nearBottom };
+    track("follow", { following: this.following, near: nearBottom });
+    for (const listener of this.subscribers) listener();
   }
 
-  private measureNear(): void {
-    const near = this.distanceFromBottom() <= NEAR_BOTTOM_PX;
-    if (near === this.near) return;
-    this.near = near;
-    this.publish();
-  }
+  // ---- What the app can ask ------------------------------------------------
 
-  // ---- Public API ----------------------------------------------------------
+  readonly isFollowing = (): boolean => this.following;
 
-  readonly isFollowing = (): boolean => this.mode.kind === "following";
+  readonly isReading = (): boolean => !this.following || this.finger || (this.back !== null && !this.back.there);
 
-  readonly readingPlace = (): ReadingPlace | null => {
+  /**
+   * To the end of the content, not of the scroll area: blank room under a sent
+   * message scrolls but holds nothing. Measuring "the bottom" to it showed Jump to
+   * latest with the whole reply in view, and tapping it scrolled the reply away.
+   */
+  readonly distanceFromBottom = (): number => {
     const el = this.scrollRef.current;
-    if (!el || this.isFollowing() || this.distanceFromBottom() <= 2) return null;
+    if (!el || !this.content) return 0;
     const box = el.getBoundingClientRect();
-    const place = this.pickPlace(el, box.top, layoutScale(el, box));
-    const entryId = place && readingId(place.row);
-    return place && entryId ? { entryId, offset: place.offset } : null;
+    return Math.max(0, (this.content.getBoundingClientRect().bottom - box.top) / layoutScale(el, box) - el.clientHeight);
   };
 
   readonly heading = (): ReaderHeading => this.headingValue;
@@ -454,661 +401,583 @@ class ViewportEngine {
     this.headingFresh = false;
     if (next === this.headingValue && !fresh) return;
     this.headingValue = next;
-    for (const listener of [...this.headingListeners]) listener(next);
+    this.headingNews = true;
+    this.tell();
   }
 
-  readonly distanceFromBottom = (): number => {
+  readonly readingPlace = (): ReadingPlace | null => {
     const el = this.scrollRef.current;
-    return el ? Math.max(0, contentEnd(el, this.contentEl) - el.clientHeight - el.scrollTop) : 0;
+    const { content } = this;
+    if (!el || !content || this.following || this.distanceFromBottom() <= 2) return null;
+    // A reply that is saved the moment they leave has just been drawn afresh, and the place in it was lost with the old one.
+    const anchor = this.anchored(content);
+    const address = anchor && addressOf(anchor.node, anchor.bearings);
+    const block = address && blockAtAddress(content, address);
+    if (!block) return null;
+    // Where the reader saw it last, and what their finger did since.
+    const offset = anchor.offset - (el.scrollTop - this.top) + offsetOf(block, el) - offsetOf(anchor.node, el);
+    return { ...address, offset, height: block.getBoundingClientRect().height, view: this.height };
   };
 
-  readonly release = (by: ReleaseBy = "program"): void => {
-    this.apply({ kind: "release", by });
-  };
-
-  readonly follow = (behavior: "instant" | "smooth" = "smooth"): Promise<boolean> => {
-    const el = this.scrollRef.current;
-    if (!el) return Promise.resolve(false);
-    this.endHold();
-    this.endSmoothing();
-    this.apply({ kind: "follow" });
-    this.forceInstant = behavior === "instant";
-    this.retainUntil = 0;
-    const { promise, resolve } = Promise.withResolvers<boolean>();
-    this.arrivals.push(resolve);
-    if (this.forceInstant) this.pinEnd();
-    if (!this.resolveIfArrived(el)) this.startSpring();
-    return promise;
-  };
-
-  readonly scrollTo = (top: number, options: { smooth?: boolean } = {}): void => {
-    const el = this.scrollRef.current;
-    if (!el) return;
-    this.endSmoothing();
-    if (options.smooth === true && !prefersReducedMotion()) {
-      this.smoothing = true;
-      this.smoothTimer = this.timer(() => {
-        this.smoothTimer = null;
-        this.endSmoothing();
-      }, SMOOTH_SETTLE_MS);
-      el.scrollTo({ top, behavior: "smooth" });
-    } else {
-      this.write(top);
-    }
-  };
-
-  readonly hold = (
-    target: Element,
-    offsetPx: number,
-    options: HoldOptions = {},
-  ): { cancel(): void; done: Promise<void> } => {
-    this.endHold();
-    const el = this.scrollRef.current;
-    if (!el) return { cancel: () => { }, done: Promise.resolve() };
-    const { promise, resolve } = Promise.withResolvers<void>();
-    const hold: ActiveHold = {
-      target,
-      goal: offsetPx,
-      persistent: options.persistent === true,
-      restore: options.restore === true,
-      deadline: performance.now() + (options.maxMs ?? HOLD_MS),
-      easeUntil: options.ease === true && !prefersReducedMotion() ? performance.now() + HOLD_EASE_MS : 0,
-      lastWrite: performance.now(),
-      lastTop: el.scrollTop,
-      lastHeight: el.scrollHeight,
-      stableFrames: 0,
-      frame: null,
-      stopListening: () => { },
-      finish: resolve,
+  readonly resume = (place: ReadingPlace, onFound: (there: boolean) => void): (() => void) => {
+    const back = { place, onFound, there: false };
+    this.back = back;
+    this.goBack();
+    return () => {
+      if (this.back !== back) return;
+      this.back = null;
+      this.relook = true;
+      this.arm();
     };
-    const stops = INTERRUPTS.map((type) => listen(document, type, () => this.endHold(hold), { capture: true, passive: true }));
-    hold.stopListening = () => {
-      for (const stop of stops) stop();
-    };
-    this.activeHold = hold;
-    // An easing hold sets off from the next frame: its first step is a fraction of the distance, not all of it.
-    if (hold.easeUntil === 0) this.correct(hold, el);
-    hold.frame = this.frame(this.holdTick);
-    return { cancel: () => this.endHold(hold), done: promise };
+  };
+
+  private goBack(): void {
+    const el = this.scrollRef.current;
+    const { content, back } = this;
+    if (!el || !content || !back || back.there) return;
+    const { place } = back;
+    const block = blockAtAddress(content, place);
+    if (!block) return;
+    this.leave("place");
+    draw(block, content);
+    const { height: tall, top } = block.getBoundingClientRect();
+    const same = el.clientHeight === place.view;
+    // The phone was turned meanwhile, or the keyboard is up.
+    const offset = same ? place.offset : reshaped(place.offset, place.height, tall, place.view, el.clientHeight);
+    this.anchorTo(block, offset, null, offset, same ? place.height : tall);
+    this.arm();
+    // Near the top of what is loaded there may be too little above it to bring it down to where it was. An older page is on
+    // its way, and this is called again once that is there.
+    back.there = top - content.getBoundingClientRect().top >= offset - 1;
+    back.onFound(back.there);
+  }
+
+  readonly release = (): void => {
+    if (this.following) this.leave("release");
+  };
+
+  readonly follow = (): Promise<boolean> => {
+    if (!this.content) return Promise.resolve(false);
+    this.halt();
+    this.back = null;
+    this.rejoin("follow");
+    this.travelling = true;
+    this.tell();
+    return this.arrival();
+  };
+
+  readonly hold = (target: Element, offsetPx: number, options: HoldOptions = {}): Promise<boolean> => {
+    if (!this.content?.contains(target)) return Promise.resolve(false);
+    const painted = this.painted(target);
+    this.back = null;
+    this.leave("hold");
+    draw(target, this.content);
+    this.anchorTo(target, painted, { ...options, fromTop: true, opens: false, end: null }, offsetPx);
+    return this.arrival();
   };
 
   /**
-   * Any tapped inline disclosure (`[aria-expanded]` that is not a popup menu, or
-   * `[data-testid='show-all']`) releases bottom-follow and holds the tapped button
-   * in place so `pinEnd()` never flings it upward. When expanding near the bottom
-   * of the viewport (above the floating composer), if the newly opened content
-   * extends below the visible edge, smoothly glide just enough to bring the top
-   * of the opened content into view while keeping the tapped button comfortably
-   * visible in the upper quarter of the screen. If the opened content already
-   * fits on screen, scroll 0 px so the button stays locked under the thumb.
+   * A tap is for what the finger came down on, as it is everywhere else on a phone. The browser clicks what is there when it
+   * lifts: a step that opened by itself meanwhile had put another one under the finger, as it could Allow in place of Deny.
+   */
+  readonly redirectTap = (event: MouseEvent<HTMLElement>): boolean => {
+    const { pressed } = this;
+    this.pressed = null;
+    // A mouse or a key, after a touch that was no tap.
+    if ("pointerType" in event.nativeEvent && event.nativeEvent.pointerType !== "touch") return false;
+    if (!pressed?.isConnected || !(event.target instanceof Element)) return false;
+    const meant = pressed.closest<HTMLElement>(CONTROL);
+    if (event.target.closest(CONTROL) === meant) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    meant?.click();
+    return true;
+  };
+
+  readonly press = ({ touches }: ReactTouchEvent<HTMLElement>): void => {
+    // The page may have changed since it was painted, and the browser goes by what is there now. The finger was aimed at what
+    // was on the screen, and that is back in its place first, held as under any finger: rows that had just arrived at the end
+    // took the text away from under it.
+    const { finger } = this;
+    this.finger = true;
+    this.settle();
+    this.finger = finger;
+    this.pressed = touches.length === 1 ? document.elementFromPoint(touches[0].clientX, touches[0].clientY) : null;
+  };
+
+  /**
+   * Any tapped fold stops following and stays under the thumb, so opening one
+   * near the end never flings it upward. If what opens would be behind the
+   * composer, `settle` glides just enough of it into view.
    */
   readonly holdToggledRow = (event: MouseEvent<HTMLElement>): void => {
-    const el = this.scrollRef.current;
-    if (!el || !(event.target instanceof Element)) return;
-    const trigger = event.target.closest("[aria-expanded]:not([aria-haspopup]), [data-testid='show-all']");
-    if (!trigger || !el.contains(trigger)) return;
-    const isExpanding =
-      trigger.getAttribute("aria-expanded") === "false" || trigger.matches("[data-testid='show-all']");
-    this.gesture();
-    if (this.isFollowing()) this.apply({ kind: "reader-up" });
-    this.hold(trigger, offsetOf(trigger, el));
-    if (!isExpanding) return;
-
-    const revealHold = this.activeHold;
-    this.frame(() => {
-      if (this.activeHold !== revealHold || this.touching || !trigger.isConnected) return;
-      const scroller = this.scrollRef.current;
-      if (!scroller) return;
-      const scrollerRect = scroller.getBoundingClientRect();
-      const viewportHeight = scroller.clientHeight || scrollerRect.height;
-      if (viewportHeight <= 0) return;
-      const composerHeight =
-        typeof document !== "undefined"
-          ? parseFloat(document.documentElement.style.getPropertyValue("--composer-height")) || 0
-          : 0;
-      const visibleTop = scrollerRect.top;
-      const visibleBottom = scrollerRect.top + viewportHeight - composerHeight;
-      const usableHeight = visibleBottom - visibleTop;
-      if (usableHeight <= 0) return;
-
-      const triggerRect = trigger.getBoundingClientRect();
-      if (!Number.isFinite(triggerRect.bottom) || triggerRect.bottom <= 0) return;
-
-      const container =
-        trigger.closest(
-          "[data-testid='turn-work'], [data-testid='work-step'], [data-testid='thought'], [data-testid='edit-summary'], [data-testid='diff-part'], [data-testid='tool-output']",
-        ) ?? trigger.parentElement;
-      if (!container) return;
-
-      const collapseInner = container.querySelector<HTMLElement>(
-        ":scope > .fluid-collapse[data-open='true'] > .fluid-collapse-inner",
-      );
-      const containerRect = container.getBoundingClientRect();
-      const openedHeight =
-        collapseInner && collapseInner.scrollHeight > 0
-          ? collapseInner.scrollHeight
-          : Math.max(0, (containerRect.bottom || 0) - triggerRect.bottom);
-      if (openedHeight <= 0) return;
-
-      const revealCap = Math.min(260, Math.round(Math.max(120, usableHeight * 0.45)));
-      const desiredBottom = triggerRect.bottom + Math.min(openedHeight, revealCap) + 20;
-      const overflow = desiredBottom - visibleBottom;
-      if (overflow <= 4) return;
-
-      const triggerOffset = triggerRect.top - visibleTop;
-      const minHeaderTop = Math.min(triggerOffset, Math.round(usableHeight * 0.25));
-      const maxShift = Math.max(0, triggerOffset - minHeaderTop);
-      const delta = Math.min(overflow, maxShift);
-      if (delta < 6) return;
-
-      this.hold(trigger, triggerOffset - delta, { ease: true, maxMs: 700 });
-    });
+    if (!(event.target instanceof Element)) return;
+    const trigger = event.target.closest(DISCLOSURE);
+    if (!trigger || !this.content?.contains(trigger)) return;
+    const opens = trigger.getAttribute("aria-expanded") === "false" || trigger.matches("[data-testid='show-all']");
+    const painted = this.painted(trigger);
+    this.openUntil = 0;
+    this.back = null;
+    this.leave("fold");
+    this.anchorTo(trigger, painted, { fromTop: false, opens, glide: true, end: null });
+    this.arm();
   };
 
-  // ---- Keeping the reader's place ------------------------------------------
-
-  /**
-   * Asks for the place-keeper to look at the next frame. Called by anything
-   * that can shift rows under a reader: a scroll, a content resize, rows added
-   * or removed. A following view needs none of it (the end is its anchor).
-   */
-  private watchPlace(now = false): void {
-    if (this.mode.kind === "following") {
-      this.place = null;
-      return;
-    }
-    this.placeQuiet = 0;
-    if (now) this.placeTick();
-    else if (this.placeFrame === null && this.scrollRef.current) this.placeFrame = this.frame(this.placeTick);
-  }
-
-  /**
-   * The row to measure. The first row that STARTS in view, so that anything above
-   * it (including the sliver of a row cut by the top edge, whose height can change
-   * under it) moves it and is seen. Only when no row starts in view (one tall row
-   * fills the screen) is the row containing the top edge used.
-   */
-  private pickPlace(el: HTMLElement, edge: number, scale: number): { row: Element; offset: number; top: number } | null {
-    const bottom = edge + el.clientHeight * scale;
-    let spanning: Element | null = null;
-    let spanningOffset = 0;
-    for (const row of el.querySelectorAll(PLACE_ROW)) {
-      const rect = row.getBoundingClientRect();
-      if (rect.bottom <= edge) continue;
-      if (rect.top >= edge) {
-        if (rect.top < bottom) return { row, offset: (rect.top - edge) / scale, top: el.scrollTop };
-        break;
-      }
-      spanning ??= row;
-      if (row === spanning) spanningOffset = (rect.top - edge) / scale;
-    }
-    return spanning ? { row: spanning, offset: spanningOffset, top: el.scrollTop } : null;
-  }
-
-  /**
-   * Native scroll anchoring failed here in two ways that were measured on a
-   * 700-turn chat while flinging up: a page that landed in the same commit as a
-   * bottom trim (the window is capped, so the row count did not grow) moved the
-   * reader a whole page (15,400 px, 18 times), and rows above the view that
-   * re-measured shorter than their content-visibility estimate pushed the
-   * reader back down by 29-309 px (33 times, 9,800 px in all). Both are one
-   * thing: the reference row moved by something other than the reader.
-   *
-   * A row's offset changes by (layout shift) minus (change in scrollTop), so the
-   * shift is `offset change + scrollTop change`. Whatever the reader scrolled is
-   * therefore never touched; only the remainder is written back. A hold owns
-   * the position while it lasts, and so does a smooth program scroll.
-   */
-  private readonly placeTick = (): void => {
-    if (this.placeFrame !== null) this.cancelFrame(this.placeFrame);
-    this.placeFrame = null;
-    const el = this.scrollRef.current;
-    if (!el) return;
-    if (this.mode.kind === "following" || this.activeHold !== null || this.smoothing) {
-      this.place = null;
-      return;
-    }
-    const box = el.getBoundingClientRect();
-    const edge = box.top;
-    const scale = layoutScale(el, box);
-    let place = this.place;
-    let corrected = false;
-    if (place && !place.row.isConnected) {
-      // A provisional row may be replaced by the same entry from history.
-      const id = readingId(place.row);
-      if (id) {
-        for (const row of el.querySelectorAll(PLACE_ROW)) {
-          if (readingId(row) === id) {
-            place.row = row;
-            break;
-          }
-        }
-      }
-    }
-    if (place && place.row.isConnected) {
-      const shift = (place.row.getBoundingClientRect().top - edge) / scale - place.offset + (el.scrollTop - place.top);
-      // When a page of estimated rows resolves shorter, Chromium may have
-      // already clamped scrollTop to the new end before ResizeObserver runs.
-      // That part of the displacement is layout, not a second reader scroll.
-      // In a 1,500-tool chat this counted the same 240px twice.
-      const end = el.scrollHeight - el.clientHeight;
-      const clamped = this.placeLastTop > end && Math.abs(el.scrollTop - end) < 1;
-      const top = clamped && !this.touching && !this.mouseDown ? this.placeLastTop : el.scrollTop;
-      if (Math.abs(shift) >= PLACE_DRIFT_PX) {
-        // The reader's row had moved this far before it was put back.
-        if (Math.abs(shift) >= 24) track("scroll.fix", { px: Math.round(shift) });
-        else tally("scroll.fix");
-        this.write(top + shift);
-        corrected = true;
-        place = null;
-      }
-    } else {
-      place = null;
-    }
-    if (place) {
-      // Re-baseline once the row has left the view: a shift between it and the reader would go unseen.
-      const rect = place.row.getBoundingClientRect();
-      if (rect.bottom <= edge || rect.top >= edge + el.clientHeight * scale) place = null;
-    }
-    this.place = place ?? this.pickPlace(el, edge, scale);
-    const top = el.scrollTop;
-    this.placeQuiet = corrected || top !== this.placeLastTop ? 0 : this.placeQuiet + 1;
-    this.placeLastTop = top;
-    if (this.placeQuiet < PLACE_QUIET_FRAMES) this.placeFrame = this.frame(this.placeTick);
-  };
-
-  // ---- Lock mode -----------------------------------------------------------
-
-  private apply(event: LockEvent): void {
-    const next = decideLock(this.mode, event, this.distanceFromBottom());
-    if (next === this.mode) return;
-    this.mode = next;
-    track("scroll.lock", { to: next.kind, by: event.kind });
-    if (next.kind === "free") this.stopSpring();
-    this.publish();
-  }
-
-  // ---- Writing the scroll position ----------------------------------------
-
-  /**
-   * Every program write goes through here. It records where the write landed,
-   * so the scroll event it causes is recognised as ours and never read as the reader.
-   */
-  private write(top: number): void {
-    const el = this.scrollRef.current;
-    if (!el) return;
-    // A CSS scroll-behavior of smooth would turn this write into an animation.
-    const { scrollBehavior } = getComputedStyle(el);
-    const inline = el.style.scrollBehavior;
-    if (scrollBehavior !== "auto") el.style.scrollBehavior = "auto";
-    el.scrollTop = top;
-    if (scrollBehavior !== "auto") el.style.scrollBehavior = inline;
-    const landed = el.scrollTop;
-    this.ignoreTop = landed;
-    this.lastTop = landed;
-  }
-
-  private pinEnd(): void {
-    const el = this.scrollRef.current;
-    if (el) this.write(contentEnd(el, this.contentEl) - el.clientHeight);
-  }
-
-  // ---- The spring ----------------------------------------------------------
-
-  private startSpring(): void {
-    if (this.springFrame === null && this.scrollRef.current) this.springFrame = this.frame(this.tick);
-  }
-
-  private readonly tick = (): void => {
-    this.springFrame = null;
-    const el = this.scrollRef.current;
-    // A hold owns the position while it lasts; the spring would fight its corrections.
-    if (!el || this.mode.kind !== "following" || this.activeHold !== null) {
-      this.stopSpring();
-      return;
-    }
-    const now = performance.now();
-    const delta = (now - (this.lastTick ?? now)) / SIXTY_FPS_INTERVAL_MS;
-    this.lastTick = now;
-    const target = targetTop(el, this.contentEl);
-    const top = el.scrollTop;
-    if (top < target) {
-      if (this.forceInstant || now < this.openingUntil || prefersReducedMotion()) {
-        this.pinEnd();
-      } else {
-        this.velocity = (SPRING.damping * this.velocity + SPRING.stiffness * (target - top)) / SPRING.mass;
-        this.accumulated += this.velocity * delta;
-        this.write(top + this.accumulated);
-        // The browser may round the write away; keep the remainder until it takes.
-        if (el.scrollTop !== top) this.accumulated = 0;
-      }
-    }
-    const arrived = this.resolveIfArrived(el);
-    if (!arrived || now < this.retainUntil) this.springFrame = this.frame(this.tick);
-    else this.idleSpring();
-  };
-
-  private idleSpring(): void {
+  /** Whatever the view was on its way to, it stays where it is. */
+  private halt(): void {
+    this.arrive(false);
+    this.travelling = false;
     this.velocity = 0;
-    this.accumulated = 0;
-    this.lastTick = undefined;
+    const { anchor } = this;
+    if (!anchor) return;
+    anchor.goal = anchor.offset;
+    if (!anchor.asked) return;
+    anchor.asked = null;
+    this.relook = true;
   }
 
-  private stopSpring(): void {
-    if (this.springFrame !== null) this.cancelFrame(this.springFrame);
-    this.springFrame = null;
-    this.retainUntil = 0;
-    this.idleSpring();
-    this.resolveArrivals(false);
+  private leave(by: string): void {
+    this.halt();
+    if (!this.following) return;
+    this.following = false;
+    track("scroll.lock", { to: "free", by });
+    this.tell();
   }
 
-  private resolveIfArrived(el: HTMLElement): boolean {
-    if (el.scrollTop < targetTop(el, this.contentEl)) return false;
-    this.resolveArrivals(true);
-    return true;
+  private rejoin(by: string): void {
+    this.resting = false;
+    if (this.following) return;
+    this.following = true;
+    track("scroll.lock", { to: "following", by });
   }
 
-  private resolveArrivals(arrived: boolean): void {
-    this.forceInstant = false;
+  private arrival(): Promise<boolean> {
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+    this.arrivals.push(resolve);
+    this.arm();
+    return promise;
+  }
+
+  private arrive(arrived: boolean): void {
     const pending = this.arrivals;
     this.arrivals = [];
     for (const resolve of pending) resolve(arrived);
   }
 
-  // ---- Holds ---------------------------------------------------------------
+  private anchorTo(node: Element, offset: number, asked: Asked | null, goal = offset, height = node.getBoundingClientRect().height): void {
+    if (this.content) this.anchor = { node, offset, goal, height, asked, bearings: takeBearings(node, this.content) };
+    if (!asked) return;
+    // They are looking at this now. What they were reading may go: a fold pushes away what was under it.
+    this.unwatch?.();
+    this.sight = null;
+  }
 
-  /** Returns true when a correction was written (drift exceeded sub-pixel tolerance). */
-  private correct(hold: ActiveHold, el: HTMLElement): boolean {
-    const drift = offsetOf(hold.target, el) - hold.goal;
-    if (Math.abs(drift) < HOLD_DRIFT_PX) return false;
+  /** Where an element was in the last frame: as far from the anchor as it is now, though layout or the reader has moved both since. */
+  private painted(node: Element): number {
+    const el = this.scrollRef.current;
+    const { anchor } = this;
+    if (!el) return 0;
+    if (anchor?.node.isConnected) return anchor.offset + offsetOf(node, el) - offsetOf(anchor.node, el);
+    return offsetOf(node, el) + el.scrollTop - this.top;
+  }
+
+  // ---- Settling ------------------------------------------------------------
+
+  /**
+   * Asks for `settle` in this frame. A ResizeObserver callback is the one moment that has the frame's final layout and is
+   * still before its paint: after a scroll event or an effect the layout can still change, and what an animation frame finds
+   * has been seen already. An observer reports only a change of size, and a page added above in the same commit as an equal
+   * trim below changes none; starting to observe always reports.
+   */
+  private readonly arm = (): void => {
+    if (!this.content || !this.observer) return;
+    this.observer.unobserve(this.content);
+    this.observer.observe(this.content, { box: "border-box" });
+  };
+
+  private nextFrame(): void {
+    this.frame ??= requestAnimationFrame(() => {
+      this.frame = null;
+      this.due = true;
+      this.tell();
+      this.arm();
+    });
+  }
+
+  private readonly settle = (): void => {
+    const el = this.scrollRef.current;
+    const { content } = this;
+    if (!el || !content) return;
+    const height = el.clientHeight;
+    const most = el.scrollHeight - height;
+    const scrolled = el.scrollTop;
+    // Not on screen, or stretched past an end by iOS, which brings the page back by itself. A write would cut that short.
+    if (height === 0 || scrolled < -1 || scrolled > most + 1) return;
+    this.settling = true;
+    this.unwatch?.();
     const now = performance.now();
-    if (hold.easeUntil > now) {
-      // A long way to go: cover a share of it per frame scaled to real elapsed time
-      // so 120 Hz and 60 Hz panels travel at the exact same wall-clock speed, while
-      // capping a stalled frame at 4 steps so a hitch still glides instead of snapping.
-      const elapsedFrames = Math.min(4, Math.max(0.05, (now - hold.lastWrite) / SIXTY_FPS_INTERVAL_MS));
-      const share = 1 - Math.pow(1 - HOLD_EASE_RATE, elapsedFrames);
-      const step = drift * share;
-      this.write(el.scrollTop + (Math.abs(step) < 1 ? Math.sign(drift) : step));
-    } else {
-      this.write(el.scrollTop + drift);
+    const width = el.clientWidth;
+    const box = el.getBoundingClientRect();
+    const scale = layoutScale(el, box);
+    // Up to a whole pixel, like the scroll area, but not for the last digit of a fraction.
+    const end = Math.ceil((content.getBoundingClientRect().bottom - box.top) / scale + scrolled - 0.02);
+    const first = this.height === 0;
+    const turned = !first && width !== this.width;
+    const taller = first ? 0 : height - this.height;
+    if (!this.populated && content.querySelector(ROW)) {
+      // Not before there are rows: an empty chat waiting on a slow link would use the time up.
+      this.populated = true;
+      this.openUntil = now + OPEN_SETTLE_MS;
     }
-    hold.lastWrite = now;
-    hold.lastTop = el.scrollTop;
+
+    // What the reader did. A view growing taller at the very end of the scroll area is the one clamp `reach` cannot prevent.
+    // The browser put it at what was the end at that moment, and the content may have grown since.
+    let from = this.top;
+    if (taller > 0 || turned) {
+      const ends = [this.reached - height, most].sort((a, b) => a - b);
+      from = Math.max(Math.min(from, ends[0]), Math.min(from, ends[1], scrolled));
+    }
+    const by = scrolled - from;
+    /** The view goes where it was asked to, or the screen itself has changed: the text is meant to move. */
+    let meant = first || turned || taller !== 0;
+    // Nobody's finger, wheel or key: whoever was reading saw this as a jump.
+    if (Math.abs(by) > 200 && !this.finger && !this.mouseDown && now > this.coastsUntil) {
+      track("scroll.jump", { px: Math.round(by), shrank: Math.max(0, this.end - end), following: this.following });
+    }
+    if (by !== 0) this.readerMoved(by);
+
+    // What the layout did, and where the view has to be for the anchor to be where it was.
+    const anchor = this.anchored(content);
+    const rect = anchor?.node.getBoundingClientRect();
+    const at = rect ? (rect.top - box.top) / scale : 0;
+    let still = scrolled;
+    if (anchor && rect) {
+      const tall = rect.height / scale;
+      if (!anchor.asked?.fromTop) {
+        if (turned) {
+          if (anchor.asked) anchor.offset *= height / this.height;
+          else anchor.offset = reshaped(anchor.offset, anchor.height, tall, this.height, height);
+          anchor.goal = anchor.offset;
+        } else if (!this.finger) {
+          // The keyboard, or a composer growing: chat apps move the conversation with it, once it has covered what blank room
+          // there is. Not under a finger, though. The drag that puts the keyboard away had the text jump 320 px beneath it.
+          const blank = Math.max(0, -this.left);
+          const lift = taller < 0 ? Math.min(0, taller + blank) : blank > 1 ? 0 : taller;
+          anchor.offset += lift;
+          anchor.goal += lift;
+        }
+      }
+      // A long block that is now so short that it would be above the screen, or a picture drawn afresh that has yet to load. Its
+      // end is what is left of what they read. It stays where it was if they could see it, and so does the text after it.
+      const ended = anchor.offset + anchor.height;
+      if (ended > 0 && anchor.offset + tall <= 0) {
+        anchor.goal = anchor.offset = (ended <= height ? ended : height * READING_LINE) - tall;
+        meant = true;
+      }
+      still = scrolled + at - anchor.offset;
+      if (still < 0) {
+        // Too near the top for that much. What is missing is not made up for later: a tapped fold went on sinking.
+        anchor.offset += still;
+        anchor.goal += still;
+        still = 0;
+      }
+      // How far the text had been pushed before it was put back.
+      const pushed = taller === 0 && !turned ? Math.abs(still - scrolled) : 0;
+      if (pushed >= 24) track("scroll.fix", { px: Math.round(still - scrolled) });
+      else if (pushed >= 0.5) tally("scroll.fix");
+      if (anchor.asked?.opens && !this.finger) {
+        anchor.asked.opens = false;
+        // Where it will be, not where it is: something above may have pushed it away in this very frame.
+        anchor.goal -= hiddenByFold(anchor.node, anchor.offset, height);
+      }
+    }
+
+    if (by > 0 && this.drift >= 1 && !turned && !this.following && end - height - still <= RELOCK_PX) {
+      this.rejoin("scroll");
+      this.resting = true;
+      this.left = end - height - still;
+    }
+
+    // At rest where the reader had asked for it, it is as still as any other.
+    if (anchor?.asked && Math.abs(anchor.offset - anchor.goal) >= 1) meant = true;
+    const target = this.destination(still, end, height);
+    const distance = target - still;
+    const next = first || turned || !this.glides(distance, now) ? target : this.due ? still + this.step(distance, height) : still;
+    const arrived = Math.abs(target - next) < 0.5;
+    this.due = false;
+    const moves = Math.abs(next - scrolled) >= 0.5;
+    const bottom = (moves ? next : scrolled) + box.height / scale;
+    // To the bottom of the view, and no lower than it was unless the view goes there now. A phone's position is a fraction of a
+    // pixel, and the area it was in used to be rounded up from that: a fling into the end moved the view by the difference,
+    // which made more, and the message a reader had just sent crept up by 40 px a second.
+    this.reach(Math.max(end, moves ? bottom : Math.min(this.reached, bottom + 1)));
+    if (moves) el.scrollTop = next;
+
+    if (anchor && rect) {
+      anchor.offset = at - (next - scrolled);
+      anchor.height = rect.height / scale;
+      if (arrived && !this.finger) anchor.goal = anchor.offset;
+    }
+    const changed = this.relook || end !== this.end || !this.anchor;
+    this.relook = false;
+    this.top = el.scrollTop;
+    this.width = width;
+    this.height = height;
+    this.end = end;
+    this.left = end - height - this.top;
+    this.look(content, box.top + height * READING_LINE * scale, changed);
+    if (!arrived) {
+      this.nextFrame();
+    } else {
+      this.velocity = 0;
+      if (!this.finger) {
+        this.travelling = false;
+        this.arrive(true);
+      }
+    }
+    this.tell();
+    this.settling = false;
+    if (telemetryOn()) this.witness(el, content, by, meant || this.following, scale);
+  };
+
+  /**
+   * For the recording: is the text that was being read in the last frame painted where the reader has scrolled it to? The
+   * browser's own layout-shift report cannot say. It counts what was put right before the paint as well, and older pages that
+   * landed without moving anything read like 14 jumps in a third of a second. This asks where the text is once nothing more can
+   * change in this frame, and lays nothing out for it. It does not go by where `settle` has put the text: that can be the
+   * mistake, and a reader thrown to the top of a chat left no trace.
+   */
+  private witness(el: HTMLElement, content: HTMLElement, by: number, meant: boolean, scale: number): void {
+    const { anchor, finger, sight } = this;
+    const now = anchor && { node: anchor.node, offset: anchor.offset, bearings: anchor.bearings };
+    this.sight = now;
+    // Behind the opening curtain nobody sees the chat find its place.
+    if (!sight || meant || getComputedStyle(el).opacity === "0") return;
+    const found = sight.node.isConnected ? { node: sight.node, below: 0 } : findAgain(sight.bearings, content);
+    if (!found) {
+      track("scroll.seen", { px: this.height, gone: true, finger });
+      return;
+    }
+    // The browser also lays the page out between frames, to find what a finger has touched. Nobody sees that: unless this is
+    // painted, the next layout is still held against what was.
+    const waiting = { ...sight, offset: sight.offset - by };
+    this.sight = waiting;
+    const report = ([seen]: IntersectionObserverEntry[]): void => {
+      if (!seen) return;
+      observer.disconnect();
+      // Taken off the page since `settle`: the next one looks for what is left of it.
+      if (!seen.rootBounds || seen.boundingClientRect.height === 0) return;
+      this.sight = now;
+      const px = (seen.boundingClientRect.top - seen.rootBounds.top) / scale - waiting.offset - found.below;
+      if (Math.abs(px) >= 2) track("scroll.seen", { px: Math.round(px), finger });
+    };
+    const observer = new IntersectionObserver(report, { root: el });
+    observer.observe(found.node);
+    this.unwatch = () => {
+      this.unwatch = null;
+      report(observer.takeRecords());
+      observer.disconnect();
+    };
+  }
+
+  /** `by` pixels of scrolling, all of it the reader's: a drag, a fling, the wheel, a key, find-in-page. */
+  private readerMoved(by: number): void {
+    if (this.anchor) {
+      this.anchor.offset -= by;
+      this.anchor.goal -= by;
+    }
+    this.left -= by;
+    this.drift = Math.sign(by) === Math.sign(this.drift) ? this.drift + by : by;
+    if (Math.abs(this.drift) < 1) return;
+    if (this.back?.there) this.back = null;
+    this.setHeading(this.drift < 0 ? "up" : "down");
+    if (this.drift < 0 || !this.following) this.leave("scroll");
+  }
+
+  /** Where the view should be, given where it would be if it stayed. */
+  private destination(still: number, end: number, height: number): number {
+    const { anchor } = this;
+    const bottom = Math.max(0, end - height);
+    if (Math.abs(end - height - still - this.left) >= 1) this.resting = false;
+    if (this.finger && anchor) return still;
+    const rest = anchor ? Math.max(0, still + anchor.offset - anchor.goal) : still;
+    const asked = anchor?.asked;
+    if (anchor && asked?.thenFollow) {
+      asked.end ??= end;
+      if (end > asked.end && end > rest + height && asked.thenFollow()) {
+        this.rejoin("reply");
+        anchor.asked = null;
+      }
+    }
+    if (this.following) {
+      if (this.travelling) return bottom;
+      if (this.resting) return still;
+      // Blank room fills before the view moves on. Closing it would pull the conversation down. What a short chat leaves of the
+      // screen is none: kept free while older rows came in above, it passed for text, and the chat was shown half empty.
+      return this.left < -1 && this.top > 0 ? Math.max(bottom, still) : bottom;
+    }
+    // With nothing left of what was on the screen, not even a finger holds the view past the end.
+    if (!anchor || (asked && !asked.room)) return Math.min(rest, Math.max(anchor ? still : 0, bottom));
+    return rest;
+  }
+
+  private glides(distance: number, now: number): boolean {
+    if (Math.abs(distance) <= 1) return false;
+    if (!this.following) {
+      if (!this.anchor?.asked?.glide) return false;
+    } else if (distance < 0) {
+      // What was at the end went away, and the end came to the view. Going after it would show the way back. Blank room that
+      // was there already (the keyboard put away under a finger) closes slowly.
+      if (!this.travelling || this.left >= -1) return false;
+    } else if (!this.travelling && this.velocity === 0 && (this.streaming === false || now < this.openUntil)) {
+      return false;
+    }
+    return !prefersReducedMotion();
+  }
+
+  private step(distance: number, height: number): number {
+    // The frame's own time. Read from the clock, a frame that ran late made a jump of the next one's step.
+    const now = Number(document.timeline.currentTime);
+    const frames = this.velocity === 0 ? 1 : Math.min(4, (now - this.steppedAt) / SIXTY_FPS_INTERVAL_MS);
+    this.steppedAt = now;
+    // Flying past a whole chat is a blur, and costs a phone every row on the way: set off a screen short of the end.
+    if (Math.abs(distance) > 2 * height) return distance - Math.sign(distance) * height;
+    this.velocity = SPRING.damping * this.velocity + SPRING.stiffness * distance;
+    const share = (this.velocity * frames) / distance;
+    if (share >= 1) return distance;
+    // The browser rounds a write of less than a pixel away, and the view would never arrive.
+    return share * Math.abs(distance) < 1 ? Math.sign(distance) : share * distance;
+  }
+
+  /**
+   * How far down the scroll area goes: to the end of the content, or to the bottom of the view if that is further.
+   *
+   * It takes an element, because the browser clamps the scroll position by itself, in the middle of a layout. A fold closing
+   * below a reader near the end moved everything they were reading, and the scroll event for it looked like their own hand.
+   * The floor still stands at the old end while the content shrinks, so nothing moves until `settle` has decided what should.
+   */
+  private reach(end: number): void {
+    if (!this.floor || end === this.reached) return;
+    this.reached = end;
+    this.floor.style.top = `${end - 1}px`;
+  }
+
+  /** The anchor, on an element that is still there, or null when nothing that was on the screen is. */
+  private anchored(content: HTMLElement): Anchor | null {
+    const { anchor } = this;
+    if (!anchor) return null;
+    if (!anchor.node.isConnected && !this.refind(content, anchor)) {
+      if (this.back) this.back.there = false;
+      return (this.anchor = null);
+    }
+    // However far the reader went since the last frame. The Home key goes all the way up, and the page that was waiting for that
+    // is there in the same frame: with nothing to measure it by, they were a whole page further back than they had asked.
+    return anchor;
+  }
+
+  /** The anchor again, after its element was thrown away. False when nothing that was near it is left. */
+  private refind(content: HTMLElement, anchor: Anchor): boolean {
+    const found = findAgain(anchor.bearings, content);
+    if (!found) return false;
+    draw(found.node, content);
+    anchor.node = found.node;
+    // Not what it is now: `settle` has to see that it got shorter.
+    anchor.height = found.height;
+    anchor.offset += found.below;
+    anchor.goal += found.below;
+    anchor.bearings = takeBearings(found.node, content);
     return true;
   }
 
-  /** Resume a parked persistent hold when layout, scroll, or touch activity arrives. */
-  private wakeHold(): void {
-    const hold = this.activeHold;
-    if (!hold) return;
-    hold.stableFrames = 0;
-    if (hold.frame === null && this.scrollRef.current) {
-      hold.frame = this.frame(this.holdTick);
-    }
-  }
-
-  private readonly holdTick = (): void => {
-    const hold = this.activeHold;
+  /**
+   * Anchors the view to what is at the reading line now, unless the reader asked for something, or is being brought back to
+   * what they were reading. A layout change can put another block there without moving any: a picture above it has loaded, a
+   * paragraph got shorter.
+   */
+  private look(content: HTMLElement, line: number, changed: boolean): void {
     const el = this.scrollRef.current;
-    if (!hold) return;
-    hold.frame = null;
-    if (!el || !hold.target.isConnected) {
-      this.endHold(hold);
-      return;
+    if (!el) return;
+    const { anchor } = this;
+    if (!anchor?.asked && !this.back?.there) {
+      const rect = anchor?.node.getBoundingClientRect();
+      const node = changed || !rect || rect.top > line || rect.bottom <= line ? blockAt(content, line) : null;
+      if (node && node !== anchor?.node) {
+        this.anchorTo(node, offsetOf(node, el), null);
+        return;
+      }
     }
-    const top = el.scrollTop;
-    let moved = false;
-    // A new scroller has no previous fling. While it is hidden, estimated
-    // code blocks shrink and clamp scrollTop, then grow again before the
-    // next frame. Adopting that transient clamp lost 638px on Android.
-    // Actual input still ends the restore through INTERRUPTS.
-    if (this.touching || (!hold.restore && !this.smoothing && top !== hold.lastTop)) {
-      // A finger is down, or the view moved by something other than this hold's
-      // own write: the reader, a fling, or native scroll anchoring. Take where
-      // the target is now as the new goal and write nothing. Pulling back
-      // against a finger was the 964 px yank when an older page landed.
-      hold.goal = offsetOf(hold.target, el);
-      hold.lastTop = top;
-      moved = true;
-    } else if (this.smoothing) {
-      // Our own smooth scroll is travelling; correct what is left when it lands.
-      hold.lastTop = top;
-      moved = true;
-    } else {
-      moved = this.correct(hold, el);
-    }
-    const now = performance.now();
-    const height = el.scrollHeight;
-    const easing = hold.easeUntil > now;
-    hold.stableFrames = !moved && !easing && height === hold.lastHeight ? hold.stableFrames + 1 : 0;
-    hold.lastHeight = height;
-    if (!hold.persistent && (hold.stableFrames >= HOLD_STABLE_FRAMES || now >= hold.deadline)) {
-      this.endHold(hold);
-      return;
-    }
-    // A persistent hold (SendAnchor) stays armed until interrupted or cancelled,
-    // but parks its rAF loop once eased and settled instead of spinning at 60–120 Hz
-    // while idle. Layout, scroll, and touch callbacks wake it immediately via `wakeHold()`.
-    if (hold.persistent && !this.touching && !this.smoothing && hold.stableFrames >= HOLD_STABLE_FRAMES) {
-      return;
-    }
-    hold.frame = this.frame(this.holdTick);
-  };
-
-  private endHold(only?: ActiveHold): void {
-    const hold = this.activeHold;
-    if (hold === null || (only !== undefined && only !== hold)) return;
-    this.activeHold = null;
-    if (hold.frame !== null) this.cancelFrame(hold.frame);
-    hold.stopListening();
-    hold.finish();
-    this.watchPlace();
-  }
-
-  // ---- Scheduling ----------------------------------------------------------
-
-  private frame(callback: () => void): number {
-    const id = requestAnimationFrame(() => {
-      this.frames.delete(id);
-      callback();
-    });
-    this.frames.add(id);
-    return id;
-  }
-
-  private cancelFrame(id: number): void {
-    cancelAnimationFrame(id);
-    this.frames.delete(id);
-  }
-
-  private timer(callback: () => void, ms: number): number {
-    const id = window.setTimeout(() => {
-      this.timers.delete(id);
-      callback();
-    }, ms);
-    this.timers.add(id);
-    return id;
-  }
-
-  private cancelTimer(id: number): void {
-    window.clearTimeout(id);
-    this.timers.delete(id);
-  }
-
-  /** Nothing the engine started may outlive the scroller. */
-  private stopAll(): void {
-    this.stopSpring();
-    this.endHold();
-    for (const id of this.frames) cancelAnimationFrame(id);
-    this.frames.clear();
-    for (const id of this.timers) window.clearTimeout(id);
-    this.timers.clear();
-    this.smoothTimer = null;
-    this.smoothing = false;
-    this.scrollDecisionTimer = null;
-    this.scrollDecision = null;
-    this.resizing = false;
-    this.placeFrame = null;
-    this.place = null;
+    if (changed && anchor) anchor.bearings = takeBearings(anchor.node, content);
   }
 
   // ---- Reading the reader --------------------------------------------------
 
-  /** Any gesture ends the opening settle and hands a smooth program scroll back to the browser. */
-  private gesture(): void {
-    this.openingUntil = 0;
-    this.endSmoothing();
-  }
-
-  private endSmoothing(): void {
-    if (this.smoothTimer !== null) this.cancelTimer(this.smoothTimer);
-    this.smoothTimer = null;
-    if (!this.smoothing) return;
-    this.smoothing = false;
-    const el = this.scrollRef.current;
-    // What the smooth scroll travelled is not "someone else moved the view" to a hold.
-    if (this.activeHold && el) this.activeHold.lastTop = el.scrollTop;
-    if (el) this.watchPlace();
-  }
-
-  private readonly onScroll = (): void => {
-    const el = this.scrollRef.current;
-    if (!el) return;
-    const top = el.scrollTop;
-    const previous = this.lastTop;
-    const ignored = this.ignoreTop;
-    this.lastTop = top;
-    this.ignoreTop = undefined;
-    // A scroll area that got shorter clamps scrollTop upward, and not only when the
-    // content resized: the send anchor's end marker (absolute, so invisible to the
-    // content observer) is taken away while a reply grows, and its clamp arrived
-    // here a tick after the view had been told to follow. Read as the reader
-    // scrolling up, it freed the view and the reply ran off the bottom.
-    const height = el.scrollHeight;
-    const shrinkPx = Math.max(0, this.scrollHeightSeen - height);
-    this.scrollHeightSeen = height;
-    this.measureNear();
-    this.watchPlace();
-    // Our own write, or the native smooth scroll we started, is not the reader.
-    if (top === ignored || this.smoothing) return;
-    // Nobody's finger and none of our own writes: the reader saw this as a jump.
-    if (Math.abs(top - previous) > 200 && !this.touching && !this.mouseDown && performance.now() > this.flingUntil)
-      track("scroll.jump", { px: Math.round(top - previous), shrank: Math.round(shrinkPx), following: this.mode.kind === "following" });
-    this.wakeHold();
-    // A scroll event can arrive before the ResizeObserver callback for the layout
-    // that caused it (https://github.com/WICG/resize-observer/issues/25), so the
-    // decision waits a tick. Coalesced into ONE pending timer instead of spawning
-    // a fresh closure/timer on every 120 Hz scroll event during a fling.
-    // Only UP is suspect inside a resize window or clamp: content that shrinks by
-    // `shrinkPx` clamps `scrollTop` upward by at most `shrinkPx`, whereas a user
-    // swiping further up than the shrink is a real reader-up.
-    if (this.scrollDecision === null) {
-      this.scrollDecision = { startTop: previous, endTop: top, shrinkPx };
-    } else {
-      this.scrollDecision.endTop = top;
-      this.scrollDecision.shrinkPx += shrinkPx;
-    }
-    if (this.scrollDecisionTimer === null) {
-      this.scrollDecisionTimer = this.timer(() => {
-        this.scrollDecisionTimer = null;
-        const pending = this.scrollDecision;
-        this.scrollDecision = null;
-        if (!pending) return;
-        // The reader's own scroll also says where they are heading: a scrollbar
-        // drag has no input event of its own, and a touch scroll's moves can be
-        // consumed by the compositor before the page sees them (synthesized
-        // gestures deliver none). Program writes never get here (`ignored`),
-        // and a clamp from shrinking content is not an upward scroll.
-        if (
-          (this.touching || this.mouseDown || performance.now() < this.flingUntil)
-          && pending.endTop !== pending.startTop
-        ) {
-          const up = pending.endTop < pending.startTop;
-          const clampedUp = up && pending.shrinkPx > 0 && pending.startTop - pending.endTop <= pending.shrinkPx + 2;
-          if (!up || (!this.resizing && !clampedUp)) this.setHeading(up ? "up" : "down");
-        }
-        if (pending.endTop < pending.startTop) {
-          const upPx = pending.startTop - pending.endTop;
-          const clamped = pending.shrinkPx > 0 && upPx <= pending.shrinkPx + 2;
-          if (!this.resizing && !clamped) this.apply({ kind: "reader-up" });
-        } else if (pending.endTop > pending.startTop) {
-          this.apply({ kind: "reader-down" });
-        }
-      }, 1);
-    }
-  };
-
-  private readonly onScrollEnd = (): void => {
-    this.endSmoothing();
-  };
-
   private readonly onWheel = (event: WheelEvent): void => {
     const el = this.scrollRef.current;
-    if (!el) return;
-    this.gesture();
-    if (event.deltaY !== 0 && !insideNestedScroller(event.target, el)) this.setHeading(event.deltaY < 0 ? "up" : "down");
+    if (!el || event.deltaY === 0 || insideNestedScroller(event.target, el)) return;
+    this.openUntil = 0;
+    this.coastsUntil = performance.now() + COAST_MS;
+    this.setHeading(event.deltaY < 0 ? "up" : "down");
     // The browser may cancel a wheel scroll if the spring writes in the meantime,
     // so an upward wheel frees the view without waiting for the scroll event.
-    if (event.deltaY < 0 && !insideNestedScroller(event.target, el)) {
-      this.apply({ kind: "reader-up" });
-    }
-  };
-
-  private readonly onPointerDown = (): void => {
-    this.gesture();
+    if (event.deltaY < 0) this.leave("wheel");
   };
 
   private readonly onTouchStart = (event: TouchEvent): void => {
     const el = this.scrollRef.current;
-    if (!el) return;
-    this.gesture();
-    this.touching = event.touches.length > 0;
-    this.wakeHold();
     const touch = event.touches[0];
-    this.drag =
-      touch && event.touches.length === 1
-        ? { x: touch.clientX, y: touch.clientY, nested: insideNestedScroller(event.target, el), done: false }
-        : null;
-    this.headingY = this.drag ? this.drag.y : null;
-    this.headingFresh = this.drag !== null && !this.drag.nested;
+    if (!el || !touch || !event.target) return;
+    this.openUntil = 0;
+    this.finger = true;
+    const nested = insideNestedScroller(event.target, el);
+    this.drag = event.touches.length === 1 ? { x: touch.clientX, y: touch.clientY, nested, headingY: touch.clientY } : null;
+    this.headingFresh = this.drag !== null && !nested;
+    // The view is the reader's from here: it stops on its way to what they asked for, follows nothing afterwards, and what
+    // they read is what stays where it is.
+    if (this.anchor?.asked) this.halt();
+    // The rest of a touch goes to the element it started on, wherever that is by then. A row redrawn under the finger is no
+    // longer in the scroller, so listening there missed the finger lifting, and the view held still until the next touch.
+    this.touches ??= new AbortController();
+    const options = { signal: this.touches.signal, passive: true };
+    event.target.addEventListener("touchmove", this.onTouchMove as EventListener, options);
+    event.target.addEventListener("touchend", this.onTouchEnd as EventListener, options);
+    event.target.addEventListener("touchcancel", this.onTouchEnd as EventListener, options);
+    this.arm();
   };
 
   private readonly onTouchMove = (event: TouchEvent): void => {
-    const el = this.scrollRef.current;
-    const gesture = this.drag;
+    const { drag } = this;
     const touch = event.touches[0];
-    if (!el || !gesture || gesture.nested || !touch) return;
+    if (!drag || drag.nested || !touch) return;
+    const down = touch.clientY - drag.y;
+    if (Math.abs(down) <= Math.abs(touch.clientX - drag.x)) return;
     // Every step of the drag, not only its first: a reader who drags up, then
     // back down in the same touch, is heading down.
-    if (this.headingY !== null && Math.abs(touch.clientY - gesture.y) > Math.abs(touch.clientX - gesture.x)) {
-      const step = touch.clientY - this.headingY;
-      if (Math.abs(step) >= HEADING_STEP_PX) {
-        this.headingY = touch.clientY;
-        this.setHeading(step > 0 ? "up" : "down");
-      }
+    const step = touch.clientY - drag.headingY;
+    if (Math.abs(step) >= HEADING_STEP_PX) {
+      drag.headingY = touch.clientY;
+      this.setHeading(step > 0 ? "up" : "down");
     }
-    if (gesture.done) return;
-    const dy = touch.clientY - gesture.y;
-    // A finger moving DOWN scrolls the content UP: the reader is leaving the end.
-    // Released from the touch itself, because while a reply streams the scroll
-    // events land inside resize windows and the first drag would be swallowed,
-    // after which the spring drags the reader back down.
-    if (dy >= DRAG_ESCAPE_PX && dy > Math.abs(touch.clientX - gesture.x)) {
-      gesture.done = true;
-      this.apply({ kind: "reader-up" });
-    }
+    // A finger moving DOWN scrolls the content UP: the reader is leaving the end. A chat too short to scroll has no scroll
+    // event to say so, and the older page they are asking for would be answered by staying at the end.
+    if (this.following && down >= DRAG_ESCAPE_PX) this.leave("drag");
   };
 
   private readonly onTouchEnd = (event: TouchEvent): void => {
-    this.touching = event.touches.length > 0;
-    if (!this.touching) {
-      this.drag = null;
-      this.headingY = null;
-      this.flingUntil = performance.now() + FLING_HEADING_MS;
-    }
-    this.wakeHold();
+    if (event.touches.length === 0) this.lift();
   };
+
+  private lift(): void {
+    this.touches?.abort();
+    this.touches = null;
+    this.drag = null;
+    if (!this.finger) return;
+    this.finger = false;
+    this.coastsUntil = performance.now() + COAST_MS;
+    // What arrived under the finger is caught up with at a readable pace. Not before the next frame: the browser is still
+    // working out which row the finger tapped.
+    this.travelling = this.following && !this.resting;
+    this.nextFrame();
+  }
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     const el = this.scrollRef.current;
@@ -1119,9 +988,10 @@ class ViewportEngine {
     // Focus elsewhere (a sheet, the header) is not scrolling this transcript.
     if (!inside && target !== document.body && target !== document.documentElement) return;
     if (inside && insideNestedScroller(target, el)) return;
-    this.gesture();
+    this.openUntil = 0;
+    this.coastsUntil = performance.now() + COAST_MS;
     this.setHeading(direction);
-    if (direction === "up") this.apply({ kind: "reader-up" });
+    if (direction === "up") this.leave("key");
   };
 
   private readonly onMouseDown = (): void => {
@@ -1132,223 +1002,105 @@ class ViewportEngine {
     this.mouseDown = false;
   };
 
+  /** Text being selected, with a mouse or a long press, must not run away from the hand doing it. */
   private readonly onSelectionChange = (): void => {
     const el = this.scrollRef.current;
-    if (el && this.mouseDown && selectionWithin(el)) this.apply({ kind: "reader-up" });
+    if (el && this.following && (this.mouseDown || this.finger) && selectionWithin(el)) this.leave("selection");
   };
 
-  // ---- Layout --------------------------------------------------------------
-
-  /**
-   * Scroll events caused by layout (clamping when content shrinks, a scroller
-   * that resizes) fire inside this window and must not be read as the reader.
-   * It closes a frame and a tick after the last resize.
-   */
-  private openResizeWindow(): void {
-    this.resizing = true;
-    const ticket = ++this.resizeTicket;
-    this.frame(() => {
-      this.timer(() => {
-        if (ticket === this.resizeTicket) this.resizing = false;
-      }, 1);
-    });
-  }
-
-  private readonly onContentResize = (entries: ResizeObserverEntry[]): void => {
-    const entry = entries[entries.length - 1];
-    const el = this.scrollRef.current;
-    if (!entry || !el) return;
-    this.watchPlace(true);
-    this.wakeHold();
-    // The border box, so padding counts: the composer's height lands in the content's padding-bottom.
-    const height = entry.borderBoxSize[0].blockSize;
-    const populated = height > 0 || el.scrollHeight > el.clientHeight || this.contentEl?.querySelector(PLACE_ROW) !== null;
-    const firstPopulated = !this.populatedSeen && populated;
-    if (firstPopulated) this.populatedSeen = true;
-    const first = this.contentHeight === undefined;
-    const difference = height - (this.contentHeight ?? height);
-    this.contentHeight = height;
-    this.committedScrollHeight = el.scrollHeight;
-    this.scrollHeightSeen = el.scrollHeight;
-    this.openResizeWindow();
-    const now = performance.now();
-    if (first || firstPopulated) {
-      // Opening. Do not burn OPEN_SETTLE_MS on an empty 0 px mount before the
-      // history read answers over Tailscale: arm the settle window on the first
-      // populated layout so arriving rows always pin before the first paint.
-      if (populated) this.openingUntil = now + OPEN_SETTLE_MS;
-      if (this.mode.kind === "following") this.pinEnd();
-    } else if (difference >= 0) {
-      // Static layout growth while idle (`streaming === false`: LoadEarlier
-      // idle prepend, async Shiki code blocks, lazy images, font swaps) must
-      // pin synchronously in 0 frames so the chat never jumps up and springs
-      // back down. Only live streaming (`streaming === true` or unspecified)
-      // glides on the spring once the opening settle window closes.
-      if (this.mode.kind === "following") {
-        if (now < this.openingUntil || this.streaming === false) {
-          this.pinEnd();
-        } else {
-          this.retainUntil = now + RETAIN_ANIMATION_MS;
-          this.startSpring();
-        }
-      }
+  private readonly onVisibilityChange = (): void => {
+    if (document.hidden) {
+      // A phone put away with a finger on the glass may never report it lifting.
+      this.lift();
     } else {
-      // The content got shorter: a reader who released it themselves and now
-      // sits at the end is following again; a program release stays.
-      if (!this.readerOwnsPosition) this.apply({ kind: "shrink" });
+      // What was written meanwhile is there when the reader is back. It does not fly past.
+      this.openUntil = performance.now() + OPEN_SETTLE_MS;
+      this.travelling = false;
     }
-    this.measureNear();
-  };
-
-  /**
-   * Synchronously pin `scrollTop` inside React's `useLayoutEffect` commit
-   * BEFORE the browser paints or queues `ResizeObserver`. Without this,
-   * `LoadEarlier` prepending rows above a following reader shifts `scrollHeight`
-   * during DOM commit while `scrollTop` stays at the old value for 1 painted
-   * frame, visibly teleporting the chat upward before `ResizeObserver` catches up.
-   */
-  readonly commitLayout = (): void => {
-    const el = this.scrollRef.current;
-    if (!el || !this.populatedSeen || this.activeHold !== null) return;
-    if (this.mode.kind !== "following") {
-      // Free reader (scrolled up): anchor their reference row synchronously
-      // inside `useLayoutEffect` BEFORE paint so a `LoadEarlier` prepend never
-      // shifts `scrollTop` back to `0` or makes the screen bounce for 1 frame!
-      this.watchPlace(true);
-      return;
-    }
-    if (el.scrollTop < this.lastTop - 1 && !this.resizing) return;
-    const scrollHeight = el.scrollHeight;
-    const prevScrollHeight = this.committedScrollHeight;
-    this.committedScrollHeight = scrollHeight;
-    if (prevScrollHeight === undefined || scrollHeight <= prevScrollHeight) return;
-    const now = performance.now();
-    if (now < this.openingUntil || this.streaming === false) {
-      const target = Math.max(0, scrollHeight - el.clientHeight);
-      if (Math.abs(el.scrollTop - target) >= 1) {
-        this.pinEnd();
-        this.measureNear();
-      }
-    }
-  };
-
-  /**
-   * The scroller itself changed height: the soft keyboard (Android shrinks the
-   * layout viewport), the composer growing, an attachment strip. The content
-   * observer never sees this. Native chat apps move the conversation with the
-   * keyboard; before, a reader scrolled up lost the lines above the composer.
-   */
-  private readonly onScrollerResize = (): void => {
-    const el = this.scrollRef.current;
-    if (!el) return;
-    const height = el.clientHeight;
-    const previous = this.scrollerHeight;
-    this.scrollerHeight = height;
-    // The first callback only reports the size the scroller had all along.
-    if (previous === undefined || previous === height) return;
-    this.openResizeWindow();
-    const top = el.scrollTop;
-    const max = Math.max(0, el.scrollHeight - height);
-    const hold = this.activeHold;
-    if (hold) {
-      if (!this.touching) this.correct(hold, el);
-      this.wakeHold();
-    } else if (
-      this.mode.kind === "following" ||
-      // Judged with the height from BEFORE the change: measured afterwards, a
-      // reader who was at the end is already `previous - height` px short.
-      el.scrollHeight - top - previous <= PINNED_BEFORE_RESIZE_PX ||
-      // The browser already clamped a growing scroller to its end.
-      top >= max - 1
-    ) {
-      this.pinEnd();
-    } else {
-      // Keep the BOTTOM edge of what the reader sees where it was.
-      this.write(Math.min(Math.max(top - (height - previous), 0), max));
-    }
-    this.measureNear();
   };
 
   // ---- Attaching to the DOM ------------------------------------------------
 
   readonly attachScroller = (el: HTMLElement | null): void => {
-    if (el === this.scrollRef.current) return;
-    this.detachScroller();
-    if (el === null) return;
     this.scrollRef.current = el;
-    // Nothing in the stylesheet makes this element scroll (scrollClassName is
-    // only a hook for callers), so, as the library did, an element left at
-    // `overflow: visible` gets `auto`.
-    if (getComputedStyle(el).overflow === "visible") el.style.overflow = "auto";
-    // The place-keeper is the only thing that answers a layout shift above the view.
-    el.style.overflowAnchor = "none";
-    this.lastTop = el.scrollTop;
-    this.scrollerHeight = undefined;
-    const passive = { passive: true };
-    const capturing = { passive: true, capture: true };
-    this.teardown = [
-      listen(el, "scroll", this.onScroll, passive),
-      listen(el, "scrollend", this.onScrollEnd, passive),
-      listen(el, "wheel", this.onWheel, passive),
-      listen(el, "pointerdown", this.onPointerDown, capturing),
-      listen(el, "touchstart", this.onTouchStart, capturing),
-      listen(el, "touchmove", this.onTouchMove, capturing),
-      listen(el, "touchend", this.onTouchEnd, capturing),
-      listen(el, "touchcancel", this.onTouchEnd, capturing),
-      listen(document, "keydown", this.onKeyDown, passive),
-      listen(document, "selectionchange", this.onSelectionChange, passive),
-      listen(document, "mousedown", this.onMouseDown, capturing),
-      listen(document, "mouseup", this.onMouseUp, capturing),
-      listen(document, "click", this.onMouseUp, capturing),
-    ];
-    this.scrollerObserver = new ResizeObserver(this.onScrollerResize);
-    this.scrollerObserver.observe(el);
-    // A hot visit already has its rows at attach time. Sampling before pinning
-    // published "away" and re-rendered every viewport consumer, only to undo
-    // it in the first resize callback. Do not touch an existing reader hold.
-    if (this.mode.kind === "following" && !this.activeHold && el.scrollHeight > el.clientHeight) this.pinEnd();
-    this.measureNear();
+    this.attach();
   };
 
   readonly attachContent = (el: HTMLElement | null): void => {
-    if (el === this.contentEl) return;
-    this.detachContent();
-    if (el === null) return;
-    this.contentEl = el;
-    this.contentObserver = new ResizeObserver(this.onContentResize);
-    this.contentObserver.observe(el, { box: "border-box" });
-    this.contentMutations = new MutationObserver(() => {
-      this.watchPlace(true);
-      this.wakeHold();
-    });
-    this.contentMutations.observe(el, { childList: true, subtree: true });
+    this.content = el;
+    this.attach();
   };
 
-  private detachScroller(): void {
-    for (const stop of this.teardown) stop();
-    this.teardown = [];
-    this.scrollerObserver?.disconnect();
-    this.scrollerObserver = null;
-    this.stopAll();
-    this.scrollRef.current = null;
-    this.ignoreTop = undefined;
-    this.scrollerHeight = undefined;
-    this.touching = false;
-    this.drag = null;
-    this.mouseDown = false;
-    this.openingUntil = 0;
-    this.populatedSeen = false;
+  readonly attachFloor = (el: HTMLElement | null): void => {
+    this.floor = el;
+    this.reached = 0;
+  };
+
+  private attach(): void {
+    this.detach();
+    const el = this.scrollRef.current;
+    const { content } = this;
+    if (!el || !content) return;
+    this.top = el.scrollTop;
+    this.listeners = new AbortController();
+    const { signal } = this.listeners;
+    const passive = { passive: true, signal };
+    const capturing = { passive: true, capture: true, signal };
+    listen(el, "scroll", this.arm, passive);
+    listen(el, "wheel", this.onWheel, passive);
+    listen(el, "touchstart", this.onTouchStart, capturing);
+    listen(document, "keydown", this.onKeyDown, passive);
+    listen(document, "selectionchange", this.onSelectionChange, passive);
+    listen(document, "mousedown", this.onMouseDown, capturing);
+    listen(document, "mouseup", this.onMouseUp, capturing);
+    listen(document, "click", this.onMouseUp, capturing);
+    listen(document, "visibilitychange", this.onVisibilityChange, passive);
+    this.observer = new ResizeObserver(this.settle);
+    this.observer.observe(el);
+    this.observer.observe(content, { box: "border-box" });
+    this.mutations = new MutationObserver(this.onChange);
+    this.mutations.observe(content, { childList: true, characterData: true, subtree: true });
   }
 
-  private detachContent(): void {
-    this.contentObserver?.disconnect();
-    this.contentObserver = null;
-    this.contentMutations?.disconnect();
-    this.contentMutations = null;
-    this.contentEl = null;
-    this.contentHeight = undefined;
-    this.committedScrollHeight = undefined;
-    this.populatedSeen = false;
+  /** This runs before the frame is laid out, so what is drawn here is part of it. */
+  private readonly onChange = (records: MutationRecord[]): void => {
+    // Rows came, went or were drawn afresh.
+    if (records.some((record) => record.type === "childList")) {
+      this.relook = true;
+      this.goBack();
+      if (this.content && this.anchor && !this.anchor.node.isConnected) this.refind(this.content, this.anchor);
+    }
+    // Text on its own as well: a reply getting a line longer in the frame in which something above it got a line shorter
+    // leaves the content the size it was, and the observer has nothing to report.
+    this.arm();
+  };
+
+  private detach(): void {
+    this.listeners?.abort();
+    this.listeners = null;
+    this.touches?.abort();
+    this.touches = null;
+    this.observer?.disconnect();
+    this.observer = null;
+    this.mutations?.disconnect();
+    this.mutations = null;
+    if (this.frame !== null) cancelAnimationFrame(this.frame);
+    this.frame = null;
+    this.unwatch?.();
+    this.sight = null;
+    this.halt();
+    this.anchor = null;
+    this.back = null;
+    this.relook = false;
+    this.finger = false;
+    this.drag = null;
+    this.mouseDown = false;
+    this.width = 0;
+    this.height = 0;
+    this.end = 0;
+    this.left = 0;
+    this.populated = false;
+    this.openUntil = 0;
   }
 }
 
@@ -1356,17 +1108,14 @@ const EngineContext = createContext<ViewportEngine | null>(null);
 const ViewportContext = createContext<TranscriptViewport | null>(null);
 
 export type TranscriptViewportRootProps = ComponentProps<"div"> & {
-  /** In a chat a fold can shrink and grow in successive frames. Neither is a gesture. */
-  readerOwnsPosition?: boolean;
   /** Whether a live assistant turn is currently streaming tokens (`false` pins non-streaming layout shifts in 0 frames). */
   streaming?: boolean;
 };
 
 /** The transcript's root: owns the viewport and provides it to everything inside. */
-export function TranscriptViewportRoot({ children, onClickCapture, streaming, readerOwnsPosition, ...props }: TranscriptViewportRootProps) {
+export function TranscriptViewportRoot({ children, onClickCapture, onTouchStartCapture, streaming, ...props }: TranscriptViewportRootProps) {
   const [engine] = useState(() => new ViewportEngine());
   engine.streaming = streaming;
-  engine.readerOwnsPosition = !!readerOwnsPosition;
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot, engine.getSnapshot);
   const viewport = useMemo<TranscriptViewport>(
     () => ({
@@ -1374,13 +1123,14 @@ export function TranscriptViewportRoot({ children, onClickCapture, streaming, re
       following: snapshot.following,
       nearBottom: snapshot.nearBottom,
       isFollowing: engine.isFollowing,
+      isReading: engine.isReading,
       readingPlace: engine.readingPlace,
+      resume: engine.resume,
       heading: engine.heading,
       onHeading: engine.onHeading,
       distanceFromBottom: engine.distanceFromBottom,
       release: engine.release,
       follow: engine.follow,
-      scrollTo: engine.scrollTo,
       hold: engine.hold,
     }),
     [engine, snapshot],
@@ -1390,7 +1140,12 @@ export function TranscriptViewportRoot({ children, onClickCapture, streaming, re
       <ViewportContext value={viewport}>
         <div
           {...props}
+          onTouchStartCapture={(event) => {
+            onTouchStartCapture?.(event);
+            engine.press(event);
+          }}
           onClickCapture={(event) => {
+            if (engine.redirectTap(event)) return;
             onClickCapture?.(event);
             engine.holdToggledRow(event);
           }}
@@ -1407,20 +1162,30 @@ export type TranscriptViewportContentProps = Omit<ComponentProps<"div">, "ref"> 
   scrollClassName?: string;
 };
 
-const SCROLLER_STYLE = { height: "100%", width: "100%", scrollbarGutter: "stable both-edges" } as const;
+const SCROLLER_STYLE = {
+  position: "relative",
+  height: "100%",
+  width: "100%",
+  overflow: "auto",
+  scrollbarGutter: "stable both-edges",
+  // `settle` is the only thing that answers a layout shift, identically in every browser, and it answers at once.
+  overflowAnchor: "none",
+  scrollBehavior: "auto",
+} as const;
 
-/** Root div, scroller div (`scrollClassName`), content div (the props): the same three elements as use-stick-to-bottom. */
+/** Out of the flow, so moving it lays out nothing and does not resize the content the viewport observes. */
+const FLOOR_STYLE = { position: "absolute", top: 0, left: 0, width: 1, height: 1, visibility: "hidden", pointerEvents: "none" } as const;
+
+/** Root div, scroller div (`scrollClassName`), content div (the props): the same three elements as use-stick-to-bottom, and the floor (`reach`). */
 export function TranscriptViewportContent({ children, scrollClassName, ...props }: TranscriptViewportContentProps) {
   const engine = useContext(EngineContext);
   if (!engine) throw new Error("TranscriptViewportContent must be used within a TranscriptViewportRoot");
-  useLayoutEffect(() => {
-    engine.commitLayout();
-  }, [children, engine]);
   return (
     <div ref={engine.attachScroller} style={SCROLLER_STYLE} className={scrollClassName}>
       <div {...props} ref={engine.attachContent}>
         {children}
       </div>
+      <div ref={engine.attachFloor} aria-hidden style={FLOOR_STYLE} />
     </div>
   );
 }

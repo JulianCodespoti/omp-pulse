@@ -1,7 +1,7 @@
 "use client";
 
 import { ImageOffIcon } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -20,6 +20,7 @@ import {
   safeImageWidth,
   savedImageUrl,
 } from "@/runtime/saved-image";
+import { imageBox, noteImageSize } from "./image-sizes";
 import { useResourceSession } from "./SessionResources";
 
 type ImagePartProps = {
@@ -28,6 +29,8 @@ type ImagePartProps = {
   mimeType: string;
   /** The author's `<img width>`, already parsed to an integer; used only if 1..4096. */
   width?: number;
+  /** One of the small pictures over a run's work. */
+  thumbnail?: boolean;
 };
 
 /** Waits before each automatic retry of an unreachable image; the last repeats. */
@@ -87,7 +90,7 @@ export function ImagePart(props: ImagePartProps) {
   );
 }
 
-function ImageResource({ src, alt, mimeType, width, session, near, anchorRef, attempt, onRetry }: ImagePartProps & {
+function ImageResource({ src, alt, mimeType, width, thumbnail = false, session, near, anchorRef, attempt, onRetry }: ImagePartProps & {
   session: string | null;
   near: boolean;
   anchorRef: (element: HTMLElement | null) => void;
@@ -127,6 +130,8 @@ function ImageResource({ src, alt, mimeType, width, session, near, anchorRef, at
   const remote = source.kind === "remote" ? source : null;
   const probesSaved = remote !== null && readUrl !== "";
   const showsDirect = remote !== null && (!probesSaved || unsaved);
+  const name = source.kind === "blob" ? source.hash : readUrl || remote?.url || "";
+  const box = settled || widthPx ? undefined : imageBox(name, thumbnail);
   useEffect(() => {
     if (!readUrl || !near) return;
     let cancelled = false;
@@ -206,7 +211,8 @@ function ImageResource({ src, alt, mimeType, width, session, near, anchorRef, at
   // The picture arrives in the tile's box (invisible) and glides to its natural
   // height in one transition. Without it a screenshot replaced a 160x120 tile
   // in a single frame and the transcript jumped under the reader's thumb. No
-  // dimensions travel with an image part, so the natural height is measured.
+  // dimensions travel with an image part, so the natural height is measured,
+  // and one that was measured before has had its own box all along (`imageBox`).
   useLayoutEffect(() => {
     const img = imgRef.current;
     const from = fromHeight.current;
@@ -303,7 +309,7 @@ function ImageResource({ src, alt, mimeType, width, session, near, anchorRef, at
     );
   }
   if (readUrl && !showsDirect && !blobUrl) {
-    return <ImageTile anchorRef={anchorRef} state="loading" icon={<Spinner size={20} label={null} />} role="status">Loading image…</ImageTile>;
+    return <ImageTile anchorRef={anchorRef} box={box} state="loading" icon={<Spinner size={20} label={null} />} role="status">Loading image…</ImageTile>;
   }
   const imageSrc = blobUrl ?? (remote ? remote.url : source.kind === "inline" ? source.src : "");
   const rowState = !remote ? null
@@ -318,7 +324,7 @@ function ImageResource({ src, alt, mimeType, width, session, near, anchorRef, at
         data-testid="image-open"
         aria-label={alt ? `Open image: ${alt}` : "Open image"}
         onClick={() => setOpen(true)}
-        style={!settled && widthPx ? { maxWidth: `${widthPx}px` } : undefined}
+        style={!settled && widthPx ? { maxWidth: `${widthPx}px` } : box}
         className={cn(
           "not-prose my-2 block cursor-zoom-in rounded-lg focus-visible:outline-2 focus-visible:outline-ring",
           // Same box as ImageTile until the bytes are decoded.
@@ -340,13 +346,14 @@ function ImageResource({ src, alt, mimeType, width, session, near, anchorRef, at
           style={settled && widthPx ? { width: `min(${widthPx}px, 100%)` } : undefined}
           onLoad={(event) => {
             if (settled) return;
+            noteImageSize(name, event.currentTarget.naturalWidth, event.currentTarget.naturalHeight);
             fromHeight.current = event.currentTarget.offsetHeight;
             setSettled(true);
           }}
           onError={() => setFailure(remote && !blobUrl && typeof navigator !== "undefined" && navigator.onLine === false ? "waiting" : "decode")}
           className={cn(
             "rounded-lg border border-hairline",
-            settled ? "max-h-[60dvh] max-w-full" : "aspect-[4/3] w-full object-contain opacity-0",
+            settled ? "max-h-[60dvh] max-w-full" : box ? "size-full opacity-0" : "aspect-[4/3] w-full object-contain opacity-0",
           )}
         />
       </button>
@@ -376,13 +383,15 @@ function ImageResource({ src, alt, mimeType, width, session, near, anchorRef, at
  * tile, one short line, nothing that looks like an error card. Retry stays
  * for the impatient; the automatic retry runs regardless.
  */
-function ImageTile({ icon, children, role, onRetry, anchorRef, state, action }: {
+function ImageTile({ icon, children, role, onRetry, anchorRef, box, state, action }: {
   icon: ReactNode;
   children: ReactNode;
   role?: "status" | "alert";
   onRetry?: () => void;
   /** The near-viewport observer's target while the read is deferred. */
   anchorRef?: (element: HTMLElement | null) => void;
+  /** The room the picture is known to need. */
+  box?: CSSProperties;
   /** Why there is no picture; for tests and screenshots. */
   state: string;
   /** What else the reader can do here, e.g. Save image to conversation. */
@@ -394,6 +403,7 @@ function ImageTile({ icon, children, role, onRetry, anchorRef, state, action }: 
       role={role}
       data-testid="image-tile"
       data-image-state={state}
+      style={box}
       className="not-prose my-2 flex aspect-[4/3] w-full max-w-[20rem] flex-col items-center justify-center gap-2 rounded-lg bg-surface-1 px-3 text-center text-meta text-muted-foreground"
     >
       {icon}

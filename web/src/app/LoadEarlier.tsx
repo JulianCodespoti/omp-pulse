@@ -48,8 +48,8 @@ const NEAR_TOP_PX = 160;
  *
  * 3. ANCHORING IS NOT THIS FILE'S JOB. A page prepended above the view pushes the
  *    content down by its height, which would read as the conversation leaping
- *    away. The viewport keeps a free reader's place itself, every frame, from
- *    the one transcript row it measures (`placeTick` in transcript-viewport.tsx),
+ *    away. The viewport keeps the reader's place itself, in the frame the page
+ *    lands in, from the one block it measures (`settle` in transcript-viewport.tsx),
  *    so a page lands under the reader's finger whatever the row count does. This
  *    file used to snapshot the first row in the commit that grew the row count,
  *    which missed the page that arrives together with a bottom trim (the window

@@ -933,7 +933,7 @@ export const WorkFold = memo(function WorkFold({
           data-testid="run-photo"
           title={photo.caption || undefined}
         >
-          <ImagePart src={photo.src} mimeType={photo.mimeType} alt={photo.caption || "Agent screenshot"} />
+          <ImagePart thumbnail src={photo.src} mimeType={photo.mimeType} alt={photo.caption || "Agent screenshot"} />
         </figure>
       ))}
       {shownPhotos.length < inlinePhotos.length ? (
