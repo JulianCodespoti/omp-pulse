@@ -266,8 +266,10 @@ struct Child {
     process_start: u64,
     /// The `--cwd` it was spawned in (its project). Command catalogues are
     /// per project, so any live child here can answer one for a session it
-    /// is not bound to.
+    /// is not bound to (see [`Self::serves`]).
     cwd: String,
+    /// Its chat has moved to another folder since.
+    changed_folder: AtomicBool,
     /// A child can serve model discovery only for the credential store it booted with.
     model_inputs_at_spawn: Option<u64>,
     /// Ephemeral lane only: preserves its existing monitor-owned wait.
@@ -363,6 +365,15 @@ struct Child {
     doubt: Notify,
     /// Wakes every send waiting for the gate to reopen, or for the child to go.
     settled: Notify,
+}
+
+impl Child {
+    /// Whether it can answer for, or be switched to, another chat of project
+    /// `cwd`. One that went to another folder with its chat loaded its settings,
+    /// skills and tools here and works there, so it is right for neither.
+    fn serves(&self, cwd: &str) -> bool {
+        self.cwd == cwd && !self.changed_folder.load(Ordering::SeqCst)
+    }
 }
 
 /// Busy = stopping or retargeting this child abandons someone's work: a live

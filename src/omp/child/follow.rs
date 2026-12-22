@@ -249,6 +249,7 @@ pub(super) fn refile(
             *lock_poisoned(&child.came_from) = earlier;
             if moved {
                 lock_poisoned(&child.came_from).push(from.clone());
+                child.changed_folder.store(true, Ordering::SeqCst);
             } else {
                 note_copy(child, &from, &to);
             }

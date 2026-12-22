@@ -427,7 +427,7 @@ impl ChildManager {
         // omp's model RPC does not reload the credential pool before listing
         // models. Do not let a running session overwrite a post-login cache.
         if let Some(child) = self
-            .live_child(|c| c.cwd == cwd && (!models || c.model_inputs_at_spawn == cache.inputs))
+            .live_child(|c| c.serves(cwd) && (!models || c.model_inputs_at_spawn == cache.inputs))
         {
             let binding = lock_poisoned(&child.session).clone();
             if models {

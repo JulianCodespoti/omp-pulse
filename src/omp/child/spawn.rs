@@ -824,6 +824,7 @@ impl ChildManager {
             process_start: crate::authority::session_state::process_start_time(pid)
                 .unwrap_or_else(crate::authority::session_state::now_ms),
             cwd: cwd.to_string(),
+            changed_folder: AtomicBool::new(false),
             model_inputs_at_spawn,
             proc: Mutex::new(proc),
             physical,

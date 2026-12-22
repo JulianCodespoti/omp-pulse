@@ -29,6 +29,8 @@ while IFS= read -r line; do
     file=$(cat "$here/moves-at-$type")
     [ -e "$here/copy" ] && cp "$here/copy" "$file"
   fi
+  slash=
+  case "$line" in *'"message":"/'*) slash=',"agentInvoked":false' ;; esac
   case "$line" in *'"/session delete"'*)
     rm "$file"
     printf '{"type":"command_output","text":"Session deleted: %s"}\n' "$file"
@@ -39,7 +41,8 @@ while IFS= read -r line; do
   elif [ "$type" = get_session_lease ]; then
     printf '{"type":"response","id":"%s","success":false,"error":"Unknown command: get_session_lease"}\n' "$id"
   else
-    printf '{"type":"response","id":"%s","success":true,"data":{"sessionFile":"%s"}}\n' "$id" "$file"
+    session=${file##*_}
+    printf '{"type":"response","id":"%s","success":true,"data":{"sessionFile":"%s","sessionId":"%s","isCompacting":false%s}}\n' "$id" "$file" "${session%.jsonl}" "$slash"
   fi
 done
 "#;

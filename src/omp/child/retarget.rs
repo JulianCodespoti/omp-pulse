@@ -58,10 +58,10 @@ impl ChildManager {
         if self.live_count() > self.config.max_children {
             return Ok(None);
         }
-        // Only retarget an idle child booted in the SAME project directory:
-        // `child.cwd` is immutable and fixes omp's process cwd, `.omp/` config,
-        // local skills, command catalogue, and MCP servers. Retargeting across
-        // projects silently ran Project B inside Project A's runtime context.
+        // Only retarget an idle child that serves the SAME project directory:
+        // it fixes omp's process cwd, `.omp/` config, local skills, command
+        // catalogue, and MCP servers. Retargeting across projects silently ran
+        // Project B inside Project A's runtime context.
         // Selection and acquisition share registry -> gate ordering. Selection
         // is only a hint; recheck the winner before retaining its capability.
         let candidate = {
@@ -72,7 +72,7 @@ impl ChildManager {
                     if crate::sessions::jsonl::is_director_session(std::path::Path::new(path)) {
                         return None;
                     }
-                    if child.cwd != target_cwd {
+                    if !child.serves(target_cwd) {
                         return None;
                     }
                     let gate = lock_poisoned(&child.gate);

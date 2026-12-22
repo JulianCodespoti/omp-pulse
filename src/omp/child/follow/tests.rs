@@ -373,6 +373,37 @@ async fn a_chat_that_moves_to_another_folder_takes_everybody_along() {
     omp.while_on(moved, omp.sends("c1")).await.unwrap();
 }
 
+/// It started with what belongs to the old folder, and works in the new one.
+#[tokio::test]
+async fn the_agent_of_a_moved_chat_is_not_reused_for_another() {
+    let omp = Scripted::new("follow-moved-agent", 1);
+    let original = omp.session(1, "a", json!({}), &["t1"]);
+    open(&omp.manager, &original).await.unwrap();
+    let moved = omp
+        .other_project()
+        .join(Path::new(&original).file_name().unwrap());
+    let moved = moved.to_str().unwrap();
+    std::fs::rename(&original, moved).unwrap();
+    omp.moves_at("prompt", moved, &std::fs::read_to_string(moved).unwrap());
+    let chat = Chat::row(&original);
+    omp.manager.run_command(&chat, "/move x").await.unwrap();
+    let follows = async {
+        while !omp.manager.has_child(moved) || omp.manager.any_busy() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), follows)
+        .await
+        .unwrap();
+
+    // Old enough to make room for another.
+    let agent = omp.manager.child(moved).unwrap();
+    agent.spawned_at.store(0, Ordering::SeqCst);
+    let neighbour = omp.session(2, "n", json!({}), &["n1"]);
+    open(&omp.manager, &neighbour).await.unwrap();
+    assert_eq!(omp.calls("negotiate_protocol").len(), 2);
+}
+
 #[tokio::test]
 async fn a_message_for_a_chat_that_was_moved_before_reaches_it() {
     let omp = Scripted::new("follow-moved-before", 2);

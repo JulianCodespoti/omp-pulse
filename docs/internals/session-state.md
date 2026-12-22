@@ -262,7 +262,9 @@ that made a copy while the other omp was still answering: it gets the next messa
 name and id, under another project folder. The state read after every command finds it,
 and the child, its receipts and the phones go along. A call for the old path finds the
 file by its name in the other folders. One for a file that is nowhere is refused: told to
-open it, omp starts an empty session under that name.
+open it, omp starts an empty session under that name. The child stays with the chat. It
+loaded the settings, skills and tools of the old folder, so it is never switched to
+another chat (`Child::serves`).
 
 **Another process takes the chat during a boot.** Who may write the file (process
 scan, desktop link, handoff in progress) is asked when an open begins and again right
