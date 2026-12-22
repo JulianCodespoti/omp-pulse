@@ -253,7 +253,51 @@ pub(super) fn refuse_linked(session: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// How long a chat that another omp holds may take to come free, or its
+/// terminal to link. A terminal redials within 2 s of a daemon restart.
+const HOLDER_GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
+const HOLDER_POLL: Duration = Duration::from_millis(100);
+
 impl ChildManager {
+    /// Before `child` opens a session, ask it whether another omp holds the
+    /// lease, and if so give that one a moment: an omp that is exiting lets go,
+    /// and one in a terminal links and can be given the message itself. After a
+    /// daemon restart such a message used to go on in a copy of the chat.
+    ///
+    /// Whoever still holds it then is no reason to refuse. omp goes on in a
+    /// copy by itself, and follow.rs takes the phone there.
+    pub(super) async fn await_holder(
+        &self,
+        child: &Arc<Child>,
+        session_path: &str,
+        access: RpcAccess<'_>,
+    ) {
+        let Some(id) = crate::sessions::jsonl::parse_header(Path::new(session_path)).id else {
+            return;
+        };
+        let asked = Instant::now();
+        while refuse_linked(session_path).is_ok() {
+            let answer = Self::rpc_with_id(
+                child,
+                &self.next_rpc_id(),
+                "get_session_lease",
+                json!({ "sessionIds": [id] }),
+                SUBSCRIBE_TIMEOUT,
+                access,
+            )
+            .await;
+            // No answer is no evidence: omp 18.10.4 does not know the command.
+            if !answer.is_ok_and(|report| crate::authority::lease::is_held(&report, &id)) {
+                return;
+            }
+            if asked.elapsed() >= HOLDER_GRACE {
+                info!("another omp still holds {session_path}");
+                return;
+            }
+            tokio::time::sleep(HOLDER_POLL).await;
+        }
+    }
+
     /// Refuse a session another process may write. omp rewrites whole files
     /// from memory, so a second writer destroys what the first one appended.
     /// `booting` is a child of ours that is not registered yet.
@@ -352,6 +396,8 @@ impl ChildManager {
                 Ok(_) => {}
                 Err(_) => warn!("set_subagent_subscription failed (non-fatal)"),
             }
+            self.await_holder(&child, session_path, RpcAccess::Boot)
+                .await;
             // From here omp has the file open, and it writes to it even to say
             // that it exits.
             self.refuse_foreign(session_path, Some(child.pid))?;

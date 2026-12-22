@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::{
-    authority::command_ledger::{CommandLedger, ReceiptState},
+    authority::command_ledger::{CommandLedger, CommandReceipt, ReceiptState},
     metrics,
     omp::{
         child::{ChildManager, DispatchError, Sent},
@@ -327,54 +327,17 @@ async fn prompt_route(
             };
         }
         WritePath::Desktop(pid) => {
-            let supports_interrupt = crate::omp::desktop::owners(&session)
-                .iter()
-                .any(|o| o.pid == pid && o.has("interrupt_prompt"));
-            let params = json!({
-                "text": text,
-                "images": images,
-                "deliverAs": delivery.bridge_deliver_as_for(supports_interrupt),
-            });
-            let outcome = crate::omp::desktop::send_prompt(&session, pid, params).await;
-            // The owner answers only after omp accepted the message into its
-            // prompt flow, so a success is a real hand-off, not a socket
-            // write. A transport error is ambiguous (the body may have been
-            // accepted before the reply was lost): uncertain, never resent.
-            let (receipt_state, code, error) = match &outcome {
-                Ok(v) if v.get("ok").and_then(Value::as_bool) == Some(true) => {
-                    // An input handler (a `fileMention` skip, say) consumed it: omp ran
-                    // no turn, so "forwarded" would leave the row waiting for one.
-                    if v.pointer("/data/delivery").and_then(Value::as_str) == Some("local") {
-                        (ReceiptState::Completed, Some("handled_locally"), None)
-                    } else {
-                        (ReceiptState::Forwarded, None, None)
-                    }
-                }
-                Ok(v) => (
-                    ReceiptState::Failed,
-                    Some("desktop_rejected"),
-                    Some(
-                        v.get("error")
-                            .and_then(Value::as_str)
-                            .unwrap_or("the desktop rejected the prompt")
-                            .to_string(),
-                    ),
-                ),
-                Err(CallError::Unsent(e)) => (
-                    ReceiptState::Failed,
-                    Some("desktop_unsent"),
-                    Some(e.clone()),
-                ),
-                Err(CallError::Unconfirmed(e)) => (
-                    ReceiptState::Uncertain,
-                    Some("desktop_transport_unacknowledged"),
-                    Some(e.clone()),
-                ),
-            };
-            return match state
-                .commands
-                .update(command_id, receipt_state, code, error.as_deref())
-            {
+            let receipt = send_to_desktop(
+                &state.commands,
+                &session,
+                pid,
+                command_id,
+                text,
+                &images,
+                delivery,
+            )
+            .await;
+            return match receipt {
                 Ok(receipt) => bound_receipt_response(raw, &session, receipt),
                 Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
             };
@@ -412,6 +375,25 @@ async fn prompt_route(
                 delivery,
             )
             .await;
+            // Its terminal linked before anything was sent, and can have it.
+            let linked = match &result {
+                Err(DispatchError::Unsent(e)) if owned_by_terminal(e) => {
+                    crate::omp::desktop::live_pid(&session)
+                }
+                _ => None,
+            };
+            if let Some(pid) = linked {
+                return send_to_desktop(
+                    &ledger,
+                    &session,
+                    pid,
+                    &command_id,
+                    &text,
+                    &images,
+                    delivery,
+                )
+                .await;
+            }
             match result {
                 Ok(Sent { session, source }) => {
                     tokio::spawn(title_untitled_session(title_state, session.clone(), text));
@@ -472,6 +454,64 @@ async fn prompt_route(
             Err(e) => err_status(StatusCode::INTERNAL_SERVER_ERROR, &e),
         },
     }
+}
+
+/// Hand a prompt to the desktop omp that has the session, and record what it
+/// said.
+async fn send_to_desktop(
+    commands: &CommandLedger,
+    session: &str,
+    pid: i32,
+    command_id: &str,
+    text: &str,
+    images: &[Value],
+    delivery: crate::omp::child::PromptDelivery,
+) -> Result<CommandReceipt, String> {
+    let supports_interrupt = crate::omp::desktop::owners(session)
+        .iter()
+        .any(|o| o.pid == pid && o.has("interrupt_prompt"));
+    let params = json!({
+        "text": text,
+        "images": images,
+        "deliverAs": delivery.bridge_deliver_as_for(supports_interrupt),
+    });
+    let outcome = crate::omp::desktop::send_prompt(session, pid, params).await;
+    // The owner answers only after omp accepted the message into its
+    // prompt flow, so a success is a real hand-off, not a socket
+    // write. A transport error is ambiguous (the body may have been
+    // accepted before the reply was lost): uncertain, never resent.
+    let (receipt_state, code, error) = match &outcome {
+        Ok(v) if v.get("ok").and_then(Value::as_bool) == Some(true) => {
+            // An input handler (a `fileMention` skip, say) consumed it: omp ran
+            // no turn, so "forwarded" would leave the row waiting for one.
+            if v.pointer("/data/delivery").and_then(Value::as_str) == Some("local") {
+                (ReceiptState::Completed, Some("handled_locally"), None)
+            } else {
+                (ReceiptState::Forwarded, None, None)
+            }
+        }
+        Ok(v) => (
+            ReceiptState::Failed,
+            Some("desktop_rejected"),
+            Some(
+                v.get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("the desktop rejected the prompt")
+                    .to_string(),
+            ),
+        ),
+        Err(CallError::Unsent(e)) => (
+            ReceiptState::Failed,
+            Some("desktop_unsent"),
+            Some(e.clone()),
+        ),
+        Err(CallError::Unconfirmed(e)) => (
+            ReceiptState::Uncertain,
+            Some("desktop_transport_unacknowledged"),
+            Some(e.clone()),
+        ),
+    };
+    commands.update(command_id, receipt_state, code, error.as_deref())
 }
 
 /// How long a send waits for a free agent before it is given up as never

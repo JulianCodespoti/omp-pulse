@@ -7,8 +7,9 @@ use std::path::PathBuf;
 
 /// Marker files steer it. `hold-<command>` keeps that call unanswered while it
 /// exists. `moves-at-<command>` holds the path of the copy it goes on in when
-/// it runs that command; the copy's content is in `copy`. Told to stop, it adds
-/// a line to its file, as omp does.
+/// it runs that command; the copy's content is in `copy`. `held` lists the
+/// sessions another omp has the lease of; without it the omp is one that has no
+/// such command. Told to stop, it adds a line to its file, as omp does.
 const SCRIPT: &str = r#"#!/bin/sh
 here=${0%/*}
 file=
@@ -25,7 +26,13 @@ while IFS= read -r line; do
     file=$(cat "$here/moves-at-$type")
     [ -e "$here/copy" ] && cp "$here/copy" "$file"
   fi
-  printf '{"type":"response","id":"%s","success":true,"data":{"sessionFile":"%s"}}\n' "$id" "$file"
+  if [ "$type" = get_session_lease ] && [ -e "$here/held" ]; then
+    printf '{"type":"response","id":"%s","success":true,"data":{"held":[%s],"unknown":[]}}\n' "$id" "$(cat "$here/held")"
+  elif [ "$type" = get_session_lease ]; then
+    printf '{"type":"response","id":"%s","success":false,"error":"Unknown command: get_session_lease"}\n' "$id"
+  else
+    printf '{"type":"response","id":"%s","success":true,"data":{"sessionFile":"%s"}}\n' "$id" "$file"
+  fi
 done
 "#;
 
@@ -107,6 +114,12 @@ impl Scripted {
     pub(in crate::omp::child) fn moves_at(&self, command: &str, copy: &str, content: &str) {
         std::fs::write(self.root.join("copy"), content).unwrap();
         std::fs::write(self.root.join(format!("moves-at-{command}")), copy).unwrap();
+    }
+
+    /// Another omp has the lease of this session, or of none.
+    pub(in crate::omp::child) fn held_elsewhere(&self, id: Option<&str>) {
+        let ids = id.map(|id| format!("\"{id}\"")).unwrap_or_default();
+        std::fs::write(self.root.join("held"), ids).unwrap();
     }
 
     pub(in crate::omp::child) fn hold(&self, command: &str) {

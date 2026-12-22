@@ -19,8 +19,8 @@ import { createInterface } from "node:readline";
 import { SCRIPTED_MODEL } from "../lib/scripted-model.mjs";
 
 const { OMP_PULSE_TEST_BASE: BASE, OMP_PULSE_TEST_WS: WS, OMP_PULSE_TEST_TOKEN: TOKEN,
-  OMP_PULSE_TEST_SESSIONS: SESSIONS, OMP_PULSE_TEST_TMP: TMP, OMP_BIN = "omp" } = process.env;
-if (!BASE || !TOKEN || !SESSIONS) {
+  OMP_PULSE_TEST_SESSIONS: SESSIONS, OMP_PULSE_TEST_STATE_DIR: STATE, OMP_PULSE_TEST_TMP: TMP, OMP_BIN = "omp" } = process.env;
+if (!BASE || !TOKEN || !SESSIONS || !STATE) {
   console.error("run through e2e/with-test-daemon.sh");
   process.exit(2);
 }
@@ -100,7 +100,7 @@ function holder() {
     await call("prompt", { message });
     await until("the other omp's turn", () => turns > before);
   };
-  return { call, ask, stop: () => new Promise((resolve) => { child.once("exit", resolve); child.kill("SIGTERM"); }) };
+  return { call, ask, pid: child.pid, stop: () => new Promise((resolve) => { child.once("exit", resolve); child.kill("SIGTERM"); }) };
 }
 
 const chat = (hour) => {
@@ -185,7 +185,41 @@ const empty = files.filter((file) => file !== quiet && header(file).continuation
 check("a copy with no turn of its own is not in the list", empty.every((file) => !listed.includes(file)), empty.join(" "));
 console.log(`      (${files.length} files, ${empty.length} empty copies, marked: ${marked})`);
 
+// A terminal with the desktop link takes the message itself. After a daemon
+// restart its link comes back while the message is already on its way; until
+// then only omp's lease shows that it has the chat.
+const linked = chat(3);
+const terminal = holder();
+await terminal.call("negotiate_protocol", { protocolVersion: 2 });
+await terminal.call("switch_session", { sessionPath: linked });
+await terminal.ask("Reply with exactly: quince");
+const hasLease = await terminal.call("get_session_lease", { sessionIds: [] }).then(() => true, () => false);
+const forTerminal = "Take this at the desk";
+const fourth = send(linked, forTerminal);
+await sleep(hasLease ? 2_500 : 200);
+const endpoint = JSON.parse(readFileSync(join(STATE, "link.json"), "utf8"));
+const link = new WebSocket(`ws://127.0.0.1:${endpoint.port}/link`, { headers: { authorization: `Bearer ${endpoint.token}` } });
+const taken = [];
+link.addEventListener("open", () => link.send(JSON.stringify({ type: "hello", protocol: 3, pid: terminal.pid, sessionPath: linked, isStreaming: false, capabilities: ["prompt"] })));
+link.addEventListener("message", ({ data }) => {
+  const frame = JSON.parse(data);
+  if (frame.type !== "rpc") return;
+  if (frame.method === "prompt") taken.push(frame.params.text);
+  link.send(JSON.stringify({ type: "rpc_result", id: frame.id, status: 200, body: { ok: true, data: {} } }));
+});
+await until("the terminal to get the message", () => taken.length);
+const { commandId } = await fourth;
+await until("the receipt to say so", async () =>
+  (await get(`receipts/${commandId}?session=${encodeURIComponent(linked)}`)).receipt?.state === "forwarded");
+check("a terminal that links in time gets the message once", taken.length === 1 && taken[0] === forTerminal, JSON.stringify(taken));
+const copies = readdirSync(folder).filter((name) => name.endsWith(".jsonl")).filter((name) => {
+  const { continuationOf, parentSession } = header(join(folder, name));
+  return (continuationOf ?? parentSession) === header(linked).id;
+});
+check("no copy was made for it", copies.length === 0, copies.join(" "));
+link.close();
+
 for (const open of [onOriginal, onCopy, onQuiet]) open.close();
-await Promise.all([other.stop(), holder2.stop()]);
+await Promise.all([other.stop(), holder2.stop(), terminal.stop()]);
 console.log(failures ? `${failures} failed` : "all passed");
 process.exit(failures);

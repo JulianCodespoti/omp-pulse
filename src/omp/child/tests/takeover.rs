@@ -7,6 +7,12 @@ use crate::omp::child::tests::scripted::Scripted;
 use crate::omp::desktop::tests::Linked;
 use crate::terminal::handoff::Claim;
 
+fn opening(omp: &Scripted, session: &str) -> tokio::task::JoinHandle<Result<(), String>> {
+    let manager = Arc::clone(&omp.manager);
+    let path = session.to_string();
+    tokio::spawn(async move { manager.open(&path).await.map(drop) })
+}
+
 /// Open `session` and take it over while omp works on `during`.
 async fn opened_across<T>(
     omp: &Scripted,
@@ -15,9 +21,7 @@ async fn opened_across<T>(
     take: impl FnOnce() -> T,
 ) -> (Result<(), String>, T) {
     omp.hold(during);
-    let manager = Arc::clone(&omp.manager);
-    let path = session.to_string();
-    let opening = tokio::spawn(async move { manager.open(&path).await.map(drop) });
+    let opening = opening(omp, session);
     omp.reads(during).await;
     let taken = take();
     omp.release(during);
@@ -134,9 +138,7 @@ async fn a_desktop_that_links_while_an_idle_agent_is_reused_stays_the_only_write
     let session = omp.session(2, "a", json!({}), &["t1"]);
     let switches = omp.calls("switch_session").len();
     omp.hold("switch_session");
-    let manager = Arc::clone(&omp.manager);
-    let path = session.clone();
-    let opening = tokio::spawn(async move { manager.open(&path).await.map(drop) });
+    let opening = opening(&omp, &session);
     tokio::time::timeout(Duration::from_secs(20), async {
         while omp.calls("switch_session").len() == switches {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -147,4 +149,71 @@ async fn a_desktop_that_links_while_an_idle_agent_is_reused_stays_the_only_write
     let _desktop = Linked::to(&session);
     omp.release("switch_session");
     assert_refused(&omp, &session, opening.await.unwrap());
+}
+
+/// The terminal that holds a chat is back on its link a moment after a daemon
+/// restart. Until then only omp's lease shows that it is there.
+#[tokio::test]
+async fn a_held_chat_goes_to_the_terminal_that_links_in_time() {
+    for warm in [false, true] {
+        let omp = Scripted::new("takeover-lease-link", 1);
+        let first = omp.session(1, "w", json!({}), &["w1"]);
+        if warm {
+            omp.manager.open(&first).await.unwrap();
+        }
+        let switches = omp.calls("switch_session").len();
+        let asked = omp.calls("get_session_lease").len();
+        let session = omp.session(2, "a", json!({}), &["t1"]);
+        omp.held_elsewhere(Some("a"));
+        let opening = opening(&omp, &session);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while omp.calls("get_session_lease").len() == asked {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("omp is asked about the lease");
+        let _desktop = Linked::to(&session);
+        let refused = opening.await.unwrap().unwrap_err();
+        assert!(crate::authority::guard::owned_by_terminal(&refused));
+        assert_eq!(omp.calls("switch_session").len(), switches);
+        assert_eq!(omp.manager.has_child(&first), warm, "nobody else paid");
+    }
+}
+
+#[tokio::test]
+async fn a_chat_that_comes_free_is_opened_itself() {
+    let omp = Scripted::new("takeover-lease-free", 2);
+    let session = omp.session(1, "a", json!({}), &["t1"]);
+    omp.held_elsewhere(Some("a"));
+    let opening = opening(&omp, &session);
+    omp.reads("get_session_lease").await;
+    assert!(omp.calls("switch_session").is_empty());
+    omp.held_elsewhere(None);
+    opening.await.unwrap().unwrap();
+    assert!(omp.manager.has_child(&session));
+    assert_eq!(omp.calls("switch_session").len(), 1);
+}
+
+/// Refusing here would lock the chat for as long as a forgotten terminal has it
+/// open. omp goes on in a copy instead.
+#[tokio::test]
+async fn a_message_for_a_chat_that_stays_held_goes_on_in_a_copy() {
+    let omp = Scripted::new("takeover-lease-held", 2);
+    let session = omp.session(1, "a", json!({}), &["t1"]);
+    omp.held_elsewhere(Some("a"));
+    let copy = omp.path(2, "b");
+    omp.moves_at(
+        "switch_session",
+        &copy,
+        &omp.content(
+            2,
+            "b",
+            json!({"parentSession": "a", "continuationOf": "a"}),
+            &["t1"],
+        ),
+    );
+    omp.send(&session, "c1").await.unwrap();
+    assert!(omp.manager.has_child(&copy) && !omp.manager.has_child(&session));
+    assert_eq!(omp.calls("prompt"), ["pulse-prompt:c1"]);
 }

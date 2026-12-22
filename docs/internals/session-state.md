@@ -245,6 +245,22 @@ file by then is killed outright: on SIGTERM omp still appends a line, and the ot
 process would find its file changed and leave it for a copy. `tests/takeover.rs` has a
 test for each gap.
 
+**A chat that omp says is held.** omp keeps a lease per session it writes and tells
+any other omp about it (`get_session_lease`; 18.10.4 does not know the command). Only
+an omp can ask, so the child asks just before `switch_session`. "Held" is evidence that
+no process scan gives: a chat opened from inside a running terminal, or an RPC omp that
+is not ours. "Free" is not evidence and skips no check (`authority/lease.rs` says why).
+A held chat gets up to 3 s. If the holder exits, the chat is opened. If its terminal
+links, as it does within 2 s of a daemon restart, the open is refused and `/api/prompt`
+hands the message to that terminal. If neither happens the chat is opened anyway, and
+omp goes on in a copy as above: refusing would lock the chat for as long as a forgotten
+terminal has it open.
+
+Leases live under `$XDG_STATE_HOME/omp` if that folder exists, else under `~/.omp`. A
+terminal and a login service can disagree on it, and then neither omp sees the other's
+leases and both write one file. The daemon logs one warning when it links such a
+terminal.
+
 A replaced child gets SIGTERM, then SIGKILL after 20 s, or after 5 s when its chat is
 being reopened. A new child for a session is not started while an older one that may
 still write the file is alive.

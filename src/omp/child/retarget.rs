@@ -52,10 +52,7 @@ impl ChildManager {
             return None;
         }
         let _guard = self.retarget_lock.lock().await;
-        // That wait can be as long as another switch, so ask about the owner now.
-        if self.live_count() > self.config.max_children
-            || self.refuse_foreign(session_path, None).is_err()
-        {
+        if self.live_count() > self.config.max_children {
             return None;
         }
         // Only retarget an idle child booted in the SAME project directory:
@@ -101,15 +98,23 @@ impl ChildManager {
             })
         };
         let (old_path, child, epoch, lease) = candidate?;
-        let switched = Self::dispatch_rpc(
-            &child,
-            &self.next_rpc_id(),
-            "switch_session",
-            json!({ "sessionPath": session_path }),
-            SWITCH_SESSION_TIMEOUT,
-            RpcAccess::Retarget(lease.token),
-        )
-        .await;
+        let exclusive = RpcAccess::Retarget(lease.token);
+        self.await_holder(&child, session_path, exclusive).await;
+        // Waiting for `retarget_lock` alone can take as long as another switch.
+        let switched = match self.refuse_foreign(session_path, None) {
+            Err(refusal) => Err(refusal.into()),
+            Ok(()) => {
+                Self::dispatch_rpc(
+                    &child,
+                    &self.next_rpc_id(),
+                    "switch_session",
+                    json!({ "sessionPath": session_path }),
+                    SWITCH_SESSION_TIMEOUT,
+                    exclusive,
+                )
+                .await
+            }
+        };
         match switched {
             Ok(sw) if sw.get("cancelled").and_then(Value::as_bool) != Some(true) => {}
             // omp answered that it did not switch, or never got the call. A
@@ -135,7 +140,7 @@ impl ChildManager {
             "get_state",
             Value::Null,
             GET_STATE_TIMEOUT,
-            RpcAccess::Retarget(lease.token),
+            exclusive,
         )
         .await
         {

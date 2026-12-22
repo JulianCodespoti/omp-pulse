@@ -66,9 +66,9 @@ pub use install::{
     EXTENSION_SOURCE, MANAGED_MARKER, extension_status, install_extension, refresh_extension,
 };
 pub use rpc::call;
-pub(crate) use rpc::{CallError, send_prompt};
 #[cfg(test)]
 pub(crate) use rpc::method_capability;
+pub(crate) use rpc::{CallError, send_prompt};
 
 /// The link protocol this daemon speaks. The extension states its own in the
 /// hello; an older or newer one is refused with the command that fixes it,
@@ -952,7 +952,10 @@ pub(crate) fn bind(
     }
     match was_streaming {
         Some(_) => tracing::debug!(pid, %session, streaming, "desktop link reconnected"),
-        None => tracing::info!(pid, %session, streaming, "desktop link connected"),
+        None => {
+            tracing::info!(pid, %session, streaming, "desktop link connected");
+            crate::authority::lease::warn_if_apart(pid);
+        }
     }
     BOUND.notify_waiters();
 

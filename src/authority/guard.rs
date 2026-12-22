@@ -25,6 +25,10 @@
 //!      no root needed, any error counts as "unknown" not "not an owner");
 //!      Windows has no cheap equivalent, so the layer contributes nothing.
 //!
+//!  (d) omp's own lease (`lease`), which only an omp can be asked about. The
+//!      child that is about to open the file asks, so it is not part of
+//!      [`foreign_session_owner`].
+//!
 //! Layer (c) exists because a freshly resumed TUI holds the file open before
 //! it has written anything, so argv matching alone leaves a window: a session
 //! chosen from INSIDE a running TUI (the picker, `/resume`) appears in no
