@@ -612,6 +612,8 @@ export class OmpSessionController {
     return (this.timing ??= new PromptTiming());
   }
   private queueSeedTicket: object | null = null;
+  /** The latest that omp can have told of the queue shown, on this phone's clock. What the computer got since is not in it. */
+  private queueAsOf = 0;
   private todoSeedTicket: object | null = null;
   private todoJournalEntry: string | undefined;
   /** Live feedback can advance without changing the session authority revision. */
@@ -2750,6 +2752,7 @@ export class OmpSessionController {
         && this.store.getState().queuedMessages === queueBefore
         && this.isCurrent(generation, path) && this.store.getState().sessionPath === path) {
         this.store.getState().setQueuedMessages(queued, askedAt);
+        this.queueAsOf = Date.now();
       }
       if (this.store.getState().sessionModel === before) {
         if (isJsonObject(snapshot)) {
@@ -2868,7 +2871,9 @@ export class OmpSessionController {
     const namespace = this.queueNamespace;
     const sessionPath = this.activeSession;
     const gen = this.generation;
-    const command = commandBehind(this.store.getState().queuedMessages, this.transcript.waiting, itemId);
+    const told = new Set(this.getSavedPrompts().flatMap(({ commandId, receipt }) =>
+      receipt && receipt.createdAt + this.clockShift <= this.queueAsOf ? [`local:${commandId}`] : []));
+    const command = commandBehind(this.store.getState().queuedMessages, this.transcript.waiting, itemId, told);
     const result = (await this.execRpc("remove_queued_message", { itemId, queue })) as JsonObject;
     const data = result.data as JsonObject | undefined;
     // The chip goes with omp's word of its queue. The bubble of a message sent from here nobody else takes away.
@@ -4605,6 +4610,7 @@ export class OmpSessionController {
         if (queued) {
           this.queueSeedTicket = null;
           this.store.getState().setQueuedMessages(queued, toldAt);
+          this.queueAsOf = toldAt;
         }
         return;
       }

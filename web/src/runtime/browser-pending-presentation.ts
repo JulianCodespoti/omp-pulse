@@ -122,12 +122,14 @@ function windowSpan(messages: readonly UiMessage[], clockShift: number): { first
 
 /**
  * Which command of the ones waiting a queued message is that has none of their words. They stand in omp's queue written
- * out, in the order they were sent; what ran at once was sent before those.
+ * out, in the order they were sent; what ran at once was sent before those. `told`: the messages the computer had when omp
+ * told of that queue. One it got since is not in it.
  */
-export function commandBehind(queued: QueuedMessages, waiting: readonly UiMessage[], itemId: string): string | undefined {
+export function commandBehind(queued: QueuedMessages, waiting: readonly UiMessage[], itemId: string, told: ReadonlySet<string>): string | undefined {
   const items = [...queued.steering.map((text, index) => ({ text, id: queued.steeringIds?.[index] })), ...queued.followUp.map((text, index) => ({ text, id: queued.followUpIds?.[index] }))];
   const texts = new Set(items.map(({ text }) => text.trim())), mine = new Set(waiting.map(({ text }) => text.trim()));
-  const others = items.filter(({ text }) => !mine.has(text.trim())), commands = waiting.filter(({ text }) => text.startsWith("/") && !texts.has(text.trim()));
+  const others = items.filter(({ text }) => !mine.has(text.trim()));
+  const commands = waiting.filter(({ id, text }) => told.has(id) && text.startsWith("/") && !texts.has(text.trim()));
   const at = others.findIndex(({ id }) => id === itemId), queuedLast = commands.slice(-others.length);
   return at < 0 ? undefined : queuedLast[Math.min(at, queuedLast.length - 1)]?.id;
 }

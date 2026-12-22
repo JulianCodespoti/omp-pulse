@@ -22,6 +22,7 @@ const bundle = await rolldown({
       export { createOmpStore } from ${JSON.stringify(resolve(root, "web/src/runtime/omp-store.ts"))};
       export { pageOfTail, peekHotTail, tailOf } from ${JSON.stringify(resolve(root, "web/src/runtime/offline-cache.ts"))};
       export { clearTimelineMarkers, timelineMarkers } from ${JSON.stringify(resolve(root, "web/src/domain/timeline.ts"))};
+      export { getOfflineQueueNamespace } from ${JSON.stringify(resolve(root, "web/src/runtime/offline-queue.ts"))};
     ` : null,
   }],
   platform: "node",
@@ -30,7 +31,7 @@ const bundle = await rolldown({
 });
 await bundle.write({ file: resolve(directory, "controller.mjs"), format: "esm", codeSplitting: false });
 await bundle.close();
-const { OmpSessionController, clearTimelineMarkers, createOmpStore, pageOfTail, peekHotTail, tailOf, timelineMarkers } = await import(pathToFileURL(resolve(directory, "controller.mjs")).href);
+const { OmpSessionController, clearTimelineMarkers, createOmpStore, getOfflineQueueNamespace, pageOfTail, peekHotTail, tailOf, timelineMarkers } = await import(pathToFileURL(resolve(directory, "controller.mjs")).href);
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 const path = "/tmp/synthetic.jsonl";
 const entry = (n) => ({ type: "message", id: `u${n}`, parentId: n ? `u${n - 1}` : null, message: { role: "user", content: [{ type: "text", text: `u${n}` }] } });
@@ -599,13 +600,23 @@ for (const removed of [true, false])
     assert.equal(store.getState().transcript.waiting.length, removed ? 0 : 1);
   });
 
-test("Remove on a command omp has written out takes the command out of the chat", async () => {
-  const { store, controller } = fixture();
-  store.getState().apply({ type: "sent", message: sent("a", "/review it"), waits: true });
-  store.getState().setQueuedMessages({ steering: [], followUp: ["Look over it with care"], followUpIds: ["item"], liveSteered: 0 });
-  controller.execRpc = async () => ({ data: { removed: true, text: "Look over it with care" } });
-  await controller.removeQueuedMessage("followUp", "Look over it with care", "item");
-  assert.deepEqual(store.getState().transcript.waiting, []);
+test("Remove on a command omp has written out takes that one out of the chat, not one omp got since", async () => {
+  const queuedMessages = { steering: [], followUp: ["Look over it with care"], followUpIds: ["item"], liveSteered: 0 };
+  // An event says when omp told of its queue. An answer can hold what got there after the question.
+  for (const [isAnswer, had, left] of [[false, { a: 1_000, b: 3_000 }, ["local:b"]], [true, { a: 1_000 }, []]]) {
+    const { store, controller } = fixture();
+    Object.assign(controller, {
+      queueNamespace: getOfflineQueueNamespace(), noteLocalActivity: () => {}, peekSessionState: async () => ({ queuedMessages }), peekFlight: { askedAt: 500 },
+      getSavedPrompts: () => Object.entries(had).map(([id, createdAt]) => ({ commandId: id, text: `/review ${id}`, state: "received", receipt: { createdAt, updatedAt: createdAt } })),
+      execRpc: async () => ({ data: { removed: true, text: queuedMessages.followUp[0] } }),
+    });
+    for (const id of Object.keys(had)) store.getState().apply({ type: "sent", message: sent(id, `/review ${id}`), waits: true });
+    if (isAnswer) await controller.seedQueuedMessages(1, path);
+    else controller.handleFrame({ type: "event", at: 2_000, event: { type: "queue_update", ...queuedMessages } }, 1, path);
+    assert.deepEqual(store.getState().queuedMessages.followUp, queuedMessages.followUp);
+    await controller.removeQueuedMessage("followUp", queuedMessages.followUp[0], "item");
+    assert.deepEqual(store.getState().transcript.waiting.map((message) => message.id), left);
+  }
 });
 
 for (const [what, owner, isGone] of [["ends", { kind: "none" }, true], ["is followed by another", { kind: "child", pid: 6 }, true], ["goes on", { kind: "child", pid: 5 }, false]])
