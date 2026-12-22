@@ -831,7 +831,10 @@ What a page does to the position is nobody's business but `settle`'s.
 - **The scroll area has a floor.** The browser clamps the scroll position by
   itself when content gets shorter, in the middle of a layout, and the event for
   it looks like the reader's hand. A one-pixel element after the content (`reach`)
-  stands at the old end until `settle` has decided where the view belongs.
+  stands at the old end until `settle` has decided where the view belongs. The area
+  only grows when the view is being moved there. A phone's scroll position is a
+  fraction of a pixel, and an area rounded up from it had room for a fling to carry
+  the view along, a little further every frame.
 - **Keyboard and composer.** They keep the bottom edge of what is on screen, after
   covering whatever blank room there is. A sent message or a jumped-to row keeps
   its distance from the top instead. A turned phone keeps the reader the same share
@@ -846,20 +849,26 @@ What a page does to the position is nobody's business but `settle`'s.
   asking where something inside it is lays it out. The anchor is therefore always
   a drawn row, and a row the view is about to jump to is drawn before the jump.
   Where nothing on the screen is drawn yet, it is the topmost row.
+  Rows that arrived as the newest stay laid out: giving them
+  `content-visibility: auto` later blanked the one being read for a frame.
 - **Dates and footers are never the anchor.** They come and go with the rows
   around them: an older page moves a date to an earlier message, and a view held by
   it went along.
-  Rows that arrived as the newest stay laid out: giving them
-  `content-visibility: auto` later blanked the one being read for a frame.
+
+With recording on ([telemetry.md](telemetry.md)), a `scroll.seen` row says that the
+text being read was painted somewhere other than where `settle` had left it. There
+should be none. `scroll.fix` counts corrections, which nobody sees, and the browser's
+own layout-shift entries count those as well.
 
 The rules a reader would state, and what each one tolerates, are written down in
 `e2e/lib/scroll-replay/invariants.mjs`. `e2e/browser/verify-reading-position.mjs`
 replays generated chats against them in Chromium, with real touches, pictures that
 load late, folds, paging, streaming, the keyboard and rotation, and judges every
-painted frame. Run its longer search after changing anything here:
+painted frame. Three phones take turns, one of them with 3.5 pixels to a pixel at
+120 Hz. Run its longer search after changing anything here:
 
 ```bash
-OMP_PULSE_SCROLL_SEEDS=1500 e2e/run.sh e2e/browser/verify-reading-position.mjs
+OMP_PULSE_SCROLL_SEEDS=1500 node e2e/browser/verify-reading-position.mjs   # 40 minutes, no daemon
 ```
 
 ### Opening reveal
