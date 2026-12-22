@@ -129,6 +129,7 @@ import { clearExtensionDrafts, consumeExtensionDraft, prepareExtensionDraft, rea
 import { modelFallbackMarker, parseModelFallback, type ModelFallback } from "../domain/model-fallback";
 import { clearReviewNotes } from "./review-notes";
 import { goalFromState, reduceGoal, type GoalSnapshot } from "./goal-state";
+import { loopFromReport } from "./loop-state";
 import { newestPlanMode, type PlanModeState } from "./plan-state";
 import { branchMoved, filterAbandoned, type BranchFilterResult, type BranchFrontier } from "./branch-view";
 import { parseQueueImages, parseWithdrawnQueue, type WithdrawnQueue } from "./withdrawn-queue";
@@ -2730,6 +2731,19 @@ export class OmpSessionController {
       if (goal !== undefined && this.isCurrent(generation, path) && this.store.getState().sessionPath === path) {
         this.store.getState().setGoal(goal);
       }
+      if (this.isCurrent(generation, path) && this.store.getState().sessionPath === path && isJsonObject(snapshot)) {
+        // Neither may undo a change that arrived while this read was in flight.
+        // Only a live worker can loop, so a file-only answer means there is none.
+        const loop = snapshot.source === "file" ? null : loopFromReport(snapshot);
+        if (loop !== undefined && this.store.getState().loop === startingState.loop) this.store.setState({ loop });
+        const { planModeEnabled } = snapshot;
+        const known = this.store.getState().planMode;
+        // The live agent settles what the journal has not shown yet. A known
+        // state comes from an entry or a reply; those still win.
+        if (typeof planModeEnabled === "boolean" && known === null && startingState.planMode === null) {
+          this.applyPlanModeReply(path, { enabled: planModeEnabled });
+        }
+      }
       // A push can supersede the board without superseding that writer's capabilities.
       const current = this.store.getState();
       if (ticket !== null && this.todoSeedTicket === ticket && current.sessionPath === path && !current.authRejected
@@ -4678,8 +4692,16 @@ export class OmpSessionController {
         state.setGoal(reduceGoal(state.goal, event));
         return;
       }
+      case "loop_updated": {
+        const loop = loopFromReport(event);
+        if (loop !== undefined && this.isCurrent(generation, path) && this.store.getState().sessionPath === path) this.store.setState({ loop });
+        return;
+      }
+      // `todo_update` is Pulse's desktop link; `todo_updated` is omp's own
+      // frame (19.8.7) for `/todo`, eval cells and subagents.
+      case "todo_updated":
       case "todo_update": {
-        const ownerTodos = parseTodoBoard(event.todoPhases);
+        const ownerTodos = parseTodoBoard(event.type === "todo_updated" ? event.phases : event.todoPhases);
         if (ownerTodos !== undefined) this.store.setState({ ownerTodos });
         return;
       }

@@ -597,6 +597,18 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
             } else if t == "session_settled" {
                 child.background_since.store(0, Ordering::SeqCst);
             }
+            if t == "loop_updated" {
+                let state = v.pointer("/loop/state").and_then(Value::as_str);
+                let stamp = |on: bool| if on { now_ms() } else { 0 };
+                child
+                    .loop_since
+                    .store(stamp(state == Some("running")), Ordering::SeqCst);
+                child.loop_held_since.store(
+                    stamp(matches!(state, Some("waiting" | "paused"))),
+                    Ordering::SeqCst,
+                );
+                touch_locked(child);
+            }
             // omp: "a record's latest turn is its last follow-up, else the
             // record itself"; every lifecycle change re-sends the record.
             if t == "btw_record" {
@@ -2081,6 +2093,29 @@ mod tests {
         assert!(child_busy(&child, now_ms()));
         dispatch_value(&tx, &child, &record("complete", Some("cancelled")));
         assert!(!child_busy(&child, now_ms()));
+    }
+
+    /// omp keeps a loop only in memory. A running one is work even between its
+    /// turns; one that waits or is paused is not, and an ended one holds nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn loop_mode_keeps_its_child_for_as_long_as_it_is_on() {
+        let child = stand_in_child();
+        let (tx, _rx) = broadcast::channel(16);
+        let held = || child.loop_held_since.load(Ordering::SeqCst) != 0;
+        let send = |state: Value| {
+            dispatch_value(&tx, &child, &json!({"type": "loop_updated", "loop": state}));
+        };
+        send(json!({"state": "waiting"}));
+        assert!(!child_busy(&child, now_ms()) && held());
+        send(
+            json!({"state": "running", "limit": {"kind": "iterations", "initial": 3, "remaining": 2}}),
+        );
+        assert!(child_busy(&child, now_ms()) && !held());
+        send(json!({"state": "paused"}));
+        assert!(!child_busy(&child, now_ms()) && held());
+        send(Value::Null);
+        assert!(!child_busy(&child, now_ms()) && !held());
     }
 
     /// omp answers `prompt` at admission, before `agent_start`; in that gap

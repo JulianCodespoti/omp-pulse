@@ -155,9 +155,16 @@ fn explicit_compaction<'a>(
                 Err("Choose what to remove: elide, images or thinking.")
             };
         }
-        "compact" => ["remote", "snapcompact", "handoff", "soft"]
-            .into_iter()
-            .find(|mode| first.eq_ignore_ascii_case(mode)),
+        "compact" => [
+            "remote",
+            "snapcompact",
+            "handoff",
+            "soft",
+            "smolscan",
+            "spotlight",
+        ]
+        .into_iter()
+        .find(|mode| first.eq_ignore_ascii_case(mode)),
         _ => None,
     };
     if mode == Some("snapcompact") && !focus.is_empty() {
@@ -1022,6 +1029,11 @@ mod tests {
                 ExplicitCompaction::Compact("handoff"),
                 "preserve decisions"
             )))
+        );
+
+        assert_eq!(
+            explicit_compaction("compact", "/compact smolscan the API"),
+            Ok(Some((ExplicitCompaction::Compact("smolscan"), "the API")))
         );
 
         let kind = ExplicitCompaction::Compact("handoff");

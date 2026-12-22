@@ -18,8 +18,8 @@
   {
     "key": "compaction.thresholdPercent",
     "type": "number",
-    "min": -1.0,
-    "max": 100.0,
+    "min": -1,
+    "max": 100,
     "unit": "%",
     "integer": true,
     "label": "Context threshold",
@@ -30,7 +30,7 @@
   {
     "key": "compaction.thresholdTokens",
     "type": "number",
-    "min": -1.0,
+    "min": -1,
     "unit": "tokens",
     "integer": true,
     "label": "Token threshold",
@@ -46,7 +46,9 @@
       "snapcompact",
       "handoff",
       "shake",
-      "soft"
+      "soft",
+      "spotlight",
+      "smolscan"
     ],
     "label": "Compaction method order",
     "description": "Try these methods in order when compacting automatically.",
@@ -56,7 +58,7 @@
   {
     "key": "compaction.keepRecentTokens",
     "type": "number",
-    "min": 0.0,
+    "min": 0,
     "unit": "tokens",
     "integer": true,
     "label": "Keep recent tokens",
@@ -75,7 +77,7 @@
   {
     "key": "session.warnCost",
     "type": "number",
-    "min": 0.0,
+    "min": 0,
     "unit": "USD",
     "integer": false,
     "label": "Spending warning",
@@ -86,7 +88,7 @@
   {
     "key": "session.maxCost",
     "type": "number",
-    "min": 0.0,
+    "min": 0,
     "unit": "USD",
     "integer": false,
     "label": "Spending cap",
@@ -132,7 +134,8 @@
     "enum": [
       "off",
       "suggest",
-      "on"
+      "on",
+      "escalate"
     ],
     "label": "Automatic prewalk",
     "description": "Have the judge model decide when to recommend or arm prewalk.",
@@ -157,7 +160,8 @@
       "high",
       "xhigh",
       "max",
-      "auto"
+      "auto",
+      "persistent"
     ],
     "label": "Default thinking level",
     "description": "Reasoning effort for models that support it.",
@@ -175,7 +179,7 @@
   {
     "key": "retry.maxRetries",
     "type": "number",
-    "min": 0.0,
+    "min": 0,
     "unit": "attempts",
     "integer": true,
     "label": "Maximum retries",
@@ -186,7 +190,7 @@
   {
     "key": "retry.maxDelayMs",
     "type": "number",
-    "min": 0.0,
+    "min": 0,
     "unit": "ms",
     "integer": true,
     "label": "Maximum retry delay",
@@ -419,7 +423,8 @@
     "group": "Prompt",
     "enum": [
       "global",
-      "project"
+      "project",
+      "session"
     ]
   },
   {
@@ -1894,7 +1899,8 @@
       "webnn-gpu",
       "webnn-cpu",
       "webnn-npu",
-      "default"
+      "default",
+      "mlx"
     ]
   },
   {
@@ -2110,7 +2116,18 @@
     "tab": "providers",
     "group": "Services",
     "enum": [
-      "harper"
+      "harper",
+      "hadley",
+      "delia",
+      "everly",
+      "easton",
+      "preston",
+      "miles",
+      "trevor",
+      "maeve",
+      "bryony",
+      "edwin",
+      "hugh"
     ]
   },
   {
@@ -2167,7 +2184,18 @@
     "tab": "providers",
     "group": "Services",
     "enum": [
-      "harper"
+      "harper",
+      "hadley",
+      "delia",
+      "everly",
+      "easton",
+      "preston",
+      "miles",
+      "trevor",
+      "maeve",
+      "bryony",
+      "edwin",
+      "hugh"
     ]
   },
   {
@@ -2534,7 +2562,24 @@
     "tab": "context",
     "group": "Experimental",
     "enum": [
-      "auto"
+      "auto",
+      "8x8r-bw",
+      "8x8r-sent",
+      "8x8u-bw",
+      "8x8u-sent",
+      "6x6u-bw",
+      "6x6u-sent",
+      "5x8-bw",
+      "5x8-sent",
+      "6x12-dim",
+      "8x13-bw",
+      "8on16-bw",
+      "8on22-bw",
+      "11on16-bw",
+      "cjk16-bw",
+      "doc-8on16-bw",
+      "doc-8on16-sent",
+      "doc-8on16-sent-dim"
     ]
   },
   {
@@ -4904,6 +4949,351 @@
     "type": "boolean",
     "label": "Spotlight Experiment",
     "description": "Shape tool output and rank find results with Stencil Spotlight, and log each shaped result to the session",
+    "tab": "tools",
+    "group": "Developer"
+  },
+  {
+    "key": "task.maxIdleAgents",
+    "type": "number",
+    "label": "Max Idle Agents",
+    "description": "How many finished subagents stay live in memory at once. Beyond this, the ones idle longest are parked to disk right away, even before their idle TTL; they are revived automatically when messaged or resumed. 0 removes the limit.",
+    "tab": "tasks",
+    "group": "Subagents"
+  },
+  {
+    "key": "task.capEffortAtParent",
+    "type": "boolean",
+    "label": "Cap Subagent Effort at Parent",
+    "description": "Keep subagents from thinking harder than the session that spawned them: the parent's thinking level caps the child's own level, `effort` hints and later effort changes, also after a revive, and a parent thinking `off` spawns its subagents with thinking off. Disable to let each subagent think at its own configured level. A user's `^model:level` tag is never capped.",
+    "tab": "tasks",
+    "group": "Subagents"
+  },
+  {
+    "key": "task.promptCacheFanout",
+    "type": "boolean",
+    "label": "Share Subagent Prompt Cache Head",
+    "description": "Subagents started together on OpenAI GPT-5.6+ let the first one write their shared system prompt to the prompt cache; the others wait for its first output, then read it",
+    "tab": "tasks",
+    "group": "Subagents"
+  },
+  {
+    "key": "thinkingTitles",
+    "type": "boolean",
+    "label": "Thinking titles instead of summaries",
+    "description": "Show short live titles of what the model is working on instead of thinking summaries (Claude 4 and later on the Anthropic API; beta, rejected for HIPAA-enabled organizations)",
+    "tab": "model",
+    "group": "Thinking"
+  },
+  {
+    "key": "providers.anthropic.dumpRefusals",
+    "type": "boolean",
+    "label": "Save Refused Requests",
+    "description": "When Claude refuses a request, save the request and the reply streamed before the refusal to ~/.omp/logs/http-400-requests/ (kept 7 days, 64 MB total); the error names the file",
+    "tab": "providers",
+    "group": "Privacy"
+  },
+  {
+    "key": "providers.deltaTunnel",
+    "type": "boolean",
+    "label": "Delta Tunnel",
+    "description": "Send omp pass and auth-gateway requests over one WebSocket per session, uploading only what changed since the previous request; falls back to HTTP when the server refuses it",
+    "tab": "providers",
+    "group": "Protocol"
+  },
+  {
+    "key": "providers.geminiStreamToolArguments",
+    "type": "boolean",
+    "label": "Gemini Streamed Tool Arguments",
+    "description": "Stream Gemini 3+ tool-call arguments as they are generated (Vertex AI, Google AI Ultra). Long calls show progress instead of a silent stream, but fail as malformed far more often",
+    "tab": "providers",
+    "group": "Protocol"
+  },
+  {
+    "key": "providers.webSearchProviderChoice",
+    "type": "boolean",
+    "label": "Model Picks Search Engine",
+    "description": "Let the model pick one engine from your web search chain per request. A picked engine does not fall back to the rest of the chain.",
+    "tab": "providers",
+    "group": "Services"
+  },
+  {
+    "key": "context.applyToolChangesImmediately",
+    "type": "boolean",
+    "label": "Apply Tool Changes Immediately",
+    "description": "Enabling, disabling or connecting tools and MCP servers reaches the model at once. Each change rewrites the cached prompt prefix, so the next request pays full input price (a prompt cache break). Off holds changes while the cache is warm and tells the model what changed; they apply at the next refresh, compaction, or /reload. Models whose prompt cache does not expire apply changes immediately either way.",
+    "tab": "context",
+    "group": "General"
+  },
+  {
+    "key": "compaction.idleMethodOrder",
+    "type": "string[]",
+    "enum": [
+      "remote",
+      "snapcompact",
+      "handoff",
+      "spotlight",
+      "shake",
+      "smolscan",
+      "soft"
+    ],
+    "label": "Idle Compaction Method Order",
+    "description": "Preferred fallback order for idle compaction; prefix-free methods (such as shake, smolscan, snapcompact) defer to cold resumption while warm-prefix methods (remote, handoff, soft) run on the idle timer",
+    "tab": "context",
+    "group": "Compaction"
+  },
+  {
+    "key": "compaction.spotlightTargetTokens",
+    "type": "number",
+    "label": "Spotlight Target Tokens",
+    "description": "Target token budget for Spotlight contextual compaction and progressive trimming",
+    "tab": "context",
+    "group": "Compaction"
+  },
+  {
+    "key": "tools.textToolCalls",
+    "type": "boolean",
+    "label": "Run Tool Calls Written As Text",
+    "description": "Recover tool calls a model writes as text instead of calling the tool: DeepSeek, Kimi K2 and Qwen-on-Ollama calls, tool calling for models without tool support (see Tool Calling Mode), and edit payloads written in a reply. Warning: this recovery is not sound. A call the model repeats from a file, a web page or an image cannot always be told from one it meant, and may run. Turn it off to have such calls reported as failed instead; only the models above are affected",
+    "tab": "context",
+    "group": "Experimental"
+  },
+  {
+    "key": "composer.bar",
+    "type": "string[]",
+    "enum": [
+      "mode",
+      "path",
+      "git",
+      "pr",
+      "cost",
+      "usage",
+      "tree",
+      "cache",
+      "cache_hit",
+      "cache_read",
+      "cache_write",
+      "token_total",
+      "token_in",
+      "token_out",
+      "time_spent",
+      "time",
+      "status",
+      "collab",
+      "stream",
+      "hostname",
+      "session"
+    ],
+    "label": "Composer Bar",
+    "description": "What the native composer bar (Tern's) shows beside the model, effort and Send. The folder, branch and pull request keep their place before the rest and the cost its place after them; the rest show left to right in this order, and when the bar is too narrow, the last ones go first",
+    "tab": "appearance",
+    "group": "Composer"
+  },
+  {
+    "key": "images.evictionStep",
+    "type": "number",
+    "label": "Image and Audio Eviction Step",
+    "description": "When a conversation holds more images, image bytes or decoded audio than the provider accepts, drop the oldest ones in steps of this percent of the limit. Larger steps drop more at once but rewrite the cached prompt less often; 0 drops exactly what is over, which breaks the prompt cache on every new image or recording past the limit.",
+    "tab": "appearance",
+    "group": "Images"
+  },
+  {
+    "key": "display.usage.enabled",
+    "type": "boolean",
+    "label": "Usage Lines",
+    "description": "Show usage under assistant replies; Usage Items picks what they hold",
+    "tab": "appearance",
+    "group": "Display"
+  },
+  {
+    "key": "display.usage.items",
+    "type": "string[]",
+    "enum": [
+      "turn.time",
+      "turn.tokens",
+      "turn.cost",
+      "request.stamp",
+      "request.delta",
+      "request.duration",
+      "request.input",
+      "request.output",
+      "request.cache",
+      "request.ttft",
+      "request.rate",
+      "request.cost"
+    ],
+    "label": "Usage Items",
+    "description": "Turn items draw one line under the answer that ends a turn; request items draw a row under each request",
+    "tab": "appearance",
+    "group": "Display"
+  },
+  {
+    "key": "display.stepSummaries",
+    "type": "boolean",
+    "label": "Step Summaries",
+    "description": "Caption each tool-calling step in plain English above its usage row; a step of reads folded into a read group has no row of its own and stays uncaptioned. Each caption sends a small request to the tiny role's model, which may be another provider unless models.offline is on. The request carries the step's text and its tool calls and results, but not your request or the model's thinking.",
+    "tab": "appearance",
+    "group": "Display"
+  },
+  {
+    "key": "display.requestStatusDelaySeconds",
+    "type": "number",
+    "label": "Request Status Delay",
+    "description": "Seconds a reply may show no progress before a line under it explains what its provider request is doing (waiting, retrying, or receiving no data)",
+    "tab": "appearance",
+    "group": "Display"
+  },
+  {
+    "key": "steeringTarget",
+    "type": "enum",
+    "enum": [
+      "steer",
+      "aside"
+    ],
+    "label": "Steering Target",
+    "description": "What Enter does while the agent works: steer sends the message to the agent; aside answers it right away in the agent's voice, from one side conversation per run, and steers the agent only with requests it must act on",
+    "tab": "interaction",
+    "group": "Input"
+  },
+  {
+    "key": "composer.predictionTimeoutMs",
+    "type": "number",
+    "label": "Prediction Timeout",
+    "description": "How long to wait for a prediction; one that has not arrived by then is no longer shown. Raise it on slow providers where predictions regularly time out",
+    "tab": "interaction",
+    "group": "Input"
+  },
+  {
+    "key": "paste.autoFileThreshold",
+    "type": "number",
+    "label": "Auto-file Large Pastes",
+    "description": "Pastes over this many lines skip the large-paste menu and save straight to a local:// file. 0 disables auto-saving.",
+    "tab": "interaction",
+    "group": "Input"
+  },
+  {
+    "key": "tools.agentCursorStyle",
+    "type": "enum",
+    "enum": [
+      "raster",
+      "umbra"
+    ],
+    "label": "Agent Cursor Style",
+    "description": "Arrow style for computer use and the Chrome relay, independent of the terminal theme",
+    "tab": "tools",
+    "group": "Computer"
+  },
+  {
+    "key": "computer.agentCursor",
+    "type": "boolean",
+    "label": "Computer Agent Cursor",
+    "description": "Show a separate animated cursor where the agent points, clicks and drags (never moves your pointer; hidden from screenshots). Applies to the next desktop session",
+    "tab": "tools",
+    "group": "Computer"
+  },
+  {
+    "key": "browser.relayBrowser",
+    "type": "enum",
+    "enum": [
+      "auto",
+      "chrome",
+      "chrome-beta",
+      "chrome-dev",
+      "chrome-canary",
+      "chromium",
+      "brave",
+      "helium"
+    ],
+    "label": "Browser Relay Browser",
+    "description": "The browser `omp browser-relay install` registers the extension in and `omp browser-relay chill` restarts. Auto picks Google Chrome when installed, else the first supported browser found; a named browser that is not installed is reported, never replaced by another.",
+    "tab": "tools",
+    "group": "Grep & Browser"
+  },
+  {
+    "key": "mcp.namespaceThreshold",
+    "type": "number",
+    "label": "MCP Namespace Threshold",
+    "description": "Present an MCP server with more than this many tools as one namespace — an eval global and an mcp-<server> bash command — grouping its tools by shared name prefixes (auth_*, cloud_*); 0 disables",
+    "tab": "tools",
+    "group": "Discovery & MCP"
+  },
+  {
+    "key": "live.provider",
+    "type": "enum",
+    "enum": [
+      "auto",
+      "codex",
+      "stencil"
+    ],
+    "label": "Live Provider",
+    "description": "Service that runs live voice calls; live.endpoint overrides it",
+    "tab": "providers",
+    "group": "Services"
+  },
+  {
+    "key": "live.model",
+    "type": "enum",
+    "enum": [
+      "openai/gpt-live-1.1",
+      "xai/grok-voice-3.0"
+    ],
+    "label": "Live Model",
+    "description": "Voice model of live calls on Stencil Cloud; Codex and a custom live endpoint use their own",
+    "tab": "providers",
+    "group": "Services"
+  },
+  {
+    "key": "live.inputDevice",
+    "type": "string",
+    "label": "Live Microphone",
+    "description": "Microphone of live voice sessions on this machine, by device id; empty uses the system default",
+    "tab": "providers",
+    "group": "Services"
+  },
+  {
+    "key": "live.outputDevice",
+    "type": "string",
+    "label": "Live Speaker",
+    "description": "Speaker of live voice sessions on this machine, by device id; empty uses the system default",
+    "tab": "providers",
+    "group": "Services"
+  },
+  {
+    "key": "live.echoCancellation",
+    "type": "boolean",
+    "label": "Live Echo Cancellation",
+    "description": "Remove the call's own voice from this machine's microphone, so speakers work without headphones",
+    "tab": "providers",
+    "group": "Services"
+  },
+  {
+    "key": "live.noiseSuppression",
+    "type": "boolean",
+    "label": "Live Noise Suppression",
+    "description": "Suppress steady background noise in this machine's microphone during live calls",
+    "tab": "providers",
+    "group": "Services"
+  },
+  {
+    "key": "live.autoGain",
+    "type": "boolean",
+    "label": "Live Auto Gain",
+    "description": "Level this machine's microphone volume automatically during live calls",
+    "tab": "providers",
+    "group": "Services"
+  },
+  {
+    "key": "live.idleStopMinutes",
+    "type": "number",
+    "label": "Live Idle Stop",
+    "description": "End a live call whose audio runs on this machine or a Tern viewer after this many minutes without speech or agent work (a muted call still bills by the minute); 0 keeps calls open until you end them",
+    "tab": "providers",
+    "group": "Services"
+  },
+  {
+    "key": "dev.perfSampling",
+    "type": "boolean",
+    "label": "Background CPU Sampling",
+    "description": "While an agent run is active, CPU-profile every thread for 5-20 s at random intervals; the daemon aggregates CPU hotspots and event-loop stalls into perf/perf.db under the agent dir",
     "tab": "tools",
     "group": "Developer"
   }

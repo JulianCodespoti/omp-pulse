@@ -85,6 +85,15 @@ config is never written. `/btw` side questions use omp's `btw` RPC beside the tu
 (`btw_delta`/`btw_record` frames go only to the side sheet), and a running side
 question keeps the child from being reaped.
 
+`/loop` (omp 19.8.7) lives only in the worker's memory. `loop_updated` marks a running
+loop as work, so its worker is not reaped or replaced between turns. A loop that waits
+for its message or is paused is not work, but the idle and unwatched clocks spare it
+for up to two hours. Another chat never takes that worker over, and at the cap it is
+evicted last; memory pressure may still end it. The phone shows the loop from
+`get_state.loop` and `loop_updated` (`web/src/runtime/loop-state.ts`). omp has no
+resume: a pause forgets the message and the next one takes its place. A terminal's
+own loop is not reported over the desktop link.
+
 Every child also loads the helper extension `extensions/omp-pulse-child.ts`; see
 [dialogs-and-controls.md](dialogs-and-controls.md#phone-controls-in-the-child).
 

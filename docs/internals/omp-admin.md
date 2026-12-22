@@ -39,6 +39,16 @@ that cwd with `OMP_PULSE_PROJECT_ROLES=1`, and only that child's copy of the man
 extension registers the private writer control. `/api/command` refuses any `/pulse-*`
 text, so no ordinary session can reach it.
 
+## The settings catalogue
+
+The settings page shows the keys in `src/omp/admin/omp_settings_catalog.json` that the
+running omp also reports, and refuses enum values the catalogue lacks. After an omp
+release, `node scripts/omp/settings-catalog.mjs --check --omp <binary>` lists what is
+new and `--write` adds it from that omp's own registry. Settings that omp keeps out of
+its settings panel, credentials and the few keys in the script's `LEFT_OUT` stay off
+the phone. Keys an omp has dropped are kept for the older versions that still have
+them. The weekly compatibility workflow warns when the newest omp has more.
+
 ## Roles
 
 Reads need `control`: lists can show command lines, project configuration and logs.
@@ -52,10 +62,12 @@ The session settings sheet's compaction styles, spending caps, Advisor, Prewalk 
 cache warming act on one conversation:
 
 - **Compaction.** Auto (with or without focus) uses the typed RPC `compact`, which
-  reports completion. Named styles send `/compact <remote|snapcompact|handoff|soft>
-  [focus]` or `/shake <elide|images|thinking>`; their acknowledgement is not
+  reports completion. Named styles send `/compact
+  <remote|snapcompact|handoff|soft|smolscan|spotlight> [focus]` or `/shake <elide|images|thinking>`; their acknowledgement is not
   completion, so the pill stays pending until omp's own completion signal or a newly
-  committed compaction entry arrives. Snapcompact takes no focus text. A desktop link
+  committed compaction entry arrives. Snapcompact takes no focus text. Smolscan
+  and Spotlight are offered, and read as styles rather than focus, only when the
+  session's own `/compact` lists them. A desktop link
   that predates mode support offers Auto only.
 - **Spending caps.** Warn at and Stop at (USD) are runtime-only overrides of omp's
   `session.warnCost` / `session.maxCost`, applied by the managed extension through

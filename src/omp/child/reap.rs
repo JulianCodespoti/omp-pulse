@@ -145,7 +145,10 @@ pub(super) fn try_retire_child(
                 watched,
                 ..view
             };
-            let effective_unwatched = if director { 0 } else { unwatched };
+            // Memory pressure and the RSS limit may still end a held loop.
+            let held = background_pending(child.loop_held_since.load(Ordering::SeqCst), now);
+            let idle = if held { 0 } else { idle };
+            let effective_unwatched = if director || held { 0 } else { unwatched };
             maintenance_decision(rules, view, idle, effective_unwatched, pressure)
         }
     }?;
@@ -772,6 +775,43 @@ mod tests {
             lock_poisoned(&child.gate).phase,
             ChildPhase::Terminating
         ));
+    }
+
+    /// A paused loop outlives the idle clocks, never a memory squeeze.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_held_loop_outlives_the_idle_clocks_but_not_memory_pressure() {
+        let child = stand_in_child();
+        child.last_active.store(1, Ordering::SeqCst);
+        child.last_viewed.store(1, Ordering::SeqCst);
+        child.loop_held_since.store(now_ms(), Ordering::SeqCst);
+        let path = "/synthetic/turn.jsonl";
+        let children = Mutex::new(HashMap::from([(path.to_string(), Arc::clone(&child))]));
+        let hidden: crate::sessions::watcher::Audience = Arc::new(|_: &str| false);
+        let policy = |pressure| RetirementPolicy::Maintenance {
+            rules: RULES,
+            view: view(false, false, 0, 300),
+            pressure,
+            viewers: Some(&hidden),
+        };
+        assert_eq!(
+            try_retire_child(&children, path, &child, 1, policy(false)),
+            None
+        );
+        assert_eq!(
+            try_retire_child(&children, path, &child, 1, policy(true)),
+            Some(Reap::Pressure)
+        );
+
+        // The same child without a loop goes on the first pass.
+        let child = stand_in_child();
+        child.last_active.store(1, Ordering::SeqCst);
+        child.last_viewed.store(1, Ordering::SeqCst);
+        let children = Mutex::new(HashMap::from([(path.to_string(), Arc::clone(&child))]));
+        assert_eq!(
+            try_retire_child(&children, path, &child, 1, policy(false)),
+            Some(Reap::Idle)
+        );
     }
 
     #[test]

@@ -48,7 +48,7 @@ jobs:
             echo "$digest  $dir/omp" | sha256sum -c -
             chmod +x "$dir/omp"
           done
-      - name: Check ask replay, form correction and desktop-link controls
+      - name: Check ask replay, modes across a respawn and desktop-link controls
         run: |
           set -euo pipefail
           OMP_PULSE_CHROMIUM=$(command -v google-chrome)
@@ -64,6 +64,11 @@ jobs:
             esac
             "$binary" --version
             OMP_BIN="$binary" OMP_PULSE_TEST_ASK_WIRE="$wire" \
-              e2e/run.sh e2e/browser/verify-ask-compat.mjs e2e/omp/verify-desktop-control.py || result=1
+              e2e/run.sh e2e/browser/verify-ask-compat.mjs e2e/omp/verify-desktop-control.py \
+              e2e/omp/verify-modes.py || result=1
           done
+          # New settings are upkeep, not breakage: say so without failing.
+          newest=$(printf '%s\n' "$RUNNER_TEMP"/omp-releases/*/omp | sort -V | tail -1)
+          node scripts/omp/settings-catalog.mjs --check --omp "$newest" ||
+            echo "::warning::The omp settings catalogue is behind; run scripts/omp/settings-catalog.mjs --write"
           exit "$result"

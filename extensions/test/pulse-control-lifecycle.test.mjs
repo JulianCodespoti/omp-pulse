@@ -1138,6 +1138,7 @@ test('phone answers become exactly what each terminal method returns', async (t)
     grants: [{ label: 'Approve for build/', alwaysLabel: 'Always approve for build/', scope: 'folder' }],
   };
   const once = await settle(f.ui.approve(prompt), { value: 'Approve Once' });
+  assert.equal(once.asked.approval, true);
   assert.deepEqual(once.asked.options, ['Approve for build/', 'Always approve for build/', 'Approve Once', 'Approve bash for this session', 'Deny']);
   assert.equal(once.asked.title, prompt.full);
   assert.equal(once.value, 'once');
@@ -1822,4 +1823,29 @@ test('watching a paused desktop restores the last unwatched update without anoth
   await new Promise(resolve=>setTimeout(resolve,12));
   await f.emit('agent_end',{messages:[],willContinue:false});
   assert.equal((await stream.next()).type,'agent_end');
+});
+
+test('a widget set through an extension\'s own omp 19 facade reaches the phone', async (t) => {
+  const f = await fixture(t);
+  await f.emit('session_shutdown');
+  const calls = [];
+  const original = (...args) => { calls.push(args); };
+  f.ui.setOwnedWidget = original;
+  await f.emit('session_start');
+  const link = await f.connect();
+  // omp's runner binds each extension's setWidget to its path like this.
+  const facade = Object.create(f.ui, {
+    setWidget: { value: (key, content, options) => f.ui.setOwnedWidget('/ext/build.ts', key, content, options) },
+  });
+  facade.setWidget('build', ['ready'], { placement: 'aboveEditor' });
+  const frame = await link.next();
+  assert.equal(frame.method, 'setWidget');
+  assert.equal(frame.widgetKey, 'build');
+  assert.deepEqual(frame.widgetLines, ['ready']);
+  assert.equal(frame.widgetPlacement, 'aboveEditor');
+  assert.deepEqual(calls, [['/ext/build.ts', 'build', ['ready'], { placement: 'aboveEditor' }]]);
+  facade.setWidget('build', undefined);
+  assert.equal((await link.next()).widgetLines, undefined);
+  await f.emit('session_shutdown');
+  assert.equal(f.ui.setOwnedWidget, original);
 });

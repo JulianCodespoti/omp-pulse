@@ -84,6 +84,7 @@ fn apply_transition(
                 || lock_poisoned(&child.active_prompt).outstanding(now_ms())
                 || background_pending(child.background_since.load(Ordering::SeqCst), now_ms())
                 || background_pending(child.btw_since.load(Ordering::SeqCst), now_ms())
+                || background_pending(child.loop_since.load(Ordering::SeqCst), now_ms())
                 || !lock_poisoned(&child.pending_ui).is_empty()
                 || !lock_poisoned(&child.extension_replies).is_empty()
             {
