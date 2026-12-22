@@ -28,8 +28,8 @@ pub use listing::{
     DIRECTOR_SESSION_DIR, director_session_dir, is_director_session, latest_director_session,
     line_count, list_sessions,
 };
-pub(crate) use page::{RecentLines, bytes_before, pending_tool_approval};
 pub use page::{LineEdge, read_backward, read_forward, read_tool_result_output, resolve_offset};
+pub(crate) use page::{RecentLines, bytes_before, pending_tool_approval};
 pub use refile::{
     RefileReport, RefileSkip, project_session_dir, refile_root_sessions, stranded_root_sessions,
 };
