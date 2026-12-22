@@ -937,8 +937,9 @@ try {
       : query.has("after") ? { entries: chain(300, 400), endOffset: 500, more: false } : { entries: chain(350, 400), endOffset: 500 };
     chat.ws.text({ ...bundle(chat.path, false), history: { entries: chain(350, 400), endOffset: 500, nextBefore: 400 } });
     await sleep(40);
-    check("a reconnect that could not be merged does not claim the gap was read", chat.state().endOffset === 100 && !!chat.state().error,
-      JSON.stringify([chat.state().endOffset, chat.state().error]));
+    check("a gap that could not be read leaves the newest page alone, with the rest still to be read",
+      newest(chat) === "caught up 399" && chat.state().historyCursor === 400 && !!chat.state().error,
+      JSON.stringify([newest(chat), chat.state().historyCursor, chat.state().error]));
     failing = false;
     await chat.controller.reloadHistory();
     await sleep(40);

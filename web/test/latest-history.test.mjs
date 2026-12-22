@@ -58,7 +58,7 @@ function fixture({ cap = 4, atBottom = true, held = [8, 9], last = 9 } = {}) {
   };
   Object.assign(controller, {
     activeSession: path, generation: 1, disposed: false, earlierInFlight: false, laterInFlight: false, earlierLimit: 50,
-    windowMessages: cap, atBottom, clockShift: 0, store,
+    windowMessages: cap, atBottom, clockShift: 0, store, catchUpTimer: null,
     fetchHistory: async (_path, options) => {
       reads.push(options);
       const { before, after } = options, { perPage } = f;
@@ -112,6 +112,15 @@ test("lines the file gains before its first page is read are not the chat", () =
   assert.equal(f.store.getState().transcript.heard, 100, "the chat knows that the file goes on");
 });
 
+test("an older page does not make the chat forget that newer rows follow", async () => {
+  const f = fixture({ atBottom: false });
+  f.store.getState().apply({ type: "behind" });
+  await f.controller.loadEarlier();
+  assert.ok(f.store.getState().evictedBottom > 0, "scrolling down goes on to them");
+  await f.controller.loadLater();
+  assert.equal(f.store.getState().evictedBottom, 0, "until the file has no more");
+});
+
 test("an older page says nothing of where a rewritten file ends now", async () => {
   const f = fixture({ last: 9 });
   f.store.getState().apply({ type: "adrift" });
@@ -119,6 +128,72 @@ test("an older page says nothing of where a rewritten file ends now", async () =
   // Lines after the held ones moved: these are not what follows, though the offset reads as if they were.
   assert.equal(f.controller.takePage([entry(12)], { from: 100, to: 110, isNews: true }), false);
   assert.deepEqual(ids(f.store), rows(6, 9));
+});
+
+for (const starts of [false, true])
+  test(`frames lost far back: a reader at the end gets the newest page${starts ? ", unless he starts to scroll while it is on its way" : ""}`, async (t) => {
+    globalThis.document = { visibilityState: "visible" };
+    t.after(() => { delete globalThis.document; });
+    const f = fixture({ cap: 60 });
+    f.controller.seedQueuedMessages = async () => {};
+    f.last = 49;
+    f.answer = (options, page) => {
+      if (options.after === undefined && starts) f.controller.atBottom = false;
+      return page;
+    };
+    await f.controller.catchUp("resync");
+    // Five pages of two lines each are read on the way.
+    assert.deepEqual(ids(f.store), starts ? rows(8, 19) : rows(48, 49));
+    assert.equal(f.store.getState().evictedBottom > 0, starts);
+    assert.equal(f.reads.length, 6, "and none of them twice");
+  });
+
+test("a page that starts where the chat ends, but shares no line with it, is not what follows", () => {
+  const f = fixture();
+  assert.equal(f.controller.takeTail({ entries: [entry(20), entry(21)], nextBefore: 100, endOffset: 120 }), false);
+  assert.deepEqual(ids(f.store), rows(8, 9));
+  // The file was rewritten, so the next frame's offsets are not those of the held lines either.
+  assert.equal(f.controller.takePage([entry(22)], { from: 100, to: 110, isNews: true }), false);
+  assert.deepEqual(ids(f.store), rows(8, 9));
+});
+
+test("a reader further up keeps his rows when the conversation goes on far from an earlier turn", async (t) => {
+  globalThis.document = { visibilityState: "visible" };
+  t.after(() => { delete globalThis.document; });
+  const f = fixture({ cap: 30, atBottom: false });
+  f.controller.seedQueuedMessages = async () => {};
+  const onward = (line) => line.id === "u10" ? { ...line, parentId: "u8" } : line;
+  f.answer = (_options, page) => ({ ...page, entries: page.entries.map(onward) });
+  f.last = 19;
+  f.controller.takePage([onward(entry(10))], { from: 100, to: 110, isNews: true });
+  await new Promise(setImmediate);
+  assert.deepEqual(ids(f.store), ["u8", ...rows(10, 19)], "without the turn omp left, and without a gap");
+});
+
+test("an empty failure heard after the next message was saved does not come back under it", () => {
+  const f = fixture(), at = Date.now(), next = entry(10);
+  next.message.timestamp = at;
+  f.controller.takePage([next], { from: 100, to: 110, isNews: true });
+  const fail = (startedAt) => f.store.getState().apply({
+    type: "reply-end", reply: { id: `live:${startedAt}`, role: "assistant", text: "", parts: [], errorMessage: "context overflow", stopReason: "error", startedAt },
+  });
+  fail(at - 1000);
+  assert.deepEqual(ids(f.store), rows(8, 10));
+  fail(at + 1000);
+  assert.equal(f.store.getState().messages.at(-1).errorMessage, "context overflow", "one that began after it is what came of it");
+});
+
+test("a jump whose page comes after the newest rows were read another way takes none of them away", async () => {
+  const f = fixture({ cap: 10, atBottom: false, last: 29 });
+  const gate = f.gate = deferred();
+  const slow = f.controller.jumpToLatest();
+  f.gate = null;
+  assert.equal(await f.controller.jumpToLatest(), true);
+  f.grow(1);
+  assert.deepEqual(ids(f.store), rows(28, 30));
+  gate.resolve();
+  assert.equal(await slow, false, "nothing is missing: the reader is just taken to the end");
+  assert.deepEqual(ids(f.store), rows(28, 30));
 });
 
 test("a cancelled latest visit cannot replace the visible history", async () => {

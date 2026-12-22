@@ -17,8 +17,8 @@ export function tellChat(store) {
   return {
     /** The chat opens on these saved rows and holds nothing else. `from`: where they start in the file, when it has more above them. */
     read: (rows, from = null) => tell({ type: "page", alone: true, page: stretch(rows, from) }),
-    /** omp saved these rows; ones already held are read again. */
-    save: (rows) => tell({ type: "page", page: stretch(rows, held().to) }),
+    /** The daemon says that omp saved these rows; ones already held are read again. */
+    save: (rows) => tell({ type: "page", page: { ...stretch(rows, held().to), isNews: true } }),
     /** An earlier page arrives. */
     older: (rows) => tell({ type: "page", page: { ...stretch(rows, null), to: held().from ?? 0, before: held().lines[0]?.id } }),
     /** What the daemon sends when omp has saved these lines: the file grew by them. */

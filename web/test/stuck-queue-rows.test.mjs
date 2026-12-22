@@ -62,6 +62,16 @@ test('a send whose answer was lost is settled by its id, not by another message 
   assert.equal(waiting(['lost']), 'lost', 'the computer never had it: it is still here to send');
 });
 
+test('a send the computer never had does not hide behind the same words in the queue', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const lost = entry('lost', 'uncertain', { text: 'continue' });
+  const waiting = [{ ...row('lost', 'continue', NOW), id: 'local:lost', sourceEntryId: undefined }];
+  const ids = neverArrived => Array.from(dom.window.fixture.projectPendingIntents([], [lost], path, 'scope', {},
+    { waiting, busy: true, neverArrived, queued: { steering: ['continue'], followUp: [], liveSteered: 0 } }).pending, e => e.commandId).join(',');
+  assert.equal(ids(new Set()), '', 'until the computer has been asked, the chip may be the message');
+  assert.equal(ids(new Set(['lost'])), 'lost');
+});
+
 test('a repeated prompt: the newer send is not confirmed by the older twin, even on a skewed clock', t => {
   const dom = createDomFixture(code); t.after(() => dom.close());
   const w = dom.window, shift = 120_000;
@@ -107,10 +117,15 @@ test('a message that went on in a copy of the chat no longer waits in the origin
 test('a message omp is at work on does not wait in the bar while its row is below the window', t => {
   const dom = createDomFixture(code); t.after(() => dom.close());
   const sent = [entry('a', 'accepted'), entry('b', 'running'), entry('c', 'uncertain')];
-  const ids = hasLater => Array.from(dom.window.fixture.projectPendingIntents(
-    [row('w', 'Something from an hour ago', NOW - 3_600_000)], sent, path, 'scope', {}, { hasLater }).pending, e => e.commandId).join(',');
+  const ids = (hasLater, entries = sent, steering) => Array.from(dom.window.fixture.projectPendingIntents(
+    [row('w', 'Something from an hour ago', NOW - 3_600_000)], entries, path, 'scope', {},
+    { hasLater, queued: steering && { steering, followUp: [], liveSteered: 0 } }).pending, e => e.commandId).join(',');
   assert.equal(ids(false), 'a,b,c');
   assert.equal(ids(true), 'a,c');
+  // One that omp takes on the way stays `received` until the turn ends; its queue says when it was taken.
+  const steered = [entry('d', 'received'), entry('e', 'received')];
+  assert.equal(ids(true, steered), 'd,e', 'with no word of the queue it may still be in it');
+  assert.equal(ids(true, steered, ['message e']), '', 'd has its row further down, and e its chip');
 });
 
 test('a taken follow-up does not consume the only receipt for an unconfirmed send', t => {

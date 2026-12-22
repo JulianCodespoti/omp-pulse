@@ -251,10 +251,15 @@ function takePage(held: TranscriptRecord, { page, alone, clockShift = 0, unconfi
   const heard = page.isNews ? Math.max(held.heard, page.to) : held.heard;
   // Lines the file has just gained can come before its first page. Held as the whole chat, they showed an empty one.
   const joined = alone || (held.lines.length === 0 && held.to === 0 && !page.isNews) ? hold(held, page) : join(held, page);
-  if (!joined) return heard === held.heard ? held : { ...held, heard };
+  if (!joined) {
+    // The newest lines of the file as it is now touch none of these. It goes on past these then, and where they end says nothing.
+    if (!page.isNews && page.after === undefined && page.before === undefined) return { ...held, heard: Math.max(heard, page.to), adrift: true };
+    return heard === held.heard ? held : { ...held, heard };
+  }
   const next = settleCalls(settleCopies({
     ...held, lines: joined.lines, from: joined.from, to: joined.to, heard, adrift: held.adrift && !joined.isCurrent,
-    behind: held.behind && !alone && joined.to < heard,
+    // A page from further up says nothing of what follows the run.
+    behind: held.behind && !alone && (!joined.isCurrent || joined.to < heard),
   }, joined, clockShift, unconfirmed, alone === true && page.from !== null), resultsFor(joined.lines));
   // What is written below rows the reader has left behind waits there with them.
   const gap = next.lines.findIndex((line) => line.shed);
@@ -293,8 +298,9 @@ function join(held: TranscriptRecord, page: TranscriptPage): Joined | null {
 
   if (head < 0) {
     const { length } = held.lines, whole = page.lines.map((_, index) => index);
-    // A frame says only which bytes it is. After a rewrite equal numbers mean nothing.
-    if (page.after !== undefined ? page.after === held.lines.at(-1)?.id : !held.adrift && (page.from ?? 0) === held.to) {
+    // A frame says only which bytes it is, and follows the last one as long as none was lost. Any other page
+    // was read apart from the held run, maybe after a rewrite, when equal numbers mean nothing.
+    if (page.after !== undefined ? page.after === held.lines.at(-1)?.id : page.isNews && !held.adrift && (page.from ?? 0) === held.to) {
       return {
         lines: whole.length > 0 ? [...held.lines, ...page.lines] : held.lines,
         from: held.from, to: page.to, added: whole.map((index) => length + index), newer: length, isCurrent: true,
@@ -423,19 +429,22 @@ function settleCopies(
  * began before every reply held, so its line is further up: events can queue
  * behind the page that already covers them. Or it is empty and the file has a
  * later one: omp writes no empty failure, so one held then would stand under
- * the retry for good. Looks no further back than a reply that started before it.
+ * the retry for good. `isOver`: nor can it stand under a message taken since.
+ * Looks no further back than a reply that started before it.
  */
-function isSettled({ lines, from }: TranscriptRecord, reply: UiMessage): boolean {
+function isSettled({ lines, from }: TranscriptRecord, reply: UiMessage, isOver = false): boolean {
+  const isEmpty = !reply.text && reply.parts.length === 0;
   let later = false;
   for (let i = lines.length - 1; i >= 0; i--) {
     const row = lines[i]!.row ?? lines[i]!.shed;
+    if (isOver && isEmpty && row?.role === "user" && (lines[i]!.row?.createdAt?.getTime() ?? 0) > reply.startedAt!) return true;
     if (row?.role !== "assistant") continue;
     if (sameReply(row, reply)) return true;
     if (!row.startKey || !reply.startKey) continue;
-    if (row.startedAt! < reply.startedAt!) return later && !reply.text && reply.parts.length === 0;
+    if (row.startedAt! < reply.startedAt!) return later && isEmpty;
     later = true;
   }
-  return later && (from !== null || !reply.text && reply.parts.length === 0);
+  return later && (from !== null || isEmpty);
 }
 
 /** A reply as this phone heard it, in the place of the copy it goes on from. */
@@ -459,7 +468,7 @@ function takeReply(held: TranscriptRecord, reply: UiMessage, begins: boolean): T
 function endReply(held: TranscriptRecord, reply: UiMessage): TranscriptRecord {
   const copy = heldReply(held, reply);
   const next = held.live && held.live !== copy ? finishLive(held) : { ...held, live: null };
-  if (isSettled(next, reply)) return next;
+  if (isSettled(next, reply, true)) return next;
   const final = heardReply(reply, copy);
   const unsaved = copy && next.unsaved.includes(copy) ? next.unsaved.map((row) => row === copy ? final : row) : [...next.unsaved, final];
   return placeCalls({ ...next, unsaved, asked: true }, reply);
