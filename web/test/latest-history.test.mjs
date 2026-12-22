@@ -94,6 +94,33 @@ test("an earlier page still on its way cannot join the rows a jump to the newest
   assert.equal(f.store.getState().loadingEarlier, false);
 });
 
+test("however the file was paged, the chat holds no more than its window", async () => {
+  const f = fixture({ cap: 3, atBottom: false });
+  await f.controller.loadEarlier();
+  assert.deepEqual(ids(f.store), rows(6, 7));
+  assert.equal(f.store.getState().evictedBottom, 2);
+});
+
+test("lines the file gains before its first page is read are not the chat", () => {
+  const f = fixture();
+  f.store.getState().beginSession("/tmp/opening.jsonl");
+  assert.equal(f.controller.takePage([entry(9)], { from: 90, to: 100, isNews: true }), false);
+  assert.deepEqual(ids(f.store), []);
+  assert.equal(f.store.getState().historyCursor, null, "nothing invites the reader to page up from there");
+  f.controller.takeTail(f.span(6, 8));
+  assert.deepEqual(ids(f.store), rows(6, 8));
+  assert.equal(f.store.getState().transcript.heard, 100, "the chat knows that the file goes on");
+});
+
+test("an older page says nothing of where a rewritten file ends now", async () => {
+  const f = fixture({ last: 9 });
+  f.store.getState().apply({ type: "adrift" });
+  await f.controller.loadEarlier();
+  // Lines after the held ones moved: these are not what follows, though the offset reads as if they were.
+  assert.equal(f.controller.takePage([entry(12)], { from: 100, to: 110, isNews: true }), false);
+  assert.deepEqual(ids(f.store), rows(6, 9));
+});
+
 test("a cancelled latest visit cannot replace the visible history", async () => {
   const f = fixture({ atBottom: false, last: 29 });
   const original = f.store.getState();

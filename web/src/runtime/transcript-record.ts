@@ -243,14 +243,17 @@ interface Joined {
   readonly added: readonly number[];
   /** From here on `lines` is newer than everything the record held. */
   readonly newer: number;
+  /** `to` was read from the file now, and not carried over from before lines were lost or moved. */
+  readonly isCurrent: boolean;
 }
 
 function takePage(held: TranscriptRecord, { page, alone, clockShift = 0, unconfirmed }: Extract<TranscriptChange, { type: "page" }>): TranscriptRecord {
   const heard = page.isNews ? Math.max(held.heard, page.to) : held.heard;
-  const joined = alone || (held.lines.length === 0 && held.to === 0) ? hold(held, page) : join(held, page);
+  // Lines the file has just gained can come before its first page. Held as the whole chat, they showed an empty one.
+  const joined = alone || (held.lines.length === 0 && held.to === 0 && !page.isNews) ? hold(held, page) : join(held, page);
   if (!joined) return heard === held.heard ? held : { ...held, heard };
   const next = settleCalls(settleCopies({
-    ...held, lines: joined.lines, from: joined.from, to: joined.to, heard, adrift: false,
+    ...held, lines: joined.lines, from: joined.from, to: joined.to, heard, adrift: held.adrift && !joined.isCurrent,
     behind: held.behind && !alone && joined.to < heard,
   }, joined, clockShift, unconfirmed, alone === true && page.from !== null), resultsFor(joined.lines));
   // What is written below rows the reader has left behind waits there with them.
@@ -270,7 +273,7 @@ function hold(held: TranscriptRecord, page: TranscriptPage): Joined {
     else added.push(index);
     return prior ? renewLine(line, prior) : line;
   });
-  return { lines, from: page.from, to: page.to, added, newer };
+  return { lines, from: page.from, to: page.to, added, newer, isCurrent: true };
 }
 
 /** The held run with the page laid over it, or null when lines neither has lie between them. */
@@ -291,16 +294,16 @@ function join(held: TranscriptRecord, page: TranscriptPage): Joined | null {
   if (head < 0) {
     const { length } = held.lines, whole = page.lines.map((_, index) => index);
     // A frame says only which bytes it is. After a rewrite equal numbers mean nothing.
-    if (page.after !== undefined ? page.after === held.lines.at(-1)?.id : !held.adrift && page.from === held.to) {
+    if (page.after !== undefined ? page.after === held.lines.at(-1)?.id : !held.adrift && (page.from ?? 0) === held.to) {
       return {
         lines: whole.length > 0 ? [...held.lines, ...page.lines] : held.lines,
-        from: held.from, to: page.to, added: whole.map((index) => length + index), newer: length,
+        from: held.from, to: page.to, added: whole.map((index) => length + index), newer: length, isCurrent: true,
       };
     }
     if (page.before !== undefined ? page.before === held.lines[0]?.id : held.from !== null && page.to === held.from) {
       return {
         lines: whole.length > 0 ? [...page.lines, ...held.lines] : held.lines,
-        from: page.from, to: held.to, added: whole, newer: Infinity,
+        from: page.from, to: held.to, added: whole, newer: Infinity, isCurrent: false,
       };
     }
     return null;
@@ -323,7 +326,7 @@ function join(held: TranscriptRecord, page: TranscriptPage): Joined | null {
   }
   // The page ends where the next held line starts.
   if (under) lines.push({ ...held.lines[last + 1]!, at: page.to }, ...held.lines.slice(last + 2));
-  return { lines, from: above ? held.from : page.from, to: under ? held.to : page.to, added, newer };
+  return { lines, from: above ? held.from : page.from, to: under ? held.to : page.to, added, newer, isCurrent: !under };
 }
 
 function renewLine(next: TranscriptLine, prior: TranscriptLine): TranscriptLine {
@@ -568,25 +571,32 @@ function settleCalls(held: TranscriptRecord, results: readonly UiToolResult[]): 
 
 // ---- the window ----------------------------------------------------------------------
 
-/** Let go of rows at the end the reader is furthest from, whole pages at a time, never keeping fewer than `max`. */
+/** Let go of rows at the end the reader is furthest from until `max` are left. Whole pages go, so it can be fewer. */
 function trim(held: TranscriptRecord, { max, keep, spare }: Extract<TranscriptChange, { type: "window" }>): TranscriptRecord {
   let over = held.saved.length - max;
   if (over <= 0) return held;
   const shown = (line: TranscriptLine) => line.row !== null && !held.abandoned.has(line.id ?? "");
   if (keep === "newest") {
     let cut = 0;
-    for (let i = 0; i < held.lines.length && over >= 0; i++) {
-      if (held.lines[i]!.at !== undefined) cut = i;
-      if (spare !== undefined && held.lines[i]!.id === spare) break;
-      if (shown(held.lines[i]!)) over--;
+    for (let i = 0; i < held.lines.length; i++) {
+      const line = held.lines[i]!;
+      if (line.at !== undefined) {
+        cut = i;
+        if (over <= 0) break;
+      }
+      if (spare !== undefined && line.id === spare) break;
+      if (shown(line)) over--;
     }
     return cut === 0 ? held : { ...held, lines: held.lines.slice(cut), from: held.lines[cut]!.at! };
   }
   let cut = held.lines.length;
-  for (let i = held.lines.length - 1; i >= 0; i--) {
-    if (spare !== undefined && held.lines[i]!.id === spare) break;
-    if (shown(held.lines[i]!) && --over < 0) break;
-    if (held.lines[i]!.at !== undefined) cut = i;
+  for (let i = held.lines.length - 1; i > 0; i--) {
+    const line = held.lines[i]!;
+    if (spare !== undefined && line.id === spare) break;
+    if (shown(line)) over--;
+    if (line.at === undefined) continue;
+    cut = i;
+    if (over <= 0) break;
   }
   return held.lines.slice(cut).some((line) => line.row)
     ? { ...held, lines: held.lines.map((line, index) => index >= cut ? shed(line) : line) } : held;
