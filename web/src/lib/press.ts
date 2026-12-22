@@ -2,6 +2,8 @@
 export const CONTROL = "a, button, input, label, summary, [role='button']";
 /** A finger that goes further than this is not tapping. */
 const TAP_SLOP_PX = 12;
+/** How far beside a button a finger can land and still be given it: Chromium looks 16 px to each side of a wide one. */
+const REACH = [-16, -8, 0, 8, 16];
 /**
  * A tap's click comes within this of the finger lifting. Both carry the time they were made, so a busy page does not stretch
  * it. A later one is a key's, a mouse's or a screen reader's, and has nothing to do with where the finger was.
@@ -17,6 +19,8 @@ type TouchStart = { readonly target: EventTarget | null; readonly touches: Array
  */
 export class Press {
   private on: Element | null = null;
+  /** What could be pressed within reach of the finger. */
+  private beside = new Set<Element | null>();
   private x = 0;
   private y = 0;
   private lifted = Infinity;
@@ -31,6 +35,7 @@ export class Press {
     this.x = first.clientX;
     this.y = first.clientY;
     this.on = document.elementFromPoint(this.x, this.y);
+    this.beside = new Set(REACH.flatMap((x) => REACH.map((y) => document.elementFromPoint(this.x + x, this.y + y)?.closest(CONTROL) ?? null)));
     this.lifted = Infinity;
     this.touch = new AbortController();
     const options = { signal: this.touch.signal, passive: true };
@@ -43,14 +48,17 @@ export class Press {
   }
 
   /**
-   * What the finger came down on, when that is no longer what is under it. `null` leaves the click to the browser: it is not
-   * this finger's, or nothing has moved. A finger that came down just beside a button gets the button, and only the browser
-   * knows which: going by what was exactly under it, such a tap did nothing at all.
+   * What the finger came down on, when the click is for something that has come under it since. `null` leaves the click to the
+   * browser: it is not this finger's, or nothing has moved. A finger that came down just beside a button gets the button, and
+   * only the browser knows which: going by what was exactly under it, such a tap did nothing at all. Nor did one beside Down
+   * while the text behind the button was on its way somewhere.
    */
-  missed(click: { readonly timeStamp: number }): Element | null {
-    const { on } = this;
+  missed({ target, timeStamp }: { readonly target: EventTarget | null; readonly timeStamp: number }): Element | null {
+    const { on, beside } = this;
     this.on = null;
-    if (!on || click.timeStamp - this.lifted > CLICK_AFTER_MS) return null;
-    return on.isConnected && document.elementFromPoint(this.x, this.y) === on ? null : on;
+    if (!on || timeStamp - this.lifted > CLICK_AFTER_MS) return null;
+    if (on.isConnected && document.elementFromPoint(this.x, this.y) === on) return null;
+    const given = target instanceof Element ? target.closest(CONTROL) : null;
+    return given && !on.closest(CONTROL) && beside.has(given) ? null : on;
   }
 }

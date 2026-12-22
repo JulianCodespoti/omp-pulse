@@ -628,6 +628,16 @@ test('a tap is for what the finger came down on, whatever has slid under it sinc
   assert.deepEqual(done, [], 'a tap on text presses nothing that slides under it');
   await tap(text, text, allow);
   assert.deepEqual(done.splice(0), ['allow'], 'a tap right beside a button presses it');
+  // Beside a button that stands still, with the text behind it going by.
+  await f.act(async () => {
+    const start = new f.w.Event('touchstart', { bubbles: true });
+    start.touches = [{ clientX: 100, clientY: 300 }];
+    f.w.document.elementFromPoint = (x, y) => (y > 304 ? allow : text);
+    text.dispatchEvent(start);
+    f.w.document.elementFromPoint = (x, y) => (y > 304 ? allow : f.block('e2.0'));
+    allow.dispatchEvent(new f.w.MouseEvent('click', { bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(done.splice(0), ['allow'], 'it was there when the finger came down');
   // The browser had looked at a page that had changed since it was painted, and was not put right yet.
   const start = new f.w.Event('touchstart', { bubbles: true });
   start.touches = [{ clientX: 100, clientY: 300 }];
