@@ -744,9 +744,22 @@ impl Push {
     pub async fn notify(&self, session_path: &str, title: &str, body: &str, kind: &str) {
         let payload = push_payload(title, body, session_path, kind, None);
         let recorded = self.inbox.record(payload.clone()).await;
-        let notification = or_unrecorded(recorded, payload);
-        self.deliver(session_path, &notification, Purpose::Alert)
-            .await;
+        self.deliver_alert(&or_unrecorded(recorded, payload)).await;
+    }
+
+    /// Send an alert to every browser. Its record is marked as unsent until each
+    /// has it or never will: the tries that were still to come used to end with
+    /// the daemon, and the next one took the alert for told.
+    async fn deliver_alert(&self, notification: &Value) {
+        let session = notification["sessionPath"].as_str().unwrap_or_default();
+        self.deliver(session, notification, Purpose::Alert).await;
+        // Not worth a write per alert when all phones have the app.
+        if self.has_device_subscription()
+            && let Some(id) = notification["notificationId"].as_str()
+            && let Err(error) = self.inbox.sent(id).await
+        {
+            warn!(error, "a restart may send an alert twice");
+        }
     }
 
     /// Encrypt and POST `payload_value` to every eligible subscription. A
@@ -952,21 +965,28 @@ impl Push {
     /// Tell capable service workers that notifications changed state, silently:
     /// each view goes out as `{type: "notification_state", ...Notification}`
     /// so the worker can close the matching notification. Legacy workers are
-    /// never sent one, because they show every push they receive.
+    /// never sent one, because they show every push they receive. One that a
+    /// later alert has replaced is on no screen, and is left out.
+    ///
+    /// All at once: a push service that is out is tried again for minutes, and
+    /// every other browser used to wait that long for the next one.
     pub async fn push_state(&self, views: &[Value]) {
-        for view in views {
-            // A question that has been read is not taken back when it is
-            // answered, so this is all a sleeping phone hears of it.
-            let purpose = if view["kind"] == KIND_NEEDS_INPUT {
-                Purpose::Withdrawal
-            } else {
-                Purpose::State
-            };
-            self.deliver_state(view, purpose).await;
-        }
+        let on_screen = |view: &&Value| {
+            let id = view["notificationId"].as_str();
+            id.is_some_and(|id| self.inbox.standing(id).latest)
+        };
+        let views = views.iter().filter(on_screen);
+        futures_util::future::join_all(views.map(|view| self.deliver_state(view))).await;
     }
 
-    async fn deliver_state(&self, view: &Value, purpose: Purpose) {
+    async fn deliver_state(&self, view: &Value) {
+        // A question that has been read is not taken back when it is answered,
+        // so this is all a sleeping phone hears of it.
+        let purpose = if view["kind"] == KIND_NEEDS_INPUT {
+            Purpose::Withdrawal
+        } else {
+            Purpose::State
+        };
         let mut payload = view.clone();
         payload["type"] = json!("notification_state");
         self.deliver("notification_state", &payload, purpose).await;

@@ -36,12 +36,18 @@ impl Daemon {
         Self::start(own_folder(), idle)
     }
 
-    /// The daemon is killed, and another starts with the inbox it has saved.
-    fn killed(self) -> Self {
+    /// The daemon is killed, and another starts `later` with the inbox it has
+    /// saved.
+    fn killed(self, later: Duration) -> Self {
         // The tasks of the old one live on in the test, so it is a copy.
         let root = own_folder();
         let inbox = "notifications.json";
-        std::fs::copy(self.root.join(inbox), root.join(inbox)).unwrap();
+        let saved = std::fs::read_to_string(self.root.join(inbox)).unwrap();
+        let mut saved: Value = serde_json::from_str(&saved).unwrap();
+        for record in saved["notifications"].as_array_mut().unwrap() {
+            record["at"] = json!(record["at"].as_u64().unwrap() - later.as_millis() as u64);
+        }
+        std::fs::write(root.join(inbox), saved.to_string()).unwrap();
         let next = Self::start(root, || None);
         next.state.push.take_over();
         next
@@ -527,16 +533,21 @@ async fn background_work_that_dies_with_its_agent_is_told() {
 }
 
 /// A finished turn is held back while someone uses the computer. Nobody was
-/// told of it when the daemon was killed within that half minute.
+/// told of it when the daemon was killed within that half minute. It is no news
+/// on Monday when that was on Friday, and the app lists it all the same.
 #[tokio::test(start_paused = true)]
 async fn a_turn_that_was_held_back_is_told_by_the_next_daemon() {
-    let mut daemon = Daemon::at_a_computer(|| Some(Duration::ZERO));
-    daemon.owner = owner(SourceKind::Desktop, 2);
-    daemon.send(reply("Tests pass."));
-    daemon.send(turn_ends());
-    assert_eq!(daemon.buzzes_after(5).await, NOTHING);
-    let mut daemon = daemon.killed();
-    assert_eq!(daemon.buzzes_after(5).await, ["Tests pass."]);
-    let mut daemon = daemon.killed();
-    assert_eq!(daemon.buzzes_after(5).await, NOTHING);
+    for (minutes, told) in [(9, &["Tests pass."][..]), (11, &NOTHING)] {
+        let mut daemon = Daemon::at_a_computer(|| Some(Duration::ZERO));
+        daemon.owner = owner(SourceKind::Desktop, 2);
+        daemon.send(reply("Tests pass."));
+        daemon.send(turn_ends());
+        assert_eq!(daemon.buzzes_after(5).await, NOTHING);
+        let mut daemon = daemon.killed(Duration::from_secs(60 * minutes));
+        assert_eq!(daemon.buzzes_after(5).await, told, "{minutes} minutes");
+        let mut daemon = daemon.killed(Duration::ZERO);
+        assert_eq!(daemon.buzzes_after(5).await, NOTHING);
+        let listed = daemon.state.push.inbox().unread(push::KIND_AGENT_END);
+        assert_eq!(listed.len(), 1, "{minutes} minutes");
+    }
 }

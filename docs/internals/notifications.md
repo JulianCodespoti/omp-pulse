@@ -50,7 +50,10 @@ A push that fails on the network, or is answered with 429 or a server error, is 
 again after 5 seconds, 30 seconds, 2 minutes and 10 minutes, or later when `Retry-After`
 asks for up to an hour (`Push::send_until_through`). Every try starts by asking whether
 the alert is still unread and the latest of its slot, so nothing is told late that is
-no longer true.
+no longer true. Until every browser has it or never will, its inbox record is marked
+`unsent`. Should the daemon end before that, the next one sends it again under the same
+ID, for which a browser that did get it stays silent. A push service that is out holds
+up nobody else: devices and notifications are all sent at once.
 
 A push that has nothing to tell is a risk to the ones that do. Browsers allow push on
 the promise that each message shows a notification, and enforce it in three ways:
@@ -140,8 +143,13 @@ knew only what had been sent.
   ([Interrupted turns](session-state.md#interrupted-turns)).
 - **A daemon that starts** dismisses the last one's questions. Its agents are gone, and
   a desktop omp asks its open ones again once it links up. Those alert again: the
-  one-tap answers of the old notification name an ID that no longer exists. A finished
-  turn that the last one was still holding back when it was killed is told.
+  one-tap answers of the old notification name an ID that no longer exists. What the
+  last one had not told when it was killed, or not sent to every browser, is told if it
+  is less than ten minutes old (`STILL_NEWS`, and `UNHEARD_END_MS` for the turns that a
+  desktop omp ended meanwhile): a computer that loses power on a Friday must not ring on
+  Monday. The turns and the background work that a crash cut off are told however long
+  ago that was, and once: those chats wait for their user. A service on Windows always
+  ends that way, as it is never asked to stop.
 - **A router that falls behind** misses events. What rested on them is dropped and the
   open questions are read again. Ten seconds later, when what was left of the events
   has been dealt with, the owners are asked how their runs stand, because the end of a

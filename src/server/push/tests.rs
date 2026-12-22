@@ -341,6 +341,123 @@ async fn an_answered_question_is_taken_back_from_a_browser() {
     }
 }
 
+/// The daemon ends, and another one starts `later` with what it has saved.
+fn next_daemon(push: &Push, later: Duration) -> Arc<Push> {
+    let inbox = |push: &Push| push.store_path.with_file_name(INBOX_FILE);
+    let mut saved: Value = serde_json::from_str(&fs::read_to_string(inbox(push)).unwrap()).unwrap();
+    for record in saved["notifications"].as_array_mut().unwrap() {
+        record["at"] = json!(record["at"].as_u64().unwrap() - later.as_millis() as u64);
+    }
+    let mut next = Push::for_test();
+    fs::write(inbox(&next), saved.to_string()).unwrap();
+    let reopened = Inbox::open(inbox(&next));
+    Arc::get_mut(&mut next).unwrap().inbox = reopened;
+    next
+}
+
+/// The tries that were still to come ended with the daemon, and the next one
+/// took the alert for told. A browser never heard of a turn that finished just
+/// before a restart, while the network was out.
+#[tokio::test]
+async fn an_alert_that_had_not_been_sent_is_sent_by_the_next_daemon() {
+    const LATER: [Duration; 1] = [LONGEST_RETRY];
+    let minutes = |n: u64| Duration::from_secs(60 * n);
+    let provider = Provider::answering(StatusCode::CREATED, "").await;
+    let phone = provider.subscription("phone");
+    let mut sent = 0;
+    for (is_out, read, off_for, comes) in [
+        (true, false, minutes(1), true),
+        // By then it is no news, or no longer true.
+        (true, false, minutes(11), false),
+        (true, true, minutes(1), false),
+        (false, false, minutes(1), false),
+    ] {
+        let mut push = Push::for_test();
+        Arc::get_mut(&mut push).unwrap().retries = &LATER;
+        push.subscribe(&phone, &PushPrincipal::Owner, Some(1))
+            .unwrap();
+        if is_out {
+            *provider.first.lock().unwrap() = vec![(503, 0)];
+        }
+        let told = Arc::clone(&push);
+        let telling = tokio::spawn(async move {
+            told.notify(CHAT, "T", "Tests pass.", KIND_AGENT_END).await;
+        });
+        sent += 1;
+        provider.has_received(sent).await;
+        if is_out {
+            assert!(!telling.is_finished(), "it is to be tried again");
+        } else {
+            telling.await.unwrap();
+        }
+        if read {
+            let ids = push.inbox().unread(KIND_AGENT_END);
+            let daemon = push.inbox().daemon_id();
+            let ack = push.inbox().acknowledge(&daemon, &ids, AckState::Read);
+            ack.await.unwrap();
+        }
+
+        let next = next_daemon(&push, off_for);
+        next.subscribe(&phone, &PushPrincipal::Owner, Some(1))
+            .unwrap();
+        next.take_over();
+        next.closed().await;
+        sent += usize::from(comes);
+        provider.has_received(sent).await;
+        if comes {
+            let received = provider.received.lock().unwrap();
+            let [.., first, again] = &received[..] else {
+                panic!("sent once");
+            };
+            // The worker of a browser that did get it stays silent.
+            assert_eq!(first.payload, again.payload);
+        }
+        let next = next_daemon(&next, Duration::ZERO);
+        next.subscribe(&phone, &PushPrincipal::Owner, Some(1))
+            .unwrap();
+        next.take_over();
+        next.closed().await;
+        assert_eq!(provider.received.lock().unwrap().len(), sent, "once");
+    }
+}
+
+/// A push service that was out held up every other browser: each question that
+/// was settled waited until the one before it had been given up on, a quarter
+/// of an hour later.
+#[tokio::test]
+async fn a_push_service_that_is_out_holds_up_no_other_browser() {
+    const LATER: [Duration; 1] = [LONGEST_RETRY];
+    let mut push = Push::for_test();
+    Arc::get_mut(&mut push).unwrap().retries = &LATER;
+    let out = Provider::answering(StatusCode::SERVICE_UNAVAILABLE, "").await;
+    let well = Provider::answering(StatusCode::CREATED, "").await;
+    for provider in [&out, &well] {
+        let phone = provider.subscription("phone");
+        push.subscribe(&phone, &PushPrincipal::Owner, Some(1))
+            .unwrap();
+    }
+    let both_chats = |event: Value| {
+        for chat in ["/sessions/a.jsonl", "/sessions/b.jsonl"] {
+            push.observe(chat, &agent(), &event, Vec::new);
+        }
+    };
+    both_chats(asks("Which port?"));
+    well.has_received(2).await;
+    push.take_over();
+    well.has_received(4).await;
+
+    both_chats(answered("Which port?"));
+    both_chats(asks("Which host?"));
+    well.has_received(6).await;
+    let ids = push.inbox().unread(KIND_NEEDS_INPUT);
+    let daemon = push.inbox().daemon_id();
+    let ack = push.inbox().acknowledge(&daemon, &ids, AckState::Read);
+    let read = ack.await.unwrap().updated;
+    let telling = Arc::clone(&push);
+    tokio::spawn(async move { telling.push_state(&read).await });
+    well.has_received(8).await;
+}
+
 /// WebKit ends an iPhone's subscription at the third push that shows nothing.
 /// Reading three replies with the app open was enough, and it was never told
 /// anything again. It still gets every alert. That a question is settled it

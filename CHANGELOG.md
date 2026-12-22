@@ -92,7 +92,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An iPhone keeps getting alerts. Reading three replies in the app was enough to end them for good, because Safari allows a site three messages that show nothing.
 - In Chrome and Firefox, clearing what you dealt with elsewhere no longer ends in "This site has been updated in the background", or in Firefox in no alerts at all. The notification says "Handled elsewhere" for a few seconds and goes.
 - An alert is shown when the browser's storage is full.
-- An alert that fails because your computer has no network yet, or because the push service is busy, is sent again for some minutes. The first failure used to be the last.
+- An alert that fails because your computer has no network yet, or because the push service is busy, is sent again for some minutes, also after a restart of Pulse. The first failure used to be the last.
 - Updating or restarting Pulse no longer swallows an alert that it was about to send. A turn it cuts off is told once Pulse is back, instead of counting as one you stopped, and the chat offers **Continue**. Background work in a chat that Pulse runs ends with it, and your phone hears about that: after a crash or a power cut as soon as Pulse is back, and at once when only the agent died.
 - A turn on your computer that ends while Pulse is restarting is told once Pulse is back. So is one that ends just as you open its chat, or while the computer is too busy to keep up. omp has to be restarted once for the first of these.
 - A question you have read in the app no longer keeps the next one from reaching your phone.
