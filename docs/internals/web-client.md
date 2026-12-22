@@ -535,7 +535,10 @@ at once. A 400/404/410 shows "Image is no longer available"; anything else shows
 (`web/src/runtime/daemon-reachability.ts`), which also retries missing images in case
 a restarted daemon has them. Manual Retry stays. `/api/blob` answers a full 64-hex
 hash with `Cache-Control: private, max-age=31536000, immutable`; a shorter prefix is
-not cached.
+not cached. No size travels with a picture, so the first time it holds a 4:3 tile and
+glides to its own height once it has loaded, usually before it is on the screen.
+`image-sizes.ts` remembers the size of the last 500: from then on tile and picture have
+the final box from the first frame, and nothing under them moves.
 
 ## Page links: localhost and HTML files
 
