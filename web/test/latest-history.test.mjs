@@ -728,6 +728,21 @@ test("a chat opened on its saved copy has the lines between its messages", (t) =
   assert.deepEqual(timelineMarkers(0), [marker]);
 });
 
+test("a chat read again from its end keeps the notes that stand between the rows above, on the branch it went on from", async (t) => {
+  t.after(clearTimelineMarkers);
+  const f = fixture({ cap: 60, held: [2, 5], last: 5 });
+  const note = (id, parentId) => ({ type: "title_change", id, parentId, title: id, timestamp: 1 });
+  const follow = (id, parentId) => ({ ...entry(9), id, parentId });
+  const lines = [entry(2), note("kept", "u2"), follow("u3", "kept"), entry(4), note("left", "u4"), follow("u5", "left")];
+  f.controller.takeTail({ entries: lines, nextBefore: 20, endOffset: 80 }, true);
+  assert.deepEqual(timelineMarkers(0).map(({ entryId }) => entryId), ["kept", "left"]);
+  // The conversation went on from an earlier turn, and the page of its end starts below the first note.
+  f.answer = () => ({ entries: [...lines.slice(3), follow("u6", "u4")], nextBefore: 50, endOffset: 90 });
+  f.controller.seedQueuedMessages = async () => {};
+  assert.equal(await f.controller.reloadBranch(), true);
+  assert.deepEqual(timelineMarkers(0).map(({ entryId }) => entryId), ["kept"]);
+});
+
 test("a message that waited long for its turn stays when the newest page comes without its line yet", () => {
   const { store, controller } = fixture({ cap: 60 });
   store.getState().apply({ type: "sent", message: sent("a", "Wait"), waits: true });

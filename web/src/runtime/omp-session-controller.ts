@@ -202,6 +202,7 @@ function markerFromEntry(entry: OmpEntry, thinking: string): SessionMarker | nul
 
 function collectMarkers(entries: readonly OmpEntry[]): SessionMarker[] {
   const out: SessionMarker[] = [];
+  const add = ({ id: entryId }: OmpEntry, marker: SessionMarker) => out.push({ ...marker, entryId });
   const transitions = new Map<SessionMarker["icon"], string>();
   let thinking = "";
   const shortName = (value: unknown): string => {
@@ -226,7 +227,7 @@ function collectMarkers(entries: readonly OmpEntry[]): SessionMarker[] {
       const transition = !m.detail && (m.icon === "model" || m.icon === "rename");
       if (transition && transitions.get(m.icon) === m.label) continue;
       if (transition) transitions.set(m.icon, m.label);
-      out.push(m);
+      add(entry, m);
       continue;
     }
     if (entry.type !== "custom_message") continue;
@@ -236,7 +237,7 @@ function collectMarkers(entries: readonly OmpEntry[]): SessionMarker[] {
     // 1,009 irc:incoming entries: details.from/id/message (+ optional replyTo).
     // Only the peer name belongs in the timeline, never the message body.
     if (entry.customType === "irc:incoming") {
-      out.push({ key: `marker:agent:${id}`, label: `${shortName(details.from) || "Agent"} messaged`, at, icon: "agent" });
+      add(entry, { key: `marker:agent:${id}`, label: `${shortName(details.from) || "Agent"} messaged`, at, icon: "agent" });
       continue;
     }
     // INVARIANT: custom messages are allowlisted. Todo nudges, TTSR/goal
@@ -268,7 +269,7 @@ function collectMarkers(entries: readonly OmpEntry[]): SessionMarker[] {
         : typeof job.exitCode === "number" && job.exitCode !== 0
         || !!status && /^(?:failed|error|cancelled|aborted|timed[- ]?out)/i.test(status)
         || exit !== undefined && Number(exit) !== 0;
-      out.push({
+      add(entry, {
         key: `marker:${launched ? "launch" : "job"}:${id}:${typeof rawJobId === "string" ? rawJobId : j}`,
         label: `Background job ${failed ? "failed" : "finished"}${name ? ` · ${name}` : ""}`,
         at, icon: "job", tone: failed ? "warn" : "muted",
@@ -3294,9 +3295,13 @@ export class OmpSessionController {
       // The move may have left plan mode behind with the turns it abandoned;
       // the new tail says what holds now.
       this.store.getState().setPlanMode(null);
+      const markers = timelineMarkers(0);
       clearTimelineMarkers();
       // Where the reader is now: he can have started to scroll while the page was on its way.
       const isNewest = this.takeTail(page) || (!keepsPlace || this.staysWithNewest()) && this.takeTail(page, true);
+      // The page has brought its own. Those above it go with the rows they stand between.
+      const { lines, abandoned } = this.transcript, held = new Set(lines.map(({ id }) => id));
+      this.addMarkers(markers.filter(({ entryId }) => entryId !== undefined && held.has(entryId) && !abandoned.has(entryId)));
       this.store.getState().setError(null);
       this.store.getState().setStaleHistory(null);
       if (isNewest && resyncVersion === this.resyncVersion) this.resyncPending = false;
