@@ -621,8 +621,10 @@ class ViewportEngine {
           anchor.goal += lift;
         }
       }
-      // A long block that is now so short that it would be above the screen. Its end is what is left of what they read.
-      if (anchor.offset + anchor.height > 0 && anchor.offset + tall <= 0) anchor.goal = anchor.offset = height * READING_LINE - tall;
+      // A long block that is now so short that it would be above the screen, or a picture drawn afresh that has yet to load. Its
+      // end is what is left of what they read. It stays where it was if they could see it, and so does the text after it.
+      const ended = anchor.offset + anchor.height;
+      if (ended > 0 && anchor.offset + tall <= 0) anchor.goal = anchor.offset = (ended <= height ? ended : height * READING_LINE) - tall;
       still = Math.max(0, scrolled + at - anchor.offset);
       // How far the text had been pushed before it was put back.
       const pushed = taller === 0 && !turned ? Math.abs(still - scrolled) : 0;

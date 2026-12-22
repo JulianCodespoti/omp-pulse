@@ -218,13 +218,13 @@ test('inside a long reply it is the paragraph that stays, whatever loads above i
 
 test('a reply drawn afresh, its picture not loaded yet, is held where it was being read and not by its top', async t => {
   // Held by its top, 1,800 px up, the first of these saved copies ended above the screen, which stayed empty.
-  for (const [saved, next] of [[[60, 60, []], 'e3.0'], [[840, 900, [], 500], 'e2.3']]) {
-    const f = await open(t, { rows: [...rows(0, 2), { id: 'e2', parts: [900, 900, [300], 500] }, ...rows(3, 8)] });
+  for (const [tall, saved, next, at] of [[300, [60, 60, []], 'e3.0', 260], [300, [840, 900, [], 500], 'e2.3', 260], [1000, [840, 900, [], 500], 'e2.3', 240]]) {
+    const f = await open(t, { rows: [...rows(0, 2), { id: 'e2', parts: [900, 900, [tall], 500] }, ...rows(3, 8)] });
     await f.layout.scrollTo(2240);
     assert.equal(f.at('e2.2'), -40, 'the picture is at the reading line');
     await f.change(state => ({ rows: state.rows.map(row => row.id === 'e2' ? { id: 'e2', key: 'saved', parts: saved } : row) }));
     await f.layout.frame();
-    assert.equal(f.at(next), 240, 'what comes after it is where they were reading');
+    assert.equal(f.at(next), at, 'what comes after it is where the picture ended, or at the reading line when that was off the screen');
   }
 });
 
