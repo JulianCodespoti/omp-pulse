@@ -60,11 +60,11 @@ enum Purpose {
     /// A silent change to a notification that a capable service worker may be
     /// showing; of no use to a phone that comes back later.
     State,
-    /// A question that has been answered, taken back. An hour, because the
-    /// phone sleeps in a pocket while its owner answers at the computer: after
-    /// a minute it woke to a question nobody asks. No longer, because a push
-    /// service may hold a handful of topics per phone, and an alert must not
-    /// lose its place to one of these.
+    /// A question that has been answered or read, taken back. An hour, because
+    /// the phone sleeps in a pocket while its owner answers at the computer:
+    /// after a minute it woke to a question nobody asks. No longer, because a
+    /// push service may hold a handful of topics per phone, and an alert must
+    /// not lose its place to one of these.
     Withdrawal,
 }
 
@@ -177,6 +177,23 @@ fn owner_binding_from_hash(hash: &[u8; 32]) -> String {
 struct VapidKeys {
     public_key: String,
     private_key: String,
+}
+
+/// Whether a push that has nothing to tell may go to this subscription: its
+/// service worker has to know what to do with one, and its browser to allow it.
+///
+/// Apple's does not. WebKit ends every subscription of a site at the third push
+/// that shows no notification (`maxSilentPushCount`), for good and even while
+/// the app is open, and nothing lowers the count. A phone that had read three
+/// replies was never told anything again. So an iPhone keeps a question that
+/// was answered elsewhere until the app is opened, which takes it down
+/// (`closeSettledNotifications` in web/src/platform/service-worker.ts).
+fn takes_silent_pushes(subscription: &Value) -> bool {
+    let endpoint = subscription["endpoint"].as_str().unwrap_or_default();
+    // Apple asks senders to allow every subdomain of push.apple.com.
+    let apple =
+        origin_of_endpoint(endpoint).is_none_or(|origin| origin.ends_with(".push.apple.com"));
+    !apple && subscription_inbox_capable(subscription)
 }
 
 /// Whether a stored subscription declared inbox support, which is what makes
@@ -685,7 +702,7 @@ impl Push {
     }
 
     /// Encrypt and POST `payload_value` to every eligible subscription. A
-    /// state change goes only to those that declared inbox support.
+    /// state change goes only to those that may be sent one.
     async fn deliver(&self, session_path: &str, payload_value: &Value, purpose: Purpose) {
         let payload = match serde_json::to_vec(payload_value) {
             Ok(p) => p,
@@ -724,7 +741,7 @@ impl Push {
                 );
                 continue;
             }
-            if purpose != Purpose::Alert && !subscription_inbox_capable(sub) {
+            if purpose != Purpose::Alert && !takes_silent_pushes(sub) {
                 continue;
             }
             // Browser `PushSubscription.toJSON()` yields {endpoint, keys:
@@ -862,7 +879,14 @@ impl Push {
     /// never sent one, because they show every push they receive.
     pub async fn push_state(&self, views: &[Value]) {
         for view in views {
-            self.deliver_state(view, Purpose::State).await;
+            // A question that has been read is not taken back when it is
+            // answered, so this is all a sleeping phone hears of it.
+            let purpose = if view["kind"] == KIND_NEEDS_INPUT {
+                Purpose::Withdrawal
+            } else {
+                Purpose::State
+            };
+            self.deliver_state(view, purpose).await;
         }
     }
 

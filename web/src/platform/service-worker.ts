@@ -1,3 +1,4 @@
+import { inboxOrdinal, type InboxSnapshot } from "../domain/notification-inbox";
 import { readPairingToken } from "./browser-storage";
 
 let registered = false;
@@ -148,6 +149,25 @@ export function onInboxMessage(handler: () => void): () => void {
   return () => {
     inboxHandlers.delete(handler);
   };
+}
+
+/**
+ * Take down what this browser still shows of notifications that are settled:
+ * read, answered or dismissed anywhere, or forgotten since. The worker is told
+ * while the app is closed, but not on an iPhone (`takes_silent_pushes` in
+ * src/server/push.rs), nor on a phone that was away for too long.
+ */
+export async function closeSettledNotifications(inbox: InboxSnapshot): Promise<void> {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  const registration = await navigator.serviceWorker.getRegistration();
+  const waiting = new Set(inbox.notifications.filter((item) => !item.read && !item.dismissed).map((item) => item.notificationId));
+  const asOf = Number(inbox.cursor.slice(inbox.cursor.lastIndexOf(".") + 1));
+  for (const shown of (await registration?.getNotifications()) ?? []) {
+    const { daemonId, notificationId } = (shown.data ?? {}) as { daemonId?: unknown; notificationId?: unknown };
+    if (daemonId !== inbox.daemonId || typeof notificationId !== "string" || waiting.has(notificationId)) continue;
+    // One that has come since is not in this snapshot yet.
+    if (inboxOrdinal(notificationId) <= asOf) shown.close();
+  }
 }
 
 /** The silent-state version the ACTIVE worker speaks, 0 for a worker that predates it or does not answer. */

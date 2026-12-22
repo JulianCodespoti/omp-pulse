@@ -34,8 +34,8 @@ A push service holds what it cannot deliver yet, and how is decided by three hea
   rest and `very-low` for state.
 - **`TTL`** is 24 hours for an alert. It was one minute, so a phone that was off when a
   turn finished never heard about it. A `notification_state` push lives one minute,
-  or an hour when it takes back a question that has been answered: a phone sleeps in a
-  pocket while its owner answers at the computer.
+  or an hour when it takes back a question that has been answered or read elsewhere: a
+  phone sleeps in a pocket while its owner answers at the computer.
 - **`Topic`** is a hash of the tag, so a phone that comes back is told the latest per
   chat and kind instead of everything it missed. A `notification_state` push takes the
   topic of its alert, which also takes back an alert still waiting there, unless a later
@@ -45,6 +45,25 @@ A push service holds what it cannot deliver yet, and how is decided by three hea
   documents four collapse keys per device and counts `Topic` as one, so a browser on
   Android that was off while more than four chats called may buzz for only four of
   them. The inbox still lists them all.
+
+A push that has nothing to tell is a risk to the ones that do. Browsers allow push on
+the promise that each message shows a notification, and enforce it in three ways:
+
+- **WebKit** counts the pushes whose handler never calls `showNotification`. The third
+  ends every subscription of the site for good (`maxSilentPushCount` in
+  `WebPushDaemonConstants.h`), and an open app is no excuse. So `takes_silent_pushes`
+  in `src/server/push.rs` sends an Apple endpoint alerts and nothing else, and the
+  worker shows something for every push it gets. The app takes down what an iPhone
+  still shows of settled notifications when it opens (`closeSettledNotifications`).
+- **Chrome** looks at the screen when the push event is over, unless a tab of the site
+  is visible. Finding nothing costs it a budget of at most six a day, and after that it
+  posts "This site has been updated in the background".
+- **Firefox** looks three seconds after the push, and ends the subscription after 16.
+
+A notification that has to go is therefore first replaced by a silent "Handled
+elsewhere" (or "Read elsewhere") under its own tag, which the worker closes five seconds
+later (`showNote` in `web/public/sw.js`). A phone that was away is sent only the last
+message of a tag, so a clear takes down whatever is up under that tag and no newer.
 
 Browser Web Push and native notifications are separate opt-ins, and the daemon does
 not merge separately enrolled devices: a phone with both enabled alerts twice.
@@ -157,7 +176,7 @@ marked read. Native streams only carry recorded notifications.
   subscription that sent `inboxVersion: 1` with its subscribe request also gets a
   silent, very-low-urgency `{"type":"notification_state", ...}` push when a
   notification changes state. Subscriptions without it are never sent one, because
-  they would show it as an alert.
+  they would show it as an alert, and neither are Apple's (above).
 
 ## Running-turn progress (native only)
 

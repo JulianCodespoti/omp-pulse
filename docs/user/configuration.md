@@ -320,7 +320,8 @@ to the system prompt, earlier messages or future sends.
 Your phone is told when a reply is ready, when the agent asks something, and
 when an agent has stopped but something it started, such as a dev server, has
 kept running for two minutes. It is not told about a turn that you stopped or
-that failed. An answered question disappears from every phone.
+that failed. An answered question disappears from every phone, on an iPhone
+once you open the app.
 
 For a chat that is open in a terminal, Pulse checks whether someone is using
 the computer. If its keyboard or mouse was touched within the last minute, your
