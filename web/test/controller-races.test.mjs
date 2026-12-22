@@ -506,10 +506,11 @@ try {
   for (const historyFirst of [false, true]) {
     const chat = await openChat({ running: true });
     const message = { role: "assistant", content: [], timestamp: 1790398070674,
-      model: "test-model", provider: "test-provider", stopReason: "aborted",
+      api: "test-api", model: "test-model", provider: "test-provider", stopReason: "aborted",
       errorMessage: "Interrupted by user", completedAt: 1790398070675 };
     const entry = { type: "message", id: "saved-stop", timestamp: "2026-09-26T04:47:50.675Z", message };
-    const persisted = () => chat.ws.text({ type: "entries", entries: [entry] });
+    const save = (line) => chat.ws.text({ type: "entries", entries: [line], from: daemon.endOffset, to: daemon.endOffset += 100 });
+    const persisted = () => save(entry);
     if (historyFirst) persisted();
     chat.ws.text({ type: "event", event: { type: "message_start", message } });
     chat.ws.text({ type: "event", event: { type: "message_end", message } });
@@ -522,7 +523,7 @@ try {
     check("explicit interrupted status reaches the renderer", outcomes[0]?.stopReason === "aborted");
     const second = { ...message, timestamp: message.timestamp + 1000 };
     chat.ws.text({ type: "event", event: { type: "message_end", message: second } });
-    chat.ws.text({ type: "entries", entries: [{ ...entry, id: "second-stop", message: second }] });
+    save({ ...entry, id: "second-stop", message: second });
     await sleep(20);
     check("a separate interruption remains a separate outcome",
       chat.state().messages.filter(m => m.errorMessage).map(m=>m.id).join(",") === "saved-stop,second-stop");
@@ -936,8 +937,9 @@ try {
       : query.has("after") ? { entries: chain(300, 400), endOffset: 500, more: false } : { entries: chain(350, 400), endOffset: 500 };
     chat.ws.text({ ...bundle(chat.path, false), history: { entries: chain(350, 400), endOffset: 500, nextBefore: 400 } });
     await sleep(40);
-    check("a reconnect that could not be merged does not claim the gap was read", chat.state().endOffset === 100 && !!chat.state().error,
-      JSON.stringify([chat.state().endOffset, chat.state().error]));
+    check("a gap that could not be read leaves the newest page alone, with the rest still to be read",
+      newest(chat) === "caught up 399" && chat.state().historyCursor === 400 && !!chat.state().error,
+      JSON.stringify([newest(chat), chat.state().historyCursor, chat.state().error]));
     failing = false;
     await chat.controller.reloadHistory();
     await sleep(40);

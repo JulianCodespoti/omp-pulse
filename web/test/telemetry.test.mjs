@@ -10,7 +10,8 @@ import * as telemetry from ${at("web/src/platform/telemetry.ts")};
 import * as recorder from ${at("web/src/platform/telemetry-recorder.ts")};
 import { createOmpStore } from ${at("web/src/runtime/omp-store.ts")};
 import { showToast } from ${at("web/src/app/Notices.tsx")};
-Object.assign(window, { telemetry, recorder, createOmpStore, showToast });
+import { tellChat } from ${at("web/test/support/transcript.mjs")};
+Object.assign(window, { telemetry, recorder, createOmpStore, showToast, tellChat });
 `);
 
 /** A page with its uploads answered by `answer(body)`: a status, or an object for a 200. */
@@ -162,8 +163,9 @@ test("what the open chat does is recorded, and never what it says", async (t) =>
   await p.settle();
   store.getState().beginSession("/s/2026_chat-1.jsonl");
   store.getState().setConnection("reconnecting");
-  store.getState().setStreamingMessage(message("live", "assistant", "velvet otter"));
-  store.getState().setStreamingMessage(null);
+  const chat = p.w.tellChat(store);
+  chat.write(message("live", "assistant", "velvet otter"));
+  chat.finish();
   const rows = [...p.bufferedRows()];
   assert.ok(rows.some((row) => row.k === "chat" && row.connection === "reconnecting"));
   assert.equal(rows.find((row) => row.k === "reply").chars, 12);

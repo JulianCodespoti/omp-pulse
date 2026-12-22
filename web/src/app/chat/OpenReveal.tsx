@@ -39,7 +39,7 @@ export function OpenReveal({
   restoring?: boolean;
   /** Number of single text rows on a settled visit. Zero for mixed content. */
   plainRows?: number;
-  /** Older pages exist on disk (`historyCursor !== null || evictedTop !== null`). */
+  /** Older pages can be read, and are, until the screen is full. */
   hasEarlier?: boolean;
   revealed: boolean;
   onReveal: (options?: { fade: boolean }) => void;

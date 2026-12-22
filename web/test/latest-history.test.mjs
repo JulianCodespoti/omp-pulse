@@ -20,6 +20,7 @@ const bundle = await rolldown({
     load: (id) => id === "\0history-fixture" ? `
       export { OmpSessionController } from ${JSON.stringify(resolve(root, "web/src/runtime/omp-session-controller.ts"))};
       export { createOmpStore } from ${JSON.stringify(resolve(root, "web/src/runtime/omp-store.ts"))};
+      export { tailOf } from ${JSON.stringify(resolve(root, "web/src/runtime/offline-cache.ts"))};
     ` : null,
   }],
   platform: "node",
@@ -28,348 +29,309 @@ const bundle = await rolldown({
 });
 await bundle.write({ file: resolve(directory, "controller.mjs"), format: "esm", codeSplitting: false });
 await bundle.close();
-const { OmpSessionController, createOmpStore } = await import(pathToFileURL(resolve(directory, "controller.mjs")).href);
+const { OmpSessionController, createOmpStore, tailOf } = await import(pathToFileURL(resolve(directory, "controller.mjs")).href);
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 const path = "/tmp/synthetic.jsonl";
-const user = (id) => ({ type: "message", id, message: { id, role: "user", content: [{ type: "text", text: id }] } });
-const metadata = { type: "title", title: "History metadata" };
-const page = (ids, nextBefore) => ({ entries: ids.map(user), nextBefore });
+const entry = (n) => ({ type: "message", id: `u${n}`, parentId: n ? `u${n - 1}` : null, message: { role: "user", content: [{ type: "text", text: `u${n}` }] } });
 const ids = (store) => store.getState().messages.map((message) => message.sourceEntryId);
+const rows = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => `u${from + i}`);
 
-function fixture({ cap = 4, atBottom = true, initial = ["u8", "u9"], cursor = 100 } = {}) {
-  const earlier = deferred();
-  const tail = deferred();
+/**
+ * A session file of the turns `u0` to `u<last>`, ten bytes a line, and a chat
+ * that holds `held`, the first and last of them. Reads are answered from the
+ * file, two lines a page, as the daemon answers them; `f.gate` holds an answer back.
+ */
+function fixture({ cap = 4, atBottom = true, held = [8, 9], last = 9 } = {}) {
   const reads = [];
   const store = createOmpStore();
   store.getState().beginSession(path);
   const controller = Object.create(OmpSessionController.prototype);
-  Object.assign(controller, {
-    activeSession: path, generation: 1, disposed: false, earlierEpoch: 0, earlierInFlight: false, earlierLimit: 50,
-    windowMessages: cap, atBottom, store,
-    fetchHistory: (_path, options) => {
-      reads.push(options);
-      return options.before === undefined ? tail.promise : earlier.promise;
+  const f = {
+    controller, store, reads, last, perPage: 2, gate: null,
+    span: (from, to) => ({ entries: Array.from({ length: to - from + 1 }, (_, i) => entry(from + i)), nextBefore: from ? from * 10 : null, endOffset: (to + 1) * 10 }),
+    /** omp appends turns, and the daemon says so. */
+    grow(turns) {
+      const from = (f.last + 1) * 10, { entries } = f.span(f.last + 1, f.last + turns);
+      f.last += turns;
+      controller.takePage(entries, { from, to: from + turns * 10, isNews: true });
     },
-    recordSuccess: () => {}, adoptSessionModelEntries: () => {}, adoptPlanEntries: () => {}, handleToolExecutionStarts: () => {},
-  });
-  controller.applyTailPage(page(initial, cursor));
-  return { controller, store, reads, earlier, tail };
-}
-
-function replies(f, pages) {
-  f.controller.fetchHistory = async (requestedPath, options) => {
-    assert.equal(requestedPath, f.controller.activeSession);
-    f.reads.push(options);
-    assert.ok(pages.has(options.before), `unexpected history cursor ${options.before}`);
-    const response = pages.get(options.before);
-    if (response instanceof Error) throw response;
-    return response;
   };
+  Object.assign(controller, {
+    activeSession: path, generation: 1, disposed: false, earlierInFlight: false, laterInFlight: false, earlierLimit: 50,
+    windowMessages: cap, atBottom, clockShift: 0, store, catchUpTimer: null,
+    fetchHistory: async (_path, options) => {
+      reads.push(options);
+      const { before, after } = options, { perPage } = f;
+      const page = after !== undefined
+        ? { ...f.span(after / 10, Math.min(f.last, after / 10 + perPage - 1)), from: after, more: after / 10 + perPage - 1 < f.last }
+        : f.span(Math.max(0, (before ?? (f.last + 1) * 10) / 10 - perPage), (before ?? (f.last + 1) * 10) / 10 - 1);
+      const gate = f.gate;
+      if (gate) await gate.promise;
+      return f.answer ? f.answer(options, page) : page;
+    },
+    recordSuccess: () => {}, adoptSessionModelEntries: () => {}, adoptPlanEntries: () => {}, handleToolExecutionStarts: () => {}, persistCurrentTail: () => {},
+  });
+  controller.takeTail(f.span(...held), true);
+  // The daemon has said the file goes on, too far to read while the reader is up here.
+  if (last > held[1]) controller.takePage([entry(last)], { from: last * 10, to: (last + 1) * 10, isNews: true });
+  if (last > held[1]) store.getState().apply({ type: "behind" });
+  return f;
 }
 
-for (const method of ["loadEarlier", "reloadEvictedTop"]) {
-  test(`${method}: an old earlier page cannot apply after a tail replacement`, async () => {
-    const f = fixture();
-    f.store.setState({ evictedBottom: 20, evictedTop: { before: 100, count: 50 } });
-    const old = f.controller[method]();
-    const latest = f.controller.jumpToLatest();
-    f.tail.resolve(page(["latest"], 700));
-    assert.equal(await latest, true);
-    const authoritative = f.store.getState();
-    f.earlier.resolve(page(["stale"], 80));
-    await old;
-    assert.deepEqual(ids(f.store), ["latest"]);
-    assert.equal(f.store.getState().historyCursor, 700);
-    assert.deepEqual(f.store.getState().historyPages, authoritative.historyPages);
-    assert.equal(f.store.getState().evictedTop, null);
-    assert.equal(f.controller.earlierInFlight, false);
-    assert.equal(f.store.getState().loadingEarlier, false);
+test("an earlier page still on its way cannot join the rows a jump to the newest replaced", async () => {
+  const f = fixture({ atBottom: false, last: 29 });
+  assert.ok(f.store.getState().evictedBottom > 0);
+  const gate = f.gate = deferred();
+  const old = f.controller.loadEarlier();
+  f.gate = null;
+  assert.equal(await f.controller.jumpToLatest(), true);
+  assert.deepEqual(ids(f.store), rows(28, 29));
+  gate.resolve();
+  await old;
+  assert.deepEqual(ids(f.store), rows(28, 29));
+  assert.equal(f.store.getState().historyCursor, 280);
+  assert.equal(f.controller.earlierInFlight, false);
+  assert.equal(f.store.getState().loadingEarlier, false);
+});
+
+test("however the file was paged, the chat holds no more than its window", async () => {
+  const f = fixture({ cap: 3, atBottom: false });
+  await f.controller.loadEarlier();
+  assert.deepEqual(ids(f.store), rows(6, 7));
+  assert.equal(f.store.getState().evictedBottom, 2);
+});
+
+test("lines the file gains before its first page is read are not the chat", () => {
+  const f = fixture();
+  f.store.getState().beginSession("/tmp/opening.jsonl");
+  assert.equal(f.controller.takePage([entry(9)], { from: 90, to: 100, isNews: true }), false);
+  assert.deepEqual(ids(f.store), []);
+  assert.equal(f.store.getState().historyCursor, null, "nothing invites the reader to page up from there");
+  f.controller.takeTail(f.span(6, 8));
+  assert.deepEqual(ids(f.store), rows(6, 8));
+  assert.equal(f.store.getState().transcript.heard, 100, "the chat knows that the file goes on");
+});
+
+test("an older page does not make the chat forget that newer rows follow", async () => {
+  const f = fixture({ atBottom: false });
+  f.store.getState().apply({ type: "behind" });
+  await f.controller.loadEarlier();
+  assert.ok(f.store.getState().evictedBottom > 0, "scrolling down goes on to them");
+  await f.controller.loadLater();
+  assert.equal(f.store.getState().evictedBottom, 0, "until the file has no more");
+});
+
+test("an older page says nothing of where a rewritten file ends now", async () => {
+  const f = fixture({ last: 9 });
+  f.store.getState().apply({ type: "adrift" });
+  await f.controller.loadEarlier();
+  // Lines after the held ones moved: these are not what follows, though the offset reads as if they were.
+  assert.equal(f.controller.takePage([entry(12)], { from: 100, to: 110, isNews: true }), false);
+  assert.deepEqual(ids(f.store), rows(6, 9));
+});
+
+for (const starts of [false, true])
+  test(`frames lost far back: a reader at the end gets the newest page${starts ? ", unless he starts to scroll while it is on its way" : ""}`, async (t) => {
+    globalThis.document = { visibilityState: "visible" };
+    t.after(() => { delete globalThis.document; });
+    const f = fixture({ cap: 60 });
+    f.controller.seedQueuedMessages = async () => {};
+    f.last = 49;
+    f.answer = (options, page) => {
+      if (options.after === undefined && starts) f.controller.atBottom = false;
+      return page;
+    };
+    await f.controller.catchUp("resync");
+    // Five pages of two lines each are read on the way.
+    assert.deepEqual(ids(f.store), starts ? rows(8, 19) : rows(48, 49));
+    assert.equal(f.store.getState().evictedBottom > 0, starts);
+    assert.equal(f.reads.length, 6, "and none of them twice");
   });
-}
+
+test("a page that starts where the chat ends, but shares no line with it, is not what follows", () => {
+  const f = fixture();
+  assert.equal(f.controller.takeTail({ entries: [entry(20), entry(21)], nextBefore: 100, endOffset: 120 }), false);
+  assert.deepEqual(ids(f.store), rows(8, 9));
+  // The file was rewritten, so the next frame's offsets are not those of the held lines either.
+  assert.equal(f.controller.takePage([entry(22)], { from: 100, to: 110, isNews: true }), false);
+  assert.deepEqual(ids(f.store), rows(8, 9));
+});
+
+test("a reader further up keeps his rows when the conversation goes on far from an earlier turn", async (t) => {
+  globalThis.document = { visibilityState: "visible" };
+  t.after(() => { delete globalThis.document; });
+  const f = fixture({ cap: 30, atBottom: false });
+  f.controller.seedQueuedMessages = async () => {};
+  const onward = (line) => line.id === "u10" ? { ...line, parentId: "u8" } : line;
+  f.answer = (_options, page) => ({ ...page, entries: page.entries.map(onward) });
+  f.last = 19;
+  f.controller.takePage([onward(entry(10))], { from: 100, to: 110, isNews: true });
+  await new Promise(setImmediate);
+  assert.deepEqual(ids(f.store), ["u8", ...rows(10, 19)], "without the turn omp left, and without a gap");
+});
+
+test("an empty failure heard after the next message was saved does not come back under it", () => {
+  const f = fixture(), at = Date.now(), next = entry(10);
+  next.message.timestamp = at;
+  f.controller.takePage([next], { from: 100, to: 110, isNews: true });
+  const fail = (startedAt) => f.store.getState().apply({
+    type: "reply-end", reply: { id: `live:${startedAt}`, role: "assistant", text: "", parts: [], errorMessage: "context overflow", stopReason: "error", startedAt },
+  });
+  fail(at - 1000);
+  assert.deepEqual(ids(f.store), rows(8, 10));
+  fail(at + 1000);
+  assert.equal(f.store.getState().messages.at(-1).errorMessage, "context overflow", "one that began after it is what came of it");
+});
+
+test("a jump whose page comes after the newest rows were read another way takes none of them away", async () => {
+  const f = fixture({ cap: 10, atBottom: false, last: 29 });
+  const gate = f.gate = deferred();
+  const slow = f.controller.jumpToLatest();
+  f.gate = null;
+  assert.equal(await f.controller.jumpToLatest(), true);
+  f.grow(1);
+  assert.deepEqual(ids(f.store), rows(28, 30));
+  gate.resolve();
+  assert.equal(await slow, false, "nothing is missing: the reader is just taken to the end");
+  assert.deepEqual(ids(f.store), rows(28, 30));
+});
 
 test("a cancelled latest visit cannot replace the visible history", async () => {
-  const f = fixture();
-  f.store.setState({ evictedBottom: 20 });
+  const f = fixture({ atBottom: false, last: 29 });
   const original = f.store.getState();
   let current = true;
+  const gate = f.gate = deferred();
   const latest = f.controller.jumpToLatest(() => current);
   current = false;
-  f.tail.resolve(page(["cancelled"], 700));
+  gate.resolve();
   assert.equal(await latest, false);
   assert.equal(f.store.getState(), original);
 });
 
 test("a changed session rejects the old tail", async () => {
-  const f = fixture();
-  f.store.setState({ evictedBottom: 20 });
+  const f = fixture({ atBottom: false, last: 29 });
+  const gate = f.gate = deferred();
   const latest = f.controller.jumpToLatest();
   f.controller.activeSession = "/tmp/new.jsonl";
   f.controller.generation++;
   f.store.getState().beginSession(f.controller.activeSession);
   const fresh = f.store.getState();
-  f.tail.resolve(page(["stale"], 700));
+  gate.resolve();
   assert.equal(await latest, false);
   assert.equal(f.store.getState(), fresh);
 });
 
-test("ordinary earlier pagination still applies without a latest request", async () => {
+test("scrolling up reads the page above and moves the cursor", async () => {
   const f = fixture();
-  const earlier = f.controller.loadEarlier();
-  f.earlier.resolve(page(["u6", "u7"], 80));
-  assert.equal(await earlier, true);
-  assert.deepEqual(ids(f.store), ["u6", "u7", "u8", "u9"]);
-  assert.equal(f.store.getState().historyCursor, 80);
+  assert.equal(await f.controller.loadEarlier(), true);
+  assert.deepEqual(ids(f.store), rows(6, 9));
+  assert.equal(f.store.getState().historyCursor, 60);
   assert.equal(f.controller.earlierInFlight, false);
   assert.equal(f.store.getState().loadingEarlier, false);
 });
 
-test("gap restoration crosses metadata pages and preserves exact re-eviction cursors", async () => {
-  const f = fixture({ atBottom: false, initial: ["u3"], cursor: 60 });
-  f.store.setState({ evictedTop: { before: 100, count: 2 } });
-  replies(f, new Map([
-    [100, { entries: [user("u2"), metadata], nextBefore: 80 }],
-    [80, { entries: [metadata], nextBefore: 70 }],
-    [70, page(["u1"], 60)],
-  ]));
-  assert.equal(await f.controller.reloadEvictedTop(), true);
-  assert.deepEqual(f.reads.map((read) => read.before), [100, 80, 70]);
-  assert.deepEqual(ids(f.store), ["u1", "u2", "u3"]);
-  assert.equal(f.store.getState().evictedTop, null);
-  assert.deepEqual(f.store.getState().historyPages, [
-    { before: 70, nextBefore: 60, firstId: "u1", lastId: "u1", count: 1 },
-    { before: 100, nextBefore: 80, firstId: "u2", lastId: "u2", count: 1 },
-    { before: null, nextBefore: 60, firstId: "u3", lastId: "u3", count: 1 },
-  ]);
-  f.store.getState().trimWindow(2, true);
-  assert.deepEqual(ids(f.store), ["u2", "u3"]);
-  assert.deepEqual(f.store.getState().evictedTop, { before: 70, count: 1 });
-  assert.equal(await f.controller.reloadEvictedTop(), true);
-  assert.deepEqual(ids(f.store), ["u1", "u2", "u3"]);
-  assert.equal(f.store.getState().evictedTop, null);
+test("a page with nothing to show still moves the cursor, so the next read goes further", async () => {
+  const f = fixture({ cap: 10 });
+  f.answer = (options, page) => options.before === 80 ? { ...page, entries: page.entries.map(({ id, parentId }) => ({ type: "custom", customType: "note", id, parentId })) } : page;
+  assert.equal(await f.controller.loadEarlier(), true);
+  assert.deepEqual(ids(f.store), rows(8, 9));
+  assert.equal(await f.controller.loadEarlier(), true);
+  assert.deepEqual(ids(f.store), ["u4", "u5", "u8", "u9"]);
 });
 
-test("partial restoration resumes after a bounded metadata/duplicate batch instead of replaying its original cursor", async () => {
-  const f = fixture({ atBottom: false, initial: ["u3"], cursor: 20 });
-  f.store.setState({ evictedTop: { before: 100, count: 2 } });
-  replies(f, new Map([
-    [100, { entries: [user("u2"), metadata], nextBefore: 80 }],
-    [80, { entries: [metadata], nextBefore: 70 }],
-    [70, page(["u2"], 60)],
-    [60, { entries: [metadata], nextBefore: 50 }],
-    [50, { entries: [metadata], nextBefore: 40 }],
-    [40, page(["u1"], 20)],
-  ]));
-  assert.equal(await f.controller.reloadEvictedTop(), true);
-  assert.equal(f.reads.length, 5);
-  assert.deepEqual(f.store.getState().evictedTop, { before: 40, count: 1 });
-  assert.deepEqual(ids(f.store), ["u2", "u3"]);
-  assert.equal(await f.controller.reloadEvictedTop(), true);
-  assert.deepEqual(f.reads.map((read) => read.before), [100, 80, 70, 60, 50, 40]);
-  assert.deepEqual(ids(f.store), ["u1", "u2", "u3"]);
-  assert.equal(f.store.getState().evictedTop, null);
-  assert.equal(f.store.getState().historyPages.reduce((count, held) => count + held.count, 0), 3);
-});
-
-test("a metadata-only batch is bounded and persists its cursor without decrementing missing rows", async () => {
-  const f = fixture({ atBottom: false });
-  f.store.setState({ evictedTop: { before: 100, count: 2 } });
-  f.controller.fetchHistory = async (_path, options) => {
-    f.reads.push(options);
-    return { entries: [metadata], nextBefore: options.before - 10 };
-  };
-  assert.equal(await f.controller.reloadEvictedTop(), false);
-  assert.equal(f.reads.length, 5);
-  assert.deepEqual(f.store.getState().evictedTop, { before: 50, count: 2 });
-  assert.deepEqual(ids(f.store), ["u8", "u9"]);
-  assert.equal(await f.controller.reloadEvictedTop(), false);
-  assert.equal(f.reads[5].before, 50);
-  assert.deepEqual(f.store.getState().evictedTop, { before: 0, count: 2 });
-});
-
-for (const response of [
-  { entries: [], nextBefore: 80 },
-  { entries: [metadata], nextBefore: 100 },
-  { entries: [metadata], nextBefore: 110 },
-  { entries: [metadata], nextBefore: null },
-]) {
-  test(`empty/stalled gap reads keep the unresolved gap (${JSON.stringify(response)})`, async () => {
-    const f = fixture({ atBottom: false });
-    f.store.setState({ evictedTop: { before: 100, count: 2 } });
-    replies(f, new Map([[100, response]]));
-    assert.equal(await f.controller.reloadEvictedTop(), false);
-    assert.equal(f.reads.length, 1);
-    assert.deepEqual(f.store.getState().evictedTop, { before: 100, count: 2 });
-    assert.deepEqual(ids(f.store), ["u8", "u9"]);
-  });
-}
-
-test("a failure after partial gap restoration preserves resumable progress", async () => {
-  const f = fixture({ atBottom: false, initial: ["u3"], cursor: 60 });
-  f.store.setState({ evictedTop: { before: 100, count: 2 } });
-  replies(f, new Map([[100, page(["u2"], 80)], [80, new Error("offline")]]));
-  assert.equal(await f.controller.reloadEvictedTop(), false);
-  assert.deepEqual(f.store.getState().evictedTop, { before: 80, count: 1 });
-  assert.deepEqual(ids(f.store), ["u2", "u3"]);
+test("a read that fails says so and leaves the place to try again from", async () => {
+  const f = fixture();
+  f.answer = () => { throw new Error("offline"); };
+  assert.equal(await f.controller.loadEarlier(), false);
   assert.equal(f.store.getState().error, "offline");
   assert.equal(f.store.getState().loadingEarlier, false);
-  replies(f, new Map([[80, page(["u1"], 60)]]));
-  assert.equal(await f.controller.reloadEvictedTop(), true);
-  assert.equal(f.store.getState().evictedTop, null);
-  assert.deepEqual(ids(f.store), ["u1", "u2", "u3"]);
-});
-
-test("a session switch during partial restoration cannot apply the next page or clear new loading state", async () => {
-  const f = fixture({ atBottom: false, initial: ["u3"], cursor: 20 });
-  const requested = deferred();
-  const second = deferred();
-  f.store.setState({ evictedTop: { before: 100, count: 2 } });
-  f.controller.fetchHistory = async (_path, options) => {
-    f.reads.push(options);
-    if (options.before === 100) return page(["u2"], 80);
-    assert.equal(options.before, 80);
-    requested.resolve();
-    return second.promise;
-  };
-  const pending = f.controller.reloadEvictedTop();
-  await requested.promise;
-  assert.deepEqual(f.store.getState().evictedTop, { before: 80, count: 1 });
-  f.controller.activeSession = "/tmp/new.jsonl";
-  f.controller.generation++;
-  f.controller.earlierInFlight = true;
-  f.store.getState().beginSession(f.controller.activeSession);
-  f.controller.applyTailPage(page(["fresh"], 900));
-  f.store.getState().setLoadingEarlier(true);
-  const fresh = f.store.getState();
-  second.resolve(page(["u1"], 20));
-  // Superseded is not a failure (LoadEarlier would show its retry pill).
-  assert.equal(await pending, true);
-  assert.equal(f.store.getState(), fresh);
-  assert.equal(f.controller.earlierInFlight, true);
-  assert.deepEqual(ids(f.store), ["fresh"]);
+  f.answer = null;
+  assert.equal(await f.controller.loadEarlier(), true);
+  assert.deepEqual(ids(f.store), rows(6, 9));
 });
 
 test("a reveal beyond the cap retains its target through paint, live growth and viewport reports", async () => {
   const f = fixture();
-  replies(f, new Map([
-    [100, page(["u6", "u7"], 80)],
-    [80, page(["u4", "u5"], 60)],
-    [60, page(["u2", "u3"], 40)],
-    [40, page(["u0", "u1"], null)],
-  ]));
   const current = () => true;
   assert.equal(await f.controller.revealEntry("u4", current), "revealed");
-  assert.deepEqual(f.reads.map((read) => read.before), [100, 80]);
-  assert.deepEqual(ids(f.store), ["u4", "u5", "u6", "u7"]);
+  assert.deepEqual(f.reads.map((read) => read.before), [80, 60]);
+  assert.deepEqual(ids(f.store), rows(4, 7));
   assert.equal(f.controller.atBottom, true, "reveal does not change the reported viewport edge");
   assert.equal(f.store.getState().evictedBottom, 2);
-  assert.deepEqual(f.store.getState().historyPages, [
-    { before: 80, nextBefore: 60, firstId: "u4", lastId: "u5", count: 2 },
-    { before: 100, nextBefore: 80, firstId: "u6", lastId: "u7", count: 2 },
-  ]);
   assert.equal(await f.controller.loadEarlier(), true);
   assert.equal(f.reads.length, 2, "auto-prefetch must not push the target out before landing");
   f.controller.setAtBottom(false);
   f.controller.setAtBottom(true);
-  for (let i = 10; i < 30; i++) {
-    f.controller.mergeHistory([user(`u${i}`)]);
-    assert.equal(f.store.getState().messages.length, 4);
-    assert.ok(ids(f.store).includes("u4"));
+  for (let i = 0; i < 20; i++) {
+    f.grow(1);
+    assert.deepEqual(ids(f.store), rows(4, 7));
   }
   assert.equal(f.reads.length, 2, "pre-landing edge reports must not trigger a tail replacement");
   f.controller.setAtBottom(false);
   f.controller.releaseRevealedEntry("u4", current);
   assert.equal(f.controller.revealWindow, null);
-  assert.equal(f.controller.atBottom, false);
-  f.controller.mergeHistory([user("u30")]);
-  assert.deepEqual(ids(f.store), ["u4", "u5", "u6", "u7"]);
+  f.grow(1);
+  assert.deepEqual(ids(f.store), rows(4, 7), "a new turn cannot join a window that stops short of it");
+  assert.equal(f.store.getState().evictedBottom, 23);
 });
 
-test("reveal caps backward request size and releases its temporary live-edge policy", async () => {
-  const f = fixture();
-  replies(f, new Map([[100, page(["u4", "u5", "u6", "u7"], 80)]]));
+test("a reveal asks for as much as the window can hold, in one read", async () => {
+  const f = fixture({ held: [28, 29], last: 29 });
+  f.perPage = 4;
   const current = () => true;
-  assert.equal(await f.controller.revealEntry("u7", current), "revealed");
+  assert.equal(await f.controller.revealEntry("u27", current), "revealed");
   assert.equal(f.reads[0].limit, 4);
-  assert.deepEqual(ids(f.store), ["u4", "u5", "u6", "u7"]);
-  f.controller.releaseRevealedEntry("u7", current);
-  assert.equal(f.controller.atBottom, true);
-  f.controller.mergeHistory([user("u10"), user("u11")]);
-  assert.equal(f.store.getState().messages.length, 4);
-  // u8 and u9 are not held: u10 and u11 cannot join the window past that hole.
-  // They are counted for the jump pill and read back by cursor in order.
-  assert.deepEqual(ids(f.store), ["u4", "u5", "u6", "u7"]);
-  assert.equal(f.store.getState().evictedBottom, 4);
-});
-
-test("reveal checks restored gaps after each page before a later batch could evict its target", async () => {
-  const f = fixture({ initial: ["u8", "u9"], cursor: 20 });
-  f.store.setState({ evictedTop: { before: 100, count: 8 } });
-  replies(f, new Map([
-    [100, { entries: [metadata], nextBefore: 90 }],
-    [90, page(["u6", "u7"], 80)],
-    [80, page(["u4", "u5"], 60)],
-  ]));
-  const current = () => true;
-  assert.equal(await f.controller.revealEntry("u6", current), "revealed");
-  assert.deepEqual(f.reads.map((read) => read.before), [100, 90]);
-  assert.deepEqual(f.store.getState().evictedTop, { before: 80, count: 6 });
-  assert.deepEqual(ids(f.store), ["u6", "u7", "u8", "u9"]);
-  // Held, not failed: true, as loadEarlier answers, so no retry pill appears.
-  assert.equal(await f.controller.reloadEvictedTop(), true);
-  assert.equal(f.reads.length, 2, "a gap prefetch cannot replace the newly revealed span");
-  f.controller.releaseRevealedEntry("u6", current);
+  assert.deepEqual(ids(f.store), rows(24, 27));
+  f.controller.releaseRevealedEntry("u27", current);
 });
 
 test("overlapping reveals share in-flight history and only the latest may retain ownership", async () => {
   const f = fixture();
   const oldCurrent = () => true;
   const newCurrent = () => true;
+  const gate = f.gate = deferred();
   const first = f.controller.revealEntry("u4", oldCurrent);
   const second = f.controller.revealEntry("u4", newCurrent);
-  const subsequent = new Map([[80, page(["u4", "u5"], 60)]]);
-  replies(f, subsequent);
-  f.earlier.resolve(page(["u6", "u7"], 80));
+  f.gate = null;
+  gate.resolve();
   assert.equal(await first, "unreachable");
   assert.equal(await second, "revealed");
-  assert.deepEqual(f.reads.map((read) => read.before), [100, 80]);
+  assert.deepEqual(f.reads.map((read) => read.before), [80, 60]);
   f.controller.releaseRevealedEntry("u4", oldCurrent);
-  f.controller.mergeHistory([user("live")]);
+  f.grow(1);
   assert.ok(ids(f.store).includes("u4"), "a stale same-entry release cannot release the newer landing");
-  assert.equal(f.store.getState().messages.length, 4);
   f.controller.releaseRevealedEntry("u4", newCurrent);
   assert.equal(f.controller.revealWindow, null);
 });
 
-test("a tail replacement cancels the whole reveal instead of continuing from its new cursor", async () => {
-  const f = fixture();
+test("a jump to the newest rows cancels the whole reveal instead of continuing from its new cursor", async () => {
+  const f = fixture({ atBottom: false, last: 29 });
+  const gate = f.gate = deferred();
   const reveal = f.controller.revealEntry("u4");
-  f.store.setState({ evictedBottom: 2 });
-  const latest = f.controller.jumpToLatest();
-  f.tail.resolve(page(["new-tail"], 700));
-  assert.equal(await latest, true);
-  f.earlier.resolve(page(["u4", "u5"], 60));
+  await new Promise((r) => setTimeout(r, 0));
+  f.gate = null;
+  assert.equal(await f.controller.jumpToLatest(), true);
+  gate.resolve();
   assert.equal(await reveal, "unreachable");
-  assert.deepEqual(ids(f.store), ["new-tail"]);
-  assert.equal(f.store.getState().historyCursor, 700);
-  assert.equal(f.reads.length, 2);
+  assert.deepEqual(ids(f.store), rows(28, 29));
   assert.equal(f.controller.revealWindow, null);
 });
 
-for (const method of ["loadEarlier", "reloadEvictedTop", "revealEntry"]) {
+for (const method of ["loadEarlier", "loadLater", "revealEntry"]) {
   test(`${method}: a switched-away-and-back generation cannot alter the new session`, async () => {
-    const f = fixture();
-    if (method === "reloadEvictedTop") f.store.setState({ evictedTop: { before: 100, count: 2 } });
-    const pending = method === "revealEntry" ? f.controller.revealEntry("u4") : f.controller[method]();
+    const f = fixture({ atBottom: false, last: 29 });
+    const gate = f.gate = deferred();
+    const pending = f.controller[method]("u4");
     f.controller.generation += 2;
-    f.controller.earlierInFlight = false;
+    f.controller.earlierInFlight = f.controller.laterInFlight = false;
     f.store.getState().beginSession(path);
-    f.controller.applyTailPage(page(["fresh"], 900));
+    f.controller.takeTail(f.span(20, 21), true);
     f.store.getState().setLoadingEarlier(true);
     const fresh = f.store.getState();
-    f.earlier.resolve(page(["u4", "u5"], 60));
+    gate.resolve();
     const result = await pending;
     if (method === "revealEntry") assert.equal(result, "unreachable");
-    assert.equal(f.store.getState(), fresh, "including loading/error/gap state, not just message rows");
+    assert.equal(f.store.getState(), fresh, "including loading and error state, not just message rows");
     assert.equal(f.controller.earlierInFlight, false);
   });
 }
@@ -377,10 +339,10 @@ for (const method of ["loadEarlier", "reloadEvictedTop", "revealEntry"]) {
 test("cancelled reveals restore viewport policy and cannot continue paging", async () => {
   const f = fixture();
   let current = true;
-  const predicate = () => current;
-  const pending = f.controller.revealEntry("u4", predicate);
+  const gate = f.gate = deferred();
+  const pending = f.controller.revealEntry("u4", () => current);
   current = false;
-  f.earlier.resolve(page(["u6", "u7"], 80));
+  gate.resolve();
   assert.equal(await pending, "unreachable");
   assert.equal(f.reads.length, 1);
   assert.equal(f.controller.revealWindow, null);
@@ -388,166 +350,143 @@ test("cancelled reveals restore viewport policy and cannot continue paging", asy
 });
 
 test("an unreachable reveal has a request bound and leaves no viewport override", async () => {
-  const f = fixture();
-  f.controller.fetchHistory = async (_path, options) => {
-    f.reads.push(options);
-    return { entries: [metadata], nextBefore: options.before - 1 };
-  };
+  const f = fixture({ held: [998, 999], last: 999 });
   assert.equal(await f.controller.revealEntry("missing"), "unreachable");
   assert.equal(f.reads.length, 20);
   assert.equal(f.controller.revealWindow, null);
   assert.equal(f.controller.atBottom, true);
-  assert.equal(f.store.getState().messages.length, 2);
 });
 
-test("scrolling back down reads the dropped bottom span by cursor and slides the window", async () => {
-  const f = fixture({ atBottom: false, initial: ["u6", "u7", "u8", "u9"], cursor: 60 });
-  replies(f, new Map([[60, page(["u2", "u3", "u4", "u5"], 40)]]));
+test("scrolling back down reads the dropped span by cursor and slides the window, and up again the same", async () => {
+  const f = fixture({ atBottom: false, held: [6, 9] });
+  f.perPage = 4;
   assert.equal(await f.controller.loadEarlier(), true);
-  assert.deepEqual(ids(f.store), ["u2", "u3", "u4", "u5"]);
+  assert.deepEqual(ids(f.store), rows(2, 5));
   assert.equal(f.store.getState().evictedBottom, 4);
   assert.equal(f.store.getState().evictedBottomAfter, 60, "reading forward resumes where the dropped page began");
 
-  // A live row cannot join a window that stops short of the live edge.
-  f.controller.mergeHistory([user("u10")]);
-  assert.deepEqual(ids(f.store), ["u2", "u3", "u4", "u5"]);
-  assert.equal(f.store.getState().evictedBottom, 5);
+  f.grow(2);
+  assert.deepEqual(ids(f.store), rows(2, 5), "a new row cannot join a window that stops short of the newest");
+  assert.equal(f.store.getState().evictedBottom, 6);
 
-  f.store.setState({ endOffset: 200 });
-  const forward = new Map([
-    [60, { entries: ["u6", "u7", "u8", "u9"].map(user), endOffset: 160 }],
-    [160, { entries: ["u10", "u11"].map(user), endOffset: 200 }],
-  ]);
-  f.controller.fetchHistory = async (_path, options) => {
-    f.reads.push(options);
-    assert.ok(forward.has(options.after), `unexpected forward cursor ${options.after}`);
-    return forward.get(options.after);
-  };
   f.reads.length = 0;
-  // LoadLater, as the reader heads down to the held end.
-  void f.controller.advanceToLive();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.deepEqual(f.reads.map((read) => read.after), [60], "reaching the held end reads on; it does not reseed from the tail");
-  assert.deepEqual(ids(f.store), ["u6", "u7", "u8", "u9"], "the far (oldest) end is shed");
-  assert.deepEqual(f.store.getState().evictedTop, { before: 60, count: 4 });
-  assert.equal(f.store.getState().evictedBottomAfter, 160);
-  assert.ok(f.store.getState().evictedBottom > 0, "the pill stays until the live edge is reached");
-
   assert.equal(await f.controller.loadLater(), true);
-  assert.deepEqual(ids(f.store), ["u10", "u11"]);
+  assert.deepEqual(f.reads.map((read) => read.after), [60], "reaching the held end reads on; it does not reseed from the tail");
+  assert.deepEqual(ids(f.store), rows(6, 9), "the far (oldest) end is shed");
+  assert.equal(f.store.getState().historyCursor, 60);
+  assert.equal(f.store.getState().evictedBottom, 2, "the pill stays until the newest row is reached");
+  assert.equal(await f.controller.loadLater(), true);
+  assert.deepEqual(ids(f.store).slice(-2), rows(10, 11));
   assert.equal(f.store.getState().evictedBottom, 0);
-  assert.equal(f.store.getState().evictedBottomAfter, null);
+
+  const oldest = Number(ids(f.store)[0].slice(1));
+  assert.equal(await f.controller.loadEarlier(), true);
+  assert.equal(ids(f.store)[0], `u${oldest - 4}`, "what was shed above comes back by scrolling up");
 });
 
 test("a bottom report never reads a dropped tail back by itself", async () => {
   // A tool-heavy window renders short enough to report "at the bottom" while
   // the reader scrolls UP; reading the tail back then shed the top LoadEarlier
-  // had just loaded. Only LoadLater (advanceToLive, heading down) reads on.
-  const f = fixture({ atBottom: false, initial: ["u6", "u7", "u8", "u9"], cursor: 60 });
-  replies(f, new Map([[60, page(["u2", "u3", "u4", "u5"], 40)]]));
+  // had just loaded. Only LoadLater, heading down, reads on.
+  const f = fixture({ atBottom: false, held: [6, 9] });
+  f.perPage = 4;
   assert.equal(await f.controller.loadEarlier(), true);
   assert.ok(f.store.getState().evictedBottom > 0);
   f.reads.length = 0;
   f.controller.setAtBottom(true);
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(f.reads.length, 0);
-  assert.deepEqual(ids(f.store), ["u2", "u3", "u4", "u5"]);
+  assert.deepEqual(ids(f.store), rows(2, 5));
 });
 
-test("a window with an unknown forward cursor still reseeds from the tail", async () => {
-  const f = fixture({ atBottom: false, initial: ["u6", "u7", "u8", "u9"], cursor: null });
-  f.store.setState({ historyCursor: 60 });
-  f.controller.fetchHistory = async (_path, options) => {
-    f.reads.push(options);
-    return options.before === 60 ? page(["u2", "u3", "u4", "u5"], 40) : page(["u9"], 70);
-  };
+for (const method of ["loadLater", "loadEarlier"]) {
+  test(`${method}: a place the file no longer has is given up for the tail`, async () => {
+    const f = fixture({ atBottom: false, last: 29 });
+    f.answer = (options, page) => options.before === undefined && options.after === undefined ? page : { entries: [], lost: true };
+    assert.equal(await f.controller[method](), true);
+    assert.deepEqual(ids(f.store), rows(28, 29));
+    assert.equal(f.store.getState().evictedBottom, 0);
+  });
+}
+
+test("the tail read on opening joins the longer window painted from the cache, and reading up goes on above it", async () => {
+  const f = fixture({ cap: 50, held: [4, 9] });
+  f.controller.takeTail(f.span(8, 9));
+  assert.deepEqual(ids(f.store), rows(4, 9), "the painted rows are not shrunk to the page and read again");
+  assert.equal(f.store.getState().historyCursor, 40);
+  f.perPage = 4;
   assert.equal(await f.controller.loadEarlier(), true);
-  assert.equal(f.store.getState().evictedBottomAfter, null);
-  assert.ok(f.store.getState().evictedBottom > 0);
-  f.reads.length = 0;
-  // LoadLater shows for any dropped tail; without a cursor it reseeds.
-  void f.controller.advanceToLive();
-  await new Promise((r) => setTimeout(r, 0));
-  assert.equal(f.reads.length, 1);
-  assert.equal(f.reads[0].after, undefined);
-  assert.equal(f.reads[0].before, undefined, "the tail page");
+  assert.deepEqual(ids(f.store), rows(0, 9));
 });
 
-test("applyTailPage preserves an already-painted expanded warm window when the authoritative tail matches its suffix", () => {
-  const f = fixture({ cap: 50, atBottom: true, initial: ["u1", "u2", "u3", "u4", "u5", "u6"], cursor: 20 });
-  // Simulate warm-painting a 6-row cached window with older cursor 20, then receiving a 2-row authoritative tail ["u5", "u6"] with cursor 80.
-  const currentMsgs = f.store.getState().messages;
-  const suffixKey = `${currentMsgs[currentMsgs.length - 1].id}:2:0`;
-  f.controller.applyTailPage(page(["u5", "u6"], 80), suffixKey, 20);
-  assert.deepEqual(
-    ids(f.store),
-    ["u1", "u2", "u3", "u4", "u5", "u6"],
-    "must keep the 6-row warm window instead of shrinking back to 2 rows and forcing LoadEarlier to cascade again",
-  );
-  assert.equal(f.store.getState().historyCursor, 20, "retains the older cursor covering the expanded warm window");
+test("what is kept for reopening is a few screens of the newest rows, from where a read began", async () => {
+  const f = fixture({ cap: 400, held: [0, 29], last: 29 });
+  for (let page = 0; page < 3; page++) f.grow(30);
+  const tail = tailOf(f.store.getState().transcript);
+  assert.deepEqual(tail.messages.map((message) => message.sourceEntryId), rows(60, 119));
+  assert.equal(tail.place.from, 600, "reading up goes on from there");
 });
 
 for (const waiting of [true, false]) {
   test(`idle history is fetched but not mounted; a scroll reuses the ${waiting ? "in-flight" : "ready"} page once`, async () => {
     const f = fixture({ cap: 10 });
+    const gate = f.gate = deferred();
     f.controller.prefetchEarlier();
     f.controller.prefetchEarlier();
     assert.equal(f.reads.length, 1);
-    const finish = () => f.earlier.resolve(page(["u7"], 50));
-    if (!waiting) { finish(); await new Promise(resolve => setImmediate(resolve)); }
+    if (!waiting) { gate.resolve(); await new Promise(resolve => setImmediate(resolve)); }
     assert.equal(f.store.getState().loadingEarlier, false);
-    assert.deepEqual(ids(f.store), ["u8", "u9"]);
-    assert.equal(f.store.getState().historyCursor, 100);
+    assert.deepEqual(ids(f.store), rows(8, 9));
+    assert.equal(f.store.getState().historyCursor, 80);
     const pending = f.controller.loadEarlier();
-    if (waiting) finish();
+    if (waiting) gate.resolve();
     assert.equal(await pending, true);
     assert.equal(f.reads.length, 1);
-    assert.deepEqual(ids(f.store), ["u7", "u8", "u9"]);
-    assert.equal(f.store.getState().historyCursor, 50);
+    assert.deepEqual(ids(f.store), rows(6, 9));
+    assert.equal(f.store.getState().historyCursor, 60);
   });
 }
 
-for (const change of ["cursor", "visit", "tail", "failure"]) {
+for (const change of ["visit", "failure"]) {
   test(`an idle history page is discarded on ${change} change`, async () => {
     const f = fixture({ cap: 10 });
-    replies(f, new Map([[100, change === "failure" ? new Error("offline") : page(["stale"], 80)]]));
+    f.answer = (_options, page) => { if (change === "failure") throw new Error("offline"); return { ...page, entries: [entry(7)] }; };
     f.controller.prefetchEarlier();
     await new Promise(resolve => setImmediate(resolve));
-    if (change === "cursor") f.store.getState().setHistoryCursor(99);
+    f.answer = null;
     if (change === "visit") f.controller.generation++;
-    if (change === "tail") f.controller.applyTailPage(page(["u8", "u9"], 100));
-    const cursor = f.store.getState().historyCursor;
-    replies(f, new Map([[cursor, page(["new"], 75)]]));
     assert.equal(await f.controller.loadEarlier(), true);
     assert.equal(f.reads.length, 2);
-    assert.deepEqual(ids(f.store), ["new", "u8", "u9"]);
+    assert.deepEqual(ids(f.store), rows(6, 9));
   });
 }
 
-test("a scroll cannot apply an in-flight speculative page after the history boundary moves", async () => {
-  const f = fixture({ cap: 10 });
+test("a scroll cannot apply an in-flight speculative page after the window moved", async () => {
+  const f = fixture({ cap: 10, atBottom: false, last: 29 });
+  const gate = f.gate = deferred();
   f.controller.prefetchEarlier();
   const loading = f.controller.loadEarlier();
-  f.store.getState().setHistoryCursor(200);
-  f.earlier.resolve(page(["stale"], 50));
+  f.gate = null;
+  await f.controller.jumpToLatest();
+  gate.resolve();
   await loading;
-  assert.deepEqual(ids(f.store), ["u8", "u9"]);
-  assert.equal(f.store.getState().historyCursor, 200);
+  assert.deepEqual(ids(f.store), rows(28, 29));
+  assert.equal(f.store.getState().historyCursor, 280);
   assert.equal(f.store.getState().loadingEarlier, false);
 });
 
 test('Timeline Edit reads one exact off-branch prompt with photos, not a truncated preview or the loaded tail', async () => {
   const f = fixture();
-  const entry = user('u2');
-  entry.message.content.push({type:'image', mimeType:'image/png', data:'blob:sha256:aaaaaaaa'});
-  replies(f, new Map([[321, { entries: [entry] }]]));
+  const prompt = entry(2);
+  prompt.message.content.push({type:'image', mimeType:'image/png', data:'blob:sha256:aaaaaaaa'});
+  f.answer = () => ({ entries: [prompt] });
   const result = await f.controller.readEditablePrompt(path, 'u2', 321);
   assert.equal(result.sourceEntryId, 'u2');
   assert.equal(result.text, 'u2');
   assert.equal(result.parts[1].src, 'blob:sha256:aaaaaaaa');
   assert.deepEqual(f.reads, [{ before: 321, limit: 1 }]);
-  assert.deepEqual(ids(f.store), ['u8', 'u9']);
-  assert.equal(f.store.getState().historyCursor, 100);
+  assert.deepEqual(ids(f.store), rows(8, 9));
+  assert.equal(f.store.getState().historyCursor, 80);
 });
 
 test('a stale cursor or another visit can never select a different prompt for editing', async () => {
@@ -555,11 +494,13 @@ test('a stale cursor or another visit can never select a different prompt for ed
   assert.equal((await f.controller.readEditablePrompt(path, 'u9', null)).sourceEntryId, 'u9');
   assert.equal(await f.controller.readEditablePrompt(path, 'u3', null), null);
   assert.equal(f.reads.length, 0);
-  const read = f.controller.readEditablePrompt(path, 'u2', 123);
+  const gate = f.gate = deferred();
+  const read = f.controller.readEditablePrompt(path, 'u2', 30);
   f.controller.generation++;
-  f.earlier.resolve(page(['u2'], null));
+  gate.resolve();
   assert.equal(await read, null);
-  replies(f, new Map([[321, page(['u1'], null)]]));
-  assert.equal(await f.controller.readEditablePrompt(path, 'u2', 321), null);
-  assert.equal(await f.controller.readEditablePrompt('another', 'u9', 321), null);
+  f.gate = null;
+  f.answer = () => ({ entries: [entry(1)] });
+  assert.equal(await f.controller.readEditablePrompt(path, 'u2', 30), null);
+  assert.equal(await f.controller.readEditablePrompt('another', 'u9', 30), null);
 });

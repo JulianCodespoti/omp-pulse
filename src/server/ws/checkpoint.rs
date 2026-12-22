@@ -40,6 +40,11 @@ impl Snapshot {
         {
             return None;
         }
+        Some(self.replay(lean))
+    }
+
+    /// The cut as a client is sent it. Only while it is the newest there is, or after `wire`'s checks.
+    pub(super) fn replay(&self, lean: bool) -> Value {
         // Sanitise once on attach, outside the hub lock. Keep the original
         // block indexes: a text delta following a thought addresses its part.
         let mut tools: Vec<_> = self
@@ -69,7 +74,7 @@ impl Snapshot {
                 }
             }
         }
-        Some(live)
+        live
     }
 
     // Keep the last clipped progress, never an execution log. The saved call

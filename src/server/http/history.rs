@@ -239,12 +239,19 @@ pub(super) async fn history(
             Ok(n) => n,
             Err(_) => return err_status(StatusCode::BAD_REQUEST, "invalid after"),
         };
-        let Some((fr, configuration)) = off_runtime(move || {
+        let Some((read, configuration)) = off_runtime(move || {
             let configuration = index::session_configuration(&path.to_string_lossy());
-            (
-                jsonl::read_forward(&path, after, HISTORY_FORWARD_LIMIT),
-                configuration,
-            )
+            let from = match q.id.as_deref() {
+                Some(id) => jsonl::resolve_offset(&path, after, id, jsonl::LineEdge::End),
+                None => Some(after),
+            };
+            let read = from.map(|from| {
+                (
+                    from,
+                    jsonl::read_forward(&path, from, HISTORY_FORWARD_LIMIT),
+                )
+            });
+            (read, configuration)
         })
         .await
         else {
@@ -253,8 +260,13 @@ pub(super) async fn history(
         // Said outright, because a phone that took a full page for the whole
         // gap showed the chat as finished at its two-hundredth missed entry
         // and stayed there until something new was written.
-        let more = fr.entries.len() >= HISTORY_FORWARD_LIMIT;
-        let mut page = json!({ "entries": fr.entries, "endOffset": fr.end_offset, "more": more });
+        let mut page = match read {
+            Some((from, fr)) => json!({
+                "more": fr.entries.len() >= HISTORY_FORWARD_LIMIT,
+                "entries": fr.entries, "from": from, "endOffset": fr.end_offset,
+            }),
+            None => json!({ "entries": [], "endOffset": after, "lost": true }),
+        };
         page["sessionModelPending"] = json!(configuration.is_none());
         if let Some(configuration) = configuration {
             page["sessionModel"] = json!(configuration);
@@ -278,19 +290,29 @@ pub(super) async fn history(
     let limit = backward_limit(q.limit.as_deref());
     // `endOffset` comes from the read itself, never a later stat: see
     // `BackwardRead::end_offset`.
-    let Some((br, configuration)) = off_runtime(move || {
+    let Some((read, configuration)) = off_runtime(move || {
         let configuration = index::session_configuration(&path.to_string_lossy());
-        (jsonl::read_backward(&path, before, limit), configuration)
+        let to = match (before, q.id.as_deref()) {
+            (Some(before), Some(id)) => {
+                jsonl::resolve_offset(&path, before, id, jsonl::LineEdge::Start).map(Some)
+            }
+            _ => Some(before),
+        };
+        let read = to.map(|before| jsonl::read_backward(&path, before, limit));
+        (read, configuration)
     })
     .await
     else {
         return err_status(StatusCode::INTERNAL_SERVER_ERROR, "history read failed");
     };
-    let mut page = json!({
-        "entries": br.entries,
-        "nextBefore": br.next_before,
-        "endOffset": br.end_offset,
-    });
+    let mut page = match read {
+        Some(br) => json!({
+            "entries": br.entries,
+            "nextBefore": br.next_before,
+            "endOffset": br.end_offset,
+        }),
+        None => json!({ "entries": [], "nextBefore": before, "lost": true }),
+    };
     page["sessionModelPending"] = json!(configuration.is_none());
     if let Some(configuration) = configuration {
         page["sessionModel"] = json!(configuration);

@@ -12,6 +12,7 @@ import {ChatScreen} from ${JSON.stringify(resolve(root, 'web/src/app/ChatScreen.
 import {GlobalPalette} from ${JSON.stringify(resolve(root, 'web/src/app/commands/GlobalPalette.tsx'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {DaemonApi} from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
+import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
 import {Notices} from ${JSON.stringify(resolve(root, 'web/src/app/Notices.tsx'))};
 import {classifyCommand} from ${JSON.stringify(resolve(root, 'web/src/app/commands/command-registry.ts'))};
@@ -53,7 +54,7 @@ const render=()=>r.render(h('div',null,h(ChatScreen,{controller,onBack(){},takeS
 window.fixture={act,store,forks,points,branches,navigations,discoveries,commands,bash,compacts,state,laptopOpens,mount(subcommand){
  if(subcommand)startedCommand={command:classifyCommand({name:'session',source:'builtin',subcommands:[{name:subcommand}]}),subcommand};
  r=createRoot(document.getElementById('root'));render();return r},
-ingest(entries){sink??=new OmpSessionController(store,'synthetic-token','http://synthetic.invalid');sink.runningAgentCount.stop();sink.stopOfflineTicker();sink.activeSession=store.getState().sessionPath;sink.mergeHistory(entries)},
+ingest(entries){sink??=new OmpSessionController(store,'synthetic-token','http://synthetic.invalid');sink.runningAgentCount.stop();sink.stopOfflineTicker();sink.activeSession=store.getState().sessionPath;sink.handleFrame(tellChat(store).grown(entries),sink.generation,sink.activeSession)},
 native(event){sink??=new OmpSessionController(store,'synthetic-token','http://synthetic.invalid');sink.runningAgentCount.stop();sink.stopOfflineTicker();sink.activeSession=store.getState().sessionPath;sink.handleFrame({type:'event',event},sink.generation,store.getState().sessionPath)},
 dispose(){sink?.dispose()},
 visit(path){store.setState({sessionPath:path});render()}};

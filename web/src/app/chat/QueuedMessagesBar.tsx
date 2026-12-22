@@ -157,7 +157,7 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
     removeLabel: "Remove queued message",
   });
 
-  const dropEcho = (commandId: string) => store.getState().dropOptimisticEcho(commandId);
+  const dropEcho = (commandId: string) => store.getState().apply({ type: "withdrawn", id: `local:${commandId}` });
   // Every outbox removal (Discard after its undo window, the unconfirmed
   // sheet) drops the entry and its echo together and says so when the send
   // had moved on and was kept.
@@ -169,7 +169,7 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
     // A reserved saved row resumes the same transfer after reload/ack loss.
     // Uncertain and dispatching sends never gain edit authority.
     const settled = entry.state !== "dispatching" && entry.state !== "accepted"
-      && entry.state !== "received" && entry.state !== "running";
+      && entry.state !== "received" && entry.state !== "running" && entry.state !== "completed";
     return {
       edit: entry.state === "saved" ? () => act(key, async () => {
         const restored = await actions.edit(async (withdrawn, namespace, recoveryId) => {
@@ -269,7 +269,7 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
                       : phase === "retrying" ? "Trying again…"
                       : phase === "stalled" ? "Not sent"
                       : row.entry.state === "saved" ? "Saved on device"
-                      : row.entry.state === "running" ? "Delivered"
+                      : row.entry.state === "running" || row.entry.state === "completed" ? "Delivered"
                       : row.entry.state === "accepted" || row.entry.state === "received"
                         ? heldForAgent(row.entry) ? "Waiting for a free agent" : "Queued"
                         : "Sending…"}

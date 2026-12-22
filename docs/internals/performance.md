@@ -277,15 +277,11 @@ tool run grew the reply below them sent neither, so the gap reached 900 px and t
 button never appeared until they scrolled again. It now also watches the content's
 size.
 
-**A follow-up sent while a reply streams goes after that reply.** omp delivers it
-after the reply it interrupted and writes it there (a reload shows prompt, reply,
-follow-up), but its optimistic echo is appended at send time, so the commit used
-to push the reply after the echo and the live view read follow-up first until the
-chat was reopened. The store records which local echoes exist when a reply starts
-(`streamEchoBaseline`, a set of ids, so no clock is compared), the chat holds back
-any echo that is not in it while the reply is live (a failed send stays visible,
-its Retry is on the echo), and `commitStreamingMessage` inserts the reply before
-those echoes (`midStreamEchoIndex`).
+**A follow-up sent while a reply streams goes after that reply.** omp delivers it after
+the reply it interrupted and writes it there. The phone drew it at the moment of sending, so
+the live view read follow-up first until the chat was reopened. It now waits in the queue
+bar until omp takes it, and stands under that reply from then on (see
+[web-client.md](web-client.md#one-ordered-record-per-conversation)).
 
 ### Corrections found only by running it
 

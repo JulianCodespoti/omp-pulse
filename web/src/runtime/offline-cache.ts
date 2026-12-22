@@ -1,17 +1,20 @@
 import { getPerformance } from "../platform/performance";
 import { withoutLocalSendOwner } from "../domain/local-send-provenance";
-import { withoutResponseItem } from "../domain/response-item-provenance";
-import { isActivityOnlyCustomMessageType, type UiContextBoundary, type UiMessage, type UiPart } from "../domain/messages";
+import type { UiContextBoundary, UiMessage, UiPart, UiToolResult } from "../domain/messages";
 import { withoutRawAssistantText } from "../domain/message-provenance";
 import { isJsonObject } from "../domain/protocol";
 import type { OmpProjectSummary, OmpSessionSummary } from "../domain/protocol";
 import { offlineQueueNamespaceForCredential } from "./offline-queue";
+import type { TranscriptLine, TranscriptPage, TranscriptRecord } from "./transcript-record";
 
 const DB_NAME = "omp-pulse-offline";
 const STORE_NAME = "history";
 const SESSION_STORE_NAME = "sessions";
 const DB_VERSION = 3;
+/** Rows a saved tail holds at least, when the chat has them: a few screens to paint at once on reopening. */
 const MAX_TAIL = 50;
+/** A tail starts where a page did, so it can hold more; past this many rows it starts at the next page. */
+const MAX_TAIL_ROWS = 200;
 /** Tails kept in memory for a synchronous paint on reopening; what is kept on disk follows Settings → Performance. */
 const MAX_SESSIONS = 8;
 const MAX_SESSION_LIST_ROWS = 200;
@@ -23,16 +26,25 @@ const SESSION_LIST_REWRITE_MS = 60 * 1000;
 // fallback timer by its delay.
 const TAIL_WRITE_INTERVAL_MS = 2000;
 
+/**
+ * Where a tail's messages sit in the session file. With it the page read on
+ * reopening joins the painted rows; without it the page could only replace
+ * them, and the chat reloaded under a reader who had already started.
+ */
+export interface TailPlace {
+  from: number | null;
+  to: number;
+  /** Every line of the run in file order; `draws` is the index of its message. */
+  lines: readonly (Omit<TranscriptLine, "row"> & { draws?: number })[];
+}
 export interface CachedTail {
   messages: UiMessage[];
   savedAt: number;
   stale: boolean;
   /** Native-clock context reset; omitted on older cache records, null when cleared. */
   contextBoundary?: UiContextBoundary | null;
-  /** Backward byte cursor covering the oldest cached message when known. */
-  historyCursor?: number | null;
-  /** Serialized `BranchFrontier` matching `historyCursor` so backward paging continues the parent chain cleanly. */
-  branchFrontier?: readonly string[] | "unlinked" | null;
+  /** Omitted on records saved before tails kept one. */
+  place?: TailPlace;
 }
 interface StoredRecord {
   key: string;
@@ -40,8 +52,7 @@ interface StoredRecord {
   sessionPath: string;
   messages: UiMessage[];
   contextBoundary?: UiContextBoundary | null;
-  historyCursor?: number | null;
-  branchFrontier?: readonly string[] | "unlinked" | null;
+  place?: TailPlace;
   savedAt: number;
   bytes: number;
 }
@@ -260,9 +271,33 @@ async function putSessionListRecord(record: StoredSessionList): Promise<void> {
     }
   });
 }
+/** The newest part of the record, or null while its window stops short of the newest rows. */
+export function tailOf(held: TranscriptRecord): { messages: UiMessage[]; place: TailPlace } | null {
+  if (held.below > 0 || held.behind || held.saved.length === 0) return null;
+  let start = 0, rows = 0;
+  for (let i = held.lines.length - 1; i >= 0 && rows <= MAX_TAIL_ROWS; i--) {
+    const { at, row, id } = held.lines[i]!;
+    if (row && !held.abandoned.has(id ?? "")) rows++;
+    if (at === undefined && i > 0) continue;
+    start = i;
+    if (rows >= MAX_TAIL) break;
+  }
+  const messages: UiMessage[] = [];
+  const lines = held.lines.slice(start).map(({ row, ...line }) => row ? { ...line, draws: messages.push(row) - 1 } : line);
+  return { messages, place: { from: start === 0 ? held.from : held.lines[start]!.at!, to: held.to, lines } };
+}
+
+/** A tail as the page of the session file it was saved from; null when it does not know its place. */
+export function pageOfTail({ messages, place }: CachedTail): TranscriptPage | null {
+  return place && {
+    from: place.from, to: place.to,
+    lines: place.lines.map(({ draws, ...line }) => ({ ...line, row: draws === undefined ? null : messages[draws] ?? null })),
+  } || null;
+}
+
 function reviveDates(messages: UiMessage[]): UiMessage[] {
   return messages.map((source) => {
-    const { eagerMarkdown: _eagerMarkdown, localAttachmentCount: _localAttachmentCount, ...message } = withoutLocalSendOwner(withoutResponseItem(withoutRawAssistantText(source)));
+    const { eagerMarkdown: _eagerMarkdown, localAttachmentCount: _localAttachmentCount, ...message } = withoutLocalSendOwner(withoutRawAssistantText(source));
     if (message.createdAt && typeof message.createdAt === "string") {
       const date = new Date(message.createdAt as unknown as string);
       if (!Number.isNaN(date.getTime())) return { ...message, createdAt: date };
@@ -311,13 +346,17 @@ function sanitizePart(part: UiPart): UiPart {
     ...(images && images.length > 0 ? { images } : {}),
   };
 }
+function sanitizeResult({ images, ...result }: UiToolResult): UiToolResult {
+  return {
+    ...result, output: result.output.slice(-MAX_CACHED_TOOL_TEXT),
+    ...(images ? { images: images.map((image) => image.src && !image.src.startsWith("blob:") ? { ...image, src: null } : image) } : {}),
+  };
+}
 function sanitizeMessages(messages: readonly UiMessage[]): UiMessage[] {
-  return messages
-    .slice(-MAX_TAIL)
-    .map((source) => {
-      const { eagerMarkdown: _eagerMarkdown, localAttachmentCount: _localAttachmentCount, ...message } = withoutLocalSendOwner(withoutResponseItem(withoutRawAssistantText(source)));
-      return { ...message, parts: message.parts.map(sanitizePart) };
-    });
+  return messages.map((source) => {
+    const { eagerMarkdown: _eagerMarkdown, localAttachmentCount: _localAttachmentCount, ...message } = withoutLocalSendOwner(withoutRawAssistantText(source));
+    return { ...message, parts: message.parts.map(sanitizePart) };
+  });
 }
 function byteSize(record: Omit<StoredRecord, "bytes">): number {
   try {
@@ -454,20 +493,11 @@ function sanitizeContextBoundary(value: unknown): UiContextBoundary | null | und
   return { entryId: value.entryId, at: value.at, ...(tokens !== undefined ? { tokens } : {}) };
 }
 
-function sanitizeHistoryCursor(value: unknown): number | null | undefined {
-  if (value === null) return null;
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-}
-
-function sanitizeBranchFrontier(value: unknown): readonly string[] | "unlinked" | null | undefined {
-  if (value === null || value === "unlinked") return value;
-  if (!Array.isArray(value) || value.length > 64) return undefined;
-  const out: string[] = [];
-  for (const item of value) {
-    if (typeof item !== "string" || !item || item.length > 256) return undefined;
-    out.push(item);
-  }
-  return out;
+function sanitizePlace(value: unknown, messages: number): TailPlace | undefined {
+  if (!isJsonObject(value) || !Array.isArray(value.lines) || !(value.from === null || Number.isSafeInteger(value.from)) || !Number.isSafeInteger(value.to)) return undefined;
+  const lines = value.lines as TailPlace["lines"];
+  return lines.every((line) => isJsonObject(line) && (line.draws === undefined || (Number.isSafeInteger(line.draws) && line.draws! < messages)))
+    ? { from: value.from as number | null, to: value.to as number, lines: lines.map((line) => line.result ? { ...line, result: sanitizeResult(line.result) } : line) } : undefined;
 }
 
 async function writeTail(
@@ -475,25 +505,17 @@ async function writeTail(
   messages: readonly UiMessage[],
   scope: string,
   contextBoundary?: UiContextBoundary | null,
-  historyCursor?: number | null,
-  branchFrontier?: readonly string[] | "unlinked" | null,
+  place?: TailPlace,
 ): Promise<void> {
   try {
     const now = Date.now();
-    const sanitized = sanitizeMessages(messages);
-    // Only store `historyCursor` + `branchFrontier` when `sanitizeMessages`
-    // kept the whole window (`messages.length <= MAX_TAIL`); if older rows were
-    // sliced off, neither matches `sanitized[0]`.
-    const cursor = messages.length <= MAX_TAIL ? sanitizeHistoryCursor(historyCursor) : undefined;
-    const frontier = cursor !== undefined ? sanitizeBranchFrontier(branchFrontier) : undefined;
     const partial: Omit<StoredRecord, "bytes"> = {
       key: recordKey(sessionPath, scope),
       namespace: scope,
       sessionPath,
-      messages: sanitized,
+      messages: sanitizeMessages(messages),
       ...(contextBoundary !== undefined ? { contextBoundary } : {}),
-      ...(cursor !== undefined ? { historyCursor: cursor } : {}),
-      ...(frontier !== undefined ? { branchFrontier: frontier } : {}),
+      ...(place ? { place } : {}),
       savedAt: now,
     };
     await saveRecord({ ...partial, bytes: byteSize(partial) }, now, scope);
@@ -513,8 +535,7 @@ interface PendingTail {
   sessionPath: string;
   messages: readonly UiMessage[];
   contextBoundary?: UiContextBoundary | null;
-  historyCursor?: number | null;
-  branchFrontier?: readonly string[] | "unlinked" | null;
+  place?: TailPlace;
   settled: Array<() => void>;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -642,7 +663,7 @@ function startPendingTail(writer: TailWriter): Promise<void> | null {
   writer.pending = null;
   writer.startedAt = Date.now();
   scheduleIdleTailWriter(recordKey(write.sessionPath, writer.scope), writer);
-  const done = writeTail(write.sessionPath, write.messages, writer.scope, write.contextBoundary, write.historyCursor, write.branchFrontier);
+  const done = writeTail(write.sessionPath, write.messages, writer.scope, write.contextBoundary, write.place);
   void done.then(() => {
     for (const settle of write.settled) settle();
   });
@@ -678,44 +699,39 @@ export async function saveTail(
   messages: readonly UiMessage[],
   namespace?: string,
   contextBoundary?: UiContextBoundary | null,
-  historyCursor?: number | null,
-  branchFrontier?: readonly string[] | "unlinked" | null,
+  place?: TailPlace,
 ): Promise<void> {
   const scope = scopeOf(namespace);
   const boundary = sanitizeContextBoundary(contextBoundary);
-  const cursor = messages.length <= MAX_TAIL ? sanitizeHistoryCursor(historyCursor) : undefined;
-  const frontier = cursor !== undefined ? sanitizeBranchFrontier(branchFrontier) : undefined;
+  const where = sanitizePlace(place, messages.length);
   if (!sessionPath) return;
   const key = recordKey(sessionPath, scope);
   const now = Date.now();
   warmedTails.delete(key);
-  const filtered = sanitizeMessages(messages).filter((message) => !isActivityOnlyCustomMessageType(message.customType));
   rememberHotTail(key, {
-    messages: reviveDates(filtered),
+    messages: reviveDates(sanitizeMessages(messages)),
     savedAt: now,
     stale: false,
     ...(boundary !== undefined ? { contextBoundary: boundary } : {}),
-    ...(cursor !== undefined ? { historyCursor: cursor } : {}),
-    ...(frontier !== undefined ? { branchFrontier: frontier } : {}),
+    ...(where ? { place: where } : {}),
   });
   const writer = tailWriters.get(key);
   if (!writer) {
     const next: TailWriter = { scope, startedAt: now, pending: null, idleTimer: null };
     tailWriters.set(key, next);
     scheduleIdleTailWriter(key, next);
-    return writeTail(sessionPath, messages, scope, boundary, cursor, frontier);
+    return writeTail(sessionPath, messages, scope, boundary, where);
   }
   if (!writer.pending && now - writer.startedAt >= TAIL_WRITE_INTERVAL_MS) {
     writer.startedAt = now;
     scheduleIdleTailWriter(key, writer);
-    return writeTail(sessionPath, messages, scope, boundary, cursor, frontier);
+    return writeTail(sessionPath, messages, scope, boundary, where);
   }
   return new Promise<void>((resolve) => {
     if (writer.pending) {
       writer.pending.messages = messages;
       writer.pending.contextBoundary = boundary;
-      writer.pending.historyCursor = cursor;
-      writer.pending.branchFrontier = frontier;
+      writer.pending.place = where;
       writer.pending.settled.push(resolve);
       return;
     }
@@ -724,8 +740,7 @@ export async function saveTail(
       sessionPath,
       messages,
       contextBoundary: boundary,
-      historyCursor: cursor,
-      branchFrontier: frontier,
+      place: where,
       settled: [resolve],
       timer: setTimeout(() => void startPendingTail(writer), TAIL_WRITE_INTERVAL_MS),
     };
@@ -771,18 +786,13 @@ async function readTailFromStore(sessionPath: string, scope: string): Promise<Ca
       return null;
     }
     const contextBoundary = sanitizeContextBoundary(record.contextBoundary);
-    const historyCursor = sanitizeHistoryCursor(record.historyCursor);
-    const branchFrontier = historyCursor !== undefined ? sanitizeBranchFrontier(record.branchFrontier) : undefined;
+    const place = sanitizePlace(record.place, record.messages.length);
     const tail: CachedTail = {
-      // Older clients cached internal deliveries as assistant replies; never
-      // repaint them while waiting for correctly normalised history.
-      messages: reviveDates(record.messages.filter((message) => !isActivityOnlyCustomMessageType(message.customType)
-        && (message.customType !== "async-notify" || message.parts?.some((part) => part.kind === "async-notify")))),
+      messages: reviveDates(record.messages),
       savedAt: record.savedAt,
       stale: age > 0,
       ...(contextBoundary !== undefined ? { contextBoundary } : {}),
-      ...(historyCursor !== undefined ? { historyCursor } : {}),
-      ...(branchFrontier !== undefined ? { branchFrontier } : {}),
+      ...(place ? { place } : {}),
     };
     rememberHotTail(key, tail);
     return tail;

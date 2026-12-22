@@ -17,6 +17,7 @@ import {createElement as h, act} from ${JSON.stringify(require.resolve('react'))
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {SessionPager} from ${JSON.stringify(resolve(root, 'web/src/app/nav/SessionPager.tsx'))};
 import {DaemonApi} from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
+import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
 import {RunningAgentCountTracker} from ${JSON.stringify(resolve(root, 'web/src/runtime/running-agent-count.ts'))};
@@ -27,8 +28,8 @@ const controller = Object.create(OmpSessionController.prototype);
 Object.assign(controller, {
  store, activeSession: '/synthetic', generation: 1, disposed: false,
  runningAgentCount: new RunningAgentCountTracker(store, async () => { throw Error('Unexpected count read'); }),
- clockShift: 0, flushHandle: null, flushKind: null,
- pendingDeltas: [], responseChain: null, streamText: '', atBottom: true,
+ clockShift: 0, windowMessages: 400, flushHandle: null, flushKind: null,
+ pendingDeltas: [], responseChain: null, atBottom: true,
  modelEntryAt: 0, thinkingEntryAt: 0, openingHistory: null,
  historyAbort: new AbortController(), reconnectTimer: null, socket: null,
  watchdogTimer: null, livenessProbe: null, catchUpTimer: null,
@@ -36,7 +37,7 @@ Object.assign(controller, {
  syncOffline() {}, syncQueuedCount() {}, startOfflineTicker() {},
  startLivenessProbe() {}, platformOffline: () => false,
 });
-window.fixture = {act, store, controller,
+window.fixture = {act, store, controller, grown: tellChat(store).grown,
  mount() { const r = createRoot(document.getElementById('root')); r.render(h('main', {}, h(SessionPager, {sessionPath: '/synthetic', controller, header: () => null}, h('p', {}, 'chat')))); return r },
 };
 `, [{name: 'test-import-meta', options(options) {
@@ -80,7 +81,7 @@ async function fixture(t) {
  const tab = name => w.document.querySelector(`[data-testid="workspace-tabs"] [data-value="${name}"]`);
  return {
   w, store, change,
-  history: entries => change(() => controller.handleFrame({type: 'entries', entries}, controller.generation, controller.activeSession)),
+  history: entries => change(() => controller.handleFrame(w.fixture.grown(entries), controller.generation, controller.activeSession)),
   // `activity` drives the turn selector; null is a known idle turn.
   turn: (running, turnStartedAt = Date.now() - MINUTE) => change(() => store.setState({activity: running ? {state: 'tool', since: Date.now(), turnStartedAt, tools: 1} : null})),
   roster: agents => change(() => store.setState({liveAgents: agents})),

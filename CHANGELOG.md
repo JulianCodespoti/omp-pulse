@@ -35,6 +35,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Replies appear once and in order, whatever the connection does. On a weak one they could show twice, out of order, or go missing until you reopened the chat.
+- A message you send while the agent is working waits above the message box until the agent takes it. It could disappear, or stand above a reply that was still being written.
+- An attempt that failed or was refused makes way for the next one, and its error shows once.
+- A reply cut short by a slow connection completes by itself.
+- Opening a chat on a slow connection no longer leaves it stuck on the messages saved on the phone.
+- Older messages that failed to load when the connection dropped load by themselves once it is back.
+- A chat stays up to date when omp rewrites its file, for example after a failed attempt.
+- Pulse uses less battery while an agent works. The phone asked your computer every second about each message you had sent, for as long as the turn ran.
 - Android stops saying "Thinking" about a chat where only a background job, such as a dev server, is still running.
 - The background service finds omp's files where your terminal does when you have moved them with `XDG_*` variables or chosen an omp profile. omp could not see that a chat was open in the other place, so both could write to it. To pick this up, run `omp-pulse service install`, then `omp-pulse service restart` when no agent is working. Your phones stay paired, and the service keeps its address and anything you added to it.
 - Setup finishes on an ordinary Windows account. It used to end in `Access is denied` unless you were an administrator. In the background, Pulse no longer has a window you can close by mistake, keeps running on battery and past three days, starts again after a crash and writes a log.

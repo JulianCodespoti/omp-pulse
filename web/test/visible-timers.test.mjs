@@ -413,6 +413,31 @@ test('failed push refresh on an idle supporting APK retains its fallback until s
   assert.equal(f.f.queue.getSnapshot()[0].state, 'dispatching');
 });
 
+test('on Android a message at work wakes its sender for news, and one that may not have arrived every second', async (t) => {
+  const f = fixture(t, { native: true }), { c } = f.controller();
+  delete c.reconcileReceipts;
+  let wakes = 0;
+  c.flushQueue = async () => { wakes++; };
+  c.queueNamespace = 'cred-synthetic';
+  f.f.queue.setOfflineQueueNamespace('cred-synthetic');
+  c.startLivenessProbe(); c.startOfflineTicker();
+  const holds = async (state) => { f.w.nativeRows = [row(state)]; f.push(); await f.settle(); wakes = 0; };
+  const seconds = (n) => { for (let i = 0; i < n; i++) for (const { fn, ms } of [...f.intervals.values()]) if (ms === 1000) fn(); };
+  await holds('running');
+  seconds(60);
+  assert.equal(wakes, 2, 'each wake is a round trip to the computer and a scheduled job');
+  await holds('dispatching');
+  seconds(10);
+  assert.equal(wakes, 10);
+  await holds('running');
+  c.handleEventFrame({ type: 'event', event: { type: 'agent_end' } }, c.generation, '/synthetic/a');
+  seconds(5);
+  assert.equal(wakes, 3, 'the outcome is written down up to a second after the end');
+  await holds('completed');
+  seconds(60);
+  assert.equal(wakes, 0);
+});
+
 test('an old APK keeps 1 s pending / 5 s idle polling until capability is confirmed', async (t) => {
   const f = fixture(t, { native: true });
   f.w.changeEvents = undefined;
