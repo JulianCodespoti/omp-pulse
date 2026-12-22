@@ -15,7 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 
-import { readPairingToken, readBrowserPreference as readStorage, writeBrowserPreference as writeStorage } from "../../platform/browser-storage";
+import { DIRP_HOME_KEY, DIRP_LAST_KEY, readPairingToken, readBrowserPreference as readStorage, writeBrowserPreference as writeStorage } from "../../platform/browser-storage";
 import { haptic } from "../../platform/haptic";
 import { projectName, recentProjects, type RecentProject } from "../../domain/recent-projects";
 import type { OmpSessionSummary } from "../../domain/protocol";
@@ -65,11 +65,6 @@ import { BottomSheet, SheetSearch } from "../ui/Sheet";
 import { ModelPicker, modelKey, rememberRecentModel, useModelCatalogue } from "./ModelPicker";
 import { HeaderModelButton } from "../composer/ComposerChips";
 import { levelAfterModelSwitch } from "./thinking-levels";
-
-/** The folder the browser last showed (and the one last chosen from it). */
-const DIRP_LAST_KEY = "omp-dirp-last";
-/** The computer's home folder, learnt from the browse answer that has no parent. */
-const DIRP_HOME_KEY = "omp-dirp-home";
 
 
 /** Windows daemons answer with backslash paths; everything else uses `/`. */

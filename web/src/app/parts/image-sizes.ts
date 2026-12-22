@@ -38,6 +38,12 @@ export function noteImageSize(name: string, width: number, height: number): void
   writeBrowserPreference(KEY, JSON.stringify([...all]));
 }
 
+/** This phone is no longer paired with the computer these are from, and what a picture is called can be a link or a path. */
+export function forgetImageSizes(): void {
+  sizes = null;
+  writeBrowserPreference(KEY, null);
+}
+
 /** The box this picture will have, inside its hairline, if it has been seen before. A thumbnail is 80 px high (`WorkFold`). */
 export function imageBox(name: string, thumbnail: boolean): CSSProperties | undefined {
   const size = known().get(name);

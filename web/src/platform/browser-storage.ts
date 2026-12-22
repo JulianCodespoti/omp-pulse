@@ -54,6 +54,11 @@ export function clearPairingCode(): void {
   );
 }
 
+/** The folder the folder browser last showed (and the one last chosen from it). */
+export const DIRP_LAST_KEY = "omp-dirp-last";
+/** The computer's home folder, learnt from the browse answer that has no parent. */
+export const DIRP_HOME_KEY = "omp-dirp-home";
+
 /** Non-critical browser navigation preferences, never draft content. */
 export function readBrowserPreference(key: string): string | null {
   try { return localStorage.getItem(key); } catch { return null; }

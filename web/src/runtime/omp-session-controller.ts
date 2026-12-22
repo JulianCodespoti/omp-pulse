@@ -1,4 +1,4 @@
-import { readPairingToken } from "../platform/browser-storage";
+import { DIRP_HOME_KEY, DIRP_LAST_KEY, readPairingToken, writeBrowserPreference } from "../platform/browser-storage";
 import { DaemonApi } from "./rpc-client";
 import { NotificationInbox, browserInboxStorage } from "./notification-inbox";
 import { heldQueueCounts, isPendingIntent, madeBetween, sentBehind } from "./browser-pending-presentation";
@@ -66,7 +66,10 @@ import { clearPromptHistory } from "../app/composer/prompt-history-store";
 import { restoreWithdrawnDraft } from "../app/composer/withdrawn-draft";
 import { showBanner, showToast } from "../app/Notices";
 import { humanizeReceiptError } from "../app/ui/OwnedBySession";
-import { shortModel } from "../app/session-format";
+import { forgetPinsAndSeen, shortModel } from "../app/session-format";
+import { forgetMadeFiles } from "../app/chat/made-files-known";
+import { stopWatching } from "../app/chat/watched-chat";
+import { forgetImageSizes } from "../app/parts/image-sizes";
 import { UNCERTAIN_SEND_TOAST } from "../app/send-copy";
 import { isPhoneMode } from "../platform/local-mode";
 import { closeSettledNotifications } from "../platform/service-worker";
@@ -1013,6 +1016,12 @@ export class OmpSessionController {
     clearReviewNotes(this.queueNamespace);
     clearFileDraftMemory(this.queueNamespace);
     clearPromptHistory(this.queueNamespace);
+    // What names a chat, a folder or a file of that computer, wherever it is kept.
+    forgetPinsAndSeen();
+    forgetImageSizes();
+    forgetMadeFiles();
+    stopWatching();
+    for (const key of [DIRP_LAST_KEY, DIRP_HOME_KEY]) writeBrowserPreference(key, null);
     this.notificationInbox.clearLocal();
     await Promise.all([
       clearOfflineHistory(this.cacheNamespace),

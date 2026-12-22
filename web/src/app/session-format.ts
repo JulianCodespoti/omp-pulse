@@ -364,6 +364,16 @@ export function getLocalStateVersion(): number {
   return localStateVersion;
 }
 
+/** This phone is no longer paired with the computer these chats are on. */
+export function forgetPinsAndSeen(): void {
+  try {
+    for (const key of Object.keys(localStorage)) if (key === PIN_KEY || key.startsWith(SEEN_PREFIX)) localStorage.removeItem(key);
+  } catch {
+    // No storage, nothing kept.
+  }
+  notifyLocalState();
+}
+
 function notifyLocalState(): void {
   localStateVersion += 1;
   for (const listener of localStateListeners) listener();
