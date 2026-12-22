@@ -268,6 +268,7 @@ EOF
   # the service to that empty folder, and every phone had to pair again.
   computer
   home_state="$FAKE/home/.local/state/omp-pulse"
+  env -i HOME="$FAKE/home" PATH="$FAKE/bin:/usr/bin:/bin" TERM=dumb "$BIN" setup --port "$PORT" >"$FAKE/setup-old.txt" 2>&1 || true
   printf '%s\n' '[Unit]' 'Description=omp-pulse daemon' '' '[Service]' 'Type=simple' 'Environment=OMP_PULSE_WORKER_THREADS=1' \
     "ExecStart=\"$BIN\" serve --bind 127.0.0.1 --port $PORT" 'Restart=on-failure' '' '[Install]' 'WantedBy=default.target' >"$UNITS/omp-pulse.service"
   run "$FAKE/bin/systemctl" --user enable --now omp-pulse.service
