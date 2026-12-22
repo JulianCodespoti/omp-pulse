@@ -32,23 +32,25 @@ tailnet.
 sudo tailscale up
 ```
 
-Start the daemon. It binds to `127.0.0.1:7681` by default; that is exactly
-right for this tier, because Tailscale proxies to the loopback interface and
-nothing else on the network can reach the daemon directly.
+Then let Pulse do the rest:
 
 ```sh
-omp-pulse serve
+omp-pulse setup
 ```
 
-Expose the local port through Tailscale's HTTPS proxy (this is the command
-`omp-pulse setup` and `omp-pulse pair` print when they find no HTTPS front door):
+The daemon binds to `127.0.0.1:7681` by default, which is right for this tier:
+Tailscale proxies to the loopback interface and nothing else on the network can
+reach the daemon directly. With your agreement, setup exposes that port through
+Tailscale's HTTPS proxy. To do it by hand:
 
 ```sh
 tailscale serve --bg --set-path / http://127.0.0.1:7681
 ```
 
-The command prints your URL, `https://<machine>.<tailnet>.ts.net/`. Open it on
-the phone. `tailscale serve` terminates TLS with a certificate your devices
+If that address already serves something else, setup leaves it alone and prints a
+command that puts Pulse on a port beside it, such as `:8443`.
+
+Your URL is `https://<machine>.<tailnet>.ts.net/`. `tailscale serve` terminates TLS with a certificate your devices
 trust automatically, so this is a secure context: the app installs, Web Push
 registers, and binary frames work. The URL is only reachable by devices on
 your tailnet. The daemon detects this front door and uses it in pairing links.

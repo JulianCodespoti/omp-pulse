@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { readPairingToken, writePairingToken } from "@/platform/browser-storage";
+import { needsHomeScreen } from "@/platform/home-screen";
 import { syncNativeNotificationToken } from "@/platform/native-notifications";
 import { AuthError, DaemonApi, ForbiddenError } from "@/runtime/rpc-client";
 import { connectLaptop, getOmpLocal, leaveComputer } from "@/platform/local-mode";
@@ -75,6 +76,7 @@ export function PairScreen({
   }, []);
   const scannable = canScanQr();
   const connecting = useRef(false);
+  const [homeScreenFirst] = useState(() => !repair && needsHomeScreen());
   // In the Android app, this page belongs to one computer.
   const [native] = useState(() => (repair ? null : getOmpLocal()));
   // System Back leaves the computer too, like the arrow.
@@ -236,13 +238,26 @@ export function PairScreen({
         <div className="flex flex-col gap-2">
           {repair ? null : <h1 className="text-large-title font-semibold text-balance">Connect to your computer</h1>}
           <p className="text-body text-muted-foreground">
-            {confirmLink && !repair ? (
+            {homeScreenFirst ? (
+              "On an iPhone or iPad, Pulse belongs on your Home Screen."
+            ) : confirmLink && !repair ? (
               "Check that the code matches the one on your computer before you connect."
             ) : (
               <>Run <code className="font-mono text-code text-foreground">omp-pulse pair</code> on your computer, then {mode === "enter" || !scannable ? "enter" : "scan"} the code it shows.{repair ? " Your saved work is kept." : ""}</>
             )}
           </p>
         </div>
+        {homeScreenFirst ? (
+          <section data-testid="pair-home-screen" className="flex flex-col gap-2 rounded-xl bg-surface-1 p-4">
+            <h2 className="text-body font-medium">Before you connect</h2>
+            <ol className="flex list-decimal flex-col gap-1 pl-5 text-body">
+              <li>Tap Share, then Add to Home Screen.</li>
+              <li>Open Pulse from your Home Screen.</li>
+              <li>Scan the code there.</li>
+            </ol>
+            <p className="text-meta text-muted-foreground">Notifications only work from the Home Screen, and each code works once.</p>
+          </section>
+        ) : null}
       </header>
       {mode === "start" ? (
         <div className={cn("flex flex-col gap-3", !repair && "mt-auto")}>
@@ -318,7 +333,8 @@ export function PairScreen({
           </div>
           <div className="flex flex-col gap-3 pt-1">
             <Button
-              variant="primary"
+              // Connecting this tab spends the code where alerts cannot work.
+              variant={homeScreenFirst ? "secondary" : "primary"}
               className="w-full"
               type="submit"
               disabled={busy || (!unacknowledged && (!code.trim() || !name.trim()))}
@@ -328,7 +344,7 @@ export function PairScreen({
               ) : unacknowledged ? (
                 <RotateCwIcon data-icon="inline-start" />
               ) : null}
-              {busy ? (unacknowledged ? "Finishing\u2026" : repair ? "Repairing\u2026" : "Connecting\u2026") : unacknowledged ? "Try again" : repair ? "Repair pairing" : "Connect"}
+              {busy ? (unacknowledged ? "Finishing\u2026" : repair ? "Repairing\u2026" : "Connecting\u2026") : unacknowledged ? "Try again" : repair ? "Repair pairing" : homeScreenFirst ? "Connect this tab, without notifications" : "Connect"}
             </Button>
             {scannable ? (
               <Button variant="ghost" className="w-full" disabled={busy || Boolean(unacknowledged)} onClick={() => setMode("scan")}>

@@ -8,7 +8,7 @@
 mod native_publish;
 mod plugin;
 
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,6 +29,8 @@ use omp_pulse::server::push::{self, Push};
 use omp_pulse::server::ws::{Collapse, FrameText, WsHub};
 use omp_pulse::service::ServiceState;
 use omp_pulse::sessions::watcher::Watcher;
+use omp_pulse::setup::{self, Background};
+use omp_pulse::tailscale::{self, Https};
 use omp_pulse::types::{ChildEvent, CliOverrides, Config, SharedConfig, WatchEvent};
 
 fn init_tracing() {
@@ -264,16 +266,7 @@ fn request_pairing_code(
     // The daemon is the registry's sole writer while running. Writing a code
     // from this CLI process would miss its in-memory snapshot and can overwrite
     // device revocations with an older copy of the registry.
-    let host = match host {
-        "0.0.0.0" => "127.0.0.1",
-        "::" | "[::]" => "[::1]",
-        other => other,
-    };
-    let authority = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    };
+    let authority = cli::local_authority(host, port);
     let agent = ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(3)))
         .timeout_global(Some(Duration::from_secs(6)))
@@ -336,24 +329,6 @@ fn cmd_setup(args: cli::SetupArgs) -> Result<(), String> {
         }
     };
     let devices = Arc::new(DeviceRegistry::open(&cfg.state_dir)?);
-    let (pairing_host, pairing_port, pairing_code) = match paths::read_runtime(&cfg.paths) {
-        Some(runtime) => {
-            let code = request_pairing_code(
-                &runtime.bind,
-                runtime.port,
-                &owner_token,
-                PAIRING_ROLE,
-                None,
-            )?;
-            (runtime.bind, runtime.port, code)
-        }
-        None => {
-            // First-time setup happens before serve opens the registry.
-            let code = devices.issue_pairing_code(PAIRING_ROLE, None)?.code;
-            (cfg.host.clone(), cfg.port, code)
-        }
-    };
-
     let _push = Push::load_cli(Arc::clone(&cfg), Arc::clone(&devices))?;
 
     // Config file: written once with commented defaults; never clobbers an
@@ -393,22 +368,138 @@ fn cmd_setup(args: cli::SetupArgs) -> Result<(), String> {
         ),
         Err(e) => warn!(error = %e, "pulse-plugin omp skill not installed"),
     }
-    println!("omp-pulse is configured.\n");
-    println!("Open this address on your phone, or scan the QR code below:\n");
-    let plan =
-        cli::plan_pairing_with_owner(&pairing_host, pairing_port, &owner_token, &pairing_code);
-    cli::print_pairing(&plan);
+
+    // A daemon that is already up keeps its address: pairing has to go
+    // through it, and moving it would end every turn it hosts.
+    let running = paths::read_runtime(&cfg.paths);
+    let (host, port) = match &running {
+        Some(runtime) => (runtime.bind.clone(), runtime.port),
+        None => (cfg.host.clone(), cfg.port),
+    };
+    let machine = ThisComputer {
+        host: &host,
+        port,
+        owner_token: &owner_token,
+    };
+    let outcome = setup::finish(
+        &machine,
+        setup::Choices {
+            service: !args.no_service,
+            https: !args.no_tailscale,
+            yes: args.yes,
+        },
+    )?;
+
+    match outcome.background {
+        Background::AlreadyRunning => {
+            println!("Pulse is running.");
+            let moved = args.bind.as_ref().is_some_and(|bind| *bind != host)
+                || args.port.is_some_and(|wanted| wanted != port);
+            if moved {
+                println!(
+                    "It keeps its address, {}. To move it, run `omp-pulse service uninstall`, \
+                     then this command again. That stops any agent it is running.",
+                    cli::local_authority(&host, port)
+                );
+            }
+        }
+        Background::Started => {
+            println!("Pulse is running in the background and starts each time you log in.");
+        }
+        Background::NotStarted => {
+            println!(
+                "Pulse isn't running yet. Start it in the background with `omp-pulse service \
+                 install`, or in this terminal with `omp-pulse serve`."
+            );
+        }
+        Background::Unsupported => {
+            println!(
+                "This system has no service manager Pulse can use, so start it yourself with \
+                 `omp-pulse serve`."
+            );
+        }
+    }
+    println!("If omp is already open in a terminal, reopen it so Pulse can join that chat.\n");
+
+    // The daemon is the registry's only writer while it runs. Before the first
+    // start there is none, and the code goes straight into the registry.
+    let code = if paths::read_runtime(&cfg.paths).is_some() {
+        request_pairing_code(&host, port, &owner_token, PAIRING_ROLE, None)?
+    } else {
+        devices.issue_pairing_code(PAIRING_ROLE, None)?.code
+    };
+    cli::print_pairing(&cli::plan_pairing(host, port, outcome.https, &code));
     cli::print_pairing_role(PAIRING_ROLE);
-    println!("\nTo run it as a background service:");
-    println!(
-        "  omp-pulse service install --bind {} --port {}",
-        cfg.host, cfg.port
-    );
-    println!(
-        "\nThe enrollment code expires in five minutes and can be redeemed once. \
-         Then start the daemon with `omp-pulse serve`."
-    );
     Ok(())
+}
+
+/// The real machine behind [`setup::finish`].
+struct ThisComputer<'a> {
+    host: &'a str,
+    port: u16,
+    owner_token: &'a str,
+}
+
+/// How long a new service gets to answer: a cold start on a slow disk takes
+/// a few seconds, and Task Scheduler takes its time to launch a task.
+const SERVICE_START_LIMIT: Duration = Duration::from_secs(20);
+
+impl setup::Machine for ThisComputer<'_> {
+    fn can_ask(&self) -> bool {
+        std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
+    }
+
+    fn ask(&self, question: &str) -> bool {
+        print!("{question} [Y/n] ");
+        if std::io::stdout().flush().is_err() {
+            return false;
+        }
+        let mut answer = String::new();
+        // End of input is not a yes.
+        if !std::io::stdin()
+            .read_line(&mut answer)
+            .is_ok_and(|read| read > 0)
+        {
+            return false;
+        }
+        matches!(
+            answer.trim().to_ascii_lowercase().as_str(),
+            "" | "y" | "yes"
+        )
+    }
+
+    fn answering(&self) -> bool {
+        cli::live_daemon_addr(self.host, self.port, self.owner_token).is_some()
+    }
+
+    fn answers_soon(&self) -> bool {
+        let deadline = std::time::Instant::now() + SERVICE_START_LIMIT;
+        while std::time::Instant::now() < deadline {
+            if self.answering() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        false
+    }
+
+    fn service_supported(&self) -> bool {
+        omp_pulse::service::supported()
+    }
+
+    fn install_service(&self) -> Result<(), String> {
+        let summary = omp_pulse::service::install(self.host, self.port)?;
+        info!("{summary}");
+        Ok(())
+    }
+
+    fn https(&self) -> Https {
+        tailscale::https_state(&tailscale::installed, self.host, self.port)
+    }
+
+    fn serve_https(&self) -> Https {
+        tailscale::serve(&tailscale::installed, self.host, self.port)
+    }
 }
 
 fn cmd_desktop_control(args: cli::DesktopControlArgs) -> Result<(), String> {
@@ -445,8 +536,9 @@ fn cmd_pair(args: cli::PairArgs) -> Result<(), String> {
     let pairing_code = request_pairing_code(&host, port, &owner_token, role, args.name.as_deref())?;
     // The owner token stays in authenticated requests to the local daemon;
     // the printed URL carries only the one-use enrollment code.
-    let plan = cli::plan_pairing_with_owner(&host, port, &owner_token, &pairing_code);
-    cli::print_pairing(&plan);
+    let (host, port) = cli::daemon_addr(&host, port, &owner_token);
+    let https = tailscale::https_state(&tailscale::installed, &host, port);
+    cli::print_pairing(&cli::plan_pairing(host, port, https, &pairing_code));
     cli::print_pairing_role(role);
     Ok(())
 }
@@ -704,7 +796,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         // `tailscale serve status --json` and `/api/status` is polled. A daemon
         // that gains a front door later is one restart from advertising it —
         // the same lifetime as the bind address it is published beside.
-        https_origin: cli::detect_front_door(&cfg.host, cfg.port),
+        https_origin: tailscale::front_door(&cfg.host, cfg.port),
         saved_images: omp_pulse::server::saved_images::SavedImages::new(
             &cfg.state_dir,
             cfg.saved_images.clone(),
