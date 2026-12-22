@@ -259,17 +259,44 @@ fn systemd_unsupported_reason() -> String {
         .to_string()
 }
 
+/// Where omp keeps its files, as the shell running the installer has it. A
+/// service manager starts the daemon without the shell's exports, and an omp
+/// that looks for its state elsewhere cannot see the locks that terminal omps
+/// hold on their chats: the protection against two writers was off between
+/// them, without a word.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn omp_folders() -> Vec<(&'static str, String)> {
+    [
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+    ]
+    .into_iter()
+    .filter_map(|name| Some((name, std::env::var(name).ok()?)))
+    .filter(|(_, folder)| Path::new(folder).is_absolute())
+    .collect()
+}
+
 /// The unit file text. Pure so the ExecStart shape is unit-tested; the exe is
 /// double-quoted (systemd strips the quotes, so spaces in the path survive)
 /// and `\`/`"` are escaped per systemd's own ExecStart rules. Only compiled
 /// where the systemd backend exists (plus tests, which exercise every
 /// platform's generator).
 #[cfg(any(target_os = "linux", test))]
-fn systemd_unit_text(exe: &Path, bind: &str, port: u16) -> String {
-    let escaped = exe
-        .to_string_lossy()
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
+fn systemd_unit_text(exe: &Path, bind: &str, port: u16, folders: &[(&str, String)]) -> String {
+    let quoted = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let escaped = quoted(&exe.to_string_lossy());
+    // `%` starts a specifier in a unit file, and doubling it is the escape.
+    let environment: String = folders
+        .iter()
+        .map(|(name, folder)| {
+            format!(
+                "Environment=\"{name}={}\"\n",
+                quoted(folder).replace('%', "%%")
+            )
+        })
+        .collect();
     format!(
         "[Unit]\n\
          Description=omp-pulse daemon (drive desktop omp sessions from your phone)\n\
@@ -278,6 +305,7 @@ fn systemd_unit_text(exe: &Path, bind: &str, port: u16) -> String {
          \n\
          [Service]\n\
          Type=simple\n\
+         {environment}\
          ExecStart=\"{escaped}\" serve --bind {bind} --port {port}\n\
          Restart=on-failure\n\
          RestartSec=2\n\
@@ -299,8 +327,11 @@ fn install_systemd(bind: &str, port: u16) -> Result<String, String> {
     let unit_file = unit_dir.join(SYSTEMD_UNIT);
     std::fs::create_dir_all(&unit_dir)
         .map_err(|e| format!("cannot create {}: {e}", unit_dir.display()))?;
-    std::fs::write(&unit_file, systemd_unit_text(&exe, bind, port))
-        .map_err(|e| format!("cannot write {}: {e}", unit_file.display()))?;
+    std::fs::write(
+        &unit_file,
+        systemd_unit_text(&exe, bind, port, &omp_folders()),
+    )
+    .map_err(|e| format!("cannot write {}: {e}", unit_file.display()))?;
 
     let reload = run_sync("systemctl", &["--user", "daemon-reload"])?;
     if !reload.status.success() {
@@ -394,7 +425,13 @@ fn xml_escape(s: &str) -> String {
 /// The LaunchAgent plist XML. Pure: the acceptance test asserts the label,
 /// the exec path (XML-escaped) and the log paths all appear.
 #[cfg(any(target_os = "macos", all(test, unix)))]
-fn launchd_plist(exe: &Path, bind: &str, port: u16, log_dir: &Path) -> String {
+fn launchd_plist(
+    exe: &Path,
+    bind: &str,
+    port: u16,
+    log_dir: &Path,
+    folders: &[(&str, String)],
+) -> String {
     let args = [
         exe.to_string_lossy().into_owned(),
         "serve".to_string(),
@@ -417,6 +454,16 @@ fn launchd_plist(exe: &Path, bind: &str, port: u16, log_dir: &Path) -> String {
         out.push_str(&format!("    <string>{}</string>\n", xml_escape(a)));
     }
     out.push_str("  </array>\n");
+    if !folders.is_empty() {
+        out.push_str("  <key>EnvironmentVariables</key>\n  <dict>\n");
+        for (name, folder) in folders {
+            out.push_str(&format!(
+                "    <key>{name}</key>\n    <string>{}</string>\n",
+                xml_escape(folder)
+            ));
+        }
+        out.push_str("  </dict>\n");
+    }
     out.push_str("  <key>RunAtLoad</key>\n  <true/>\n");
     out.push_str("  <key>KeepAlive</key>\n  <true/>\n");
     for (key, name) in [
@@ -462,8 +509,11 @@ fn install_launchd(bind: &str, port: u16) -> Result<String, String> {
     // is where StandardOutPath/StandardErrorPath point, so create it now.
     let paths = crate::paths::Paths::resolve()?;
     paths.ensure_dirs()?;
-    std::fs::write(&plist, launchd_plist(&exe, bind, port, &paths.log_dir))
-        .map_err(|e| format!("cannot write {}: {e}", plist.display()))?;
+    std::fs::write(
+        &plist,
+        launchd_plist(&exe, bind, port, &paths.log_dir, &omp_folders()),
+    )
+    .map_err(|e| format!("cannot write {}: {e}", plist.display()))?;
 
     let target = format!("gui/{}", current_uid());
     let boot = run_sync(
@@ -704,7 +754,7 @@ mod tests {
     #[test]
     fn systemd_unit_contains_exec_start_with_resolved_exe() {
         let exe = Path::new("/opt/omp pulse/bin/omp-pulse");
-        let text = systemd_unit_text(exe, "127.0.0.1", 7682);
+        let text = systemd_unit_text(exe, "127.0.0.1", 7682, &[]);
         assert!(text.contains(
             "ExecStart=\"/opt/omp pulse/bin/omp-pulse\" serve --bind 127.0.0.1 --port 7682"
         ));
@@ -715,8 +765,37 @@ mod tests {
 
     #[test]
     fn systemd_unit_escapes_quotes_in_exe_path() {
-        let text = systemd_unit_text(Path::new("/tmp/a\"b/omp-pulse"), "127.0.0.1", 7682);
+        let text = systemd_unit_text(Path::new("/tmp/a\"b/omp-pulse"), "127.0.0.1", 7682, &[]);
         assert!(text.contains("ExecStart=\"/tmp/a\\\"b/omp-pulse\" serve"));
+    }
+
+    #[test]
+    fn the_unit_starts_omp_with_the_installing_shells_folders() {
+        let folders = [
+            ("XDG_DATA_HOME", "/home/a b/data".to_string()),
+            ("XDG_STATE_HOME", "/home/100%/state".to_string()),
+        ];
+        let text = systemd_unit_text(Path::new("/x/omp-pulse"), "127.0.0.1", 7682, &folders);
+        assert!(text.contains(
+            "Type=simple\nEnvironment=\"XDG_DATA_HOME=/home/a b/data\"\nEnvironment=\"XDG_STATE_HOME=/home/100%%/state\"\nExecStart="
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_launch_agent_starts_omp_with_the_installing_shells_folders() {
+        let folders = [("XDG_STATE_HOME", "/Users/a&b/state".to_string())];
+        let log_dir = Path::new("/logs");
+        let text = launchd_plist(
+            Path::new("/x/omp-pulse"),
+            "127.0.0.1",
+            7682,
+            log_dir,
+            &folders,
+        );
+        assert!(text.contains(
+            "<key>EnvironmentVariables</key>\n  <dict>\n    <key>XDG_STATE_HOME</key>\n    <string>/Users/a&amp;b/state</string>\n  </dict>"
+        ));
     }
 
     // Unix only: the plist is written on macOS alone, and `Path::join` on
@@ -726,7 +805,7 @@ mod tests {
     fn launchd_plist_contains_label_exec_and_log_paths() {
         let exe = Path::new("/Applications/Omp Pulse/omp-pulse");
         let log_dir = Path::new("/Users/x/Library/Application Support/omp-pulse/logs");
-        let text = launchd_plist(exe, "127.0.0.1", 7682, log_dir);
+        let text = launchd_plist(exe, "127.0.0.1", 7682, log_dir, &[]);
         assert!(text.contains("<key>Label</key>\n  <string>sh.omp.pulse</string>"));
         assert!(text.contains("<string>/Applications/Omp Pulse/omp-pulse</string>"));
         assert!(text.contains("<string>serve</string>"));
