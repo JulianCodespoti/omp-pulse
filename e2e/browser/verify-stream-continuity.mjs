@@ -80,7 +80,6 @@ try {
   const sessionPath = join(dir, `2026-10-15T01-00-00-000Z_${id}.jsonl`);
   const rows = [
     { type: "session", version: 3, id, timestamp, cwd: project, title: "Stream continuity fixture" },
-    { type: "title", title: "Stream continuity fixture" },
     { type: "message", id: "u1", parentId: null, timestamp, message: { role: "user", content: "Check the build name.", timestamp: Date.now() } },
   ];
   writeFileSync(sessionPath, rows.map(row => JSON.stringify(row)).join("\n") + "\n");

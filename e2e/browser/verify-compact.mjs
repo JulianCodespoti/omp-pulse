@@ -3,7 +3,7 @@
 // reaches omp. Opening the sheet is not enough: the session must compact or
 // the phone must show omp's reason for not compacting.
 //
-// Runs under e2e/with-test-daemon.sh. Costs a model call, so run it alone.
+// Runs under e2e/with-test-daemon.sh. Uses the scripted model.
 // Exit code = number of failures.
 
 import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, readFileSync } from "fs";
@@ -151,7 +151,8 @@ try {
   const sheet = "[data-testid='compact-sheet'][data-open]";
   await page.waitForSelector(`${sheet} [data-testid='compact-style']`, { visible: true, timeout: 15000 });
   check("/compact opens the compaction style sheet", true);
-  await page.click(`${sheet} [data-testid='compact-style']`);
+  // The sheet is still sliding in: a locator waits for its button to hold still.
+  await page.locator(`${sheet} [data-testid='compact-style']`).click();
   const autoItem = await page.waitForSelector("[data-testid='compact-style-auto']", { visible: true, timeout: 5000 });
   await autoItem.click();
   const chosenText = await page.$eval(`${sheet} [data-testid='compact-style']`, (el) => (el.textContent || "").trim());

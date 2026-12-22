@@ -82,7 +82,6 @@ const filler = (n) =>
   ).join("\n\n");
 
 const entries = [
-  { type: "title", title: "Warm tail fixture" },
   { type: "session", id: "019ff400-0000-7000-0000-0000000000f1", cwd: `${SESSIONS}/${DIR}`, title: "Warm tail fixture" },
 ];
 for (let i = 1; i <= TURNS; i++) {

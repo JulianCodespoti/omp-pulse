@@ -22,7 +22,6 @@ const title = "Lazy recovery draft fixture";
 mkdirSync(directory, { recursive: true });
 const path = `${directory}/2026-08-20T12-30-00-000Z_${id}.jsonl`;
 writeFileSync(path, [
-  { type: "title", title },
   { type: "session", id, cwd, title },
 ].map(entry => JSON.stringify(entry)).join("\n") + "\n");
 const when = new Date(Date.now() - 120_000);

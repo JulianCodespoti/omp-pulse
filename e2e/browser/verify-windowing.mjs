@@ -61,7 +61,6 @@ const FILE = "2026-08-20T12-10-00-000Z_019ff400-0000-7000-0000-0000000000d2.json
 const TURNS = 300;
 
 const entries = [
-  { type: "title", title: "Windowing fixture" },
   { type: "session", id: "019ff400-0000-7000-0000-0000000000d2", cwd: SESSIONS, title: "Windowing fixture" },
 ];
 for (let i = 1; i <= TURNS; i++) {

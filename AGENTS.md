@@ -26,9 +26,9 @@ text deltas. Why three, and how they meet:
 ## The gate: `scripts/ci.sh`
 
 `scripts/ci.sh` is the gate. Hosted CI (`.github/workflows/ci.yml`) runs it on
-Linux for every push to main and every PR, as two parallel jobs
-(`--group web` and `--group rust`), plus `cargo test` on real macOS and
-Windows. Run it before every commit; to add a check, add it to `ci.sh` inside
+Linux for every push to main and every PR, as parallel jobs (`--group web`,
+`--group rust`, and `--group browser` in four shards), plus `cargo test` on real
+macOS and Windows. Run it before every commit; to add a check, add it to `ci.sh` inside
 the group it belongs to.
 
 ```sh
@@ -39,6 +39,7 @@ scripts/ci.sh          # web client (public/app), docs match the code, web typec
                        # cargo test --release, windows cross-check, windows zero warnings,
                        # e2e: daemon, fresh-machine acceptance
 scripts/ci.sh --group web|rust   # one half: the non-cargo steps, or the cargo ones
+scripts/ci.sh --group browser    # every browser suite (~16 min); hosted CI runs it on every PR
 scripts/ci.sh --full   # adds musl static build, Android unit tests, e2e: omp, e2e: browser,
                        # e2e: android
 ```
@@ -143,8 +144,8 @@ Building the APK, runtime pins and bumping omp:
 ## Tests that touch the outside world
 
 `cargo test` is hermetic. The suites under `e2e/` are not: they spawn real
-`omp --mode rpc-ui` children (about 280 MiB each) and some make real model
-calls. Rules:
+`omp --mode rpc-ui` children (about 280 MiB each), answered by the scripted model
+in `e2e/lib/scripted-model.mjs`. Rules:
 
 1. **Always run them through the harness**: `e2e/run.sh <tier|suite>`, or
    `e2e/with-test-daemon.sh <command>` by hand. It creates a throwaway port,

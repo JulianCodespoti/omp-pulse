@@ -100,7 +100,6 @@ const FILE = `${DIR}/2026-08-20T12-30-00-000Z_${SESSION_ID}.jsonl`;
   const tick = () => new Date((clock += 60_000)).toISOString();
   const entries = [
     { type: "session", id: SESSION_ID, cwd: CWD, title: TITLE },
-    { type: "title", title: TITLE },
     { type: "message", timestamp: tick(), message: { role: "user", content: [{ type: "text", text: "Run the probe tools" }] } },
     {
       type: "message", timestamp: tick(),

@@ -14,10 +14,15 @@
 #                              # Android host-JVM, harness tests)
 #   scripts/ci.sh --group rust # only the cargo half (fmt, clippy, build,
 #                              # test, Windows, e2e daemon, fresh install)
+#   scripts/ci.sh --group browser [--shard i/n]
+#                              # every screen and gesture in headless Chromium
+#                              # against a real omp and a scripted local model
 #   scripts/ci.sh --full       # also the musl build, the Android JVM tests and
 #                              # every end-to-end tier (browser, omp, emulator)
-# Hosted CI runs the two groups as parallel jobs; together they are exactly
-# the default tier. Both build the web client first (build.rs embeds it).
+# Hosted CI runs the groups as parallel jobs, the browser one split into shards.
+# web and rust together are exactly the default tier; browser takes about 16
+# minutes unsharded, so locally it is asked for by name. Every group builds the
+# web client first (build.rs embeds it).
 #
 # Prerequisites on a fresh clone (Linux host):
 #   - Rust stable with rustfmt + clippy, and the Windows target:
@@ -30,9 +35,11 @@
 #     PATH), curl, jq.
 #   - omp on PATH is optional: the smoke suite skips its live-child checks
 #     without it and names them.
+#   - --group browser: omp on PATH or OMP_BIN (scripts/omp/download.sh fetches
+#     one) and Chromium (OMP_PULSE_CHROMIUM). No model account.
 #   - --full only: docker (set DOCKER="sudo docker" if your user cannot reach
-#     the daemon); omp on PATH with a model provider configured (several
-#     suites make real model calls; OMP_PULSE_TEST_MODEL picks the model);
+#     the daemon); omp on PATH with a model provider configured (for the
+#     terminal handoff suites; the others use a scripted local model);
 #     Chromium (OMP_PULSE_CHROMIUM, see e2e/lib/env.mjs); herdr on PATH; and
 #     for the Android steps the Android SDK, JDK 21 (OMP_PULSE_JDK), an
 #     aarch64 musl toolchain for the phone-mode daemon and an AVD (see the
@@ -47,6 +54,7 @@ unset OMP_PULSE_RELEASE_ID VITE_RELEASE_ID
 
 FULL=0
 GROUP=all
+SHARD=1/1
 while [ $# -gt 0 ]; do
   case "$1" in
   --full) FULL=1 ;;
@@ -54,22 +62,30 @@ while [ $# -gt 0 ]; do
     GROUP="${2:-}"
     shift
     ;;
+  --shard)
+    SHARD="${2:-}"
+    shift
+    ;;
   *)
-    echo "unknown argument: $1 (use --full or --group web|rust)" >&2
+    echo "unknown argument: $1 (use --full, --group web|rust|browser or --shard i/n)" >&2
     exit 2
     ;;
   esac
   shift
 done
 case "$GROUP" in
-all | web | rust) ;;
+all | web | rust | browser) ;;
 *)
-  echo "unknown group: $GROUP (use web or rust)" >&2
+  echo "unknown group: $GROUP (use web, rust or browser)" >&2
   exit 2
   ;;
 esac
 if [ "$FULL" = 1 ] && [ "$GROUP" != all ]; then
   echo "--full runs every group; drop --group" >&2
+  exit 2
+fi
+if [ "$SHARD" != 1/1 ] && [ "$GROUP" != browser ]; then
+  echo "--shard splits --group browser only" >&2
   exit 2
 fi
 want() { [ "$GROUP" = all ] || [ "$GROUP" = "$1" ]; }
@@ -178,6 +194,17 @@ if want rust; then
   step "windows zero warnings" env RUSTFLAGS="${RUSTFLAGS:-} -Dwarnings" cargo build --locked --release --target x86_64-pc-windows-gnu
   step "e2e: daemon" e2e/run.sh daemon
   step "fresh-machine acceptance" bash e2e/fresh-install.sh
+fi
+
+if [ "$GROUP" = browser ]; then
+  step "cargo build --release" cargo build --locked --release
+  # Not through `step`: it prints one line per suite as each one finishes.
+  if e2e/run.sh --shard "$SHARD" browser; then
+    pass=$((pass + 1))
+  else
+    fail=$((fail + 1))
+    failed+=("e2e: browser")
+  fi
 fi
 
 if [ "$FULL" = "1" ]; then

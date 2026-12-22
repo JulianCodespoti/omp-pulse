@@ -22,7 +22,6 @@ if (!BASE || !TOKEN || !SESSIONS || BASE.includes("7682")) {
 const DIR = "-tmp-batch-dupe";
 const FILE = "2026-08-20T12-10-00-000Z_019ff400-0000-7000-0000-0000000000e5.jsonl";
 const entries = [
-  { type: "title", title: "Batch dupe fixture" },
   { type: "session", id: "019ff400-0000-7000-0000-0000000000e5", cwd: "/tmp/batch-dupe", title: "Batch dupe fixture" },
   { id: "e-u-1", type: "message", timestamp: "2026-08-20T12:00:00.000Z",
     message: { id: "m-u-1", role: "user", content: [{ type: "text", text: "First." }] } },

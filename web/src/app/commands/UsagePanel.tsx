@@ -9,7 +9,7 @@ import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import { Row, RowGroup } from "@/app/ui/Row";
 import { SheetError } from "@/app/ui/Sheet";
 import type { FormatResult, FormattedSection } from "./format-result";
-import { groupByAccount, type UsageLimit, type UsageLimitsState } from "./usage-report";
+import { groupByAccount, reportsNoLimits, type UsageLimit, type UsageLimitsState } from "./usage-report";
 
 /**
  * One plan window as a labelled meter: window name + mono percentage on the
@@ -85,8 +85,8 @@ function Limits({ limits, onRetry }: { limits: UsageLimitsState; onRetry?: () =>
   }
   if (limits.providers.length === 0) {
     // Unparseable text is the raw fallback at the bottom; only an empty report says there is nothing.
-    return limits.raw.trim() ? null : (
-      <RowGroup inset="sheet" title="Plan limits">
+    return limits.raw.trim() && !reportsNoLimits(limits.raw) ? null : (
+      <RowGroup inset="sheet" title="Plan limits" testId="usage-limits">
         <Row title="No plan limits reported" />
       </RowGroup>
     );
@@ -146,7 +146,10 @@ export function UsagePanel({
   const cost = formatted.usage?.cost;
   const aiCredits = formatted.usage?.aiCredits;
   const groups: FormattedSection[] = formatted.usage?.groups ?? (formatted.rows.length ? [{ title: "Details", rows: formatted.rows }] : []);
-  const raw = limits && typeof limits === "object" && "raw" in limits && limits.providers.length === 0 ? limits.raw.trim() : "";
+  const raw =
+    limits && typeof limits === "object" && "raw" in limits && limits.providers.length === 0 && !reportsNoLimits(limits.raw)
+      ? limits.raw.trim()
+      : "";
   const footer =
     provenance === "derived"
       ? "Counts cover only the messages loaded on this device; older messages may not be included."

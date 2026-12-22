@@ -102,15 +102,8 @@ jobs:
           VERSIONS: ${{ needs.release.outputs.versions }}
         run: |
           set -euo pipefail
-          repo=can1357/oh-my-pi
           for tag in $VERSIONS; do
-            dir="$RUNNER_TEMP/omp-releases/$tag"
-            digest=$(gh api "repos/$repo/releases/tags/$tag" |
-              jq -er '.assets[] | select(.name == "omp-linux-x64") | .digest | select(test("^sha256:[a-f0-9]{64}$")) | ltrimstr("sha256:")')
-            mkdir -p "$dir"
-            gh release download "$tag" --repo "$repo" --pattern omp-linux-x64 --output "$dir/omp"
-            echo "$digest  $dir/omp" | sha256sum -c -
-            chmod +x "$dir/omp"
+            scripts/omp/download.sh "$tag" "$RUNNER_TEMP/omp-releases/$tag"
           done
       - name: Check asks, modes, desktop controls and every private omp surface
         id: suites

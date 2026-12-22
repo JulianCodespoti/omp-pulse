@@ -11,7 +11,7 @@
 // This drives a real prompt through a real omp child, aborts mid-flight, and
 // asserts the run actually ends — and ends fast.
 //
-// Runs under e2e/with-test-daemon.sh. Costs a model call, so run it alone.
+// Runs under e2e/with-test-daemon.sh. Uses the scripted model.
 // Exit code = number of failures.
 import { randomUUID } from "crypto";
 import { mkdirSync, utimesSync, writeFileSync } from "fs";
