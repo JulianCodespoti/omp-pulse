@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In a browser, a finished reply is heard even while the notification of an earlier one from the same chat is still up.
 - Every question alerts you. A second one in the same chat used to be dropped when it came within half a minute of the first.
 - A question that has been answered, on any phone or at the computer, disappears from all your phones. It used to stay until you swiped it away.
+- Your phone is told about a reply in a terminal that finishes just as you leave the computer. A key pressed within the last minute used to be enough to keep it quiet. Now it stays quiet only if you use the computer after the reply, and the app lists the reply as unread either way.
 
 ## [0.4.1] - 2026-12-16
 

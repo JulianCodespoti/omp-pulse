@@ -2,6 +2,7 @@ use super::*;
 use crate::authority::session_state::SourceKind;
 use crate::server::push::{Mode, Subscription};
 use serde_json::json;
+use std::sync::Mutex;
 
 const CHAT: &str = "/sessions/chat.jsonl";
 
@@ -113,22 +114,109 @@ async fn a_dialog_is_an_alert_that_asks_its_question() {
     assert_eq!(told[0].get("reqId"), None);
 }
 
+/// A daemon on a computer whose keyboard the test holds.
+fn at_the_computer() -> (Arc<Push>, impl Fn()) {
+    let mut push = Push::for_test();
+    let touched = Arc::new(Mutex::new(Instant::now()));
+    let seen = Arc::clone(&touched);
+    Arc::get_mut(&mut push).unwrap().idle = Box::new(move || Some(seen.lock().unwrap().elapsed()));
+    (push, move || *touched.lock().unwrap() = Instant::now())
+}
+
+/// The unread notifications the app lists, alerted or not.
+fn listed(push: &Push) -> Vec<Value> {
+    let listed = push.inbox().snapshot();
+    let listed = listed["notifications"].as_array().unwrap().iter();
+    let unread = listed.filter(|n| n["read"] == false && n["dismissed"] == false);
+    unread.map(|n| n["body"].clone()).collect()
+}
+
+const SECOND: Duration = Duration::from_secs(1);
+
+/// The phone kept quiet about a turn in a terminal because someone had touched
+/// the computer within the last minute, which its owner had: on the way out.
+#[tokio::test(start_paused = true)]
+async fn a_turn_in_a_terminal_is_told_unless_its_owner_is_still_there() {
+    let (push, touch) = at_the_computer();
+    let mut phone = push.inbox().subscribe(Mode::Legacy, None);
+    let send = |kind, event: Value| push.observe(CHAT, &owner(kind), &event, Vec::new);
+    let turn = |kind, text| {
+        send(kind, json!({"type": "agent_start"}));
+        send(kind, message("stop", text));
+        send(kind, json!({"type": "agent_end", "isTerminal": true}));
+    };
+
+    // A chat that Pulse hosts is on the phone and nowhere else.
+    turn(SourceKind::Child, "Hosted.");
+    assert_eq!(alerts(&mut phone).await[0]["body"], "Hosted.");
+
+    touch();
+    turn(SourceKind::Desktop, "Got up.");
+    tokio::time::sleep(28 * SECOND).await;
+    assert_eq!(alerts(&mut phone).await, [Value::Null; 0]);
+    assert_eq!(listed(&push), ["Hosted.", "Got up."]);
+    tokio::time::sleep(2 * SECOND).await;
+    let told = alerts(&mut phone).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0]["body"], "Got up.");
+    assert_eq!(listed(&push), ["Hosted.", "Got up."]);
+
+    touch();
+    turn(SourceKind::Desktop, "Still there.");
+    tokio::time::sleep(SECOND).await;
+    touch();
+    tokio::time::sleep(3600 * SECOND).await;
+    assert_eq!(alerts(&mut phone).await, [Value::Null; 0]);
+    assert_eq!(listed(&push), ["Hosted.", "Got up.", "Still there."]);
+
+    // Read in the app before its time was up.
+    touch();
+    turn(SourceKind::Desktop, "Seen.");
+    tokio::time::sleep(SECOND).await;
+    let inbox = push.inbox();
+    let unread = inbox.unread(KIND_AGENT_END);
+    inbox
+        .acknowledge(&inbox.daemon_id(), &unread, AckState::Read)
+        .await
+        .unwrap();
+    tokio::time::sleep(3600 * SECOND).await;
+    assert_eq!(alerts(&mut phone).await, [Value::Null; 0]);
+    assert!(push.alerts().records.is_empty(), "nothing is kept for good");
+}
+
+/// A display server that hangs must not keep an alert waiting for its answer.
+#[tokio::test(start_paused = true)]
+async fn a_computer_that_does_not_answer_holds_nothing_back() {
+    let mut push = Push::for_test();
+    let (answer, never) = std::sync::mpsc::channel::<Duration>();
+    let never = Mutex::new(never);
+    Arc::get_mut(&mut push).unwrap().idle = Box::new(move || never.lock().unwrap().recv().ok());
+    let mut phone = push.inbox().subscribe(Mode::Legacy, None);
+    let end = json!({"type": "agent_end", "isTerminal": true});
+    push.observe(CHAT, &owner(SourceKind::Desktop), &end, Vec::new);
+    // The real wait is in real time: a blocking thread stops the test's clock.
+    tokio::time::resume();
+    let told = tokio::time::timeout(10 * SECOND, phone.next()).await;
+    assert_eq!(told.unwrap().unwrap().data["body"], "agent finished");
+    drop(answer);
+}
+
 /// A question in a terminal is first asked there, while someone is using the
 /// computer: the phone buzzed in the pocket of the person reading it.
 #[tokio::test(start_paused = true)]
 async fn someone_at_the_computer_answers_there_undisturbed() {
-    let mut push = Push::for_test();
-    Arc::get_mut(&mut push).unwrap().idle = Box::new(|| Some(Duration::from_secs(5)));
+    let (push, touch) = at_the_computer();
     let mut phone = push.inbox().subscribe(Mode::Legacy, None);
     let send = |kind, event: Value| push.observe(CHAT, &owner(kind), &event, Vec::new);
 
     send(SourceKind::Desktop, asks("answered there"));
-    tokio::time::sleep(Duration::from_secs(29)).await;
+    tokio::time::sleep(29 * SECOND).await;
     send(SourceKind::Desktop, withdrawn("answered there"));
+    touch();
     send(SourceKind::Desktop, asks("left alone"));
-    tokio::time::sleep(Duration::from_secs(29)).await;
+    tokio::time::sleep(29 * SECOND).await;
     assert_eq!(alerts(&mut phone).await, [Value::Null; 0]);
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    tokio::time::sleep(SECOND).await;
     assert_eq!(alerts(&mut phone).await[0]["body"], "left alone");
 
     // A chat that Pulse hosts is not on that screen.
@@ -145,14 +233,6 @@ async fn the_last_daemons_questions_are_taken_off_the_phone() {
     push.notify(CHAT, "T", "Tests pass.", KIND_AGENT_END).await;
     push.withdraw_old_questions();
     push.observe(CHAT, &child(), &asks("Tag it?"), Vec::new);
-    tokio::time::sleep(Duration::from_secs(1)).await;
-
-    let listed = push.inbox().snapshot();
-    let listed = listed["notifications"].as_array().unwrap();
-    let open: Vec<_> = listed
-        .iter()
-        .filter(|notification| notification["dismissed"] == false)
-        .map(|notification| notification["body"].as_str().unwrap())
-        .collect();
-    assert_eq!(open, ["Tests pass.", "Tag it?"]);
+    tokio::time::sleep(SECOND).await;
+    assert_eq!(listed(&push), ["Tests pass.", "Tag it?"]);
 }

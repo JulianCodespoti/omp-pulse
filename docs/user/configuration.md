@@ -238,6 +238,7 @@ honoured. `OMP_BIN` names an external binary. omp's own variables also affect
 | `OMP_PULSE_OWNER_CACHE_MS` (`OMP_REMOTE_OWNER_CACHE_MS`) | `3000` | terminal-ownership verdict cache |
 | `OMP_PULSE_WS_DEFLATE_MIN` (`OMP_REMOTE_WS_DEFLATE_MIN`) | `4096` | frames at or above this size are sent as deflated binary |
 | `OMP_PULSE_WORKER_THREADS` | `2` (fewer on a single core) | async runtime worker threads |
+| `OMP_PULSE_DESKTOP_PRESENCE` | on | `0` alerts your phone at once even while you use the computer ([Notifications](#notifications)) |
 | `OMP_PULSE_PUBLIC_DIR` | embedded assets | serve the web app from a directory (development) |
 | `OMP_PULSE_CONFIG` | `<config_dir>/omp-pulse/config.toml` | explicit config file |
 | `OMP_BIN` | `omp` on PATH, then `~/.bun/bin/omp`, `~/.local/bin/omp` | the omp executable |
@@ -314,6 +315,18 @@ outbox and conversation history. Retries reuse it unchanged. Nothing is added
 to the system prompt, earlier messages or future sends.
 
 ## Notifications
+
+Your phone is told when a reply is ready, when the agent asks something, and
+when an agent has stopped but something it started, such as a dev server, has
+kept running for two minutes. It is not told about a turn that you stopped or
+that failed. An answered question disappears from every phone.
+
+For a chat that is open in a terminal, Pulse checks whether someone is using
+the computer. If its keyboard or mouse was touched within the last minute, your
+phone waits 30 seconds. It stays quiet if you answer the question there, or go
+on using the computer after the reply. This works on macOS, and on Linux under
+X11 with `xprintidle` installed. Anywhere else, or with
+`OMP_PULSE_DESKTOP_PRESENCE=0`, your phone is told at once.
 
 In a chat, open **⋮ → Activity** to see notifications for the conversation,
 recent extension updates and suggestions to compact long chats. Reading a

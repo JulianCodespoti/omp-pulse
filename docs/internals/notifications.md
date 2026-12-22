@@ -62,7 +62,7 @@ has a line for each outcome (`alert`, `alert withdrawn`, or `no alert` with its
 knew only what had been sent.
 
 - **The end of a turn** is always told, whether or not the app is open, unless the
-  user stopped the turn or it failed.
+  user stopped the turn, it failed, or its owner is sitting in front of it (below).
 - **A stop with background work still running** is told once it has lasted two
   minutes, as one `agent_end` that begins "Background work is still running." omp
   marks it with `awaitingAsyncWork` on an `agent_end` that is not terminal. A dev
@@ -81,9 +81,16 @@ knew only what had been sent.
   `extension_ui_response_ack` with phase `handoff` when it came from a phone. A run or
   a process that ends takes its questions with it and says nothing about them, so the
   open ones are read again at the end of each run.
-- **A question on a computer in use** has 30 seconds to be answered there before the
-  phone is asked too. This is only about a desktop omp, whose terminal shows the
-  question. A chat that Pulse hosts is on the phone and nowhere else.
+- **At the computer.** Only a desktop omp shows its chat there. One that Pulse hosts is
+  on the phone and nowhere else, and never waits for anyone's keyboard. When a turn
+  ends or a question comes up in a terminal within a minute of the last key press or
+  pointer move, someone may be looking at it, so the policy waits 30 seconds. A
+  question that is still open by then is told. A turn is told unless the computer has
+  been used since it ended: having used it a moment before was once enough, and whoever
+  got up as the agent finished was never told. Meanwhile the turn is a quiet record in
+  the inbox: the app lists it unread and no phone alerts for it. The idle time comes
+  from `xprintidle` (X11) or `ioreg` (macOS). Where there is no telling (Wayland,
+  Windows, a headless server, `OMP_PULSE_DESKTOP_PRESENCE=0`) nothing is held back.
 - **A daemon that starts** dismisses the last one's questions. Its agents are gone, and
   a desktop omp asks its open ones again once it links up. Those alert again: the
   one-tap answers of the old notification name an ID that no longer exists. When the
@@ -133,7 +140,9 @@ marked read. Native streams only carry recorded notifications.
 - **Stream (`?inbox=1`).** Resuming sends `notify` only for what is new to the
   client and still unread, and `state` for changes to what it already had. Whether
   an item is still unread is checked when its event is sent, so an acknowledgement
-  that lands mid-backlog wins. A subscriber that falls behind the live fan-out
+  that lands mid-backlog wins. A quiet record is sent as `state` and never as
+  `notify`; telling it after all moves it to the end under a new ID, because clients
+  alert for an ID once. A subscriber that falls behind the live fan-out
   recomputes what it is owed instead of skipping the gap. Without `inbox=1` the
   stream keeps the older contract: numeric ids and only unread `notify` events.
 - **Acknowledgement.** `POST /api/notifications/ack` needs the control role.

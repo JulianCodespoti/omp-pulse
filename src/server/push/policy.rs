@@ -31,12 +31,14 @@ const NEXT_QUESTION: Duration = Duration::from_secs(1);
 /// questions can be overtaken by the answer to one of them.
 const CLOSED_QUESTIONS: usize = 64;
 
-/// Someone is at the computer when its keyboard or pointer was touched this
+/// Someone may be at the computer when its keyboard or pointer was touched this
 /// recently.
-pub const AT_COMPUTER: Duration = Duration::from_secs(60);
-/// How long someone at the computer has to answer a question there before the
-/// phone is asked too.
-const ANSWER_THERE: Duration = Duration::from_secs(30);
+const AT_COMPUTER: Duration = Duration::from_secs(60);
+/// How long they have to answer a question there, or to show that they are
+/// still there when a turn ends, before the phone is told. Having been there a
+/// moment ago used to be enough, and whoever got up as the agent finished was
+/// never told.
+const SECOND_LOOK: Duration = Duration::from_secs(30);
 
 /// How long an agent that stopped may wait for work it left in the background
 /// before the phone is told. Short work wakes it again and is no news. A dev
@@ -67,7 +69,7 @@ pub enum Reason {
     SessionClosed,
     /// This end has been told, from what else was known.
     Repeated,
-    /// Someone is using the computer the chat runs on.
+    /// Someone has used the computer since, and the chat is open on it.
     AtComputer,
     /// Answered, cancelled or withdrawn before the phone was asked.
     Answered,
@@ -114,8 +116,8 @@ pub enum Event {
     Asked { id: String, alert: Alert },
     /// A question was answered, cancelled or withdrawn.
     Closed { id: String },
-    /// A run is over, and only these questions outlived it: its own end with
-    /// it, without a word about each.
+    /// A run is over, and only these questions are still being asked. It takes
+    /// its own with it, without a word about each.
     StillOpen(Vec<String>),
     /// The owner no longer runs the chat.
     Left(Reason),
@@ -127,6 +129,12 @@ pub enum Effect {
     /// Tell the phone. A question is told again when the alert that took its
     /// place there is gone.
     Alert {
+        ticket: Ticket,
+        session: String,
+        alert: Alert,
+    },
+    /// List it on the phone without a sound, while its ticket is still open.
+    Record {
         ticket: Ticket,
         session: String,
         alert: Alert,
@@ -149,10 +157,23 @@ enum Cut {
     Aborted { command: Option<String> },
 }
 
-/// A stop that is told unless something overtakes it.
+enum Gate {
+    /// This moment.
+    At(Instant),
+    /// The answer to [`Effect::Look`], asked for at this moment.
+    Looking(Instant),
+}
+
+/// The agent has stopped, and the phone is told unless something overtakes it.
 struct Stop {
     ticket: Ticket,
-    at: Instant,
+    since: Instant,
+    alert: Alert,
+    /// Background work may yet wake the agent. Otherwise the turn is over.
+    waits: bool,
+    /// A desktop omp shows the chat on the computer.
+    on_computer: bool,
+    gate: Gate,
 }
 
 /// A question that has not been answered.
@@ -166,13 +187,6 @@ struct Question {
     /// Whoever is at the computer has had the time to answer it there.
     looked: bool,
     told: bool,
-}
-
-enum Gate {
-    /// This moment.
-    At(Instant),
-    /// The answer to [`Effect::Look`], asked for at this moment.
-    Looking(Instant),
 }
 
 /// The question alert that is on the phone. A phone shows one per chat.
@@ -193,10 +207,10 @@ struct Chat {
     cut: Option<Cut>,
     /// The agent stopped with background work running.
     waiting: bool,
-    /// That stop, until it has been told or overtaken.
-    stop: Option<Stop>,
     /// The turn's end was told without its own event, which may still come.
     end_told: bool,
+    /// The last stop, until it is settled.
+    stop: Option<Stop>,
     /// Oldest first.
     questions: Vec<Question>,
     shown: Option<Shown>,
@@ -262,18 +276,18 @@ impl Policy {
             .chats
             .entry(session.to_owned())
             .or_insert_with(|| Chat::new(owner));
+        let left = matches!(event, Event::Left(_));
         if !same_owner(&chat.owner, owner) {
             // The process that left is not always the one the chat has now.
-            if matches!(event, Event::Left(_)) {
+            if left {
                 return effects;
             }
-            // A chat's next process starts clean: a marker the last one left
-            // behind must not silence it, nor its words be quoted.
-            chat.observe(&mut step, Event::Left(Reason::SessionClosed));
-            *chat = Chat::new(owner);
+            chat.left(&mut step, Reason::SessionClosed);
         }
+        chat.owner = owner.clone();
+        chat.gone = left;
         chat.observe(&mut step, event);
-        if chat.gone {
+        if chat.is_over() {
             self.chats.remove(session);
         }
         effects
@@ -291,8 +305,12 @@ impl Policy {
 
     /// The computer has not been touched for `idle`, or there is no telling.
     pub fn looked(&mut self, now: Instant, ticket: Ticket, idle: Option<Duration>) -> Vec<Effect> {
-        let at_computer = idle.is_some_and(|idle| idle < AT_COMPUTER);
-        self.each(now, |chat, step| chat.looked(step, ticket, at_computer))
+        // Nobody there and no telling come to the same: the phone is told.
+        let idle = idle.filter(|idle| *idle < AT_COMPUTER);
+        self.each(now, |chat, step| {
+            chat.looked_for_question(step, ticket, idle.is_some());
+            chat.looked_for_stop(step, ticket, idle);
+        })
     }
 
     /// Some of what the owners reported never arrived. Only the questions in
@@ -310,7 +328,7 @@ impl Policy {
 
     fn each(&mut self, now: Instant, mut f: impl FnMut(&mut Chat, &mut Step)) -> Vec<Effect> {
         let mut effects = Vec::new();
-        for (session, chat) in &mut self.chats {
+        self.chats.retain(|session, chat| {
             let mut step = Step {
                 now,
                 session,
@@ -318,7 +336,8 @@ impl Policy {
                 effects: &mut effects,
             };
             f(chat, &mut step);
-        }
+            !chat.is_over()
+        });
         effects
     }
 }
@@ -331,8 +350,8 @@ impl Chat {
             reply: None,
             cut: None,
             waiting: false,
-            stop: None,
             end_told: false,
+            stop: None,
             questions: Vec::new(),
             shown: None,
             closed: VecDeque::new(),
@@ -340,12 +359,22 @@ impl Chat {
     }
 
     fn observe(&mut self, step: &mut Step, event: Event) {
+        // The run went on after all, or another one started.
+        if matches!(
+            event,
+            Event::Started
+                | Event::Replied(_)
+                | Event::Failed
+                | Event::Aborted { .. }
+                | Event::Waiting { .. }
+        ) {
+            self.end_told = false;
+        }
         match event {
             Event::Started => {
                 // A new run supersedes the marker of one that died before its
                 // end.
                 self.cut = None;
-                self.end_told = false;
                 self.waiting = false;
                 self.overtake(step, Reason::Resumed);
             }
@@ -387,36 +416,63 @@ impl Chat {
             }
             Event::Closed { id } => {
                 self.close(step, Reason::Answered, |q| q.id == id);
+                // The answer can overtake the question itself.
                 if !self.closed.contains(&id) {
-                    if self.closed.len() == CLOSED_QUESTIONS {
-                        self.closed.pop_front();
-                    }
-                    self.closed.push_back(id);
+                    remember(&mut self.closed, id);
                 }
             }
             Event::StillOpen(open) => {
                 self.close(step, Reason::TurnEnded, |q| !open.contains(&q.id));
             }
-            Event::Left(reason) => {
-                self.overtake(step, reason);
-                self.close(step, reason, |_| true);
-                self.gone = true;
-            }
+            Event::Left(reason) => self.left(step, reason),
         }
         self.advance(step);
     }
 
+    /// The owner is gone. The next one starts clean: a marker this one left
+    /// behind must not silence it, nor its words be quoted. A turn that has
+    /// ended is told all the same, as whoever closed the chat may not have
+    /// waited for it.
+    fn left(&mut self, step: &mut Step, reason: Reason) {
+        self.forget_run(step, reason);
+        self.close(step, reason, |_| true);
+        self.closed.clear();
+    }
+
+    fn is_over(&self) -> bool {
+        self.gone && self.stop.is_none()
+    }
+
+    /// Nothing that rests on having heard everything holds any more.
+    fn events_lost(&mut self, step: &mut Step, open: &[String]) {
+        self.forget_run(step, Reason::EventsLost);
+        self.close(step, Reason::EventsLost, |q| !open.contains(&q.id));
+        self.advance(step);
+    }
+
+    /// Nobody can tell any more how the run goes on.
+    fn forget_run(&mut self, step: &mut Step, reason: Reason) {
+        if self.stop.as_ref().is_some_and(|stop| stop.waits) {
+            self.overtake(step, reason);
+        }
+        self.waiting = false;
+        self.end_told = false;
+        self.cut = None;
+        self.reply = None;
+    }
+
     fn next_deadline(&self) -> Option<Instant> {
-        let questions = self.questions.iter().filter_map(|q| match q.gate {
-            Some(Gate::At(at)) => Some(at),
-            _ => None,
-        });
+        let questions = self.questions.iter().filter_map(|q| q.gate.as_ref());
         questions
-            .chain(self.stop.as_ref().map(|stop| stop.at))
+            .chain(self.stop.as_ref().map(|stop| &stop.gate))
+            .filter_map(|gate| match gate {
+                Gate::At(at) => Some(*at),
+                Gate::Looking(_) => None,
+            })
             .min()
     }
 
-    /// Decide what has waited long enough.
+    /// Decide whatever has waited long enough.
     fn advance(&mut self, step: &mut Step) {
         self.advance_questions(step);
         self.advance_stop(step);
@@ -424,8 +480,8 @@ impl Chat {
 
     fn advance_questions(&mut self, step: &mut Step) {
         // As long as a question is open, the phone shows one. The alert it
-        // showed is gone and nothing else is on its way: the oldest is next. A
-        // question that waited in silence left the agent waiting with it.
+        // showed is gone and nothing else is on its way, so the oldest is next:
+        // one that nobody raises keeps the agent waiting for good.
         if self.shown.is_none()
             && self.questions.iter().all(|q| q.gate.is_none())
             && let Some(oldest) = self.questions.first_mut()
@@ -444,7 +500,7 @@ impl Chat {
             {
                 continue;
             }
-            // A desktop omp shows its questions on the computer. A chat Pulse
+            // A desktop omp asks on the computer as well. A chat that Pulse
             // hosts is on the phone and nowhere else.
             if self.owner.kind == SourceKind::Desktop && !question.looked {
                 question.gate = Some(Gate::Looking(step.now));
@@ -460,17 +516,16 @@ impl Chat {
         }
     }
 
-    fn looked(&mut self, step: &mut Step, ticket: Ticket, at_computer: bool) {
+    fn looked_for_question(&mut self, step: &mut Step, ticket: Ticket, at_computer: bool) {
         if let Some(question) = self.questions.iter_mut().find(|q| q.ticket == ticket)
             && let Some(Gate::Looking(since)) = question.gate
         {
-            let at = if at_computer {
-                since + ANSWER_THERE
+            question.looked = true;
+            question.gate = Some(Gate::At(if at_computer {
+                since + SECOND_LOOK
             } else {
                 step.now
-            };
-            question.gate = Some(Gate::At(at));
-            question.looked = true;
+            }));
             self.advance(step);
         }
     }
@@ -484,18 +539,8 @@ impl Chat {
                 step.silent(question.ticket, reason);
             }
             self.shown.take_if(|shown| shown.ticket == question.ticket);
+            remember(&mut self.closed, question.id);
         }
-    }
-
-    /// Nothing that rests on having heard everything holds any more.
-    fn events_lost(&mut self, step: &mut Step, open: &[String]) {
-        self.overtake(step, Reason::EventsLost);
-        self.waiting = false;
-        self.end_told = false;
-        self.cut = None;
-        self.reply = None;
-        self.close(step, Reason::EventsLost, |q| !open.contains(&q.id));
-        self.advance(step);
     }
 
     fn waits(&mut self, step: &mut Step, resumed: bool) {
@@ -505,38 +550,74 @@ impl Chat {
         if std::mem::replace(&mut self.waiting, true) || resumed {
             return;
         }
-        let ticket = step.ticket();
-        if let Some(reason) = self.cut_short(None) {
-            step.silent(ticket, reason);
-            return;
-        }
-        self.stop = Some(Stop {
-            ticket,
-            at: step.now + BACKGROUND_WAIT,
-        });
-    }
-
-    fn advance_stop(&mut self, step: &mut Step) {
-        let Some(Stop { ticket, .. }) = self.stop.take_if(|stop| stop.at <= step.now) else {
-            return;
-        };
-        if !self.questions.is_empty() {
-            step.silent(ticket, Reason::QuestionOpen);
-            return;
-        }
         // The reply stays: the end of the turn, whenever it comes, quotes it.
         let body = match &self.reply {
             Some(reply) => format!("{STILL_RUNNING} {reply}"),
             None => STILL_RUNNING.to_string(),
         };
-        step.alert(ticket, stopped(body));
+        self.overtake(step, Reason::Resumed);
+        self.stopped(step, self.cut_short(None), body, Some(BACKGROUND_WAIT));
     }
 
-    /// Something else settles the pending stop.
-    fn overtake(&mut self, step: &mut Step, reason: Reason) {
-        if let Some(stop) = self.stop.take() {
-            step.silent(stop.ticket, reason);
+    fn ended(&mut self, step: &mut Step, command: Option<&str>, aborted: bool) {
+        // The next question is no part of this turn's burst.
+        if let Some(shown) = &mut self.shown {
+            shown.covers_until = step.now;
         }
+        if std::mem::take(&mut self.end_told) {
+            let ticket = step.ticket();
+            step.silent(ticket, Reason::Repeated);
+            return;
+        }
+        let silence = if aborted {
+            Some(Reason::Aborted)
+        } else {
+            self.cut_short(command)
+        };
+        // INVARIANT: a terminal turn always notifies, even while the app is
+        // foregrounded. Previous versions suppressed this when a client was
+        // attached to the session (`has_headroom`, then `client_count > 0`,
+        // then a `watching` flag), which made the buzz unreliable exactly when
+        // it was wanted: a quick background after sending raced the flag flip,
+        // and the user asked for "notify whether or not im in the app".
+        // Nothing may be reintroduced here without that decision changing. The
+        // one exception is someone who goes on using the computer that shows
+        // the chat (`looked_for_stop`).
+        // The body falls back only when the turn produced no readable text.
+        let body = self.reply.take().unwrap_or_else(|| "agent finished".into());
+        self.cut = None;
+        self.waiting = false;
+        self.overtake(step, Reason::TurnEnded);
+        self.stopped(step, silence, body, None);
+    }
+
+    /// The agent has stopped. Without a reason for `silence` the phone is told,
+    /// at once or after the `wait` for its background work.
+    fn stopped(
+        &mut self,
+        step: &mut Step,
+        silence: Option<Reason>,
+        body: String,
+        wait: Option<Duration>,
+    ) {
+        let ticket = step.ticket();
+        if let Some(reason) = silence {
+            step.silent(ticket, reason);
+            return;
+        }
+        self.stop = Some(Stop {
+            ticket,
+            since: step.now,
+            alert: Alert {
+                kind: KIND_AGENT_END,
+                body,
+                req_id: None,
+                quick_actions: None,
+            },
+            waits: wait.is_some(),
+            on_computer: self.owner.kind == SourceKind::Desktop,
+            gate: Gate::At(step.now + wait.unwrap_or_default()),
+        });
     }
 
     /// Why a stop is not told when the user cut the run short or it failed.
@@ -555,50 +636,61 @@ impl Chat {
         }
     }
 
-    fn ended(&mut self, step: &mut Step, command: Option<&str>, aborted: bool) {
-        // The next question is no part of this turn's burst.
-        if let Some(shown) = &mut self.shown {
-            shown.covers_until = step.now;
+    /// Something else settles the last stop.
+    fn overtake(&mut self, step: &mut Step, reason: Reason) {
+        if let Some(stop) = self.stop.take() {
+            step.silent(stop.ticket, reason);
         }
-        self.waiting = false;
-        self.overtake(step, Reason::TurnEnded);
-        let ticket = step.ticket();
-        let reason = if std::mem::take(&mut self.end_told) {
-            Some(Reason::Repeated)
-        } else if aborted {
-            Some(Reason::Aborted)
-        } else {
-            self.cut_short(command)
+    }
+
+    fn advance_stop(&mut self, step: &mut Step) {
+        let is_due = |stop: &mut Stop| matches!(stop.gate, Gate::At(at) if at <= step.now);
+        let Some(mut stop) = self.stop.take_if(is_due) else {
+            return;
         };
-        let reply = self.reply.take();
-        self.cut = None;
-        if let Some(reason) = reason {
-            step.silent(ticket, reason);
+        if stop.waits && !self.questions.is_empty() {
+            step.silent(stop.ticket, Reason::QuestionOpen);
+        } else if stop.on_computer {
+            step.effects.push(Effect::Look(stop.ticket));
+            stop.gate = Gate::Looking(step.now);
+            self.stop = Some(stop);
+        } else {
+            step.alert(stop.ticket, stop.alert);
+        }
+    }
+
+    /// `idle` is given when someone may be at the computer.
+    fn looked_for_stop(&mut self, step: &mut Step, ticket: Ticket, idle: Option<Duration>) {
+        let Some(stop) = &mut self.stop else { return };
+        let Gate::Looking(at) = stop.gate else { return };
+        if stop.ticket != ticket {
             return;
         }
-        // INVARIANT: a terminal turn always notifies, even while the app is
-        // foregrounded. Previous versions suppressed this when a client was
-        // attached to the session (`has_headroom`, then `client_count > 0`,
-        // then a `watching` flag), which made the buzz unreliable exactly when
-        // it was wanted: a quick background after sending raced the flag flip,
-        // and the user asked for "notify whether or not im in the app".
-        // Nothing may be reintroduced here without that decision changing.
-        // The body falls back only when the turn produced no readable text.
-        step.alert(
-            ticket,
-            stopped(reply.unwrap_or_else(|| "agent finished".into())),
-        );
+        let elapsed = at.duration_since(stop.since);
+        if idle.is_some() && elapsed < SECOND_LOOK {
+            // They were there a moment ago, which says nothing about now. The
+            // phone lists it meanwhile.
+            stop.gate = Gate::At(stop.since + SECOND_LOOK);
+            step.effects.push(Effect::Record {
+                ticket,
+                session: step.session.to_owned(),
+                alert: stop.alert.clone(),
+            });
+            return;
+        }
+        if idle.is_some_and(|idle| idle < elapsed) {
+            self.overtake(step, Reason::AtComputer);
+        } else if let Some(stop) = self.stop.take() {
+            step.alert(ticket, stop.alert);
+        }
     }
 }
 
-/// The alert for an agent that stopped.
-fn stopped(body: String) -> Alert {
-    Alert {
-        kind: KIND_AGENT_END,
-        body,
-        req_id: None,
-        quick_actions: None,
+fn remember(closed: &mut VecDeque<String>, id: String) {
+    if closed.len() == CLOSED_QUESTIONS {
+        closed.pop_front();
     }
+    closed.push_back(id);
 }
 
 /// A desktop omp that reconnects has a new `source_id` and is the same process.

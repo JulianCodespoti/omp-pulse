@@ -28,8 +28,8 @@ struct Bench {
     policy: Policy,
     now: Instant,
     owner: SourceIdentity,
-    /// How long nobody has touched the computer.
-    idle: Option<Duration>,
+    /// When someone last touched the computer, if that can be told.
+    touched: Option<Instant>,
     /// What each ticket's alert said.
     said: HashMap<Ticket, String>,
 }
@@ -40,7 +40,7 @@ impl Bench {
             policy: Policy::default(),
             now: Instant::now(),
             owner: child(1),
-            idle: None,
+            touched: None,
             said: HashMap::new(),
         }
     }
@@ -67,8 +67,13 @@ impl Bench {
         self.told(effects)
     }
 
-    /// The body of each alert, the reason for each silence, and what was taken
-    /// back. Looks at the computer are answered on the spot.
+    fn touch(&mut self) {
+        self.touched = Some(self.now);
+    }
+
+    /// The body of each alert, the reason for each silence, what was listed
+    /// without a sound and what was taken back. Looks at the computer are
+    /// answered on the spot.
     fn told(&mut self, effects: Vec<Effect>) -> Vec<String> {
         let mut told = Vec::new();
         for effect in effects {
@@ -78,9 +83,11 @@ impl Bench {
                     told.push(alert.body);
                 }
                 Effect::Silent { reason, .. } => told.push(format!("({reason:?})")),
+                Effect::Record { alert, .. } => told.push(format!("[{}]", alert.body)),
                 Effect::Withdraw(ticket) => told.push(format!("-{}", self.said[&ticket])),
                 Effect::Look(ticket) => {
-                    let effects = self.policy.looked(self.now, ticket, self.idle);
+                    let idle = self.touched.map(|touched| self.now - touched);
+                    let effects = self.policy.looked(self.now, ticket, idle);
                     told.extend(self.told(effects));
                 }
             }
@@ -273,24 +280,88 @@ fn a_question_asked_again_is_no_new_question() {
 #[test]
 fn a_question_on_the_computer_is_first_asked_there() {
     let mut bench = Bench::new();
-    bench.idle = Some(Duration::from_secs(5));
+    bench.touch();
     assert_eq!(bench.on(asked("hosted")), ["hosted"]);
 
     bench.owner = desktop(2);
     assert_eq!(bench.on(asked("answered there")), ["-hosted"]);
     assert_eq!(bench.pass(29), NOTHING);
     assert_eq!(bench.on(closed("answered there")), ["(Answered)"]);
+    bench.touch();
     assert_eq!(bench.on(asked("not seen")), NOTHING);
     assert_eq!(bench.pass(29), NOTHING);
     assert_eq!(bench.pass(1), ["not seen"]);
     bench.on(closed("not seen"));
 
-    for idle in [None, Some(Duration::from_secs(60))] {
-        bench.idle = idle;
-        assert_eq!(bench.on(asked("nobody there")), ["nobody there"]);
-        bench.on(closed("nobody there"));
-        bench.policy.chats.clear();
-    }
+    bench.pass(60);
+    assert_eq!(bench.on(asked("nobody there")), ["nobody there"]);
+    bench.on(closed("nobody there"));
+    bench.touched = None;
+    assert_eq!(bench.on(asked("no telling")), ["no telling"]);
+}
+
+/// Whoever had used the computer in the last minute counted as being there, so
+/// getting up as the agent finished meant never being told.
+#[test]
+fn a_turn_that_ends_on_the_computer_is_told_unless_its_owner_is_still_there() {
+    let mut bench = Bench::new();
+    bench.owner = desktop(2);
+    bench.touch();
+    bench.pass(5);
+    assert_eq!(bench.on(ended("one")), ["[agent finished]"]);
+    assert_eq!(bench.pass(29), NOTHING);
+    assert_eq!(bench.pass(1), ["agent finished"]);
+    assert_eq!(bench.pass(3600), NOTHING);
+
+    bench.touch();
+    assert_eq!(bench.on(ended("two")), ["[agent finished]"]);
+    bench.pass(1);
+    bench.touch();
+    assert_eq!(bench.pass(29), ["(AtComputer)"]);
+    assert_eq!(bench.pass(3600), NOTHING);
+
+    // Nobody has been there for a minute, or there is no telling.
+    assert_eq!(bench.on(ended("three")), ["agent finished"]);
+    bench.touched = None;
+    assert_eq!(bench.on(ended("four")), ["agent finished"]);
+
+    // The next prompt settles it. Closing the chat does not.
+    bench.touch();
+    bench.on(ended("five"));
+    assert_eq!(bench.on(Event::Started), ["(Resumed)"]);
+    bench.on(ended("six"));
+    assert_eq!(bench.on(Event::Left(Reason::SessionClosed)), NOTHING);
+    assert_eq!(bench.pass(30), ["agent finished"]);
+    assert!(bench.policy.chats.is_empty());
+}
+
+/// What someone does at the computer says nothing about a chat that is only on
+/// the phone.
+#[test]
+fn a_chat_that_pulse_hosts_is_told_whoever_is_at_the_computer() {
+    let mut bench = Bench::new();
+    bench.touch();
+    assert_eq!(bench.on(ended("one")), ["agent finished"]);
+    bench.on(WAITS);
+    bench.pass(119);
+    bench.touch();
+    assert_eq!(bench.pass(1), [STILL_RUNNING]);
+}
+
+/// By the time a wait is told, two minutes have shown who is there.
+#[test]
+fn one_look_settles_a_background_wait() {
+    let mut bench = Bench::new();
+    bench.owner = desktop(2);
+    bench.touch();
+    bench.on(WAITS);
+    assert_eq!(bench.pass(120), [STILL_RUNNING]);
+    bench.on(Event::Started);
+    bench.on(WAITS);
+    bench.pass(100);
+    bench.touch();
+    assert_eq!(bench.pass(20), ["(AtComputer)"]);
+    assert_eq!(bench.pass(3600), NOTHING);
 }
 
 /// Once the daemon has missed events, a wait may be over and a question
@@ -423,4 +494,15 @@ fn an_owner_with_nothing_left_to_do_has_finished_what_it_waited_for() {
     }
     bench.on(Event::Started);
     assert_eq!(bench.on(ended("three")), ["agent finished"]);
+
+    // The repeat does not settle what is still being decided.
+    bench.owner = desktop(2);
+    bench.touch();
+    bench.on(WAITS);
+    assert_eq!(
+        bench.on(Event::Settled),
+        ["(TurnEnded)", "[agent finished]"]
+    );
+    assert_eq!(bench.on(ended("four")), ["(Repeated)"]);
+    assert_eq!(bench.pass(30), ["agent finished"]);
 }

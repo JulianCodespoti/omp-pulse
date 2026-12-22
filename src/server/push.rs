@@ -45,7 +45,7 @@ pub use inbox::{
 
 pub use alerts::{
     KIND_AGENT_END, KIND_CHILD_DIED, KIND_LINK_LOST, KIND_NEEDS_INPUT, KIND_PROMPT_FAILED,
-    session_title,
+    idle_time, session_title,
 };
 pub use turns::{strip_notify_markup, summarise_assistant};
 
@@ -408,9 +408,14 @@ impl Push {
     /// Missing store file ⇒ empty map. Missing/invalid VAPID file ⇒ `Err`
     /// (without keys no notification can ever be signed). An unparseable
     /// store file is logged and treated as empty — the store is recoverable,
-    /// unlike the keys.
-    pub fn load(config: SharedConfig, devices: Arc<DeviceRegistry>) -> Result<Arc<Self>, String> {
-        Self::load_with(config, devices, true)
+    /// unlike the keys. `idle` says how long nobody has touched the computer,
+    /// if that can be told: [`idle_time`], outside tests.
+    pub fn load(
+        config: SharedConfig,
+        devices: Arc<DeviceRegistry>,
+        idle: impl Fn() -> Option<Duration> + Send + Sync + 'static,
+    ) -> Result<Arc<Self>, String> {
+        Self::load_with(config, devices, true, Box::new(idle))
     }
 
     /// [`load`](Self::load) for one-shot CLI commands (`push-test`, `setup`),
@@ -419,13 +424,14 @@ impl Push {
         config: SharedConfig,
         devices: Arc<DeviceRegistry>,
     ) -> Result<Arc<Self>, String> {
-        Self::load_with(config, devices, false)
+        Self::load_with(config, devices, false, Box::new(|| None))
     }
 
     fn load_with(
         config: SharedConfig,
         devices: Arc<DeviceRegistry>,
         persistent_inbox: bool,
+        idle: alerts::Idle,
     ) -> Result<Arc<Self>, String> {
         let owner_binding = config.token_hash.as_ref().map(owner_binding_from_hash);
         // A missing key file is a FIRST RUN, not a fault: aborting startup here
@@ -512,7 +518,7 @@ impl Push {
             turns: Mutex::default(),
             inbox,
             alerts: Mutex::default(),
-            idle: Box::new(alerts::idle_time),
+            idle,
         });
         if migrated {
             let guard = push

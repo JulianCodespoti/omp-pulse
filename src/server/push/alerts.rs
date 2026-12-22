@@ -11,11 +11,11 @@ use tokio::task::{AbortHandle, JoinHandle};
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use super::policy::{AT_COMPUTER, Alert, Effect, Event, Policy, Reason, Ticket};
+use super::policy::{Alert, Effect, Event, Policy, Reason, Ticket};
 use super::webpush::push_payload;
 use super::{AckState, Purpose, Push, or_unrecorded, summarise_assistant};
 use crate::authority::session_state::SourceIdentity;
-use crate::omp::{desktop, ui_dialog};
+use crate::omp::ui_dialog;
 use crate::sessions::jsonl;
 
 /// Push-kind names. The set is a contract with the phone: the service worker
@@ -42,7 +42,7 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(2);
 pub(super) struct Alerts {
     policy: Policy,
     timer: Option<(Instant, AbortHandle)>,
-    /// The inbox record of each question that was told.
+    /// The inbox record of each ticket that may still need it.
     records: HashMap<Ticket, String>,
     /// The decisions being carried out. The next ones wait for them, as an
     /// answer has to find the alert it takes back.
@@ -156,26 +156,29 @@ impl Push {
                 ticket,
                 session,
                 alert,
+            } => self.tell(ticket, session, alert).await,
+            Effect::Record {
+                ticket,
+                session,
+                alert,
             } => {
-                // Someone at the computer is told nothing about a turn that ends
-                // there.
-                if alert.kind == KIND_AGENT_END
-                    && desktop::live_pid(&session).is_some()
-                    && self
-                        .idle_time()
-                        .await
-                        .is_some_and(|idle| idle < AT_COMPUTER)
-                {
-                    silent(ticket, &session, Reason::AtComputer);
-                    return;
+                let listed = self.inbox.record_quietly(payload(&session, alert)).await;
+                match listed.as_ref().map(record_id) {
+                    Ok(Some(record)) => {
+                        self.alerts().records.insert(ticket, record.to_owned());
+                    }
+                    Ok(None) => {}
+                    Err(error) => warn!(error, "a finished turn is not listed yet"),
                 }
-                self.tell(ticket, session, alert).await;
             }
             Effect::Silent {
                 ticket,
                 session,
                 reason,
-            } => silent(ticket, &session, reason),
+            } => {
+                self.alerts().records.remove(&ticket);
+                silent(ticket, &session, reason);
+            }
             Effect::Withdraw(ticket) => {
                 let record = self.alerts().records.remove(&ticket);
                 if let Some(record) = record {
@@ -195,35 +198,43 @@ impl Push {
     }
 
     async fn tell(self: &Arc<Self>, ticket: Ticket, session: String, alert: Alert) {
-        let title = session_title(&session);
-        let mut payload = push_payload(&title, &alert.body, &session, alert.kind, alert.req_id);
-        if let Some(actions) = alert.quick_actions {
-            payload["quickActions"] = actions;
-        }
-        let told_before = self.alerts().records.get(&ticket).cloned();
-        let recorded = match told_before {
-            None => self.inbox.record(payload.clone()).await,
-            // The alert of another question took its place, and is gone.
-            Some(record) => match self.inbox.announce(&record).await {
-                Ok(Some(notification)) => Ok(notification),
-                // Someone has read it, and knows that it waits.
-                Ok(None) => return,
-                Err(e) => Err(e),
-            },
+        let kind = alert.kind;
+        let payload = payload(&session, alert);
+        let listed = self.alerts().records.remove(&ticket);
+        let recorded = match &listed {
+            None => self.inbox.record(payload.clone()).await.map(Some),
+            // Listed without a sound so far, or the alert of another question
+            // took its place on the phone and is gone.
+            Some(record) => self.inbox.announce(record).await,
         };
-        let notification = or_unrecorded(recorded, payload);
+        let notification = match recorded {
+            Ok(Some(notification)) => Ok(notification),
+            // Read in the meantime, so there is nothing left to tell.
+            Ok(None) => {
+                self.remember_question(ticket, kind, listed);
+                return;
+            }
+            Err(e) => Err(e),
+        };
+        let notification = or_unrecorded(notification, payload);
         crate::metrics::inc("alert_sent");
-        info!(%session, ?ticket, kind = alert.kind, "alert");
-        if alert.kind == KIND_NEEDS_INPUT
-            && let Some(record) = notification["notificationId"].as_str()
-        {
-            self.alerts().records.insert(ticket, record.to_owned());
-        }
+        info!(%session, ?ticket, kind, "alert");
+        self.remember_question(ticket, kind, record_id(&notification).map(str::to_owned));
         // Not awaited: a push service can take seconds to answer.
         let push = Arc::clone(self);
         tokio::spawn(async move {
             push.deliver(&session, &notification, Purpose::Alert).await;
         });
+    }
+
+    /// An answer takes the question's notification back. A stop that has been
+    /// told stays told.
+    fn remember_question(&self, ticket: Ticket, kind: &str, record: Option<String>) {
+        if kind == KIND_NEEDS_INPUT
+            && let Some(record) = record
+        {
+            self.alerts().records.insert(ticket, record);
+        }
     }
 
     /// Take questions that need no answer any more off every phone.
@@ -248,7 +259,7 @@ impl Push {
                 return;
             }
         };
-        views.retain(|view| shown.iter().any(|id| view["notificationId"] == id.as_str()));
+        views.retain(|view| shown.iter().any(|shown| record_id(view) == Some(shown)));
         let push = Arc::clone(self);
         tokio::spawn(async move {
             for view in &views {
@@ -263,6 +274,20 @@ impl Push {
         let idle = tokio::task::spawn_blocking(move || (push.idle)());
         tokio::time::timeout(IDLE_TIMEOUT, idle).await.ok()?.ok()?
     }
+}
+
+fn payload(session: &str, alert: Alert) -> Value {
+    let title = session_title(session);
+    let mut payload = push_payload(&title, &alert.body, session, alert.kind, alert.req_id);
+    if let Some(actions) = alert.quick_actions {
+        payload["quickActions"] = actions;
+    }
+    payload
+}
+
+/// The inbox record a notification is about.
+fn record_id(notification: &Value) -> Option<&str> {
+    notification["notificationId"].as_str()
 }
 
 fn silent(ticket: Ticket, session: &str, reason: Reason) {
@@ -412,7 +437,7 @@ pub fn session_title(session: &str) -> String {
 /// How long nobody has touched this computer. `None` when there is no telling (a
 /// headless server, a Wayland desktop without an idle oracle, Windows, or
 /// `OMP_PULSE_DESKTOP_PRESENCE=0`), so nothing is held back on a guess.
-pub(super) fn idle_time() -> Option<Duration> {
+pub fn idle_time() -> Option<Duration> {
     let off = std::env::var("OMP_PULSE_DESKTOP_PRESENCE")
         .is_ok_and(|v| matches!(v.trim(), "0" | "false" | "off" | "no"));
     if off { None } else { input_idle() }

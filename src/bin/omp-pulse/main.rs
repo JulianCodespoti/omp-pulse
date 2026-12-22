@@ -642,7 +642,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     );
     // Push needs the VAPID keys to sign anything; without them the feature is
     // dead, so treat a load failure as fatal with a clear message.
-    let push = match Push::load(cfg.clone(), Arc::clone(&devices)) {
+    let push = match Push::load(cfg.clone(), Arc::clone(&devices), push::idle_time) {
         Ok(push) => push,
         Err(e) => {
             error!(error = %e, "push init failed; aborting startup");

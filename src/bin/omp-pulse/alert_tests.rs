@@ -59,7 +59,7 @@ impl Daemon {
             saved_images: Default::default(),
         });
         let devices = Arc::new(DeviceRegistry::open(&cfg.state_dir).unwrap());
-        let push = Push::load(cfg.clone(), Arc::clone(&devices)).unwrap();
+        let push = Push::load(cfg.clone(), Arc::clone(&devices), || None).unwrap();
         let phone = Phone {
             stream: push.inbox().subscribe(Mode::Inbox, None),
             shade: BTreeMap::new(),

@@ -121,6 +121,48 @@ async fn an_unread_notification_can_be_announced_again() {
     assert_quiet(&mut phone).await;
 }
 
+/// A turn that ended while its owner sat at the computer is listed, and no phone
+/// alerts for it: not at once, not when it reconnects, and not an older app
+/// that knows nothing of this. Then somebody has to be told after all.
+#[tokio::test]
+async fn a_quiet_record_alerts_nobody_until_it_is_announced() {
+    let path = temp_path();
+    let inbox = Inbox::open(path.clone());
+    let told = id_of(&inbox.record(payload(1)).await.unwrap());
+    let cursor = inbox.cursor();
+    let number = cursor.rsplit('.').next().unwrap().to_owned();
+    let mut current = inbox.subscribe(Mode::Inbox, Some(&cursor));
+    let mut older = inbox.subscribe(Mode::Legacy, Some(&number));
+
+    let quiet = id_of(&inbox.record_quietly(payload(2)).await.unwrap());
+    let listed = next(&mut current).await;
+    assert_eq!(
+        (listed.event, id_of(&listed.data)),
+        ("state", quiet.clone())
+    );
+    assert_eq!(listed.data["read"], false);
+    assert_quiet(&mut older).await;
+    // It has not taken the place of what the phone shows.
+    assert!(inbox.standing(&told).latest && !inbox.standing(&quiet).latest);
+
+    // The daemon restarts, and the phones come back.
+    let inbox = Inbox::open(path);
+    let mut current = inbox.subscribe(Mode::Inbox, Some(&cursor));
+    let mut older = inbox.subscribe(Mode::Legacy, Some(&number));
+    assert_quiet(&mut current).await;
+    assert_quiet(&mut older).await;
+
+    let announced = id_of(&inbox.announce(&quiet).await.unwrap().unwrap());
+    for phone in [&mut current, &mut older] {
+        let told = next(phone).await;
+        assert_eq!(
+            (told.event, id_of(&told.data)),
+            ("notify", announced.clone())
+        );
+    }
+    assert!(inbox.standing(&announced).latest);
+}
+
 /// Unreadable state starts a new identity (so clients resynchronise silently)
 /// instead of failing startup, and the bad file is kept for inspection.
 #[test]
