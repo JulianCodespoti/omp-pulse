@@ -222,7 +222,8 @@ export function judge(frames) {
     const writes = c.writes.filter(([a, b]) => Math.abs(a - b) >= 0.5);
     // Two writes can be one owner's: to find out what a tap hit the browser lays the page out between frames, and what had
     // changed by then is put right there. Nobody sees the first of them.
-    if (writes.length > 1 && Math.abs(writes.reduce((sum, [a, b]) => sum + b - a, 0)) <= STILL_PX) report("once", c, writes.length, `${writes.length} writes in one frame: ${writes.map(([a, b]) => `${a} > ${b}`).join(", ")}`, i);
+    // The page is put right before it is asked what a finger has come down on, which is one more.
+    if (writes.length > (c.notes.some((note) => note.startsWith("the finger lands")) ? 2 : 1) && Math.abs(writes.reduce((sum, [a, b]) => sum + b - a, 0)) <= STILL_PX) report("once", c, writes.length, `${writes.length} writes in one frame: ${writes.map(([a, b]) => `${a} > ${b}`).join(", ")}`, i);
 
     // ---- The touch -----------------------------------------------------------
     if (gesture) gesture.scrolled += c.reader;
