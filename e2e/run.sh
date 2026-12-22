@@ -48,7 +48,7 @@ for suite in "${suites[@]}"; do
   case "$suite" in
   e2e/android/*) harness=(e2e/with-test-daemon.sh e2e/with-emulator.sh) ;;
   */verify-director.mjs) harness=(env OMP_BIN="$PWD/e2e/lib/director-omp.sh" e2e/with-test-daemon.sh --isolated-agent) ;;
-  */verify-stream-continuity.mjs|*/verify-ask-compat.mjs|*/verify-desktop-control.py|*/verify-desktop-dialogs.py|*/verify-modes.py) harness=(e2e/with-test-daemon.sh --isolated-agent) ;;
+  */verify-stream-continuity.mjs|*/verify-ask-compat.mjs|*/verify-desktop-control.py|*/verify-desktop-dialogs.py|*/verify-modes.py|*/verify-private-surfaces.py) harness=(e2e/with-test-daemon.sh --isolated-agent) ;;
   *) harness=(e2e/with-test-daemon.sh) ;;
   esac
   printf '  %-52s' "$suite"
