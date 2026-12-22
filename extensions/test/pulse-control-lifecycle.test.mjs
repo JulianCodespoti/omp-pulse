@@ -609,6 +609,88 @@ test('an omp loop waiting on background work stops streaming, survives hello, an
   assert.notEqual((await f.connect()).hello.awaitingAsyncWork, true);
 });
 
+test('a run that stops while the daemon is away reaches it with the next hello, once', async (t) => {
+  const f = await fixture(t);
+  const said = (text, stopReason = 'stop') => ({ type: 'message_end', message: { role: 'assistant', stopReason, content: [{ type: 'text', text }] } });
+  const end = { type: 'agent_end', messages: [], isTerminal: true };
+  /** The daemon is gone while `during` happens; what its next hello brings. */
+  const away = async (stream, during) => {
+    stream.socket.drop();
+    await during();
+    return f.connect();
+  };
+  let stream = await f.connect();
+  assert.equal(stream.hello.missed, undefined);
+
+  await f.emit('agent_start');
+  stream = await away(stream, async () => {
+    await f.emit('message_end', said('Tests pass.'));
+    await f.emit('message_end', { message: { role: 'user', content: 'Thanks' } });
+    await f.emit('agent_end', { messages: [said('Tests pass.').message] });
+  });
+  assert.equal(stream.hello.isStreaming, false);
+  assert.deepEqual(stream.hello.missed, [said('Tests pass.'), end]);
+  stream = await f.connect();
+  assert.equal(stream.hello.missed, undefined, 'told once');
+
+  // The daemon heard the words, and not that they were the last. Another daemon
+  // may be the one that hears the end.
+  await f.emit('agent_start');
+  await f.emit('message_end', said('', 'aborted'));
+  stream = await away(stream, () => f.emit('agent_end', { messages: [] }));
+  assert.deepEqual(stream.hello.missed, [said('', 'aborted'), end]);
+
+  // The agent waits for background work.
+  await f.emit('agent_start');
+  stream = await away(stream, () => f.emit('agent_end', { messages: [], willContinue: true, awaitingAsyncWork: true }));
+  assert.equal(stream.hello.awaitingAsyncWork, true);
+  assert.deepEqual(stream.hello.missed.map(({ type, isTerminal, awaitingAsyncWork }) => ({ type, isTerminal, awaitingAsyncWork })),
+    [{ type: 'agent_end', isTerminal: false, awaitingAsyncWork: true }]);
+
+  // The run goes on: only what it said meanwhile is missing.
+  await f.emit('agent_start');
+  stream = await away(stream, async () => {
+    await f.emit('message_end', said('Running the tests.'));
+    await f.emit('agent_end', { messages: [], willContinue: true });
+  });
+  assert.equal(stream.hello.isStreaming, true);
+  assert.deepEqual(stream.hello.missed, [said('Running the tests.')]);
+  await f.emit('agent_end', { messages: [] });
+  assert.equal((await stream.next()).isTerminal, true);
+  assert.equal((await f.connect()).hello.missed, undefined);
+});
+
+test('a missed end that is no longer news, or too large, is not carried along', async (t) => {
+  const f = await fixture(t);
+  const now = Date.now;
+  t.after(() => { Date.now = now; });
+  const away = async (during) => {
+    const { socket } = await f.connect();
+    await f.emit('agent_start');
+    socket.drop();
+    await during();
+    return (await f.connect()).hello.missed;
+  };
+  const finish = () => f.emit('agent_end', { messages: [] });
+
+  assert.equal(await away(async () => {
+    await finish();
+    await f.emit('agent_start');
+  }), undefined, 'another run has started');
+  assert.equal(await away(async () => {
+    await finish();
+    await f.switchSession();
+  }), undefined, 'the terminal has moved to another chat');
+  assert.deepEqual((await away(async () => {
+    await f.emit('message_end', { message: { role: 'assistant', stopReason: 'stop', content: 'x'.repeat(300_000) } });
+    await finish();
+  })).map(({ type }) => type), ['agent_end']);
+  assert.equal(await away(async () => {
+    await finish();
+    Date.now = () => now() + 11 * 60_000;
+  }), undefined, 'the user started the daemon much later');
+});
+
 test('aborts and terminal errors clear only on the owner end, not on the control request', async (t) => {
   const f = await fixture(t);
   const stream = await f.connect();

@@ -96,6 +96,10 @@ pub(crate) struct Hello {
     is_streaming: bool,
     #[serde(default)]
     awaiting_async_work: bool,
+    /// What the owner could not say while there was no link: its agent's last
+    /// message, and how the run stopped.
+    #[serde(default)]
+    missed: Vec<Value>,
     /// What this owner can do beyond streaming events; a method it does not
     /// name is refused with the command that updates the extension.
     #[serde(default)]
@@ -128,7 +132,8 @@ impl RunState {
         matches!(self, Self::Streaming)
     }
 
-    /// A hello can restore display state, but never completes a conversation.
+    /// A hello can restore display state, but never completes a conversation:
+    /// an end that the daemon was not there to hear comes with it, in `missed`.
     fn hello_event(self, reconnecting: bool) -> Option<Value> {
         match self {
             Self::Streaming => Some(json!({"type": "agent_start", "bridgeResumed": true})),
@@ -142,6 +147,17 @@ impl RunState {
             Self::Idle => None,
         }
     }
+}
+
+/// What a new link has to say about its owner's run.
+fn run_events(run: RunState, reconnecting: bool, missed: Vec<Value>) -> Vec<Value> {
+    let ended = missed.iter().any(|event| event["type"] == "agent_end");
+    let stands = if ended {
+        None
+    } else {
+        run.hello_event(reconnecting)
+    };
+    stands.into_iter().chain(missed).collect()
 }
 
 struct Link {
@@ -978,7 +994,7 @@ pub(crate) fn bind(
         // Publish under the binding lock: no answer or later generation can
         // overtake the initial roster, lifecycle, and pending-set reconciliation.
         link.send_event(&tx, roster_event);
-        if let Some(event) = run.hello_event(was_streaming.is_some()) {
+        for event in run_events(run, was_streaming.is_some(), hello.missed) {
             link.send_event(&tx, event);
         }
         link.send_event(&tx, snapshot);

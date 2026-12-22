@@ -94,7 +94,9 @@ knew only what had been sent.
   none, so a restarted daemon does not buzz once per dev server.
 - **An end that got lost** is told when the owner of a running or waiting turn says it
   has nothing left to do (`session_settled`, or an idle reconnect). Should its own
-  events turn up after all, they are not told again. An event that the authority
+  events turn up after all, they are not told again. A desktop omp that could not say
+  it, because the daemon was away, brings the end with its next hello
+  ([The desktop link](desktop-integration.md#the-desktop-link)). An event that the authority
   record drops, because a page has just been shown a newer state, still counts here.
 - **Every question** is told. An agent can ask several at once and they are one
   interruption, so a question asked within 30 seconds of an alert about one that is

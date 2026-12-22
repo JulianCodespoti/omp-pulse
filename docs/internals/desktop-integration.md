@@ -34,6 +34,13 @@ The connection is the liveness. An omp that exits closes its socket; a closed li
 counts as reconnecting for 3 s before its turn is declared ended, which covers a
 session switch or a daemon hiccup without a false "turn ended".
 
+A turn can end while there is no link, as during an update of the daemon. The extension
+keeps how the last run stopped, and the agent's last message, until the next hello
+brings them as `missed`; the daemon publishes them as if they had just been sent. Only
+the last run counts: a new one or a switch to another chat drops them, and so do ten
+minutes, because a daemon that somebody starts later must not ring once for every omp
+that is open. Without `missed` a hello only says how the run stands.
+
 Phone prompts and Stop go back as `rpc` requests. The owner processes prompts
 through `AgentSession.prompt` and native skill invocation, preserving normal magic
 keywords, model mentions, templates, images and steering/follow-up queues. Plain

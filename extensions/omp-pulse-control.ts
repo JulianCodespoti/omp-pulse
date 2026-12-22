@@ -87,6 +87,12 @@ const MAX_BUFFERED_BYTES = MAX_QUEUE_RESPONSE_BYTES;
  * no daemon pays one small file read every 15 s per interactive omp.
  */
 const RECONNECT_DELAYS_MS = [0, 250, 500, 1_000, 2_000, 5_000, 15_000];
+/**
+ * How long the end of a run stays news. A daemon that was restarted is back in
+ * seconds; one that somebody starts hours later must not ring once for every
+ * omp that is open.
+ */
+const UNHEARD_END_MS = 10 * 60 * 1000;
 /** A link that lasted this long was healthy; its loss starts the delays over. */
 const STABLE_LINK_MS = 5_000;
 /**
@@ -680,6 +686,10 @@ interface BridgeState {
   agentId: string | undefined;
   /** A yielded run still owns its pending work, even when it is not streaming. */
   runState: RunState;
+  /** What the agent said last in this run, and whether a daemon heard it. */
+  lastReply: { event: Record<string, unknown>; heard: boolean } | undefined;
+  /** How this run stopped, when no daemon was linked to hear of it. */
+  unheardEnd: { event: Record<string, unknown>; at: number } | undefined;
   feedback: Map<string, RetainedFeedback>;
   feedbackBytes: number;
   feedbackSessionPath: string | undefined;
@@ -2549,16 +2559,18 @@ function dropLink(state: BridgeState, socket: LinkSocket, reason: string): void 
  * instead of buffered without bound inside the user's omp; the link redials
  * and the phone catches up from the session file.
  */
-function sendFrame(state: BridgeState, socket: LinkSocket, frame: string): void {
-  if (state.socket !== socket || state.linkedAt === undefined) return;
+function sendFrame(state: BridgeState, socket: LinkSocket, frame: string): boolean {
+  if (state.socket !== socket || state.linkedAt === undefined) return false;
   if (socket.bufferedAmount > MAX_BUFFERED_BYTES) {
     dropLink(state, socket, "daemon is not reading");
-    return;
+    return false;
   }
   try {
     socket.send(frame);
+    return true;
   } catch {
     dropLink(state, socket, "send failed");
+    return false;
   }
 }
 
@@ -2800,14 +2812,14 @@ function broadcastAssistantUpdate(
   sendFrame(state, socket, frame);
 }
 
-function broadcastEvent(state: BridgeState, event: unknown): void {
+function broadcastEvent(state: BridgeState, event: unknown): boolean {
   const socket = state.socket;
-  if (!socket || state.linkedAt === undefined) return;
+  if (!socket || state.linkedAt === undefined) return false;
   if (isRecord(event)) {
     const etype = event.type;
     if (etype === "message_update") {
       broadcastAssistantUpdate(state, socket, event);
-      return;
+      return true;
     }
     if (etype === "message_start" || etype === "message_end" || etype === "agent_start" || etype === "agent_end") {
       resetStreamState(state);
@@ -2817,9 +2829,33 @@ function broadcastEvent(state: BridgeState, event: unknown): void {
   try {
     frame = JSON.stringify(event);
   } catch {
-    return;
+    return false;
   }
-  sendFrame(state, socket, frame);
+  return sendFrame(state, socket, frame);
+}
+
+function forgetRun(state: BridgeState): void {
+  state.lastReply = undefined;
+  state.unheardEnd = undefined;
+}
+
+/**
+ * What the daemon missed of the last run while it was away, oldest first: how
+ * it stopped, and what the agent said last. The phone was never told of a turn
+ * that ended while the daemon restarted.
+ */
+function missedEvents(state: BridgeState): Record<string, unknown>[] {
+  const { lastReply, unheardEnd } = state;
+  if (unheardEnd && Date.now() - unheardEnd.at > UNHEARD_END_MS) return [];
+  const reply = lastReply && (unheardEnd || !lastReply.heard) ? [lastReply.event] : [];
+  const missed = unheardEnd ? [...reply, unheardEnd.event] : reply;
+  return missed.filter((event) => {
+    try {
+      return Buffer.byteLength(JSON.stringify(event), "utf8") <= MAX_METADATA_BYTES;
+    } catch {
+      return false;
+    }
+  });
 }
 
 const MAX_FEEDBACK_ENTRIES = 64;
@@ -3771,6 +3807,7 @@ function sayHello(state: BridgeState, socket: LinkSocket): void {
   state.watching = true;
   resetStreamState(state);
   const session = linkedOwnerSession(state);
+  const missed = missedEvents(state);
   try {
     const pending = pendingPlanReview(context);
     if (pending) {
@@ -3822,6 +3859,7 @@ function sayHello(state: BridgeState, socket: LinkSocket): void {
       sessionPath,
       isStreaming: isStreaming(state, context),
       ...(state.runState === "awaiting" ? { awaitingAsyncWork: true } : {}),
+      ...(missed.length > 0 ? { missed } : {}),
       capabilities,
       feedbackRequests: feedbackRequests(state),
       dialogRequests: reofferDialogs(state),
@@ -3832,6 +3870,8 @@ function sayHello(state: BridgeState, socket: LinkSocket): void {
     return;
   }
   state.linkedAt ??= Date.now();
+  state.unheardEnd = undefined;
+  if (state.lastReply) state.lastReply.heard = true;
   // A phone's state read may have landed just before this writer bound.
   // Send the current board after hello so it belongs to the new binding.
   publishTodos(state, session?.getTodoPhases?.());
@@ -3966,6 +4006,7 @@ async function stopLink(state: BridgeState): Promise<void> {
     state.feedback.clear();
     state.feedbackBytes = 0;
     state.feedbackSessionPath = undefined;
+    forgetRun(state);
     await state.btwController?.controller.close().catch(() => undefined);
     state.btwController = undefined;
     state.goalController = undefined;
@@ -4012,6 +4053,8 @@ export default function ompPulseControl(
     stopping: undefined,
     agentId: undefined,
     runState: "idle",
+    lastReply: undefined,
+    unheardEnd: undefined,
     feedback: new Map(),
     feedbackBytes: 0,
     feedbackSessionPath: undefined,
@@ -4089,6 +4132,7 @@ export default function ompPulseControl(
         state.planSavedTools = undefined;
         // Navigation retires a run even if omp abandons it without agent_end.
         resetStreamState(state);
+        forgetRun(state);
         state.runState = session?.isRunActive && session.isStreaming === false && session.wakeSources !== undefined
           ? "awaiting"
           : session?.isRunActive || !context.isIdle() ? "running" : "idle";
@@ -4142,7 +4186,10 @@ export default function ompPulseControl(
     const awaiting = !isTerminal && event.awaitingAsyncWork === true;
     if (isTerminal) state.runState = "idle";
     else if (awaiting) state.runState = "awaiting";
-    broadcastEvent(state, { ...event, isTerminal, ...(awaiting ? { yielded: true } : {}) });
+    const end = { ...event, isTerminal, ...(awaiting ? { yielded: true } : {}) };
+    const heard = broadcastEvent(state, end);
+    // The messages are those of the whole run; what it said last is enough.
+    if (!heard && (isTerminal || awaiting)) state.unheardEnd = { event: { ...end, messages: [] }, at: Date.now() };
   });
 
   pi.on("plan_review_requested", (event: PlanReviewRequestedEvent) => {
@@ -4176,8 +4223,14 @@ export default function ompPulseControl(
 
   for (const name of FORWARDED_EVENTS) {
     pi.on(name, (event: unknown) => {
-      if (name === "agent_start") state.runState = "running";
-      broadcastEvent(state, event);
+      if (name === "agent_start") {
+        state.runState = "running";
+        forgetRun(state);
+      }
+      const heard = broadcastEvent(state, event);
+      if (name === "message_end" && isRecord(event) && isRecord(event.message) && event.message.role === "assistant") {
+        state.lastReply = { event, heard };
+      }
     });
   }
 

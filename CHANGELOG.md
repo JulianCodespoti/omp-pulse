@@ -79,7 +79,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In Chrome and Firefox, clearing what you dealt with elsewhere no longer ends in "This site has been updated in the background", or in Firefox in no alerts at all. The notification says "Handled elsewhere" for a few seconds and goes.
 - An alert is shown when the browser's storage is full.
 - Updating or restarting Pulse no longer swallows an alert that it was about to send. A turn it cuts off is told once Pulse is back, instead of counting as one you stopped, and the chat offers **Continue**. Background work in a chat that Pulse runs ends with it, and your phone hears about that.
-- A turn that ends just as you open its chat, or while the computer is too busy to keep up, is told.
+- A turn on your computer that ends while Pulse is restarting is told once Pulse is back. So is one that ends just as you open its chat, or while the computer is too busy to keep up. omp has to be restarted once for the first of these.
 - A question you have read in the app no longer keeps the next one from reaching your phone.
 - Your phone is told about a reply in a terminal that finishes just as you leave the computer. A key pressed within the last minute used to be enough to keep it quiet. Now it stays quiet only if you use the computer after the reply, and the app lists the reply as unread either way.
 
