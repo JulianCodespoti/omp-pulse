@@ -64,6 +64,15 @@ if [[ ${1:-} == --isolated-agent || ${1:-} == --scripted-model ]]; then
   [[ $1 == --scripted-model ]] && SCRIPTED_MODEL=1
   shift
   unset OMP_PROFILE PI_PROFILE PI_CONFIG_DIR PI_CONFIG_FILES OMP_PULSE_CONFIG OMP_PULSE_PUBLIC_DIR
+  # omp signs in to a provider whose key is in the environment, whatever home it
+  # has. With FIREWORKS_API_KEY exported, suites picked a real model and sent it
+  # their prompts instead of using the one they came with.
+  while IFS= read -r name; do
+    case $name in
+      OMP_*) ;;
+      *_API_KEY | *_API_TOKEN | *_AUTH_TOKEN | *_OAUTH_TOKEN | GH_TOKEN | GITHUB_TOKEN | COPILOT_GITHUB_TOKEN | HF_TOKEN | AWS_* | AZURE_* | GOOGLE_*) unset "$name" ;;
+    esac
+  done < <(compgen -e)
   export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/config" XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state"
   export PI_CODING_AGENT_DIR="$TMP/agent"
   mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$PI_CODING_AGENT_DIR"
