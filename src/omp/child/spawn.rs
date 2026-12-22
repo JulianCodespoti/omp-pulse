@@ -229,7 +229,7 @@ pub(super) fn refuse_linked(session: &str) -> Result<(), String> {
 
 /// How long a chat that another omp holds may take to come free, or its
 /// terminal to link. A terminal redials within 2 s of a daemon restart.
-const HOLDER_GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
+pub(super) const HOLDER_GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
 const HOLDER_POLL: Duration = Duration::from_millis(100);
 /// How long a chat found held is taken to be, for calls that only look at it.
 /// Finding out costs a whole boot, and one opened settings sheet makes several.
@@ -257,7 +257,7 @@ impl ChildManager {
         let Some(id) = crate::sessions::jsonl::parse_header(Path::new(session_path)).id else {
             return Ok(());
         };
-        let asked = Instant::now();
+        let mut held_since = None;
         while refuse_linked(session_path).is_ok() {
             let answer = Self::rpc_with_id(
                 child,
@@ -276,7 +276,10 @@ impl ChildManager {
                 lock_poisoned(&self.held).insert(session_path.to_string(), Instant::now());
                 return Err(HELD.to_string());
             }
-            if asked.elapsed() >= HOLDER_GRACE {
+            // From when omp said so, not from the question. On a busy computer
+            // the answer alone can take this long, and the agent then opened the
+            // chat without giving the terminal any time to link.
+            if held_since.get_or_insert_with(Instant::now).elapsed() >= HOLDER_GRACE {
                 info!("another omp still holds {session_path}");
                 return Ok(());
             }

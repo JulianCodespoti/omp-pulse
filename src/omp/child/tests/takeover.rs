@@ -3,7 +3,7 @@
 //! check and the first write.
 
 use super::*;
-use crate::omp::child::tests::scripted::Scripted;
+use crate::omp::child::tests::{played::Omp, scripted::Scripted};
 use crate::omp::desktop::tests::Linked;
 use crate::terminal::handoff::Claim;
 
@@ -173,6 +173,33 @@ async fn a_held_chat_goes_to_the_terminal_that_links_in_time() {
         assert_eq!(omp.calls("switch_session").len(), switches);
         assert_eq!(omp.manager.has_child(&first), warm, "nobody else paid");
     }
+}
+
+/// The terminal's time starts when omp says that the chat is held. An answer
+/// that took as long left it none, and the message went on in a copy.
+#[tokio::test]
+async fn a_slow_answer_leaves_the_terminal_its_time_to_link() {
+    let files = Scripted::new("takeover-lease-slow", 1);
+    let session = files.session(1, "a", json!({}), &["t1"]);
+    let omp = Omp::new();
+    let switching = tokio::spawn({
+        let (manager, session) = (Arc::clone(&omp.manager), session.clone());
+        async move {
+            let chat = Chat::act(&manager, &session).await;
+            manager.retarget_idle(&chat, &session, "/synthetic").await
+        }
+    });
+    let held = json!({"success": true, "data": {"held": ["a"], "unknown": []}});
+    tokio::time::sleep(spawn::HOLDER_GRACE).await;
+    omp.answer("get_session_lease", held.clone()).await;
+    let asked_again = omp.answer("get_session_lease", held);
+    tokio::time::timeout(Duration::from_secs(20), asked_again)
+        .await
+        .expect("it gives the terminal time, and asks again");
+    let _desktop = Linked::to(&session);
+    assert!(switching.await.unwrap().unwrap().is_none());
+    assert!(omp.hosted(), "the agent stays with its own chat");
+    omp.sends("c1").await.unwrap();
 }
 
 #[tokio::test]
