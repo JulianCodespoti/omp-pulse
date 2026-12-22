@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import type { JSX } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
+import type { JSX, MouseEvent as ReactMouseEvent } from "react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
+import { CONTROL, Press } from "@/lib/press";
 import { haptic } from "@/platform/haptic";
 
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
@@ -179,6 +180,26 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
     return () => window.cancelAnimationFrame(frame);
   }, [open, dialogKey, initialIndex]);
 
+  // Heard for the whole page: the finger may come down before there is a question.
+  const [press] = useState(() => new Press());
+  useEffect(() => {
+    const down = (event: TouchEvent): void => press.down(event);
+    document.addEventListener("touchstart", down, { capture: true, passive: true });
+    return () => document.removeEventListener("touchstart", down, { capture: true });
+  }, [press]);
+  /**
+   * An answer has to be meant. The browser clicks what is there when the finger lifts, and by then that can be another button:
+   * the sheet comes up under a thumb on the composer, the next question takes the place of the one that was just answered on
+   * the computer, or a line is added above the choices. A tap that began on anything else answers nothing.
+   */
+  const onlyIfMeant = (event: ReactMouseEvent): void => {
+    const pressed = press.missed(event);
+    const clicked = event.target instanceof Element ? event.target.closest(CONTROL) : null;
+    if (!pressed || !clicked || (pressed.isConnected && pressed.closest(CONTROL) === clicked)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
   if (!dialog || dialogKey === null) return null;
   const stopsTurn = dialog.method === "ask" || askRunning;
   const id = dialogKey;
@@ -333,8 +354,9 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
     }
   })();
 
+  // Every question has its own buttons, by its key: one that was pressed is not there any more when the next has come.
   return (
-    <>
+    <div className="contents" onClickCapture={onlyIfMeant}>
       <BottomSheet
         open={open}
         onOpenChange={(next) => {
@@ -342,7 +364,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
         }}
         title={dialog.method === "ask" && questions.length > 1 ? `${questions.length} questions` : dialog.planFilePath ? "Review plan" : dialog.approval ? "Permission needed" : SHEET_TITLE[dialog.method]}
         testId="extension-dialog"
-        footer={footer}
+        footer={<Fragment key={id}>{footer}</Fragment>}
         subHeader={
           multiAsk ? (
             <AskProgress
@@ -357,7 +379,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
           ) : undefined
         }
       >
-        <div className="space-y-4 pb-2" data-method={dialog.method}>
+        <div key={id} className="space-y-4 pb-2" data-method={dialog.method}>
           {errors[id] ? <ErrorNotice message={errors[id]} testId="extension-dialog-error" /> : null}
           {capacityBlocked ? <ErrorNotice message="64 questions already have retained answers. Finish one before answering another; none of your drafts were removed." testId="extension-dialog-capacity" /> : null}
           {!errors[id] && (sendingId === id || handoffs[id] || dialog.delivery) ? <p role="status" className="text-meta text-muted-foreground">{handoffs[id] === "uncertain" || dialog.delivery === "uncertain" ? "Delivery is unknown. Your answer is kept." : sendingId === id || dialog.delivery === "sending" ? "Sending answer…" : "Answer sent."}</p> : null}
@@ -521,6 +543,7 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
         </div>
       </BottomSheet>
       <ConfirmSheet
+        key={`stop:${id}`}
         open={confirmStopId === id}
         onOpenChange={(next) => { if (!next) setConfirmStopId(null); }}
         title="Stop the agent's turn?"
@@ -544,6 +567,6 @@ export function ExtensionDialogSheet({ controller, onPendingChange, onOpenPath }
           Question waiting, tap to answer
         </button>
       ) : null}
-    </>
+    </div>
   );
 }

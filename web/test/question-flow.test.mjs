@@ -206,3 +206,23 @@ test('opening Other replaces a single-choice pick instead of hiding it', async t
  await f.click('extension-dialog-submit');
  assert.equal(JSON.stringify(f.requests[0].response), JSON.stringify({ answers: [{ id: 'q', selectedOptions: [], customInput: 'Mine' }] }));
 });
+test('an answer counts only when the finger came down on that same button of the same question', async t => {
+ const confirm = (id, title) => ({ id, method: 'confirm', title });
+ const f = await fixture(t, confirm('one', 'Delete the branch?'));
+ const composer = f.w.document.createElement('textarea'); f.w.document.body.append(composer);
+ const finger = (type, on) => { const event = new f.w.Event(type, { bubbles: true, cancelable: true }); event.touches = type === 'touchend' ? [] : [{ clientX: 100, clientY: 700, target: on }]; f.w.document.elementFromPoint = () => on; on.dispatchEvent(event) };
+ // The browser clicks what is there when the finger lifts, or a button right beside it.
+ const lift = (on, under, given = under) => f.act(async () => { finger('touchend', on); f.w.document.elementFromPoint = () => under; given.dispatchEvent(new f.w.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 })) });
+ const down = on => f.act(async () => finger('touchstart', on));
+ await down(composer); await lift(composer, f.el('extension-dialog-yes'));
+ assert.equal(f.requests.length, 0, 'the sheet came up under a thumb on the composer');
+ const no = f.el('extension-dialog-no'); await down(no); await lift(no, f.el('extension-dialog-yes'));
+ assert.equal(f.requests.length, 0, 'the buttons moved under the finger');
+ const yes = f.el('extension-dialog-yes'); await down(yes); await f.show('/a', confirm('two', 'Push to main?'));
+ await lift(yes, f.el('extension-dialog-yes'));
+ assert.equal(f.requests.length, 0, 'the question was answered on the computer, and the next one had taken its place');
+ const beside = f.el('extension-dialog-yes').parentElement; await down(beside); await lift(beside, beside, f.el('extension-dialog-yes'));
+ assert.equal(JSON.stringify(f.requests.map(r => [r.id, r.response])), JSON.stringify([['two', { confirmed: true }]]), 'right beside the button is on it');
+ await f.show('/a', confirm('three', 'Tag it?')); await f.click('extension-dialog-no');
+ assert.equal(JSON.stringify(f.requests.at(-1).response), JSON.stringify({ confirmed: false }), 'a key or a screen reader needs no finger');
+});
