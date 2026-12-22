@@ -11,7 +11,6 @@ pub(super) mod scripted;
 mod takeover;
 
 /// Open a chat as for a message, and say which file its agent writes.
-#[cfg(unix)]
 pub(super) async fn open(manager: &ChildManager, session: &str) -> Result<String, String> {
     manager.open(&Chat::act(manager, session).await).await
 }
