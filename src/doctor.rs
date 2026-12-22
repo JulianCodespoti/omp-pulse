@@ -29,7 +29,7 @@ use crate::authority::guard;
 use crate::paths::Paths;
 use crate::server::assets;
 use crate::server::device_auth::DeviceRegistry;
-use crate::service::{self, ServiceState};
+use crate::service;
 use crate::types::{CliOverrides, Config};
 
 /// One check result; printed by [`Check::report`] in the CLI and serialized
@@ -132,16 +132,6 @@ fn read_token(paths: &Paths) -> Option<String> {
 /// (`Paths::resolve`), which the state-dir check then reports on.
 fn effective_config() -> Result<Config, String> {
     Config::from_layers(&CliOverrides::default())
-}
-
-/// The address to connect to when probing the daemon: an all-interfaces bind
-/// cannot be connected to, so loop back.
-fn connect_host(bind: &str) -> &str {
-    match bind.trim() {
-        "0.0.0.0" => "127.0.0.1",
-        "::" => "::1",
-        other => other,
-    }
 }
 
 /// How to start the daemon right now, per the platform's own service manager.
@@ -476,7 +466,7 @@ fn classify_bind(bind: &str) -> &'static str {
 /// a tailnet address. Reporting the configured value in that case is worse than
 /// saying nothing: it tells an operator they are unexposed when they are not.
 async fn check_bind_exposure_live(paths: &Paths, bind: &str, port: u16) -> Check {
-    let live = match daemon_get(paths, bind, port, "/api/status").await {
+    let live = match daemon_get(paths, "/api/status").await {
         Ok((status, body)) if status == "200" => serde_json::from_str::<serde_json::Value>(&body)
             .ok()
             .and_then(|v| {
@@ -533,20 +523,14 @@ fn check_bind_exposure(bind: &str, port: u16) -> Check {
 /// GET `<path>` on the daemon over raw HTTP/1.1 with the bearer token (no
 /// HTTP client dependency). Returns `(HTTP status, body)`; `Err` carries the
 /// failure detail (connect, write, read or timeout).
-async fn daemon_get(
-    paths: &Paths,
-    bind: &str,
-    port: u16,
-    path: &str,
-) -> Result<(String, String), String> {
+///
+/// Only a daemon that this state folder names is asked, never whatever listens
+/// on the configured port: see [`crate::cli::daemon_status`].
+async fn daemon_get(paths: &Paths, path: &str) -> Result<(String, String), String> {
+    let daemon = crate::paths::read_runtime(paths)
+        .ok_or_else(|| format!("no daemon is running for {}", paths.state_dir.display()))?;
     let token = read_token(paths);
-    // `TcpStream::connect` needs a bracketed IPv6 literal in host:port form.
-    let host = connect_host(bind);
-    let addr = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    };
+    let addr = crate::cli::local_authority(&daemon.bind, daemon.port);
     let connect = tokio::time::timeout(
         Duration::from_secs(5),
         tokio::net::TcpStream::connect(&addr),
@@ -581,9 +565,9 @@ async fn daemon_get(
     Ok((status, body))
 }
 
-async fn check_daemon(paths: &Paths, bind: &str, port: u16) -> Check {
+async fn check_daemon(paths: &Paths) -> Check {
     let start_fix = daemon_start_hint();
-    let (status, body) = match daemon_get(paths, bind, port, "/api/status").await {
+    let (status, body) = match daemon_get(paths, "/api/status").await {
         Ok(x) => x,
         Err(detail) => return fail("daemon", detail, start_fix),
     };
@@ -708,26 +692,20 @@ fn check_service() -> Check {
             ),
         );
     }
-    match service::status() {
-        Ok(ServiceState::NotInstalled) => pass(
+    match service::registered() {
+        Ok(None) => pass(
             "service",
             format!(
                 "{manager}: not installed; run `omp-pulse service install` to start at login and restart on failure"
             ),
         ),
-        Ok(ServiceState::Installed {
-            running: true,
-            detail,
-        }) => pass(
+        Ok(Some(service)) if service.running => pass(
             "service",
-            format!("{manager}: installed and running ({detail})"),
+            format!("{manager}: installed and running ({})", service.detail),
         ),
-        Ok(ServiceState::Installed {
-            running: false,
-            detail,
-        }) => fail(
+        Ok(Some(service)) => fail(
             "service",
-            format!("{manager}: installed but not running ({detail})"),
+            format!("{manager}: installed but not running ({})", service.detail),
             format!("start it: {}", daemon_start_hint()),
         ),
         Err(reason) => pass(
@@ -873,8 +851,8 @@ const METRIC_TIMINGS: [(&str, &str); 1] = [("child_boot_ms", "child boot")];
 /// child, refusals, child spawn/evict, and child-boot timings. PASS whenever
 /// the endpoint answers; this check is informational, so zero counters are
 /// `no traffic yet`, not a fault.
-async fn check_daemon_metrics(paths: &Paths, bind: &str, port: u16) -> Check {
-    let (status, body) = match daemon_get(paths, bind, port, "/api/status").await {
+async fn check_daemon_metrics(paths: &Paths) -> Check {
+    let (status, body) = match daemon_get(paths, "/api/status").await {
         Ok(x) => x,
         Err(detail) => {
             return fail("daemon-metrics", detail, daemon_start_hint());
@@ -987,12 +965,12 @@ pub async fn run_checks(cfg: &Config) -> Vec<Check> {
     checks.push(check_stranded_sessions(&cfg.sessions_root));
     checks.push(check_state_dir(&cfg.paths));
     checks.push(check_bind_exposure_live(&cfg.paths, bind, port).await);
-    checks.push(check_daemon(&cfg.paths, bind, port).await);
+    checks.push(check_daemon(&cfg.paths).await);
     checks.push(check_service());
     checks.push(check_desktop_extension(cfg));
     checks.push(check_ownership_guard());
     checks.push(check_secure_context(bind, port));
-    checks.push(check_daemon_metrics(&cfg.paths, bind, port).await);
+    checks.push(check_daemon_metrics(&cfg.paths).await);
     checks
 }
 

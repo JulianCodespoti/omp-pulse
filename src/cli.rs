@@ -10,6 +10,7 @@ use clap::{Args, Parser, Subcommand};
 use qrcode::QrCode;
 use qrcode::render::unicode;
 
+use crate::paths::RuntimeInfo;
 use crate::server::device_auth::DeviceRole;
 use crate::tailscale::Https;
 use crate::types::CliOverrides;
@@ -172,7 +173,7 @@ pub enum PluginCommand {
     Skill,
 }
 
-#[derive(Args, Debug, Default)]
+#[derive(Args, Debug, Clone, Default, PartialEq, Eq)]
 pub struct ServeArgs {
     /// Bind address; default 127.0.0.1 (loopback only, nothing exposed).
     /// Set this to your machine's LAN or Tailscale IP to reach the PWA from
@@ -194,6 +195,9 @@ pub struct ServeArgs {
     /// Config file to read (default <config_dir>/omp-pulse/config.toml)
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
+    /// Folder for Pulse's own state: pairings, keys and logs
+    #[arg(long, value_name = "DIR")]
+    pub state_dir: Option<PathBuf>,
 }
 
 impl ServeArgs {
@@ -207,7 +211,32 @@ impl ServeArgs {
             public_dir: self.public_dir.clone(),
             omp_bin: self.omp_bin.clone(),
             config: self.config.clone(),
+            state_dir: self.state_dir.clone(),
         }
+    }
+
+    /// The same flags as a command line for a service manager to start.
+    pub fn argv(&self) -> Vec<String> {
+        let path = |path: &Option<PathBuf>| {
+            path.as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+        };
+        let flags = [
+            ("--bind", self.bind.clone()),
+            ("--port", self.port.map(|port| port.to_string())),
+            ("--token", self.token.clone()),
+            ("--public-dir", path(&self.public_dir)),
+            ("--omp-bin", path(&self.omp_bin)),
+            ("--config", path(&self.config)),
+            ("--state-dir", path(&self.state_dir)),
+        ];
+        let mut argv = vec!["serve".to_string()];
+        for (flag, value) in flags {
+            if let Some(value) = value {
+                argv.extend([flag.to_string(), value]);
+            }
+        }
+        argv
     }
 }
 
@@ -239,19 +268,37 @@ pub enum AsrCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum ServiceCommand {
-    /// Install the background service (systemd user unit, launchd or Task Scheduler)
+    /// Install or update the background service (systemd user unit, launchd or Task Scheduler)
     Install {
-        /// Bind address to bake into the service (default: current config)
+        /// Bind address for the service (default: the one it has, else the config's)
         #[arg(long, value_name = "HOST")]
         bind: Option<String>,
-        /// Port to bake into the service (default: current config)
+        /// Port for the service (default: the one it has, else the config's)
         #[arg(long)]
         port: Option<u16>,
+    },
+    /// Restart the background service so that changes apply; refuses while an agent is working
+    Restart {
+        /// Restart even if that ends a running turn
+        #[arg(long)]
+        force: bool,
     },
     /// Remove the background service
     Uninstall,
     /// Show whether the service is installed and running
     Status,
+    /// (internal) What the Windows logon task starts: the daemon without a window
+    #[command(hide = true)]
+    Run(BackgroundArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct BackgroundArgs {
+    #[command(flatten)]
+    pub serve: ServeArgs,
+    /// Variable to set for the daemon; a scheduled task has no place for them
+    #[arg(long, value_name = "NAME=VALUE")]
+    pub env: Vec<String>,
 }
 
 /// The pairing deep link opens the web app and carries a short-lived enrollment
@@ -282,35 +329,76 @@ pub fn is_loopback(host: &str) -> bool {
     )
 }
 
+/// True when the bind host is every address of this machine and names none.
+pub fn is_wildcard(host: &str) -> bool {
+    matches!(host, "0.0.0.0" | "::" | "[::]")
+}
+
 /// Everything `pair` and `setup` need to print: the link and where it works.
 pub struct Pairing {
-    /// The link the phone should open: the HTTPS address when one serves this
-    /// daemon, otherwise the direct `http://host:port` link.
+    /// The link to open: the HTTPS address when one serves this daemon,
+    /// otherwise a direct `http://host:port` link.
     pub url: String,
     /// The daemon's actual bind host and port.
     pub host: String,
     pub port: u16,
     pub https: Https,
+    /// Where a phone reaches the daemon without the HTTPS address, if it can.
+    pub phone_host: Option<String>,
 }
 
-/// Where the daemon really listens. Its own word beats any file:
-/// `/api/status` publishes `bind` as "host:port", and answers only to this
-/// user's credential. Falls back to the caller's resolution.
-pub fn daemon_addr(host: &str, port: u16, owner_token: &str) -> (String, u16) {
-    live_daemon_addr(host, port, owner_token).unwrap_or_else(|| (host.to_string(), port))
-}
-
-/// Choose the link for `code`. The URL never carries the owner token.
-pub fn plan_pairing(host: String, port: u16, https: Https, code: &str) -> Pairing {
-    let url = match https.origin() {
-        Some(origin) => pairing_url(origin, code),
-        None => pairing_url(&format!("http://{}", authority(&host, port)), code),
+/// Choose the link for `code`. `lan` is this computer's own address on its
+/// network ([`lan_host`]). The URL never carries the owner token.
+pub fn plan_pairing(
+    host: String,
+    port: u16,
+    https: Https,
+    lan: Option<String>,
+    code: &str,
+) -> Pairing {
+    let phone_host = if is_loopback(&host) {
+        None
+    } else if is_wildcard(&host) {
+        lan
+    } else {
+        Some(host.clone())
+    };
+    let url = match (https.origin(), &phone_host) {
+        (Some(origin), _) => pairing_url(origin, code),
+        (None, Some(host)) => pairing_url(&format!("http://{}", authority(host, port)), code),
+        (None, None) => pairing_url(&format!("http://{}", local_authority(&host, port)), code),
     };
     Pairing {
         url,
         host,
         port,
         https,
+        phone_host,
+    }
+}
+
+/// This computer's address on its network, for a daemon that listens on every
+/// address. The QR code for a `0.0.0.0` bind used to say `http://0.0.0.0`,
+/// which no phone can open.
+pub fn lan_host(host: &str) -> Option<String> {
+    // Connecting a UDP socket sends nothing. It only picks the route, and with
+    // it the address this computer has there. Documentation addresses are never
+    // local, so the route is the one other devices see.
+    let on_route = |any: &str, elsewhere: &str| {
+        let socket = std::net::UdpSocket::bind(any).ok()?;
+        socket.connect(elsewhere).ok()?;
+        let address = socket.local_addr().ok()?.ip();
+        (!address.is_loopback() && !address.is_unspecified()).then(|| address.to_string())
+    };
+    let ipv4 = || on_route("0.0.0.0:0", "192.0.2.1:9");
+    match host {
+        "0.0.0.0" => ipv4(),
+        // `::` also takes IPv4 connections, except on Windows.
+        "::" | "[::]" => (!cfg!(windows))
+            .then(ipv4)
+            .flatten()
+            .or_else(|| on_route("[::]:0", "[2001:db8::1]:9")),
+        _ => None,
     }
 }
 
@@ -354,18 +442,22 @@ fn pairing_text(plan: &Pairing) -> String {
         env!("CARGO_PKG_HOMEPAGE"),
         "docs/networking.html"
     );
-    if is_loopback(&plan.host) {
+    let Some(phone_host) = &plan.phone_host else {
+        let why = if is_loopback(&plan.host) {
+            ""
+        } else {
+            " It isn't connected to a network."
+        };
         return format!(
-            "Your phone can't reach this computer yet.\n{next}\n{others}\n\n\
+            "Your phone can't reach this computer yet.{why}\n{next}\n{others}\n\n\
              To open Pulse in a browser on this computer:\n  {}\n{expiry}",
             plan.url
         );
-    }
+    };
     format!(
-        "Scan this with your phone's camera while it can reach {}:\n\n{}\n\n{expiry}\n\n\
+        "Scan this with your phone's camera while it can reach {phone_host}:\n\n{}\n\n{expiry}\n\n\
          This address isn't HTTPS, so notifications, offline use and dictation won't work on the \
          phone, and any device that can reach port {} can try to connect.\n{next}\n{others}",
-        plan.host,
         qr_and_link(&plan.url),
         plan.port,
     )
@@ -379,8 +471,8 @@ fn qr_and_link(url: &str) -> String {
     }
 }
 
-/// `host:port` for a URL, with an IPv6 address bracketed.
-fn authority(host: &str, port: u16) -> String {
+/// `host:port`, with an IPv6 address bracketed.
+pub fn authority(host: &str, port: u16) -> String {
     if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
     } else {
@@ -398,13 +490,15 @@ pub fn local_authority(host: &str, port: u16) -> String {
     }
 }
 
-/// Ask the running daemon for its actual bind address. `/api/status`
-/// requires the bearer token (every `/api/*` route does) and publishes
-/// `bind` as `"host:port"`. Returns `None` on any failure — daemon down,
-/// wrong token, non-JSON body, missing `bind` — so the caller keeps its own
-/// resolution instead.
-pub fn live_daemon_addr(host: &str, port: u16, token: &str) -> Option<(String, u16)> {
-    let url = format!("http://{}/api/status", local_authority(host, port));
+/// What the running daemon says about itself in `/api/status`, or `None` when
+/// it doesn't answer or doesn't accept this credential.
+///
+/// It takes the daemon's own descriptor and not an address: the owner
+/// credential goes only where this user's state folder says a daemon of theirs
+/// is alive. Asking whatever listened on the planned port gave a permanent
+/// admin credential to another user of the computer who got there first.
+pub fn daemon_status(daemon: &RuntimeInfo, owner_token: &str) -> Option<serde_json::Value> {
+    let address = local_authority(&daemon.bind, daemon.port);
     // Bounded like the push client so a dead address cannot pin `pair`
     // forever; the daemon answers in milliseconds when it is up.
     let agent = ureq::Agent::config_builder()
@@ -412,20 +506,16 @@ pub fn live_daemon_addr(host: &str, port: u16, token: &str) -> Option<(String, u
         .timeout_global(Some(Duration::from_secs(6)))
         .build()
         .new_agent();
-    let resp = agent
-        .get(&url)
-        .header("Authorization", &format!("Bearer {token}"))
+    let response = agent
+        .get(format!("http://{address}/api/status"))
+        .header("Authorization", format!("Bearer {owner_token}"))
         .call()
         .ok()?;
-    let body = resp.into_body().read_to_string().ok()?;
-    let json: serde_json::Value = serde_json::from_str(&body).ok()?;
-    let bind = json.get("bind").and_then(|b| b.as_str())?;
-    parse_host_port(bind)
+    response.into_body().read_json().ok()
 }
 
-/// Split a `"host:port"` string (as `/api/status` publishes `bind`),
-/// tolerating a bracketed IPv6 host. `None` when the port is absent or not
-/// numeric — the caller then keeps its own resolution.
+/// Split a `"host:port"` string, tolerating a bracketed IPv6 host. `None` when
+/// the port is absent or not numeric.
 pub(crate) fn parse_host_port(s: &str) -> Option<(String, u16)> {
     if let Some(rest) = s.strip_prefix('[') {
         let (host, after) = rest.split_once(']')?;
@@ -506,7 +596,7 @@ mod tests {
     }
 
     fn plan(host: &str, https: Https) -> Pairing {
-        plan_pairing(host.to_string(), 7681, https, "abc")
+        plan_pairing(host.to_string(), 7681, https, None, "abc")
     }
 
     #[test]
@@ -540,6 +630,28 @@ mod tests {
         let text = pairing_text(&plan("192.168.1.5", Https::NotInstalled));
         assert!(text.contains(&render_qr("http://192.168.1.5:7681/app/#pair=abc").unwrap()));
         assert!(text.contains("notifications"));
+    }
+
+    /// `0.0.0.0` is not an address a phone can open, and a code was drawn for it.
+    #[test]
+    fn a_bind_to_every_address_offers_one_a_phone_can_open_or_no_code() {
+        let text = |lan: Option<&str>| {
+            let lan = lan.map(str::to_owned);
+            pairing_text(&plan_pairing(
+                "0.0.0.0".into(),
+                7681,
+                Https::NotInstalled,
+                lan,
+                "abc",
+            ))
+        };
+        assert!(
+            text(Some("192.168.1.5"))
+                .contains(&render_qr("http://192.168.1.5:7681/app/#pair=abc").unwrap())
+        );
+        let offline = text(None);
+        assert!(!offline.contains('\u{2588}'));
+        assert!(offline.contains("http://127.0.0.1:7681/app/#pair=abc"));
     }
 
     #[test]

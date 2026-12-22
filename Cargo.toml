@@ -57,6 +57,18 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 ureq = { version = "3.4.0", default-features = false, features = ["rustls", "json"] }
 pulldown-cmark = { version = "0.13", default-features = false }
 
+# The logon task's supervisor (src/service/supervisor.rs) lets go of its console
+# and ties the daemon to itself with a job object. tokio already brings this
+# version, so it adds no package.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
+
 # Paused-clock tests (`#[tokio::test(start_paused = true)]`) need tokio's
 # test-util feature. Same crate as the runtime dependency; tests only.
 [dev-dependencies]
