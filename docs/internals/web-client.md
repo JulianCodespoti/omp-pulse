@@ -857,11 +857,20 @@ What a page does to the position is nobody's business but `settle`'s.
 - **Dates and footers are never the anchor.** They come and go with the rows
   around them: an older page moves a date to an earlier message, and a view held by
   it went along.
+- **What is in view is not folded away.** A turn of more than six narrated steps
+  keeps its newest three and puts the others behind one line (`step-folds.ts`). A
+  step stays as it was drawn until the agent goes on, and for a reader further up
+  even then. An older page only folds steps that were never on the page. The
+  viewport cannot make up for rows that are gone: planned afresh for every page,
+  the line took a screen of steps from under the reader each time one landed. Which
+  steps were in view is saved with the reading place.
 
 With recording on ([telemetry.md](telemetry.md)), a `scroll.seen` row says that the
 text being read was painted somewhere other than where `settle` had left it. There
 should be none. `scroll.fix` counts corrections, which nobody sees, and the browser's
-own layout-shift entries count those as well.
+own layout-shift entries count those as well. To measure it from outside, look in the
+frame, after the app's own observers. A message posted from an animation frame can
+find a page that React has changed since and nobody has seen.
 
 The rules a reader would state, and what each one tolerates, are written down in
 `e2e/lib/scroll-replay/invariants.mjs`. `e2e/browser/verify-reading-position.mjs`
