@@ -212,6 +212,7 @@ test('a line more in the text being read and a line less above it, in one frame,
   const f = await open(t);
   f.block('e5.1').textContent = 'one line';
   await f.layout.scrollTo(800);
+  await f.layout.frames(100);
   // The content is as tall as it was, so no resize observer says a word.
   f.block('e5.1').firstChild.data = 'one line more';
   f.grow('e5.1', 28);
