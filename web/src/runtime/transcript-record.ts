@@ -258,7 +258,8 @@ function takePage(held: TranscriptRecord, { page, alone, clockShift = 0, unconfi
   }
   const next = settleCalls(settleCopies({
     ...held, lines: joined.lines, from: joined.from, to: joined.to, heard, adrift: held.adrift && !joined.isCurrent,
-    behind: held.behind && !alone && joined.to < heard,
+    // A page from further up says nothing of what follows the run.
+    behind: held.behind && !alone && (!joined.isCurrent || joined.to < heard),
   }, joined, clockShift, unconfirmed, alone === true && page.from !== null), resultsFor(joined.lines));
   // What is written below rows the reader has left behind waits there with them.
   const gap = next.lines.findIndex((line) => line.shed);

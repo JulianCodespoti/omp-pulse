@@ -112,6 +112,15 @@ test("lines the file gains before its first page is read are not the chat", () =
   assert.equal(f.store.getState().transcript.heard, 100, "the chat knows that the file goes on");
 });
 
+test("an older page does not make the chat forget that newer rows follow", async () => {
+  const f = fixture({ atBottom: false });
+  f.store.getState().apply({ type: "behind" });
+  await f.controller.loadEarlier();
+  assert.ok(f.store.getState().evictedBottom > 0, "scrolling down goes on to them");
+  await f.controller.loadLater();
+  assert.equal(f.store.getState().evictedBottom, 0, "until the file has no more");
+});
+
 test("an older page says nothing of where a rewritten file ends now", async () => {
   const f = fixture({ last: 9 });
   f.store.getState().apply({ type: "adrift" });
