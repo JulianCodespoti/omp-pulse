@@ -4803,7 +4803,9 @@ export class OmpSessionController {
     const live = this.store.getState().streamingMessage;
     if (this.responseChain !== frame.id || !live) {
       this.cancelStreamFlush();
-      void this.reloadHistory();
+      // Every later delta of this response lands here too. A manual reload
+      // skips the cooldown, so each one started another history read.
+      void this.catchUp("resync");
       return;
     }
     const th = frame.th;

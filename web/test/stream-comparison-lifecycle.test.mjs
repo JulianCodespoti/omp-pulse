@@ -35,7 +35,7 @@ Object.assign(controller, {
  historyAbort: new AbortController(), reconnectTimer: null, socket: null,
  watchdogTimer: null, livenessProbe: null, catchUpTimer: null,
  recordSuccess() {}, reconcileReceipts: async () => {}, reloads: 0,
- reloadHistory: async function() { this.reloads++ },
+ reasons: [], catchUp: async function(reason) { this.reloads++; this.reasons.push(reason) },
  syncOffline() {}, syncQueuedCount() {}, startOfflineTicker() {},
  startLivenessProbe() {}, platformOffline: () => false,
  // Exercise openSession's real reset and first-bundle lifecycle without a socket.
@@ -387,6 +387,8 @@ test('late md after commit triggers bounded reload without restoring obsolete li
  await f.event({type: 'message_end', message: final});
  await f.frame({type: 'md', id: 'r1', a: 'LATE'}); await f.flush();
  assert.equal(f.controller.reloads, 1); assert.equal(f.live() === null, true); assert.equal(f.count(), 1);
+ // Nor may each later token of that response skip the reload's cooldown.
+ assert.equal(f.controller.reasons.join(), 'resync');
  assert.equal(f.controller.pendingDeltas.length, 0); assert.equal(f.controller.streamRawText === null, true);
  const suffix = '```text\nNEXT\n```';
  await f.event({type: 'message_start', message: wire('r2', 'Next response.')});

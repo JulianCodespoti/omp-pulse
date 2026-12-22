@@ -1705,7 +1705,10 @@ export class DaemonApi {
           fail(new Error("Could not confirm that this chat opened. Check your computer for the result."));
         }
       } catch (error) {
-        fail(error);
+        // The computer waits up to two hours for the chat to go idle; one lost
+        // read on a phone's connection says nothing about the result.
+        const lost = error instanceof TypeError || (error instanceof DOMException && error.name === "TimeoutError");
+        if (!lost || Date.now() >= expiresAt) fail(error);
       } finally {
         reading = false;
       }

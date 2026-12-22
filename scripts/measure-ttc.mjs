@@ -93,8 +93,9 @@ if (SESSIONS) {
   const id = "019ff400-0000-7000-0000-0000000000f1";
   const file = `${dir}/2026-08-20T12-20-00-000Z_${id}.jsonl`;
   const entries = [
-    { type: "title", title: FIXTURE_TITLE },
-    { type: "session", id, cwd, title: FIXTURE_TITLE },
+    // First line, no `title` line above it: omp resumes a session only when
+    // that line is its own fixed-width slot, and the picker then never loaded.
+    { type: "session", version: 3, id, timestamp: new Date(Date.now() - 300_000).toISOString(), cwd, title: FIXTURE_TITLE },
     // The chat's model chip needs a known model.
     { type: "model_change", id: "t-model", timestamp: new Date(Date.now() - 200_000).toISOString(), model: "anthropic/claude-sonnet-4-5", thinkingLevel: "medium" },
   ];

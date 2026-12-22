@@ -144,3 +144,67 @@ test("resource-cache: hydrateFromBootstrap seeds all core caches in one RTT", as
     dom.close();
   }
 });
+
+test("resource-cache: an older read never replaces a newer answer or a clear", async () => {
+  const dom = createDomFixture(code);
+  try {
+    const { rc } = dom.window;
+    rc.resetResourceCacheForTests();
+    const token = "tok-order", key = rc.resourceKeys.models();
+    const slow = () => {
+      const { promise, resolve } = Promise.withResolvers();
+      return { read: rc.revalidateResource(token, key, () => promise, { force: true }), answer: (data) => resolve({ status: "ok", data }) };
+    };
+    const first = slow(), second = slow();
+    second.answer(["new"]);
+    await second.read;
+    first.answer(["old"]);
+    await first.read;
+    assert.deepEqual([...rc.peekResource(token, key).data], ["new"]);
+
+    const beforeSeed = slow();
+    rc.seedResource(token, key, ["seeded"]);
+    beforeSeed.answer(["old"]);
+    await beforeSeed.read;
+    assert.deepEqual([...rc.peekResource(token, key).data], ["seeded"]);
+
+    // A write that fails must not undo a read that landed while it was tried.
+    const write = Promise.withResolvers();
+    const failing = rc.mutateResourceOptimistic(token, key, () => ["optimistic"], () => write.promise);
+    const during = slow();
+    during.answer(["server"]);
+    await during.read;
+    write.reject(new Error("refused"));
+    await assert.rejects(failing, /refused/);
+    assert.deepEqual([...rc.peekResource(token, key).data], ["server"]);
+
+    const beforeClear = slow();
+    await rc.clearResourceCache(token);
+    beforeClear.answer(["cleared account"]);
+    await beforeClear.read;
+    assert.equal(rc.peekResource(token, key), undefined);
+  } finally {
+    dom.close();
+  }
+});
+
+test("a lost status read does not end the wait for a chat to open on the laptop", async () => {
+  const dom = createDomFixture(code);
+  try {
+    const { DaemonApi } = dom.window;
+    const reply = (body) => ({ ok: true, status: 200, headers: new Map(), json: async () => body });
+    let reads = 0;
+    dom.window.fetch = async (_url, init) => {
+      if (init?.method === "POST") return reply({ ok: true, queued: true });
+      if (++reads === 1) throw new dom.window.TypeError("Failed to fetch");
+      return reply({ ok: true, opened: true });
+    };
+    const opened = await new DaemonApi("tok", "http://pulse.test").openOnLaptop("/s.jsonl", {
+      signal: new dom.window.AbortController().signal, onQueued() {},
+    });
+    assert.equal(opened.opened, true);
+    assert.equal(reads, 2);
+  } finally {
+    dom.close();
+  }
+});

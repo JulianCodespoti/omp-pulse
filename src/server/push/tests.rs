@@ -132,8 +132,7 @@ fn device_scope_encrypts_and_prunes_gone_endpoint() {
     assert!(encrypted.len() > payload_bytes.len());
     assert_eq!(payload["sessionPath"], "/sessions/never-opened.jsonl");
 
-    let gone = ureq::Error::StatusCode(410);
-    assert!(push.prune_if_dead("/sessions/never-opened.jsonl", endpoint, &gone));
+    assert!(push.prune_if_dead(endpoint, 410));
     assert!(!push.has_device_subscription());
     let persisted: Value =
         serde_json::from_str(&fs::read_to_string(&push.store_path).unwrap()).unwrap();
@@ -190,4 +189,24 @@ fn subscription_identity_is_authenticated_and_revocation_gates_delivery() {
     assert!(push.has_subscription(&principal_b));
 
     let _ = std::fs::remove_dir_all(registry_dir);
+}
+
+/// A 403 from Apple used to log its status alone, which hid the reason.
+#[test]
+fn a_refused_push_reports_what_the_provider_said_without_the_endpoint() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/capability", listener.local_addr().unwrap());
+    let body = format!("{{\"reason\":\"BadJwtToken\",\"at\":\"{endpoint}\"}}");
+    let provider = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let _ = socket.read(&mut [0; 4096]).unwrap();
+        let head = "HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length:";
+        write!(socket, "{head} {}\r\n\r\n{body}", body.len()).unwrap();
+    });
+    let request = ureq::get(&endpoint).config().http_status_as_error(false);
+    let answer = sent(request.build().call().unwrap(), &endpoint);
+    provider.join().unwrap();
+    let said = r#"{"reason":"BadJwtToken","at":"<endpoint>"}"#;
+    assert_eq!(answer, (403, Some(said.to_owned())));
 }

@@ -247,25 +247,6 @@ fn is_doctor_scratch(cwd: &str) -> bool {
         .is_some_and(|name| name.starts_with("omp-pulse-doctor-"))
 }
 
-/// Count complete (newline-terminated) lines in a session file, used as the
-/// lazy `/api/open` message-count approximation. Missing/unreadable file → 0.
-pub fn line_count(path: &Path) -> usize {
-    use std::io::Read;
-    // Streamed: `fs::read` allocated a full copy of the file (tens of MB for
-    // a routine coding session) on every `/api/open` just to count bytes.
-    let Ok(mut file) = fs::File::open(path) else {
-        return 0;
-    };
-    let mut buf = vec![0u8; 64 * 1024];
-    let mut lines = 0;
-    loop {
-        match file.read(&mut buf) {
-            Ok(0) | Err(_) => return lines,
-            Ok(n) => lines += buf[..n].iter().filter(|&&b| b == b'\n').count(),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

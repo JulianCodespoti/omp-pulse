@@ -34,9 +34,13 @@ const plugin = (window as Window & {
 // Serialize StrictMode's duplicate effect without ever retaining credentials or
 // large image payloads after an import settles.
 const pending = new Map<string, Promise<string | undefined>>();
+// Chats with nothing left to recover: this boundary remounts on every switch,
+// and asking again blanked the chat behind "Bringing over your saved work…".
+const settled = new Set<string>();
+const scopeKey = (scope: Scope) => `${offlineQueueNamespaceForCredential(scope.token)}:${scope.sessionPath}`;
 function recover(scope: Scope): Promise<string | undefined> {
   const namespace = offlineQueueNamespaceForCredential(scope.token);
-  const key = `${namespace}:${scope.sessionPath}`;
+  const key = scopeKey(scope);
   const existing = pending.get(key);
   if (existing) return existing;
   const job = (async () => {
@@ -55,6 +59,7 @@ function recover(scope: Scope): Promise<string | undefined> {
       await recoverCommand({ ...command, sessionPath: scope.sessionPath, namespace });
     }
     if (saved.commands !== undefined) await plugin!.acknowledgeSession(scope);
+    if (!saved.recording) settled.add(key);
     return saved.recording;
   })().finally(() => pending.delete(key));
   pending.set(key, job);
@@ -70,7 +75,8 @@ export function NativeUpgradeBoundary({ token, sessionPath, children, onBack }: 
 }) {
   // Director sessions never existed in the legacy native shell, and an empty
   // sessionPath has no legacy session to migrate.
-  const skipUpgrade = !plugin || !sessionPath || isDirectorSessionPath(sessionPath);
+  const skipUpgrade = !plugin || !sessionPath || isDirectorSessionPath(sessionPath)
+    || settled.has(scopeKey({ token, sessionPath }));
   const [ready, setReady] = useState(skipUpgrade);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);

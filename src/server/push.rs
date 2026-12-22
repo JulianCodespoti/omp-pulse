@@ -18,7 +18,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -743,14 +743,18 @@ impl Push {
             let send_endpoint = endpoint.clone();
             let urgency = if state_only { "very-low" } else { "normal" };
             let handle = tokio::task::spawn_blocking(move || {
-                agent
+                let response = agent
                     .post(send_endpoint.as_str())
+                    .config()
+                    .http_status_as_error(false)
+                    .build()
                     .header("TTL", PUSH_TTL)
                     .header("Urgency", urgency)
                     .header("Content-Encoding", "aes128gcm")
                     .header("Content-Type", "application/octet-stream")
                     .header("Authorization", auth_header.as_str())
-                    .send(encrypted.as_slice())
+                    .send(encrypted.as_slice())?;
+                Ok::<_, ureq::Error>(sent(response, &send_endpoint))
             });
             jobs.push((endpoint, handle));
         }
@@ -763,23 +767,25 @@ impl Push {
 
         for (endpoint, send_result) in results {
             match send_result {
-                Ok(Ok(response)) => {
+                Ok(Ok((status, None))) => {
                     // Record the provider's status. "No error logged" is not
                     // evidence of delivery, and after replacing the push crate
                     // with an in-house RFC 8291 implementation the only way to
                     // know the crypto is accepted is to see the provider's own
                     // 201. Counters land in /api/status.
-                    let status = response.status().as_u16();
                     crate::metrics::inc("push_sent");
                     debug!(session_path, status, "push accepted by provider");
                 }
-                // 410 Gone / 404 Not Found: the endpoint is dead. Prune it
-                // (ureq surfaces both as StatusCode errors).
-                Ok(Err(e)) => {
-                    if !self.prune_if_dead(session_path, &endpoint, &e) {
+                // 410 Gone / 404 Not Found: the endpoint is dead. Prune it.
+                Ok(Ok((status, Some(reason)))) => {
+                    if !self.prune_if_dead(&endpoint, status) {
                         crate::metrics::inc("push_failed");
-                        warn!(session_path, error = %e, "push send failed");
+                        warn!(session_path, status, reason, "push refused by provider");
                     }
+                }
+                Ok(Err(e)) => {
+                    crate::metrics::inc("push_failed");
+                    warn!(session_path, error = %e, "push send failed");
                 }
                 Err(e) => {
                     crate::metrics::inc("push_failed");
@@ -803,8 +809,8 @@ impl Push {
     /// Return true and prune when a provider says an endpoint is gone. Kept
     /// separate from the HTTP loop so the exact 404/410 contract can be
     /// regression-tested without contacting FCM.
-    fn prune_if_dead(&self, _session_path: &str, endpoint: &str, error: &ureq::Error) -> bool {
-        if matches!(error, ureq::Error::StatusCode(404 | 410)) {
+    fn prune_if_dead(&self, endpoint: &str, status: u16) -> bool {
+        if matches!(status, 404 | 410) {
             // INVARIANT: never log push endpoints (capability URLs).
             info!("pruning dead push subscription");
             self.prune(endpoint);
@@ -882,6 +888,22 @@ impl Push {
             inbox: Inbox::open(dir.join(INBOX_FILE)),
         })
     }
+}
+
+/// A provider's answer: its status, and what it said when it refused.
+fn sent(mut response: ureq::http::Response<ureq::Body>, endpoint: &str) -> (u16, Option<String>) {
+    let status = response.status();
+    let refusal = (!status.is_success()).then(|| {
+        let mut said = Vec::new();
+        let _ = response
+            .body_mut()
+            .as_reader()
+            .take(512)
+            .read_to_end(&mut said);
+        // INVARIANT: never log push endpoints (capability URLs).
+        String::from_utf8_lossy(&said).replace(endpoint, "<endpoint>")
+    });
+    (status.as_u16(), refusal)
 }
 
 /// Write `contents` to `path` atomically: a tmp file in the same directory,

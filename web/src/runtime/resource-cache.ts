@@ -98,15 +98,25 @@ interface KeySlot {
   entry?: CacheEntry;
   error?: unknown;
   epoch: number;
+  /** `readClock` when the read behind `entry` started, or the last mutation. */
+  readAt: number;
   inflight?: Promise<void>;
   listeners: Set<() => void>;
-  revalidator?: () => void;
+  revalidators: Set<() => void>;
 }
 
 const slots = new Map<string, KeySlot>();
 const hydratedNamespaces = new Set<string>();
 const hydratingNamespaces = new Map<string, Promise<void>>();
 let dbPromise: Promise<IDBDatabase | null> | null = null;
+/** Orders reads by when they started: a slow old one must not replace a newer answer. */
+let readClock = 0;
+/** `readClock` when a namespace (or, under "", every one) was last cleared. */
+const clearedAt = new Map<string, number>();
+
+function readIsCleared(namespace: string, startedAt: number): boolean {
+  return startedAt <= Math.max(clearedAt.get(namespace) ?? 0, clearedAt.get("") ?? 0);
+}
 let bootstrapEtagByNamespace = new Map<string, string>();
 let bootstrapInflight = new Map<string, Promise<void>>();
 
@@ -123,7 +133,7 @@ function getSlot(namespace: string, resourceKey: string): KeySlot {
   const fk = fullKey(namespace, resourceKey);
   let slot = slots.get(fk);
   if (!slot) {
-    slot = { epoch: 0, listeners: new Set() };
+    slot = { epoch: 0, readAt: 0, listeners: new Set(), revalidators: new Set() };
     slots.set(fk, slot);
     evictOverflow();
   }
@@ -210,6 +220,7 @@ export function hydrateResourceCacheFromDisk(token: string | null | undefined): 
   }
   const existing = hydratingNamespaces.get(namespace);
   if (existing) return existing;
+  const startedAt = ++readClock;
 
   const job = (async () => {
     const db = await openDb();
@@ -237,6 +248,7 @@ export function hydrateResourceCacheFromDisk(token: string | null | undefined): 
         };
         cursorReq.onerror = () => resolve(results);
       });
+      if (readIsCleared(namespace, startedAt)) return;
       for (const rec of loaded) {
         const slot = getSlot(namespace, rec.resourceKey);
         // Never overwrite fresher live RAM data or an optimistic mutation.
@@ -276,10 +288,14 @@ export function seedResource<T>(
   token: string | null | undefined,
   resourceKey: string,
   data: T,
-  options: { etag?: string; persist?: boolean; stale?: boolean } = {},
+  options: { etag?: string; persist?: boolean; stale?: boolean; startedAt?: number } = {},
 ): void {
   const namespace = resourceNamespaceForToken(token);
+  const startedAt = options.startedAt ?? ++readClock;
+  if (readIsCleared(namespace, startedAt)) return;
   const slot = getSlot(namespace, resourceKey);
+  if (startedAt < slot.readAt) return;
+  slot.readAt = startedAt;
   const entry: CacheEntry<T> = {
     data,
     etag: options.etag,
@@ -297,8 +313,8 @@ export function seedResource<T>(
 
 /**
  * Single-flight conditional revalidation. Coalesces concurrent callers on the
- * same key, honours ETag `304 Not Modified`, and fences against overwriting
- * newer optimistic mutations via `slot.epoch`.
+ * same key, honours ETag `304 Not Modified`, and never overwrites a newer read
+ * or optimistic mutation (`slot.readAt`).
  */
 export function revalidateResource<T>(
   token: string | null | undefined,
@@ -312,15 +328,16 @@ export function revalidateResource<T>(
     return slot.inflight.then(() => slot.entry?.data as T | undefined);
   }
 
-  const startEpoch = slot.epoch;
+  const startedAt = ++readClock;
+  const superseded = () => startedAt < slot.readAt || readIsCleared(namespace, startedAt);
   const etag = options.force ? undefined : slot.entry?.etag;
   const controller = new AbortController();
 
   const run = (async () => {
     try {
       const outcome = await fetcher(controller.signal, etag);
-      // Fence: a mutation occurred while this read was in flight.
-      if (slot.epoch !== startEpoch) return;
+      if (superseded()) return;
+      slot.readAt = startedAt;
       if (outcome.status === "not-modified") {
         if (slot.entry) {
           slot.entry = {
@@ -339,7 +356,7 @@ export function revalidateResource<T>(
         etag: outcome.etag,
         updatedAt: Date.now(),
         stale: false,
-        epoch: startEpoch,
+        epoch: slot.epoch,
       };
       slot.entry = next;
       slot.error = undefined;
@@ -348,7 +365,7 @@ export function revalidateResource<T>(
         void persistEntry(namespace, resourceKey, next);
       }
     } catch (cause) {
-      if (slot.epoch !== startEpoch) return;
+      if (superseded()) return;
       slot.error = cause;
       notify(slot);
       throw cause;
@@ -383,9 +400,11 @@ export async function mutateResourceOptimistic<T, R = void>(
   const slot = getSlot(namespace, resourceKey);
   const previous = slot.entry as CacheEntry<T> | undefined;
   const mutationEpoch = ++slot.epoch;
+  slot.readAt = ++readClock;
+  let optimistic: CacheEntry<T> | undefined;
 
   if (previous) {
-    const optimistic: CacheEntry<T> = {
+    optimistic = {
       data: updater(previous.data),
       etag: undefined,
       updatedAt: Date.now(),
@@ -410,6 +429,8 @@ export async function mutateResourceOptimistic<T, R = void>(
         stale: false,
         epoch: mutationEpoch,
       };
+      // A read started before the write finished may predate it.
+      slot.readAt = ++readClock;
       slot.entry = committed;
       notify(slot);
       if (options.persist) {
@@ -418,7 +439,8 @@ export async function mutateResourceOptimistic<T, R = void>(
     }
     return result;
   } catch (cause) {
-    if (slot.epoch === mutationEpoch) {
+    // A read that landed meanwhile is the server's own word: keep it.
+    if (slot.epoch === mutationEpoch && slot.entry === optimistic) {
       slot.entry = previous;
       notify(slot);
     }
@@ -455,9 +477,7 @@ export function invalidateResourceScopes(
     if (slot.entry) {
       slot.entry = { ...slot.entry, etag: undefined, stale: true };
     }
-    if (slot.listeners.size > 0 && slot.revalidator) {
-      slot.revalidator();
-    }
+    if (slot.listeners.size > 0) slot.revalidators.forEach((revalidate) => revalidate());
   }
 
   // In non-saver modes, quietly re-bootstrap core settings/models in background
@@ -494,35 +514,37 @@ export function hydrateFromBootstrap(
     await hydrateResourceCacheFromDisk(token);
     const api = new DaemonApi(token);
     const etag = options.force ? undefined : bootstrapEtagByNamespace.get(namespace);
+    const startedAt = ++readClock;
     const outcome = await api.fetchConditionalJson<BootstrapPayload>("/api/bootstrap", {
       etag,
     });
+    if (readIsCleared(namespace, startedAt)) return;
     if (outcome.etag) bootstrapEtagByNamespace.set(namespace, outcome.etag);
     if (outcome.status === "not-modified") return;
 
     const payload = outcome.data;
     if (typeof payload.releaseId === "string") {
-      seedResource(token, resourceKeys.version(), { releaseId: payload.releaseId }, { persist: true });
+      seedResource(token, resourceKeys.version(), { releaseId: payload.releaseId }, { persist: true, startedAt });
     }
     if (payload.device) {
-      seedResource(token, resourceKeys.device(), payload.device, { persist: true });
+      seedResource(token, resourceKeys.device(), payload.device, { persist: true, startedAt });
     }
     if (Array.isArray(payload.devices)) {
-      seedResource(token, resourceKeys.devices(), payload.devices, { persist: true });
+      seedResource(token, resourceKeys.devices(), payload.devices, { persist: true, startedAt });
     }
     if (Array.isArray(payload.recentModels)) {
-      seedResource(token, resourceKeys.recentModels(), payload.recentModels, { persist: true });
+      seedResource(token, resourceKeys.recentModels(), payload.recentModels, { persist: true, startedAt });
     }
     if (Array.isArray(payload.models)) {
       rememberContextWindows(payload.models);
-      seedResource(token, resourceKeys.models(), payload.models, { persist: true });
+      seedResource(token, resourceKeys.models(), payload.models, { persist: true, startedAt });
     }
     if (Array.isArray(payload.ompConfig)) {
       seedResource(
         token,
         resourceKeys.ompConfig(),
         { ok: true as const, settings: payload.ompConfig },
-        { persist: true },
+        { persist: true, startedAt },
       );
     }
     if (payload.ompAgents) {
@@ -530,7 +552,7 @@ export function hydrateFromBootstrap(
         token,
         resourceKeys.ompAgents(),
         { ok: true as const, agents: payload.ompAgents.agents, roles: payload.ompAgents.roles },
-        { persist: true },
+        { persist: true, startedAt },
       );
     }
     if (Array.isArray(payload.ompSkills)) {
@@ -538,7 +560,7 @@ export function hydrateFromBootstrap(
         token,
         resourceKeys.ompSkills(),
         { ok: true as const, skills: payload.ompSkills },
-        { persist: true },
+        { persist: true, startedAt },
       );
     }
     if (Array.isArray(payload.ompPlugins)) {
@@ -546,11 +568,11 @@ export function hydrateFromBootstrap(
         token,
         resourceKeys.ompPlugins(),
         { ok: true as const, plugins: payload.ompPlugins },
-        { persist: true },
+        { persist: true, startedAt },
       );
     }
     if (Array.isArray(payload.providers)) {
-      seedResource(token, resourceKeys.providers(), payload.providers, { persist: true });
+      seedResource(token, resourceKeys.providers(), payload.providers, { persist: true, startedAt });
     }
   })().finally(() => {
     if (bootstrapInflight.get(namespace) === job) {
@@ -565,6 +587,8 @@ export function hydrateFromBootstrap(
 /** Clear all cached resources for one credential namespace (on unpair / clearOfflineData). */
 export async function clearResourceCache(namespaceOrToken?: string): Promise<void> {
   const namespace = namespaceOrToken ? resourceNamespaceForToken(namespaceOrToken) : null;
+  // Reads already in flight must not bring back what is being cleared.
+  clearedAt.set(namespace ?? "", readClock);
   if (namespace) {
     const prefix = `${namespace}\u0000`;
     for (const key of [...slots.keys()]) {
@@ -572,8 +596,10 @@ export async function clearResourceCache(namespaceOrToken?: string): Promise<voi
     }
     hydratedNamespaces.delete(namespace);
     bootstrapEtagByNamespace.delete(namespace);
+    bootstrapInflight.delete(namespace);
   } else {
     slots.clear();
+    bootstrapInflight.clear();
     hydratedNamespaces.clear();
     bootstrapEtagByNamespace.clear();
   }
@@ -722,7 +748,8 @@ export function useCachedResource<T>(
   useEffect(() => {
     if (!enabled || !resourceKey) return;
     const slot = getSlot(namespace, resourceKey);
-    slot.revalidator = () => runFetch(false);
+    const revalidate = () => runFetch(false);
+    slot.revalidators.add(revalidate);
     const current = slot.entry;
     const needsFetch =
       !current ||
@@ -732,9 +759,7 @@ export function useCachedResource<T>(
     if (needsFetch) {
       runFetch(false);
     }
-    return () => {
-      if (slot.revalidator) slot.revalidator = undefined;
-    };
+    return () => { slot.revalidators.delete(revalidate); };
   }, [enabled, namespace, resourceKey, staleMs, runFetch]);
 
   const reload = useCallback(() => {

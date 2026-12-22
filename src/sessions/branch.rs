@@ -18,14 +18,19 @@
 //! keeps one id space. omp re-mints entry ids when it loads a session, so ids
 //! read from a child could not be matched against the file and vice versa.
 
-use std::collections::{HashMap, HashSet};
-use std::fs;
-use std::io::Write;
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rand::{RngExt, rng};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
+
+use crate::sessions::jsonl::ActiveLeafSelection;
+
+const BUFFER: usize = 256 * 1024;
 
 /// A user message on the current branch: what the phone offers to rewind to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,56 +47,134 @@ pub struct Fork {
     pub text: String,
 }
 
-struct Entry<'a> {
+/// One entry's links. Its body stays in the file, at `offset`: holding every
+/// entry parsed took several times a session's size in memory, and forking a
+/// few hundred megabytes could exhaust a small computer.
+struct Entry {
     id: String,
     parent: Option<String>,
-    value: Value,
-    raw: &'a str,
+    offset: u64,
+    len: usize,
+    is_label: bool,
+    /// A later `session` or `title` line: a graph link, never a leaf target.
+    is_head: bool,
+    /// A message in the user role, so its text is worth reading.
+    from_user: bool,
+    /// Whether the entry has these keys at all, whatever they hold.
+    has_parent: bool,
+    has_leaf_marker: bool,
 }
 
-struct Parsed<'a> {
-    title_slot: Option<&'a str>,
+#[derive(Default)]
+struct Parsed {
+    title_slot: Option<String>,
     header: Option<Value>,
-    entries: Vec<Entry<'a>>,
+    entries: Vec<Entry>,
     by_id: HashMap<String, usize>,
+    /// Every `label` entry in file order: target, and the label it sets.
+    labels: Vec<(String, Option<String>)>,
+    leaf: ActiveLeafSelection,
 }
 
-fn parse(content: &str) -> Parsed<'_> {
-    let mut out = Parsed {
-        title_slot: None,
-        header: None,
-        entries: Vec::new(),
-        by_id: HashMap::new(),
-    };
-    for raw in content.split('\n') {
-        if raw.trim().is_empty() {
-            continue;
+impl Parsed {
+    /// A pre-v2 session (header `version` below 2 or absent) has no tree:
+    /// omp's `migrateV1ToV2` makes every entry the child of the previous one
+    /// and mints fresh ids, so the file's own ids (if any) are only labels
+    /// here. The branch is written with the source's version, so omp migrates
+    /// it the same way.
+    fn legacy(&self) -> bool {
+        self.header
+            .as_ref()
+            .and_then(|h| h.get("version"))
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            < 2
+    }
+}
+
+/// The fields a tree walk needs; the deserializer skips the rest.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Links {
+    #[serde(rename = "type", default)]
+    kind: Value,
+    #[serde(default)]
+    id: Value,
+    #[serde(default, deserialize_with = "present")]
+    parent_id: Option<Value>,
+    #[serde(default, deserialize_with = "present")]
+    active_leaf_id: Option<Value>,
+    #[serde(default)]
+    target_id: Value,
+    #[serde(default)]
+    label: Value,
+    #[serde(default)]
+    message: Role,
+}
+
+#[derive(Default, Deserialize)]
+struct Role {
+    #[serde(default)]
+    role: Value,
+}
+
+impl Links {
+    /// None when the line is not JSON. An entry whose fields have other shapes
+    /// than omp writes (a string `message`, a repeated key) is still an entry.
+    fn read(line: &[u8]) -> Option<Self> {
+        serde_json::from_slice(line).ok().or_else(|| {
+            let v: Value = serde_json::from_slice(line).ok()?;
+            Some(Self {
+                kind: v["type"].clone(),
+                id: v["id"].clone(),
+                parent_id: v.get("parentId").cloned(),
+                active_leaf_id: v.get("activeLeafId").cloned(),
+                target_id: v["targetId"].clone(),
+                label: v["label"].clone(),
+                message: Role {
+                    role: v["message"]["role"].clone(),
+                },
+            })
+        })
+    }
+}
+
+/// Keep null apart from an absent key.
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(d).map(Some)
+}
+
+fn parse(mut source: impl BufRead) -> io::Result<Parsed> {
+    let mut out = Parsed::default();
+    let mut line = Vec::new();
+    let mut next = 0;
+    loop {
+        line.clear();
+        let read = source.read_until(b'\n', &mut line)?;
+        if read == 0 {
+            return Ok(out);
+        }
+        let offset = next;
+        next += read as u64;
+        if line.last() == Some(&b'\n') {
+            line.pop();
         }
         // A torn trailing line (the owner is mid-write) is simply not part
         // of the tree yet.
-        let Ok(value) = serde_json::from_str::<Value>(raw) else {
+        let Some(links) = Links::read(&line) else {
             continue;
         };
-        match value.get("type").and_then(Value::as_str) {
+        match links.kind.as_str() {
             Some("title") if out.header.is_none() && out.entries.is_empty() => {
-                out.title_slot = Some(raw);
+                out.title_slot = String::from_utf8(line.clone()).ok();
             }
-            Some("session") if out.header.is_none() => out.header = Some(value),
-            _ => {
-                // A pre-v2 session (header `version` below 2 or absent) has
-                // no tree: omp's `migrateV1ToV2` makes every entry the child
-                // of the previous one and mints fresh ids, so the file's own
-                // ids (if any) are only labels here. The branch is written
-                // with the source's version, so omp migrates it the same way.
-                let legacy = out
-                    .header
-                    .as_ref()
-                    .and_then(|h| h.get("version"))
-                    .and_then(Value::as_u64)
-                    .unwrap_or(1)
-                    < 2;
+            Some("session") if out.header.is_none() => {
+                out.header = serde_json::from_slice(&line).ok();
+            }
+            kind => {
+                let legacy = out.legacy();
                 let index = out.entries.len();
-                let id = match value.get("id").and_then(Value::as_str) {
+                let id = match links.id.as_str() {
                     Some(id) if !out.by_id.contains_key(id) => id.to_string(),
                     Some(_) | None if legacy => format!("#{index}"),
                     _ => continue,
@@ -99,27 +182,66 @@ fn parse(content: &str) -> Parsed<'_> {
                 let parent = if legacy {
                     out.entries.last().map(|e| e.id.clone())
                 } else {
-                    value
-                        .get("parentId")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
+                    let parent = links.parent_id.as_ref();
+                    parent.and_then(Value::as_str).map(str::to_string)
                 };
+                let is_label = kind == Some("label");
+                if is_label && let Some(target) = links.target_id.as_str() {
+                    let label = links.label.as_str().filter(|s| !s.is_empty());
+                    out.labels
+                        .push((target.to_owned(), label.map(str::to_owned)));
+                }
+                let mut selection = json!({ "type": links.kind });
+                let has_leaf_marker = links.active_leaf_id.is_some();
+                if let Some(leaf) = links.active_leaf_id {
+                    selection["activeLeafId"] = leaf;
+                }
+                out.leaf.observe(&id, &selection);
                 out.by_id.insert(id.clone(), index);
                 out.entries.push(Entry {
                     id,
                     parent,
-                    value,
-                    raw,
+                    offset,
+                    len: line.len(),
+                    is_label,
+                    is_head: matches!(kind, Some("session" | "title")),
+                    from_user: links.message.role == "user",
+                    has_parent: links.parent_id.is_some(),
+                    has_leaf_marker,
                 });
             }
         }
     }
-    out
+}
+
+/// The entry's own line, without its newline.
+fn read_raw(source: &mut (impl Read + Seek), entry: &Entry) -> io::Result<Vec<u8>> {
+    let mut raw = vec![0; entry.len];
+    source.seek(SeekFrom::Start(entry.offset))?;
+    source.read_exact(&mut raw)?;
+    Ok(raw)
+}
+
+fn read_entry(source: &mut (impl Read + Seek), entry: &Entry) -> io::Result<Value> {
+    Ok(serde_json::from_slice(&read_raw(source, entry)?)?)
+}
+
+fn open(path: &Path) -> Result<(File, Parsed), String> {
+    let read = || {
+        let file = File::open(path)?;
+        let parsed = parse(BufReader::with_capacity(BUFFER, &file))?;
+        Ok((file, parsed))
+    };
+    read().map_err(cannot_read)
+}
+
+fn cannot_read(error: io::Error) -> String {
+    format!("cannot read session: {error}")
 }
 
 /// Root-to-`leaf` path as indices into `entries`, following `parentId`.
 /// A dangling parent ends the walk; a cycle cannot loop forever.
-fn path_to(parsed: &Parsed<'_>, leaf: Option<&str>) -> Vec<usize> {
+fn path_to(parsed: &Parsed, leaf: Option<&str>) -> Vec<usize> {
     let mut path = Vec::new();
     let mut cursor = leaf.and_then(|id| parsed.by_id.get(id).copied());
     while let Some(i) = cursor {
@@ -162,55 +284,45 @@ fn user_text(value: &Value) -> Option<String> {
 /// User messages on the session's current branch, oldest first. Late usage
 /// can preserve a different active leaf while retaining its initiating parent.
 pub fn user_messages(path: &Path) -> Result<Vec<BranchMessage>, String> {
-    let content = fs::read_to_string(path).map_err(|e| format!("cannot read session: {e}"))?;
-    let parsed = parse(&content);
-    let legacy = parsed
-        .header
-        .as_ref()
-        .and_then(|h| h.get("version"))
-        .and_then(Value::as_u64)
-        .unwrap_or(1)
-        < 2;
-    let leaf = if legacy {
+    let (mut file, parsed) = open(path)?;
+    let leaf = if parsed.legacy() {
         // Pre-v2 entries are migrated as one linear chain; keep those synthetic
         // IDs and do not interpret a modern marker against pre-migration IDs.
         parsed.entries.last().map(|e| e.id.clone())
     } else {
-        let mut leaf = crate::sessions::jsonl::ActiveLeafSelection::default();
-        for entry in &parsed.entries {
-            leaf.observe(&entry.id, &entry.value);
-        }
-        leaf.resolve(|id| {
-            parsed.by_id.get(id).is_some_and(|&i| {
-                !matches!(
-                    parsed.entries[i].value.get("type").and_then(Value::as_str),
-                    Some("session" | "title")
-                )
-            })
-        })
+        let known = |id: &str| {
+            parsed
+                .by_id
+                .get(id)
+                .is_some_and(|&i| !parsed.entries[i].is_head)
+        };
+        parsed.leaf.clone().resolve(known)
     };
-    Ok(path_to(&parsed, leaf.as_deref())
-        .into_iter()
-        .filter_map(|i| {
-            let entry = &parsed.entries[i];
-            user_text(&entry.value).map(|text| BranchMessage {
-                entry_id: entry.id.clone(),
-                text,
-            })
-        })
-        .collect())
+    let mut messages = Vec::new();
+    for i in path_to(&parsed, leaf.as_deref()) {
+        let entry = &parsed.entries[i];
+        if !entry.from_user {
+            continue;
+        }
+        let value = read_entry(&mut file, entry).map_err(cannot_read)?;
+        messages.extend(user_text(&value).map(|text| BranchMessage {
+            entry_id: entry.id.clone(),
+            text,
+        }));
+    }
+    Ok(messages)
 }
 
 /// Write a new session holding everything before user message `entry_id`, in
 /// the source's directory, and return its path. The source is only read.
 pub fn fork_before(path: &Path, entry_id: &str) -> Result<Fork, String> {
-    let content = fs::read_to_string(path).map_err(|e| format!("cannot read session: {e}"))?;
-    let parsed = parse(&content);
+    let (mut source, parsed) = open(path)?;
     let Some(&index) = parsed.by_id.get(entry_id) else {
         return Err("Invalid entry ID for branching".into());
     };
     let selected = &parsed.entries[index];
-    let Some(text) = user_text(&selected.value) else {
+    let value = read_entry(&mut source, selected).map_err(cannot_read)?;
+    let Some(text) = user_text(&value) else {
         return Err("Invalid entry ID for branching".into());
     };
     let source_header = parsed.header.as_ref().ok_or("session has no header")?;
@@ -222,18 +334,15 @@ pub fn fork_before(path: &Path, entry_id: &str) -> Result<Fork, String> {
     let mut header = inherited_header(source_header, &timestamp, &id);
     header.insert("parentSession".into(), json!(path.to_string_lossy()));
 
-    let mut body = String::new();
-    // The fixed-width title slot is already valid for the same title; copied
-    // verbatim it keeps the listing's title until omp rewrites the slot.
-    if let Some(slot) = parsed.title_slot {
-        body.push_str(slot);
-        body.push('\n');
-    }
-    body.push_str(&Value::Object(header).to_string());
-    body.push('\n');
-    append_branch_path(&mut body, &parsed, selected.parent.as_deref());
-
-    let file = create_session_file(dir, &timestamp, &id, &body, "branch")?;
+    let file = create_session_file(dir, &timestamp, &id, "branch", |out| {
+        // The fixed-width title slot is already valid for the same title; copied
+        // verbatim it keeps the listing's title until omp rewrites the slot.
+        if let Some(slot) = &parsed.title_slot {
+            writeln!(out, "{slot}")?;
+        }
+        writeln!(out, "{}", Value::Object(header))?;
+        append_branch_path(out, &parsed, &mut source, selected.parent.as_deref())
+    })?;
     Ok(Fork { path: file, text })
 }
 
@@ -245,8 +354,7 @@ pub fn fork_before(path: &Path, entry_id: &str) -> Result<Fork, String> {
 /// kept tool results may cite `artifact://N`. Returns the new file. The source
 /// is only read; a torn trailing line (the owner mid-write) is left out.
 pub fn fork_whole(path: &Path) -> Result<PathBuf, String> {
-    let content = fs::read_to_string(path).map_err(|e| format!("cannot read session: {e}"))?;
-    let parsed = parse(&content);
+    let (source, parsed) = open(path)?;
     let source_header = parsed.header.as_ref().ok_or("session has no header")?;
     let dir = path.parent().ok_or("session has no directory")?;
     let (timestamp, id) = new_identity();
@@ -266,27 +374,30 @@ pub fn fork_whole(path: &Path) -> Result<PathBuf, String> {
     {
         header.insert("providerPromptCacheKey".into(), key);
     }
-    let header = Value::Object(header).to_string();
+    let header = Value::Object(header);
 
-    let mut body = String::with_capacity(content.len() + header.len());
-    let mut header_written = false;
-    for raw in content.split('\n') {
-        if raw.trim().is_empty() {
-            continue;
+    let file = create_session_file(dir, &timestamp, &id, "fork", |out| {
+        (&source).seek(SeekFrom::Start(0))?;
+        let mut lines = BufReader::with_capacity(BUFFER, &source);
+        let mut line = Vec::new();
+        let mut header_written = false;
+        loop {
+            line.clear();
+            if lines.read_until(b'\n', &mut line)? == 0 {
+                return Ok(());
+            }
+            let Some(links) = Links::read(&line) else {
+                continue;
+            };
+            if !header_written && links.kind == "session" {
+                writeln!(out, "{header}")?;
+                header_written = true;
+            } else {
+                out.write_all(line.strip_suffix(b"\n").unwrap_or(&line))?;
+                out.write_all(b"\n")?;
+            }
         }
-        let Ok(value) = serde_json::from_str::<Value>(raw) else {
-            continue;
-        };
-        if !header_written && value.get("type").and_then(Value::as_str) == Some("session") {
-            body.push_str(&header);
-            header_written = true;
-        } else {
-            body.push_str(raw);
-        }
-        body.push('\n');
-    }
-
-    let file = create_session_file(dir, &timestamp, &id, &body, "fork")?;
+    })?;
     copy_artifacts(path, &file);
     Ok(file)
 }
@@ -321,24 +432,26 @@ fn inherited_header(source_header: &Value, timestamp: &str, id: &str) -> Map<Str
     header
 }
 
-/// Write `body` as a brand-new session file named the way omp names its own
+/// Write a brand-new session file with `write`, named the way omp names its own
 /// (`<file-safe timestamp>_<id>.jsonl`). Never replaces an existing file; a
 /// failed write removes the partial file. `what` names it in errors.
 fn create_session_file(
     dir: &Path,
     timestamp: &str,
     id: &str,
-    body: &str,
     what: &str,
+    write: impl FnOnce(&mut BufWriter<File>) -> io::Result<()>,
 ) -> Result<PathBuf, String> {
     let file = dir.join(format!("{}_{id}.jsonl", timestamp.replace([':', '.'], "-")));
-    let mut out = fs::OpenOptions::new()
+    let created = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&file)
         .map_err(|e| format!("cannot create {what}: {e}"))?;
-    out.write_all(body.as_bytes())
-        .and_then(|()| out.sync_all())
+    let mut out = BufWriter::with_capacity(BUFFER, created);
+    write(&mut out)
+        .and_then(|()| out.flush())
+        .and_then(|()| out.get_ref().sync_all())
         .map_err(|e| {
             let _ = fs::remove_file(&file);
             format!("cannot write {what}: {e}")
@@ -390,54 +503,33 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Copy the selected path, resolving current labels across the whole journal.
 /// Label receipts on the old path are discarded; fresh receipts refer only to
 /// retained points, just like native createBranchedSession. The source is read-only.
-fn append_branch_path(body: &mut String, parsed: &Parsed<'_>, leaf: Option<&str>) {
+fn append_branch_path(
+    out: &mut impl Write,
+    parsed: &Parsed,
+    source: &mut (impl Read + Seek),
+    leaf: Option<&str>,
+) -> io::Result<()> {
     let path = path_to(parsed, leaf);
-    let kept: HashSet<&str> = path
+    let kept: Vec<&Entry> = path
         .iter()
-        .filter(|&&i| parsed.entries[i].value.get("type").and_then(Value::as_str) != Some("label"))
-        .map(|&i| parsed.entries[i].id.as_str())
+        .map(|&i| &parsed.entries[i])
+        .filter(|entry| !entry.is_label)
         .collect();
-    let mut labels: HashMap<&str, &str> = HashMap::new();
-    for entry in &parsed.entries {
-        if entry.value.get("type").and_then(Value::as_str) != Some("label") {
-            continue;
-        }
-        let Some(target) = entry
-            .value
-            .get("targetId")
-            .and_then(Value::as_str)
-            .filter(|id| kept.contains(id))
-        else {
-            continue;
-        };
-        match entry
-            .value
-            .get("label")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            Some(label) => {
-                labels.insert(target, label);
-            }
-            None => {
-                labels.remove(target);
-            }
-        }
-    }
+    let labels: HashMap<&str, Option<&str>> = parsed
+        .labels
+        .iter()
+        .map(|(target, label)| (target.as_str(), label.as_deref()))
+        .collect();
     let mut parent: Option<&str> = None;
-    for &i in &path {
-        let entry = &parsed.entries[i];
-        if !kept.contains(entry.id.as_str()) {
-            continue;
-        }
+    for entry in &kept {
         // A fork selects its own leaf. Any source-session redirect, even
         // one attached to a routed message rather than usage, must not survive.
-        let strip_marker = entry.value.get("activeLeafId").is_some();
+        let strip_marker = entry.has_leaf_marker;
         // A skipped label may have been an intermediate parent. Never leave
         // dangling links that would make retained messages disappear on resume.
-        let reparent = entry.value.get("parentId").is_some() && entry.parent.as_deref() != parent;
+        let reparent = entry.has_parent && entry.parent.as_deref() != parent;
         if strip_marker || reparent {
-            let mut copied = entry.value.clone();
+            let mut copied = read_entry(source, entry)?;
             if let Some(object) = copied.as_object_mut() {
                 if strip_marker {
                     object.remove("activeLeafId");
@@ -446,38 +538,31 @@ fn append_branch_path(body: &mut String, parsed: &Parsed<'_>, leaf: Option<&str>
                     object.insert("parentId".into(), json!(parent));
                 }
             }
-            body.push_str(&copied.to_string());
+            writeln!(out, "{copied}")?;
         } else {
-            body.push_str(entry.raw);
+            out.write_all(&read_raw(source, entry)?)?;
+            out.write_all(b"\n")?;
         }
-        body.push('\n');
         parent = Some(&entry.id);
     }
     let mut label_parent = parent.map(str::to_owned);
-    for &i in &path {
-        let target = parsed.entries[i].id.as_str();
-        let Some(label) = labels.get(target) else {
+    for entry in &kept {
+        let target = entry.id.as_str();
+        let Some(Some(label)) = labels.get(target) else {
             continue;
         };
         let (timestamp, mut id) = new_identity();
         while parsed.by_id.contains_key(&id) {
-            id = uuid_v7(
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64,
-            );
+            id = new_identity().1;
         }
-        body.push_str(
-            &json!({
-                "type": "label", "id": id, "parentId": label_parent,
-                "timestamp": timestamp, "targetId": target, "label": label,
-            })
-            .to_string(),
-        );
-        body.push('\n');
+        let label = json!({
+            "type": "label", "id": id, "parentId": label_parent,
+            "timestamp": timestamp, "targetId": target, "label": label,
+        });
+        writeln!(out, "{label}")?;
         label_parent = Some(id);
     }
+    Ok(())
 }
 
 /// `YYYY-MM-DDTHH:MM:SS.mmmZ`, the only timestamp shape omp writes.
@@ -572,10 +657,18 @@ mod tests {
             let content = format!(
                 "{{\"type\":\"session\",\"version\":3,\"id\":\"s\"}}\n{ordinary}\n{{\"type\":\"message\",\"id\":\"a1\",\"parentId\":\"u1\",\"message\":{{\"role\":\"assistant\",\"content\":\"answer\"}}}}\n{usage}\n{{\"type\":\"message\",\"id\":\"selected\",\"parentId\":\"m1\",\"message\":{{\"role\":\"user\",\"content\":\"amend\"}}}}\n"
             );
-            let parsed = parse(&content);
+            let mut source = io::Cursor::new(&content);
+            let parsed = parse(&mut source).unwrap();
             let selected = &parsed.entries[parsed.by_id["selected"]];
-            let mut output = String::new();
-            append_branch_path(&mut output, &parsed, selected.parent.as_deref());
+            let mut output = Vec::new();
+            append_branch_path(
+                &mut output,
+                &parsed,
+                &mut source,
+                selected.parent.as_deref(),
+            )
+            .unwrap();
+            let output = String::from_utf8(output).unwrap();
             assert_eq!(output.lines().next(), Some(ordinary));
             let values: Vec<Value> = output
                 .lines()
@@ -591,10 +684,6 @@ mod tests {
             let mut expected = usage.clone();
             expected.as_object_mut().unwrap().remove("activeLeafId");
             assert_eq!(values[2], expected);
-            assert_eq!(
-                parsed.entries[parsed.by_id["m1"]].value, usage,
-                "source metadata is unchanged"
-            );
             assert_eq!(selected.parent.as_deref(), Some("m1"));
         }
     }
@@ -607,19 +696,20 @@ mod tests {
             "{ \"type\": \"custom\", \"id\": \"c\", \"parentId\": \"m\", \"activeLeafId\": null }\n",
             "{\"type\":\"label\",\"id\":\"label\",\"parentId\":\"c\"}\n"
         );
-        let parsed = parse(content);
-        let mut output = String::new();
-        append_branch_path(&mut output, &parsed, Some("label"));
+        let mut source = io::Cursor::new(content);
+        let parsed = parse(&mut source).unwrap();
+        let mut output = Vec::new();
+        append_branch_path(&mut output, &parsed, &mut source, Some("label")).unwrap();
         assert_eq!(
-            output,
+            String::from_utf8(output).unwrap(),
             format!(
                 "{}\n{}\n",
                 content.lines().nth(1).unwrap(),
                 r#"{"id":"c","parentId":"m","type":"custom"}"#
             )
         );
-        let mut empty = String::new();
-        append_branch_path(&mut empty, &parsed, None);
+        let mut empty = Vec::new();
+        append_branch_path(&mut empty, &parsed, &mut source, None).unwrap();
         assert!(empty.is_empty());
     }
 
@@ -733,17 +823,15 @@ mod tests {
         let fork = fork_before(&file, "u4").unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), source);
         let written = fs::read_to_string(&fork.path).unwrap();
-        let parsed = parse(&written);
-        let labels: Vec<_> = parsed
-            .entries
-            .iter()
-            .filter(|entry| entry.value["type"] == "label")
-            .collect();
-        assert_eq!(labels.len(), 2);
-        assert!(labels.iter().any(|entry| entry.value["targetId"] == "u1"
-            && entry.value["label"] == "renamed on another branch"));
-        assert!(labels.iter().any(|entry| entry.value["targetId"] == "u2"
-            && entry.value["label"] == "retain intermediate point"));
+        let parsed = parse(written.as_bytes()).unwrap();
+        let label = |target: &str, text: &str| (target.to_owned(), Some(text.to_owned()));
+        assert_eq!(
+            parsed.labels,
+            [
+                label("u1", "renamed on another branch"),
+                label("u2", "retain intermediate point")
+            ]
+        );
         assert_eq!(
             parsed.entries[parsed.by_id["u2"]].parent.as_deref(),
             Some("a1")
@@ -883,6 +971,25 @@ mod tests {
             "two"
         );
         assert_eq!(fs::read_to_string(artifacts.join("1.log")).unwrap(), "one");
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn forks_keep_entries_of_unknown_shapes() {
+        let (dir, file) = scratch("odd-shapes");
+        let odd = r#"{"type":"custom","id":"c1","parentId":"u1","message":"text","id":"c1"}"#;
+        let source = format!(
+            "{}\n{odd}\n{}\n",
+            SESSION.lines().take(4).collect::<Vec<_>>().join("\n"),
+            r#"{"type":"message","id":"u8","parentId":"c1","message":{"role":"user","content":"amend"}}"#
+        );
+        fs::write(&file, source).unwrap();
+        for path in [
+            fork_whole(&file).unwrap(),
+            fork_before(&file, "u8").unwrap().path,
+        ] {
+            assert!(fs::read_to_string(path).unwrap().lines().any(|l| l == odd));
+        }
         let _ = fs::remove_dir_all(dir);
     }
 

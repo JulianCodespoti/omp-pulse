@@ -900,8 +900,9 @@ daemon-side queue. Two client bugs found by the first after-run:
   (every 2-3s in the throwaway daemon; four in three minutes for one project
   on a live one). It is now reused for two minutes.
 
-Still open: the chat's model picker on a chat with no running omp (`first`)
-did not open within 20s in either build, the next thing to attribute. The
+The chat's model picker never loaded in these runs because omp refused the
+script's own chat: a `title` line above the header must be omp's fixed-width
+slot. The fixture now starts with its header. The
 in-app half (tap-to-content samples under Settings > Diagnostics, so a phone
 reports its own numbers) is not built yet.
 
@@ -932,6 +933,38 @@ The checked-in `web/test/session-page-batching.test.mjs` preserves a smaller
 300-row deterministic budget plus ordered state/snapshot, tracker, stream and
 advancing-clock regressions. Independent differential checks against the unbatched baseline cover
 161 scenarios / 35,081 rows separately under fixed and advancing clocks.
+
+### Very large sessions (2026-12-22)
+
+A Raspberry Pi 5 with 108 real chats (2,590 session files with their subagents,
+3.4 GB; the largest chat 327 MB), file cache warm, old and new release builds:
+
+| | before | after |
+| --- | ---: | ---: |
+| `/api/history`, 327 MB chat | 133-154 ms | 5 ms |
+| `/api/history`, 67 MB chat | 118-135 ms | 6 ms |
+| `/api/tree` first read, 327 MB | 4.4 s, +351 MB | 1.8 s, +26 MB |
+| the same after a message arrives | the whole read again | the appended bytes |
+| rewind and fork, 327 MB, daemon peak RSS | 3,620 MB | 35 MB |
+
+- A history page, the first-screen bundle and a passive `get_state` each folded up
+  to 16 MiB of the usage tally before answering, for the model settings they
+  carry. They fold at most 512 KiB now and leave the rest to one background
+  thread per file; `sessionModelPending` already tells the phone to ask again.
+- The tree and the subagent list keep their pass and resume it
+  (`src/sessions/jsonl/resume.rs`), as the usage tally did. Tool-result bodies are
+  skipped by the deserializer rather than built.
+- `src/sessions/branch.rs` keeps each entry's links and file range, not its body.
+- The embedded-image check reads newest first in growing windows. A reference that
+  is nowhere in the file still costs the whole read.
+
+Checked by running both builds over a private copy of those files: the tree and
+subagent answers of all 2,590, 280 reads of files grown in arbitrary byte steps,
+17 rewinds and 5 forks were identical.
+
+A CPU profile of the client under the `phone` profile put no app function above a
+few percent in opening a chat or the model picker; the rest was layout and raster.
+Windowing either list was not justified by it.
 
 ### Child lifecycle retirement (no new measurement)
 
