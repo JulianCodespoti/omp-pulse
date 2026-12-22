@@ -1430,4 +1430,4 @@ fn registry_is_current(binding: &Binding) -> bool {
     is_current(&registry(), binding)
 }
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -264,6 +264,15 @@ impl ChildManager {
         );
     }
 
+    /// Stop a child whose session turned out to be another process's. It has
+    /// done no work, and on SIGTERM omp would still append its exit to the file.
+    pub(super) fn discard(&self, child: &Arc<Child>, why: &str) {
+        if let Some(owner) = &child.physical {
+            owner.request_stop(submit_kill);
+        }
+        self.kill(child, why, Exit::Planned);
+    }
+
     /// Stop a child WITHOUT leaving an unfinished turn in its session file.
     /// A raw SIGTERM mid-stream leaves the turn open, and the next process
     /// that opens the session writes "Previous OMP process exited before

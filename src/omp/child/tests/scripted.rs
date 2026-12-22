@@ -5,11 +5,14 @@ use super::*;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
-/// `moves-at-<command>` holds the path of the copy it goes on in when it runs
-/// that command; the copy's content is in `copy`.
+/// Marker files steer it. `hold-<command>` keeps that call unanswered while it
+/// exists. `moves-at-<command>` holds the path of the copy it goes on in when
+/// it runs that command; the copy's content is in `copy`. Told to stop, it adds
+/// a line to its file, as omp does.
 const SCRIPT: &str = r#"#!/bin/sh
 here=${0%/*}
 file=
+trap '[ -z "$file" ] || echo "{}" >> "$file"; exit' TERM
 while IFS= read -r line; do
   id=${line#*'"id":"'}; id=${id%%'"'*}
   type=${line##*'"type":"'}; type=${type%%'"'*}
@@ -17,6 +20,7 @@ while IFS= read -r line; do
   if [ "$type" = switch_session ]; then
     file=${line#*'"sessionPath":"'}; file=${file%%'"'*}
   fi
+  while [ -e "$here/hold-$type" ]; do sleep 0.02; done
   if [ -e "$here/moves-at-$type" ]; then
     file=$(cat "$here/moves-at-$type")
     [ -e "$here/copy" ] && cp "$here/copy" "$file"
@@ -105,6 +109,14 @@ impl Scripted {
         std::fs::write(self.root.join(format!("moves-at-{command}")), copy).unwrap();
     }
 
+    pub(in crate::omp::child) fn hold(&self, command: &str) {
+        std::fs::write(self.root.join(format!("hold-{command}")), "").unwrap();
+    }
+
+    pub(in crate::omp::child) fn release(&self, command: &str) {
+        std::fs::remove_file(self.root.join(format!("hold-{command}"))).unwrap();
+    }
+
     /// The ids of the calls of one kind that reached any omp.
     pub(in crate::omp::child) fn calls(&self, command: &str) -> Vec<String> {
         let calls = std::fs::read_to_string(self.root.join("calls")).unwrap_or_default();
@@ -114,6 +126,18 @@ impl Scripted {
             .filter(|(kind, _)| *kind == command)
             .map(|(_, id)| id.to_string())
             .collect()
+    }
+
+    /// Wait until omp has read a call of this kind.
+    pub(in crate::omp::child) async fn reads(&self, command: &str) {
+        let read = async {
+            while self.calls(command).is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), read)
+            .await
+            .unwrap_or_else(|_| panic!("omp was never sent {command}"));
     }
 
     pub(in crate::omp::child) async fn send(

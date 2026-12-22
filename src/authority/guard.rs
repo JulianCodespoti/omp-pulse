@@ -58,6 +58,12 @@ pub(crate) fn refusal_message(owner: &ForeignOwner) -> String {
     )
 }
 
+/// Whether an error is a refusal because another process has the session.
+/// Clients get a stable `code` alongside its text.
+pub(crate) fn owned_by_terminal(err: &str) -> bool {
+    err.starts_with("session_owned_by_terminal")
+}
+
 /// What protection this build provides, for `doctor` to report honestly:
 /// `"sidecar+argv+fd"` where the kernel allows fd inspection (Linux, macOS),
 /// `"sidecar+argv"` where it does not (Windows and anything else).

@@ -231,37 +231,52 @@ fn child_settings_overlay(state_dir: &Path) -> Option<std::path::PathBuf> {
     }
 }
 
+/// Refuse a session that a linked desktop drives, or that a handoff is moving
+/// there. No process scan shows either in time: a TUI that resumed the chat has
+/// neither an open fd nor the path in its argv.
+///
+/// WHY it is asked again up to the first write: a boot takes 1 to 3 s, and an
+/// agent used to be registered beside a desktop that linked in the meantime.
+/// A link publishes itself before it looks for an agent to retire, so with this
+/// asked under the `children` lock one of the two always sees the other.
+pub(super) fn refuse_linked(session: &str) -> Result<(), String> {
+    if let Some(pid) = crate::omp::desktop::live_pid(session) {
+        return Err(format!(
+            "session_owned_by_terminal: session is open in omp on the desktop (pid {pid}); the phone drives it through that process"
+        ));
+    }
+    // Our child has stopped and the TUI has not taken the file yet. A durable
+    // phone outbox retries sends on its own.
+    if crate::terminal::handoff::in_progress(session) {
+        return Err("session_owned_by_terminal: This conversation is opening on the computer. Send again once it is open there.".to_string());
+    }
+    Ok(())
+}
+
 impl ChildManager {
+    /// Refuse a session another process may write. omp rewrites whole files
+    /// from memory, so a second writer destroys what the first one appended.
+    /// `booting` is a child of ours that is not registered yet.
+    pub(super) fn refuse_foreign(
+        &self,
+        session_path: &str,
+        booting: Option<i32>,
+    ) -> Result<(), String> {
+        let mut ours = self.live_pids();
+        ours.extend(booting);
+        match crate::authority::guard::foreign_session_owner(session_path, &ours) {
+            Some(owner) => Err(crate::authority::guard::refusal_message(&owner)),
+            None => refuse_linked(session_path),
+        }
+    }
+
     pub(super) async fn do_open(&self, session_path: &str) -> Result<Ready, String> {
         // The browser owns these even when no current process can be found.
         if crate::sessions::jsonl::parse_header(Path::new(session_path)).is_chrome() {
             return Err("This conversation belongs to the Chrome side panel.".to_string());
         }
-        // Guard: refuse to spawn a NEW writer for a session file another omp
-        // process (typically the desktop TUI) has open — its whole-file
-        // rewrite would silently destroy entries we append. Our own live
-        // children are excluded by the guard (we already own the writer), and
-        // this path is only reached when no live child exists for the session.
-        if let Some(owner) =
-            crate::authority::guard::foreign_session_owner(session_path, &self.live_pids())
-        {
-            return Err(crate::authority::guard::refusal_message(&owner));
-        }
-        // The bridge layer: a desktop omp that published this exact session
-        // through its extension owns it even when no guard layer can see it
-        // (a TUI that /resume'd holds no fd and carries no path in argv).
         // Every write path (prompt, prewarm, open) funnels through here.
-        if let Some(pid) = crate::omp::desktop::live_pid(session_path) {
-            return Err(format!(
-                "session_owned_by_terminal: session is open in omp on the desktop (pid {pid}); the phone drives it through that process"
-            ));
-        }
-        // The laptop handoff is between stopping our child and the TUI taking
-        // the file: a child spawned now would be the second writer it waits
-        // out (a durable phone outbox retries sends on its own).
-        if crate::terminal::handoff::in_progress(session_path) {
-            return Err("session_owned_by_terminal: This conversation is opening on the computer. Send again once it is open there.".to_string());
-        }
+        self.refuse_foreign(session_path, None)?;
         // Before a warm child is given up for it.
         let cwd = self.session_cwd(session_path)?;
         self.clear_of_writers(session_path).await?;
@@ -283,6 +298,7 @@ impl ChildManager {
         }
         // The child that was to be switched may have landed here after all.
         self.clear_of_writers(session_path).await?;
+        self.refuse_foreign(session_path, None)?;
         // Reservation taken here, after the ownership refusal (a refused open
         // must not consume a slot): counts this spawn against the cap while it
         // is still invisible to `children`; at most one retirement is attempted.
@@ -336,6 +352,9 @@ impl ChildManager {
                 Ok(_) => {}
                 Err(_) => warn!("set_subagent_subscription failed (non-fatal)"),
             }
+            // From here omp has the file open, and it writes to it even to say
+            // that it exits.
+            self.refuse_foreign(session_path, Some(child.pid))?;
             let switch = |extra: Value| {
                 let mut params = json!({ "sessionPath": session_path });
                 if let (Some(p), Value::Object(e)) = (params.as_object_mut(), extra) {
@@ -374,14 +393,13 @@ impl ChildManager {
             follow::landing(&state, session_path).await
         }
         .await;
+        let outcome = outcome.and_then(|session| {
+            metrics::inc("child_spawn");
+            metrics::observe_ms("child_boot_ms", boot_started.elapsed().as_millis() as u64);
+            self.register_child(&child, &session).map(|()| session)
+        });
         match outcome {
             Ok(session) => {
-                metrics::inc("child_spawn");
-                metrics::observe_ms("child_boot_ms", boot_started.elapsed().as_millis() as u64);
-                if let Err(error) = self.register_child(&child, &session) {
-                    self.kill(&child, "open registration failure", Exit::Unexpected);
-                    return Err(error);
-                }
                 touch(&child);
                 if session != session_path {
                     follow::note_copy(&child, session_path, &session);
@@ -405,6 +423,10 @@ impl ChildManager {
                     child: Arc::clone(&child),
                     session,
                 })
+            }
+            Err(e) if crate::authority::guard::owned_by_terminal(&e) => {
+                self.discard(&child, "the chat is open elsewhere");
+                Err(e)
             }
             Err(e) => {
                 self.kill(&child, "open failure", Exit::Unexpected);
@@ -464,6 +486,7 @@ impl ChildManager {
     /// replacement route. Lock order: routes -> gate -> owner -> binding.
     pub(super) fn register_child(&self, child: &Arc<Child>, session: &str) -> Result<(), String> {
         let mut map = lock_poisoned(&self.children);
+        refuse_linked(session)?;
         let gate = lock_poisoned(&child.gate);
         if !child.alive.load(Ordering::SeqCst)
             || gate.phase != ChildPhase::Active

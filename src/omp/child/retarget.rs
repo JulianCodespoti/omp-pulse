@@ -52,7 +52,10 @@ impl ChildManager {
             return None;
         }
         let _guard = self.retarget_lock.lock().await;
-        if self.live_count() > self.config.max_children {
+        // That wait can be as long as another switch, so ask about the owner now.
+        if self.live_count() > self.config.max_children
+            || self.refuse_foreign(session_path, None).is_err()
+        {
             return None;
         }
         // Only retarget an idle child booted in the SAME project directory:
@@ -148,6 +151,11 @@ impl ChildManager {
         };
         let retired_source = {
             let mut map = lock_poisoned(&self.children);
+            if spawn::refuse_linked(&session).is_err() {
+                drop(map);
+                self.discard(&child, "the chat is open elsewhere");
+                return None;
+            }
             let mut gate = lock_poisoned(&child.gate);
             if !child.alive.load(Ordering::SeqCst)
                 || gate.phase != ChildPhase::Retargeting(lease.token)

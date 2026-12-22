@@ -235,6 +235,16 @@ turn. `e2e/omp/verify-continued-copy.mjs` passes on all four.
   `continuedIn`. A copy with no turn of its own is left out unless something runs in
   it: omp also makes one when it exits.
 
+**Another process takes the chat during a boot.** Who may write the file (process
+scan, desktop link, handoff in progress) is asked when an open begins and again right
+before `switch_session`, because a boot takes seconds. After that only the link and the
+handoff are asked, which needs no scan: as the child is registered or re-keyed, under
+the `children` lock, and before each write. A link publishes itself before it looks for
+a child to retire, so one of the two always sees the other. A child that has opened the
+file by then is killed outright: on SIGTERM omp still appends a line, and the other
+process would find its file changed and leave it for a copy. `tests/takeover.rs` has a
+test for each gap.
+
 A replaced child gets SIGTERM, then SIGKILL after 20 s, or after 5 s when its chat is
 being reopened. A new child for a session is not started while an older one that may
 still write the file is alive.

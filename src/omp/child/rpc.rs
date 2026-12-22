@@ -264,6 +264,13 @@ impl ChildManager {
                     "agent process session binding changed".to_string(),
                 ));
             }
+            // A desktop that has just linked retires this child a moment later,
+            // and the turn a write starts would be cut with it.
+            if let RpcAccess::Bound(path, _) = access
+                && gate::writes(command)
+            {
+                spawn::refuse_linked(path)?;
+            }
             let prompt_id = (command == "prompt")
                 .then(|| id.strip_prefix("pulse-prompt:"))
                 .flatten();

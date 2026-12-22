@@ -1,5 +1,6 @@
 use super::rpc::OutboundQueue;
 use super::*;
+use std::sync::atomic::AtomicI32;
 
 /// Base of the pids these tests register. No link here has a process behind
 /// it; the base sits far above any real pid, so no test can collide with one.
@@ -59,6 +60,29 @@ fn unlink(pid: i32, session: &str) {
     let mut reg = registry();
     reg.links.remove(&pid);
     reg.lost.remove(session);
+}
+
+/// A desktop omp linked to `session`, for tests of other modules. It leaves on drop.
+pub(crate) struct Linked(i32, String);
+
+impl Linked {
+    pub(crate) fn to(session: &str) -> Self {
+        static PIDS: AtomicI32 = AtomicI32::new(FAKE_PID + 100_000);
+        let pid = PIDS.fetch_add(1, Ordering::Relaxed);
+        let _ = link(
+            session,
+            pid,
+            NEXT_GENERATION.fetch_add(1, Ordering::Relaxed),
+            &[],
+        );
+        Self(pid, session.into())
+    }
+}
+
+impl Drop for Linked {
+    fn drop(&mut self) {
+        unlink(self.0, &self.1);
+    }
 }
 
 /// Answer the request the owner was sent, as the extension would.

@@ -441,6 +441,9 @@ async fn prompt_route(
                 }
                 Err(e) => {
                     let (state, code, e) = match e {
+                        DispatchError::Unsent(reason) if owned_by_terminal(&reason) => {
+                            (ReceiptState::Failed, "session_owned_by_terminal", reason)
+                        }
                         DispatchError::Unsent(reason) => {
                             (ReceiptState::Failed, "child_unsent", reason)
                         }
