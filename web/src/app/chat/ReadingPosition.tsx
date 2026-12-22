@@ -64,17 +64,22 @@ export function ReadingPosition({ children, target, sessionPath, controller, dra
   useLayoutEffect(() => {
     canSave.current = rowsReady && !restoring && reveal.revealed;
   }, [rowsReady, restoring, reveal.revealed]);
-  useLayoutEffect(() => () => {
-    if (!key || !canSave.current) return;
-    const cache = places.get(controller);
+  useLayoutEffect(() => {
+    if (!key) return;
+    let cache = places.get(controller);
+    // This visit's own from here on. A chat can be opened again on top of itself, as the tap on its notification does, and the
+    // new visit is there before the old one has gone: a reader at the end was taken to where they had once come back to.
     cache?.delete(key);
-    const place = readingPlace();
-    if (!place) return;
-    const next = cache ?? new Map();
-    next.set(key, { place, steps: drawn.current.steps });
-    if (!cache) places.set(controller, next);
-    if (next.size > MAX_PLACES) next.delete(next.keys().next().value);
-  }, [controller, drawn, key, readingPlace]);
+    return () => {
+      const place = canSave.current ? readingPlace() : null;
+      // Left again before it was shown: the place is still where they were.
+      const next = place ? { place, steps: drawn.current.steps } : canSave.current ? undefined : left;
+      if (!next) return;
+      if (!cache) places.set(controller, cache = new Map());
+      cache.set(key, next);
+      if (cache.size > MAX_PLACES) cache.delete(cache.keys().next().value!);
+    };
+  }, [controller, drawn, key, left, readingPlace]);
 
   // Asked for once, and the viewport does the rest: rows kept from the last visit show the place at once, a page still being
   // read brings it later. Asking again after that read had answered took back readers who had scrolled on meanwhile. Until
