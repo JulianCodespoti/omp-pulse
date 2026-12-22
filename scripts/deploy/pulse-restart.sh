@@ -43,6 +43,7 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 MODE=launch
 FORCE=0
 MAX_WAIT=0 # seconds; 0 = wait as long as it takes
+MAX_MISSED=36 # unanswered busy checks in a row before the wait gives up (3 to 6 minutes)
 while [ $# -gt 0 ]; do
   case "$1" in
   --status) MODE=status ;;
@@ -260,10 +261,17 @@ if [ "$MODE" = run ]; then
         exit 2
       fi
       sleep 5
-      if ! busy="$(busy_turns)"; then
-        echo "RESULT failed: busy telemetry unavailable; nothing restarted"
-        exit 1
-      fi
+      # A loaded computer can miss one 5 s deadline. An hours-long wait must
+      # not end over that, and a missed answer is never read as idle.
+      missed=0
+      until busy="$(busy_turns)"; do
+        missed=$((missed + 1))
+        if [ "$missed" -ge "$MAX_MISSED" ]; then
+          echo "RESULT failed: busy telemetry unavailable; nothing restarted"
+          exit 1
+        fi
+        sleep 5
+      done
     done
   fi
   revalidate_before_cutover || exit 1
