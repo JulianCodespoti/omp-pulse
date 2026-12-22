@@ -76,17 +76,23 @@ export function layOut(w, { view = 600, pixels = 1 } = {}) {
   };
 
   const layout = {
-    /** One frame: scroll events, animation frames, layout, resize observers. What the reader sees is what is true after it. */
-    frame: (ms = 1000 / 60) => w.fixture.act(async () => {
-      now += ms;
-      if (moved) { moved = false; scroller().dispatchEvent(new w.Event('scroll')) }
-      const due = frames;
-      frames = [];
-      for (const { callback } of due) callback(now);
-      await null;
-      if (top !== clamp(top)) { top = clamp(top); moved = true }
-      for (const observer of observers) observer.deliver();
-    }),
+    /**
+     * One frame: scroll events, animation frames, what React draws because of them, layout, resize observers. What the reader sees
+     * is what is true after it, with whatever React was told in an observer drawn as well: too late for this frame's layout.
+     */
+    async frame(ms = 1000 / 60) {
+      await w.fixture.act(async () => {
+        now += ms;
+        if (moved) { moved = false; scroller().dispatchEvent(new w.Event('scroll')) }
+        const due = frames;
+        frames = [];
+        for (const { callback } of due) callback(now);
+      });
+      await w.fixture.act(async () => {
+        if (top !== clamp(top)) { top = clamp(top); moved = true }
+        for (const observer of observers) observer.deliver();
+      });
+    },
     async frames(ms) { for (let passed = 0; passed < ms; passed += 1000 / 60) await layout.frame() },
     /** The reader's finger, wheel or key moved the page: the browser reports it in the next frame. */
     async scrollTo(value) { scroller().scrollTop = value; await layout.frame() },

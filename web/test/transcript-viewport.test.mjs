@@ -22,8 +22,11 @@ const code = await bundleDomFixture(`
  function Row({row}){return h('div',{'data-testid':'chat-message','data-entry-id':row.live?undefined:row.id},row.parts.map((height,i)=>Array.isArray(height)
   ?h('div',{key:i,'data-b':row.id+'.'+i},height.length?h('img',{'data-h':height[0]}):null)
   :h('p',{key:i,'data-b':row.id+'.'+i,'data-h':height})))}
+ // What the app shows above the chat to someone who has left its end.
+ function Hint(){return h('div',{'data-h':useTranscriptViewport().following?0:230})}
  function Chat({first}){const [state,set]=useState(first);change=set;
   return h(TranscriptViewportRoot,{streaming:state.streaming},h(TranscriptViewportContent,{scrollClassName:'chat-scroll'},
+   state.hint?h(Hint,{key:'hint'}):null,
    state.rows.map(row=>[state.date===row.id?h('div',{key:'date','data-h':40}):null,h('div',{key:row.key??row.id},h(Row,{row}))]),
    state.working?h('div',{key:'working','data-h':30}):null,h(Probe)))}
  window.fixture={act,viewport:()=>viewport,change:f=>act(async()=>change(f)),mount:first=>{const r=createRoot(document.getElementById('root'));r.render(h(Chat,{first}));return r}};
@@ -211,14 +214,28 @@ test('inside a long reply it is the paragraph that stays, whatever loads above i
   assert.equal(f.at('e2.10'), 200);
 });
 
-test('a long reply drawn afresh, shorter and without its pictures for now, does not leave an empty screen', async t => {
-  const f = await open(t, { rows: [...rows(0, 2), { id: 'e2', parts: [900, 900, [300]] }, ...rows(3, 8)] });
-  // The picture is what is being read, the messages below it fill the rest of the screen.
-  await f.layout.scrollTo(2240);
-  assert.equal(f.at('e2.2'), -40);
-  await f.change(state => ({ rows: state.rows.map(row => row.id === 'e2' ? { id: 'e2', key: 'saved', parts: [60, 60, []] } : row) }));
-  await f.layout.frame();
-  assert.equal(f.at('e3.0'), 240, 'its end is where they were reading');
+test('a reply drawn afresh, its picture not loaded yet, is held where it was being read and not by its top', async t => {
+  // Held by its top, 1,800 px up, the first of these saved copies ended above the screen, which stayed empty.
+  for (const [saved, next] of [[[60, 60, []], 'e3.0'], [[840, 900, [], 500], 'e2.3']]) {
+    const f = await open(t, { rows: [...rows(0, 2), { id: 'e2', parts: [900, 900, [300], 500] }, ...rows(3, 8)] });
+    await f.layout.scrollTo(2240);
+    assert.equal(f.at('e2.2'), -40, 'the picture is at the reading line');
+    await f.change(state => ({ rows: state.rows.map(row => row.id === 'e2' ? { id: 'e2', key: 'saved', parts: saved } : row) }));
+    await f.layout.frame();
+    assert.equal(f.at(next), 240, 'what comes after it is where they were reading');
+  }
+});
+
+test('the app hears that the reader has left the end in time to draw what it shows then without moving them', async t => {
+  const f = await open(t, { hint: true });
+  await f.layout.scrollTo(1000);
+  const read = f.at('e6.0');
+  assert.equal(read, 200);
+  for (let frame = 0; frame < 3; frame++) {
+    await f.layout.frame();
+    assert.equal(f.at('e6.0'), read, `${frame + 1} frames later`);
+  }
+  assert.equal(f.layout.top, 1230, 'it was drawn above them');
 });
 
 test('a line more in the text being read and a line less above it, in one frame, move nothing', async t => {
