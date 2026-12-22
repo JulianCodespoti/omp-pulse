@@ -46,6 +46,10 @@ export class SimOmp {
   #reply = null;
   #calls = [];
   #retrying = 0;
+  /** When each prompt from the phone came, by command. */
+  #taken = new Map();
+  /** The first row of the running turn. */
+  #turnFrom = 0;
 
   constructor(provider) {
     this.#provider = provider;
@@ -62,7 +66,7 @@ export class SimOmp {
   }
   /** Rows the conversation holds now, oldest first. */
   truth() {
-    return this.rows.filter((row) => !row.gone);
+    return this.rows.filter((row) => !row.gone && !row.fleeting);
   }
 
   // ---- the file ------------------------------------------------------------
@@ -85,6 +89,7 @@ export class SimOmp {
     if (!keepLeaf) this.leaf = id;
     for (const row of this.#abandoned) row.gone = true;
     this.#abandoned = [];
+    if (entry.message?.role === "assistant" || entry.message?.role === "user" || entry.customType === "provider_refusal") for (const row of this.rows) if (row.fleeting && row.uid !== id) row.gone = true;
     this.#unwritten.push(line);
     if (!soon) this.flush();
     return line;
@@ -126,6 +131,8 @@ export class SimOmp {
   step(r) {
     this.flush();
     const roll = prng(Math.floor(r * 2 ** 32));
+    // Nothing a model or a tool does is over in no time, and the phone tells some things apart by when they were.
+    clock.freeze(300);
     if (!this.running) this.#rest(roll);
     else if (this.#phase === "ask") this.#start(roll);
     else if (this.#phase === "reply") this.#grow(roll);
@@ -144,7 +151,7 @@ export class SimOmp {
     if (!this.idle) return;
     const roll = prng(Math.floor(r * 2 ** 32)), { api, provider, model } = this.#provider;
     const asked = this.#id();
-    this.#row(asked, "user");
+    this.#row(asked, "user", { words: `haul ${asked}` });
     this.#append({ type: "message", message: { role: "user", content: [{ type: "text", text: `haul ${asked}` }], timestamp: clock.now } }, { id: asked });
     for (let i = 0; i < steps; i++) {
       const id = this.#id(), call = { type: "toolCall", id: `call-${id}`, name: TOOLS[i % TOOLS.length], arguments: { command: `run ${id}` } };
@@ -178,6 +185,7 @@ export class SimOmp {
     return roll() < 0.3 ? COMMON_PROMPTS[Math.floor(roll() * COMMON_PROMPTS.length)] : `prompt ${this.#made} please`;
   }
   #begin(prompt, roll) {
+    this.#turnFrom = this.rows.length;
     this.running = true;
     this.#phase = "ask";
     this.emit({ type: "agent_start" });
@@ -186,7 +194,7 @@ export class SimOmp {
   }
   #hear(prompt, roll) {
     const id = this.#id();
-    this.#row(id, "user", { command: prompt.command });
+    this.#row(id, "user", { command: prompt.command, words: prompt.text });
     const message = { role: "user", content: [{ type: "text", text: prompt.text }], timestamp: clock.now, attribution: "user" };
     this.emit({ type: "message_start", message });
     this.emit({ type: "message_end", message });
@@ -198,7 +206,7 @@ export class SimOmp {
     this.#now();
     const message = { role: "assistant", content: [], api, provider, model, usage: { input: 1, output: 1, totalTokens: 2 }, stopReason: "stop", timestamp: this.#stamp };
     const id = this.#id();
-    const row = this.#row(id, "assistant", { started: `started:${this.#stamp}:${provider}:${model}`, key: `response:msg-${id}` });
+    const row = this.#row(id, "assistant", { started: `started:${JSON.stringify([api, provider, model, this.#stamp])}`, key: `response:msg-${id}` });
     this.#reply = { id, row, message, steps: 0 };
     this.#phase = "reply";
     this.emit({ type: "message_start", message: snapshot(message) });
@@ -210,6 +218,7 @@ export class SimOmp {
     const { names, signs } = this.#provider;
     if ((names === "first" || (names === "late" && reply.steps > 2)) && !message.responseId) message.responseId = `msg-${reply.id}`;
     const x = roll();
+    if (content.length === 0 && x > 0.97) return this.#overflow();
     const last = content.at(-1);
     const words = roll() < 0.05 ? `${"filler ".repeat(700)}${reply.steps} ` : `w${reply.steps} `;
     if (content.length > 0 && x < 0.3) return this.#end_reply(roll);
@@ -232,6 +241,17 @@ export class SimOmp {
     this.emit({ type: "message_update", message: snapshot(message), assistantMessageEvent: { type } });
   }
 
+  /** The context did not fit: omp compacts and asks again, and says nothing of it in the file. */
+  #overflow() {
+    const { message, row } = this.#reply;
+    Object.assign(message, { stopReason: "error", errorMessage: "synthetic context overflow" });
+    row.fleeting = true;
+    if (!message.responseId) row.key = null;
+    this.#reply = null;
+    this.#phase = "ask";
+    this.emit({ type: "message_end", message: snapshot(message) });
+    this.#append({ type: "compaction", summary: "Synthetic summary", tokensBefore: 90_000, tokensAfter: 9_000, firstKeptEntryId: this.leaf });
+  }
   #end_reply(roll) {
     const reply = this.#reply, { message, row } = reply;
     const x = roll();
@@ -239,6 +259,7 @@ export class SimOmp {
     const failed = x < 0.06, stopped = x >= 0.06 && x < 0.1, refused = x >= 0.1 && x < 0.11;
     if (failed) Object.assign(message, { stopReason: "error", errorMessage: "synthetic overload" });
     else if (stopped) Object.assign(message, { stopReason: "aborted", errorMessage: "Request was aborted" });
+    else if (refused) Object.assign(message, { stopReason: "error", errorMessage: "Refusal (synthetic): blocked" });
     else message.stopReason = calls.length > 0 ? "toolUse" : "stop";
     // An interrupted reply often never got its id.
     if (!message.responseId && !failed && !stopped) message.responseId = `msg-${reply.id}`;
@@ -246,10 +267,14 @@ export class SimOmp {
     this.#reply = null;
     this.emit({ type: "message_end", message: snapshot(message) });
     if (refused) {
-      // omp shows a refused reply once and keeps it out of the file.
-      row.gone = true;
-      this.#append({ type: "custom", customType: "provider_refusal", data: { provider: message.provider } });
-      return this.#stop();
+      // omp shows a refused reply once, keeps it out of the file and writes down that it was refused.
+      const { role: _role, stopReason: _reason, ...said } = message;
+      row.refused = true;
+      this.#append({ type: "custom", customType: "provider_refusal", data: { ...said, stopType: "refusal", category: "synthetic", duration: 1 } }, { id: reply.id });
+      if (roll() < 0.5) return this.#stop();
+      // Another model takes the turn over.
+      this.#phase = "ask";
+      return;
     }
     const entry = this.#append({ type: "message", message: snapshot(message) }, { id: reply.id, soon: roll() < 0.3 });
     if (failed && roll() < 0.6 && this.#retrying < 3) {
@@ -341,7 +366,12 @@ export class SimOmp {
 
   /** A prompt from the phone. `delivery` only matters while the agent works. */
   take(prompt, delivery) {
-    if (!this.running) this.waiting.push(prompt);
+    this.#taken.set(prompt.command, clock.now);
+    if (this.idle) {
+      this.flush();
+      this.#begin(prompt, prng(this.#made));
+      this.flush();
+    } else if (!this.running) this.waiting.push(prompt);
     else {
       (delivery === "queue" ? this.followUp : this.steering).push(prompt);
       this.#announceQueue();
@@ -367,6 +397,12 @@ export class SimOmp {
     }
     for (const job of this.#calls) if (job.state !== "done") this.#report(job, "Aborted", true);
     this.#stop();
+  }
+  /** How far a prompt has got: `ReceiptState`, as the daemon learns it from omp. Null for one that never came. */
+  progress(command) {
+    const createdAt = this.#taken.get(command), row = this.rows.find((other) => other.command === command);
+    if (createdAt === undefined) return null;
+    return { createdAt, state: !row ? "accepted" : this.running && row.seq >= this.#turnFrom ? "running" : "completed" };
   }
   /** `/tree`: go back to before one of the user's own messages. `noted` is the phone's "Go here", which writes a marker. */
   move(r, noted) {

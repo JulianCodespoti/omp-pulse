@@ -26,7 +26,7 @@ window.fixture = () => {
 },resolveId(id,importer){
  if(id==='./offline-cache' && importer?.endsWith('/omp-session-controller.ts'))return '\0review-cache';
 },load(id){if(id==='\0review-cache')return `
- export const clearAllCachedHistory=async()=>{},clearOfflineHistory=async()=>{},loadSessionList=async()=>null,loadTail=async()=>null,peekHotTail=()=>null,saveTail=async()=>{},setOfflineCacheNamespace=()=>{};
+ export const clearAllCachedHistory=async()=>{},clearOfflineHistory=async()=>{},loadSessionList=async()=>null,loadTail=async()=>null,peekHotTail=()=>null,pageOfTail=()=>null,tailOf=()=>null,saveTail=async()=>{},setOfflineCacheNamespace=()=>{};
  export const saveSessionList=async(...args)=>{window.cacheWrites.push(args)};
 `;}}]);
 const serial=x=>JSON.parse(JSON.stringify(x));
@@ -125,15 +125,15 @@ for(const phase of ['stream-commit','partial-clear'])test('same-controller reuse
  f.store.setState({partialLine:'old partial'});
  const pending=c.loadSessions();await settle();let before,source;
  const unsubscribe=f.store.subscribe(s=>{
-  const fire=phase==='stream-commit'?s.messages.some(m=>m.id==='old-stream'):s.partialLine===null;
+  const fire=phase==='stream-commit'?s.messages.length>0:s.partialLine===null;
   if(!fire)return;
   unsubscribe();c.dispose();c.startSessionsPolling();c.activeSession='/active';f.store.getState().beginSession('/active');
   c.setStreamingMessage({role:'assistant',id:'replacement-stream',content:[{type:'text',text:'Replacement'}]});
   c.pendingDeltas=[{keep:null,text:' new delta'}];f.store.setState({partialLine:'replacement partial'});
-  before=snapshot(f.store);source=serial({chain:c.responseChain,text:c.streamText,raw:c.streamRawText,display:c.streamDisplay,deltas:c.pendingDeltas});
+  before=snapshot(f.store);source=serial({chain:c.responseChain,raw:c.streamRawText,display:c.streamDisplay,deltas:c.pendingDeltas});
  });
  f.requests[0].resolve(new Response(JSON.stringify({sessions:[row('/active')],nextCursor:null}),{headers:{ETag:'old-etag'}}));
  await pending;await settle();
  assert.ok(before);assert.deepEqual(snapshot(f.store),before);
- assert.deepEqual(serial({chain:c.responseChain,text:c.streamText,raw:c.streamRawText,display:c.streamDisplay,deltas:c.pendingDeltas}),source,'retired finalizer does not reset current stream state');
+ assert.deepEqual(serial({chain:c.responseChain,raw:c.streamRawText,display:c.streamDisplay,deltas:c.pendingDeltas}),source,'retired finalizer does not reset current stream state');
 });

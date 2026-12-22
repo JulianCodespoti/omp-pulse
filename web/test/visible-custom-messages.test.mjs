@@ -59,7 +59,7 @@ for (const [customType, content, details] of [
           type: "message", id: `internal-${role}`, message: live(`internal-${role}`, { ...fields, role }),
         })),
       ];
-      for (const method of ["setHistory", "mergeMessages", "prependMessages"]) {
+      for (const method of ["read", "save", "older"]) {
         await history([custom("visible"), ...entries], method);
         assert.deepEqual(Array.from(api.store.getState().messages, row => row.id), ["visible"]);
         assert.doesNotMatch(w.document.body.textContent, /PRIVATE|agent:\/\/Worker|<irc>|<system-notice>/);
@@ -135,8 +135,8 @@ test("activity-only background completions still settle agents without displayin
 test("canonical live history and overlapping pagination deduplicate without collapsing equal-content entries", async t => {
   const { api, history, w } = await fixture(t);
   await api.act(async () => api.anchoredLive(live("newest")));
-  await history([custom("newest")], "mergeMessages");
-  await history([custom("older"), custom("newest")], "prependMessages");
+  await history([custom("newest")], "save");
+  await history([custom("older"), custom("newest")], "older");
   assert.deepEqual(Array.from(api.store.getState().messages, row => row.id), ["older", "newest"]);
   assert.equal(w.document.querySelectorAll("[data-message-id]").length, 2);
   await history([custom("older"), custom("newest")]);
@@ -190,7 +190,7 @@ test("background job and service reports render their structured activity, never
   assert.doesNotMatch(w.document.body.textContent, /PRIVATE DELIVERY|system-notice/);
   const entry = custom("reports", report);
   assert.equal(api.provisionalTextFromPartial(JSON.stringify(entry)), null);
-  await history([entry], "mergeMessages");
+  await history([entry], "save");
   assert.deepEqual(rows(), shown, "canonical history replaces the same activity rather than repeating it");
   await history([custom("malformed", { ...report, details: { reports: [] } })]);
   assert.equal(w.document.querySelector('[data-testid="background-activity-row"]'), null);

@@ -123,7 +123,7 @@ import {OmpSessionController} from ${JSON.stringify(resolve(root,'web/src/runtim
 import {entriesToTranscript} from ${JSON.stringify(resolve(root,'web/src/domain/messages.ts'))};
 const calls=[];const actions={switchModel(){},editPrompt(){},stopTurn:()=>new Promise((resolve,reject)=>calls.push({resolve,reject}))};
 const store=createOmpStore();const controller=Object.create(OmpSessionController.prototype);
-Object.assign(controller,{store,activeSession:'/synthetic',clockShift:0,flushHandle:null,pendingDeltas:[],responseChain:null,streamText:''});
+Object.assign(controller,{store,activeSession:'/synthetic',clockShift:0,flushHandle:null,pendingDeltas:[],responseChain:null});
 function Live(){const message=useSyncExternalStore(store.subscribe,()=>store.getState().streamingMessage);const part=message?.parts.find(p=>p.kind==='tool');return part?h(ToolPart,{part,sessionPath:'/synthetic',live:true}):null;}
 let r;
 // Default: the Bash detail on its own. {row:true}: the transcript row that opens it in place.

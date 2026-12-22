@@ -1,0 +1,630 @@
+/**
+ * The one ordered record of an open conversation.
+ *
+ * Everything the phone knows of a chat reaches the screen through `applyChange`:
+ * the rows kept on the device, pages of the session file, lines as they are
+ * written, the reply being streamed, tool progress, messages sent from here.
+ * Until this module each of those had its own way into the list, some twenty
+ * places that appended, merged or replaced it, and the order they happened to
+ * arrive in was the order on screen: turns swapped, replies doubled or
+ * vanished, a chat reloaded under its reader.
+ *
+ * What decides a row's place is where omp put it:
+ *
+ *   lines    an unbroken run of the session file, every branch included
+ *   unsaved  replies that finished and messages omp has taken, in that order,
+ *            whose line has not been read back yet
+ *   live     the reply being written
+ *   waiting  messages sent from this phone that omp has not taken yet
+ *
+ * A page speaks for the stretch of file it covers and for nothing else: rows
+ * outside it stay, rows inside it that it does not contain go. A page that
+ * does not touch the held run changes no row; `heard` then lies past `to`, and
+ * the controller reads what is between them.
+ */
+import {
+  applyToolResults, inheritSlot, mergeToolParts,
+  type Transcript, type UiMessage, type UiPart, type UiToolResult,
+} from "../domain/messages";
+import type { OmpEntry } from "../domain/protocol";
+import { otherReply, sameReply } from "../domain/reply-identity";
+import { filterAbandoned, type BranchEntry } from "./branch-view";
+
+export type ToolPart = Extract<UiPart, { kind: "tool" }>;
+
+export interface TranscriptLine extends BranchEntry {
+  /** What the line draws. Null for one that only holds its place in the tree, or whose row was shed. */
+  readonly row: UiMessage | null;
+  /**
+   * What the line said was let go because the reader is far above it. The line
+   * itself stays: which branch the conversation is on is decided at the newest
+   * line. So does which reply it was, or news of it heard late would make a
+   * copy. A tool's result is let go with the row that showed it.
+   */
+  readonly shed?: Partial<Pick<UiMessage, "role" | "responseKey" | "startKey" | "startedAt">>;
+  /** The result this line records, when its call was made on an earlier page: that page can be let go and read again. */
+  readonly result?: UiToolResult;
+  /** A user message's own time, which omp's news of it carries as well. The line is dated when it was written. */
+  readonly said?: number;
+  /** Byte offset of the line, where one is known: the first line of each page. The run can only be cut there. */
+  readonly at?: number;
+}
+
+/** A stretch of the session file as it was read. */
+export interface TranscriptPage {
+  readonly lines: readonly TranscriptLine[];
+  /** Byte offset of its first line; null at the beginning of the file. */
+  readonly from: number | null;
+  /** Byte offset just past its last line. */
+  readonly to: number;
+  /** The page was asked for as what follows, or what precedes, this line. */
+  readonly after?: string;
+  readonly before?: string;
+  /** The daemon sent it as the file grew: the file reaches this far now. A page can be from before a rewrite made it shorter. */
+  readonly isNews?: boolean;
+}
+
+export type TranscriptChange =
+  /**
+   * `alone`: hold this page and nothing else from the file. `clockShift` is
+   * the phone's clock minus the computer's, for telling a message just sent
+   * from an older one with the same words. `unconfirmed`: messages waiting
+   * here that the computer is not known to have, by id.
+   */
+  | { type: "page"; page: TranscriptPage; alone?: boolean; clockShift?: number; unconfirmed?: ReadonlySet<string> }
+  /** Lines were lost or the file was rewritten: offsets heard before say nothing now. */
+  | { type: "adrift" }
+  /** The file goes on past the held run, too far to read while the reader is elsewhere. */
+  | { type: "behind" }
+  /** The reply being written, as it stands. `begins`: omp announced it as a new one. */
+  | { type: "reply"; reply: UiMessage; begins?: boolean }
+  | { type: "reply-end"; reply: UiMessage }
+  /** The turn is over, with or without word of how its last reply ended. */
+  | { type: "idle" }
+  | { type: "call"; part: ToolPart }
+  | { type: "results"; results: readonly UiToolResult[] }
+  /** `waits`: a turn was already running, so the reply after this one is not its answer. */
+  | { type: "sent"; message: UiMessage; waits: boolean }
+  /** omp took a message, the user's own when `text` is given, at `at` on the phone's clock; the next reply answers it. */
+  | { type: "taken"; text: string | null; said?: number; at?: number; unconfirmed?: ReadonlySet<string> }
+  /** Sent messages that came back: one per text, or by id. */
+  | { type: "withdrawn"; texts?: readonly string[]; id?: string }
+  | { type: "retry"; attempt: number }
+  /** Let go of rows at one end, but never past `spare`, the entry on screen that is nearest to it. */
+  | { type: "window"; max: number; keep: "newest" | "oldest"; spare?: string };
+
+export interface TranscriptRecord {
+  readonly lines: readonly TranscriptLine[];
+  readonly from: number | null;
+  readonly to: number;
+  /** The furthest offset the daemon has mentioned. */
+  readonly heard: number;
+  readonly adrift: boolean;
+  readonly behind: boolean;
+  readonly unsaved: readonly UiMessage[];
+  readonly waiting: readonly UiMessage[];
+  readonly live: UiMessage | null;
+  /** The running turn answers something already: what waits here is not what the next reply is about. */
+  readonly asked: boolean;
+  /** Results heard outside the file, and progress, of calls whose reply is not held. */
+  readonly results: readonly UiToolResult[];
+  readonly calls: readonly ToolPart[];
+
+  // Worked out from the above, in `present`.
+  readonly leaf: string | null;
+  readonly abandoned: ReadonlySet<string>;
+  /** Rows of `lines` on the branch, down to the first one shed. */
+  readonly saved: readonly UiMessage[];
+  /** Rows of `lines` on the branch below those. */
+  readonly below: number;
+  /** Index in `lines` of the last one with a known offset before the shed rows, where reading them back starts; -1 while none are. */
+  readonly gap: number;
+  /** What the chat shows above the reply being written. */
+  readonly messages: readonly UiMessage[];
+}
+
+export const EMPTY_TRANSCRIPT: TranscriptRecord = {
+  lines: [], from: null, to: 0, heard: 0, adrift: false, behind: false,
+  unsaved: [], waiting: [], live: null, asked: false, results: [], calls: [],
+  leaf: null, abandoned: new Set(), saved: [], below: 0, gap: -1, messages: [],
+};
+
+const MAX_LOOSE_RESULTS = 500;
+const MAX_LOOSE_CALLS = 64;
+/** The two clocks can drift this far between frames; a row saved this much "before" the send is still its own. */
+const CLOCK_SLACK_MS = 1_000;
+
+/** Join entries of the session file to what they draw. */
+export function pageOf(
+  entries: readonly OmpEntry[], drawn: Pick<Transcript, "rows" | "orphanResults">,
+  range: Omit<TranscriptPage, "lines">,
+): TranscriptPage {
+  const earlier = new Map(drawn.orphanResults.map((result) => [result.callId, result] as const));
+  return {
+    ...range,
+    lines: entries.map((entry, index) => {
+      const result = entry.message?.role === "toolResult" ? earlier.get(String(entry.message.toolCallId)) : undefined;
+      return {
+        id: entry.id, type: entry.type, customType: entry.customType, parentId: entry.parentId, activeLeafId: entry.activeLeafId,
+        row: drawn.rows[index] ?? null,
+        ...(result ? { result } : {}),
+        ...(entry.message?.role === "user" && typeof entry.message.timestamp === "number" ? { said: entry.message.timestamp } : {}),
+        ...(index === 0 ? { at: range.from ?? 0 } : {}),
+      };
+    }),
+  };
+}
+
+export function applyChange(held: TranscriptRecord, change: TranscriptChange): TranscriptRecord {
+  const next = reduce(held, change);
+  return next === held ? held : present(held, next);
+}
+
+function reduce(held: TranscriptRecord, change: TranscriptChange): TranscriptRecord {
+  switch (change.type) {
+    case "page": return takePage(held, change);
+    case "adrift": return held.adrift && held.heard === 0 ? held : { ...held, adrift: true, heard: 0 };
+    case "behind": return held.behind ? held : { ...held, behind: true };
+    case "reply": return takeReply(held, change.reply, change.begins === true);
+    case "reply-end": return endReply(held, change.reply);
+    case "idle": {
+      const next = finishLive(held);
+      return next.asked ? { ...next, asked: false } : next;
+    }
+    // A tool at work is work on something already asked, though the turn's own start was never heard.
+    case "call": return takeCall(held.asked ? held : { ...held, asked: true }, change.part);
+    case "results": return settleCalls(held, change.results);
+    case "sent": {
+      const { message, waits } = change;
+      return [...held.waiting, ...held.unsaved].some((row) => row.id === message.id) ? held
+        : { ...held, waiting: [...held.waiting, message], asked: waits };
+    }
+    case "taken": return takeMessage(held, change);
+    case "withdrawn": return withdraw(held, change);
+    case "retry": return markRetried(held, change.attempt);
+    case "window": return trim(held, change);
+  }
+}
+
+/** The copy of this reply the record holds unsaved: its row keeps its id, its place and what is known of its calls. */
+export function heldReply(held: TranscriptRecord, reply: UiMessage, begins = false): UiMessage | null {
+  const { live } = held;
+  // An update that names nothing continues the reply being written; one that names another does not.
+  if (live && (sameReply(live, reply) || (!begins && !otherReply(live, reply)))) return live;
+  return held.unsaved.find((row) => sameReply(row, reply)) ?? null;
+}
+
+export function heldCall(held: TranscriptRecord, callId: string): ToolPart | undefined {
+  const call = (row: UiMessage | null) => row?.parts.find((part): part is ToolPart => part.kind === "tool" && part.callId === callId);
+  const found = call(held.live);
+  if (found) return found;
+  for (let i = held.unsaved.length - 1; i >= 0; i--) {
+    const part = call(held.unsaved[i]!);
+    if (part) return part;
+  }
+  for (let i = held.lines.length - 1; i >= 0; i--) {
+    const part = call(held.lines[i]!.row);
+    if (part) return part;
+  }
+  return held.calls.find((part) => part.callId === callId);
+}
+
+/** A message sent from this phone, shown before the file has it. */
+export function isSentHere(row: UiMessage): boolean {
+  return row.role === "user" && !row.sourceEntryId && row.id.startsWith("local:");
+}
+/** Whether what omp took or saved, `at` on the phone's clock, is this sent message: the same words, and not from before they were sent. */
+function isSame(sent: UiMessage, text: string, at = Infinity): boolean {
+  return sent.text.trim() === text.trim() && at + CLOCK_SLACK_MS >= (sent.createdAt?.getTime() ?? 0);
+}
+/**
+ * Which of the messages sent from here this one is. One the computer is known
+ * to have goes before one that may never have reached it: sent twice because
+ * the first send was lost, the second is the one omp took.
+ */
+function sentAs(rows: readonly (UiMessage | null)[], text: string, at: number | undefined, unconfirmed?: ReadonlySet<string>): number {
+  let doubtful = -1;
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index];
+    if (!row || !isSentHere(row) || !isSame(row, text, at)) continue;
+    if (!unconfirmed?.has(row.id)) return index;
+    if (doubtful < 0) doubtful = index;
+  }
+  return doubtful;
+}
+
+// ---- pages ---------------------------------------------------------------------
+
+interface Joined {
+  readonly lines: readonly TranscriptLine[];
+  readonly from: number | null;
+  readonly to: number;
+  /** Indexes in `lines` the record did not hold. */
+  readonly added: readonly number[];
+  /** From here on `lines` is newer than everything the record held. */
+  readonly newer: number;
+}
+
+function takePage(held: TranscriptRecord, { page, alone, clockShift = 0, unconfirmed }: Extract<TranscriptChange, { type: "page" }>): TranscriptRecord {
+  const heard = page.isNews ? Math.max(held.heard, page.to) : held.heard;
+  const joined = alone || (held.lines.length === 0 && held.to === 0) ? hold(held, page) : join(held, page);
+  if (!joined) return heard === held.heard ? held : { ...held, heard };
+  const next = settleCalls(settleCopies({
+    ...held, lines: joined.lines, from: joined.from, to: joined.to, heard, adrift: false,
+    behind: held.behind && !alone && joined.to < heard,
+  }, joined, clockShift, unconfirmed, alone === true && page.from !== null), resultsFor(joined.lines));
+  // What is written below rows the reader has left behind waits there with them.
+  const gap = next.lines.findIndex((line) => line.shed);
+  return gap < 0 ? next : { ...next, lines: next.lines.map((line, index) => index > gap ? shed(line) : line) };
+}
+
+/** The page by itself. Rows it shares with the held run keep their identity, so they are not drawn again. */
+function hold(held: TranscriptRecord, page: TranscriptPage): Joined {
+  const known = new Map<string, TranscriptLine>();
+  for (const line of held.lines) if (line.id !== undefined) known.set(line.id, line);
+  const added: number[] = [];
+  let newer = 0;
+  const lines = page.lines.map((line, index) => {
+    const prior = line.id === undefined ? undefined : known.get(line.id);
+    if (prior) newer = index + 1;
+    else added.push(index);
+    return prior ? renewLine(line, prior) : line;
+  });
+  return { lines, from: page.from, to: page.to, added, newer };
+}
+
+/** The held run with the page laid over it, or null when lines neither has lie between them. */
+function join(held: TranscriptRecord, page: TranscriptPage): Joined | null {
+  const known = new Map<string, number>();
+  held.lines.forEach((line, index) => { if (line.id !== undefined) known.set(line.id, index); });
+  /** First and last line both have: where they are held, and where they are on the page. */
+  let first = Infinity, last = -1, head = -1, tail = -1;
+  page.lines.forEach((line, index) => {
+    const at = line.id === undefined ? undefined : known.get(line.id);
+    if (at === undefined) return;
+    if (head < 0) head = index;
+    tail = index;
+    first = Math.min(first, at);
+    last = Math.max(last, at);
+  });
+
+  if (head < 0) {
+    const { length } = held.lines, whole = page.lines.map((_, index) => index);
+    // A frame says only which bytes it is. After a rewrite equal numbers mean nothing.
+    if (page.after !== undefined ? page.after === held.lines.at(-1)?.id : !held.adrift && page.from === held.to) {
+      return {
+        lines: whole.length > 0 ? [...held.lines, ...page.lines] : held.lines,
+        from: held.from, to: page.to, added: whole.map((index) => length + index), newer: length,
+      };
+    }
+    if (page.before !== undefined ? page.before === held.lines[0]?.id : held.from !== null && page.to === held.from) {
+      return {
+        lines: whole.length > 0 ? [...page.lines, ...held.lines] : held.lines,
+        from: page.from, to: held.to, added: whole, newer: Infinity,
+      };
+    }
+    return null;
+  }
+
+  // Lines without an id (a title line) cannot be compared, so they say nothing about what lies around them.
+  const above = first > 0 && !page.lines.slice(0, head).some((line) => line.id !== undefined);
+  const under = last < held.lines.length - 1 && !page.lines.slice(tail + 1).some((line) => line.id !== undefined);
+  const lines = above ? held.lines.slice(0, first) : [];
+  const added: number[] = [];
+  let newer = Infinity;
+  for (let index = above ? head : 0; index < (under ? tail + 1 : page.lines.length); index++) {
+    const line = page.lines[index]!;
+    const at = line.id === undefined ? undefined : known.get(line.id);
+    if (at === undefined) {
+      if (index > tail) newer = Math.min(newer, lines.length);
+      added.push(lines.length);
+    }
+    lines.push(at === undefined ? line : renewLine(line, held.lines[at]!));
+  }
+  // The page ends where the next held line starts.
+  if (under) lines.push({ ...held.lines[last + 1]!, at: page.to }, ...held.lines.slice(last + 2));
+  return { lines, from: above ? held.from : page.from, to: under ? held.to : page.to, added, newer };
+}
+
+function renewLine(next: TranscriptLine, prior: TranscriptLine): TranscriptLine {
+  return { ...next, row: next.row && prior.row ? renew(next.row, prior.row) : next.row, at: next.at ?? prior.at };
+}
+
+/**
+ * The newer copy of a row in the older one's place: same slot on screen, same
+ * Markdown policy, and what only this phone saw of its calls and its retry.
+ * An unchanged row stays the same object, so reading a page again draws nothing.
+ */
+function renew(next: UiMessage, prior: UiMessage): UiMessage {
+  let row = inheritSlot(mergeToolParts(next, prior), prior);
+  if (prior.eagerMarkdown && !row.eagerMarkdown) row = { ...row, eagerMarkdown: true };
+  if (prior.retry && !row.retry) row = { ...row, retry: prior.retry };
+  return alike(row, prior) ? prior : row;
+}
+
+/** Same content, treating an absent field and an undefined one alike. */
+function alike(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  if (a instanceof Date || b instanceof Date) return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((item, index) => alike(item, b[index]));
+  }
+  const left = a as Record<string, unknown>, right = b as Record<string, unknown>;
+  for (const key in left) if (!alike(left[key], right[key])) return false;
+  for (const key in right) if (right[key] !== undefined && !(key in left)) return false;
+  return true;
+}
+
+/**
+ * Let the lines just read take over from the copies the phone was showing in
+ * their place. The run has no holes, so a copy it goes on past without is not
+ * coming: omp keeps an empty failed reply to itself. `cut`: the run starts
+ * below what was held, and a copy older than its first row stands above it.
+ */
+function settleCopies(
+  held: TranscriptRecord, { added, newer }: Joined, clockShift: number, unconfirmed: ReadonlySet<string> | undefined, cut: boolean,
+): TranscriptRecord {
+  const { live } = held, ends = held.unsaved.length;
+  if (!live && ends === 0 && held.waiting.length === 0) return held;
+  /** In the order omp writes them; each leaves once its line is held. */
+  const copies: (UiMessage | null)[] = [...held.unsaved, ...held.waiting, live];
+  const claimed = new Map<number, UiMessage>();
+  /** On omp's clock: when the newest saved reply began, and when the newest message was taken. */
+  let replied = -Infinity, taken = -Infinity;
+  let answered = -1, { asked } = held;
+  for (const index of added) {
+    const row = held.lines[index]!.row;
+    if (!row) continue;
+    let at = -1;
+    if (row.role === "assistant") {
+      if (index >= newer) replied = Math.max(replied, row.startedAt ?? -Infinity);
+      at = copies.findIndex((copy) => copy !== null && sameReply(copy, row));
+      if (at >= 0) answered = Math.max(answered, Math.min(at, ends));
+    } else if (index >= newer) {
+      const savedAt = row.createdAt && row.createdAt.getTime() + clockShift;
+      taken = Math.max(taken, row.createdAt?.getTime() ?? -Infinity);
+      at = sentAs(copies, row.text, savedAt, unconfirmed);
+      // Either omp took the first message waiting here, or another went before it.
+      const first = held.waiting[0];
+      if (first && copies[ends] && isSame(first, first.text, savedAt)) asked = true;
+    }
+    if (at < 0) continue;
+    claimed.set(index, renew(row, copies[at]!));
+    copies[at] = null;
+  }
+  const start = cut ? held.lines.find((line) => line.row?.createdAt)?.row?.createdAt : undefined;
+  const isPast = (copy: UiMessage): boolean => copy.role === "assistant"
+    ? copy.startedAt !== undefined && (copy.startedAt < replied || copy !== live && copy.startedAt + (copy.duration ?? 0) < taken)
+    : start !== undefined && copy.createdAt!.getTime() + CLOCK_SLACK_MS < start.getTime() + clockShift;
+  const unsaved: UiMessage[] = [], waiting: UiMessage[] = [];
+  copies.slice(0, -1).forEach((copy, index) => {
+    if (!copy) return;
+    if (index >= ends) waiting.push(copy);
+    // omp saves a message before the reply to it: one it took is in the file by then, in other words or further up.
+    else if (!isPast(copy) && !(index < answered && isSentHere(copy))) unsaved.push(copy);
+  });
+  const last = copies.at(-1) ?? null;
+  return {
+    ...held, asked, live: last && isPast(last) ? null : last,
+    lines: claimed.size === 0 ? held.lines : held.lines.map((line, index) => claimed.has(index) ? { ...line, row: claimed.get(index)! } : line),
+    unsaved: unsaved.length === ends ? held.unsaved : unsaved,
+    waiting: waiting.length === held.waiting.length ? held.waiting : waiting,
+  };
+}
+
+// ---- the running turn ------------------------------------------------------------
+
+/**
+ * Whether there is nothing more to hold of this reply. The file has it, or it
+ * began before every reply held, so its line is further up: events can queue
+ * behind the page that already covers them. Or it is empty and the file has a
+ * later one: omp writes no empty failure, so one held then would stand under
+ * the retry for good. Looks no further back than a reply that started before it.
+ */
+function isSettled({ lines, from }: TranscriptRecord, reply: UiMessage): boolean {
+  let later = false;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const row = lines[i]!.row ?? lines[i]!.shed;
+    if (row?.role !== "assistant") continue;
+    if (sameReply(row, reply)) return true;
+    if (!row.startKey || !reply.startKey) continue;
+    if (row.startedAt! < reply.startedAt!) return later && !reply.text && reply.parts.length === 0;
+    later = true;
+  }
+  return later && (from !== null || !reply.text && reply.parts.length === 0);
+}
+
+/** A reply as this phone heard it, in the place of the copy it goes on from. */
+function heardReply(reply: UiMessage, copy: UiMessage | null): UiMessage {
+  const row = reply.eagerMarkdown ? reply : { ...reply, eagerMarkdown: true };
+  return copy ? renew(row, copy) : row;
+}
+
+function takeReply(held: TranscriptRecord, reply: UiMessage, begins: boolean): TranscriptRecord {
+  const { live } = held;
+  const copy = heldReply(held, reply, begins);
+  // The same reply, further on: the path every token takes.
+  if (copy && copy === live) return placeCalls({ ...held, live: heardReply(reply, copy) }, reply);
+  // The last reply's end was lost: what was heard of it is all there is until its line arrives.
+  const next = finishLive(held);
+  if (isSettled(next, reply)) return next;
+  // A copy means the reply was taken for finished and was not.
+  return placeCalls({ ...next, unsaved: next.unsaved.filter((row) => row !== copy), asked: true, live: heardReply(reply, copy) }, reply);
+}
+
+function endReply(held: TranscriptRecord, reply: UiMessage): TranscriptRecord {
+  const copy = heldReply(held, reply);
+  const next = held.live && held.live !== copy ? finishLive(held) : { ...held, live: null };
+  if (isSettled(next, reply)) return next;
+  const final = heardReply(reply, copy);
+  const unsaved = copy && next.unsaved.includes(copy) ? next.unsaved.map((row) => row === copy ? final : row) : [...next.unsaved, final];
+  return placeCalls({ ...next, unsaved, asked: true }, reply);
+}
+
+function finishLive(held: TranscriptRecord): TranscriptRecord {
+  const { live } = held;
+  if (!live) return held;
+  const said = live.text || live.parts.length > 0 || live.errorMessage;
+  return { ...held, live: null, unsaved: said ? [...held.unsaved, live] : held.unsaved };
+}
+
+function takeMessage(held: TranscriptRecord, { text, said, at, unconfirmed }: Extract<TranscriptChange, { type: "taken" }>): TranscriptRecord {
+  // Other messages (a background job reporting) can come while a reply is written.
+  if (text === null) return held.asked ? held : { ...held, asked: true };
+  // Its line can overtake the news of it. Heard again, it would claim the next message waiting with the same words.
+  if (said !== undefined && held.lines.some((line) => line.said === said)) return held;
+  // omp takes the user's only once the reply before it is done.
+  const next = finishLive(held);
+  const mine = sentAs(next.waiting, text, at, unconfirmed);
+  if (mine < 0) return next.asked ? next : { ...next, asked: true };
+  return { ...next, asked: true, unsaved: [...next.unsaved, next.waiting[mine]!], waiting: next.waiting.toSpliced(mine, 1) };
+}
+
+function withdraw(held: TranscriptRecord, { texts = [], id }: Extract<TranscriptChange, { type: "withdrawn" }>): TranscriptRecord {
+  const left = new Map<string, number>();
+  for (const text of texts) if (text.trim()) left.set(text.trim(), (left.get(text.trim()) ?? 0) + 1);
+  const stays = (row: UiMessage): boolean => {
+    if (row.id === id) return false;
+    const count = isSentHere(row) ? left.get(row.text.trim()) ?? 0 : 0;
+    if (count > 0) left.set(row.text.trim(), count - 1);
+    return count === 0;
+  };
+  // omp still had these in its queue, so the ones it has not taken go first.
+  const waiting = held.waiting.filter(stays), unsaved = held.unsaved.filter(stays);
+  return waiting.length === held.waiting.length && unsaved.length === held.unsaved.length ? held : { ...held, waiting, unsaved };
+}
+
+function markRetried(held: TranscriptRecord, attempt: number): TranscriptRecord {
+  const isReply = (row: UiMessage) => row.role === "assistant";
+  const failed = held.unsaved.findLast(isReply) ?? held.saved.findLast(isReply);
+  if (!failed?.errorMessage || failed.retry || failed.stopReason === "aborted") return held;
+  const marked: UiMessage = { ...failed, retry: { status: "superseded", attempt } };
+  return {
+    ...held,
+    unsaved: held.unsaved.map((row) => row === failed ? marked : row),
+    lines: held.lines.map((line) => line.row === failed ? { ...line, row: marked } : line),
+  };
+}
+
+// ---- tool calls --------------------------------------------------------------------
+
+function takeCall(held: TranscriptRecord, part: ToolPart): TranscriptRecord {
+  const has = (row: UiMessage | null) => !!row?.parts.some((other) => other.kind === "tool" && other.callId === part.callId);
+  const put = (row: UiMessage): UiMessage => ({ ...row, parts: row.parts.map((other) => other.kind === "tool" && other.callId === part.callId ? part : other) });
+  if (has(held.live)) return { ...held, live: put(held.live!) };
+  const at = held.unsaved.findLastIndex(has);
+  if (at >= 0) return { ...held, unsaved: held.unsaved.with(at, put(held.unsaved[at]!)) };
+  const on = held.lines.findLastIndex(({ row }) => has(row));
+  if (on >= 0) return { ...held, lines: held.lines.with(on, { ...held.lines[on]!, row: put(held.lines[on]!.row!) }) };
+  // The reply that made the call is still on its way, or above the window. A row of
+  // its own would stand beside the real one once that arrived.
+  return { ...held, calls: [...held.calls.filter((other) => other.callId !== part.callId), part].slice(-MAX_LOOSE_CALLS) };
+}
+
+/** Hand progress heard early to the replies that have now arrived; `within` when only that one can be new. */
+function placeCalls(held: TranscriptRecord, within?: UiMessage): TranscriptRecord {
+  if (within && !within.parts.some((part) => part.kind === "tool" && held.calls.some((call) => call.callId === part.callId))) return held;
+  let next = held;
+  for (const part of held.calls) {
+    const loose = { ...next, calls: next.calls.filter((other) => other !== part) };
+    const known = heldCall(loose, part.callId);
+    if (known) next = known.state === "running" ? takeCall(loose, part) : loose;
+  }
+  return next;
+}
+
+/** What the held lines record of calls their rows still show running. */
+function resultsFor(lines: readonly TranscriptLine[]): UiToolResult[] {
+  const open = new Set<string>();
+  for (const { row } of lines) for (const part of row?.parts ?? []) if (part.kind === "tool" && part.state === "running") open.add(part.callId);
+  return open.size === 0 ? [] : lines.flatMap(({ result }) => result && open.has(result.callId) ? [result] : []);
+}
+
+function settleCalls(held: TranscriptRecord, results: readonly UiToolResult[]): TranscriptRecord {
+  const next = placeCalls(held);
+  if (results.length === 0 && next.results.length === 0) return next;
+  const left = new Map([...next.results, ...results].map((result) => [result.callId, result] as const));
+  const settle = (row: UiMessage): UiMessage => {
+    const mine = row.parts.flatMap((part) => part.kind === "tool" ? left.get(part.callId) ?? [] : []);
+    if (mine.length === 0) return row;
+    for (const { callId } of mine) left.delete(callId);
+    const settled = applyToolResults([row], mine).messages[0]!;
+    return alike(settled, row) ? row : settled;
+  };
+  // A result follows its call closely: newest first finds it soonest.
+  const live = next.live && settle(next.live);
+  const unsaved = next.unsaved.toReversed().map(settle).toReversed();
+  let lines: TranscriptLine[] | null = null;
+  for (let i = next.lines.length - 1; i >= 0 && left.size > 0; i--) {
+    const line = next.lines[i]!, row = line.row && settle(line.row);
+    if (row !== line.row) (lines ??= next.lines.slice())[i] = { ...line, row };
+  }
+  return {
+    ...next, live, lines: lines ?? next.lines, unsaved: unsaved.every((row, index) => row === next.unsaved[index]) ? next.unsaved : unsaved,
+    results: results.length === 0 && left.size === next.results.length ? next.results : [...left.values()].slice(-MAX_LOOSE_RESULTS),
+  };
+}
+
+// ---- the window ----------------------------------------------------------------------
+
+/** Let go of rows at the end the reader is furthest from, whole pages at a time, never keeping fewer than `max`. */
+function trim(held: TranscriptRecord, { max, keep, spare }: Extract<TranscriptChange, { type: "window" }>): TranscriptRecord {
+  let over = held.saved.length - max;
+  if (over <= 0) return held;
+  const shown = (line: TranscriptLine) => line.row !== null && !held.abandoned.has(line.id ?? "");
+  if (keep === "newest") {
+    let cut = 0;
+    for (let i = 0; i < held.lines.length && over >= 0; i++) {
+      if (held.lines[i]!.at !== undefined) cut = i;
+      if (spare !== undefined && held.lines[i]!.id === spare) break;
+      if (shown(held.lines[i]!)) over--;
+    }
+    return cut === 0 ? held : { ...held, lines: held.lines.slice(cut), from: held.lines[cut]!.at! };
+  }
+  let cut = held.lines.length;
+  for (let i = held.lines.length - 1; i >= 0; i--) {
+    if (spare !== undefined && held.lines[i]!.id === spare) break;
+    if (shown(held.lines[i]!) && --over < 0) break;
+    if (held.lines[i]!.at !== undefined) cut = i;
+  }
+  return held.lines.slice(cut).some((line) => line.row)
+    ? { ...held, lines: held.lines.map((line, index) => index >= cut ? shed(line) : line) } : held;
+}
+
+function shed(line: TranscriptLine): TranscriptLine {
+  if (line.shed) return line;
+  if (!line.row) return { ...line, shed: {} };
+  const { role, responseKey, startKey, startedAt } = line.row;
+  return { ...line, row: null, shed: { role, responseKey, startKey, startedAt } };
+}
+
+// ---- what the chat shows ----------------------------------------------------------------
+
+/** Work out what `held` shows. A list that comes out as it was stays the same array, so nothing is drawn for it. */
+function present(before: TranscriptRecord, held: TranscriptRecord): TranscriptRecord {
+  let { leaf, abandoned, saved, below, gap } = held;
+  if (held.lines !== before.lines) {
+    const branch = filterAbandoned(held.lines);
+    leaf = branch.leaf;
+    abandoned = new Set(branch.dropped);
+    below = 0;
+    gap = held.lines.findIndex((line) => line.shed);
+    while (gap > 0 && held.lines[gap]!.at === undefined) gap--;
+    const rows: UiMessage[] = [];
+    for (const line of branch.kept) {
+      if (line.shed?.role || (below > 0 && line.row)) below++;
+      else if (line.row) rows.push(line.row);
+    }
+    // Results alone can be left to read back: the call they answer is the last row held.
+    if (gap >= 0) below = Math.max(below, 1);
+    saved = unchanged(before.saved, rows);
+  } else if (held.unsaved === before.unsaved && held.waiting === before.waiting && held.behind === before.behind) return held;
+  // Newer rows cannot stand right under a window that stops short of them. What omp has not taken is not among them.
+  const own = below > 0 || held.behind ? held.waiting : [...held.unsaved, ...held.waiting];
+  return { ...held, leaf, abandoned, saved, below, gap, messages: unchanged(before.messages, own.length > 0 ? [...saved, ...own] : saved) };
+}
+
+function unchanged(before: readonly UiMessage[], rows: readonly UiMessage[]): readonly UiMessage[] {
+  return rows.length === before.length && rows.every((row, index) => row === before[index]) ? before : rows;
+}

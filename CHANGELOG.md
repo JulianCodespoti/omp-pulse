@@ -29,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Replies appear once and in order, whatever the connection does. On a weak one they could show twice, out of order, or go missing until you reopened the chat.
+- A message you send while the agent is working waits above the message box until the agent takes it. It could disappear, or stand above a reply that was still being written.
+- An attempt that failed or was refused makes way for the next one, and its error shows once.
+- A reply cut short by a slow connection completes by itself.
+- Opening a chat on a slow connection no longer leaves it stuck on the messages saved on the phone.
+- A chat stays up to date when omp rewrites its file, for example after a failed attempt.
 - On omp 19.8.3 and later, reopening a chat in plan mode showed it as off, and reopening it again really ended it.
 - Output a background job was asked to report appears in the chat again.
 - Text widgets from desktop extensions reach the phone on omp 19.

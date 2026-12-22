@@ -278,6 +278,10 @@ export interface OmpHistoryPage extends JsonObject {
   more?: boolean;
   fileSize?: number;
   nextBefore?: number | string | null;
+  /** A forward page: where it really starts, once a rewrite of the file has moved the line it was asked to follow. */
+  from?: number;
+  /** The line the page was asked to follow, or to precede, is no longer in the file. */
+  lost?: boolean;
   /** `/api/history` only: the daemon's word on the turn (src/server/http.rs `turn_state`). */
   running?: boolean;
   now?: OmpActivity | null;
@@ -338,6 +342,12 @@ export interface OmpResyncFrame extends JsonObject {
   reason?: string;
 }
 
+/** After a `resync` that cleared the queue: the reply being written and the tools running, which history does not have. */
+export interface OmpLiveFrame extends JsonObject {
+  type: "live";
+  live: JsonObject;
+}
+
 export interface OmpErrorFrame extends JsonObject {
   type: "error";
   message?: string;
@@ -381,6 +391,7 @@ export type OmpFrame =
   | OmpEntriesFrame
   | OmpPartialFrame
   | OmpResyncFrame
+  | OmpLiveFrame
   | OmpErrorFrame
   | OmpBashResultFrame
   | OmpBashOutputFrame

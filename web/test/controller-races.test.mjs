@@ -498,10 +498,11 @@ try {
   for (const historyFirst of [false, true]) {
     const chat = await openChat({ running: true });
     const message = { role: "assistant", content: [], timestamp: 1790398070674,
-      model: "test-model", provider: "test-provider", stopReason: "aborted",
+      api: "test-api", model: "test-model", provider: "test-provider", stopReason: "aborted",
       errorMessage: "Interrupted by user", completedAt: 1790398070675 };
     const entry = { type: "message", id: "saved-stop", timestamp: "2026-09-26T04:47:50.675Z", message };
-    const persisted = () => chat.ws.text({ type: "entries", entries: [entry] });
+    const save = (line) => chat.ws.text({ type: "entries", entries: [line], from: daemon.endOffset, to: daemon.endOffset += 100 });
+    const persisted = () => save(entry);
     if (historyFirst) persisted();
     chat.ws.text({ type: "event", event: { type: "message_start", message } });
     chat.ws.text({ type: "event", event: { type: "message_end", message } });
@@ -514,7 +515,7 @@ try {
     check("explicit interrupted status reaches the renderer", outcomes[0]?.stopReason === "aborted");
     const second = { ...message, timestamp: message.timestamp + 1000 };
     chat.ws.text({ type: "event", event: { type: "message_end", message: second } });
-    chat.ws.text({ type: "entries", entries: [{ ...entry, id: "second-stop", message: second }] });
+    save({ ...entry, id: "second-stop", message: second });
     await sleep(20);
     check("a separate interruption remains a separate outcome",
       chat.state().messages.filter(m => m.errorMessage).map(m=>m.id).join(",") === "saved-stop,second-stop");

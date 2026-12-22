@@ -14,6 +14,7 @@ import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {Composer} from ${JSON.stringify(resolve(root,'web/src/app/composer/Composer.tsx'))};
 import {Notices} from ${JSON.stringify(resolve(root,'web/src/app/Notices.tsx'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root,'web/src/runtime/omp-session-controller.ts'))};
+import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root,'web/src/runtime/omp-store.ts'))};
 import {DaemonApi,sendPromptDurably} from ${JSON.stringify(resolve(root,'web/src/runtime/rpc-client.ts'))};
 import * as queue from ${JSON.stringify(resolve(root,'web/src/runtime/offline-queue.ts'))};
@@ -40,14 +41,14 @@ controller.request=(path,init)=>new Promise((resolve,reject)=>requests.push({pat
 function App(){const [view,update]=useState({path:controller.activeSession,namespace:controller.queueNamespace});setView=update;
 const entries=useSyncExternalStore(queue.subscribe,queue.getSnapshot,queue.getServerSnapshot);
 const state=useSyncExternalStore(store.subscribe,store.getState,store.getState);
-const projection=projectPendingIntents(state.messages,entries,view.path,view.namespace,controller,usesNativeOutbox()?'native':'browser',state.queuedMessages);
+const projection=projectPendingIntents(state.messages,entries,view.path,view.namespace,controller,state.queuedMessages,0,state.transcript.waiting,state.transcript.asked||state.transcript.live!==null);
 const statuses=bindUserRowStatus(projection.messages,entries,view.path,!usesNativeOutbox());
-return h('div',null,h(TranscriptActionsContext.Provider,{value:{switchModel(){},editPrompt(){},stopTurn:async()=>{},dropOptimisticEcho:id=>store.getState().dropOptimisticEcho(id)}},h('section',{'data-testid':'projected-transcript'},projection.messages.map(message=>h(MessageParts,{key:message.id,message,sessionPath:view.path,rowStatus:statuses.get(message.id),localPendingEntry:projection.localEntries.get(message)})))),h(Composer,{key:view.namespace+view.path,sessionPath:view.path,controller,pendingSends:projection.pending,busy:true,
+return h('div',null,h(TranscriptActionsContext.Provider,{value:{switchModel(){},editPrompt(){},stopTurn:async()=>{},dropOptimisticEcho:id=>store.getState().apply({type:'withdrawn',id:'local:'+id})}},h('section',{'data-testid':'projected-transcript'},projection.messages.map(message=>h(MessageParts,{key:message.id,message,sessionPath:view.path,rowStatus:statuses.get(message.id),localPendingEntry:projection.localEntries.get(message)})))),h(Composer,{key:view.namespace+view.path,sessionPath:view.path,controller,pendingSends:projection.pending,busy:true,
 commands:[{name:'compact',description:'Compact conversation',source:'builtin',shape:'immediate'},{name:'model',description:'Choose model',source:'builtin',shape:'pick',picker:'model'}],
 onRunCommand:command=>commands.push(command.name),onOpenPicker:picker=>pickers.push(picker),
 onSend:async(...args)=>{sends.push(args);if(window.fixture.nativeSave){const [text,images,sessionPath,onSaved]=args;const entry=await queue.enqueue({text,images,sessionPath,namespace:getDraftNamespace()});if(await onSaved())acknowledgeNativeSave(entry,getDraftNamespace());}},onStop:()=>{}}),h(Notices));}
 window.fixture={act,queue,controller,store,requests,sends,commands,pickers,getDraftNamespace,readDraft,seedDraft,flushAllDraftWrites,parseWithdrawnQueue,pendingIntentActions,projectPendingIntents,acknowledgeNativeSave,
-ownedEcho:(entry,scope)=>store.getState().appendMessage(withLocalSendOwner(createUserMessage(entry.text,entry.commandId,entry.createdAt),entry,scope,controller,()=>true)),
+...tellChat(store),ownedEcho:(entry,scope)=>tellChat(store).send(withLocalSendOwner(createUserMessage(entry.text,entry.commandId,entry.createdAt),entry,scope,controller,()=>true)),
 durable:(path='/a',options={})=>sendPromptDurably(path,'recovered',[],{token:localStorage.getItem('omp-remote-token'),...options}),
 owner:(path='/a',namespace=getDraftNamespace())=>getAttachmentDraft(namespace,path),
 restore:(path,withdrawn,namespace=getDraftNamespace(),id)=>restoreWithdrawnDraft(path,withdrawn,namespace,id),
@@ -596,12 +597,12 @@ test('native uncertain/refused retained status, canonical reconciliation and cre
   assert.equal(c.w.document.querySelector('button[aria-label="Edit"]')===null,true);
   const stale=c.f.pendingIntentActions(await c.f.queue.getQueued(entry.commandId,c.namespace));
   await c.click('Check');assert.ok(c.bridgeCalls.some(call=>call.op==='wake'));assert.equal(c.bridgeCalls.some(call=>call.op==='enqueue'),false);
-  await c.act(()=>c.f.store.getState().setHistory([{id:'canonical',sourceEntryId:'canonical',role:'user',text:entry.text,createdAt:new c.w.Date(2),parts:[{kind:'image',src:null,mimeType:'image/png'}]}]));
+  await c.act(()=>c.f.read([{id:'canonical',sourceEntryId:'canonical',role:'user',text:entry.text,createdAt:new c.w.Date(2),parts:[{kind:'image',src:null,mimeType:'image/png'}]}]));
   assert.equal(c.w.document.querySelector('[data-command-id="uncertain-native"]')===null,true);
   assert.equal(c.w.document.querySelectorAll('[data-testid="send-status"]').length,1);
   await c.act(async()=>{const row=c.nativeRows.get(entry.commandId);row.state='completed';row.receipt={state:'completed',code:'agent_refused',error:'Refused this request'};await c.f.queue.flush(()=>{throw Error('No browser dispatch')},{namespace:c.namespace,isTransient:()=>false})});
   assert.equal(c.w.document.querySelector('[data-command-id="uncertain-native"]'),null);
-  await c.act(()=>c.f.store.getState().setHistory([]));assert.match(c.w.document.body.textContent,/Refused/);
+  await c.act(()=>c.f.read([]));assert.match(c.w.document.body.textContent,/Refused/);
   await c.act(()=>c.f.switch('/a','another-native-credential'));
   const before=c.bridgeCalls.length;
   assert.equal(c.w.document.querySelector('[data-command-id="uncertain-native"]'),null);
@@ -639,7 +640,7 @@ test('native held intent has only its daemon chip; canonical delivery removes th
   const c=await fixture(t,{native:true});await c.act(()=>c.seed('held-native','held native',[PHOTO]));
   await c.act(async()=>{
     c.nativeRows.get('held-native').state='accepted';
-    c.f.store.getState().setHistory([{id:'local:held-native',role:'user',text:'held native',parts:[]}]);
+    c.f.send({id:'local:held-native',role:'user',text:'held native',createdAt:new c.w.Date(1),parts:[{kind:'image',src:null,mimeType:'image/png'}]});
     c.f.store.getState().setQueuedMessages({steering:[],followUp:['held native'],liveSteered:0});
     await c.f.queue.flush(()=>{throw Error('No browser dispatch')},{namespace:c.namespace,isTransient:()=>false});
   });
@@ -648,8 +649,7 @@ test('native held intent has only its daemon chip; canonical delivery removes th
   assert.equal(c.w.document.querySelector('[data-testid="projected-transcript"]').textContent,'');
   await c.act(()=>{
     c.f.store.getState().setQueuedMessages({steering:[],followUp:[],liveSteered:0});
-    c.f.store.getState().setHistory([{id:'local:held-native',role:'user',text:'held native',parts:[]},
-      {id:'entry-native',sourceEntryId:'entry-native',createdAt:new c.w.Date(2),role:'user',text:'held native',parts:[{kind:'text',text:'held native'},{kind:'image',src:null,mimeType:'image/png'}]}]);
+    c.f.save([{id:'entry-native',sourceEntryId:'entry-native',createdAt:new c.w.Date(2),role:'user',text:'held native',parts:[{kind:'text',text:'held native'},{kind:'image',src:null,mimeType:'image/png'}]}]);
   });
   assert.equal(c.w.document.querySelectorAll('[data-testid="queued-message"]').length,0);
   assert.equal(c.w.document.querySelector('[data-testid="projected-transcript"]').textContent.split('held native').length-1,1);

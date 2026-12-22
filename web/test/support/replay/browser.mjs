@@ -12,6 +12,8 @@ import { rolldown } from "../../../node_modules/rolldown/dist/index.mjs";
 import { memoryIndexedDb } from "../memory-indexeddb.mjs";
 import { root } from "../react-dom.mjs";
 
+// Rows for a new day are part of what the reader scrolls through.
+process.env.TZ = "UTC";
 const RealDate = Date;
 const realImmediate = setImmediate;
 /** One macrotask: every promise chain already started has run to its next real wait. */
@@ -248,11 +250,10 @@ async function bundle() {
         export { OmpSessionController } from ${src("runtime/omp-session-controller.ts")};
         export { createOmpStore } from ${src("runtime/omp-store.ts")};
         export { projectPendingIntents } from ${src("runtime/browser-pending-presentation.ts")};
-        export { hideHeldEchoes, hideMidStreamEchoes } from ${src("runtime/held-echo-presentation.ts")};
         export { filterAbandoned } from ${src("runtime/branch-view.ts")};
         export { entriesToTranscript, slotOf } from ${src("domain/messages.ts")};
-        export { streamingOwner, visibleStreamingMessage } from ${src("domain/stream-visibility.ts")};
         export { buildTimeline } from ${src("domain/timeline.ts")};
+        export { reportChatSocket, reportLinkOk } from ${src("runtime/link-state.ts")};
       ` : null),
     }],
   });
@@ -277,11 +278,15 @@ export async function freshPhone(seed) {
   loaded ??= await bundle();
   const { app, random, storage, databases } = loaded;
   clock.reset();
-  clock.now += 3_600_000;
+  // A whole day on: what the modules remember from the last replay is stale, and it is the same time of day for all.
+  clock.now += 86_400_000;
+  app.reportLinkOk();
+  app.reportChatSocket("none");
   random.next = prng(seed ^ 0x5eed);
   storage.clear();
   for (const database of databases.values()) database.clear();
   document.visibilityState = "visible";
-  session += 1;
-  return { app, token: `token-${session}`, path: `/sessions/replay-${session}.jsonl` };
+  // One length for every name: they are part of what is weighed on its way to the phone.
+  const name = String(++session).padStart(8, "0");
+  return { app, token: `token-${name}`, path: `/sessions/replay-${name}.jsonl` };
 }

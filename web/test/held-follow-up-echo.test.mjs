@@ -14,7 +14,8 @@ const chatCode = await bundleDomFixture(`
   import {createRoot} from ${JSON.stringify(require.resolve("react-dom/client"))};
   import {ChatScreen} from ${JSON.stringify(resolve(root, "web/src/app/ChatScreen.tsx"))};
   import {createOmpStore, parseQueuedMessages} from ${JSON.stringify(resolve(root, "web/src/runtime/omp-store.ts"))};
-  import {hideHeldEchoes} from ${JSON.stringify(resolve(root, "web/src/runtime/held-echo-presentation.ts"))};
+  import {projectPendingIntents} from ${JSON.stringify(resolve(root, "web/src/runtime/browser-pending-presentation.ts"))};
+  import {tellChat} from ${JSON.stringify(resolve(root, "web/test/support/transcript.mjs"))};
   import {DaemonApi} from ${JSON.stringify(resolve(root, "web/src/runtime/rpc-client.ts"))};
   DaemonApi.prototype.rpc = async () => ({});
   // ChatScreen fetches its own listing row when the controller's list lacks it.
@@ -26,7 +27,7 @@ const chatCode = await bundleDomFixture(`
 const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};
   const controller = {noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},getReceiptScope:()=>"", getStore:()=>store, loadCommands:async()=>[],
     setAtBottom(){},setViewportMetrics(){}, loadSessions:async()=>{}, startSessionsPolling(){}, stopSessionsPolling(){}, prewarm(){}};
-  window.fixture = {act, store, parseQueuedMessages, hideHeldEchoes,
+  window.fixture = {act, store, parseQueuedMessages, projectPendingIntents, controller, tellChat,
     mount(){const r=createRoot(document.getElementById('root'));r.render(h(ChatScreen,{controller,onBack(){}}));return r;}};
 `, [{name:"test-import-meta",options(options){return {...options,transform:{...options.transform,define:{...options.transform?.define,"import.meta":"{}"}}}}}]);
 
@@ -43,7 +44,7 @@ async function mountChat(t) {
   t.after(async () => { try { await act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
   const doc = w.document;
   return {
-    w,
+    w, ...w.fixture.tellChat(store),
     change: fn => act(async () => fn(store.getState())),
     queue: lists => w.fixture.parseQueuedMessages(lists),
     // Strings and booleans only: a failing assert on a jsdom node prints the whole window.
@@ -56,9 +57,9 @@ async function mountChat(t) {
 
 test("a follow-up omp holds shows once, as its queued chip, and once as a bubble after delivery", async t => {
   const f = await mountChat(t);
-  await f.change(s => { s.setAgentWorking(true); s.setHistory([userMessage("u1", "Fix the build"), assistant("a1", "Looking at it")]); });
+  await f.change(s => { s.setAgentWorking(true); f.read([userMessage("u1", "Fix the build"), assistant("a1", "Looking at it")]); });
   // Composer send while busy: the controller paints the optimistic echo...
-  await f.change(s => s.appendMessage(userMessage("local:cmd-1", FOLLOW_UP)));
+  await f.change(() => f.send({ ...userMessage("local:cmd-1", FOLLOW_UP), createdAt: new Date() }, true));
   assert.equal(f.transcriptMentions(), 1, "before omp reports it, the echo is the message");
   // ...and omp, holding it as a follow-up, reports it in queue_update.
   await f.change(s => s.setQueuedMessages(f.queue({ steering: [], followUp: [FOLLOW_UP], steeringIds: [], followUpIds: ['held-follow-up'] })));
@@ -68,7 +69,9 @@ test("a follow-up omp holds shows once, as its queued chip, and once as a bubble
 
   // omp delivers it: the queue empties and the transcript entry replaces the echo.
   await f.change(s => s.setQueuedMessages(f.queue({ steering: [], followUp: [] })));
-  await f.change(s => s.mergeMessages([userMessage("entry-9", FOLLOW_UP)]));
+  await f.change(() => f.take(FOLLOW_UP));
+  assert.equal(f.transcriptMentions(), 1, "taken, it is a bubble before the file has it");
+  await f.change(() => f.save([userMessage("entry-9", FOLLOW_UP)]));
   assert.equal(f.chips(), 0);
   assert.equal(f.sendNow(), false, "a delivered message offers no send action");
   assert.equal(f.transcriptMentions(), 1, "the delivered message is one bubble");
@@ -76,8 +79,10 @@ test("a follow-up omp holds shows once, as its queued chip, and once as a bubble
 
 test("held-echo pairing: oldest echo first, delivered twins, live-steered prefix and failed sends keep their bubble", async t => {
   const f = await mountChat(t);
-  const hide = (messages, lists, outbox = []) =>
-    Array.from(f.w.fixture.hideHeldEchoes(messages, f.queue(lists), outbox), m => m.id).join(",");
+  const { projectPendingIntents, controller } = f.w.fixture, path = "/synthetic/held";
+  const project = (messages, lists, outbox) => projectPendingIntents(messages, outbox.map(entry => ({ sessionPath: path, createdAt: 0, imageCount: 0, ...entry })),
+    path, "scope", controller, f.queue(lists), 0, messages.filter(message => message.id.startsWith("local:")), true).messages;
+  const hide = (messages, lists, outbox = []) => Array.from(project(messages, lists, outbox), m => m.id).join(",");
   const earlier = userMessage("u0", "yes");
   const echoA = userMessage("local:a", "yes");
   const echoB = userMessage("local:b", " yes ");
@@ -91,9 +96,9 @@ test("held-echo pairing: oldest echo first, delivered twins, live-steered prefix
   assert.equal(hide([echoA, echoB], { steering: [], followUp: ["yes", "yes"], followUpIds: ["taken-a", "held-b"] }), "local:b",
     "only one of the duplicate follow-ups is held");
   assert.equal(hide([echoA], { steering: ["yes"], followUp: [] }), "", "a held steer is its chip too");
-  assert.equal(hide([echoA], { steering: [], followUp: ["yes"] }, [{ commandId: "a", state: "failed" }]), "local:a",
-    "a failed send never reached omp; its Retry stays");
+  assert.equal(hide([echoA], { steering: [], followUp: ["yes"] }, [{ commandId: "a", state: "failed", text: "yes" }]), "",
+    "a failed send never reached omp, so no chip stands for it: it is a row of the bar, with its Retry");
   const messages = [echoA];
-  assert.equal(f.w.fixture.hideHeldEchoes(messages, f.queue({ steering: [], followUp: ["other"] }), []) === messages, true,
+  assert.equal(project(messages, { steering: [], followUp: ["other"] }, []) === messages, true,
     "nothing held: same array, so memoized rows do not re-render");
 });

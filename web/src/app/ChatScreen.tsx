@@ -35,7 +35,6 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import type { UiMessage } from "../domain/messages";
 import { provisionalTextFromPartial, slotOf } from "../domain/messages";
-import { projectReply, streamingOwner, visibleStreamingMessage } from "../domain/stream-visibility";
 import { optionalCompactStyles, parseCompactionDraft, pluginPromptRefusal, routeComposerText, type CompactDraft, type CompactionChoice } from "../domain/composer-route";
 import { deliveryForSend, sendBlockedReason, type PromptDelivery } from "../domain/send-mode";
 import type { OmpSessionSummary } from "../domain/protocol";
@@ -81,7 +80,6 @@ import { useBlurComposerOnScroll } from "./composer/blur-on-scroll";
 import { getServerSnapshot as getEmptyOutboxSnapshot, subscribe as subscribeOutbox } from "../runtime/offline-queue";
 import { usesNativeOutbox } from "../runtime/native-outbox";
 import { projectPendingIntents } from "../runtime/browser-pending-presentation";
-import { hideHeldEchoes, hideMidStreamEchoes } from "../runtime/held-echo-presentation";
 import { bindUserRowStatus } from "../runtime/user-row-status";
 import { deliveryFailed } from "../runtime/receipt-outcome";
 import { buildTimeline, isRunMessage, type TimelineItem } from "../domain/timeline";
@@ -264,13 +262,10 @@ function useStoreSlice<T>(
 /**
  * The message being written while it is still a run step: thinking and calls,
  * no prose yet. Its reasoning streams inside the run's timeline instead of as
- * a second bubble. The history-echo projection is reused, so the reference is
- * stable for an unchanged frame.
+ * a second bubble.
  */
-function selectLiveRunMessage(s: OmpStore): UiMessage | null {
-  const live = s.streamingMessage;
-  if (!live || live.parts.length === 0 || !isRunMessage(live)) return null;
-  return visibleStreamingMessage(s.messages, live);
+function selectLiveRunMessage({ streamingMessage: live }: OmpStore): UiMessage | null {
+  return live && live.parts.length > 0 && isRunMessage(live) ? live : null;
 }
 
 interface RunHostProps {
@@ -300,14 +295,8 @@ const LiveWorkFold = memo(function LiveWorkFold({
 }) {
   const live = useStoreValue(store, selectLiveRunMessage);
   // The answer has begun: the work fold collapses cleanly to its summary row.
-  const answering = useStoreValue(store, (s) => !!visibleStreamingMessage(s.messages, s.streamingMessage)?.text.trim());
-  const steps = useMemo(() => {
-    if (!live) return messages;
-    // A response history already holds (an echo before its stream end) is
-    // shown from history; its fresh details land with the commit.
-    const echoed = messages.some((message) => message.id === live.id || (!!live.responseKey && message.responseKey === live.responseKey));
-    return echoed ? messages : [...messages, live];
-  }, [messages, live]);
+  const answering = useStoreValue(store, (s) => !!s.streamingMessage?.text.trim());
+  const steps = useMemo(() => live ? [...messages, live] : messages, [messages, live]);
   return (
     <WorkFold
       stretchKey={stretchKey}
@@ -322,16 +311,15 @@ const LiveWorkFold = memo(function LiveWorkFold({
   );
 });
 
-// A single React host owns a prose slot from its first token through the
-// file echo and commit. Only that slot subscribes to token publications.
+// A single React host owns a prose slot from its first token through its
+// commit. Only that slot subscribes to token publications.
 const noUpdates = () => () => { };
 const TranscriptMessage = memo(function TranscriptMessage({
   stream, message: base, timing, ...props
 }: ComponentProps<typeof ChatMessageRow> & { stream?: OmpStoreApi; timing?: OmpSessionController["promptTiming"] }) {
   const live = useSyncExternalStore(stream?.subscribe ?? noUpdates, () => stream?.getState().streamingMessage ?? null);
-  const message = !live ? base : base.sourceEntryId && base.id !== live.id ? projectReply(base, live) : live;
-  const reply = live ?? message;
-  const response = reply.role === "assistant" && reply.text ? reply.responseKey ?? reply.id : null;
+  const message = live ?? base;
+  const response = message.role === "assistant" && message.text ? message.responseKey ?? message.id : null;
   // React commit of the matching text row, not an estimate of screen paint.
   useLayoutEffect(() => { if (response) timing?.rendered(response); }, [timing, response]);
   return <ChatMessageRow {...props} message={message} isStreaming={!!stream} />;
@@ -624,20 +612,16 @@ export const ChatScreen = memo(function ChatScreen({
     store,
     (s) => {
       const live = s.streamingMessage;
-      const owner = live && streamingOwner(s.messages, live);
       const prose = live && !isRunMessage(live) && (live.text || live.parts.length || live.errorMessage || live.stopReason === "error") ? live : null;
-      const visibleLive = prose ?? visibleStreamingMessage(s.messages, live);
       return {
         messages: s.messages,
-        pendingFileEcho: s.pendingFileEcho(),
         // Only the initial shape is needed to create a keyed row. The live
         // subscription inside it supplies all subsequent text revisions.
         prose,
         openingThought: live?.parts[0]?.kind === "thinking" && !prose ? live : null,
-        occupied: owner && !isRunMessage(owner) ? owner : null,
         streamingPresent: live !== null,
-        streamingTool: visibleLive?.role === "assistant" && visibleLive.parts.at(-1)?.kind === "tool",
-        streamingVisible: !!visibleLive && (!!visibleLive.text || visibleLive.parts.length > 0 || !!visibleLive.errorMessage || visibleLive.stopReason === "error"),
+        streamingTool: live?.parts.at(-1)?.kind === "tool",
+        streamingVisible: !!live && (!!live.text || live.parts.length > 0 || !!live.errorMessage || live.stopReason === "error"),
         turn: selectSessionTurn(s, s.sessionPath ?? ""),
         sendAllowed: selectSessionCapability(s, s.sessionPath ?? "", "send") !== false,
         stopAllowed: selectSessionCapability(s, s.sessionPath ?? "", "stop") !== false,
@@ -647,8 +631,6 @@ export const ChatScreen = memo(function ChatScreen({
     },
     (a, b) =>
       a.messages === b.messages &&
-      a.pendingFileEcho === b.pendingFileEcho &&
-      a.occupied === b.occupied &&
       (a.openingThought ? slotOf(a.openingThought) : null) === (b.openingThought ? slotOf(b.openingThought) : null) &&
       (a.prose ? slotOf(a.prose) : null) === (b.prose ? slotOf(b.prose) : null) &&
       a.streamingPresent === b.streamingPresent &&
@@ -661,13 +643,11 @@ export const ChatScreen = memo(function ChatScreen({
       a.partialText === b.partialText,
   );
   const {
-    messages: storedMessages,
-    pendingFileEcho,
+    messages,
     streamingPresent,
     streamingVisible,
     prose,
     openingThought,
-    occupied,
     streamingTool,
     turn,
     sendAllowed,
@@ -675,16 +655,6 @@ export const ChatScreen = memo(function ChatScreen({
     partialText,
     isOpening,
   } = transcriptSlice;
-  // Do not flash an unconfirmed file echo. The deadline can only reveal
-  // more data; no timer ever decides that a real message may be deleted.
-  const [releasedEcho, setReleasedEcho] = useState<UiMessage | null>(null);
-  useEffect(() => {
-    if (!pendingFileEcho) { setReleasedEcho(null); return; }
-    const deadline = setTimeout(() => setReleasedEcho(pendingFileEcho), 750);
-    return () => clearTimeout(deadline);
-  }, [pendingFileEcho]);
-  const messages = useMemo(() => pendingFileEcho && pendingFileEcho !== releasedEcho && storedMessages.at(-1) === pendingFileEcho
-    ? storedMessages.slice(0, -1) : storedMessages, [storedMessages, pendingFileEcho, releasedEcho]);
   const agentWorking = turn === "running";
   // Primitive subscriptions: they change on owner switches and taps, never
   // with stream frames, so they stay out of the transcript slice.
@@ -724,10 +694,8 @@ export const ChatScreen = memo(function ChatScreen({
         unlistedRefreshKey: s.sessionPath && !listedSummary ? s.sessionsUpdatedAt : null,
         historyCursor: s.historyCursor,
         loadingEarlier: s.loadingEarlier,
-        evictedTop: s.evictedTop,
         evictedBottomAfter: s.evictedBottomAfter,
         bottomDropped: s.evictedBottom > 0,
-        trimmedTop: s.trimmedTop,
         staleHistory: s.staleHistory,
       };
     },
@@ -737,10 +705,8 @@ export const ChatScreen = memo(function ChatScreen({
       a.unlistedRefreshKey === b.unlistedRefreshKey &&
       a.historyCursor === b.historyCursor &&
       a.loadingEarlier === b.loadingEarlier &&
-      a.evictedTop === b.evictedTop &&
       a.evictedBottomAfter === b.evictedBottomAfter &&
       a.bottomDropped === b.bottomDropped &&
-      a.trimmedTop === b.trimmedTop &&
       a.staleHistory === b.staleHistory,
   );
   const {
@@ -749,18 +715,16 @@ export const ChatScreen = memo(function ChatScreen({
     unlistedRefreshKey,
     historyCursor,
     loadingEarlier,
-    evictedTop,
     evictedBottomAfter,
     bottomDropped,
-    trimmedTop,
     staleHistory,
   } = sessionSlice;
 
   // Keep the paging observers attached through model, owner and link updates.
   // A new callback tears down the heading listener and cancels its queued tick.
   const prefetchEarlier = useCallback(() => controller.prefetchEarlier(), [controller]);
-  const loadEarlier = useCallback(() => evictedTop ? controller.reloadEvictedTop() : controller.loadEarlier(), [controller, evictedTop]);
-  const loadLater = useCallback(() => controller.advanceToLive(), [controller]);
+  const loadEarlier = useCallback(() => controller.loadEarlier(), [controller]);
+  const loadLater = useCallback(() => controller.loadLater(), [controller]);
 
   const readOutboxScope = useCallback(() => controller.getReceiptScope(), [controller]);
   const outboxScope = useSyncExternalStore(subscribeOutbox, readOutboxScope, () => "");
@@ -774,16 +738,15 @@ export const ChatScreen = memo(function ChatScreen({
   // Transcript rows are stamped by the computer's clock, retained sends by
   // this device's; the shift lets the projection compare them.
   const clockShift = outbox.length > 0 ? controller.getClockShift() : 0;
+  // Both change when omp takes a message or a turn begins or ends, never with a reply's tokens.
+  const waitingSends = useStoreValue(store, (s) => s.transcript.waiting);
+  const busyElsewhere = useStoreValue(store, (s) => s.transcript.asked || s.transcript.live !== null || s.evictedBottom > 0);
+  const hasEarlier = useStoreValue(store, (s) => s.historyCursor !== null);
+  const neverArrived = useStoreValue(store, (s) => s.neverArrived);
   const pendingPresentation = useMemo(() => projectPendingIntents(
-    messages, outbox, sessionPath, outboxScope, controller, browserPending ? "browser" : "native", queuedMessages, clockShift,
-  ), [messages, outbox, sessionPath, outboxScope, controller, browserPending, queuedMessages, clockShift]);
-  const pendingSends = pendingPresentation.pending;
-  // Changes when a reply starts and when it commits, never with its tokens.
-  const streamEchoBaseline = useStoreValue(store, (s) => s.streamEchoBaseline);
-  const shownMessages = useMemo(
-    () => hideMidStreamEchoes(hideHeldEchoes(pendingPresentation.messages, queuedMessages, outbox), streamEchoBaseline, outbox),
-    [pendingPresentation.messages, queuedMessages, outbox, streamEchoBaseline],
-  );
+    messages, outbox, sessionPath, outboxScope, controller, queuedMessages, clockShift, waitingSends, busyElsewhere, hasEarlier, neverArrived,
+  ), [messages, outbox, sessionPath, outboxScope, controller, queuedMessages, clockShift, waitingSends, busyElsewhere, hasEarlier, neverArrived]);
+  const { messages: shownMessages, pending: pendingSends } = pendingPresentation;
 
   const chromeSlice = useStoreSlice(
     store,
@@ -1141,7 +1104,7 @@ export const ChatScreen = memo(function ChatScreen({
       if (problem) showToast(problem, "error");
     },
     stopTurn,
-    dropOptimisticEcho: (commandId) => store.getState().dropOptimisticEcho(commandId),
+    dropOptimisticEcho: (commandId) => store.getState().apply({ type: "withdrawn", id: `local:${commandId}` }),
   }), [sessionPath, openGeneration, targetSubagent, sendAllowed, stopTurn, store]);
   // `/plan`, its palette row and the settings switch all land here: plan mode
   // toggles through the daemon's `plan_mode`, never as text the model reads.
@@ -1304,7 +1267,20 @@ export const ChatScreen = memo(function ChatScreen({
     report();
     el.addEventListener("scroll", report, { passive: true });
     // Read only when the window is trimmed (controller `windowCap`).
-    controller.setViewportMetrics(() => (el.isConnected ? { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight } : null));
+    controller.setViewportMetrics(() => (el.isConnected ? {
+      scrollHeight: el.scrollHeight, clientHeight: el.clientHeight,
+      onScreen: () => {
+        const { top, bottom } = el.getBoundingClientRect();
+        const seen = [...el.querySelectorAll<HTMLElement>("[data-entry-id]")].filter((row) => {
+          const box = row.getBoundingClientRect();
+          return box.bottom > top && box.top < bottom;
+        });
+        // An opened run holds rows of its own; a folded one is named for its first and its last step.
+        const rows = seen.filter((row) => !seen.some((other) => other !== row && row.contains(other)));
+        const first = rows[0]?.dataset, last = rows.at(-1)?.dataset;
+        return { first: first?.readingId ?? first?.entryId, last: last?.entryId, atEnd: el.scrollHeight - el.scrollTop - el.clientHeight <= 1 };
+      },
+    } : null));
     return () => {
       el.removeEventListener("scroll", report);
       controller.setViewportMetrics(null);
@@ -2358,14 +2334,15 @@ export const ChatScreen = memo(function ChatScreen({
   // a turn that was still open when it died loses its duration.
   const tailUnsettled = liveEdge || (childDied && liveTurn !== null);
 
-  const messageCountForJump = messages.length + (streamingVisible && !occupied ? 1 : 0);
+  const messageCountForJump = messages.length + (streamingVisible ? 1 : 0);
   const fallback = sessionModel?.modelFallback;
   // Native events can precede their journal receipt. Keep their reason visible
   // until that exact durable entry is painted, without guessing an event identity.
   const fallbackNotice = fallback && !timeline.some(item => item.kind === "marker" && item.key === `marker:fallback:${fallback.entryId}`)
     ? { kind: "marker" as const, ...modelFallbackMarker(fallback, "live-model-fallback", fallback.at ?? 0) }
     : null;
-  const chatEmpty = timeline.length === 0 && !fallbackNotice && messages.length === 0 && pendingSends.length === 0 && !streamingPresent && !isOpening;
+  // After a tree move everything read so far can belong to the turns left behind: there is a conversation above.
+  const chatEmpty = historyCursor === null && timeline.length === 0 && !fallbackNotice && messages.length === 0 && pendingSends.length === 0 && !streamingPresent && !isOpening;
 
   const renderRun = useCallback(
     (item: Pick<Extract<WorkItem, { kind: "run" }>, "key" | "messages" | "continued" | "reply">) => {
@@ -2459,7 +2436,6 @@ export const ChatScreen = memo(function ChatScreen({
           {preSteps}
           <TranscriptMessage
             timing={controller.promptTiming}
-            stream={liveProse && item.message === occupied ? store : undefined}
             animate={!item.message.eagerMarkdown && arrivingIds.has(slotOf(item.message))}
             nearTail={index >= timeline.length - 3}
             bindings={bindMessage(item.message)}
@@ -2558,7 +2534,7 @@ export const ChatScreen = memo(function ChatScreen({
       // just finished streaming (reparse, a one-frame height jump).
       return <Fragment key={item.kind === "message" ? slotOf(item.message) : item.key}>{foldLine}{row}{footer}</Fragment>;
     });
-    if (liveProse && !occupied) {
+    if (liveProse) {
       // Match the keyed Fragment and row shape above. Separate arrays, even
       // with identical child keys, would discard the live DOM at commit.
       const slot = slotOf(liveProse);
@@ -2579,7 +2555,7 @@ export const ChatScreen = memo(function ChatScreen({
     }
     return rows;
   }, [
-    controller, liveProse, occupied, tailOpen, tailModel, tailIsUser,
+    controller, liveProse, tailOpen, tailModel, tailIsUser,
     timeline, stepFolds, toggleFold, turnSummaries, tailLive, tailTurnIndex, tailUnsettled, workedTurns,
     turnModels, bubbles, turnStarts, preWorkSteps, workSteps, workHidden, workFolded, sessionPath,
     latestThoughtId, arrivingIds, bindMessage, userRowStatus, localEntries, handleOpenTranscriptPath,
@@ -2979,7 +2955,7 @@ export const ChatScreen = memo(function ChatScreen({
                 sessionPath={sessionPath}
                 rowsReady={!isOpening}
                 plainRows={liveEdge || provisional || pendingSends.length ? 0 : plainRows}
-                hasEarlier={historyCursor !== null || evictedTop !== null}
+                hasEarlier={historyCursor !== null}
               >
                 <TranscriptContent
                   sessionPath={sessionPath}
@@ -3021,25 +2997,19 @@ export const ChatScreen = memo(function ChatScreen({
                     )
                   ) : (
                     <>
-                      {trimmedTop > 0 && !evictedTop ? (
-                        <p className="mx-auto max-w-[30ch] text-balance py-2 text-center text-meta text-muted-foreground">
-                          {`${trimmedTop} oldest message${trimmedTop === 1 ? "" : "s"} trimmed to save memory`}
-                        </p>
-                      ) : null}
                       {/* Earlier history loads by itself as the reader approaches the top,
                   including a span dropped to save memory: nothing to press. */}
                       <EarlierPage
-                        hasEarlier={historyCursor !== null || evictedTop !== null}
+                        hasEarlier={historyCursor !== null}
                         paused={unreachable}
                         loading={loadingEarlier}
-                        messageCount={messages.length}
+                        messageCount={shownMessages.length}
                         onPrefetchEarlier={prefetchEarlier}
                         onLoadEarlier={loadEarlier}
                       />
                       {savedRows}
                       {/* The mirror of LoadEarlier: a window that dropped its newest rows
-                  reads them back by cursor as the reader nears the end, or reseeds
-                  from the tail when the cursor is unknown (advanceToLive). */}
+                  reads them back by cursor as the reader nears the end (loadLater). */}
                       <LoadLater
                         hasLater={bottomDropped}
                         cursor={evictedBottomAfter}
@@ -3052,7 +3022,7 @@ export const ChatScreen = memo(function ChatScreen({
                         </div>
                       ) : null}
 
-                      {streamingVisible && !liveProse && !liveRunKey && !occupied ? (
+                      {streamingVisible && !liveProse && !liveRunKey ? (
                         <div style={{ marginTop: scaledGap(tailIsUser ? 16 : 4) }}>
                           <StreamingRun store={store} sessionPath={sessionPath} opensTurn={tailOpen} previousModel={tailModel}
                             pendingAsk={filePendingAsk} onOtherQuestion={openQuestionSheet} onAnswerSent={refreshQuestions} />

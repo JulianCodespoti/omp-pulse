@@ -152,14 +152,16 @@ export function LoadEarlier({
     element.addEventListener("scroll", onScroll, { passive: true });
     element.addEventListener("touchstart", onGesture, { passive: true });
     element.addEventListener("wheel", onGesture, { passive: true });
-    if (messageCount > 0 && atBottom()) setArmed(true);
-    const frame = messageCount > 0
+    // A first page can hold no row of the conversation, only turns a tree move left behind.
+    const loaded = messageCount > 0 || hasEarlier;
+    if (loaded && atBottom()) setArmed(true);
+    const frame = loaded
       ? requestAnimationFrame(() => { if (atBottom()) setArmed(true); })
       : undefined;
     // A thread opened away from the bottom (a jump from search, a restored
     // position) never pins there. Once it has had time to lay out and settle,
     // arm anyway: the opening race this guards against lasts a few frames.
-    const settle = messageCount > 0 ? window.setTimeout(() => setArmed(true), SETTLE_MS) : undefined;
+    const settle = loaded ? window.setTimeout(() => setArmed(true), SETTLE_MS) : undefined;
     return () => {
       if (frame !== undefined) cancelAnimationFrame(frame);
       if (settle !== undefined) window.clearTimeout(settle);
@@ -167,7 +169,7 @@ export function LoadEarlier({
       element.removeEventListener("touchstart", onGesture);
       element.removeEventListener("wheel", onGesture);
     };
-  }, [messageCount, request, scrollRef]);
+  }, [hasEarlier, messageCount, request, scrollRef]);
 
   // A drag heading up near the top, or a reader turning upward: the sentinel
   // may already be inside its preload distance, and an IntersectionObserver
@@ -223,7 +225,8 @@ export function LoadEarlier({
     const node = sentinel.current;
     if (!root || !node || !armed || !hasEarlier || paused || loading || failed || navigating) return;
     const overflows = root.scrollHeight > root.clientHeight + 48;
-    if (unattended.current >= (overflows ? MAX_UNATTENDED_PAGES : MAX_FILL_PAGES)) return;
+    // Turns a tree move left behind show nothing, however many pages they fill: read on to the conversation.
+    if (messageCount > 0 && unattended.current >= (overflows ? MAX_UNATTENDED_PAGES : MAX_FILL_PAGES)) return;
     // While following at the bottom, `PRELOAD_PX` would otherwise keep matching
     // the top sentinel past `clientHeight + 120` — chaining dozens of backward
     // history requests on open once the screen is already full. While the
@@ -234,7 +237,8 @@ export function LoadEarlier({
       (entries) => {
         if (!entries.some((entry) => entry.isIntersecting)) return;
         if (viewport.isFollowing() && root.scrollHeight > root.clientHeight + FILL_PX) return;
-        if (heading() === "down") return;
+        // With no row on the screen there is nothing to head down through.
+        if (heading() === "down" && messageCount > 0) return;
         request();
       },
       { root, rootMargin: `${PRELOAD_PX}px 0px 0px 0px` },

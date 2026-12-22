@@ -23,37 +23,37 @@ function open(t) {
 
 test('a tail that stops short of the start leaves plan mode unknown', (t) => {
   const { store, controller } = open(t);
-  controller.applyTailPage({ entries: [], nextBefore: 4096, endOffset: 8192 });
+  controller.takeTail({ entries: [], nextBefore: 4096, endOffset: 8192 });
   assert.equal(store.getState().planMode, null);
 });
 
 test('a tail that reaches the start with no mode_change is known off', (t) => {
   const { store, controller } = open(t);
-  controller.applyTailPage({ entries: [], nextBefore: null, endOffset: 10 });
+  controller.takeTail({ entries: [], nextBefore: null, endOffset: 10 });
   assert.equal(JSON.stringify(store.getState().planMode), '{"enabled":false}');
 });
 
 test('an older page reaching the start settles unknown to off, and a found entry wins', (t) => {
   const { store, controller } = open(t);
-  controller.applyTailPage({ entries: [], nextBefore: 4096, endOffset: 8192 });
+  controller.takeTail({ entries: [], nextBefore: 4096, endOffset: 8192 });
   controller.adoptPlanEntries([], true, false);
   assert.equal(store.getState().planMode, null);
   controller.adoptPlanEntries([], true, true);
   assert.equal(JSON.stringify(store.getState().planMode), '{"enabled":false}');
 
   const second = open(t);
-  second.controller.applyTailPage({ entries: [], nextBefore: 4096, endOffset: 8192 });
+  second.controller.takeTail({ entries: [], nextBefore: 4096, endOffset: 8192 });
   second.controller.adoptPlanEntries([planEntry], true, true);
   assert.equal(second.store.getState().planMode.enabled, true);
 });
 
 test('a live append never resets a known state', (t) => {
   const { store, controller } = open(t);
-  controller.applyTailPage({ entries: [], nextBefore: null, endOffset: 10 });
+  controller.takeTail({ entries: [], nextBefore: null, endOffset: 10 });
   controller.adoptPlanEntries([]);
   assert.equal(JSON.stringify(store.getState().planMode), '{"enabled":false}');
   // A later tail reseed that skips a gap makes it unknown again.
-  controller.applyTailPage({ entries: [], nextBefore: 4096, endOffset: 9000 });
+  controller.takeTail({ entries: [], nextBefore: 4096, endOffset: 9000 });
   assert.equal(store.getState().planMode, null);
 });
 

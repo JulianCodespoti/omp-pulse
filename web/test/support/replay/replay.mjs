@@ -93,6 +93,7 @@ class Replay {
   /** Read the answer now and hold it, or hand it over. The daemon's word is only as new as the read. */
   async #answer(request, deliver) {
     if (!request.settled) {
+      // Null: the daemon has no such thing.
       request.body ??= JSON.stringify(this.daemon.answer(request.url, request.init));
       if (!deliver) return;
     }
@@ -101,7 +102,11 @@ class Replay {
     request.settled = true;
     const { body } = request;
     this.log?.(`${request.url.pathname}${request.url.search.replace(/session=[^&]*&?/, "")}`, body);
-    request.resolve({ status: 200, ok: true, headers: new Headers({ "content-type": "application/json" }), json: async () => JSON.parse(body), body: null });
+    const ok = body !== "null";
+    request.resolve({
+      status: ok ? 200 : 404, ok, headers: new Headers({ "content-type": "application/json" }),
+      json: async () => ok ? JSON.parse(body) : { ok: false, error: "not found" }, text: async () => body, body: null,
+    });
     await drained();
   }
   async #refuse(request) {
@@ -158,13 +163,16 @@ class Replay {
       case "repeat": daemon.repeat(); break;
       case "send": {
         if (!phone.open || !phone.store.getState().sessionPath) break;
+        // Typing takes a moment. It also keeps a send apart from an older message with the same words,
+        // which the phone tells from it by time, to within a second.
+        await clock.advance(1_100);
         const running = phone.store.getState().agentWorking;
         const text = a < 0.4 ? "continue" : `phone ${this.sends += 1}`;
-        void phone.controller.sendPrompt(text, [], undefined, undefined, running ? (b < 0.5 ? "steer" : "queue") : undefined).catch((error) => this.errors.push(error));
+        void phone.send(text, running ? (b < 0.5 ? "steer" : "queue") : undefined).catch((error) => this.errors.push(error));
         break;
       }
       case "stop": if (phone.open) void phone.controller.abortTurn().catch(() => undefined); break;
-      case "scroll": phone.scroll(a); break;
+      case "scroll": this.#scroll(a); break;
       case "latest": phone.latest(); break;
       case "move": omp.move(a, b > 0); break;
       case "compact": omp.compact(); break;
@@ -202,6 +210,11 @@ class Replay {
     await drained();
     return busy || this.requests.length > 0;
   }
+  /** What leaves the screen by the reader's own hand is not missed. */
+  #scroll(px) {
+    this.phone.scroll(px);
+    if (this.before && this.phone.open) this.before.visible = this.phone.arrived;
+  }
   /** Leave it alone, on a good connection and on the screen, until nothing moves. */
   async settle(quiet = 4000) {
     this.#visibility("visible");
@@ -237,6 +250,9 @@ class Replay {
     }
     const rows = phone.rows(), state = phone.store.getState();
     const seen = new Map(), slots = new Set(), calls = new Set();
+    // omp puts no name on a message it takes. One sent from here that reads like another can be mistaken for
+    // it while frames are missing, and is only told apart once the file has been read.
+    const isClear = ({ message, row }) => during === "rest" || !message.id.startsWith("local:") || !phone.hasTwin(row);
     let last = null;
     for (const shown of rows) {
       const { message, row } = shown;
@@ -244,7 +260,7 @@ class Replay {
         if (message.text || message.parts.length > 0) this.#fail(`stray-${message.id.split(":")[0]}`, `${label(shown)} is no row omp made, in ${list(rows)}`);
         continue;
       }
-      if (seen.has(row.uid)) this.#fail("twice", `${row.uid} is shown twice in ${list(rows)}`);
+      if (seen.has(row.uid) && isClear(shown)) this.#fail("twice", `${row.uid} is shown twice in ${list(rows)}`);
       seen.set(row.uid, message);
       const slot = message.slotKey ?? message.id;
       if (slots.has(slot)) this.#fail("slot", `two rows share the key ${slot} in ${list(rows)}`);
@@ -254,63 +270,78 @@ class Replay {
         if (calls.has(part.callId)) this.#fail("call-twice", `${part.callId} is shown twice in ${list(rows)}`);
         calls.add(part.callId);
       }
-      if (last && row.seq <= last.seq) this.#fail("order", `${row.uid} is shown after ${last.uid} in ${list(rows)}`);
-      last = row;
+      if (!isClear(shown)) continue;
+      // What omp took of two messages sent, and in what order, the phone hears later.
+      const sent = message.id.startsWith("local:");
+      if (last && row.seq <= last.row.seq && !(sent && last.sent)) this.#fail("order", `${row.uid} is shown after ${last.row.uid} in ${list(rows)}`);
+      last = { row, sent };
     }
     const { before } = this;
-    const shedTop = (state.evictedTop?.count ?? 0) + state.trimmedTop;
     if (before && before.visit === phone.visit && document.visibilityState === "visible" && !phone.jumping && !before.jumping)
-      this.#kept(before, seen, rows, state, shedTop, during);
+      this.#kept(before, seen, rows, state, during);
+    phone.paint();
     this.before = {
-      visit: phone.visit, jumping: phone.jumping, shedTop, seen, list: list(rows),
+      visit: phone.visit, jumping: phone.jumping, top: state.historyCursor, to: state.transcript.to, seen, list: list(rows),
       rows: new Map(rows.flatMap(({ row }) => (row ? [[row.uid, row]] : []))),
-      visible: new Set(phone.visible().map((row) => row.uid)),
+      visible: phone.visible(),
     };
   }
   /** Nothing that was shown may go, unless omp took it back or the window shed an end nobody was looking at. */
-  #kept(before, seen, rows, state, shedTop, during) {
+  #kept(before, seen, rows, state, during) {
     const { phone } = this;
-    const held = [...seen.keys()].flatMap((uid) => before.rows.get(uid)?.seq ?? []);
+    const held = [...seen].flatMap(([uid, message]) => message.id.startsWith("local:") ? [] : before.rows.get(uid)?.seq ?? []);
     const oldest = Math.min(...held), newest = Math.max(...held);
+    // Following a chat that has moved on past what was held, with lines between that nobody has read.
+    if (phone.following && state.transcript.from > before.to) return;
     for (const [uid, was] of before.seen) {
       const now = seen.get(uid);
       if (now) {
-        if (now.role === "assistant" && now.text.length < was.text.length)
+        if (now.role === "assistant" && now.text.length < was.text.length && !before.rows.get(uid).refused)
           this.#fail("shorter", `${uid} lost text (${was.text.length} to ${now.text.length}) in ${list(rows)}`);
         continue;
       }
       const row = before.rows.get(uid);
       if (row.gone) continue;
+      // Until the phone hears that omp took it, a message sent from it can move between the transcript and the bar.
+      if (was.id.startsWith("local:") && (phone.queued(was.id.slice(6)) || phone.hasTwin(row))) continue;
       if (row.unsent) {
         if (!this.#accounted(uid, seen)) this.#fail("lost-send", `${uid} disappeared during ${during} from ${list(rows)}`);
         continue;
       }
       const change = `${uid} during ${during}: ${before.list} became ${list(rows)}`;
-      if (before.visible.has(uid)) this.#fail("gone", `left the screen, ${change}`);
-      // Out of sight, the window may shed either end as long as it says so.
-      else if (!(row.seq < oldest && shedTop > before.shedTop) && !(row.seq > newest && state.evictedBottom > 0 && !phone.following))
+      const box = before.visible.find((uids) => uids.includes(uid));
+      if (box && !box.some((other) => seen.has(other))) this.#fail("gone", `left the screen, ${change}`);
+      // Out of sight, or folded into a row that stays, the window may shed either end as long as it says so.
+      else if (!(row.seq < oldest && state.historyCursor !== null && state.historyCursor !== before.top) && !(row.seq > newest && state.evictedBottom > 0 && !phone.following))
         this.#fail("reload", `let go without being counted, ${change}`);
     }
     const { reading } = phone;
-    if (reading && before.seen.has(reading) && !seen.has(reading) && !before.rows.get(reading).gone)
-      this.#fail("place", `the reader's row ${reading} is gone during ${during}`);
+    if (reading?.some((uid) => before.seen.has(uid)) && !reading.some((uid) => seen.has(uid) || before.rows.get(uid)?.gone))
+      this.#fail("place", `the reader's row ${reading.at(-1)} is gone during ${during}`);
   }
-  /** A message sent from the phone may leave the transcript only into omp's queue, or by becoming its saved row. */
-  #accounted(uid, seen) {
-    const command = uid.slice(6), { omp } = this;
-    const row = omp.rows.find((other) => other.command === command);
-    if (row) return row.gone || seen.has(row.uid);
-    return [...omp.steering, ...omp.followUp, ...omp.waiting].some((prompt) => prompt.command === command);
+  /** A message sent from the phone may leave the transcript only for the queue bar, or by becoming its saved row. */
+  #accounted(uid, seen = new Map(this.phone.rows().flatMap(({ row, message }) => row ? [[row.uid, message]] : []))) {
+    const command = uid.slice(6);
+    const row = this.omp.rows.find((other) => other.command === command);
+    return seen.has(uid) || row && (row.gone || seen.has(row.uid) || !this.#isHeld(row.uid)) || this.phone.queued(command);
+  }
+  /** Whether the window reaches a line of the file. */
+  #isHeld(id) {
+    const { lines, gap } = this.phone.store.getState().transcript;
+    const at = lines.findIndex((line) => line.id === id);
+    return at >= 0 && (gap < 0 || at < gap);
   }
 
   /** With nothing left to arrive, what is held is a run of the conversation with nothing missing or stale. */
   rest(where) {
     const { phone, omp } = this;
     if (!phone.open) return;
+    this.check("rest");
     const state = phone.store.getState(), rows = phone.rows(), truth = omp.truth();
+    for (const command of phone.sent.keys()) if (!this.#accounted(`local:${command}`)) this.#fail("lost-send", `${command} is nowhere ${where}: ${list(rows)}`);
     // A reply with nothing in it yet is not shown, and a desktop keeps one to itself while nobody
     // watches, so a reply already under way may have to wait for its next word.
-    const unheard = omp.live && truth.at(-1)?.uid === omp.live.id && (this.owner === "bridge" || omp.live.message.content.length === 0);
+    const unheard = omp.live && truth.at(-1)?.uid === omp.live.id && (this.owner === "bridge" || !this.daemon.knows(omp.live.message));
     const due = truth.length - (unheard ? 1 : 0);
     if (state.connection !== "open") this.#fail("offline", `the link never came back ${where}`);
     if (state.isOpening) this.#fail("opening", `the chat never finished opening ${where}`);
@@ -320,6 +351,8 @@ class Replay {
     for (const shown of rows) {
       const { row } = shown;
       if (!row || row.unsent) continue;
+      // omp writes no empty failure: it is on screen for as long as nothing newer has been written.
+      if (row.fleeting && !row.gone) continue;
       if (!at.has(row.uid)) {
         this.#fail("ghost", `${row.uid} is no longer in the conversation ${where}, in ${list(rows)}`);
         continue;
@@ -335,7 +368,7 @@ class Replay {
       if ((previous ?? -1) < due - 1) this.#fail("behind", `${truth.slice((previous ?? -1) + 1, due).map((row) => row.uid).join(" ")} never arrived ${where}: ${list(rows)}`);
     }
     const first = rows.find(({ row }) => row && !row.unsent)?.row;
-    if (state.historyCursor === null && !state.evictedTop && state.trimmedTop === 0 && first && at.get(first.uid) !== 0)
+    if (state.historyCursor === null && first && at.get(first.uid) !== 0)
       this.#fail("top", `history says it is complete ${where} but starts at ${first.uid}`);
     this.#contents(rows, where);
     // The daemon's word, not omp's: it can lose a turn's start itself, and the phone cannot know better.
@@ -345,17 +378,22 @@ class Replay {
   /** Each held row against the same row read fresh from the file. */
   #contents(rows, where) {
     const { app, omp } = this;
-    const saved = app.filterAbandoned(omp.lines.map((line) => line.entry), null).kept;
+    const saved = app.filterAbandoned(omp.lines.map((line) => line.entry)).kept;
     const fresh = new Map(app.entriesToTranscript(saved).messages.map((message) => [message.sourceEntryId, message]));
     const live = omp.live && app.entriesToTranscript([{ type: "message", id: omp.live.id, message: omp.live.message }]).messages[0];
-    if (live) fresh.set(omp.live.id, live);
-    const outline = (message) => message.parts.map((part) => part.kind === "tool" ? `${part.callId}:${part.state}` : part.kind).join(" ");
+    // What the daemon lost to `lag` no phone can show until omp says more.
+    if (live && this.daemon.knows(omp.live.message)) fresh.set(omp.live.id, live);
+    // A tool's result is a line of its own: past the end of the window it is not known yet.
+    const unread = new Set(omp.lines.flatMap(({ entry }) => entry.message?.role === "toolResult" && !this.#isHeld(entry.id) ? entry.message.toolCallId : []));
+    const outline = (message, shown) => message.parts.map((part, index) => part.kind !== "tool" ? part.kind
+      : `${part.callId}:${unread.has(part.callId) && shown.parts[index]?.state === "running" ? "running" : part.state}`).join(" ");
     for (const { message, row } of rows) {
       const want = row && fresh.get(row.uid);
       if (!want) continue;
       if (message.text !== want.text) this.#fail("text", `${row.uid} reads ${JSON.stringify(message.text.slice(-60))} ${where}, omp wrote ${JSON.stringify(want.text.slice(-60))}`);
       if (omp.running) continue;
-      if (outline(message) !== outline(want)) this.#fail("parts", `${row.uid} shows [${outline(message)}] ${where}, omp wrote [${outline(want)}]`);
+      if (outline(message, message) !== outline(want, message))
+        this.#fail("parts", `${row.uid} shows [${outline(message, message)}] ${where}, omp wrote [${outline(want, message)}]`);
       if ((message.errorMessage ?? null) !== (want.errorMessage ?? null)) this.#fail("outcome", `${row.uid} lost its outcome ${where}`);
     }
   }
@@ -366,15 +404,15 @@ class Replay {
     if (!phone.open) return;
     for (let n = 0; ; n++) {
       if (n === 80) return this.#fail("endless", "the top of the chat is never reached");
-      const { historyCursor, evictedTop } = phone.store.getState();
-      phone.scroll(-1e9);
+      const { historyCursor } = phone.store.getState();
+      this.#scroll(-1e9);
       await this.settle(400);
       this.rest("on the way up");
-      if (historyCursor === null && !evictedTop) break;
+      if (historyCursor === null) break;
     }
     for (let n = 0; !phone.following; n++) {
       if (n === 80) return this.#fail("endless", "the end of the chat is never reached");
-      phone.scroll(1e9);
+      this.#scroll(1e9);
       await this.settle(400);
       this.rest("on the way down");
     }
@@ -422,6 +460,9 @@ export async function run({ profile, ops }, { trace, log, survey = false } = {})
     process.off("uncaughtException", crash);
     process.off("unhandledRejection", crash);
     phone.controller.dispose();
+    // An answer that never comes would be waited for by the next replay, in the modules they share.
+    for (const request of replay.requests) request.reject(new TypeError("Failed to fetch"));
+    await drained();
     clock.reset();
   }
 }

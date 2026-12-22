@@ -15,6 +15,7 @@ import {closePalette} from ${src('app/commands/palette.ts')};
 import {QueuedMessage} from ${src('app/parts/QueuedMessage.tsx')};
 import {createOmpStore,selectBackgroundWork} from ${src('runtime/omp-store.ts')};
 import {OmpSessionController} from ${src('runtime/omp-session-controller.ts')};
+import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
 import {DaemonApi} from ${src('runtime/rpc-client.ts')};
 import {setPanelsSession} from ${src('app/nav/panels.ts')};
 import {seedDraft,readDraft,flushAllDraftWrites} from ${src('app/composer/use-draft.ts')};
@@ -47,7 +48,7 @@ controller.stopSessionsPolling=()=>{};
 controller.prewarm=()=>{};
 store.getState().beginSession(path);store.setState({connection:'open',isOpening:false});
 setPanelsSession(path);
-window.fixture={act,path,store,controller,selectBackgroundWork,seedDraft,readDraft,flushAllDraftWrites,closePalette,
+window.fixture={grown:tellChat(store).grown,act,path,store,controller,selectBackgroundWork,seedDraft,readDraft,flushAllDraftWrites,closePalette,
  runCalls,setOwnerState(state){ownerState=state;},
  mount(){const r=createRoot(document.getElementById('root'));r.render(h(Fragment,null,h(ChatScreen,{controller,onBack(){}}),h(GlobalPalette,{store,inChat:true,onOpenSession(){}})));return r;},
  status(props){const r=createRoot(document.getElementById('root'));const render=p=>r.render(h(QueuedMessage,p));render(props);return{render,unmount:()=>r.unmount()};}};
@@ -61,7 +62,8 @@ async function fixture(t, { draft = '', status } = {}) {
  let mounted; await f.act(async () => { mounted = status ? f.status(status) : f.mount() });
  t.after(async () => { try { await f.act(async () => mounted.unmount()); f.controller.dispose(); assert.deepEqual(dom.blocked, []) } finally { dom.close() } });
  return {
-  w, f, mounted, act: f.act, q: id => w.document.querySelector('[data-testid="' + id + '"]'),
+  w, f, mounted, act: f.act,
+  saved: entries => f.controller.handleFrame(f.grown(entries), f.controller.generation, f.path), q: id => w.document.querySelector('[data-testid="' + id + '"]'),
   click: el => f.act(async () => { assert.equal(!!el, true); el.click() })
  };
 }
@@ -209,7 +211,7 @@ test('run actions follow the live owner, turn and queued input', async t => {
   }, revision);
  });
 
- await c.act(async () => c.f.controller.mergeHistory([message('first', null, 1000, 'A real prompt')]));
+ await c.act(async () => c.saved([message('first', null, 1000, 'A real prompt')]));
  await ownedTurn(1, 'idle', { thinkingLevels: ['auto'], messageCount: 1 });
  await openActions();
  assert.equal(c.q('composer-deliver-queue') === null, true);
@@ -262,19 +264,19 @@ test('a metadata-only clear boundary repaints and survives rebuilding history wi
  const c = await fixture(t);
  const first = message('before', null, 1000, 'Saved older message');
  const boundary = { id: 'clear', parentId: 'before', type: 'reset_boundary', timestamp: 2000 };
- await c.act(async () => c.f.controller.mergeHistory([first]));
+ await c.act(async () => c.saved([first]));
  assert.equal(c.w.document.querySelectorAll('[data-testid="transcript-marker"]').length, 0);
- await c.act(async () => c.f.controller.mergeHistory([boundary]));
+ await c.act(async () => c.saved([boundary]));
  assert.equal(c.w.document.querySelectorAll('[data-testid="transcript-marker"]').length, 1);
  assert.deepEqual(Array.from(c.f.store.getState().messages, m => m.id), ['before']);
- await c.act(async () => c.f.controller.mergeHistory([boundary]));
+ await c.act(async () => c.saved([boundary]));
  assert.equal(c.w.document.querySelectorAll('[data-testid="transcript-marker"]').length, 1);
- await c.act(async () => c.f.controller.mergeHistory([message('after', 'clear', 3000, 'New context message')]));
+ await c.act(async () => c.saved([message('after', 'clear', 3000, 'New context message')]));
  const rows = [...c.w.document.querySelectorAll('[data-entry-id], [data-testid="transcript-marker"]')];
  assert.deepEqual(rows.map(r => r.dataset.entryId ?? r.dataset.testid), ['before', 'transcript-marker', 'after']);
  assert.deepEqual(Array.from(c.f.store.getState().messages, m => m.id), ['before', 'after']);
  const reopened = await fixture(t);
- await reopened.act(async () => reopened.f.controller.mergeHistory([first, boundary, message('after', 'clear', 3000, 'New context message')]));
+ await reopened.act(async () => reopened.saved([first, boundary, message('after', 'clear', 3000, 'New context message')]));
  assert.equal(reopened.w.document.querySelectorAll('[data-testid="transcript-marker"]').length, 1);
  assert.deepEqual(Array.from(reopened.f.store.getState().messages, m => m.id), ['before', 'after']);
 });
@@ -305,11 +307,11 @@ test('pending abandoned-tail receipts defer to completed active metadata without
   message('recent', 'abandoned-fallback', at, 'Abandoned branch reply'),
   { id: 'late-usage', parentId: 'recent', timestamp: at + 1, type: 'model_usage', activeLeafId: 'active-outside-page' },
  ];
- await c.act(async () => c.f.controller.applyTailPage({ entries, sessionModelPending: true, nextBefore: 123 }));
+ await c.act(async () => c.f.controller.takeTail({ entries, sessionModelPending: true, nextBefore: 123 }));
  assert.equal(c.f.store.getState().sessionModel?.thinkingLevel, undefined);
  assert.equal(c.f.store.getState().sessionModel?.effectiveThinkingLevel, undefined);
  assert.equal(c.f.store.getState().sessionModel?.modelFallback, undefined);
- await c.act(async () => c.f.controller.applyTailPage({ entries, sessionModelPending: false, sessionModel: { configuredThinkingLevel: 'auto', thinkingLevel: 'high', thinkingAt: at - 10000, modelFallback: null }, nextBefore: 123 }));
+ await c.act(async () => c.f.controller.takeTail({ entries, sessionModelPending: false, sessionModel: { configuredThinkingLevel: 'auto', thinkingLevel: 'high', thinkingAt: at - 10000, modelFallback: null }, nextBefore: 123 }));
  assert.equal(c.f.store.getState().sessionModel.thinkingLevel, 'auto');
  assert.equal(c.f.store.getState().sessionModel.effectiveThinkingLevel, 'high');
  assert.equal(c.f.store.getState().sessionModel.modelFallback, null);
@@ -335,12 +337,13 @@ test('offline file-only Auto catches up to desktop High and fallback after the o
  assert.equal(c.f.store.getState().sessionModel.thinkingLevel, 'auto');
  assert.equal(c.f.store.getState().sessionModel.modelFallback, null);
  const fallback = { from: 'provider/primary', to: 'provider/recovery', role: 'default', reason: 'Desktop provider failed', entryId: 'desktop-fallback', at };
- await c.act(async () => c.f.store.setState({ connection: 'reconnecting', endOffset: 123 }));
+ await c.act(async () => c.f.store.setState({ connection: 'reconnecting' }));
+ c.f.controller.takeTail({ entries: [message('held', null, at - 10, 'Held')], nextBefore: null, endOffset: 123 });
  c.f.controller.fetchHistory = async (_path, options) => {
   assert.equal(options.after, 123);
   return {
    entries: [
-    { id: 'desktop-high', parentId: null, type: 'thinking_level_change', timestamp: at - 1, configured: 'high', thinkingLevel: 'high' },
+    { id: 'desktop-high', parentId: 'held', type: 'thinking_level_change', timestamp: at - 1, configured: 'high', thinkingLevel: 'high' },
     { id: fallback.entryId, parentId: 'desktop-high', type: 'custom', customType: 'omp-pulse-model-fallback', timestamp: at, data: fallback },
    ], sessionModelPending: false, sessionModel: { configuredThinkingLevel: 'high', thinkingLevel: 'high', thinkingAt: at - 1, modelFallback: fallback }, endOffset: 456
   };
@@ -368,7 +371,7 @@ for (const releaseViaListing of [false, true]) test(`authoritative owner-scan re
  await c.act(async () => c.f.controller.seedQueuedMessages(c.f.controller.generation, c.f.path));
  assert.equal(c.f.store.getState().sessionModelProvenance.thinkingLevel, 'live');
  assert.equal(c.f.store.getState().sessionModelProvenance.modelFallback, 'live');
- await c.act(async () => c.f.store.setState({ connection: 'reconnecting', endOffset: 123 }));
+ await c.act(async () => c.f.store.setState({ connection: 'reconnecting' }));
  const released = { ...owner, revision: 12, bindingEpoch: 3, owner: { kind: 'none' }, confidence: 'inferred', connection: 'connected', capabilities: { read: true } };
  const fallback = { from: 'provider/desktop', to: 'provider/desktop-recovery', role: 'default', entryId: 'desktop-receipt', at };
  if (releaseViaListing) {
@@ -398,10 +401,10 @@ test('native fallback handoff becomes one durable explanation and survives cold 
  await c.click(c.q('marker-detail-toggle'));
  assert.equal(c.q('marker-detail').textContent.includes(fallback.reason), true);
  const durable = { id: 'fallback', parentId: null, type: 'custom', customType: 'omp-pulse-model-fallback', timestamp: at, data: fallback };
- await c.act(async () => c.f.controller.mergeHistory([durable, message('next', 'fallback', at + 1, 'Recovered response')]));
+ await c.act(async () => c.saved([durable, message('next', 'fallback', at + 1, 'Recovered response')]));
  assert.equal(c.w.document.querySelectorAll('[data-testid="transcript-marker"]').length, 1);
  const reopened = await fixture(t);
- await reopened.act(async () => reopened.f.controller.applyTailPage({ entries: [message('later', null, at + 60000, 'A much later message')], sessionModel: { modelFallback: { ...fallback, entryId: 'fallback', at } }, nextBefore: 123 }));
+ await reopened.act(async () => reopened.f.controller.takeTail({ entries: [message('later', null, at + 60000, 'A much later message')], sessionModel: { modelFallback: { ...fallback, entryId: 'fallback', at } }, nextBefore: 123 }));
  assert.equal(reopened.w.document.querySelectorAll('[data-testid="transcript-marker"]').length, 1);
  assert.equal(reopened.f.store.getState().sessionModel.modelFallback.reason, fallback.reason);
 });

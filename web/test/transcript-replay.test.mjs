@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { calm, print, run, schedule, shrink } from "./support/replay/replay.mjs";
 
-/** Schedules that break the chat today, one of each kind, cut to the shortest found. */
-const known = JSON.parse(readFileSync(new URL("./support/replay/known.json", import.meta.url), "utf8"));
+/** Schedules that broke the chat while each source of rows was merged on its own, one of each kind, cut to the shortest found. */
+const schedules = JSON.parse(readFileSync(new URL("./fixtures/replay-schedules.json", import.meta.url), "utf8"));
 
 const promises = {
   order: "rows stay in the order omp wrote them",
@@ -33,22 +33,27 @@ const promises = {
 
 test("a link that loses nothing shows every conversation whole and in order", async () => {
   for (let seed = 1; seed <= 40; seed++) {
-    const found = await run(calm(seed), { survey: true });
-    // A refused reply stays on screen whatever the link; it has its own test below.
-    found.delete("ghost");
-    assert.deepEqual([...found], [], `good link, seed ${seed}`);
+    const broken = await run(calm(seed));
+    assert.equal(broken, null, `good link, seed ${seed}: ${broken?.message}`);
   }
 });
 
-for (const { code, seed, profile, ops } of known)
-  test(`${promises[code] ?? code} (seed ${seed})`, { todo: "breaks today" }, async () => {
+test("a link that delays, drops, repeats and overtakes shows the same conversation", async () => {
+  for (let seed = 1; seed <= 80; seed++) {
+    const broken = await run(schedule(seed));
+    assert.equal(broken, null, `bad link, seed ${seed}: ${broken?.message}`);
+  }
+});
+
+for (const { code, seed, profile, ops } of schedules)
+  test(`${promises[code]} (seed ${seed})`, async () => {
     const broken = await run({ profile, ops });
     assert.equal(broken, null, broken?.message);
   });
 
 // PULSE_REPLAY_SEEDS=20000 searches that many schedules, from PULSE_REPLAY_FROM.
 const seeds = Number(process.env.PULSE_REPLAY_SEEDS ?? 0), from = Number(process.env.PULSE_REPLAY_FROM ?? 1);
-test("any link shows the same conversation", { skip: seeds === 0 && "set PULSE_REPLAY_SEEDS to search" }, async () => {
+test("more links than a normal run has time for", { skip: seeds === 0 && "set PULSE_REPLAY_SEEDS to search" }, async () => {
   for (let seed = from; seed < from + seeds; seed++) {
     const plan = schedule(seed), broken = await run(plan);
     if (broken) assert.fail(`seed ${seed}: ${broken.message}\n${print(await shrink(plan, broken.code))}`);

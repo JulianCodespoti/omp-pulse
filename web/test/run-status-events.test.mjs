@@ -17,6 +17,7 @@ import { useLiveTurn } from ${JSON.stringify(resolve(root, 'web/src/app/chat/Tur
 import { RetryNotice } from ${JSON.stringify(resolve(root, 'web/src/app/parts/TurnNotices.tsx'))};
 import { retryCaption } from ${JSON.stringify(resolve(root, 'web/src/domain/turn-errors.ts'))};
 import { createOmpStore } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
+import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
 import { OmpSessionController } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
 import { getOfflineQueueNamespace } from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-queue.ts'))};
 import { canCancelRetry, parseRetryStart, retryCountdown, retryLabel, humanizeProviderError, parseThinkingLevelChanged } from ${JSON.stringify(resolve(root, 'web/src/domain/run-status.ts'))};
@@ -46,7 +47,7 @@ function LiveTurnProbe({ controller }) {
     h('span', { 'data-testid': 'live-turn-step' }, live.currentStep),
     live.action ? h('button', { type: 'button', 'data-testid': 'live-turn-action', onClick: live.action.onClick }, live.action.label) : null);
 }
-window.fixture = { act, createOmpStore, controller, canCancelRetry, parseRetryStart, retryCountdown, retryLabel, retryCaption, humanizeProviderError, parseThinkingLevelChanged,
+window.fixture = { tellChat, act, createOmpStore, controller, canCancelRetry, parseRetryStart, retryCountdown, retryLabel, retryCaption, humanizeProviderError, parseThinkingLevelChanged,
   buildTimeline, addTimelineMarkers, clearTimelineMarkers, names: { model: shortModel, thinking: thinkingLabel },
   mount(store, ctl) {
     const r = createRoot(document.getElementById('root'));
@@ -384,7 +385,7 @@ test('auto_retry_start folds the failed attempt into the retry row at once', t =
   const { f } = domFixture(t);
   const store = f.createOmpStore();
   store.setState({ sessionPath: '/synthetic/a' });
-  store.getState().mergeMessages([{ id: 'u1', role: 'user', text: 'go', parts: [{ kind: 'text', text: 'go' }] },
+  f.tellChat(store).save([{ id: 'u1', role: 'user', text: 'go', parts: [{ kind: 'text', text: 'go' }] },
     { id: 'a1', role: 'assistant', text: '', parts: [], stopReason: 'error', errorMessage: retryStart.errorMessage }]);
   f.controller(store).event('auto_retry_start', retryStart);
   const failed = store.getState().messages.find(m => m.id === 'a1');

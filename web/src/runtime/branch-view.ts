@@ -22,21 +22,10 @@ export interface BranchEntry {
   readonly activeLeafId?: unknown;
 }
 
-/**
- * Where the chain stands after a page, for the next OLDER page: the ids it
- * must contain (the chain's next link, or none once it reached a root);
- * null while no leaf has been resolved (no tree entry yet), so an older page
- * resolves it; `UNLINKED` once a chain entry carried no `parentId` at all,
- * so nothing older can be proven abandoned and everything is kept.
- */
-export type BranchFrontier = Set<string> | null | typeof UNLINKED;
-export const UNLINKED = "unlinked";
-
 export interface BranchFilterResult<T> {
   /** Entries still on the current branch, in FILE order. */
   readonly kept: T[];
-  readonly frontier: BranchFrontier;
-  /** The leaf THIS call resolved; null when it continued a given frontier or found none. */
+  /** The entry the conversation continues from; null when none of these is a tree entry. */
   readonly leaf: string | null;
   /** Ids of tree entries left off the branch, newest first. */
   readonly dropped: string[];
@@ -52,29 +41,29 @@ function isTreeEntry(entry: BranchEntry): entry is BranchEntry & { id: string } 
 }
 
 /**
- * Drop the entries off the active branch from one page of file-order entries.
+ * Drop the entries off the active branch from an unbroken run of the file.
  *
- * Scans newest to oldest. With a null `frontier` the newest tree entry is the
- * leaf (entries newer than it that are not tree nodes are kept as they are);
- * from then on only the parent chain survives: an entry is kept when its id
- * is in the frontier, which then steps to its parent. Pass the frontier a
- * newer page returned so the chain continues across pages. A chain entry
- * with no `parentId` field (pre-tree lines, synthetic fixtures) ends what can
- * be proven: it and everything older is kept.
+ * Scans newest to oldest. The newest tree entry is the leaf (entries newer than
+ * it that are not tree nodes are kept as they are); from then on only the
+ * parent chain survives. A chain entry with no `parentId` field (pre-tree
+ * lines, synthetic fixtures) ends what can be proven: it and everything older
+ * is kept.
+ *
+ * Read the whole held run every time, never one page against what an earlier
+ * page left behind: which turns a move abandoned is only known once the entry
+ * after it exists, so a verdict carried from page to page goes stale.
  *
  * INVARIANT: a goto marker is an ordinary link of the chain and never shown;
  * an off-chain marker belongs to an abandoned branch and restarts nothing.
  * INVARIANT: a parent is always appended before its children, so an entry
  * newer than the chain's next link and not on it is provably off the branch,
- * even when that link lies in a page not loaded yet.
+ * even when that link is older than the run.
  */
-export function filterAbandoned<T extends BranchEntry>(
-  entries: readonly T[],
-  frontier: BranchFrontier,
-  currentLeaf: string | null = null,
-): BranchFilterResult<T> {
-  let chain: BranchFrontier = frontier instanceof Set ? new Set(frontier) : frontier;
+export function filterAbandoned<T extends BranchEntry>(entries: readonly T[]): BranchFilterResult<T> {
   let leaf: string | null = null;
+  /** The entry the chain needs next; null once it reached a root. */
+  let next: string | null = null;
+  let unlinked = false;
   let present: Set<string> | null = null;
   const kept: T[] = [];
   const dropped: string[] = [];
@@ -82,12 +71,12 @@ export function filterAbandoned<T extends BranchEntry>(
   // the same node, not an abandoned one (the transcript dedupes it).
   const linked = new Set<string>();
   for (let i = entries.length - 1; i >= 0; i--) {
-    const entry = entries[i];
-    if (!isTreeEntry(entry) || chain === UNLINKED) {
+    const entry = entries[i]!;
+    if (!isTreeEntry(entry) || unlinked) {
       kept.push(entry);
       continue;
     }
-    if (chain === null) {
+    if (leaf === null) {
       const marker = entry.activeLeafId;
       const usage = entry.type === "model_usage";
       if (usage || marker === null || typeof marker === "string") {
@@ -100,78 +89,47 @@ export function filterAbandoned<T extends BranchEntry>(
         } else if (typeof marker === "string") {
           present ??= new Set(entries.flatMap((e) => (isTreeEntry(e) ? [e.id] : [])));
           if (present.has(marker)) target = marker;
-        } else if (marker !== null && usageHangsOffLeaf(entries, i, entry.parentId, currentLeaf)) {
+        } else if (marker !== null && usageHangsOffLeaf(entries, i, entry.parentId)) {
           target = entry.id;
         }
         if (target !== entry.id) {
-          if (target !== null) {
-            leaf = target;
-            chain = new Set([target]);
-          }
+          if (target !== null) leaf = next = target;
           if (usage) kept.push(entry);
           else dropped.push(entry.id);
           continue;
         }
       }
-      leaf = entry.id;
-      chain = new Set([entry.id]);
+      leaf = next = entry.id;
     }
-    if (!chain.has(entry.id)) {
+    if (next !== entry.id) {
       if (linked.has(entry.id)) kept.push(entry);
       else dropped.push(entry.id);
       continue;
     }
-    chain.delete(entry.id);
     linked.add(entry.id);
-    if (entry.parentId === undefined) {
-      chain = UNLINKED;
-    } else if (typeof entry.parentId === "string" && entry.parentId) {
-      chain.add(entry.parentId);
-    }
+    unlinked = entry.parentId === undefined;
+    next = typeof entry.parentId === "string" && entry.parentId ? entry.parentId : null;
     if (entry.type !== "custom" || entry.customType !== GOTO_CUSTOM_TYPE) kept.push(entry);
   }
   kept.reverse();
-  return { kept, frontier: chain, leaf, dropped };
+  return { kept, leaf, dropped };
 }
 
 /**
  * Whether the unmarked usage at `index` hangs off the leaf it was appended
  * under: the newest older tree entry that was itself the leaf (usage that
- * kept the leaf elsewhere is skipped), or `currentLeaf` past the page start.
+ * kept the leaf elsewhere is skipped).
  */
-function usageHangsOffLeaf(entries: readonly BranchEntry[], index: number, parentId: unknown, currentLeaf: string | null): boolean {
+function usageHangsOffLeaf(entries: readonly BranchEntry[], index: number, parentId: unknown): boolean {
   if (typeof parentId !== "string" || parentId === "") return false;
   for (let j = index - 1; j >= 0; j--) {
-    const older = entries[j];
+    const older = entries[j]!;
     if (!isTreeEntry(older)) continue;
     const marker = older.activeLeafId;
     if (typeof marker === "string") return marker === parentId;
     if (marker === null) continue;
-    if (older.type === "model_usage" && !usageHangsOffLeaf(entries, j, older.parentId, currentLeaf)) {
-      continue;
-    }
+    if (older.type === "model_usage" && !usageHangsOffLeaf(entries, j, older.parentId)) continue;
     return older.id === parentId;
   }
-  return parentId === currentLeaf;
-}
-
-/**
- * Whether newly arrived entries prove the transcript on screen is on an
- * abandoned branch, so it must be re-seeded from the tail rather than merged.
- *
- * `previousLeaf` is the leaf the transcript was built to (null when unknown);
- * `onScreen` holds the ids it shows. A batch continues the transcript when
- * its chain runs through `previousLeaf` or hangs off it; anything else is a
- * tree move (TUI `/tree`, Esc Esc, phone "Go here") made since.
- */
-export function branchMoved(
-  result: BranchFilterResult<BranchEntry>,
-  previousLeaf: string | null,
-  onScreen: ReadonlySet<string>,
-): boolean {
-  if (result.dropped.some((id) => onScreen.has(id))) return true;
-  if (previousLeaf === null || result.leaf === null || result.leaf === previousLeaf) return false;
-  if (result.dropped.includes(previousLeaf)) return true;
-  if (result.kept.some((entry) => entry.id === previousLeaf)) return false;
-  return result.frontier instanceof Set ? !result.frontier.has(previousLeaf) : false;
+  return false;
 }

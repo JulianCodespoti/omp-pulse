@@ -43,6 +43,13 @@ function readForward(omp, after) {
   return { entries: taken.map((line) => line.entry), endOffset };
 }
 
+/** `resolve_offset`: a cursor that names its line is good for as long as the file has that line. */
+function resolve(omp, offset, id, edge) {
+  if (id === null) return offset;
+  const line = omp.lines.find((other) => other.entry.id === id);
+  return line ? line[edge] : null;
+}
+
 /** How far the file reaches for a reader now, and where its last complete line ends. */
 function fileView(omp) {
   if (!omp.torn) return { extent: omp.size, newline: omp.size };
@@ -64,7 +71,12 @@ class Viewer {
   #stalled = false;
   #chains = [];
 
-  constructor(cap, cut, limit) {
+  /** Something was thrown away, and nothing may say it again for a while: `take_owed_live`. */
+  #owesLive = false;
+  #live;
+
+  constructor(cap, cut, limit, live) {
+    this.#live = live;
     this.cap = cap;
     this.cut = cut;
     this.limit = limit;
@@ -73,7 +85,7 @@ class Viewer {
     return !this.#stalled && this.#queue.length < this.cap && this.#bytes < QUEUE_BYTES;
   }
   get waiting() {
-    return this.direct.length + this.#queue.length + (this.greeted ? 0 : 1);
+    return this.direct.length + this.#queue.length + (this.greeted ? 0 : 1) + (this.#owesLive && this.#live() ? 1 : 0);
   }
   push(frame) {
     const at = frame.key === null ? -1 : this.#queue.findIndex((entry) => entry.frame.key === frame.key);
@@ -90,6 +102,7 @@ class Viewer {
       if (drop < 0) return this.resync("queue overflow");
       this.#bytes -= this.#queue[drop].frame.text.length;
       this.#queue.splice(drop, 1);
+      this.#owesLive = true;
     }
   }
   /** Everything pending is gone; one order to refetch is left in its place. */
@@ -98,6 +111,7 @@ class Viewer {
     this.#queue = [{ frame, collapsed: false }];
     this.#bytes = frame.text.length;
     this.#stalled = true;
+    this.#owesLive = true;
   }
   /** The skipped-tail recovery keeps what was queued and adds its order behind it. */
   requestResync(reason) {
@@ -115,7 +129,12 @@ class Viewer {
   take() {
     if (this.direct.length > 0) return this.direct.shift();
     const entry = this.#queue.shift();
-    if (!entry) return null;
+    if (!entry) {
+      const live = this.#owesLive ? this.#live() : null;
+      this.#owesLive = false;
+      if (live) this.#chains = [];
+      return live;
+    }
     const { frame, collapsed } = entry;
     this.#bytes -= frame.text.length;
     this.#stalled = false;
@@ -269,6 +288,10 @@ export class SimDaemon {
     if (JSON.stringify([this.#turn, this.#activity]) !== before) this.#revision += 1;
   }
   /** src/server/ws/checkpoint.rs: what a chat opened in the middle of a turn is given. */
+  /** Whether the daemon itself has heard of a reply: what it lost to `lag`, no phone can show until omp says more. */
+  knows(message) {
+    return this.#cut?.message?.timestamp === message.timestamp;
+  }
   #record(event) {
     if (this.#turn !== "running" || event.type === "agent_start") {
       this.#cut = null;
@@ -331,8 +354,9 @@ export class SimDaemon {
     const tail = this.#tail, omp = this.#omp;
     if (!tail) return;
     const { extent, newline } = fileView(omp);
-    if (extent < tail.offset) {
-      Object.assign(tail, { offset: extent, size: extent, version: omp.version });
+    // Lines moved: the end of another one stands before the offset, or nothing does.
+    if (extent < tail.offset || tail.mark !== this.#mark(tail.offset)) {
+      Object.assign(tail, { offset: newline, size: extent, version: omp.version, mark: this.#mark(newline) });
       return this.#broadcast(this.#plain({ type: "poll" }));
     }
     if (extent === tail.size && omp.version === tail.version) return;
@@ -341,7 +365,8 @@ export class SimDaemon {
     if (rewritten) return this.#broadcast(this.#plain({ type: "poll" }));
     for (; ;) {
       if (!this.#hasAudience()) {
-        tail.offset = extent;
+        tail.offset = newline;
+        tail.mark = this.#mark(newline);
         for (const viewer of this.viewers.values()) {
           if (viewer.visible) viewer.requestResync("hidden");
           else viewer.owed = true;
@@ -350,12 +375,18 @@ export class SimDaemon {
       }
       const from = tail.offset, { entries, endOffset } = readForward(omp, from);
       tail.offset = endOffset;
+      tail.mark = this.#mark(endOffset);
       if (entries.length === 0) break;
       this.#lastEntries = { type: "entries", from, to: endOffset, entries };
       this.#broadcast(this.#plain(this.#lastEntries));
     }
     if (omp.torn && tail.offset === newline)
       this.#broadcast(this.#plain({ type: "partial", text: omp.lines.at(-1).text.slice(0, extent - newline), offset: newline }, `partial:${newline}`));
+  }
+  /** The last bytes before an offset, which is where a line ended when it was reached. */
+  #mark(offset) {
+    const line = this.#omp.lines.findLast((other) => other.end <= offset);
+    return line ? `${offset - line.end}:${line.text.slice(-63)}` : "";
   }
   #hasAudience() {
     const looking = [...this.viewers.values()].filter((viewer) => viewer.visible);
@@ -372,11 +403,12 @@ export class SimDaemon {
 
   attach(socket) {
     const cut = this.#cut;
-    const viewer = new Viewer(this.#cap, cut, Number(socket.url.searchParams.get("limit") ?? 50));
+    const viewer = new Viewer(this.#cap, cut, Number(socket.url.searchParams.get("limit") ?? 50),
+      () => this.#cut && JSON.stringify({ type: "live", live: { sequence: this.#cut.sequence, daemonInstanceId: "daemon", bindingEpoch: 1, message: this.#cut.message, tools: this.#cut.tools } }));
     this.viewers.set(socket, viewer);
     if (!this.#tail) {
       const { extent, newline } = fileView(this.#omp);
-      this.#tail = { offset: newline, size: extent, version: this.#omp.version };
+      this.#tail = { offset: newline, size: extent, version: this.#omp.version, mark: this.#mark(newline) };
     }
     this.#audience();
     return viewer;
@@ -445,18 +477,22 @@ export class SimDaemon {
     return {};
   }
   #receipt(commandId) {
-    return {
+    const progress = this.#omp.progress(commandId);
+    // The phone asks after a prompt whose answer it lost. "Never heard of it" is what makes it send again.
+    return progress && {
       ok: true,
-      receipt: { commandId, sessionPath: this.#path, state: "accepted", createdAt: clock.now, updatedAt: clock.now },
+      receipt: { commandId, sessionPath: this.#path, ...progress, updatedAt: clock.now },
       receiptBinding: { version: 1, requestedSessionPath: this.#path, canonicalSessionPath: this.#path },
     };
   }
   #history(query) {
-    const page = query.has("after")
-      ? readForward(this.#omp, Number(query.get("after")))
-      : readBackward(this.#omp, query.has("before") ? Number(query.get("before")) : null, Math.min(200, Number(query.get("limit") ?? 50)));
+    const id = query.get("id"), limit = Math.min(200, Number(query.get("limit") ?? 50));
+    const cursor = ["after", "before"].find((name) => query.has(name));
+    const at = cursor ? resolve(this.#omp, Number(query.get(cursor)), id, cursor === "after" ? "end" : "start") : null;
+    const page = cursor && at === null ? { entries: [], endOffset: 0, lost: true }
+      : cursor === "after" ? { ...readForward(this.#omp, at), from: at } : readBackward(this.#omp, at, limit);
     return {
-      ...page, ...(query.has("after") ? { more: page.entries.length >= FORWARD_LIMIT } : {}),
+      ...page, ...(cursor === "after" ? { more: page.entries.length >= FORWARD_LIMIT } : {}),
       sessionModelPending: false, sessionModel: {}, ...this.#turnFields(),
     };
   }
