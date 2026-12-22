@@ -51,6 +51,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Alerts reach iPhones. Apple refused every one of them because of the contact address Pulse gave. When a push service turns an alert away, the daemon's log now says why.
 - On Android, the ongoing notification of a running turn goes away when the turn ends. It used to stay for up to 15 minutes.
 - A browser alert waits up to a day for a phone that is off or out of reach, and you get the latest one for each chat when it is back. Alerts used to expire after a minute.
+- When an agent stops and something it started is still running in the background, such as a dev server, your phone is told after two minutes. It used to be told nothing.
+- In a browser, a finished reply is heard even while the notification of an earlier one from the same chat is still up.
 
 ## [0.4.1] - 2026-12-16
 

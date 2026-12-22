@@ -36,6 +36,18 @@ impl Bench {
         self
     }
 
+    /// Let `secs` go by, waking the policy whenever it asked for it.
+    fn pass(&mut self, secs: u64) -> Vec<String> {
+        let until = self.now + Duration::from_secs(secs);
+        let mut effects = Vec::new();
+        while let Some(at) = self.policy.next_deadline().filter(|at| *at <= until) {
+            self.now = at;
+            effects.extend(self.policy.due(at));
+        }
+        self.now = until;
+        told(effects)
+    }
+
     fn on(&mut self, event: Event) -> Vec<String> {
         self.on_chat(CHAT, event)
     }
@@ -158,10 +170,110 @@ fn a_burst_of_questions_is_one_alert_per_chat() {
 #[test]
 fn nothing_outlives_the_owner_it_is_about() {
     let mut bench = Bench::new();
+    let left = Event::Left(Reason::SessionClosed);
     bench.on(replied("Half an answer"));
-    bench.policy.owner_gone(CHAT, &child(2));
+    bench.owner = child(2);
+    bench.on(left.clone());
+    bench.owner = child(1);
     assert_eq!(bench.on(ended("one")), ["Half an answer"]);
     bench.on(replied("Half an answer"));
-    bench.policy.owner_gone(CHAT, &child(1));
+    bench.on(left);
     assert_eq!(bench.on(ended("two")), ["agent finished"]);
+}
+
+const WAITS: Event = Event::Waiting { resumed: false };
+const STILL_WAITS: Event = Event::Waiting { resumed: true };
+const NOTHING: [&str; 0] = [];
+
+/// Whatever settles a stop first is the only word on it.
+#[test]
+fn a_background_wait_ends_in_one_alert_or_one_reason() {
+    let mut bench = Bench::new();
+    bench.on(WAITS);
+    assert_eq!(bench.pass(119), NOTHING);
+    assert_eq!(bench.pass(1), [STILL_RUNNING]);
+    assert_eq!(bench.on(ended("one")), ["agent finished"]);
+
+    for (event, outcome) in [
+        (Event::Started, vec!["(Resumed)"]),
+        (ended("two"), vec!["(TurnEnded)", "agent finished"]),
+        (Event::Left(Reason::LinkLost), vec!["(LinkLost)"]),
+        (Event::Left(Reason::SessionClosed), vec!["(SessionClosed)"]),
+    ] {
+        bench.on(WAITS);
+        bench.pass(119);
+        assert_eq!(bench.on(event), outcome);
+        assert_eq!(bench.pass(3600), NOTHING);
+    }
+
+    bench.on(WAITS);
+    bench.owner = child(2);
+    assert_eq!(bench.on(Event::Replied(None)), ["(SessionClosed)"]);
+
+    // The question is what the user has to know, and he knows.
+    bench.on(WAITS);
+    bench.on(asked("Which port?"));
+    assert_eq!(bench.pass(120), ["(QuestionOpen)"]);
+}
+
+/// The marker of a run cut short lasts until the turn ends, however long the
+/// work it left behind goes on.
+#[test]
+fn a_run_cut_short_stays_silent_past_its_background_work() {
+    for (cut, reason) in [
+        (aborted("stopped"), "(Aborted)"),
+        (Event::Failed, "(Failed)"),
+    ] {
+        let mut bench = Bench::new();
+        bench.on(replied("Half an answer"));
+        bench.on(cut);
+        assert_eq!(bench.on(WAITS), [reason]);
+        assert_eq!(bench.pass(3600), NOTHING);
+        // omp has answered the prompt by now and no longer names it.
+        let end = Event::Ended {
+            command: None,
+            aborted: false,
+        };
+        assert_eq!(bench.on(end), [reason]);
+    }
+}
+
+/// A desktop omp repeats where it stands when it reconnects.
+#[test]
+fn a_reconnected_wait_keeps_its_timer_and_starts_none() {
+    let mut bench = Bench::new();
+    bench.on(WAITS);
+    bench.pass(100);
+    assert_eq!(bench.on(STILL_WAITS), NOTHING);
+    assert_eq!(bench.pass(20), [STILL_RUNNING]);
+    assert_eq!(bench.on(STILL_WAITS), NOTHING);
+    assert_eq!(bench.pass(3600), NOTHING);
+    bench.on(ended("one"));
+
+    // First heard of this way, it is old news.
+    assert_eq!(bench.on(STILL_WAITS), NOTHING);
+    assert_eq!(bench.pass(3600), NOTHING);
+    assert_eq!(bench.on(ended("two")), ["agent finished"]);
+}
+
+/// The end of a turn that ended while the connection was down never arrives.
+#[test]
+fn an_owner_with_nothing_left_to_do_has_finished_what_it_waited_for() {
+    let mut bench = Bench::new();
+    assert_eq!(bench.on(Event::Settled), NOTHING);
+    bench.on(replied("Built."));
+    bench.on(ended("one"));
+    assert_eq!(bench.on(Event::Settled), NOTHING);
+
+    for wait in [WAITS, STILL_WAITS] {
+        bench.on(Event::Started);
+        bench.on(replied("Building."));
+        bench.on(wait);
+        assert_eq!(bench.on(Event::Settled).last().unwrap(), "Building.");
+        assert_eq!(bench.on(Event::Settled), NOTHING);
+        // Should its end turn up after all, it has been told.
+        assert_eq!(bench.on(ended("two")), ["(Repeated)"]);
+    }
+    bench.on(Event::Started);
+    assert_eq!(bench.on(ended("three")), ["agent finished"]);
 }

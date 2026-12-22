@@ -276,7 +276,7 @@ pub struct Push {
     /// the SSE streams only announce what it holds. See [`inbox`].
     inbox: Arc<Inbox>,
     /// What every chat's owner has reported, as far as alerts care.
-    policy: Mutex<policy::Policy>,
+    alerts: Mutex<alerts::Alerts>,
 }
 
 impl Push {
@@ -502,7 +502,7 @@ impl Push {
             agent: provider_agent(),
             turns: Mutex::default(),
             inbox,
-            policy: Mutex::default(),
+            alerts: Mutex::default(),
         });
         if migrated {
             let guard = push
@@ -947,7 +947,7 @@ impl Push {
             agent: provider_agent(),
             turns: Mutex::default(),
             inbox: Inbox::open(dir.join(INBOX_FILE)),
-            policy: Mutex::default(),
+            alerts: Mutex::default(),
         })
     }
 }

@@ -5,6 +5,8 @@
 //! channels; exactly ONE router task consumes both, serializes each event to
 //! a frame string once, and fans it out via the [`WsHub`] — O(1) per client.
 
+#[cfg(test)]
+mod alert_tests;
 mod native_publish;
 mod plugin;
 

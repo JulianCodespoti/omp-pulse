@@ -58,6 +58,18 @@ has a line for each outcome (`alert`, or `no alert` with its `reason`) and
 `/api/status` counts them (`alert_sent`, `alert_silent_*`), because "it never told me"
 could not be answered from a log that knew only what had been sent.
 
+- **The end of a turn** is always told, whether or not the app is open, unless the
+  user stopped the turn or it failed.
+- **A stop with background work still running** is told once it has lasted two
+  minutes, as one `agent_end` that begins "Background work is still running." omp
+  marks it with `awaitingAsyncWork` on an `agent_end` that is not terminal. A dev
+  server never ends, so neither did the turn that started it, and the phone was told
+  nothing at all. The end of the turn is still told, whenever it comes. A desktop omp
+  repeats the pause when it reconnects: that keeps a timer that is running and starts
+  none, so a restarted daemon does not buzz once per dev server. If the end itself was
+  lost with the connection, an owner that says it has nothing left to do
+  (`session_settled`, or an idle reconnect) counts as the end.
+
 ## Catch-up is not a new alert
 
 Each daemon owns its bounded notification inbox. The laptop and Pi do not exchange

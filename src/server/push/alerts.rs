@@ -2,10 +2,11 @@
 //! decides.
 
 use std::path::Path;
-use std::sync::{Arc, MutexGuard};
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::Value;
+use tokio::task::AbortHandle;
 use tokio::time::Instant;
 use tracing::info;
 
@@ -33,23 +34,56 @@ const COMPUTER_IN_USE: Duration = Duration::from_secs(60);
 /// phone is asked too.
 const COMPUTER_ANSWER_GRACE: Duration = Duration::from_secs(30);
 
+/// The policy, and the one timer that wakes it.
+#[derive(Default)]
+pub(super) struct Alerts {
+    policy: Policy,
+    timer: Option<(Instant, AbortHandle)>,
+}
+
 impl Push {
     /// The router accepted `event` from the owner of `session`.
     pub fn observe(self: &Arc<Self>, session: &str, owner: &SourceIdentity, event: &Value) {
-        let Some(event) = reading(event) else { return };
-        let effects = self.policy().observe(Instant::now(), session, owner, event);
+        if let Some(event) = reading(event) {
+            self.decide(|policy, now| policy.observe(now, session, owner, event));
+        }
+    }
+
+    /// `owner` no longer runs `session`.
+    pub fn owner_gone(self: &Arc<Self>, session: &str, owner: &SourceIdentity) {
+        let left = Event::Left(Reason::SessionClosed);
+        self.decide(|policy, now| policy.observe(now, session, owner, left));
+    }
+
+    /// Take one step of the policy, set its next alarm and carry out what it
+    /// decided.
+    fn decide(self: &Arc<Self>, step: impl FnOnce(&mut Policy, Instant) -> Vec<Effect>) {
+        let effects = {
+            let mut alerts = self.alerts.lock().unwrap_or_else(|p| p.into_inner());
+            let effects = step(&mut alerts.policy, Instant::now());
+            let next = alerts.policy.next_deadline();
+            if alerts.timer.as_ref().map(|(at, _)| *at) != next {
+                if let Some((_, timer)) = alerts.timer.take() {
+                    timer.abort();
+                }
+                alerts.timer = next.map(|at| (at, self.wake_at(at)));
+            }
+            effects
+        };
         for effect in effects {
             self.carry_out(effect);
         }
     }
 
-    /// `owner` no longer runs `session`.
-    pub fn owner_gone(&self, session: &str, owner: &SourceIdentity) {
-        self.policy().owner_gone(session, owner);
-    }
-
-    fn policy(&self) -> MutexGuard<'_, Policy> {
-        self.policy.lock().unwrap_or_else(|p| p.into_inner())
+    fn wake_at(self: &Arc<Self>, at: Instant) -> AbortHandle {
+        let push = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(at).await;
+            if let Some(push) = push.upgrade() {
+                push.decide(|policy, now| policy.due(now.max(at)));
+            }
+        })
+        .abort_handle()
     }
 
     fn carry_out(self: &Arc<Self>, effect: Effect) {
@@ -91,6 +125,11 @@ fn silent(ticket: Ticket, session: &str, reason: Reason) {
     crate::metrics::inc(match reason {
         Reason::Aborted => "alert_silent_aborted",
         Reason::Failed => "alert_silent_failed",
+        Reason::Resumed => "alert_silent_resumed",
+        Reason::TurnEnded => "alert_silent_turn_ended",
+        Reason::QuestionOpen => "alert_silent_question_open",
+        Reason::LinkLost => "alert_silent_link_lost",
+        Reason::SessionClosed => "alert_silent_session_closed",
         Reason::Repeated => "alert_silent_repeated",
         Reason::AtComputer => "alert_silent_at_computer",
         Reason::Answered => "alert_silent_answered",
@@ -106,13 +145,23 @@ fn reading(event: &Value) -> Option<Event> {
     let command = || text("commandId").map(str::to_owned);
     match text("type")? {
         "agent_start" => Some(Event::Started),
-        // A turn is many requests, and the pauses between them say
-        // `isTerminal: false`: only its end is news.
-        "agent_end" => (flag("isTerminal").unwrap_or(true) && flag("bridgeLost") != Some(true))
-            .then(|| Event::Ended {
-                command: command(),
-                aborted: text("stopReason") == Some("aborted"),
-            }),
+        "agent_end" if flag("bridgeLost") == Some(true) => Some(Event::Left(Reason::LinkLost)),
+        "agent_end" if flag("isTerminal").unwrap_or(true) => Some(Event::Ended {
+            command: command(),
+            aborted: text("stopReason") == Some("aborted"),
+        }),
+        // A turn is many requests, and the pauses between them are no news. In
+        // these two the agent has stopped: it waits for background work, or
+        // its desktop reconnected and says there is nothing left to do.
+        "agent_end" => {
+            let resumed = flag("bridgeResumed") == Some(true);
+            if flag("awaitingAsyncWork") == Some(true) || flag("yielded") == Some(true) {
+                Some(Event::Waiting { resumed })
+            } else {
+                resumed.then_some(Event::Settled)
+            }
+        }
+        "session_settled" => Some(Event::Settled),
         "message_end" => {
             let message = event.get("message")?;
             // Only the agent's messages carry a stop reason. "error" is the

@@ -36,8 +36,10 @@ function worker({ windows = [] } = {}) {
         scope,
         async showNotification(title, options) {
           const n = make(title, options);
-          // Same tag replaces, like the platform.
+          // Same tag replaces, like the platform: without a sound unless the
+          // worker asks for one.
           const index = shade.findIndex((existing) => existing.tag === options.tag);
+          n.heard = options.silent !== true && (index < 0 || options.renotify === true);
           if (index >= 0) shade.splice(index, 1);
           shade.push(n);
           shown.push(n);
@@ -74,7 +76,7 @@ const notify = (n, extra = {}) => ({
 });
 const state = (n, extra = {}) => ({ type: 'notification_state', ...notify(n), read: true, ...extra });
 const visibleElsewhere = [{ visibilityState: 'visible', url: scope + '#s=%2Fb' }];
-const loud = (w) => w.shown.filter((n) => n.silent !== true);
+const loud = (w) => w.shown.filter((n) => n.heard);
 
 test('a new notification alerts once and carries its exact id', async () => {
   const w = worker();
@@ -82,6 +84,16 @@ test('a new notification alerts once and carries its exact id', async () => {
   assert.equal(loud(w).length, 1);
   assert.equal(w.shade[0].data.notificationId, 'd1-1');
   assert.equal(w.shade[0].data.daemonId, 'd1');
+});
+
+test('the next alert of a chat is heard while the last one is still up', async () => {
+  for (const kind of ['agent_end', 'needs_input']) {
+    const w = worker();
+    await w.push(notify(1, { kind, tag: 'chat' }));
+    await w.push(notify(2, { kind, tag: 'chat' }));
+    assert.equal(loud(w).length, 2, kind);
+    assert.equal(w.shade.length, 1, kind);
+  }
 });
 
 test('a legacy payload without ids behaves as before', async () => {
