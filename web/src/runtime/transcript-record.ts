@@ -251,8 +251,11 @@ function takePage(held: TranscriptRecord, { page, alone, clockShift = 0, unconfi
   const heard = page.isNews ? Math.max(held.heard, page.to) : held.heard;
   // Lines the file has just gained can come before its first page. Held as the whole chat, they showed an empty one.
   const joined = alone || (held.lines.length === 0 && held.to === 0 && !page.isNews) ? hold(held, page) : join(held, page);
-  // The file as it is now has none of these lines, or they are far apart: where it ended before says nothing either.
-  if (!joined) return heard === held.heard && (held.adrift || page.isNews) ? held : { ...held, heard, adrift: held.adrift || !page.isNews };
+  if (!joined) {
+    // The newest lines of the file as it is now touch none of these. Where these end says nothing then either.
+    const adrift = held.adrift || !page.isNews && page.after === undefined && page.before === undefined;
+    return heard === held.heard && adrift === held.adrift ? held : { ...held, heard, adrift };
+  }
   const next = settleCalls(settleCopies({
     ...held, lines: joined.lines, from: joined.from, to: joined.to, heard, adrift: held.adrift && !joined.isCurrent,
     behind: held.behind && !alone && joined.to < heard,
@@ -433,7 +436,7 @@ function isSettled({ lines, from }: TranscriptRecord, reply: UiMessage, isOver =
   let later = false;
   for (let i = lines.length - 1; i >= 0; i--) {
     const row = lines[i]!.row ?? lines[i]!.shed;
-    if (isOver && isEmpty && row?.role === "user" && lines[i]!.row?.createdAt && lines[i]!.row!.createdAt!.getTime() > reply.startedAt!) return true;
+    if (isOver && isEmpty && row?.role === "user" && (lines[i]!.row?.createdAt?.getTime() ?? 0) > reply.startedAt!) return true;
     if (row?.role !== "assistant") continue;
     if (sameReply(row, reply)) return true;
     if (!row.startKey || !reply.startKey) continue;
