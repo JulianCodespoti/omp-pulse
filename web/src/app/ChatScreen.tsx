@@ -2383,19 +2383,18 @@ export const ChatScreen = memo(function ChatScreen({
       );
     };
 
-    const rows = timeline.map((item, index) => {
+    const rows: ReactNode[] = [];
+    timeline.forEach((item, index) => {
       const gap = { marginTop: scaledGap(transcriptGap(index > 0 ? timeline[index - 1]! : null, item)) };
       // A turn with many narrated steps keeps its newest and folds the rest behind one line.
-      const foldHere = stepFolds.starts.get(index);
-      const foldLine = foldHere ? (
-        <div key={`fold:${foldHere.key}`} style={gap}>
-          <FoldedSteps fold={foldHere} onToggle={toggleFold} />
-        </div>
-      ) : null;
-      if (stepFolds.hidden.has(index)) return foldLine;
+      const fold = stepFolds.starts.get(index);
+      // Beside the rows, also when they are shown: inside the first of them it was another line once tapped, and the one under
+      // the thumb was gone.
+      if (fold) rows.push(<div key={`fold:${fold.key}`} style={gap}><FoldedSteps fold={fold} onToggle={toggleFold} /></div>);
+      if (stepFolds.hidden.has(index)) return;
       const summaryForTurn = turnSummaries.get(index);
       const footer = summaryForTurn && !(tailLive && index === tailTurnIndex) ? (
-        <div key={`footer:${index}`} style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}>
+        <div key="footer" style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}>
           {renderFooter(summaryForTurn, !(index === tailTurnIndex && tailUnsettled), workedTurns.has(index))}
         </div>
       ) : null;
@@ -2527,7 +2526,7 @@ export const ChatScreen = memo(function ChatScreen({
       // appearing when a turn settles swapped the row between a keyed
       // child and an index-keyed array, remounting the reply that had
       // just finished streaming (reparse, a one-frame height jump).
-      return <Fragment key={item.kind === "message" ? slotOf(item.message) : item.key}>{foldLine}{row}{footer}</Fragment>;
+      rows.push(<Fragment key={item.kind === "message" ? slotOf(item.message) : item.key}>{row}{footer}</Fragment>);
     });
     if (liveProse) {
       // Match the keyed Fragment and row shape above. Separate arrays, even
@@ -2537,7 +2536,6 @@ export const ChatScreen = memo(function ChatScreen({
         : liveProse.model && tailModel !== undefined && liveProse.model !== tailModel ? <TurnModel model={liveProse.model} /> : null;
       rows.push(
         <Fragment key={slot}>
-          {null}
           <div key={slot} className="flex flex-col" style={{ marginTop: scaledGap(tailIsUser ? 16 : 4) }}>
             {head}
             {null}
