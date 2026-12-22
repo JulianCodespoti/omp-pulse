@@ -102,6 +102,12 @@ impl Push {
         });
     }
 
+    /// Whether the user is told if the background work that `session` waits for
+    /// ends with this daemon or its agent.
+    pub fn would_miss_work(&self, session: &str) -> bool {
+        self.alerts().policy.would_miss_work(session)
+    }
+
     /// The chats with a run that is not over, as far as is known here.
     pub fn open_runs(&self) -> Vec<String> {
         self.alerts().policy.open_runs()

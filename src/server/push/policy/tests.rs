@@ -519,7 +519,7 @@ fn a_daemon_that_stops_tells_what_it_was_holding_back() {
         hosted.on(replied("The server is up."));
         hosted.on(WAITS);
         hosted.pass(told_before);
-        let gone = format!("{STOPPED_TOO} The server is up.");
+        let gone = "Pulse stopped, and its background work with it. The server is up.";
         assert_eq!(close(&mut hosted), [gone]);
         assert_eq!(hosted.on(ended("one")), ["(Repeated)"]);
     }

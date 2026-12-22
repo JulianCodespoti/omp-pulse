@@ -17,6 +17,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use super::KIND_AGENT_END;
+use crate::authority::interrupted::{self, Cause, Lost};
 use crate::authority::session_state::{SourceIdentity, SourceKind};
 
 /// Questions asked this soon after an alert about another that is still open
@@ -45,8 +46,6 @@ const SECOND_LOOK: Duration = Duration::from_secs(30);
 /// server never ends, and a chat with one running used to say nothing at all.
 const BACKGROUND_WAIT: Duration = Duration::from_secs(120);
 const STILL_RUNNING: &str = "Background work is still running.";
-/// Said instead when that work goes with the daemon that ran its agent.
-const STOPPED_TOO: &str = "Pulse stopped, and its background work with it.";
 
 /// One stop or one question, until it is settled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -367,6 +366,14 @@ impl Policy {
         self.each(now, |chat, step| chat.close_now(step))
     }
 
+    /// Whether [`Policy::close`] would say that the background work of `session`
+    /// stops. A daemon that is killed cannot, so the next one has to know.
+    pub fn would_miss_work(&self, session: &str) -> bool {
+        self.chats
+            .get(session)
+            .is_some_and(|chat| chat.waits_here() && chat.cut_short(None).is_none())
+    }
+
     /// The chats with a run that is not over, as far as the policy knows.
     pub fn open_runs(&self) -> Vec<String> {
         let open = |chat: &Chat| chat.running || chat.waiting;
@@ -537,20 +544,27 @@ impl Chat {
         self.advance(step);
     }
 
+    /// The agent waits for background work that dies with this daemon, and its
+    /// turn then never ends.
+    fn waits_here(&self) -> bool {
+        self.waiting && self.owner.kind == SourceKind::Child
+    }
+
     /// Settle the last stop without waiting for anything, as nobody will be
     /// there to do it later.
     fn close_now(&mut self, step: &mut Step) {
         let stop = self.stop.take();
-        if self.waiting && self.owner.kind == SourceKind::Child {
-            // The work dies with the daemon, and the turn never ends. The next
-            // daemon knows of neither, so this is news even to someone who has
-            // been told that the work was running.
+        if self.waits_here() {
+            // News even to someone who has been told that the work was running.
             self.waiting = false;
             self.end_told = true;
             let ticket = stop.map_or_else(|| step.ticket(), |stop| stop.ticket);
             match self.cut_short(None) {
                 Some(reason) => step.silent(ticket, reason),
-                None => step.alert(ticket, stopped(self.with_reply(STOPPED_TOO))),
+                None => {
+                    let too = interrupted::notice(Cause::Restart, Lost::Work);
+                    step.alert(ticket, stopped(self.with_reply(too)));
+                }
             }
         } else if let Some(stop) = stop {
             if stop.waits && !self.questions.is_empty() {

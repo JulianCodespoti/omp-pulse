@@ -133,9 +133,10 @@ knew only what had been sent.
   from `xprintidle` (X11) or `ioreg` (macOS). Where there is no telling (Wayland,
   Windows, a headless server, `OMP_PULSE_DESKTOP_PRESENCE=0`) nothing is held back.
 - **A daemon that stops** tells at once what it was holding back, and gives its pushes
-  two seconds to go out. Work in the background of a chat that Pulse hosts dies with
-  it, so that is told even to someone who knows that it was running. A turn that it
-  aborts was not stopped by the user, and is told by the next daemon
+  two seconds to go out. It is gone two seconds after that, whatever still blocks one of
+  its threads. Work in the background of a chat that Pulse hosts dies with it, so that is
+  told even to someone who knows that it was running. A turn that it aborts was not
+  stopped by the user, and is told by the next daemon
   ([Interrupted turns](session-state.md#interrupted-turns)).
 - **A daemon that starts** dismisses the last one's questions. Its agents are gone, and
   a desktop omp asks its open ones again once it links up. Those alert again: the

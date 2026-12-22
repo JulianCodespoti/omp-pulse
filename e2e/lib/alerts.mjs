@@ -78,6 +78,12 @@ export class Daemon {
     await once(this.child, 'exit');
     return Date.now() - asked;
   }
+
+  /** As a power cut does. */
+  async kill() {
+    this.child.kill('SIGKILL');
+    await once(this.child, 'exit');
+  }
 }
 
 /** The notification stream of the Android app, and the shade it keeps. */

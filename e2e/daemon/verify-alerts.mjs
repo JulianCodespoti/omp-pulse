@@ -69,14 +69,18 @@ class Terminal {
 
 const touched = at('touched');
 const touchComputer = (secondsAgo = 0) => writeFile(touched, String(Date.now() - secondsAgo * 1000));
+/** Its display does not answer, and neither does the tool. */
+const hangComputer = () => writeFile(touched, 'hangs');
 
 const daemon = new Daemon();
 const phone = new Phone();
 try {
   await mkdir(at('bin'), { recursive: true });
-  await writeFile(at('bin', 'xprintidle'),
-    `#!${process.execPath}\nconsole.log(Date.now() - Number(require('fs').readFileSync(${JSON.stringify(touched)}, 'utf8')));\n`,
-    { mode: 0o755 });
+  await writeFile(at('bin', 'xprintidle'), `#!${process.execPath}
+const touched = require('fs').readFileSync(${JSON.stringify(touched)}, 'utf8');
+if (touched === 'hangs') setTimeout(() => {}, 30000);
+else console.log(Date.now() - Number(touched));
+`, { mode: 0o755 });
   await daemon.start();
   await phone.connect(daemon);
   const [idle, turn, question, answered] = ['idle', 'turn', 'question', 'answered'].map((name) => new Terminal(name));
@@ -139,6 +143,14 @@ try {
   await phone.hears('Still open?', 5000);
   assert.equal(phone.buzzed.length, before + 2, 'an old wait is no news');
   console.log('ok a restarted daemon takes back the old questions and asks the open one again');
+
+  await hangComputer();
+  await idle.connect(daemon);
+  idle.turn('No telling.');
+  await phone.hears('No telling.', 5000);
+  const last = await daemon.stop();
+  assert(last < 8000, `the daemon took ${last} ms to stop`);
+  console.log(`ok a computer that does not answer holds up neither an alert nor the end of the daemon (${last} ms)`);
 } finally {
   stopAll();
 }

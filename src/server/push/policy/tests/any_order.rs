@@ -284,6 +284,9 @@ impl World {
             Op::Tell(can_tell) => self.can_tell = can_tell,
             Op::Slow(millis) => self.slow = Duration::from_millis(millis),
         }
+        // What stopping now would tell, a daemon that is killed leaves unsaid.
+        let work_goes = self.waiting && !self.on_desktop() && self.cut.is_none();
+        assert_eq!(self.policy.would_miss_work(CHAT), work_goes);
     }
 
     /// The daemon stops, and what it runs itself goes with it.
