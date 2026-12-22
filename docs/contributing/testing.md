@@ -98,6 +98,8 @@ Paste its final summary (`N passed, M failed`) into the pull request.
 PULSE_REPLAY_SEEDS=20000 PULSE_REPLAY_FROM=1 node --test test/transcript-replay.test.mjs
 ```
 
+`chat-switching.test.mjs` opens three chats one after another faster than they answer, and asks that the last one shows its own rows within three seconds of a good link. The same two variables choose its seeds.
+
 It stops at the first failure and prints the seed with the shortest schedule that still breaks. Fix the cause, then add that schedule to `web/test/fixtures/replay-schedules.json`.
 
 ## Extension and tooling tests
