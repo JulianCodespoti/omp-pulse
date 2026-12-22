@@ -6,6 +6,7 @@ import { startVisibleInterval } from "./visible-interval";
 import { getLinkState, subscribeLink } from "./link-state";
 import { isPromptDelivery, type PromptDelivery } from "../domain/send-mode";
 import { readExtensionDraftsForPairingRepair } from "./extension-feedback";
+import { turnOutcome } from "./receipt-outcome";
 
 const STORAGE_PREFIX = "omp-pulse-queue-v3:";
 const LEGACY_STORAGE_KEY = "omp-pulse-queue-v2";
@@ -261,6 +262,18 @@ function makeId(): string {
 export const makeCommandId = makeId;
 function isTerminal(state: CommandReceiptState): boolean {
   return state === "forwarded" || state === "completed" || state === "failed";
+}
+const isOld = (record: QueuedPrompt, now: number) => isTerminal(record.state) && now - record.updatedAt > RETAIN_TERMINAL_MS;
+/**
+ * The settled records nobody needs any more. A message that waited as its agent died has its words nowhere else, so it stays
+ * until it is edited or discarded. Which ones the agent did get to the chat knows, not the outbox: of both together it keeps
+ * the newest, as many as it takes.
+ */
+function outlived<T extends QueuedPrompt>(records: readonly T[], now: number): Set<T> {
+  const old = records.filter((record) => isOld(record, now));
+  const cutOff = old.filter((record) => turnOutcome(record) === "interrupted").sort((a, b) => b.updatedAt - a.updatedAt);
+  const kept = new Set(cutOff.slice(0, MAX_QUEUE));
+  return new Set(old.filter((record) => !kept.has(record)));
 }
 function estimateImages(images: readonly QueuedImage[]): number {
   return images.reduce((bytes, image) => bytes + image.data.length, 0);
@@ -768,18 +781,17 @@ async function maintainRecords(
   pruneTerminal = false,
 ): Promise<void> {
   let changed = false;
+  const spent = pruneTerminal ? outlived(expected, Date.now()) : new Set();
   try {
     for (const entry of expected) {
       if (!isCurrent()) break;
-      const now = Date.now();
-      const prune = pruneTerminal && isTerminal(entry.state) && now - entry.updatedAt > RETAIN_TERMINAL_MS;
-      if (!prune && !dispatchExpired(entry, now)) continue;
+      const prune = spent.has(entry);
+      if (!prune && !dispatchExpired(entry, Date.now())) continue;
       const mutation = await mutateCurrentIntent(entry, current => {
         if (current.state !== entry.state || current.updatedAt !== entry.updatedAt ||
           !sameReceiptEvidence(current, entry)) return null;
         const committedAt = Date.now();
-        if (prune) return isTerminal(current.state) && committedAt - current.updatedAt > RETAIN_TERMINAL_MS
-          ? { remove: true } : null;
+        if (prune) return isOld(current, committedAt) ? { remove: true } : null;
         // Expiry is local uncertainty only. Keep receipt absence, invalid-present
         // bindings, errors and payload bytes exactly as they were persisted.
         return dispatchExpired(current, committedAt)
@@ -967,21 +979,16 @@ async function storeCommand(input: EnqueueInput, state: "saved" | "uncertain"): 
   return exclusive(namespace, async () => {
     const records = await readAllRecords(namespace);
     if (state === "saved") assertEditsFinished(records, input.sessionPath);
-    const now = Date.now();
-    const retained = records.filter(
-      (record) =>
-        !(
-          isTerminal(record.state) &&
-          now - record.updatedAt > RETAIN_TERMINAL_MS
-        ),
-    );
+    const now = Date.now(), spent = outlived(records, now);
+    const retained = records.filter((record) => !spent.has(record));
     const images = (input.images ?? []).map((image) => ({
       data: image.data,
       mimeType: image.mimeType,
     }));
     const imageBytes = estimateImages(images);
+    // What is kept beyond its day takes no room from what is still to be sent.
     const currentBytes = retained.reduce(
-      (sum, record) => sum + record.text.length * 2 + record.imageBytes,
+      (sum, record) => isOld(record, now) ? sum : sum + record.text.length * 2 + record.imageBytes,
       0,
     );
     const commandId = input.commandId ?? makeId();

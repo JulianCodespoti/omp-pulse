@@ -245,7 +245,10 @@ omp's queue lives in its process. A message still in it when the agent dies, or 
 that runs the agent is started again, is nowhere on the computer. The bar then shows it as
 Interrupted, with Edit and Discard, once the rows held go past the moment without it. What was
 sent in turns that a tree move left behind, or in rows let go while the reader is far up, is
-remembered for that (`left`). Nobody reports the same of an omp in a terminal that exits.
+remembered for that (`left`). It stays until it is edited or discarded, where other settled
+messages leave the outbox after a day; the outbox keeps the newest 50. A command is not shown so
+while a message nobody else sent was written before the agent died, as that can be the command
+in other words. Nobody reports the same of an omp in a terminal that exits.
 
 Nor does anybody report that a command handed to such an omp has run when it leaves no message
 (`/note`). It waits in the bar as Queued until omp's queue is heard to be without it, for which
