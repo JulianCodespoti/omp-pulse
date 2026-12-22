@@ -317,7 +317,7 @@ class ViewportEngine {
   private touches: AbortController | null = null;
   private drag: Drag | null = null;
   /** What the last finger came down on, anywhere under the root: the button that goes to the end is beside the scroller. */
-  private pressed: EventTarget | null = null;
+  private pressed: Element | null = null;
   private mouseDown = false;
   /** Until then the view may move with nobody touching it: a fling, or a wheel or key the browser smooths. */
   private coastsUntil = 0;
@@ -483,7 +483,7 @@ class ViewportEngine {
     this.pressed = null;
     // A mouse or a key, after a touch that was no tap.
     if ("pointerType" in event.nativeEvent && event.nativeEvent.pointerType !== "touch") return false;
-    if (!(pressed instanceof Element) || !pressed.isConnected || !(event.target instanceof Element)) return false;
+    if (!pressed?.isConnected || !(event.target instanceof Element)) return false;
     const meant = pressed.closest<HTMLElement>(CONTROL);
     if (event.target.closest(CONTROL) === meant) return false;
     event.preventDefault();
@@ -492,8 +492,11 @@ class ViewportEngine {
     return true;
   };
 
-  readonly press = (event: ReactTouchEvent<HTMLElement>): void => {
-    this.pressed = event.touches.length === 1 ? event.target : null;
+  readonly press = ({ touches }: ReactTouchEvent<HTMLElement>): void => {
+    // The page may have changed since it was painted, and the browser goes by what is there now. The finger was aimed at what
+    // was on the screen, and that is back in its place first.
+    this.settle();
+    this.pressed = touches.length === 1 ? document.elementFromPoint(touches[0].clientX, touches[0].clientY) : null;
   };
 
   /**

@@ -623,6 +623,15 @@ test('a tap is for what the finger came down on, whatever has slid under it sinc
   assert.deepEqual(done.splice(0), ['deny', 'deny', 'deny']);
   await tap(f.block('e3.0'), allow);
   assert.deepEqual(done, [], 'a tap on text presses nothing');
+  // The browser had looked at a page that had changed since it was painted, and was not put right yet.
+  const start = new f.w.Event('touchstart', { bubbles: true });
+  start.touches = [{ clientX: 100, clientY: 300 }];
+  f.w.document.elementFromPoint = () => deny;
+  await f.act(async () => {
+    allow.dispatchEvent(start);
+    deny.dispatchEvent(new f.w.MouseEvent('click', { bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(done.splice(0), ['deny'], 'the click was right');
   // The button that goes to the end is beside the scroller. After a drag it did nothing.
   const down = f.w.document.createElement('button');
   down.addEventListener('click', () => done.push('down'));

@@ -131,5 +131,6 @@ export function layOut(w, { view = 600, pixels = 1 } = {}) {
 export function touch(w, target, type, y = 0, x = 100) {
   const event = new w.Event(type, { bubbles: true, cancelable: true });
   event.touches = type === 'touchend' || type === 'touchcancel' ? [] : [{ clientX: x, clientY: y }];
+  w.document.elementFromPoint = () => target;
   target.dispatchEvent(event);
 }
