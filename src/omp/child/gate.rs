@@ -109,6 +109,10 @@ fn effect(command: &str) -> Effect {
     }
 }
 
+pub(super) fn writes(command: &str) -> bool {
+    effect(command) != Effect::Nothing
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Call {
     Waiting,
@@ -180,6 +184,9 @@ pub(super) struct ChildGate {
     /// The token count when a dialog answer failed on its way into the pipe.
     unknown_write: Option<u64>,
     lost_binding: Option<LostBinding>,
+    /// Someone's call that writes went to the file this child is on now. The
+    /// daemon's own extension calls do not count.
+    pub(super) asked_to_write: bool,
     /// Token of the settler's latest state read.
     asked: u64,
     /// Latched before a submitted stop so monitor EOF preserves its meaning.
@@ -199,7 +206,7 @@ impl ChildGate {
             || self
                 .pending
                 .values()
-                .any(|rpc| rpc.call == Call::Abandoned && effect(&rpc.command) != Effect::Nothing)
+                .any(|rpc| rpc.call == Call::Abandoned && writes(&rpc.command))
     }
 
     /// Only omp can say how something ended, and nobody has asked it yet.
@@ -239,7 +246,7 @@ impl ChildGate {
             || self
                 .pending
                 .values()
-                .any(|rpc| rpc.call == Call::Waiting && effect(&rpc.command) != Effect::Nothing)
+                .any(|rpc| rpc.call == Call::Waiting && writes(&rpc.command))
     }
 
     pub(super) fn quiescent(&self) -> bool {
@@ -306,6 +313,12 @@ impl ChildGate {
         }
         if matches!(access, RpcAccess::Ask(..)) {
             self.asked = token;
+        }
+        if matches!(access, RpcAccess::Bound(..))
+            && writes(command)
+            && !id.starts_with(extension::RPC_ID_PREFIX)
+        {
+            self.asked_to_write = true;
         }
         let maintenance_after_commands =
             command == "get_state" && !self.maintenance_commands_pending();

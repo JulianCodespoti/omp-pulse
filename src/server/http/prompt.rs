@@ -6,7 +6,7 @@ use crate::{
     authority::command_ledger::{CommandLedger, ReceiptState},
     metrics,
     omp::{
-        child::{ChildManager, DispatchError},
+        child::{ChildManager, DispatchError, Sent},
         desktop::CallError,
     },
     sessions::index,
@@ -413,7 +413,7 @@ async fn prompt_route(
             )
             .await;
             match result {
-                Ok(source) => {
+                Ok(Sent { session, source }) => {
                     tokio::spawn(title_untitled_session(title_state, session.clone(), text));
                     let receipt = ledger.update(&command_id, ReceiptState::Received, None, None);
                     if receipt.is_ok() {
@@ -512,7 +512,7 @@ pub(super) async fn dispatch_child_prompt(
     images: &[Value],
     delivery: crate::omp::child::PromptDelivery,
 ) -> (
-    Result<crate::authority::session_state::SourceIdentity, DispatchError>,
+    Result<Sent, DispatchError>,
     tokio::sync::broadcast::Receiver<crate::types::ChildEvent>,
 ) {
     let gate = Arc::clone(

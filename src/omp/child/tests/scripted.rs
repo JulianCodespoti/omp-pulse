@@ -1,0 +1,129 @@
+//! A shell script that stands in for the omp binary: it answers one call at a
+//! time, in order, and does with a session file what the test tells it to.
+
+use super::*;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
+
+/// `moves-at-<command>` holds the path of the copy it goes on in when it runs
+/// that command; the copy's content is in `copy`.
+const SCRIPT: &str = r#"#!/bin/sh
+here=${0%/*}
+file=
+while IFS= read -r line; do
+  id=${line#*'"id":"'}; id=${id%%'"'*}
+  type=${line##*'"type":"'}; type=${type%%'"'*}
+  printf '%s %s\n' "$type" "$id" >> "$here/calls"
+  if [ "$type" = switch_session ]; then
+    file=${line#*'"sessionPath":"'}; file=${file%%'"'*}
+  fi
+  if [ -e "$here/moves-at-$type" ]; then
+    file=$(cat "$here/moves-at-$type")
+    [ -e "$here/copy" ] && cp "$here/copy" "$file"
+  fi
+  printf '{"type":"response","id":"%s","success":true,"data":{"sessionFile":"%s"}}\n' "$id" "$file"
+done
+"#;
+
+pub(in crate::omp::child) struct Scripted {
+    pub(in crate::omp::child) manager: Arc<ChildManager>,
+    root: PathBuf,
+}
+
+impl Drop for Scripted {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+impl Scripted {
+    pub(in crate::omp::child) fn new(tag: &str, max_children: usize) -> Self {
+        let root = crate::paths::testenv::scratch(tag);
+        let mut manager = fixture_manager();
+        let config = Arc::make_mut(&mut manager.config);
+        config.max_children = max_children;
+        config.home = root.clone();
+        config.sessions_root = root.join("sessions");
+        config.state_dir = root.join("state");
+        Arc::make_mut(&mut config.paths).state_dir = config.state_dir.clone();
+        config.omp_bin = root.join("omp");
+        std::fs::create_dir_all(root.join("sessions/-proj")).unwrap();
+        std::fs::write(&config.omp_bin, SCRIPT).unwrap();
+        std::fs::set_permissions(&config.omp_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        // One event per call would overrun the fixture's channel.
+        manager.tx = broadcast::channel(256).0;
+        Self {
+            manager: Arc::new(manager),
+            root,
+        }
+    }
+
+    /// Write a session made at `hour`, with one turn per entry id.
+    pub(in crate::omp::child) fn session(
+        &self,
+        hour: u32,
+        id: &str,
+        link: Value,
+        turns: &[&str],
+    ) -> String {
+        let path = self.path(hour, id);
+        std::fs::write(&path, self.content(hour, id, link, turns)).unwrap();
+        path
+    }
+
+    pub(in crate::omp::child) fn path(&self, hour: u32, id: &str) -> String {
+        let name = format!("2026-09-05T{hour:02}-00-00-000Z_{id}.jsonl");
+        let path = self.root.join("sessions/-proj").join(name);
+        path.to_str().unwrap().to_string()
+    }
+
+    pub(in crate::omp::child) fn content(
+        &self,
+        hour: u32,
+        id: &str,
+        link: Value,
+        turns: &[&str],
+    ) -> String {
+        let mut header = json!({"type": "session", "id": id, "cwd": self.root,
+            "timestamp": format!("2026-09-05T{hour:02}:00:00.000Z")});
+        for (key, value) in link.as_object().into_iter().flatten() {
+            header[key] = value.clone();
+        }
+        let mut text = format!("{header}\n");
+        for (at, entry) in turns.iter().enumerate() {
+            let turn = json!({"type": "message", "id": entry,
+                "timestamp": format!("2026-09-05T12:00:{at:02}.000Z"),
+                "message": {"role": "user", "content": [{"type": "text", "text": entry}]}});
+            text.push_str(&format!("{turn}\n"));
+        }
+        text
+    }
+
+    /// The next time omp runs `command` it goes on in `copy` instead.
+    pub(in crate::omp::child) fn moves_at(&self, command: &str, copy: &str, content: &str) {
+        std::fs::write(self.root.join("copy"), content).unwrap();
+        std::fs::write(self.root.join(format!("moves-at-{command}")), copy).unwrap();
+    }
+
+    /// The ids of the calls of one kind that reached any omp.
+    pub(in crate::omp::child) fn calls(&self, command: &str) -> Vec<String> {
+        let calls = std::fs::read_to_string(self.root.join("calls")).unwrap_or_default();
+        calls
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(kind, _)| *kind == command)
+            .map(|(_, id)| id.to_string())
+            .collect()
+    }
+
+    pub(in crate::omp::child) async fn send(
+        &self,
+        session: &str,
+        id: &str,
+    ) -> Result<(), DispatchError> {
+        self.manager
+            .prompt(session, id, "hello", &[], PromptDelivery::Steer)
+            .await
+            .map(drop)
+    }
+}

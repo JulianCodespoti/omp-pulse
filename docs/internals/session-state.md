@@ -198,6 +198,7 @@ next (checked in 18.10.4 to 19.8.9), so the `sessionFile` in that answer is fina
 | omp says | nothing running | a turn or other work running |
 |---|---|---|
 | the expected file | reopen | reopen |
+| a copy of the expected chat | follow it, reopen | follow it, reopen |
 | another file | replace the child | wait for the work, then replace |
 | nothing for 30 s | replace the child | reopen if the file was never in doubt, else wait |
 
@@ -208,6 +209,31 @@ else is unanswered. An error answer to `switch_session` is not a doubt: omp rest
 the session it came from. A plan hand-off that never reports its end becomes a doubt
 after two minutes. Any `get_state` that names a file other than the registry key
 closes the gate the same way.
+
+**A chat omp continues in a copy.** omp never writes a session file that another omp
+holds, or that changed under it. It goes on in a sibling file whose header names the
+old id in `continuationOf` (only in `parentSession` before 18.13.2). 19.4.11 and 19.8.9
+move as they open the file, 18.10.4 and 18.14.1 at the first write, inside the first
+turn. `e2e/omp/verify-continued-copy.mjs` passes on all four.
+
+`follow.rs` keeps every child registered under the file it writes:
+
+- After each `switch_session` the daemon reads `sessionFile` before it sends anything.
+  A copy of the requested chat is registered under its own path. Any other file fails
+  the open.
+- A live child that moves says so with a `session-persistence` notice. The gate closes,
+  the settler asks for the new file, checks its header and moves the child there with
+  its turn, open questions and roster. The receipt watcher follows the same event.
+- A call for the original goes to the newest copy (`jsonl::newest_copy`), by omp's own
+  rule: a copy counts only if it holds the newest turn of the file it was made from.
+  An original that went on keeps its own turns, so the next message there makes a
+  new copy.
+- `ChildEvent::Continued` sends phones on the original along (`session_follow`, reason
+  `continued`). It is emitted only for something a person asked for. Opening a chat, or
+  a move for omp's own bookkeeping, takes nobody anywhere.
+- The list gives the copy `continued` and `parentSession`, and the original
+  `continuedIn`. A copy with no turn of its own is left out unless something runs in
+  it: omp also makes one when it exits.
 
 A replaced child gets SIGTERM, then SIGKILL after 20 s, or after 5 s when its chat is
 being reopened. A new child for a session is not started while an older one that may

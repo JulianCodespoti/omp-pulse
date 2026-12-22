@@ -91,6 +91,8 @@ pub(super) fn row(path: &str, id: &str, title: &str, cwd: &str) -> SessionInfo {
     SessionInfo {
         path: path.to_string(),
         parent_session: None,
+        continued: false,
+        continued_in: None,
         id: id.to_string(),
         title: title.to_string(),
         cwd: cwd.to_string(),

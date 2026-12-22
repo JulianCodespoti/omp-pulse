@@ -515,6 +515,19 @@ pub(super) fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Chi
             }
         }
         "rpc_chunk" => handle_chunk(tx, child, v),
+        // omp has left the file and writes a copy. The settler finds out which
+        // and tells the phone in words, not with two file paths. A boot or a
+        // move reads the file itself before anything is sent.
+        "notice"
+            if v.get("source").and_then(Value::as_str) == Some("session-persistence")
+                && v.get("level").and_then(Value::as_str) == Some("warning") =>
+        {
+            let mut gate = lock_poisoned(&child.gate);
+            if gate.phase == ChildPhase::Active && !child.unrouted_work.load(Ordering::SeqCst) {
+                gate.lose_binding(None);
+                child.gate_changed();
+            }
+        }
         // A control command's completion is not a conversation turn; the
         // receipt and turn tracking below must not see it.
         "prompt_result"

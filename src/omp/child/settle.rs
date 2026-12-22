@@ -148,10 +148,19 @@ async fn settle(
         RpcAccess::Ask(&session, epoch),
     )
     .await;
-    let elsewhere = answer
+    let mut elsewhere = answer
         .as_ref()
         .ok()
         .and_then(|state| other_file(state, &session));
+    // The same conversation in another file: everything goes along.
+    let mut epoch = epoch;
+    if let Some(copy) = elsewhere
+        && follow::is_copy(copy, &session).await
+        && follow::follow_copy(tx, children, child, epoch, copy)
+    {
+        elsewhere = None;
+        epoch += 1;
+    }
     {
         let mut gate = lock_poisoned(&child.gate);
         if !child.alive.load(Ordering::SeqCst)

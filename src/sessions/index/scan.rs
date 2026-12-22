@@ -113,6 +113,7 @@ pub(super) fn scan(children: &ChildManager, cfg: &Config) -> Vec<SessionInfo> {
             young_workers,
         });
     }
+    jsonl::link_copies(&mut out, |path| metadata_at(path, stamp(path)));
     // TOTAL order: most recent real activity first, ties broken by session
     // path ascending, so two consecutive scans with no filesystem change
     // always produce byte-identical payloads (the previous mtime-only sort

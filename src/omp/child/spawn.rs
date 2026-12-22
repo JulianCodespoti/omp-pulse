@@ -232,7 +232,7 @@ fn child_settings_overlay(state_dir: &Path) -> Option<std::path::PathBuf> {
 }
 
 impl ChildManager {
-    pub(super) async fn do_open(&self, session_path: &str) -> Result<(), String> {
+    pub(super) async fn do_open(&self, session_path: &str) -> Result<Ready, String> {
         // The browser owns these even when no current process can be found.
         if crate::sessions::jsonl::parse_header(Path::new(session_path)).is_chrome() {
             return Err("This conversation belongs to the Chrome side panel.".to_string());
@@ -277,9 +277,9 @@ impl ChildManager {
                 self.occupied.load(Ordering::SeqCst),
                 self.config.max_children,
             ) == 0
-            && self.retarget_idle(session_path, &cwd).await
+            && let Some(ready) = self.retarget_idle(session_path, &cwd).await
         {
-            return Ok(());
+            return Ok(ready);
         }
         // The child that was to be switched may have landed here after all.
         self.clear_of_writers(session_path).await?;
@@ -368,20 +368,28 @@ impl ChildManager {
             if sw.get("cancelled").and_then(|c| c.as_bool()) == Some(true) {
                 return Err("switch_session was cancelled".to_string());
             }
-            self.rpc_on(&child, "get_state", Value::Null, GET_STATE_TIMEOUT)
+            let state = self
+                .rpc_on(&child, "get_state", Value::Null, GET_STATE_TIMEOUT)
                 .await?;
-            Ok(())
+            follow::landing(&state, session_path).await
         }
         .await;
         match outcome {
-            Ok(()) => {
+            Ok(session) => {
                 metrics::inc("child_spawn");
                 metrics::observe_ms("child_boot_ms", boot_started.elapsed().as_millis() as u64);
-                if let Err(error) = self.register_child(&child, session_path) {
+                if let Err(error) = self.register_child(&child, &session) {
                     self.kill(&child, "open registration failure", Exit::Unexpected);
                     return Err(error);
                 }
                 touch(&child);
+                if session != session_path {
+                    follow::note_copy(&child, session_path, &session);
+                    crate::authority::owner::release(session_path, child.pid);
+                    let _ = crate::authority::owner::declare(&session, child.pid, "rpc");
+                    metrics::inc("child_opened_copy");
+                    info!("omp continued {session_path} in a copy: {session}");
+                }
                 if let Some(message) = model_notice {
                     let (session, source) = child_bound_stamp(&child);
                     let _ = self.tx.send(ChildEvent::Event {
@@ -392,8 +400,11 @@ impl ChildManager {
                 }
                 // Routing does not refund or reacquire the physical charge.
                 self.trim_to_cap().await;
-                info!("child ready: {session_path}");
-                Ok(())
+                info!("child ready: {session}");
+                Ok(Ready {
+                    child: Arc::clone(&child),
+                    session,
+                })
             }
             Err(e) => {
                 self.kill(&child, "open failure", Exit::Unexpected);
@@ -710,6 +721,7 @@ impl ChildManager {
         };
         let child = Arc::new(Child {
             session: Mutex::new(session.clone()),
+            copied_from: Mutex::new(Vec::new()),
             pid,
             source_id: self.next_source_id.fetch_add(1, Ordering::SeqCst),
             binding_epoch: AtomicU64::new(1),
@@ -892,11 +904,20 @@ mod tests {
                 if existing {
                     manager.open(session).await
                 } else {
-                    manager.new_session(root.to_str().unwrap()).await.map(drop)
+                    manager.new_session(root.to_str().unwrap()).await
                 }
             });
-            assert!(futures_util::poll!(&mut request).is_pending());
-            let child = lock_poisoned(&manager.work_children)[0].upgrade().unwrap();
+            let child = loop {
+                assert!(futures_util::poll!(&mut request).is_pending());
+                let started = lock_poisoned(&manager.work_children)
+                    .iter()
+                    .filter_map(std::sync::Weak::upgrade)
+                    .find(|child| child.alive.load(Ordering::SeqCst));
+                match started {
+                    Some(child) => break child,
+                    None => tokio::time::sleep(Duration::from_millis(5)).await,
+                }
+            };
             if existing {
                 assert_eq!(
                     crate::authority::owner::lookup(session).unwrap().pid,

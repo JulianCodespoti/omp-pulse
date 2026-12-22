@@ -11,6 +11,7 @@ pub mod slim;
 pub mod usage;
 
 pub(crate) mod ask_form;
+mod continuation;
 mod listing;
 mod page;
 mod refile;
@@ -22,6 +23,7 @@ use listing::*;
 use page::*;
 use tail::*;
 
+pub use continuation::{link_copies, newest_copy};
 pub use listing::{
     DIRECTOR_SESSION_DIR, director_session_dir, is_director_session, latest_director_session,
     line_count, list_sessions,
@@ -49,6 +51,8 @@ use std::path::Path;
 pub struct SessionHeader {
     pub id: Option<String>,
     pub parent_session: Option<String>,
+    /// The id of the session this file goes on with (see `continuation`).
+    pub continuation_of: Option<String>,
     pub title: Option<String>,
     pub cwd: Option<String>,
     chrome: bool,
@@ -235,10 +239,9 @@ pub fn parse_header(path: &Path) -> SessionHeader {
             {
                 out.chrome = obj.get("origin").and_then(Value::as_str) == Some("chrome");
                 out.id = Some(i.to_string());
-                out.parent_session = obj
-                    .get("parentSession")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned);
+                let link = |key: &str| obj.get(key).and_then(Value::as_str).map(str::to_owned);
+                out.parent_session = link("parentSession");
+                out.continuation_of = link("continuationOf");
             }
             if out.cwd.is_none()
                 && let Some(c) = obj.get("cwd").and_then(|v| v.as_str())

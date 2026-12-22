@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A chat no longer stops taking messages after one request to omp goes unanswered. Pulse asks omp where it stands, waits for a running turn, and starts a fresh agent if omp stays silent. Messages sent meanwhile wait instead of failing.
+- A message sent to a chat that is open in another omp no longer disappears. omp continues such a chat in a copy; the phone now goes there with the message, and the original shows **Continued in a copy** with a link. Copies that hold nothing new stay out of the list.
 - Stop works even when an earlier request, or an earlier Stop, got no answer.
 - Locking the phone while a request is on its way no longer blocks the next message in that chat.
 - An agent that ignores its shutdown is ended after 20 seconds instead of holding its place in the pool.

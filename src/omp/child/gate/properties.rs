@@ -216,6 +216,10 @@ impl World {
                 if !std::mem::take(&mut self.asking) {
                     return;
                 }
+                // The settler follows omp to a copy of the same conversation.
+                if self.file.chat == self.bound.chat {
+                    self.bound = self.file;
+                }
                 let omp = if self.file == self.bound {
                     Whereabouts::Bound
                 } else {
@@ -323,6 +327,9 @@ impl World {
             // It moves as it writes, so never while a switch is being made.
             Step::OmpMovesToACopy if self.moving.is_none() && self.plan().is_none() => {
                 self.file.copy += 1;
+                if self.gate.phase == ChildPhase::Active {
+                    self.gate.lose_binding(None); // omp's notice
+                }
             }
             Step::OmpMovesToACopy => {}
             Step::PlanBegins => {

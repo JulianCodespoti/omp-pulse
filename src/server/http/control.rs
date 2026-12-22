@@ -338,7 +338,7 @@ async fn child_slash_compaction(
     text: &str,
     kind: ExplicitCompaction,
 ) -> Result<SlashCommandRun, String> {
-    children.open(session).await?;
+    let session = &*children.open(session).await?;
     let mut events = children.subscribe();
     let binding = children
         .source_snapshot(session)
