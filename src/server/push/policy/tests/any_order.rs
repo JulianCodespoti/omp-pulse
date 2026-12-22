@@ -114,7 +114,9 @@ struct World {
     questions: BTreeMap<(i32, usize), QuestionSeen>,
     /// The question in the phone's shade, and until when it covers others.
     shade: Option<(Ticket, Instant)>,
-    /// Since when a question has been open and none in the shade.
+    /// Since when the same questions have been open with none in the shade.
+    /// Each has its own time to be answered on the computer, so one that comes
+    /// or goes starts this anew.
     unseen_since: Option<Instant>,
 }
 
@@ -194,18 +196,24 @@ impl World {
             }
             Op::Ask(n) => {
                 let key = (self.pid(), n);
-                self.questions.entry(key).or_insert(QuestionSeen {
-                    ticket: Ticket(self.policy.tickets + 1),
-                    open: true,
-                    alerts: 0,
-                    silence: None,
-                    withdrawn: false,
+                self.questions.entry(key).or_insert_with(|| {
+                    self.unseen_since = None;
+                    QuestionSeen {
+                        ticket: Ticket(self.policy.tickets + 1),
+                        open: true,
+                        alerts: 0,
+                        silence: None,
+                        withdrawn: false,
+                    }
                 });
                 self.report(asked(&n.to_string()));
             }
             Op::Answer(n) => {
-                if let Some(question) = self.questions.get_mut(&(self.pid(), n)) {
-                    question.open = false;
+                let key = (self.pid(), n);
+                if let Some(question) = self.questions.get_mut(&key) {
+                    if std::mem::replace(&mut question.open, false) {
+                        self.unseen_since = None;
+                    }
                     self.report(closed(&n.to_string()));
                 }
             }
@@ -268,7 +276,10 @@ impl World {
     fn close_all_but(&mut self, open: [bool; QUESTIONS]) -> Vec<String> {
         let mut left = Vec::new();
         for ((_, n), question) in &mut self.questions {
-            question.open &= open[*n];
+            if question.open && !open[*n] {
+                question.open = false;
+                self.unseen_since = None;
+            }
             if question.open {
                 left.push(n.to_string());
             }
@@ -339,7 +350,12 @@ impl World {
     fn check_nothing_is_late(&self) {
         let undisturbed = SECOND_LOOK + 2 * SLOWEST_LOOK;
         if let Some(since) = self.unseen_since {
-            let late = self.now - since > NEXT_QUESTION + undisturbed;
+            let at_computer = if self.on_desktop() {
+                undisturbed
+            } else {
+                Duration::ZERO
+            };
+            let late = self.now - since > NEXT_QUESTION + at_computer;
             assert!(!late, "an open question that nobody raises");
         }
         for stop in self.stops.values().filter(|stop| stop.outcome.is_none()) {
