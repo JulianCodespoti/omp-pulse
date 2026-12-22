@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use omp_pulse::authority::command_ledger::CommandLedger;
-use omp_pulse::authority::session_state::{SourceIdentity, SourceKind, SourceStamp};
+use omp_pulse::authority::session_state::{
+    Confidence, Connection, Seed, SourceIdentity, SourceKind, SourceStamp, Turn,
+};
 use omp_pulse::server::push::{Mode, Subscription};
 use serde_json::{Value, json};
 use tokio::time::sleep;
@@ -26,8 +28,26 @@ struct Daemon {
 
 impl Daemon {
     fn new() -> Self {
-        let root = std::env::temp_dir().join(format!("pulse-alerts-{}", rand::random::<u64>()));
-        std::fs::create_dir_all(root.join("sessions")).unwrap();
+        Self::at_a_computer(|| None)
+    }
+
+    /// `idle` is how long nobody has touched the computer.
+    fn at_a_computer(idle: fn() -> Option<Duration>) -> Self {
+        Self::start(own_folder(), idle)
+    }
+
+    /// The daemon is killed, and another starts with the inbox it has saved.
+    fn killed(self) -> Self {
+        // The tasks of the old one live on in the test, so it is a copy.
+        let root = own_folder();
+        let inbox = "notifications.json";
+        std::fs::copy(self.root.join(inbox), root.join(inbox)).unwrap();
+        let next = Self::start(root, || None);
+        next.state.push.take_over();
+        next
+    }
+
+    fn start(root: PathBuf, idle: fn() -> Option<Duration>) -> Self {
         let cfg: SharedConfig = Arc::new(Config {
             host: "127.0.0.1".into(),
             port: 0,
@@ -59,7 +79,7 @@ impl Daemon {
             saved_images: Default::default(),
         });
         let devices = Arc::new(DeviceRegistry::open(&cfg.state_dir).unwrap());
-        let push = Push::load(cfg.clone(), Arc::clone(&devices), || None).unwrap();
+        let push = Push::load(cfg.clone(), Arc::clone(&devices), idle).unwrap();
         let phone = Phone {
             stream: push.inbox().subscribe(Mode::Inbox, None),
             shade: BTreeMap::new(),
@@ -119,6 +139,30 @@ impl Daemon {
         handle_child_event(event, &state.hub, &self.delta, &state.push, state);
     }
 
+    /// The router falls behind, and part of what was reported never arrives.
+    async fn loses_events(&self) {
+        let (events, router) = broadcast::channel(1);
+        for _ in 0..2 {
+            let _ = events.send(ChildEvent::Stopped {
+                session: String::new(),
+                why: String::new(),
+                source: None,
+            });
+        }
+        drop(events);
+        let state = &self.state;
+        let (_watcher, watch) = broadcast::channel(1);
+        router_task(
+            router,
+            watch,
+            Arc::clone(&state.hub),
+            Arc::clone(&self.delta),
+            Arc::clone(&state.push),
+            Arc::clone(state),
+        )
+        .await;
+    }
+
     /// What buzzed the phone once `secs` have gone by.
     async fn buzzes_after(&mut self, secs: u64) -> Vec<String> {
         sleep(Duration::from_secs(secs)).await;
@@ -166,6 +210,12 @@ impl Phone {
         let bodies = self.shade.values().map(|shown| &shown["body"]);
         bodies.filter_map(Value::as_str).collect()
     }
+}
+
+fn own_folder() -> PathBuf {
+    let root = std::env::temp_dir().join(format!("pulse-alerts-{}", rand::random::<u64>()));
+    std::fs::create_dir_all(root.join("sessions")).unwrap();
+    root
 }
 
 /// Every path the daemon might use, in the test's own folder.
@@ -335,30 +385,78 @@ async fn a_question_leaves_the_phone_with_whoever_asked_it() {
             }),
             "chat" => daemon.send(json!({"type": "session_binding_retired"})),
             // The answer was among what the router missed.
-            _ => {
-                let (events, router) = broadcast::channel(1);
-                for _ in 0..2 {
-                    let _ = events.send(ChildEvent::Stopped {
-                        session: String::new(),
-                        why: String::new(),
-                        source: None,
-                    });
-                }
-                drop(events);
-                let state = &daemon.state;
-                let (_watcher, watch) = broadcast::channel(1);
-                router_task(
-                    router,
-                    watch,
-                    Arc::clone(&state.hub),
-                    Arc::clone(&daemon.delta),
-                    Arc::clone(&state.push),
-                    Arc::clone(state),
-                )
-                .await;
-            }
+            _ => daemon.loses_events().await,
         }
         assert_eq!(daemon.buzzes_after(5).await, NOTHING, "{gone}");
         assert_eq!(daemon.phone.shows(), NOTHING, "{gone}");
     }
+}
+
+/// The end of the turn was among what the router missed, and nobody asked how
+/// the run stood.
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_ended_among_lost_events_is_told() {
+    let mut daemon = Daemon::new();
+    daemon.send(json!({"type": "agent_start"}));
+    daemon.loses_events().await;
+    assert_eq!(daemon.buzzes_after(5).await, NOTHING);
+    // Nothing runs the chat any more.
+    assert_eq!(daemon.buzzes_after(5).await, ["agent finished"]);
+
+    // The end was still to come, and says it better.
+    daemon.send(json!({"type": "agent_start"}));
+    daemon.loses_events().await;
+    daemon.send(reply("Tests pass."));
+    daemon.send(turn_ends());
+    assert_eq!(daemon.buzzes_after(3600).await, ["Tests pass."]);
+}
+
+/// A phone that loads the chat just then is shown how it stands, ahead of the
+/// events that say so. Those were dropped, and the alert with them.
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_ends_as_a_phone_opens_the_chat_is_told() {
+    let mut daemon = Daemon::new();
+    daemon.send(json!({"type": "agent_start"}));
+    daemon.send(reply("Tests pass."));
+    let end = daemon.stamp();
+    let settled = daemon.stamp();
+    let states = &daemon.state.session_states;
+    let shown = Seed {
+        owner: states.current(&daemon.chat).unwrap().owner,
+        turn: Turn::Idle,
+        confidence: Confidence::Confirmed,
+        connection: Connection::Connected,
+        activity: None,
+        active_agents: 0,
+        capabilities: Default::default(),
+        source: Some(settled.identity.clone()),
+        sequence: settled.sequence,
+    };
+    assert_eq!(states.project(&daemon.chat, shown).turn, Turn::Idle);
+    for (event, source) in [
+        (turn_ends(), end),
+        (json!({"type": "session_settled"}), settled),
+    ] {
+        daemon.route(ChildEvent::Event {
+            session: daemon.chat.clone(),
+            event,
+            source: Some(source),
+        });
+    }
+    assert_eq!(daemon.buzzes_after(3600).await, ["Tests pass."]);
+}
+
+/// A finished turn is held back while someone uses the computer. Nobody was
+/// told of it when the daemon was killed within that half minute.
+#[tokio::test(start_paused = true)]
+async fn a_turn_that_was_held_back_is_told_by_the_next_daemon() {
+    let mut daemon = Daemon::at_a_computer(|| Some(Duration::ZERO));
+    daemon.owner = owner(SourceKind::Desktop, 2);
+    daemon.send(reply("Tests pass."));
+    daemon.send(turn_ends());
+    assert_eq!(daemon.buzzes_after(5).await, NOTHING);
+    let mut daemon = daemon.killed();
+    assert_eq!(daemon.buzzes_after(5).await, ["Tests pass."]);
+    let mut daemon = daemon.killed();
+    assert_eq!(daemon.buzzes_after(5).await, NOTHING);
 }

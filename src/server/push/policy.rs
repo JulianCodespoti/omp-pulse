@@ -45,6 +45,8 @@ const SECOND_LOOK: Duration = Duration::from_secs(30);
 /// server never ends, and a chat with one running used to say nothing at all.
 const BACKGROUND_WAIT: Duration = Duration::from_secs(120);
 const STILL_RUNNING: &str = "Background work is still running.";
+/// Said instead when that work goes with the daemon that ran its agent.
+const STOPPED_TOO: &str = "Pulse stopped, and its background work with it.";
 
 /// One stop or one question, until it is settled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -75,6 +77,20 @@ pub enum Reason {
     Answered,
     /// The daemon fell behind, and cannot tell what became of it.
     EventsLost,
+    /// Somebody has read it in the app before the phone was told.
+    Read,
+    /// The daemon stopped and took the agent with it. The next one says so.
+    Interrupted,
+}
+
+/// How a run stands, by the word of its owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Run {
+    On,
+    /// The agent has stopped, and work it left in the background may wake it.
+    Waiting,
+    /// Nothing is left to do, or nobody runs the chat any more.
+    Over,
 }
 
 /// What a notification says.
@@ -109,7 +125,8 @@ pub enum Event {
     /// there is no telling since when.
     Waiting { resumed: bool },
     /// The owner has nothing left to do. It says so after the end of a turn,
-    /// so it is news only when that end got lost on the way.
+    /// so it is news only when that end got lost on the way: the policy still
+    /// takes the agent to be at work, or to be waiting.
     Settled,
     /// The agent is blocked on a question. An owner that reconnects asks its
     /// open ones again.
@@ -157,6 +174,16 @@ enum Cut {
     Aborted { command: Option<String> },
 }
 
+/// The alert for an agent that has stopped.
+fn stopped(body: String) -> Alert {
+    Alert {
+        kind: KIND_AGENT_END,
+        body,
+        req_id: None,
+        quick_actions: None,
+    }
+}
+
 enum Gate {
     /// This moment.
     At(Instant),
@@ -187,6 +214,8 @@ struct Question {
     /// Whoever is at the computer has had the time to answer it there.
     looked: bool,
     told: bool,
+    /// Somebody has read it since, and knows of it.
+    read: bool,
 }
 
 /// The question alert that is on the phone. A phone shows one per chat.
@@ -205,9 +234,11 @@ struct Chat {
     /// Kept until the turn ends or another run starts, however long background
     /// work holds the end back.
     cut: Option<Cut>,
+    /// The agent is at work.
+    running: bool,
     /// The agent stopped with background work running.
     waiting: bool,
-    /// The turn's end was told without its own event, which may still come.
+    /// The turn's end was told without its own events, which may still come.
     end_told: bool,
     /// The last stop, until it is settled.
     stop: Option<Stop>,
@@ -222,6 +253,7 @@ struct Chat {
 struct Step<'a> {
     now: Instant,
     session: &'a str,
+    closing: bool,
     tickets: &'a mut u64,
     effects: &'a mut Vec<Effect>,
 }
@@ -254,6 +286,8 @@ pub struct Policy {
     chats: HashMap<String, Chat>,
     /// Tickets given out so far.
     tickets: u64,
+    /// The daemon is stopping.
+    closing: bool,
 }
 
 impl Policy {
@@ -269,6 +303,7 @@ impl Policy {
         let mut step = Step {
             now,
             session,
+            closing: self.closing,
             tickets: &mut self.tickets,
             effects: &mut effects,
         };
@@ -313,6 +348,42 @@ impl Policy {
         })
     }
 
+    /// The alert of `ticket` did not go out, as somebody had read it by then. A
+    /// question they know of covers no other, and is not raised again.
+    pub fn already_read(&mut self, now: Instant, ticket: Ticket) -> Vec<Effect> {
+        self.each(now, |chat, step| {
+            if let Some(question) = chat.questions.iter_mut().find(|q| q.ticket == ticket) {
+                question.read = true;
+                chat.shown.take_if(|shown| shown.ticket == ticket);
+                chat.advance(step);
+            }
+        })
+    }
+
+    /// The daemon is stopping, and nothing can wait any longer. What a new one
+    /// would not find out is told now.
+    pub fn close(&mut self, now: Instant) -> Vec<Effect> {
+        self.closing = true;
+        self.each(now, |chat, step| chat.close_now(step))
+    }
+
+    /// The chats with a run that is not over, as far as the policy knows.
+    pub fn open_runs(&self) -> Vec<String> {
+        let open = |chat: &Chat| chat.running || chat.waiting;
+        let chats = self.chats.iter().filter(|(_, chat)| open(chat));
+        chats.map(|(session, _)| session.clone()).collect()
+    }
+
+    /// How the runs of these chats stand, when events have been lost and what
+    /// was left of them has been dealt with.
+    pub fn runs_are(&mut self, now: Instant, runs: &HashMap<String, Run>) -> Vec<Effect> {
+        self.each(now, |chat, step| {
+            if let Some(run) = runs.get(step.session) {
+                chat.run_is(step, *run);
+            }
+        })
+    }
+
     /// Some of what the owners reported never arrived. Only the questions in
     /// `open`, by chat, are still being asked.
     pub fn events_lost(
@@ -332,6 +403,7 @@ impl Policy {
             let mut step = Step {
                 now,
                 session,
+                closing: self.closing,
                 tickets: &mut self.tickets,
                 effects: &mut effects,
             };
@@ -349,6 +421,7 @@ impl Chat {
             gone: false,
             reply: None,
             cut: None,
+            running: false,
             waiting: false,
             end_told: false,
             stop: None,
@@ -359,22 +432,13 @@ impl Chat {
     }
 
     fn observe(&mut self, step: &mut Step, event: Event) {
-        // The run went on after all, or another one started.
-        if matches!(
-            event,
-            Event::Started
-                | Event::Replied(_)
-                | Event::Failed
-                | Event::Aborted { .. }
-                | Event::Waiting { .. }
-        ) {
-            self.end_told = false;
-        }
         match event {
             Event::Started => {
                 // A new run supersedes the marker of one that died before its
                 // end.
                 self.cut = None;
+                self.end_told = false;
+                self.running = true;
                 self.waiting = false;
                 self.overtake(step, Reason::Resumed);
             }
@@ -394,14 +458,9 @@ impl Chat {
             }
             Event::Ended { command, aborted } => self.ended(step, command.as_deref(), aborted),
             Event::Waiting { resumed } => self.waits(step, resumed),
-            // The background work is done and the end of the turn was lost on
-            // the way, so nothing else will say so.
-            Event::Settled => {
-                if self.waiting {
-                    self.ended(step, None, false);
-                    self.end_told = true;
-                }
-            }
+            // The end of the turn was lost on the way, so nothing else will say
+            // so. A link that broke as the agent finished used to swallow it.
+            Event::Settled => self.run_is(step, Run::Over),
             Event::Asked { id, alert } => {
                 if !self.closed.contains(&id) && !self.questions.iter().any(|q| q.id == id) {
                     self.questions.push(Question {
@@ -411,6 +470,7 @@ impl Chat {
                         gate: Some(Gate::At(step.now)),
                         looked: false,
                         told: false,
+                        read: false,
                     });
                 }
             }
@@ -434,7 +494,10 @@ impl Chat {
     /// ended is told all the same, as whoever closed the chat may not have
     /// waited for it.
     fn left(&mut self, step: &mut Step, reason: Reason) {
-        self.forget_run(step, reason);
+        self.forget_wait(step, reason);
+        self.forget_words();
+        self.running = false;
+        self.waiting = false;
         self.close(step, reason, |_| true);
         self.closed.clear();
     }
@@ -443,19 +506,82 @@ impl Chat {
         self.gone && self.stop.is_none()
     }
 
-    /// Nothing that rests on having heard everything holds any more.
+    /// Nothing that rests on having heard everything holds any more. How the run
+    /// stands is for its owner to say (`run_is`).
     fn events_lost(&mut self, step: &mut Step, open: &[String]) {
-        self.forget_run(step, Reason::EventsLost);
+        if self.forget_wait(step, Reason::EventsLost) {
+            self.waiting = false;
+            self.running = true;
+        }
+        self.forget_words();
         self.close(step, Reason::EventsLost, |q| !open.contains(&q.id));
         self.advance(step);
     }
 
-    /// Nobody can tell any more how the run goes on.
-    fn forget_run(&mut self, step: &mut Step, reason: Reason) {
-        if self.stop.as_ref().is_some_and(|stop| stop.waits) {
+    /// What the owner says of a run that is not over as far as the policy knows.
+    fn run_is(&mut self, step: &mut Step, run: Run) {
+        if !self.running && !self.waiting {
+            return;
+        }
+        match run {
+            Run::On => {
+                self.running = true;
+                self.waiting = false;
+            }
+            Run::Waiting => self.waits(step, false),
+            Run::Over => {
+                self.ended(step, None, false);
+                self.end_told = true;
+            }
+        }
+        self.advance(step);
+    }
+
+    /// Settle the last stop without waiting for anything, as nobody will be
+    /// there to do it later.
+    fn close_now(&mut self, step: &mut Step) {
+        let stop = self.stop.take();
+        if self.waiting && self.owner.kind == SourceKind::Child {
+            // The work dies with the daemon, and the turn never ends. The next
+            // daemon knows of neither, so this is news even to someone who has
+            // been told that the work was running.
+            self.waiting = false;
+            self.end_told = true;
+            let ticket = stop.map_or_else(|| step.ticket(), |stop| stop.ticket);
+            match self.cut_short(None) {
+                Some(reason) => step.silent(ticket, reason),
+                None => step.alert(ticket, stopped(self.with_reply(STOPPED_TOO))),
+            }
+        } else if let Some(stop) = stop {
+            if stop.waits && !self.questions.is_empty() {
+                step.silent(stop.ticket, Reason::QuestionOpen);
+            } else {
+                step.alert(stop.ticket, stop.alert);
+            }
+        }
+    }
+
+    /// Nobody can tell any more how long the agent has been waiting. Whether it
+    /// was still to be told.
+    fn forget_wait(&mut self, step: &mut Step, reason: Reason) -> bool {
+        let waits = self.stop.as_ref().is_some_and(|stop| stop.waits);
+        if waits {
             self.overtake(step, reason);
         }
-        self.waiting = false;
+        waits
+    }
+
+    /// `say`, and what the agent said last. That stays: the end of the turn,
+    /// whenever it comes, quotes it.
+    fn with_reply(&self, say: &str) -> String {
+        match &self.reply {
+            Some(reply) => format!("{say} {reply}"),
+            None => say.to_string(),
+        }
+    }
+
+    /// The last words heard may not be the last of the run.
+    fn forget_words(&mut self) {
         self.end_told = false;
         self.cut = None;
         self.reply = None;
@@ -484,7 +610,7 @@ impl Chat {
         // one that nobody raises keeps the agent waiting for good.
         if self.shown.is_none()
             && self.questions.iter().all(|q| q.gate.is_none())
-            && let Some(oldest) = self.questions.first_mut()
+            && let Some(oldest) = self.questions.iter_mut().find(|q| !q.read)
         {
             oldest.gate = Some(Gate::At(step.now + NEXT_QUESTION));
             oldest.looked = false;
@@ -494,9 +620,11 @@ impl Chat {
                 continue;
             }
             question.gate = None;
+            // One that has had its turn waits for what is up now to go.
+            let had_its_turn = question.told;
             if self
                 .shown
-                .is_some_and(|shown| step.now < shown.covers_until)
+                .is_some_and(|shown| had_its_turn || step.now < shown.covers_until)
             {
                 continue;
             }
@@ -544,17 +672,15 @@ impl Chat {
     }
 
     fn waits(&mut self, step: &mut Step, resumed: bool) {
+        self.end_told = false;
+        self.running = false;
         // A stop that is only said again keeps the timer it has. One from
         // before this daemon started gets none: after an update every chat
         // with a dev server running would buzz.
         if std::mem::replace(&mut self.waiting, true) || resumed {
             return;
         }
-        // The reply stays: the end of the turn, whenever it comes, quotes it.
-        let body = match &self.reply {
-            Some(reply) => format!("{STILL_RUNNING} {reply}"),
-            None => STILL_RUNNING.to_string(),
-        };
+        let body = self.with_reply(STILL_RUNNING);
         self.overtake(step, Reason::Resumed);
         self.stopped(step, self.cut_short(None), body, Some(BACKGROUND_WAIT));
     }
@@ -564,15 +690,27 @@ impl Chat {
         if let Some(shown) = &mut self.shown {
             shown.covers_until = step.now;
         }
+        self.running = false;
+        self.waiting = false;
         if std::mem::take(&mut self.end_told) {
+            // Nor is what it said part of the next turn.
+            self.reply = None;
+            self.cut = None;
             let ticket = step.ticket();
             step.silent(ticket, Reason::Repeated);
             return;
         }
-        let silence = if aborted {
+        let cut = if aborted {
             Some(Reason::Aborted)
         } else {
             self.cut_short(command)
+        };
+        // A daemon that stops ends the turns of its own agents. The user did not
+        // stop those, and hears of them from the next daemon.
+        let taken_along = step.closing && self.owner.kind == SourceKind::Child;
+        let silence = match cut {
+            Some(Reason::Aborted) if taken_along => Some(Reason::Interrupted),
+            cut => cut,
         };
         // INVARIANT: a terminal turn always notifies, even while the app is
         // foregrounded. Previous versions suppressed this when a client was
@@ -586,7 +724,6 @@ impl Chat {
         // The body falls back only when the turn produced no readable text.
         let body = self.reply.take().unwrap_or_else(|| "agent finished".into());
         self.cut = None;
-        self.waiting = false;
         self.overtake(step, Reason::TurnEnded);
         self.stopped(step, silence, body, None);
     }
@@ -608,16 +745,14 @@ impl Chat {
         self.stop = Some(Stop {
             ticket,
             since: step.now,
-            alert: Alert {
-                kind: KIND_AGENT_END,
-                body,
-                req_id: None,
-                quick_actions: None,
-            },
+            alert: stopped(body),
             waits: wait.is_some(),
             on_computer: self.owner.kind == SourceKind::Desktop,
             gate: Gate::At(step.now + wait.unwrap_or_default()),
         });
+        if step.closing {
+            self.close_now(step);
+        }
     }
 
     /// Why a stop is not told when the user cut the run short or it failed.

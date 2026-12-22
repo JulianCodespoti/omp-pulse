@@ -145,13 +145,23 @@ pub fn last_user_message_ms(path: &Path, window: usize) -> Option<u64> {
         .map(|ms| ms as u64)
 }
 
-/// Whether the transcript leaves the turn that started at `started_ms` open:
+/// How a turn ended, by its transcript.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TurnEnd {
+    /// It did not.
+    Open,
+    Aborted,
+    /// It finished or failed, or there is nothing to go on with.
+    Closed,
+}
+
+/// How the transcript leaves the turn that started at `started_ms`: open when
 /// its newest conversation message (user, assistant or tool result, within
 /// the last `window` entries) is not an assistant message that ended the turn
 /// at or after that start. A turn whose closing reply reached the file did
 /// finish, even if the daemon died before it saw `agent_end`; one cut off
 /// mid-tool, mid-reply or before omp wrote anything did not.
-pub fn turn_left_open(path: &Path, started_ms: u64, window: usize) -> bool {
+pub fn turn_end(path: &Path, started_ms: u64, window: usize) -> TurnEnd {
     let page = read_backward(path, None, window);
     let newest = page.entries.iter().rev().find(|v| {
         v.get("type").and_then(Value::as_str) == Some("message")
@@ -163,16 +173,20 @@ pub fn turn_left_open(path: &Path, started_ms: u64, window: usize) -> bool {
     let Some(newest) = newest else {
         // Nothing readable (missing file, or no message yet): the turn's
         // prompt never landed, so there is nothing to continue.
-        return false;
+        return TurnEnd::Closed;
     };
-    let ended = newest.pointer("/message/role").and_then(Value::as_str) == Some("assistant")
-        && turn_outcome(newest).is_some();
+    let outcome = (newest.pointer("/message/role").and_then(Value::as_str) == Some("assistant"))
+        .then(|| turn_outcome(newest))
+        .flatten();
     // A closing reply from an EARLIER turn does not close this one. One
     // second of slack: the journal's start is the daemon's clock, the entry's
     // is omp's, and both run on this machine.
-    let ended_this_turn =
-        ended && entry_time_ms(newest).is_none_or(|at| at + 1000.0 >= started_ms as f64);
-    !ended_this_turn
+    let of_this_turn = entry_time_ms(newest).is_none_or(|at| at + 1000.0 >= started_ms as f64);
+    match outcome.as_deref().filter(|_| of_this_turn) {
+        None => TurnEnd::Open,
+        Some("interrupted") => TurnEnd::Aborted,
+        Some(_) => TurnEnd::Closed,
+    }
 }
 
 fn is_visible_entry(v: &Value) -> bool {
@@ -825,7 +839,7 @@ mod tests {
     }
 
     #[test]
-    fn turn_left_open_reads_the_transcript_tail() {
+    fn turn_end_reads_the_transcript_tail() {
         // 2026-10-14T10:00:00Z: when the journaled turn started.
         let started = 1_791_972_000_000u64;
         let msg = |at: &str, role: &str, stop: &str| {
@@ -838,40 +852,31 @@ mod tests {
                 tag,
                 &format!("{{\"type\":\"session\",\"id\":\"s\"}}\n{body}"),
             );
-            let open = turn_left_open(&p, started, 64);
+            let end = turn_end(&p, started, 64);
             let _ = std::fs::remove_file(&p);
-            open
+            end
         };
         // Cut off before any reply, mid-tool, and while a tool ran.
-        assert!(case("open-user", msg("10:00:00.100", "user", "")));
-        assert!(case(
-            "open-tool-call",
-            msg("10:00:00.100", "user", "") + &msg("10:00:03.000", "assistant", "toolUse")
-        ));
-        assert!(case(
-            "open-tool-result",
-            msg("10:00:03.000", "assistant", "toolUse") + &msg("10:00:04.000", "toolResult", "")
-        ));
-        // Its closing reply reached the file, or the user stopped it.
-        assert!(!case(
-            "closed-stop",
-            msg("10:00:00.100", "user", "") + &msg("10:00:09.000", "assistant", "stop")
-        ));
-        assert!(!case(
-            "closed-aborted",
-            msg("10:00:09.000", "assistant", "aborted")
-        ));
-        // A closing reply from an EARLIER turn does not close this one.
-        assert!(case(
-            "open-earlier-stop",
-            msg("09:58:00.000", "assistant", "stop") + "{\"type\":\"session_exit\",\"id\":\"x\"}\n"
-        ));
+        let asked = msg("10:00:00.100", "user", "");
+        let calls = msg("10:00:03.000", "assistant", "toolUse");
+        let result = msg("10:00:04.000", "toolResult", "");
+        assert_eq!(case("user", asked.clone()), TurnEnd::Open);
+        assert_eq!(case("tool-call", asked.clone() + &calls), TurnEnd::Open);
+        assert_eq!(case("tool-result", calls + &result), TurnEnd::Open);
+        // Its closing reply reached the file, or it was stopped.
+        let stop = asked + &msg("10:00:09.000", "assistant", "stop");
+        assert_eq!(case("stop", stop), TurnEnd::Closed);
+        let aborted = msg("10:00:09.000", "assistant", "aborted");
+        assert_eq!(case("aborted", aborted), TurnEnd::Aborted);
+        // The end of an EARLIER turn is not that of this one.
+        let exit = "{\"type\":\"session_exit\",\"id\":\"x\"}\n";
+        for stop in ["stop", "aborted"] {
+            let earlier = msg("09:58:00.000", "assistant", stop) + exit;
+            assert_eq!(case("earlier", earlier), TurnEnd::Open, "{stop}");
+        }
         // No prompt reached the file: nothing to continue.
-        assert!(!case("open-nothing", String::new()));
-        assert!(!turn_left_open(
-            Path::new("/nonexistent/s.jsonl"),
-            started,
-            64
-        ));
+        assert_eq!(case("nothing", String::new()), TurnEnd::Closed);
+        let missing = Path::new("/nonexistent/s.jsonl");
+        assert_eq!(turn_end(missing, started, 64), TurnEnd::Closed);
     }
 }

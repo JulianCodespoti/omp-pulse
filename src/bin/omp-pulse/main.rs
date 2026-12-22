@@ -11,6 +11,7 @@ mod native_publish;
 mod plugin;
 mod setup;
 
+use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -29,7 +30,7 @@ use omp_pulse::server::assets;
 use omp_pulse::server::delta::DeltaEncoder;
 use omp_pulse::server::device_auth::DeviceRegistry;
 use omp_pulse::server::http::AppState;
-use omp_pulse::server::push::{self, Push};
+use omp_pulse::server::push::{self, Push, Run};
 use omp_pulse::server::ws::{Collapse, FrameText, WsHub};
 use omp_pulse::service;
 use omp_pulse::sessions::watcher::Watcher;
@@ -485,7 +486,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
 
     // Before the router starts, so that none it has yet to hear of can be taken
     // for an old one.
-    push.withdraw_old_questions();
+    push.take_over();
 
     // Dictation. Construction never fails and never loads a model: the sidecar
     // starts on the first recording and the reaper gives its ~1 GiB back when
@@ -625,8 +626,14 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         }
         _ = shutdown_signal() => {
             info!("shutdown signal received; killing children");
+            // Before the agents go, as it is not the user who ends their turns.
+            if let Some(journal) = omp_pulse::authority::interrupted::journal() {
+                journal.close();
+            }
+            push.close();
             children.shutdown().await;
             asr.shutdown().await;
+            push.closed().await;
         }
     }
     omp_pulse::omp::desktop::clear_endpoint(&cfg.state_dir);
@@ -923,6 +930,15 @@ fn handle_child_event(
                     // the cached listing and open chat still need its count.
                     publish_roster_projection(state, &session);
                 }
+                // The same goes for the alerts. The page that a phone loaded at
+                // that moment shows how the turn stands, and tells nobody: the
+                // end of the turn was dropped, and its alert with it.
+                let current = state.session_states.source_snapshot(&session);
+                if current.is_some_and(|current| current.identity == source.identity) {
+                    push.observe(&session, &source.identity, &event, || {
+                        open_questions(state, &session, source.identity.kind)
+                    });
+                }
                 return;
             };
             omp_pulse::telemetry::omp_event(
@@ -1195,6 +1211,27 @@ fn chats_asking(state: &AppState) -> Vec<(String, SourceIdentity, Vec<serde_json
         .collect()
 }
 
+/// How the runs of these chats stand, by the word of whoever runs them.
+fn runs_now(state: &AppState, chats: Vec<String>) -> HashMap<String, Run> {
+    use omp_pulse::omp::desktop;
+    let run = |chat: &str| {
+        if state.children.is_streaming(chat) || desktop::is_streaming(chat) {
+            Run::On
+        } else if state.children.awaits_work(chat) || desktop::awaits_work(chat) {
+            Run::Waiting
+        } else {
+            Run::Over
+        }
+    };
+    chats
+        .into_iter()
+        .map(|chat| {
+            let run = run(&chat);
+            (chat, run)
+        })
+        .collect()
+}
+
 fn publish_roster_projection(state: &Arc<AppState>, session: &str) {
     if state.hub.client_count(session) > 0 {
         let frame =
@@ -1279,6 +1316,9 @@ fn handle_watch_event(
     }
 }
 
+/// Time enough for the router to deal with what a lag has left it.
+const CATCH_UP: Duration = Duration::from_secs(10);
+
 /// The ONE serializer: consumes child + watcher events, serializes each to a
 /// frame string exactly once, and broadcasts it to the session's WS clients.
 async fn router_task(
@@ -1304,6 +1344,13 @@ async fn router_task(
                     hub.forget_streams();
                     hub.resync_all("lagged");
                     push.events_lost(&chats_asking(&state));
+                    // What is left in the channel comes first: it may hold the
+                    // end of a turn, and what the agent said in it.
+                    let (push, state) = (Arc::clone(&push), Arc::clone(&state));
+                    tokio::spawn(async move {
+                        tokio::time::sleep(CATCH_UP).await;
+                        push.runs_are(&runs_now(&state, push.open_runs()));
+                    });
                 }
                 Err(broadcast::error::RecvError::Closed) => {
                     info!("child event channel closed; router task ending");

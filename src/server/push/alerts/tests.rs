@@ -1,8 +1,9 @@
 use super::*;
 use crate::authority::session_state::SourceKind;
-use crate::server::push::{Mode, Subscription};
+use crate::server::push::{AckState, Mode, Subscription};
 use serde_json::json;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 const CHAT: &str = "/sessions/chat.jsonl";
 
@@ -72,6 +73,11 @@ async fn a_turn_is_one_alert_that_quotes_its_reply() {
         ("aborted", end.clone()),
         ("error", end.clone()),
         ("stop", json!({"type": "agent_end", "bridgeLost": true})),
+        // It would not stop, and was killed.
+        (
+            "stop",
+            json!({"type": "session_settled", "synthetic": true}),
+        ),
     ] {
         send(json!({"type": "agent_start"}));
         send(message(stop, "Half an answer"));
@@ -185,20 +191,77 @@ async fn a_turn_in_a_terminal_is_told_unless_its_owner_is_still_there() {
 }
 
 /// A display server that hangs must not keep an alert waiting for its answer.
+/// Nor may it be asked again meanwhile: each look left a thread and a process
+/// behind, until the daemon could neither save nor send anything.
 #[tokio::test(start_paused = true)]
 async fn a_computer_that_does_not_answer_holds_nothing_back() {
     let mut push = Push::for_test();
     let (answer, never) = std::sync::mpsc::channel::<Duration>();
     let never = Mutex::new(never);
-    Arc::get_mut(&mut push).unwrap().idle = Box::new(move || never.lock().unwrap().recv().ok());
+    let looks = Arc::new(AtomicUsize::new(0));
+    let looked = Arc::clone(&looks);
+    Arc::get_mut(&mut push).unwrap().idle = Box::new(move || {
+        looked.fetch_add(1, Ordering::SeqCst);
+        never.lock().unwrap().recv().ok()
+    });
+    let mut phone = push.inbox().subscribe(Mode::Legacy, None);
+    let end = json!({"type": "agent_end", "isTerminal": true});
+    // The real wait is in real time: a blocking thread stops the test's clock.
+    tokio::time::resume();
+    for _ in 0..2 {
+        push.observe(CHAT, &owner(SourceKind::Desktop), &end, Vec::new);
+        let told = tokio::time::timeout(10 * SECOND, phone.next()).await;
+        assert_eq!(told.unwrap().unwrap().data["body"], "agent finished");
+    }
+    assert_eq!(looks.load(Ordering::SeqCst), 1);
+    drop(answer);
+}
+
+/// Somebody who reads a question in the app has no use for its alert, and that
+/// one went on covering the next.
+#[tokio::test(start_paused = true)]
+async fn a_question_read_in_the_app_covers_no_other() {
+    let push = Push::for_test();
+    let mut phone = push.inbox().subscribe(Mode::Legacy, None);
+    let send = |event: Value| push.observe(CHAT, &child(), &event, Vec::new);
+    let mut told = Vec::new();
+    for question in ["Which port?", "Deploy?"] {
+        send(asks(question));
+        told.extend(alerts(&mut phone).await);
+        tokio::time::sleep(30 * SECOND).await;
+    }
+    assert_eq!(told.len(), 2, "{told:?}");
+    let read = told[0]["notificationId"].as_str().unwrap().to_owned();
+    let inbox = push.inbox();
+    let daemon = inbox.snapshot()["daemonId"].as_str().unwrap().to_owned();
+    inbox
+        .acknowledge(&daemon, &[read], AckState::Read)
+        .await
+        .unwrap();
+    send(withdrawn("Deploy?"));
+    tokio::time::sleep(5 * SECOND).await;
+    assert_eq!(alerts(&mut phone).await, [Value::Null; 0]);
+    send(asks("Tag it?"));
+    assert_eq!(alerts(&mut phone).await[0]["body"], "Tag it?");
+}
+
+/// An update while an alert was being held back lost it.
+#[tokio::test(start_paused = true)]
+async fn a_daemon_that_stops_sends_what_it_was_holding_back() {
+    let (push, _touch) = at_the_computer();
     let mut phone = push.inbox().subscribe(Mode::Legacy, None);
     let end = json!({"type": "agent_end", "isTerminal": true});
     push.observe(CHAT, &owner(SourceKind::Desktop), &end, Vec::new);
-    // The real wait is in real time: a blocking thread stops the test's clock.
-    tokio::time::resume();
-    let told = tokio::time::timeout(10 * SECOND, phone.next()).await;
-    assert_eq!(told.unwrap().unwrap().data["body"], "agent finished");
-    drop(answer);
+    assert_eq!(alerts(&mut phone).await, [Value::Null; 0]);
+    push.close();
+    push.closed().await;
+    assert_eq!(alerts(&mut phone).await.len(), 1);
+
+    // A push service that does not answer cannot hold up the restart.
+    push.send(std::future::pending());
+    let closing = Instant::now();
+    push.closed().await;
+    assert_eq!(closing.elapsed(), CLOSE_TIMEOUT);
 }
 
 /// A question in a terminal is first asked there, while someone is using the
@@ -231,7 +294,7 @@ async fn the_last_daemons_questions_are_taken_off_the_phone() {
     let push = Push::for_test();
     push.notify(CHAT, "T", "Deploy?", KIND_NEEDS_INPUT).await;
     push.notify(CHAT, "T", "Tests pass.", KIND_AGENT_END).await;
-    push.withdraw_old_questions();
+    push.take_over();
     push.observe(CHAT, &child(), &asks("Tag it?"), Vec::new);
     tokio::time::sleep(SECOND).await;
     assert_eq!(listed(&push), ["Tests pass.", "Tag it?"]);

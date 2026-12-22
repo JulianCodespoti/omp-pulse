@@ -842,6 +842,11 @@ def ui_methods(chat):
               'Check whether output or a question now goes through one, then add it to KNOWN_UI.', flush=True)
 
 
+def run_state(chat):
+    missing = chat.probe('probe-run-state')()
+    assert not missing, f'a session no longer has {", ".join(missing)}'
+
+
 def write_models(*late):
     port = provider.server_port
     fixture_models = [{'id': name, 'name': name, 'reasoning': False, 'contextWindow': 200000, 'maxTokens': 1000} for name in (MODEL, SECOND, *late)]
@@ -886,6 +891,7 @@ print(f'omp under test: {OMP} ({VERSION_TEXT})', flush=True)
 try:
     terminal.link()
     surface(terminal, 'Shared UI object', 'every question and all extension output of a desktop chat', ui_methods)
+    surface(terminal, 'Run state', 'hearing that an agent waits for background work, when omp leaves it out', run_state)
     for name, loses, check in BOTH[:2]:
         surface(terminal, name, loses, check)
     surface(terminal, 'Another extension\'s dialogs', 'answering extensions from the phone', extension_dialogs)

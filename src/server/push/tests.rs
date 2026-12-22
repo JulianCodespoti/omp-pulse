@@ -10,6 +10,11 @@ use crate::authority::session_state::{SourceIdentity, SourceKind};
 struct Provider {
     origin: String,
     received: Arc<Mutex<Vec<Received>>>,
+    /// Answers it gives before the usual one, the last first: a status, and how
+    /// many seconds it asks for.
+    first: Arc<Mutex<Vec<(u16, u64)>>>,
+    /// Taken while an answer is on its way.
+    line: Arc<tokio::sync::Mutex<()>>,
 }
 
 struct Received {
@@ -24,10 +29,26 @@ impl Provider {
 
     /// `state_delay` holds up state changes on their way in, as a network does.
     async fn start(status: StatusCode, body: &'static str, state_delay: Duration) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::listen(listener, status, body, state_delay)
+    }
+
+    fn listen(
+        listener: tokio::net::TcpListener,
+        status: StatusCode,
+        body: &'static str,
+        state_delay: Duration,
+    ) -> Self {
         let received = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&received);
+        let first = Arc::new(Mutex::new(Vec::new()));
+        let answers = Arc::clone(&first);
+        let line = Arc::new(tokio::sync::Mutex::new(()));
+        let wire = Arc::clone(&line);
         let app = axum::Router::new().fallback(move |headers: HeaderMap, sent: Bytes| {
             let log = Arc::clone(&log);
+            let wire = Arc::clone(&wire);
+            let answer: Option<(u16, u64)> = answers.lock().unwrap().pop();
             async move {
                 let browser = SigningKey::from_slice(&BROWSER_KEY).unwrap();
                 let payload = decrypt_body(&browser, BROWSER_SECRET, &sent).unwrap();
@@ -36,13 +57,22 @@ impl Provider {
                     tokio::time::sleep(state_delay).await;
                 }
                 log.lock().unwrap().push(Received { headers, payload });
-                (status, body)
+                drop(wire.lock().await);
+                let (status, wait) = match answer {
+                    Some((status, wait)) => (StatusCode::from_u16(status).unwrap(), wait),
+                    None => (status, 0),
+                };
+                (status, [("retry-after", wait.to_string())], body)
             }
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self { origin, received }
+        Self {
+            origin,
+            received,
+            first,
+            line,
+        }
     }
 
     /// A browser subscribed here under `device`, a capability only it and we know.
@@ -53,12 +83,7 @@ impl Provider {
     /// Wait until `count` messages have come in, and none more than that.
     async fn has_received(&self, count: usize) {
         let received = || self.received.lock().unwrap().len();
-        for _ in 0..500 {
-            if received() >= count {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        until(|| received() >= count).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(received(), count);
     }
@@ -82,6 +107,16 @@ impl Provider {
             })
             .map(|message| message.payload["body"].as_str().unwrap().to_string())
             .collect()
+    }
+}
+
+/// Give `done` as long as a busy machine needs.
+async fn until(done: impl Fn() -> bool) {
+    for _ in 0..3000 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
 
@@ -153,6 +188,88 @@ async fn dismissing_an_alert_takes_it_back_from_a_phone_that_is_off() {
     assert_eq!(provider.waiting_after_a_night(), ["third"]);
 }
 
+/// One failure lost an alert for good: a laptop that wakes up has no network
+/// for a moment, and a push service that is busy says when to come back.
+#[tokio::test]
+async fn an_alert_that_did_not_get_through_is_tried_again() {
+    const PATIENTLY: [Duration; 200] = [Duration::from_millis(50); 200];
+    const TWICE: [Duration; 2] = [Duration::from_millis(1); 2];
+    let mut push = Push::for_test();
+    Arc::get_mut(&mut push).unwrap().retries = &PATIENTLY;
+    // Where nobody answers yet.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let phone = test_subscription(&format!("http://{address}/phone"));
+    push.subscribe(&phone, &PushPrincipal::Owner, Some(1))
+        .unwrap();
+    let back = async {
+        tokio::time::sleep(PATIENTLY[0] / 2).await;
+        let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+        Provider::listen(listener, StatusCode::CREATED, "", Duration::ZERO)
+    };
+    let (provider, ()) = tokio::join!(back, push.notify(CHAT, "T", "one", KIND_AGENT_END));
+    provider.has_received(1).await;
+
+    Arc::get_mut(&mut push).unwrap().retries = &TWICE;
+    let started = std::time::Instant::now();
+    *provider.first.lock().unwrap() = vec![(503, 0), (429, 1)];
+    push.notify(CHAT, "T", "two", KIND_AGENT_END).await;
+    provider.has_received(4).await;
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "it asked for one"
+    );
+
+    // Then it is given up. So is what would fail again, or in hours.
+    for (answers, tries) in [
+        (vec![(500, 0); 9], 3),
+        (vec![(400, 0); 9], 1),
+        (vec![(429, 7 * 3600); 9], 1),
+    ] {
+        provider.received.lock().unwrap().clear();
+        *provider.first.lock().unwrap() = answers;
+        push.notify(CHAT, "T", "three", KIND_AGENT_END).await;
+        provider.has_received(tries).await;
+    }
+}
+
+/// What a phone is told late has to be true by then.
+#[tokio::test]
+async fn an_alert_that_was_read_meanwhile_is_not_tried_again() {
+    const ONCE: [Duration; 1] = [Duration::from_millis(1)];
+    let mut push = Push::for_test();
+    Arc::get_mut(&mut push).unwrap().retries = &ONCE;
+    let provider = Provider::answering(StatusCode::CREATED, "").await;
+    push.subscribe(&provider.subscription("phone"), &PushPrincipal::Owner, None)
+        .unwrap();
+    *provider.first.lock().unwrap() = vec![(503, 0)];
+    let line = provider.line.lock().await;
+    let read = async {
+        provider.has_received(1).await;
+        dismiss(&push, "read").await;
+        drop(line);
+    };
+    tokio::join!(push.notify(CHAT, "T", "read", KIND_AGENT_END), read);
+    provider.has_received(1).await;
+
+    // Nor does it come after the next one of its chat.
+    *provider.first.lock().unwrap() = vec![(503, 0)];
+    let line = provider.line.lock().await;
+    let next = async {
+        provider.has_received(2).await;
+        push.notify(CHAT, "T", "newer", KIND_AGENT_END).await;
+    };
+    let recorded = async {
+        until(|| push.inbox().unread(KIND_AGENT_END).len() == 2).await;
+        drop(line);
+    };
+    let older = push.notify(CHAT, "T", "older", KIND_AGENT_END);
+    tokio::join!(older, next, recorded);
+    provider.has_received(3).await;
+    assert_eq!(provider.waiting_after_a_night(), ["newer"]);
+}
+
 /// The withdrawal and the next alert of a chat share a topic, so the one that
 /// reaches the push service last is the one it keeps.
 #[tokio::test]
@@ -177,8 +294,8 @@ async fn a_withdrawal_held_up_on_its_way_cannot_replace_the_next_alert() {
 }
 
 /// A question answered at the computer stayed on the phone. The browser on it
-/// may sleep for a while yet, and is told once: an iPhone shows a placeholder
-/// for each push, so it gets none for a question it has already taken down.
+/// may sleep for a while yet, and is told once: by its answer, or before that by
+/// someone who has read it elsewhere. That used to be worth a minute only.
 #[tokio::test]
 async fn an_answered_question_is_taken_back_from_a_browser() {
     let push = Push::for_test();
@@ -189,29 +306,28 @@ async fn an_answered_question_is_taken_back_from_a_browser() {
         Some(1),
     )
     .unwrap();
-    let agent = SourceIdentity {
-        kind: SourceKind::Child,
-        source_id: 1,
-        binding_epoch: 1,
-        pid: None,
-        process_start: None,
-    };
-    let send = |event: Value| push.observe("/sessions/chat.jsonl", &agent, &event, Vec::new);
-    let asks = |id: &str| {
-        send(json!({"type": "extension_ui_request", "id": id, "method": "input", "title": id}))
-    };
-    let answered =
-        |id: &str| send(json!({"type": "extension_ui_response_ack", "id": id, "phase": "handoff"}));
+    let send = |event: Value| push.observe(CHAT, &agent(), &event, Vec::new);
 
-    asks("Which port?");
-    provider.has_received(1).await;
-    answered("Which port?");
-    provider.has_received(2).await;
-    {
+    for read_first in [false, true] {
+        provider.received.lock().unwrap().clear();
+        send(asks("Which port?"));
+        provider.has_received(1).await;
+        if read_first {
+            let ids = push.inbox().unread(KIND_NEEDS_INPUT);
+            let daemon = push.inbox().daemon_id();
+            let ack = push.inbox().acknowledge(&daemon, &ids, AckState::Read);
+            push.push_state(&ack.await.unwrap().updated).await;
+            provider.has_received(2).await;
+        }
+        send(answered("Which port?"));
+        provider.has_received(2).await;
+        send(json!({"type": "session_binding_retired"}));
+        push.owner_gone(CHAT, &agent());
+
         let received = provider.received.lock().unwrap();
         let (alert, taken_back) = (&received[0], &received[1]);
         assert_eq!(taken_back.payload["type"], "notification_state");
-        assert_eq!(taken_back.payload["dismissed"], true);
+        assert_eq!(taken_back.payload["dismissed"], !read_first);
         assert_eq!(
             taken_back.payload["notificationId"],
             alert.payload["notificationId"]
@@ -221,17 +337,80 @@ async fn an_answered_question_is_taken_back_from_a_browser() {
         assert_eq!(taken_back.headers["ttl"], "3600");
         assert_eq!(taken_back.headers["topic"], alert.headers["topic"]);
     }
+}
 
-    asks("Which host?");
-    provider.has_received(3).await;
-    let read = push.inbox().unread(KIND_NEEDS_INPUT);
-    let daemon = push.inbox().daemon_id();
-    push.inbox()
-        .acknowledge(&daemon, &read, AckState::Read)
-        .await
+/// WebKit ends an iPhone's subscription at the third push that shows nothing.
+/// Reading three replies with the app open was enough, and it was never told
+/// anything again. It still gets every alert.
+#[tokio::test]
+async fn an_iphone_is_sent_nothing_that_would_show_nothing() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    // Stands where the network would be, and sees who is called.
+    let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", proxy.local_addr().unwrap());
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&calls);
+    tokio::spawn(async move {
+        loop {
+            let (caller, _) = proxy.accept().await.unwrap();
+            let mut caller = BufReader::new(caller);
+            let mut line = String::new();
+            caller.read_line(&mut line).await.unwrap();
+            log.lock().unwrap().push(line);
+            let _ = caller.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
+        }
+    });
+    let made = || calls.lock().unwrap().len();
+    let mut push = Push::for_test();
+    Arc::get_mut(&mut push).unwrap().agent = ureq::Agent::config_builder()
+        .proxy(Some(ureq::Proxy::new(&address).unwrap()))
+        .build()
+        .new_agent();
+    let iphone = test_subscription("https://web.push.apple.com/QOexample");
+    push.subscribe(&iphone, &PushPrincipal::Owner, Some(1))
         .unwrap();
-    answered("Which host?");
-    provider.has_received(3).await;
+
+    for n in 1..=4 {
+        let body = format!("reply {n}");
+        push.notify(CHAT, "omp", &body, KIND_AGENT_END).await;
+        assert_eq!(made(), n, "an alert always goes out");
+        dismiss(&push, &body).await;
+        assert_eq!(made(), n, "what was read is not worth it");
+    }
+    let send = |event: Value| push.observe(CHAT, &agent(), &event, Vec::new);
+    send(asks("Which port?"));
+    until(|| made() == 5).await;
+    assert_eq!(push.inbox().unread(KIND_NEEDS_INPUT).len(), 1);
+    send(answered("Which port?"));
+    until(|| push.inbox().unread(KIND_NEEDS_INPUT).is_empty()).await;
+    push.closed().await;
+    assert_eq!(made(), 5, "nor is an answered question");
+    let calls = calls.lock().unwrap();
+    assert!(
+        calls.iter().all(|call| call.contains("web.push.apple.com")),
+        "{calls:?}"
+    );
+}
+
+const CHAT: &str = "/sessions/chat.jsonl";
+
+fn agent() -> SourceIdentity {
+    SourceIdentity {
+        kind: SourceKind::Child,
+        source_id: 1,
+        binding_epoch: 1,
+        pid: None,
+        process_start: None,
+    }
+}
+
+fn asks(id: &str) -> Value {
+    json!({"type": "extension_ui_request", "id": id, "method": "input", "title": id})
+}
+
+fn answered(id: &str) -> Value {
+    json!({"type": "extension_ui_response_ack", "id": id, "phase": "handoff"})
 }
 
 /// Everything this thread logs while [`Log::capture`]'s guard lives.
