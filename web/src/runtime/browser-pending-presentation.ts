@@ -151,8 +151,9 @@ export function projectPendingIntents(
     const { state, createdAt, receipt } = entry;
     const reached = state === "received" || state === "running" || state === "completed";
     if (movedOn) return reached || turnOutcome(entry) !== null;
-    // What omp has taken has its row, below the ones held.
-    if (hasLater && (state === "running" || state === "completed")) return true;
+    // What omp has taken has its row, below the ones held. Of a message that it took on the way the computer says
+    // no more than that omp received it, until the turn ends: it is taken once omp's queue is without it.
+    if (hasLater && reached && (state !== "received" || queueKnown)) return true;
     return (reached || state === "accepted") && queueKnown && hasEarlier && first !== Infinity
       && (receipt ? receipt.createdAt + clockShift : createdAt) + CLOCK_SLACK_MS < first;
   };

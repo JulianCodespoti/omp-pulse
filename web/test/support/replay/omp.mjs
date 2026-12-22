@@ -125,8 +125,10 @@ export class SimOmp {
    */
   copy() {
     if (this.original) return false;
-    const lines = [...this.lines], saved = new Set(lines.map(({ entry }) => entry.id));
-    const rows = this.truth().filter((row) => saved.has(row.uid));
+    // Where omp had moved to without writing anything there, this file never says.
+    const lines = [...this.lines], branch = new Set();
+    for (let entry = lines.findLast((line) => line.entry.id)?.entry; entry; entry = this.#byId.get(entry.parentId)) branch.add(entry.id);
+    const rows = this.rows.filter((row) => branch.has(row.uid) && !row.fleeting);
     this.original = { lines, size: this.size, version: this.version, torn: false, rows, running: false, live: null, truth: () => rows };
     this.rewrite((entry) => entry.type === "session" ? { ...entry, id: "synthetic-copy", parentSession: "synthetic" } : entry);
     return true;
