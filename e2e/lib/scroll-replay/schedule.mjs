@@ -34,6 +34,8 @@ export function scheduleFor(seed) {
   const streaming = chance(0.4) ? { ms: int(900, 3200), every: of(30, 60, 120), chunk: of(4, 12, 30) } : null;
   const open = {
     seed,
+    // Every fifth chat is one of long turns, whose older steps are behind a line. By its number, so that the others are as they were.
+    steps: seed % 5 === 3,
     rows: int(30, 400),
     held: int(14, 60),
     page: of(12, 24, 40),
@@ -102,7 +104,7 @@ export function scheduleFor(seed) {
 /** One line per thing that happens, for a person to read. */
 export function describe({ seed, phone, open, finger, app }) {
   const { scale, hz, slower } = PHONES[phone];
-  const lines = [`seed ${seed}, ${scale} pixels to a pixel, ${hz} Hz${slower > 1 ? `, ${slower} times slower` : ""}: ${open.held} of ${open.rows} rows, pages of ${open.page} (answer in ${open.latency} ms), window of ${open.cap}, composer ${open.composer} px`
+  const lines = [`seed ${seed}, ${scale} pixels to a pixel, ${hz} Hz${slower > 1 ? `, ${slower} times slower` : ""}: ${open.held} of ${open.rows} rows${open.steps ? " in long turns" : ""}, pages of ${open.page} (answer in ${open.latency} ms), window of ${open.cap}, composer ${open.composer} px`
     + `${open.arrive ? `, rows arrive after ${open.arrive} ms` : ""}${open.place ? `, back at a place ${Math.round(open.place * 100)}% down` : ""}${open.streaming ? `, a reply streaming for ${open.streaming.ms} ms` : ""}`];
   const all = [...finger.map((g) => ({ who: "finger", ...g })), ...app.map((a) => ({ who: "app", ...a }))].sort((a, b) => a.at - b.at);
   for (const { who, at, do: what, inFrame, ...more } of all) {

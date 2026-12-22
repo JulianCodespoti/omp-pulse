@@ -1,5 +1,5 @@
-// The page the reading-position replay drives: the production viewport, loaders, send anchor,
-// reading-position restore and Down button, around generated rows shaped like a real chat's.
+// The page the reading-position replay drives: the production viewport, loaders, send anchor, folds of a long
+// turn's steps, reading-position restore and Down button, around generated rows shaped like a real chat's.
 //
 // Everything that decides a scroll position here is production code. Only the
 // rows, the history they come from and the stand-in for the composer are made up.
@@ -13,8 +13,9 @@ import "@/styles.css";
 import { LoadEarlier } from "@/app/LoadEarlier";
 import { LoadLater } from "@/app/LoadLater";
 import { scrollToTarget } from "@/app/chat/message-navigation";
-import { ReadingPosition } from "@/app/chat/ReadingPosition";
+import { placeLeft, ReadingPosition } from "@/app/chat/ReadingPosition";
 import { SendAnchor } from "@/app/chat/SendAnchor";
+import { useStepFolds } from "@/app/chat/step-folds";
 import { ThumbNav } from "@/app/chat/ThumbNav";
 import { useBlurComposerOnScroll } from "@/app/composer/blur-on-scroll";
 import { Conversation, ConversationContent } from "@/components/ai-elements/conversation";
@@ -43,16 +44,18 @@ const words = (random, n) => Array.from({ length: n }, () => WORDS[Math.floor(ra
  * Row `n` of the endless history of chat `seed`. A pure function of both, so a
  * page read twice is the same page. Shapes and rough frequencies follow a real
  * tool-heavy chat: many one-line folds, some prose, the odd reply several screens tall.
+ * Or a chat of long turns, in which an agent says a sentence about each step it takes.
  */
 function rowSpec(seed, n) {
   const random = rng(Math.imul(seed ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(n + 1_000_003, 0xc2b2ae35));
   const id = `e${n}`;
   const part = (kind, i, more) => ({ kind, id: `${id}.${i}`, ...more });
   const roll = random();
-  if (roll < 0.22) return { n, id, role: "user", parts: [part("text", 0, { text: words(random, 4 + Math.floor(random() * (random() < 0.2 ? 90 : 24))) })] };
+  const { steps } = config;
+  if (roll < (steps ? 0.02 : 0.22)) return { n, id, role: "user", parts: [part("text", 0, { text: words(random, 4 + Math.floor(random() * (random() < 0.2 ? 90 : 24))) })] };
   if (roll < 0.5) return { n, id, role: "run", parts: [part("fold", 0, { label: `Worked for ${1 + Math.floor(random() * 50)}s`, height: 60 + Math.floor(random() * 500) })] };
   const parts = [];
-  const count = roll < 0.62 ? 1 : roll < 0.9 ? 2 + Math.floor(random() * 5) : 9 + Math.floor(random() * 16);
+  const count = roll < (steps ? 0.88 : 0.62) ? 1 : roll < (steps ? 0.97 : 0.9) ? 2 + Math.floor(random() * 5) : 9 + Math.floor(random() * 16);
   for (let i = 0; i < count; i++) {
     const kind = random();
     // `late`: ms after mounting that a block takes its final size (a fence that
@@ -290,6 +293,29 @@ const loadLater = () => new Promise((done) => later(latency(), () => {
 const dayOf = (row) => Math.floor(row.n / 40);
 const Day = ({ n }) => <div style={{ height: 24, marginTop: 16, textAlign: "center" }}>Day {n}</div>;
 
+/** The rows as the app's timeline has them (domain/timeline.ts). The first one on the page has a date above it, whichever that is. */
+function timelineOf(rows) {
+  const items = [];
+  rows.forEach((row, i) => {
+    if (i === 0 || dayOf(row) !== dayOf(rows[i - 1])) items.push({ kind: "day", key: `day:${dayOf(row)}`, row });
+    const message = { id: row.id, role: row.role === "user" ? "user" : "assistant", text: row.role === "run" ? "" : "what was said" };
+    items.push(row.role === "run" ? { kind: "run", key: `run:${row.id}`, messages: [message], row } : { kind: "message", message, row });
+  });
+  return items;
+}
+
+/** The line in place of a turn's older steps (TranscriptRows.tsx, FoldedSteps). */
+function StepsLine({ fold, onToggle }) {
+  const id = `steps-${fold.key}`;
+  return (
+    <div style={{ marginTop: 12 }}>
+      <button data-b={id} data-fold={id} type="button" aria-expanded={fold.open} onClick={() => { note(`fold ${id} toggles`); onToggle(fold.key); }} style={{ height: 28, display: "block", width: "100%", textAlign: "left" }}>
+        {fold.open ? "Hide earlier steps" : `${fold.count} earlier steps`}
+      </button>
+    </div>
+  );
+}
+
 function useReplay() { return useSyncExternalStore(store.subscribe, store.getState); }
 
 function Probe() {
@@ -308,18 +334,25 @@ function Chat() {
   const onReveal = useCallback(() => setRevealed(state.visit), []);
   const shown = revealed === s.visit;
   useLayoutEffect(() => { probe.revealed = shown; }, [shown]);
-  const rows = useMemo(() => s.rows.map((row, i) => (
-    <Fragment key={row.key ?? row.id}>
-      {/* The first row on the page has a date above it, whichever row that is. */}
-      {i === 0 || dayOf(row) !== dayOf(s.rows[i - 1]) ? <Day key="day" n={dayOf(row)} /> : null}
-      <RowView row={row} nearTail={i >= s.rows.length - 3} />
-      {row.footer ? <div style={{ height: 44, marginTop: 4 }} /> : null}
-    </Fragment>
-  )), [s.rows]);
+  const timeline = useMemo(() => timelineOf(s.rows), [s.rows]);
+  const { folds, drawn, toggle } = useStepFolds(timeline, s.sessionPath, target, () => placeLeft(controller, s.sessionPath)?.steps);
+  const rows = useMemo(() => timeline.flatMap((item, i) => {
+    const { row } = item;
+    if (item.kind === "day") return <Day key={item.key} n={dayOf(row)} />;
+    const fold = folds.starts.get(i);
+    const line = fold ? [<StepsLine key={`fold:${fold.key}`} fold={fold} onToggle={toggle} />] : [];
+    if (folds.hidden.has(i)) return line;
+    return [...line, (
+      <Fragment key={row.key ?? row.id}>
+        <RowView row={row} nearTail={i >= timeline.length - 3} />
+        {row.footer ? <div style={{ height: 44, marginTop: 4 }} /> : null}
+      </Fragment>
+    )];
+  }), [timeline, folds, toggle]);
   return (
     <main className="relative flex h-[calc(100dvh-var(--kb,0px))] flex-col overflow-hidden bg-background">
       {s.visit === null ? null : <Conversation key={s.visit} streaming={s.streaming} className="relative min-h-0 flex-1">
-        <ReadingPosition controller={controller} target={target} sessionPath={s.sessionPath} rowsReady={s.ready} plainRows={0} hasEarlier={s.hasEarlier} revealed={shown} onReveal={onReveal}>
+        <ReadingPosition controller={controller} target={target} drawn={drawn} sessionPath={s.sessionPath} rowsReady={s.ready} plainRows={0} hasEarlier={s.hasEarlier} revealed={shown} onReveal={onReveal}>
           <ConversationContent
             className="mx-auto flex w-full max-w-[48rem] flex-col justify-start pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] pt-[calc(env(safe-area-inset-top)+4.5rem)] relative pb-[calc(var(--composer-height,7rem)+1rem)]"
             scrollClassName={`chat-scroll no-scrollbar [touch-action:pan-x_pan-y] ${shown ? "" : "opacity-0"}`}
@@ -672,6 +705,8 @@ const ACTIONS = {
    * reads joins them. What arrived meanwhile is on that page.
    */
   leave({ rows: arrived, away, kept }) {
+    // Two taps, in two places.
+    if (since.goto) return "the reader has only just gone to a row";
     const before = state;
     // What the finger did since the last frame is part of where the reader leaves the chat, and is never painted.
     recording.frames.at(-1).after = round(since.reader + nativeTop(watched) - known);
@@ -694,6 +729,15 @@ const ACTIONS = {
       });
     });
     return "the reader leaves the chat";
+  },
+  /** The same chat, opened on top of itself: the tap on its notification. That is about the newest message. */
+  reopen() {
+    commit(() => {
+      state = { ...state, visit: `${state.visit}'`, ready: false, streaming: false, live: false, sentId: null, loadingEarlier: false };
+      setWindow(state.newest, state.newest);
+    });
+    later(latency(), () => commit(() => { state = { ...state, ready: true }; setWindow(Math.max(0, state.newest - config.page), state.newest); }));
+    return "the chat is opened on top of itself";
   },
   /** A search hit, the timeline, Catch up: the app takes the reader to a row. */
   goto({ back }) {
@@ -770,9 +814,9 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 window.replay = {
   /** Opens the chat and starts recording. Resolves once the transcript is on screen. */
-  async open({ seed, rows, held, page, cap, latency: ms, composer, streaming, arrive, place }) {
+  async open({ seed, steps, rows, held, page, cap, latency: ms, composer, streaming, arrive, place }) {
     this.close();
-    config = { seed, page, cap, latency: ms, random: rng(seed ^ 0x1234567), lateOff: false };
+    config = { seed, steps, page, cap, latency: ms, random: rng(seed ^ 0x1234567), lateOff: false };
     liveText = 0;
     const from = Math.max(0, rows - held);
     state = {

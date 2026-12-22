@@ -40,6 +40,10 @@ const twoPagesUnderAFinger = (frames) => {
   return landed.some((t, i) => i > 0 && t - landed[i - 1] <= 500) && putBack >= 6;
 };
 
+/** Older pages went behind a line in place of a long turn's steps, `times` over. */
+const linesDrawn = (times) => (frames) => frames.filter((f) => f.shown && f.notes.some((note) => note.startsWith("older page"))).length >= times
+  && frames.some((f) => f.blocks.some(([id]) => id.startsWith("steps-")));
+
 /** What readers reported, each by itself. `happened` keeps a case from passing because nothing took place. */
 const REPORTED = [
   { name: "a fold tapped further up opens and closes under the thumb, while a picture above it loads", happened: foldsTapped(2, false),
@@ -60,8 +64,14 @@ const REPORTED = [
   // shorter than the saved copy, so the reader is among rows that were never drawn, with a page landing every other moment.
   { name: "older pages landing under a finger, and replies drawn for the first time, move nothing", happened: twoPagesUnderAFinger,
     schedule: { phone: 2, open: { ...plain, seed: 10, held: 18, page: 5, latency: 50 }, finger: [300, 660, 1020, 1380, 1740, 2100, 2460].map((at) => ({ at, do: "fling", y: 230, dy: 500, ms: 320 })), app: [{ at: 70, do: "shorten", rows: 5 }] } },
+  { name: "a long turn read upwards keeps the steps being read, whatever the older pages do to it", happened: linesDrawn(2),
+    schedule: { phone: 2, open: { ...plain, seed: 1, steps: true, held: 12, page: 12, latency: 120 }, finger: [300, 660, 1020, 1380, 1740].map((at) => ({ at, do: "fling", y: 230, dy: 300, ms: 250 })), app: [] } },
+  { name: "the line in place of older steps opens and closes under the thumb", happened: foldsTapped(2, false),
+    schedule: { open: { ...plain, seed: 1, steps: true, rows: 60, page: 60 }, finger: [up(100, 420), { at: 900, do: "tapFold", which: 0 }, { at: 1700, do: "tapFold", which: 0 }], app: [] } },
   { name: "leaving a chat part-way up and coming back lands on the same line", happened: has("the chat is read again"),
     schedule: { open: { ...plain, seed: 21 }, finger: [up(100, 400), up(700, 300)], app: [{ at: 1500, do: "leave", rows: 2, away: 120, kept: false }] } },
+  { name: "a notification for the open chat shows its newest message, not where the reader had once come back to", happened: has("opened on top of itself"),
+    schedule: { open: { ...plain, seed: 21 }, finger: [up(100, 400), { at: 1700, do: "latest" }], app: [{ at: 800, do: "leave", rows: 0, away: 120, kept: true }, { at: 2900, do: "reopen" }] } },
 ];
 
 /** One schedule for each cause found so far: seeds of `scheduleFor` that broke before it was understood. */

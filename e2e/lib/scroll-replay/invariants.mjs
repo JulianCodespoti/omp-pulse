@@ -78,12 +78,16 @@ function blockAt(blocks, line) {
 const byId = (blocks, id) => blocks.find((b) => b[0] === id);
 const inSight = (block, frame) => block[1] < frame.ch && block[1] + block[2] > 0;
 
-/** The block the reader is on in `a` that is still there in `b`; if it went, its nearest surviving neighbour. */
+/**
+ * The block the reader is on in `a` that is still there in `b`; if it went, its nearest surviving neighbour. The inside of a
+ * fold that was drawn afresh, and has yet to open again, is there with no height: it went.
+ */
 function readingBlock(a, b) {
   const first = blockAt(a.blocks, readingLine(a));
   if (!first) return null;
-  if (byId(b.blocks, first[0])) return first;
-  const near = a.blocks.filter((x) => byId(b.blocks, x[0]) && inSight(x, a));
+  const there = ([id]) => byId(b.blocks, id)?.[2] > 0;
+  if (there(first)) return first;
+  const near = a.blocks.filter((x) => there(x) && inSight(x, a));
   near.sort((x, y) => Math.abs(x[1] - first[1]) - Math.abs(y[1] - first[1]));
   return near[0] ?? null;
 }
@@ -127,6 +131,7 @@ export function judge(frames) {
   let streamed = -1e9; // when a reply was last being written
   let written = []; // where the text ended in recent frames, to see how long each piece takes to come into sight
   let left = null; // what the reader was looking at when they left the chat
+  let again = false; // this visit began on top of the last one, for the newest message
   let dragged = 0; // what a finger scrolled in a chat that is not on the screen yet
 
   for (let i = 0; i < frames.length; i++) {
@@ -157,6 +162,9 @@ export function judge(frames) {
       const last = frames.slice(0, i).findLast((f) => f.shown && f.visit === p.visit);
       // What they had asked for, if they had not touched the chat since: that is what stays where it is.
       left = last && !last.follow && last.end - last.ch > 2 ? { frame: last, block: (asked && byId(last.blocks, asked.id)) || readingBlock(last, last) } : null;
+      // They asked for the newest message.
+      again = c.notes.some((note) => note === "the chat is opened on top of itself");
+      if (again) left = null;
       creep = dragged = 0;
       written = [];
       asked = latest = gesture = null;
@@ -187,6 +195,8 @@ export function judge(frames) {
         if (block && !(back && (exact ? Math.abs(off) <= STILL_PX + 0.5 : inSight(back, c)))) {
           report("open", c, off, back ? `the reader left with ${block[0]} at ${block[1]} px and came back to it at ${back[1]} px${dragged ? `, ${Math.round(-dragged)} of it their finger's` : ""}` : `the reader left at ${block[0]} and it is not on the screen they came back to`, i);
         }
+      } else if (again && !c.follow) {
+        report("open", c, c.end - c.ch, `the chat was opened for its newest message and appeared ${Math.round(c.end - c.ch)} px short of its end`, i);
       } else if (c.follow && (c.streaming ? room && c.last > c.ch - c.composer + STILL_PX : c.end - c.ch > STILL_PX)) {
         report("open", c, c.end - c.ch, `the chat appeared ${Math.round(c.end - c.ch)} px short of its end`, i);
       }
@@ -348,6 +358,8 @@ export function judge(frames) {
 
     // Each piece of text by itself. At the speed some replies come in, the very newest is always a moment away.
     const shift = block ? block[1] + c.top - reading[1] - p.top : 0;
+    // A composer that grows covers what was in sight, and that comes back out from under it as new text does.
+    if (c.composer > p.composer) written = [];
     for (const w of written) w.end += shift;
     written.push({ at: now, end: c.last + c.top });
     while (written.length > 1 && now - written[1].at >= SIGHT_MS) written.shift();
