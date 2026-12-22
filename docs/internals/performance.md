@@ -247,6 +247,21 @@ swapped for the saved one, and ends on the reader's touch or scroll alone, so it
 being there is the signal. `verify-reading-position.mjs` holds the follow to
 showing every new piece of text within a quarter of a second.
 
+**What holding the reader's place costs.** Once in each frame in which something
+moved, `settle` reads three rectangles and, when the paragraph at the reading line
+has changed, looks for the new one by bisection. Measured in a chat of 400 rows at
+4x CPU throttling, median of five runs against the viewport it replaced:
+
+| Main thread per frame | Before | After |
+|---|---|---|
+| A reply streaming at the end | 5.47 ms | 5.29 ms |
+| Reading further up while it streams | 2.01 ms | 1.86 ms |
+| Flinging upwards | 1.34 ms | 1.53 ms |
+| At rest | 0.71 ms | 0.68 ms |
+
+Neither missed a frame. At rest the viewport runs nothing; the rest is the page's own
+frame loop.
+
 **Lifecycle events are trimmed for the phone.** On a four-tool turn `turn_end`
 was 55 KB, `agent_end` 69 KB and an assistant `message_end` about 10 KB, against
 about 1 KB of content: omp keeps `providerPayload` (the raw provider request,
