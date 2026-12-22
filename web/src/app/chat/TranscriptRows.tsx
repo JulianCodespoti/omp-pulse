@@ -595,6 +595,10 @@ export const ChatMessageRow = memo(
     // already on screen, so fading it up again flashed the whole reply. Decided once, at mount: the
     // record expires, and a class that appeared later would start the entrance then.
     const [continuesStream] = useState(() => !isUser && hasStreamed(message.text));
+    // Not taken back once a row has been laid out for being new. It leaves the newest rows in the commit that adds the next
+    // message, and the browser decides then and there whether it is near the screen. When the window dropped rows at the top
+    // in that commit, it was not, until the position was put right: the message being read was blank for a frame.
+    const [laidOut] = useState(animate || nearTail === true);
     const info = useBubbleInfo();
     const turn = (undoable?: UndoableDiscard) => (
       <Message
@@ -608,7 +612,7 @@ export const ChatMessageRow = memo(
           // reply was a 440px block for a frame or two, the transcript below it
           // jumping down and back, and the follow scroll chasing both. A row that
           // has arrived is laid out, and `auto` then remembers its real height.
-          !(animate || nearTail) && "[content-visibility:auto]",
+          !(animate || nearTail || laidOut) && "[content-visibility:auto]",
           // Entrance is reserved for turns that ARRIVE at the live edge.
           // Animating on every mount broke history paging: a prepended page
           // mounts 50 rows at opacity 0, and scroll anchoring skips invisible
