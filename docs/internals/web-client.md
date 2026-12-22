@@ -911,12 +911,13 @@ Known cases, all of which leave the line being read in its place unless it says 
 
 - **A picture that has never been drawn before and loads while it is on the screen.** It
   holds a 4:3 tile until then, so what is on one side of it moves, once: 251 px for a
-  phone's screenshot, 86 px when a strip of a run's pictures takes another line. That
-  was 3 of 13,519 frames of flinging through chats nobody had opened on that phone. The
-  cure is a size that comes from the computer with the picture.
+  phone's screenshot, 86 px when a strip of a run's pictures takes another line. Those
+  were 2 of the 3 frames that moved backwards in 13,519 of flinging through chats nobody
+  had opened on that phone; the third, by 28 px, has no known cause. The cure is a size
+  that comes from the computer with the picture.
 - **A picture above that grows in the frame in which a fling covers more than a screen.**
   The text ends up as much as the picture grew (414 px) from where the fling would have
-  put it. In 1 of 6 replays of seed 15441, on a phone four times slower.
+  put it. In 2 of 14 replays of seed 15441, on a phone four times slower.
 - **A place far up a long chat takes time.** All pages between it and the end are read
   and drawn behind the opening curtain first: about a second, up to 2.5 s for one
   30,000 px up. Drawing them once, at the end, would take most of that away.
