@@ -39,9 +39,10 @@ export interface TranscriptLine extends BranchEntry {
    * What the line said was let go because the reader is far above it. The line
    * itself stays: which branch the conversation is on is decided at the newest
    * line. So does which reply it was, or news of it heard late would make a
-   * copy. A tool's result is let go with the row that showed it.
+   * copy, and what was sent, or a message would seem never to have run. A
+   * tool's result is let go with the row that showed it.
    */
-  readonly shed?: Partial<Pick<UiMessage, "role" | "responseKey" | "startKey" | "startedAt">>;
+  readonly shed?: Partial<Pick<UiMessage, "role" | "responseKey" | "startKey" | "startedAt" | "createdAt">> & { readonly sent?: UiMessage };
   /** Byte offset of the line, where one is known: the first line of each page. The run can only be cut there. */
   readonly at?: number;
   /** Results that calls made above this line got below it. Their page can be let go and read again, and does not have them. */
@@ -123,7 +124,7 @@ export interface TranscriptRecord {
   // Worked out from the above, in `present`.
   readonly leaf: string | null;
   readonly abandoned: ReadonlySet<string>;
-  /** What was sent in the turns a tree move left behind. The chat does not show it, but omp had it. */
+  /** What was sent and the chat does not show: in turns a tree move left behind, or further down than the rows held. omp had it. */
   readonly left: readonly UiMessage[];
   /** Rows of `lines` on the branch, down to the first one shed. */
   readonly saved: readonly UiMessage[];
@@ -655,10 +656,10 @@ function trim(held: TranscriptRecord, { max, keep, spare }: Extract<TranscriptCh
     ? { ...held, lines: held.lines.map((line, index) => index >= cut ? shed(line) : line) } : held;
 }
 
-/** When the newest message held of the file was written, on whichever branch, on the computer's clock. */
+/** When the newest message of the lines held was written, on whichever branch, on the computer's clock. */
 export function writtenAt({ lines }: TranscriptRecord): number {
   for (let i = lines.length - 1; i >= 0; i--) {
-    const at = lines[i]!.row?.createdAt;
+    const { row, shed } = lines[i]!, at = (row ?? shed)?.createdAt;
     if (at) return at.getTime();
   }
   return -Infinity;
@@ -667,8 +668,8 @@ export function writtenAt({ lines }: TranscriptRecord): number {
 function shed(line: TranscriptLine): TranscriptLine {
   if (line.shed) return line;
   if (!line.row) return { ...line, shed: {} };
-  const { role, responseKey, startKey, startedAt } = line.row;
-  return { ...line, row: null, shed: { role, responseKey, startKey, startedAt } };
+  const { role, responseKey, startKey, startedAt, createdAt } = line.row;
+  return { ...line, row: null, shed: { role, responseKey, startKey, startedAt, createdAt, ...(typedText(line.row) !== null ? { sent: line.row } : {}) } };
 }
 
 // ---- what the chat shows ----------------------------------------------------------------
@@ -680,10 +681,11 @@ function present(before: TranscriptRecord, held: TranscriptRecord): TranscriptRe
     const branch = filterAbandoned(held.lines);
     leaf = branch.leaf;
     abandoned = new Set(branch.dropped);
-    left = unchanged(before.left, abandoned.size === 0 ? [] : held.lines.flatMap(({ id, row }) => id && row && abandoned.has(id) && typedText(row) !== null ? [row] : []));
     below = 0;
     gap = held.lines.findIndex((line) => line.shed);
     while (gap > 0 && held.lines[gap]!.at === undefined) gap--;
+    left = unchanged(before.left, gap < 0 && abandoned.size === 0 ? [] : held.lines.flatMap(({ id, row, shed }) =>
+      shed?.sent ?? (row && id && abandoned.has(id) && typedText(row) !== null ? row : [])));
     const rows: UiMessage[] = [];
     for (const line of branch.kept) {
       if (line.shed?.role || (below > 0 && line.row)) below++;

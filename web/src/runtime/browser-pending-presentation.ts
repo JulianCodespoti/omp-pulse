@@ -160,10 +160,12 @@ interface ChatView {
   /** What is held need not reach the end of the file as it is now. */
   isStale?: boolean;
   waiting?: readonly UiMessage[];
-  /** What was sent in the turns a tree move left behind: omp had it, though the chat does not show it. */
+  /** What was sent and the chat does not show, in turns a tree move left behind or further down: omp had it. */
   left?: readonly UiMessage[];
   /** The next reply answers something else. */
   busy?: boolean;
+  /** omp is known to be at work on nothing, so nothing waits in its queue either. */
+  isIdle?: boolean;
   hasEarlier?: boolean;
   neverArrived?: ReadonlySet<string>;
   /** The reader is further up, and the newest rows are not held. */
@@ -196,7 +198,7 @@ interface ChatView {
  * bar, to be sent again: nothing else has the words. */
 export function projectPendingIntents(
   messages: UiMessage[], entries: readonly QueuedPrompt[], sessionPath: string | null, scope: string, controller: object,
-  { queued, queueHeardAt = Infinity, clockShift = 0, writtenAt = -Infinity, isStale = false, waiting = NONE, left = NONE, busy = false, hasEarlier = true, hasLater = false, neverArrived = NO_SENDS, movedOn = false }: ChatView = {},
+  { queued, queueHeardAt = Infinity, clockShift = 0, writtenAt = -Infinity, isStale = false, waiting = NONE, left = NONE, busy = false, isIdle = false, hasEarlier = true, hasLater = false, neverArrived = NO_SENDS, movedOn = false }: ChatView = {},
 ): { messages: UiMessage[]; pending: QueuedPrompt[]; localEntries: Map<UiMessage, QueuedPrompt> } {
   const localEntries = new Map<UiMessage, QueuedPrompt>();
   const scoped = scope && sessionPath ? entries.filter(entry => entry.sessionPath === sessionPath) : [];
@@ -223,11 +225,11 @@ export function projectPendingIntents(
     // What omp has taken has its row, below the ones held. Of a message that it took on the way the computer says
     // no more than that omp received it, until the turn ends: it is taken once omp's queue is without it.
     if (hasLater && (state === "running" || state === "completed" || hasReached(entry) && isQueueKnown(entry))) return true;
-    return (hasReached(entry) || state === "accepted") && isQueueKnown(entry) && isFurtherUp(entry);
+    return isFurtherUp(entry) && (hasReached(entry) && isIdle && !busy || (hasReached(entry) || state === "accepted") && isQueueKnown(entry));
   };
   /** Its agent died, and what is held of the file goes from before it was sent to after that, or to the end, without it. */
   const isCutOff = (entry: QueuedPrompt) => turnOutcome(entry) === "interrupted" && !canonical.has(`local:${entry.commandId}`) && !isFurtherUp(entry)
-    && (!isStale && !hasLater || entry.receipt !== undefined && entry.receipt.updatedAt + clockShift < lastSaved);
+    && (!isStale || entry.receipt !== undefined && entry.receipt.updatedAt + clockShift < lastSaved);
   const held = queued ? heldQueueCounts(queued) : new Map<string, number>();
   const heldIds = new Set<string>();
   const inQueue = (commandId: string, text: string): void => {
@@ -259,10 +261,11 @@ export function projectPendingIntents(
     else if (isCutOff(entry)) inBar.add(commandId);
     if (consumed.has(commandId) || inBar.has(commandId) || !isOpen(entry)) continue;
     const sentAt = entry.createdAt + CLOCK_SLACK_MS;
-    // A command can leave no row. Once it is done, whatever the file gained since is what it had to show. Of one handed to a
-    // desktop nobody says that it is done, but it no longer waits when omp's queue is without it.
-    const isDone = waits && state === "completed" || isCommand(entry) && state === "forwarded" && isQueueKnown(entry);
-    if (passed(entry) || isDone && sentAt < lastSaved || hasLater && isCommand(entry) && state === "forwarded") consumed.add(commandId);
+    // A command can leave no row. Once it is done, whatever the file gained since is what it had to show, if all of that has
+    // been read. Of one handed to a desktop nobody says that it is done, but it no longer waits when omp's queue is without it.
+    const isDone = (waits && state === "completed" || isCommand(entry) && state === "forwarded" && isQueueKnown(entry))
+      && !isStale && (entry.receipt ? reachedAt(entry) : sentAt) < lastSaved;
+    if (passed(entry) || isDone || hasLater && isCommand(entry) && state === "forwarded") consumed.add(commandId);
     // Nor does anybody say of another one that it still waits, so with nothing running it is not said to.
     else if (waits && (busy || sentAt < last && state !== "forwarded") && !turnOutcome(entry)) inBar.add(commandId);
   }

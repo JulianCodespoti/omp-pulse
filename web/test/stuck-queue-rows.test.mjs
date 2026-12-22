@@ -154,11 +154,11 @@ for (const [how, state, reason] of [['its agent died', 'completed', 'agent_inter
     assert.equal(shown([before], { waiting: [echo] }), 'row-1,bar:c1', 'not among the chat’s messages, as it is none');
     assert.equal(shown([before]), 'row-1,bar:c1', 'nor lost when the app was started again');
     assert.equal(shown([before, { ...row('2', sent.text, NOW + 1_000), startedAt: NOW }]), 'row-1,row-2', 'the agent had got to it');
-    assert.equal(shown([before], { isStale: true }), 'row-1', 'an old copy of the chat cannot say');
-    assert.equal(shown([before], { hasLater: true }), 'row-1', 'nor rows from further up');
-    assert.equal(shown([before, after], { hasLater: true }), 'row-1,row-9,bar:c1', 'unless they go on past it');
-    const goneBack = [{ ...row('2', sent.text, NOW + 1_000), startedAt: NOW }];
-    assert.equal(shown([before], { left: goneBack }), 'row-1', 'the agent had got to it, in a turn the chat has gone back from');
+    assert.equal(shown([before], { isStale: true }), 'row-1', 'an old copy of the chat, or rows that end further up, cannot say');
+    assert.equal(shown([before, after], { isStale: true }), 'row-1,row-9,bar:c1', 'unless they go on past it');
+    assert.equal(shown([before], { hasLater: true }), 'row-1,bar:c1', 'the reader is further up, and the rest has been read');
+    const hidden = [{ ...row('2', sent.text, NOW + 1_000), startedAt: NOW }];
+    assert.equal(shown([before], { left: hidden }), 'row-1', 'the agent had got to it, in a turn the chat has gone back from, or further down');
   });
 
 test('a message handed to a desktop waits in the bar while a turn runs', t => {
@@ -247,6 +247,17 @@ test('a message goes from the bar only on word of the queue that is newer than t
   assert.equal(pending(NOW + 1), '');
 });
 
+test('a message sent before every row held goes once nothing runs, whatever is known of the queue', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {};
+  const sent = entry('c1', 'forwarded'), later = row('9', 'Said later', NOW + 60_000);
+  const waiting = [withLocalSendOwner({ ...row('c1', sent.text, NOW), id: 'local:c1', sourceEntryId: undefined }, sent, 'scope', controller, () => true)];
+  const shown = view => projectPendingIntents([later, ...waiting], [sent], path, 'scope', controller, { waiting, ...view }).messages.map(message => message.id).join(',');
+  assert.equal(shown({}), 'row-9,local:c1', 'a turn may run, and it can wait in the queue');
+  assert.equal(shown({ isIdle: true }), 'row-9', 'its row is further up, with its answer');
+  assert.equal(shown({ isIdle: true, hasEarlier: false }), 'row-9,local:c1', 'nothing is further up: it is still to come');
+});
+
 test('a command handed to a desktop goes once it has run, whatever it left in the chat', t => {
   const dom = createDomFixture(code); t.after(() => dom.close());
   const sent = entry('c1', 'forwarded', { text: '/note', receipt: { createdAt: NOW, updatedAt: NOW } }), later = { ...row('9', 'Said later', NOW + 60_000), role: 'assistant' };
@@ -262,5 +273,8 @@ test('a command handed to a desktop goes once it has run, whatever it left in th
   const queued = { steering: ['Written out'], followUp: [], liveSteered: 0 };
   assert.equal(shown(true, later, { queued, queueHeardAt: NOW + 1 }), 'row-9', 'omp’s queue holds it, written out');
   assert.equal(shown(false), 'row-9,local:c1', 'nothing runs, and it can be about to');
-  assert.equal(shown(false, later, { queued: { steering: [], followUp: [], liveSteered: 0 }, queueHeardAt: NOW + 1 }), 'row-9', 'omp’s queue is without it');
+  const without = { queued: { steering: [], followUp: [], liveSteered: 0 }, queueHeardAt: NOW + 1, hasEarlier: false };
+  assert.equal(shown(false, later, without), 'row-9', 'omp’s queue is without it');
+  assert.equal(shown(false, later, { ...without, isStale: true }), 'row-9,local:c1', 'what it left may be among what has not been read');
+  assert.equal(shown(false, { ...later, createdAt: new Date(NOW - 1) }, without), 'row-9,local:c1', 'the chat has gained nothing since omp had it');
 });

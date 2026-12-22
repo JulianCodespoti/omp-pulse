@@ -749,6 +749,7 @@ export const ChatScreen = memo(function ChatScreen({
   const busyElsewhere = useStoreValue(store, (s) => s.transcript.asked || s.transcript.live !== null || s.evictedBottom > 0);
   const hasEarlier = useStoreValue(store, (s) => s.historyCursor !== null);
   const isStale = useStoreValue(store, (s) => s.isSavedCopy || s.transcript.adrift || s.transcript.behind);
+  const savedCount = useStoreValue(store, (s) => s.transcript.saved.length);
   const neverArrived = useStoreValue(store, (s) => s.neverArrived);
   // The open conversation's listing row (`listedSummary` comes directly from
   // `sessionSlice` so unrelated session updates never re-render this screen).
@@ -769,8 +770,8 @@ export const ChatScreen = memo(function ChatScreen({
   const summary = listedSummary ?? (ownRow?.path === sessionPath ? ownRow : null);
   const movedOn = summary?.continuedIn !== undefined;
   const pendingPresentation = useMemo(() => projectPendingIntents(messages, outbox, sessionPath, outboxScope, controller, {
-    queued: queuedMessages, queueHeardAt, clockShift, writtenAt: fileWrittenAt, isStale, waiting: waitingSends, left: leftBehind, busy: busyElsewhere, hasEarlier, hasLater: bottomDropped, neverArrived, movedOn,
-  }), [messages, outbox, sessionPath, outboxScope, controller, queuedMessages, queueHeardAt, clockShift, fileWrittenAt, isStale, waitingSends, leftBehind, busyElsewhere, hasEarlier, bottomDropped, neverArrived, movedOn]);
+    queued: queuedMessages, queueHeardAt, clockShift, writtenAt: fileWrittenAt, isStale, waiting: waitingSends, left: leftBehind, busy: busyElsewhere, isIdle: turn === "idle", hasEarlier, hasLater: bottomDropped, neverArrived, movedOn,
+  }), [messages, outbox, sessionPath, outboxScope, controller, queuedMessages, queueHeardAt, clockShift, fileWrittenAt, isStale, waitingSends, leftBehind, busyElsewhere, turn, hasEarlier, bottomDropped, neverArrived, movedOn]);
   const { messages: shownMessages, pending: pendingSends } = pendingPresentation;
 
   const chromeSlice = useStoreSlice(
@@ -3038,7 +3039,7 @@ export const ChatScreen = memo(function ChatScreen({
                         connected={connection === "open"}
                         paused={unreachable}
                         loading={loadingEarlier}
-                        messageCount={shownMessages.length}
+                        messageCount={savedCount}
                         onPrefetchEarlier={prefetchEarlier}
                         onLoadEarlier={loadEarlier}
                       />
