@@ -64,9 +64,9 @@ window.fixture={act,
     keyReleases:hooks.keyReleases.map(a=>a.slice(0,2).join('|')),
     opens}),
   mountComposerArea(){const r=createRoot(document.getElementById('root'));
-    r.render(h('div',null,
-      h(ExtensionFeedback,{feedback:EMPTY_EXTENSION_FEEDBACK,placement:'aboveEditor'}),
-      h(ExtensionFeedback,{feedback:EMPTY_EXTENSION_FEEDBACK,placement:'belowEditor'})));return r;},
+    const reader={current:null};
+    r.render(h('div',null,h('button',{id:'reader',onClick:()=>reader.current.open()}),
+      h(ExtensionFeedback,{feedback:EMPTY_EXTENSION_FEEDBACK,reader})));return r;},
   mountDrawer(active){const r=createRoot(document.getElementById('root'));
     r.render(h(PluginSlot,{slot:'drawer',active}));return r;},
   mountRows(){const r=createRoot(document.getElementById('root'));
@@ -116,12 +116,14 @@ async function fixture(t, mountName, ...args) {
   return { w, f, act, find, log: () => JSON.parse(f.log()), unmount: async () => { unmounted = true; await unmount(); } };
 }
 
-test('a composer.status chip is drawn once, above the composer, and tapping it reaches the host', async t => {
+test('composer.status lives in Extensions, retains once and dispatches its original action', async t => {
   const { w, act, log } = await fixture(t, 'mountComposerArea');
+  assert.equal(w.document.querySelector('[data-testid="plugin-chip"]'), null);
+  await act(() => w.document.getElementById('reader').click());
+  assert.deepEqual(log().retains, ['composer.status,']);
   const views = [...w.document.querySelectorAll("[data-testid='plugin-view'][data-plugin='demo']")];
   assert.equal(views.length, 1);
-  assert.ok(views[0].closest("[data-testid='extension-feedback-aboveEditor']"));
-  assert.equal(w.document.querySelector("[data-testid='extension-feedback-belowEditor']"), null);
+  assert.ok(views[0].closest("[data-testid='extension-sheet']"));
 
   const chip = w.document.querySelector("[data-testid='plugin-view'] button[data-testid='plugin-chip']");
   assert.ok(chip);

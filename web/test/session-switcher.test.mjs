@@ -140,7 +140,7 @@ test('the computer row names this computer and its connection', async t => {
 test('switcher-search-toggle opens inline search inside the drawer without mutating main store scope', async t => {
  const f = await fixture(t, [session(0)]), before = listingSnapshot(f.store);
  await f.act(async () => f.byId('switcher-search-toggle').click());
- assert.ok(f.byId('session-search')); assert.equal(listingSnapshot(f.store), before);
+ assert.equal(f.w.document.activeElement, f.byId('session-search')); assert.equal(listingSnapshot(f.store), before);
 });
 test('a project row scopes the drawer to that folder, and All projects opens the list', async t => {
  const f = await fixture(t, [session(0), session(1)]);
@@ -253,4 +253,49 @@ test('offline drawer falls back to cached unscoped store sessions when its own l
  await f.act(async () => f.requests[0].reject(new Error('Synthetic offline')));
  assert.deepEqual(f.paths(), ['/synthetic/s0.jsonl', '/synthetic/s1.jsonl']);
  assert.equal(f.byId('switcher-error'), null);
+});
+
+test('an active drawer follows a socket refresh without copying the main scope or polling on a 304', async t => {
+ const sessions = [session(1)];
+ const f = await fixture(t, sessions, null, {active:false});
+ const controller = f.controllers[0];
+ controller.isSessionsSocketOpen = () => true;
+ let dialogReads = 0;
+ f.w.localStorage.setItem('omp-remote-token', 'fixture');
+ f.w.fetch = async url => {
+  if (url === '/api/awaiting') dialogReads++;
+  return new Response('{"ok":true,"sessions":[]}', {headers:{'content-type':'application/json'}});
+ };
+ const interval = f.w.setInterval.bind(f.w);
+ const ticks = [];
+ f.w.setInterval = (run, ms) => {
+  if (ms !== 5000) return interval(run, ms);
+  ticks.push(run);
+  return -ticks.length;
+ };
+ await f.act(async () => f.setActive(true));
+ assert.deepEqual(f.paths(), ['/synthetic/s1.jsonl']);
+ const poll = async () => f.act(async () => {for(const tick of ticks) tick()});
+ const reads = () => f.requests.filter(r => r.params.get('limit') === '12').length;
+ const initial = reads();
+ await f.act(async () => f.store.getState().touchSessionsUpdatedAt());
+ await poll();
+ assert.equal(reads(), initial);
+ assert.equal(dialogReads, 1, 'no dialog poll for a 304');
+ sessions.push(session(0));
+ await f.act(async () => f.store.getState().setSessionPage([session(9)],null,'other-scope'));
+ await poll();
+ assert.equal(reads(), initial+1);
+ assert.deepEqual(f.paths(), ['/synthetic/s0.jsonl','/synthetic/s1.jsonl']);
+ assert.equal(f.store.getState().sessionsScope,'other-scope');
+ assert.equal(dialogReads, 2, 'socket revision invalidated dialog state');
+ await poll();
+ assert.equal(reads(), initial+1);
+ for (let i = 0; i < 4; i++) await poll();
+ assert.equal(dialogReads, 2, 'quiet socket skips five polls');
+ await poll();
+ assert.equal(dialogReads, 3, 'fallback covers dialogs outside the listing');
+ controller.isSessionsSocketOpen = () => false;
+ await poll();
+ assert.equal(dialogReads, 4, 'stale link reconciles on every tick');
 });

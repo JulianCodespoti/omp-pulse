@@ -42,20 +42,20 @@ function props({ connection = "open", working = false, row = {} } = {}) {
   return { store, connection, sessionPath: PATH, project: "pulse-app",
     onRename: noop, onOpenModelPicker: noop, onOpenSessionSettings: noop, onReload: noop, onNewChat: noop };
 }
-// The visible heading: the chat's title, with its folder on a second line.
+// The document heading stays available while the model takes the visual slot.
 const h1 = (html) => html.match(/data-testid="chat-heading"[^>]*>\s*<span[^>]*>(.*?)<\/span>/s)?.[1] ?? null;
 const tracking = (over = {}) => ({ working: false, tasksLeft: 0, tasksDone: 0, tasksTotal: 0, agents: { working: 0, needsYou: 0 }, changes: null, ...over });
 
-test("floating header: round menu pill, then the title with its folder, then workspace, new-chat and more in one pill", () => {
+test("floating header: menu, title and folder, then workspace, new chat and actions", () => {
   const html = header({ ...props(), tracking: tracking(), onOpenWorkspace() {} });
   const order = ['data-testid="session-back"', 'data-testid="open-workspace"', 'data-testid="session-new-chat"', 'data-testid="session-actions"'].map((id) => html.indexOf(id));
   assert.ok(order.every((at) => at >= 0), "every control renders");
   assert.deepEqual([...order].sort((a, b) => a - b), order, "in reading order");
   assert.ok(html.includes("relative flex h-14 items-center"), "56px row");
-  assert.ok(html.includes("pointer-events-none absolute inset-x-0 top-0"), "absolutely over the transcript; only its pills take taps");
+  assert.ok(html.includes("pointer-events-none absolute inset-x-0 top-0"), "absolutely over the transcript; only its controls take taps");
   // A page-colour shade masked to fade out, never a bar with blur or a border.
   assert.ok(html.includes("bg-background") && html.includes("mask-image:linear-gradient") && !html.includes("backdrop-blur") && !html.includes("border-b"), "a fading shade, not a bar");
-  assert.ok(html.includes("glass-pill"), "pills carry the clear-glass surface and adaptive specular hairline");
+  assert.ok(!html.includes("glass-pill"), "no permanent glass backgrounds around the controls");
   assert.ok(html.includes('aria-label="Open sessions"'));
   assert.ok(html.includes('aria-label="New chat"'));
   // The title and the folder this chat runs in are on screen: two chats with
@@ -64,6 +64,17 @@ test("floating header: round menu pill, then the title with its folder, then wor
   assert.ok(html.includes('data-testid="chat-heading-project"'), "the folder is named");
   assert.equal(html.match(/data-testid="chat-heading-project"[^>]*>(.*?)<\/span>/)?.[1], "pulse-app");
   assert.ok(!/<h1[^>]*class="sr-only"/.test(html), "no title hidden from sight");
+});
+
+test("chat header keeps context and the effective reasoning level next to the live model", () => {
+  const base = props({ row: { model: 'stale-model' } });
+  base.store.setState({ sessionModel: { model: 'current-model', thinkingLevel: 'inherit', effectiveThinkingLevel: 'high' } });
+  const html = header({ ...base, contextPercent: 83.6, onOpenUsage() {} });
+  assert.match(html, /data-testid="composer-model" data-level="high"/);
+  assert.match(html, /aria-label="Model: Current Model · High\. Change model"/);
+  assert.match(html, /aria-label="Context 84% full. Open usage"/);
+  assert.doesNotMatch(html, /stale-model/);
+  assert.equal(h1(html), 'Synthetic header fixture');
 });
 
 test("the actions button's aria label carries usage and spend", () => {

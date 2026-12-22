@@ -156,9 +156,16 @@ export function decideLock(mode: LockMode, event: LockEvent, distanceFromEnd: nu
  */
 export type ReaderHeading = "up" | "down" | null;
 
+export interface ReadingPlace {
+  entryId: string;
+  offset: number;
+}
+
 export interface TranscriptViewport {
   /** The scroller element. */
   scrollRef: RefObject<HTMLElement | null>;
+  /** Save an interrupted read, never a transient offset while following the tail. */
+  readingPlace(): ReadingPlace | null;
   /** React state: following the newest message. */
   following: boolean;
   /** React state: within NEAR_BOTTOM_PX (70) of the end. For UI only (Down button, unread reset). */
@@ -177,7 +184,7 @@ export interface TranscriptViewport {
   /** A program write: never read as the reader scrolling, never changes the mode. `smooth` uses the browser's smooth scroll and ignores its scroll events for lock decisions until `scrollend` (or 700 ms). */
   scrollTo(top: number, options?: { smooth?: boolean }): void;
   /** Keep `target` at `offsetPx` from the scroller's top edge while layout settles. See the rules at the top of this file. */
-  hold(target: Element, offsetPx: number, options?: { maxMs?: number; persistent?: boolean; ease?: boolean }): { cancel(): void; done: Promise<void> };
+  hold(target: Element, offsetPx: number, options?: HoldOptions): { cancel(): void; done: Promise<void> };
 }
 
 interface Snapshot {
@@ -192,11 +199,20 @@ interface Drag {
   done: boolean;
 }
 
+interface HoldOptions {
+  maxMs?: number;
+  persistent?: boolean;
+  ease?: boolean;
+  /** A saved position on a new, still-hidden scroller. Input cancels it as usual. */
+  restore?: boolean;
+}
+
 interface ActiveHold {
   readonly target: Element;
   /** Where `target` should sit, from the scroller's top edge. Adopted anew whenever someone else moves the view. */
   goal: number;
   readonly persistent: boolean;
+  readonly restore: boolean;
   readonly deadline: number;
   /** While `performance.now()` is before this, the hold travels to its goal over several frames instead of one. 0: not easing. */
   readonly easeUntil: number;
@@ -270,9 +286,23 @@ function keyDirection(event: KeyboardEvent): "up" | "down" | null {
   }
 }
 
-/** Where `target` sits from the scroller's top edge. */
+// The sessions drawer scales the whole chat down while it is open. DOMRects
+// include that transform, but the scroll position and the offset on a later
+// visit are in unscaled CSS pixels. Never convert a drawer animation into drift.
+function layoutScale(scroller: HTMLElement, box: DOMRect): number {
+  const height = scroller.offsetHeight;
+  return height && box.height > 0 && Math.abs(box.height - height) > 0.5 ? box.height / height : 1;
+}
+
 function offsetOf(target: Element, scroller: HTMLElement): number {
-  return target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+  const box = scroller.getBoundingClientRect();
+  return (target.getBoundingClientRect().top - box.top) / layoutScale(scroller, box);
+}
+
+// A page can start partway through a run of tools. The first call changes as
+// earlier pages arrive. The end of that same folded row stays put.
+function readingId(row: Element): string | null {
+  return row.getAttribute("data-reading-id") ?? row.getAttribute("data-entry-id");
 }
 
 /**
@@ -288,7 +318,8 @@ function contentEnd(scroller: HTMLElement, content: HTMLElement | null): number 
   if (!content) return end;
   const box = content.getBoundingClientRect();
   if (box.height <= 0) return end;
-  const bottom = box.bottom - scroller.getBoundingClientRect().top + scroller.scrollTop;
+  const viewport = scroller.getBoundingClientRect();
+  const bottom = (box.bottom - viewport.top) / layoutScale(scroller, viewport) + scroller.scrollTop;
   return bottom > 0 && bottom < end ? Math.ceil(bottom) : end;
 }
 
@@ -339,6 +370,7 @@ class ViewportEngine {
   private openingUntil = 0;
   private populatedSeen = false;
   /** `undefined` = legacy/unspecified (spring after openingUntil); `false` = idle/static (always pin synchronously). */
+  readerOwnsPosition = false;
   streaming: boolean | undefined = undefined;
   private touching = false;
   private drag: Drag | null = null;
@@ -396,6 +428,15 @@ class ViewportEngine {
   // ---- Public API ----------------------------------------------------------
 
   readonly isFollowing = (): boolean => this.mode.kind === "following";
+
+  readonly readingPlace = (): ReadingPlace | null => {
+    const el = this.scrollRef.current;
+    if (!el || this.isFollowing() || this.distanceFromBottom() <= 2) return null;
+    const box = el.getBoundingClientRect();
+    const place = this.pickPlace(el, box.top, layoutScale(el, box));
+    const entryId = place && readingId(place.row);
+    return place && entryId ? { entryId, offset: place.offset } : null;
+  };
 
   readonly heading = (): ReaderHeading => this.headingValue;
 
@@ -457,16 +498,17 @@ class ViewportEngine {
   readonly hold = (
     target: Element,
     offsetPx: number,
-    options: { maxMs?: number; persistent?: boolean; ease?: boolean } = {},
+    options: HoldOptions = {},
   ): { cancel(): void; done: Promise<void> } => {
     this.endHold();
     const el = this.scrollRef.current;
-    if (!el) return { cancel: () => {}, done: Promise.resolve() };
+    if (!el) return { cancel: () => { }, done: Promise.resolve() };
     const { promise, resolve } = Promise.withResolvers<void>();
     const hold: ActiveHold = {
       target,
       goal: offsetPx,
       persistent: options.persistent === true,
+      restore: options.restore === true,
       deadline: performance.now() + (options.maxMs ?? HOLD_MS),
       easeUntil: options.ease === true && !prefersReducedMotion() ? performance.now() + HOLD_EASE_MS : 0,
       lastWrite: performance.now(),
@@ -474,7 +516,7 @@ class ViewportEngine {
       lastHeight: el.scrollHeight,
       stableFrames: 0,
       frame: null,
-      stopListening: () => {},
+      stopListening: () => { },
       finish: resolve,
     };
     const stops = INTERRUPTS.map((type) => listen(document, type, () => this.endHold(hold), { capture: true, passive: true }));
@@ -584,19 +626,19 @@ class ViewportEngine {
    * under it) moves it and is seen. Only when no row starts in view (one tall row
    * fills the screen) is the row containing the top edge used.
    */
-  private pickPlace(el: HTMLElement, edge: number): { row: Element; offset: number; top: number } | null {
-    const bottom = edge + el.clientHeight;
+  private pickPlace(el: HTMLElement, edge: number, scale: number): { row: Element; offset: number; top: number } | null {
+    const bottom = edge + el.clientHeight * scale;
     let spanning: Element | null = null;
     let spanningOffset = 0;
     for (const row of el.querySelectorAll(PLACE_ROW)) {
       const rect = row.getBoundingClientRect();
       if (rect.bottom <= edge) continue;
       if (rect.top >= edge) {
-        if (rect.top < bottom) return { row, offset: rect.top - edge, top: el.scrollTop };
+        if (rect.top < bottom) return { row, offset: (rect.top - edge) / scale, top: el.scrollTop };
         break;
       }
       spanning ??= row;
-      if (row === spanning) spanningOffset = rect.top - edge;
+      if (row === spanning) spanningOffset = (rect.top - edge) / scale;
     }
     return spanning ? { row: spanning, offset: spanningOffset, top: el.scrollTop } : null;
   }
@@ -624,13 +666,34 @@ class ViewportEngine {
       this.place = null;
       return;
     }
-    const edge = el.getBoundingClientRect().top;
+    const box = el.getBoundingClientRect();
+    const edge = box.top;
+    const scale = layoutScale(el, box);
     let place = this.place;
     let corrected = false;
+    if (place && !place.row.isConnected) {
+      // A provisional row may be replaced by the same entry from history.
+      const id = readingId(place.row);
+      if (id) {
+        for (const row of el.querySelectorAll(PLACE_ROW)) {
+          if (readingId(row) === id) {
+            place.row = row;
+            break;
+          }
+        }
+      }
+    }
     if (place && place.row.isConnected) {
-      const shift = place.row.getBoundingClientRect().top - edge - place.offset + (el.scrollTop - place.top);
+      const shift = (place.row.getBoundingClientRect().top - edge) / scale - place.offset + (el.scrollTop - place.top);
+      // When a page of estimated rows resolves shorter, Chromium may have
+      // already clamped scrollTop to the new end before ResizeObserver runs.
+      // That part of the displacement is layout, not a second reader scroll.
+      // In a 1,500-tool chat this counted the same 240px twice.
+      const end = el.scrollHeight - el.clientHeight;
+      const clamped = this.placeLastTop > end && Math.abs(el.scrollTop - end) < 1;
+      const top = clamped && !this.touching && !this.mouseDown ? this.placeLastTop : el.scrollTop;
       if (Math.abs(shift) >= PLACE_DRIFT_PX) {
-        this.write(el.scrollTop + shift);
+        this.write(top + shift);
         corrected = true;
         place = null;
       }
@@ -640,9 +703,9 @@ class ViewportEngine {
     if (place) {
       // Re-baseline once the row has left the view: a shift between it and the reader would go unseen.
       const rect = place.row.getBoundingClientRect();
-      if (rect.bottom <= edge || rect.top >= edge + el.clientHeight) place = null;
+      if (rect.bottom <= edge || rect.top >= edge + el.clientHeight * scale) place = null;
     }
-    this.place = place ?? this.pickPlace(el, edge);
+    this.place = place ?? this.pickPlace(el, edge, scale);
     const top = el.scrollTop;
     this.placeQuiet = corrected || top !== this.placeLastTop ? 0 : this.placeQuiet + 1;
     this.placeLastTop = top;
@@ -790,7 +853,11 @@ class ViewportEngine {
     }
     const top = el.scrollTop;
     let moved = false;
-    if (this.touching || (!this.smoothing && top !== hold.lastTop)) {
+    // A new scroller has no previous fling. While it is hidden, estimated
+    // code blocks shrink and clamp scrollTop, then grow again before the
+    // next frame. Adopting that transient clamp lost 638px on Android.
+    // Actual input still ends the restore through INTERRUPTS.
+    if (this.touching || (!hold.restore && !this.smoothing && top !== hold.lastTop)) {
       // A finger is down, or the view moved by something other than this hold's
       // own write: the reader, a fling, or native scroll anchoring. Take where
       // the target is now as the new goal and write nothing. Pulling back
@@ -1119,7 +1186,7 @@ class ViewportEngine {
     } else {
       // The content got shorter: a reader who released it themselves and now
       // sits at the end is following again; a program release stays.
-      this.apply({ kind: "shrink" });
+      if (!this.readerOwnsPosition) this.apply({ kind: "shrink" });
     }
     this.measureNear();
   };
@@ -1227,6 +1294,10 @@ class ViewportEngine {
     ];
     this.scrollerObserver = new ResizeObserver(this.onScrollerResize);
     this.scrollerObserver.observe(el);
+    // A hot visit already has its rows at attach time. Sampling before pinning
+    // published "away" and re-rendered every viewport consumer, only to undo
+    // it in the first resize callback. Do not touch an existing reader hold.
+    if (this.mode.kind === "following" && !this.activeHold && el.scrollHeight > el.clientHeight) this.pinEnd();
     this.measureNear();
   };
 
@@ -1276,14 +1347,17 @@ const EngineContext = createContext<ViewportEngine | null>(null);
 const ViewportContext = createContext<TranscriptViewport | null>(null);
 
 export type TranscriptViewportRootProps = ComponentProps<"div"> & {
+  /** In a chat a fold can shrink and grow in successive frames. Neither is a gesture. */
+  readerOwnsPosition?: boolean;
   /** Whether a live assistant turn is currently streaming tokens (`false` pins non-streaming layout shifts in 0 frames). */
   streaming?: boolean;
 };
 
 /** The transcript's root: owns the viewport and provides it to everything inside. */
-export function TranscriptViewportRoot({ children, onClickCapture, streaming, ...props }: TranscriptViewportRootProps) {
+export function TranscriptViewportRoot({ children, onClickCapture, streaming, readerOwnsPosition, ...props }: TranscriptViewportRootProps) {
   const [engine] = useState(() => new ViewportEngine());
   engine.streaming = streaming;
+  engine.readerOwnsPosition = !!readerOwnsPosition;
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot, engine.getSnapshot);
   const viewport = useMemo<TranscriptViewport>(
     () => ({
@@ -1291,6 +1365,7 @@ export function TranscriptViewportRoot({ children, onClickCapture, streaming, ..
       following: snapshot.following,
       nearBottom: snapshot.nearBottom,
       isFollowing: engine.isFollowing,
+      readingPlace: engine.readingPlace,
       heading: engine.heading,
       onHeading: engine.onHeading,
       distanceFromBottom: engine.distanceFromBottom,

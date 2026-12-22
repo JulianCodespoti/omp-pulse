@@ -10,6 +10,8 @@ export interface UserRowStatus {
   pills: QueuedPrompt[];
   /** The model declined this prompt: a note stands where the reply would be. */
   refused: QueuedPrompt | null;
+  /** The agent/provider failed this prompt without writing an assistant error row. */
+  errored: QueuedPrompt | null;
 }
 
 /** Image-only prompts have no text, so their image count keys them instead. */
@@ -83,14 +85,16 @@ export function bindUserRowStatus(
         && row.createdAt.getTime() < entry.createdAt) return;
     }
     const outcome = turnOutcome(entry);
-    if (outcome !== "refused" && (outcome || entry.state === "completed" || entry.state === "forwarded")) return;
+    if (outcome !== "refused" && outcome !== "errored" && (outcome || entry.state === "completed" || entry.state === "forwarded")) return;
     let status = result.get(rowId);
     if (!status) {
-      status = { pills: [], refused: null };
+      status = { pills: [], refused: null, errored: null };
       result.set(rowId, status);
     }
     if (outcome === "refused") {
       if (!status.refused || status.refused.createdAt < entry.createdAt) status.refused = entry;
+    } else if (outcome === "errored") {
+      if (!status.errored || status.errored.createdAt < entry.createdAt) status.errored = entry;
     } else status.pills.push(entry);
   };
 
@@ -127,19 +131,21 @@ export function bindUserRowStatus(
     for (const entry of list) attach(newest, entry);
   }
 
-  // A refusal the live stream already put in the transcript speaks for itself.
-  if ([...result.values()].some((status) => status.refused)) {
+  // A refusal or provider error the live stream already put in the transcript speaks for itself.
+  if ([...result.values()].some((status) => status.refused || status.errored)) {
     let row: string | null = null;
     for (const message of messages) {
       if (message.role === "user") row = message.id;
-      else if (row && message.role === "assistant" && isRefusalText(message.errorMessage)) {
+      else if (row && message.role === "assistant") {
         const status = result.get(row);
-        if (status) status.refused = null;
+        if (!status) continue;
+        if (status.refused && isRefusalText(message.errorMessage)) status.refused = null;
+        if (status.errored && (message.errorMessage || message.stopReason === "error")) status.errored = null;
       }
     }
   }
   for (const [row, status] of result) {
-    if (status.pills.length === 0 && !status.refused) result.delete(row);
+    if (status.pills.length === 0 && !status.refused && !status.errored) result.delete(row);
     else status.pills.sort((a, b) => a.createdAt - b.createdAt);
   }
   return result;

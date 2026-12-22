@@ -37,7 +37,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::authority::session_state::SessionState as AuthorityState;
-use crate::server::ws::{Collapse, Lean, OutFrame, WsHub};
+use crate::server::ws::{Collapse, FrameText, Lean, OutFrame, WsHub};
 
 /// Per-message state: what was last forwarded to this session's clients (at
 /// `last_seq`) for one assistant message id.
@@ -228,7 +228,7 @@ impl DeltaEncoder {
         &self,
         hub: &WsHub,
         session: &str,
-        frame: Arc<str>,
+        encode: impl FnOnce(bool) -> FrameText,
         event: &Value,
     ) -> OutFrame {
         let etype = event.get("type").and_then(Value::as_str).unwrap_or("");
@@ -261,16 +261,14 @@ impl DeltaEncoder {
             // during bring-up (first the chain key, then the audience check),
             // and a wire measurement could only show the absence of deltas,
             // never the reason. /api/status now names the reason.
+            let mut candidate = false;
             let (delta, lean) = match parts {
                 Some(streamed) => {
-                    if hub.any_delta_client(session) {
-                        // Economics live HERE, where both sizes are known: a
-                        // delta is worth sending only if it is smaller than the
-                        // canonical frame it replaces. The envelope (usage,
-                        // contextSnapshot, thinkingSignature, provider, model)
-                        // is ~2 KB, so in practice every delta pays — but an
-                        // early rewrite of a one-word message would not, and
-                        // sending it anyway would cost bytes AND a chain step.
+                    let (any, all) = hub.delta_audience(session);
+                    if any {
+                        // Don't add a lazy allocation to tiny frames, or count
+                        // a snapshot twice when a legacy client needs it anyway.
+                        candidate = all && streamed.text.len() + streamed.thinking.len() >= 4096;
                         match self.core_step_lean(session, streamed, seq) {
                             // The chain's opening frame: a full snapshot is
                             // REQUIRED, there is nothing to extend yet.
@@ -286,16 +284,7 @@ impl DeltaEncoder {
                                 crate::metrics::inc("delta_skip_structure");
                                 (None, Lean::Same)
                             }
-                            (Step::Delta(base, d), lean) if d.len() < frame.len() => {
-                                crate::metrics::inc("delta_built");
-                                (Some((base, d)), lean)
-                            }
-                            // The text stopped prefix-extending: omp rewrote
-                            // the message. Correct, and rare.
-                            (Step::Delta(..), _) => {
-                                crate::metrics::inc("delta_skip_rewrite");
-                                (None, Lean::Same)
-                            }
+                            (Step::Delta(base, d), lean) => (Some((base, d)), lean),
                         }
                     } else {
                         crate::metrics::inc("delta_skip_no_audience");
@@ -306,6 +295,19 @@ impl DeltaEncoder {
                     crate::metrics::inc("delta_skip_unparsed");
                     (None, Lean::Same)
                 }
+            };
+            // Even after a rewrite, only send a delta if it beats the full frame.
+            let frame = encode(candidate && delta.is_some());
+            let (delta, lean) = match delta {
+                Some((_, ref payload)) if payload.len() >= frame.len() => {
+                    crate::metrics::inc("delta_skip_rewrite");
+                    (None, Lean::Same)
+                }
+                Some(_) => {
+                    crate::metrics::inc("delta_built");
+                    (delta, lean)
+                }
+                None => (None, lean),
             };
             return OutFrame {
                 seq,
@@ -318,7 +320,7 @@ impl DeltaEncoder {
 
         OutFrame {
             seq,
-            text: frame,
+            text: encode(false),
             delta: None,
             collapse: if etype == "tool_execution_update" {
                 tool_update_collapse(event)
@@ -345,7 +347,7 @@ impl DeltaEncoder {
     ) -> OutFrame {
         OutFrame {
             seq: hub.next_seq(session),
-            text: frame,
+            text: frame.into(),
             delta: None,
             collapse,
             lean: Lean::Same,
@@ -952,7 +954,7 @@ mod tests {
         };
         let mut out = OutFrame {
             seq: 3,
-            text: Arc::from(r#"{"type":"event"}"#),
+            text: Arc::<str>::from(r#"{"type":"event"}"#).into(),
             delta: Some((
                 2,
                 Arc::from(r#"{"type":"md","id":"r1","a":"!","th":{"a":"."}}"#),
@@ -981,7 +983,7 @@ mod tests {
         // Next delta with unchanged authority stamps neither variant.
         let mut next = OutFrame {
             seq: 4,
-            text: Arc::from(r#"{"type":"event"}"#),
+            text: Arc::<str>::from(r#"{"type":"event"}"#).into(),
             delta: Some((3, Arc::from(r#"{"type":"md","id":"r1","a":"?"}"#))),
             collapse: Collapse::Update(Arc::from("r1#0")),
             lean: Lean::Delta(Arc::from(r#"{"type":"md","id":"r1","a":"?"}"#)),

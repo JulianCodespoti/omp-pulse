@@ -46,7 +46,7 @@ const check = (name, ok, detail = "") => {
   if (!ok) failures++;
 };
 
-const CWD = "/tmp/verify-live-agents";
+const CWD = `${SESSIONS}/../verify-live-agents`;
 mkdirSync(CWD, { recursive: true });
 const dir = `${SESSIONS}/-tmp-verify-live-agents`;
 mkdirSync(dir, { recursive: true });
@@ -263,7 +263,7 @@ try {
 
   check(
     "the Agents tab lists the received desktop subagents",
-    /PaymentsRefactor/.test(seen) && /SchemaScout/.test(seen) && /FlakyTestHunt/.test(seen),
+    /Payments refactor/.test(seen) && /Schema scout/.test(seen) && /Flaky test hunt/.test(seen),
     seen.slice(0, 160),
   );
   check(
@@ -277,6 +277,14 @@ try {
     !/\bmain\b/.test(seen),
     seen.slice(0, 200),
   );
+  const search = '[data-testid="agent-search"]';
+  await page.type(search, "payments refactor");
+  check("a worker can be found by the exact name on its card", await page.evaluate(() => {
+    const matches = document.querySelectorAll("[data-desktop-agent]");
+    return matches.length === 1 && matches[0].dataset.desktopAgent === "ag-1";
+  }));
+  await page.click('[data-testid="agent-roster"] [aria-label="Clear search"]');
+  await page.waitForSelector('[data-desktop-agent="ag-2"]', { visible: true });
   const rosterScroll = await page.$eval('[data-testid="agent-roster"]', (roster) => roster.closest('[data-slot="scroll-area-viewport"]').scrollTop);
   await page.click('[data-desktop-agent="ag-1"]');
   await page.waitForFunction(() => document.querySelector('[data-testid="agent-transcript"]')?.textContent?.includes("AGENT_FINAL_REPLY"), { timeout: 10000 });
@@ -309,7 +317,7 @@ try {
   }, {timeout: 10000});
   await page.type('[data-testid="desktop-agent-reply"] textarea', "Please double-check the second patch.");
   await page.evaluate(() => {
-    const send = document.querySelector('[data-testid="desktop-agent-reply-send"]');
+    const send = document.querySelector('[data-testid="desktop-agent-reply"] [data-testid="composer-send-btn"]');
     send.click(); send.click();
   });
   await page.waitForFunction(() => document.querySelector('[data-testid="desktop-agent-reply"]')?.textContent?.includes("Handed to the desktop connection"));

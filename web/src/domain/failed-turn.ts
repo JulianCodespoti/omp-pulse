@@ -37,7 +37,7 @@ export function failedTurnToRetry(messages: readonly UiMessage[]): FailedTurn | 
     // means the conversation moved on; retrying would answer out of order.
     if (message.role === "user") return null;
     if (message.role !== "assistant") continue;
-    if (!message.errorMessage || message.retry || !classifyTurnError(message)?.retryable) return null;
+    if ((!message.errorMessage && message.stopReason !== "error") || message.retry || !classifyTurnError(message)?.retryable) return null;
     for (let j = i - 1; j >= 0; j--) {
       const prompt = messages[j];
       if (prompt.role !== "user") continue;

@@ -1,41 +1,35 @@
 import { CircleAlertIcon } from "lucide-react";
 import type { JSX, ReactNode } from "react";
 
-import { Chip } from "../ui/Chip";
-
 export interface TrackStripProps {
   sessionPath: string | null;
   /** A question waits for an answer. */
-  question?: { onOpen?: () => void } | null;
-  /** The compaction pill (chat/CompactPill.tsx), when it has something to say. */
+  question?: { prompt?: string; onOpen?: () => void } | null;
+  /** The compaction row (chat/CompactPill.tsx), when it has something to say. */
   compact?: ReactNode;
 }
 
 /**
- * One quiet row above the composer: a waiting question and the compaction
- * pill. Task progress, subagents and changes used to be pills here too; they
- * are badges on the session's tab row now (SessionPager), so the row exists
- * only while one of these has something to say and an ordinary chat keeps the
- * composer flush against the transcript.
+ * The chat chooses one active action; compaction details are also in Activity.
  */
 export function TrackStrip({ sessionPath, question, compact }: TrackStripProps): JSX.Element | null {
   if (!sessionPath || (!question && !compact)) return null;
   return (
     <div
       data-testid="track-strip"
-      className="flex shrink-0 items-center gap-2 px-4 pb-2 pt-1 motion-safe:animate-[fade-in_var(--dur-slow)_var(--ease-panel)]"
+      className="flex shrink-0 flex-col px-3 motion-safe:animate-[fade-in_var(--dur-slow)_var(--ease-panel)]"
     >
       {question ? (
-        <Chip
-          tone="warning"
-          size="md"
-          testId="question-banner"
-          leading={<CircleAlertIcon className="size-4" aria-hidden />}
-          aria-label="Question waiting. Answer it"
+        <button
+          type="button"
+          data-testid="question-banner"
+          className="flex min-h-11 min-w-0 items-center gap-2.5 rounded-lg px-1 py-2 text-left text-ui active:bg-surface-1"
           onClick={question.onOpen}
         >
-          Question
-        </Chip>
+          <CircleAlertIcon className="size-4 shrink-0 text-warning" aria-hidden />
+          <span className="line-clamp-2 min-w-0 flex-1 [overflow-wrap:anywhere]">{question.prompt || "Question waiting"}</span>
+          <span className="text-meta font-medium text-primary-text">Answer</span>
+        </button>
       ) : null}
       {compact}
     </div>

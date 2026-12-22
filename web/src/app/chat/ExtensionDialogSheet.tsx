@@ -51,7 +51,7 @@ const SHEET_TITLE: Record<ExtensionDialog["method"], string> = {
 
 export interface ExtensionDialogSheetProps {
   controller: OmpSessionController;
-  onPendingChange?: (hasPending: boolean) => void;
+  onPendingChange?: (prompt: string | null) => void;
 }
 
 export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionDialogSheetProps): JSX.Element | null {
@@ -128,9 +128,13 @@ export function ExtensionDialogSheet({ controller, onPendingChange }: ExtensionD
     setHiddenId((key) => key && retired.has(key) ? null : key);
   }, [closed, sessionPath, controller]);
 
+  // Only the question, never an input value, answer or editor prefill.
+  const prompt = hasPending && dialog
+    ? dialog.questions?.[dialogKey ? pages[dialogKey] ?? 0 : 0]?.question || dialog.title || "Question waiting"
+    : null;
   useEffect(() => {
-    onPendingChange?.(hasPending);
-  }, [hasPending, onPendingChange]);
+    onPendingChange?.(prompt);
+  }, [prompt, onPendingChange]);
 
   // omp answers a timed dialog itself when time runs out (and says so with a
   // cancel); drop it locally too, and tick the countdown once a second.

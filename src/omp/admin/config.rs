@@ -7,7 +7,11 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+    sync::OnceLock,
+};
 use tokio::sync::{Semaphore, SemaphorePermit};
 
 pub(crate) const MODEL_ROLES: &str = "modelRoles";
@@ -16,89 +20,86 @@ pub(super) const DISABLED_AGENTS: &str = "task.disabledAgents";
 pub(super) const DISABLED_EXTENSIONS: &str = "disabledExtensions";
 pub(super) const IGNORED_SKILLS: &str = "skills.ignoredSkills";
 
-const THINKING: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max"];
-const CONFIGURED_THINKING: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "max", "auto"];
-const COMPACTION: &[&str] = &["remote", "snapcompact", "handoff", "shake", "soft"];
-const OPENAI_TIER: &[&str] = &[
-    "none",
-    "auto",
-    "default",
-    "flex",
-    "scale",
-    "priority",
-    "ultrafast",
-];
-const INHERITED_TIER: &[&str] = &[
-    "inherit",
-    "none",
-    "auto",
-    "default",
-    "flex",
-    "scale",
-    "priority",
-    "ultrafast",
-];
+const CATALOG_JSON: &str = include_str!("omp_settings_catalog.json");
 
-#[derive(Clone, Copy)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CatalogEntry {
+    key: String,
+    #[serde(rename = "type")]
+    kind: String,
+    label: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    tab: Option<String>,
+    #[serde(default)]
+    group: Option<String>,
+    #[serde(rename = "enum", default)]
+    options: Option<Vec<String>>,
+    #[serde(default)]
+    min: Option<f64>,
+    #[serde(default)]
+    max: Option<f64>,
+    #[serde(default)]
+    unit: Option<String>,
+    #[serde(default)]
+    integer: Option<bool>,
+    #[serde(default)]
+    project_scope: bool,
+}
+
 enum Kind {
     Boolean,
     Number {
-        min: f64,
+        min: Option<f64>,
         max: Option<f64>,
-        unit: &'static str,
+        unit: Option<String>,
         integer: bool,
     },
     String,
-    Enum(&'static [&'static str]),
-    Strings(&'static [&'static str]),
+    Enum(Vec<String>),
+    Strings(Vec<String>),
     Record,
 }
 
-const fn integer(min: f64, max: Option<f64>, unit: &'static str) -> Kind {
-    Kind::Number {
-        min,
-        max,
-        unit,
-        integer: true,
-    }
-}
-
-const COST: Kind = Kind::Number {
-    min: 0.0,
-    max: None,
-    unit: "USD",
-    integer: false,
-};
-
 pub(crate) struct Spec {
-    key: &'static str,
+    key: String,
     kind: Kind,
-    label: &'static str,
-    description: &'static str,
+    label: String,
+    description: String,
+    tab: Option<String>,
+    group: Option<String>,
     pub(crate) project_scope: bool,
     gate: Semaphore,
 }
 
 impl Spec {
-    const fn new(
-        key: &'static str,
-        kind: Kind,
-        label: &'static str,
-        description: &'static str,
-    ) -> Self {
-        Self {
-            key,
+    fn from_entry(entry: CatalogEntry) -> Option<Self> {
+        let kind = match entry.kind.as_str() {
+            "boolean" => Kind::Boolean,
+            "number" => Kind::Number {
+                min: entry.min,
+                max: entry.max,
+                unit: entry.unit,
+                integer: entry.integer.unwrap_or(false),
+            },
+            "string" => Kind::String,
+            "enum" => Kind::Enum(entry.options.unwrap_or_default()),
+            "string[]" => Kind::Strings(entry.options.unwrap_or_default()),
+            "record" => Kind::Record,
+            _ => return None,
+        };
+        Some(Self {
+            key: entry.key,
             kind,
-            label,
-            description,
-            project_scope: false,
-            gate: Semaphore::const_new(1),
-        }
-    }
-
-    const fn project(mut self) -> Self {
-        self.project_scope = true;
-        self
+            label: entry.label,
+            description: entry.description,
+            tab: entry.tab,
+            group: entry.group,
+            project_scope: entry.project_scope,
+            gate: Semaphore::new(1),
+        })
     }
 
     pub(crate) async fn lock(&self) -> Result<SemaphorePermit<'_>> {
@@ -109,22 +110,26 @@ impl Spec {
     }
 
     pub(crate) fn validate(&self, value: &Value) -> Result<()> {
-        let valid = match self.kind {
+        let valid = match &self.kind {
             Kind::Boolean => value.is_boolean(),
             Kind::Number {
                 min, max, integer, ..
             } => value.as_f64().is_some_and(|number| {
-                number >= min
+                number.is_finite()
+                    && min.is_none_or(|min| number >= min)
                     && max.is_none_or(|max| number <= max)
-                    && (!integer || number.fract() == 0.0)
-                    && (!matches!(self.key, "session.warnCost" | "session.maxCost") || number > 0.0)
+                    && (!*integer || number.fract() == 0.0)
+                    && (!matches!(self.key.as_str(), "session.warnCost" | "session.maxCost")
+                        || number > 0.0)
                     && (!matches!(
-                        self.key,
+                        self.key.as_str(),
                         "compaction.thresholdPercent" | "compaction.thresholdTokens"
                     ) || number != 0.0)
             }),
             Kind::String => value.as_str().is_some_and(valid_string),
-            Kind::Enum(options) => value.as_str().is_some_and(|s| options.contains(&s)),
+            Kind::Enum(options) => value
+                .as_str()
+                .is_some_and(|s| options.iter().any(|opt| opt == s)),
             Kind::Strings(options) => value.as_array().is_some_and(|items| {
                 items.len() <= 512
                     && (options.is_empty() || !items.is_empty())
@@ -132,7 +137,8 @@ impl Spec {
                         item.as_str().is_some_and(|s| {
                             valid_string(s)
                                 && (options.is_empty()
-                                    || options.contains(&s) && !items[..index].contains(item))
+                                    || options.iter().any(|opt| opt == s)
+                                        && !items[..index].contains(item))
                         })
                     })
             }),
@@ -142,15 +148,7 @@ impl Spec {
                         !matches!(key.as_str(), "__proto__" | "constructor" | "prototype")
                             && valid_string(key)
                             && !key.trim().is_empty()
-                            && (value.as_str().is_some_and(valid_string)
-                                || (self.key == MODEL_ROLES && value.is_null())
-                                || (self.key == AGENT_MODELS
-                                    && value.as_array().is_some_and(|values| {
-                                        values.len() <= 64
-                                            && values
-                                                .iter()
-                                                .all(|item| item.as_str().is_some_and(valid_string))
-                                    })))
+                            && valid_record_value(self.key.as_str(), value)
                     })
             }),
         };
@@ -164,20 +162,25 @@ impl Spec {
         }
     }
 
-    fn schema(&self) -> Schema {
-        let (kind, options, min, max, unit) = match self.kind {
+    fn schema<'a>(&'a self, fallback_description: &'a str) -> Schema<'a> {
+        let (kind, options, min, max, unit) = match &self.kind {
             Kind::Boolean => ("boolean", None, None, None, None),
-            Kind::Number { min, max, unit, .. } => ("number", None, Some(min), max, Some(unit)),
+            Kind::Number { min, max, unit, .. } => ("number", None, *min, *max, unit.as_deref()),
             Kind::String => ("string", None, None, None, None),
-            Kind::Enum(options) => ("enum", Some(options), None, None, None),
+            Kind::Enum(options) => ("enum", Some(options.as_slice()), None, None, None),
             Kind::Strings(options) => (
                 "string[]",
-                (!options.is_empty()).then_some(options),
+                (!options.is_empty()).then_some(options.as_slice()),
                 None,
                 None,
                 None,
             ),
             Kind::Record => ("record", None, None, None, None),
+        };
+        let description = if self.description.is_empty() {
+            fallback_description
+        } else {
+            self.description.as_str()
         };
         Schema {
             kind,
@@ -185,8 +188,10 @@ impl Spec {
             min,
             max,
             unit,
-            label: self.label,
-            description: self.description,
+            label: self.label.as_str(),
+            description,
+            tab: self.tab.as_deref(),
+            group: self.group.as_deref(),
             project_scope: self.project_scope,
         }
     }
@@ -196,261 +201,92 @@ fn valid_string(value: &str) -> bool {
     value.len() <= 1024 && !value.chars().any(char::is_control)
 }
 
-// omp v19.1.0 config/all-settings.ts loads these from session/settings.ts,
-// session/context-settings.ts, config/model-settings.ts, advisor/settings.ts,
-// edit/settings.ts, task/settings.ts and extensibility/settings.ts.
-// An array, not `&[Spec]`: each spec owns a write gate (`Semaphore`), and a
-// static may not borrow a temporary with interior mutability.
-static SETTINGS: [Spec; 36] = [
-    Spec::new(
-        "compaction.enabled",
-        Kind::Boolean,
-        "Automatic compaction",
-        "Compact context when it reaches the configured threshold.",
-    ),
-    Spec::new(
-        "compaction.midTurnEnabled",
-        Kind::Boolean,
-        "Mid-turn compaction",
-        "Allow compaction at safe tool-loop boundaries during a turn.",
-    ),
-    Spec::new(
-        "compaction.thresholdPercent",
-        integer(-1.0, Some(100.0), "%"),
-        "Context threshold",
-        "Percentage of the context window; -1 uses the reserve-based threshold.",
-    ),
-    Spec::new(
-        "compaction.thresholdTokens",
-        integer(-1.0, None, "tokens"),
-        "Token threshold",
-        "Fixed context threshold; -1 uses the percentage or reserve instead.",
-    ),
-    Spec::new(
-        "compaction.methodOrder",
-        Kind::Strings(COMPACTION),
-        "Compaction method order",
-        "Try these methods in order when compacting automatically.",
-    ),
-    Spec::new(
-        "compaction.keepRecentTokens",
-        integer(0.0, None, "tokens"),
-        "Keep recent tokens",
-        "How much recent context to retain verbatim in a summary compaction.",
-    ),
-    Spec::new(
-        "compaction.autoContinue",
-        Kind::Boolean,
-        "Continue after compaction",
-        "Resume work automatically after compacting.",
-    ),
-    Spec::new(
-        "session.warnCost",
-        COST,
-        "Spending warning",
-        "Warn when a conversation and its subagents reach this cost in USD.",
-    ),
-    Spec::new(
-        "session.maxCost",
-        COST,
-        "Spending cap",
-        "Block new model requests after a conversation and its subagents reach this cost in USD.",
-    ),
-    Spec::new(
-        "advisor.enabled",
-        Kind::Boolean,
-        "Advisor",
-        "Use the advisor model to review turns and provide feedback.",
-    ),
-    Spec::new(
-        "prewalk.enabled",
-        Kind::Boolean,
-        "Prewalk",
-        "Plan with the active model, then switch models at the first eligible edit.",
-    ),
-    Spec::new(
-        "prewalk.from",
-        Kind::String,
-        "Prewalk planning model",
-        "Model or role used when restarting prewalk.",
-    ),
-    Spec::new(
-        "prewalk.into",
-        Kind::String,
-        "Prewalk target",
-        "Model or role used to implement the plan after the handoff.",
-    ),
-    Spec::new(
-        "prewalk.auto",
-        Kind::Enum(&["off", "suggest", "on"]),
-        "Automatic prewalk",
-        "Have the judge model decide when to recommend or arm prewalk.",
-    ),
-    Spec::new(
-        "prewalk.autoTarget",
-        Kind::String,
-        "Automatic prewalk target",
-        "Model or role used by automatic prewalk handoffs.",
-    ),
-    Spec::new(
-        "defaultThinkingLevel",
-        Kind::Enum(CONFIGURED_THINKING),
-        "Default thinking level",
-        "Reasoning effort for models that support it.",
-    ),
-    Spec::new(
-        "enabledModels",
-        Kind::Strings(&[]),
-        "Enabled models",
-        "Model selector patterns available to pick; an empty list leaves them unrestricted.",
-    ),
-    Spec::new(
-        "retry.maxRetries",
-        integer(0.0, None, "attempts"),
-        "Maximum retries",
-        "How many times to retry a failed model request.",
-    ),
-    Spec::new(
-        "retry.maxDelayMs",
-        integer(0.0, None, "ms"),
-        "Maximum retry delay",
-        "Fail instead of waiting longer than this; zero disables the ceiling.",
-    ),
-    Spec::new(
-        "edit.mode",
-        Kind::Enum(&[
-            "replace",
-            "patch",
-            "hashline",
-            "apply_patch",
-            "sloppy",
-            "magic",
-            "none",
-        ]),
-        "Edit mode",
-        "Edit tool variant offered to the model.",
-    ),
-    Spec::new(
-        "providers.cacheWarming",
-        Kind::Enum(&["off", "streaming", "idle"]),
-        "Cache warming",
-        "When to refresh the provider's prompt cache before it expires.",
-    ),
-    Spec::new(
-        "providers.cacheWarmingStrategy",
-        Kind::Enum(&["auto", "keepalive", "compact"]),
-        "Cache warming strategy",
-        "Whether to keep refreshing or compact before the cache expires.",
-    ),
-    Spec::new(
-        "tier.openai",
-        Kind::Enum(OPENAI_TIER),
-        "OpenAI service tier",
-        "Processing tier for eligible OpenAI-family requests.",
-    ),
-    Spec::new(
-        "tier.anthropic",
-        Kind::Enum(&["none", "priority"]),
-        "Anthropic service tier",
-        "Processing tier for eligible Claude requests.",
-    ),
-    Spec::new(
-        "tier.google",
-        Kind::Enum(&["none", "flex", "priority"]),
-        "Google service tier",
-        "Processing tier for eligible Gemini requests.",
-    ),
-    Spec::new(
-        "tier.subagent",
-        Kind::Enum(INHERITED_TIER),
-        "Subagent service tier",
-        "Tier for spawned subagents; inherit follows the current session.",
-    ),
-    Spec::new(
-        "tier.advisor",
-        Kind::Enum(INHERITED_TIER),
-        "Advisor service tier",
-        "Tier for the advisor; inherit follows the current session.",
-    ),
-    Spec::new(
-        "skills.enabled",
-        Kind::Boolean,
-        "Skills",
-        "Allow omp to discover and load skills.",
-    ),
-    Spec::new(
-        IGNORED_SKILLS,
-        Kind::Strings(&[]),
-        "Ignored skills",
-        "Skill name patterns that omp must not load.",
-    ),
-    Spec::new(
-        "skills.includeSkills",
-        Kind::Strings(&[]),
-        "Included skills",
-        "Only load skill names matching these patterns when this list is not empty.",
-    ),
-    Spec::new(
-        DISABLED_EXTENSIONS,
-        Kind::Strings(&[]),
-        "Disabled extensions",
-        "Extension identifiers, including skill:<name>, that should remain disabled.",
-    ),
-    Spec::new(
-        "task.enableEffort",
-        Kind::Boolean,
-        "Per-task effort",
-        "Allow callers to request a reasoning effort for each subagent spawn.",
-    ),
-    Spec::new(
-        "task.maxEffort",
-        Kind::Enum(THINKING),
-        "Maximum task effort",
-        "Maximum reasoning effort available to task spawns.",
-    ),
-    Spec::new(
-        MODEL_ROLES,
-        Kind::Record,
-        "Model roles",
-        "Assignments from omp model roles to model selectors.",
-    )
-    .project(),
-    Spec::new(
-        AGENT_MODELS,
-        Kind::Record,
-        "Agent model overrides",
-        "Overrides from agent names to model selectors, optionally with an effort suffix.",
-    ),
-    Spec::new(
-        DISABLED_AGENTS,
-        Kind::Strings(&[]),
-        "Disabled agents",
-        "Agent names that should not be available for delegation.",
-    ),
-];
+fn valid_record_value(setting_key: &str, value: &Value) -> bool {
+    if value.as_str().is_some_and(valid_string) {
+        return true;
+    }
+    if setting_key == MODEL_ROLES {
+        return value.is_null();
+    }
+    if setting_key == AGENT_MODELS {
+        return value.as_array().is_some_and(|values| {
+            values.len() <= 64
+                && values
+                    .iter()
+                    .all(|item| item.as_str().is_some_and(valid_string))
+        });
+    }
+    // Generic non-role omp records (headers, model presets, tag maps, etc.)
+    value.is_boolean()
+        || value.as_f64().is_some_and(f64::is_finite)
+        || value.is_null()
+        || value.as_array().is_some_and(|values| {
+            values.len() <= 64
+                && values
+                    .iter()
+                    .all(|item| item.as_str().is_some_and(valid_string))
+        })
+}
+
+struct Catalog {
+    specs: Vec<Spec>,
+    index: HashMap<String, usize>,
+}
+
+// Compiled allowlist of non-secret omp settings (derived from omp's own schema
+// registry, with auth/credential/secret keys excluded). Keeping a single static
+// OnceLock preserves the module's per-setting Semaphore gates and O(1) lookup.
+static CATALOG: OnceLock<Catalog> = OnceLock::new();
+
+fn catalog() -> &'static Catalog {
+    CATALOG.get_or_init(|| {
+        let entries: Vec<CatalogEntry> = serde_json::from_str(CATALOG_JSON).unwrap_or_default();
+        let mut specs = Vec::with_capacity(entries.len());
+        let mut index = HashMap::with_capacity(entries.len());
+        for entry in entries {
+            if let Some(spec) = Spec::from_entry(entry)
+                && !index.contains_key(&spec.key)
+            {
+                index.insert(spec.key.clone(), specs.len());
+                specs.push(spec);
+            }
+        }
+        Catalog { specs, index }
+    })
+}
 
 pub(crate) fn spec(key: &str) -> Result<&'static Spec> {
-    SETTINGS
-        .iter()
-        .find(|spec| spec.key == key)
+    let cat = catalog();
+    cat.index
+        .get(key)
+        .and_then(|&idx| cat.specs.get(idx))
         .ok_or_else(|| AdminError::invalid("This setting is not editable in Pulse."))
+}
+
+#[cfg(test)]
+pub(crate) fn catalog_len() -> usize {
+    catalog().specs.len()
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Schema {
+struct Schema<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
     #[serde(rename = "enum", skip_serializing_if = "Option::is_none")]
-    options: Option<&'static [&'static str]>,
+    options: Option<&'a [String]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     min: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    unit: Option<&'static str>,
-    label: &'static str,
-    description: &'static str,
+    unit: Option<&'a str>,
+    label: &'a str,
+    description: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tab: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<&'a str>,
     project_scope: bool,
 }
 
@@ -464,16 +300,20 @@ pub(super) enum Source {
 
 #[derive(Serialize)]
 pub(crate) struct Setting<'a> {
-    key: &'static str,
+    key: &'a str,
     value: &'a Value,
     source: Source,
-    schema: Schema,
+    schema: Schema<'a>,
 }
 
 #[derive(Deserialize)]
 struct CliSetting {
     #[serde(default)]
     value: Value,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    redacted: bool,
 }
 
 type Layer = BTreeMap<String, CliSetting>;
@@ -486,16 +326,20 @@ pub(crate) struct Snapshot {
 
 impl Snapshot {
     pub(crate) fn settings(&self) -> impl Iterator<Item = Setting<'_>> {
-        SETTINGS.iter().filter_map(|spec| self.setting(spec))
+        catalog().specs.iter().filter_map(|spec| self.setting(spec))
     }
 
-    pub(crate) fn setting(&self, spec: &Spec) -> Option<Setting<'_>> {
-        let key = spec.key;
+    pub(crate) fn setting<'a>(&'a self, spec: &'static Spec) -> Option<Setting<'a>> {
+        let key = spec.key.as_str();
+        let entry = self.effective.get(key)?;
+        if entry.redacted {
+            return None;
+        }
         Some(Setting {
             key,
-            value: self.effective(key)?,
+            value: &entry.value,
             source: self.source(key),
-            schema: spec.schema(),
+            schema: spec.schema(entry.description.as_str()),
         })
     }
 
@@ -510,7 +354,10 @@ impl Snapshot {
     }
 
     pub(super) fn effective(&self, key: &str) -> Option<&Value> {
-        self.effective.get(key).map(|entry| &entry.value)
+        self.effective
+            .get(key)
+            .filter(|entry| !entry.redacted)
+            .map(|entry| &entry.value)
     }
 
     pub(super) fn global(&self, key: &str) -> Option<&Value> {
@@ -579,7 +426,7 @@ async fn apply(runner: &impl Runner, cwd: &Path, spec: &Spec, change: Change) ->
     args.insert(1, operation.into());
     // JSON quoting works even for empty strings and values that look like
     // CLI flags. omp's parser explicitly accepts JSON literals for strings.
-    args.push(spec.key.into());
+    args.push(spec.key.as_str().into());
     if let Some(value) = expected {
         let encoded = value.to_string();
         if encoded.len() > 24 * 1024 {
@@ -625,7 +472,7 @@ pub(crate) async fn apply_global(
             && let Some(next) = value.as_array_mut()
         {
             let raw = list(runner, scratch.path(), Some("global")).await?;
-            if let Some(entries) = raw.get(spec.key).and_then(|entry| entry.value.as_array()) {
+            if let Some(entries) = raw.get(&spec.key).and_then(|entry| entry.value.as_array()) {
                 // Keep path rules first: omp applies the first matching path.
                 next.splice(
                     ..0,

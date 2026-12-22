@@ -12,7 +12,8 @@
 //
 // Runs under e2e/with-test-daemon.sh. No model call. Exit = failure count.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync, utimesSync, mkdtempSync } from "fs";
 import { tmpdir } from "os";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
@@ -39,8 +40,13 @@ const check = (name, ok, detail = "") => {
 };
 
 // A cwd with real files, so the Files sheet has something to list.
-const CWD = "/tmp/omp-surfaces-cwd";
+const REPO = realpathSync(mkdtempSync(`${SESSIONS}/../omp-surfaces-`));
+const CWD = `${REPO}/web`;
 mkdirSync(`${CWD}/src`, { recursive: true });
+// A nested cwd forces the Changes -> Files handoff to translate git paths.
+execFileSync("git", ["init", "-q", REPO]);
+const report = "<!doctype html>\r\n<h1>Budget</h1>\r\n";
+writeFileSync(`${CWD}/report.html`, report);
 writeFileSync(`${CWD}/README.md`, "# fixture\n");
 writeFileSync(`${CWD}/src/main.ts`, "export const answer = 42;\n");
 writeFileSync(`${CWD}/package.json`, '{"name":"surfaces-fixture"}\n');
@@ -109,16 +115,10 @@ try {
 
   // ── search ────────────────────────────────────────────────────────────────
   const before = await rowCount();
-  const searchBox = await page.evaluate(() => {
-    const el = document.querySelector("[data-testid='session-search']");
-    if (!(el instanceof HTMLElement)) return null;
-    const r = el.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-  });
-  check("the session search field exists", searchBox !== null);
-  if (searchBox) {
-    await page.mouse.click(searchBox.x, searchBox.y);
-    await wait(300);
+  await page.click("[data-testid='switcher-search-toggle']");
+  const sessionSearch = "[data-testid='session-search']";
+  await page.waitForFunction(selector => document.activeElement === document.querySelector(selector), {}, sessionSearch);
+  {
     await page.keyboard.type(UNIQUE);
     await wait(1400);
     const after = await rowCount();
@@ -165,14 +165,7 @@ try {
     // missed when the search effect was fixed: it replaced the rows without
     // dropping the controller's listing ETag, so the clear that followed got a
     // 304 and the list stayed filtered for good.
-    const refilterBox = await page.evaluate(() => {
-      const el = document.querySelector("[data-testid='session-search']");
-      if (!el) return null;
-      const r = el.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-    });
-    if (refilterBox) await page.mouse.click(refilterBox.x, refilterBox.y);
-    await page.keyboard.type("Zanzibar");
+    await page.type(sessionSearch, UNIQUE);
     await wait(1800);
     const filteredAgain = await rowCount();
     check("search narrows again", filteredAgain < before, `${filteredAgain} rows`);
@@ -212,18 +205,22 @@ try {
   // the header's "Session actions" sheet. /files is not a command at all and
   // /tree is not in the daemon's list, so reaching for the palette tested a
   // path that does not exist and reported the surfaces as broken.
-  const openTab = async (value) => {
-    const tapped = await page.evaluate((v) => {
-      const tab = document.querySelector(`[data-testid='workspace-tabs'] [data-value='${v}']`);
-      if (!(tab instanceof HTMLElement)) return false;
-      tab.click();
-      return true;
-    }, value);
-    if (!tapped) return false;
-    return page
-      .waitForSelector(`[data-testid='workspace-tabs'] [data-value='${value}'][aria-selected='true']`, { timeout: 8000 })
-      .then(() => true, () => false);
+  const press = selector => page.locator(selector).setTimeout(10000).click();
+  // A selected tab can still be sliding in. Wait for its page, not just
+  // aria-selected: focusing a moving field interrupts the snap on Chromium.
+  const openTab = async value => {
+    const tab = `[data-testid='workspace-tabs'] [data-value='${value}']`;
+    await press(tab);
+    await page.waitForFunction((tab, value) => {
+      const pager = document.querySelector("[data-testid='session-pager']");
+      const panel = document.querySelector(`[data-testid='workspace-tab-${value}']`);
+      return document.querySelector(tab)?.getAttribute("aria-selected") === "true" &&
+        pager?.clientWidth && panel && !panel.inert && !panel.getAnimations().length &&
+        Math.abs(pager.getBoundingClientRect().left - panel.getBoundingClientRect().left) < 1;
+    }, { timeout: 8000 }, tab, value);
+    return true;
   };
+  await press("[data-testid='open-workspace']");
 
   // ── timeline ──────────────────────────────────────────────────────────────
   check("the Tasks tab is offered in the chat's tab row", await openTab("tasks"));
@@ -253,6 +250,60 @@ try {
     timeline.empty ? "showed 'No turns yet' for a session with 6 turns" : `${listed.length} of 6 turns listed: ${timeline.text || "not open"}`,
   );
 
+  // The drawer trims inactive tabs after five seconds. Stop must reattach
+  // to the same invocation, not start a second command or cancel the turn.
+  check("open Terminal", await openTab("terminal"));
+  const command = "[data-testid='terminal-tab'] [aria-label='Command']";
+  const stop = "[aria-label='Stop command']";
+  await page.waitForSelector(command, { visible: true });
+  await page.focus(command);
+  await page.keyboard.type("printf 'working\\n'; sleep 45");
+  let runs = 0;
+  page.on("request", req => { if (new URL(req.url()).pathname === "/api/bash") runs++; });
+  await press("[data-testid='bash-run']");
+  await page.waitForSelector(stop, { visible: true, timeout: 5000 });
+  await page.waitForFunction(() => document.querySelector("[data-testid='bash-live']")?.textContent.includes("working"), { timeout: 15000 });
+  check("switch to Changes", await openTab("changes"));
+  await press("[data-testid='workspace-close']");
+  await page.waitForFunction(sel => !document.querySelector(sel), { timeout: 10000 }, command);
+  await press("[data-testid='open-workspace']");
+  check("reopen Terminal after it unmounts", await openTab("terminal"));
+  await page.waitForSelector(stop, { visible: true, timeout: 5000 });
+  await press(stop);
+  const output = "[data-testid='bash-output']";
+  await page.waitForSelector(output, { visible: true, timeout: 10000 });
+  check("the command ran exactly once", runs === 1);
+  check("Stop cancels the original command", await page.$eval(output, el => /cancelled|stopped/i.test(el.textContent)));
+
+  check("open Changes", await openTab("changes"));
+  const diff = "[data-testid='changes-file'] button[aria-label*='web/report.html']";
+  await page.waitForSelector(diff, { visible: true });
+  await press(diff);
+  const tap = async (id) => {
+    const selector = `[data-testid='${id}']`;
+    await page.waitForSelector(selector, { visible: true, timeout: 10000 });
+    await press(selector);
+  };
+  await tap("changes-open-file");
+  await tap("file-edit");
+  const editor = "[data-testid='file-editor']";
+  await page.waitForSelector(editor, { visible: true });
+  await page.$eval(editor, el => { el.focus(); el.setSelectionRange(el.value.indexOf("Budget"), el.value.indexOf("Budget")); });
+  await page.keyboard.type("Retry ");
+  await tap("file-save");
+  await tap("file-preview-page");
+  check("saving the working file preserves CRLF", readFileSync(`${CWD}/report.html`, "utf8") === report.replace("Budget", "Retry Budget"));
+  const frame = await page.waitForSelector("[data-testid='preview-iframe']", { visible: true });
+  const view = await frame.contentFrame();
+  await view.waitForSelector("h1", { timeout: 10000 });
+  check("the sandbox renders the newly saved page", await view.$eval("h1", el => el.textContent === "Retry Budget") &&
+    await frame.evaluate(el => el.hasAttribute("sandbox") && !el.sandbox.contains("allow-same-origin")));
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("[data-testid='preview-iframe']", { hidden: true });
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("[data-testid='file-edit']", { hidden: true });
+  await page.waitForFunction(() => document.querySelector("[data-testid='changes-file'] [data-testid='changes-open-file']")?.closest("section")?.textContent.includes("Retry Budget"), { timeout: 10000 });
+
   // ── files ─────────────────────────────────────────────────────────────────
   check("the Files tab is offered in the chat's tab row", await openTab("files"));
   await page
@@ -275,6 +326,14 @@ try {
     files.open && files.empty === false && files.hasFixture,
     files.text || "",
   );
+  const search = "[data-testid='project-file-search']";
+  await page.type(search, "main.ts");
+  const nested = "[data-testid='project-file-results'] button";
+  await page.waitForSelector(nested, { visible: true });
+  check("file search reaches a nested path", await page.$eval(nested, row => row.textContent.includes("main.ts") && row.textContent.includes("src")));
+  await press(nested);
+  await page.waitForSelector("[data-testid='file-edit']", { visible: true });
+  check("the result opens the matching project file", await page.evaluate(() => document.body.textContent.includes("answer = 42")));
 
   check("no page errors across these surfaces", pageErrors.length === 0, pageErrors[0] || "");
 

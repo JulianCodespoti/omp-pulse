@@ -203,3 +203,12 @@ test('unmounting cancels the check and removes its timer', async t => {
   assert.equal(f.statusCalls().at(-1), false);
   assert.equal(f.polling(), false);
 });
+
+test('multiple saved computers remain listed even when phone mode is not installed', async t => {
+  const f = await fixture(t, { installed: false, computers: [DESK, LAPTOP] }, { [DESK]: 'offline', [LAPTOP]: 'online' });
+  assert.equal(f.has('onboarding-computer-list'), true);
+  assert.equal(f.text('onboarding-computer-status-0'), 'Offline');
+  assert.equal(f.text('onboarding-computer-status-1'), 'Online');
+  await f.click('onboarding-computer-1');
+  assert.deepEqual(f.uses(), [LAPTOP]);
+});

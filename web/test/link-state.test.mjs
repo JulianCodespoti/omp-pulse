@@ -70,6 +70,28 @@ try {
   check('an unforced probe inside the gap reuses the verdict', gap === 'live');
   link.reportLinkError(new DOMException('timed out', 'TimeoutError'));
   check('an outage remembers when anything last answered, for the banner', typeof link.getLinkState().lastLiveAt === 'number');
+  const { fetchWithDeadline } = await vite.ssrLoadModule('/src/runtime/request.ts');
+  const { fetch: realFetch, setTimeout: realTimeout } = globalThis;
+  try {
+    const timers = [], pending = [];
+    globalThis.setTimeout = (fn, ms, ...args) => ms === 3000 ? timers.push(fn) : realTimeout(fn, ms, ...args);
+    globalThis.fetch = () => new Promise((resolve, reject) => pending.push({ resolve, reject }));
+    const probe = link.probeLink(true);
+    link.reportLinkOk();
+    pending.shift().reject(new TypeError('late probe'));
+    check('newer socket traffic supersedes an old failed probe', await probe === 'live');
+    link.setLinkOrigin('http://localhost:12345');
+    const slow = fetchWithDeadline('/api/rpc', { method: 'POST' });
+    link.reportLinkOk();
+    timers.shift()();
+    check('a slow request with live traffic spends no extra version probe', pending.length === 1);
+    pending.shift().reject(new TypeError('late failure'));
+    await assert.rejects(slow, /late failure/);
+    check('the caller gets the failure without a false global outage', link.getLinkState().kind === 'live');
+  } finally {
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realTimeout;
+  }
 } finally {
   stop();
   server.closeAllConnections();

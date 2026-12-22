@@ -29,7 +29,12 @@ export function PromptInputTextarea({
     (e) => {
       // IME candidate keys belong to the input method, before any external
       // slash-command handler can consume them. Safari may report code 229.
-      if (isComposing || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+      if (isComposing || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
+        // The slash palette also listens at window, including on keyboards
+        // which drop isComposing on the key confirming the candidate.
+        e.stopPropagation();
+        return;
+      }
       // A held Enter must not fire a burst of sends.
       if (e.key === "Enter" && e.repeat && !e.shiftKey) {
         e.preventDefault();

@@ -89,7 +89,19 @@ const DRAG_CLAIM_PX = 6;
 // How far a predictive back swipe lowers the sheet at full progress.
 const BACK_PREVIEW_MAX = 96;
 
-export function BottomSheet({
+export function BottomSheet(props: BottomSheetProps) {
+  // A conversation has sheets for history, skills, confirmations and more.
+  // None needs a Base UI dialog, drag listeners or focus state until opened.
+  // Keep the instance after that so it owns its exit and focus restoration.
+  const [visited, setVisited] = React.useState(props.open);
+  if (!visited) {
+    if (!props.open) return null;
+    setVisited(true);
+  }
+  return <SheetVisit {...props} />;
+}
+
+function SheetVisit({
   open: requestedOpen,
   onOpenChange: requestedOpenChange,
   title,

@@ -149,6 +149,10 @@ type TreeResult = {
 /** The AgentSession surface this file uses. All of it is internal. */
 type LiveSession = QueueOwner & ModelSpeedOwner & {
   isStreaming?: boolean;
+  isCompacting?: boolean;
+  runEphemeralTurn?: (options: {
+    purpose: "composer-prediction"; promptText: string; signal: AbortSignal; minimizeEffort: true;
+  }) => Promise<unknown>;
   waitForSessionTransition?: () => Promise<void>;
   queuedMessageCount?: number;
   subscribe?: (listener: (event: { type: string }) => void) => () => void;
@@ -167,7 +171,7 @@ type LiveSession = QueueOwner & ModelSpeedOwner & {
   setThinkingLevel?: (level: string | undefined) => unknown;
   getRoleModelCycle?: (roles: string[]) => { models: PlanRoleModel[]; currentIndex: number } | undefined;
   applyRoleModel?: (choice: PlanRoleModel) => Promise<void>;
-  costGate?: { readonly spent: number };
+  costGate?: { readonly spent: number; readonly blocked?: boolean };
   isAdvisorEnabled?: () => boolean;
   formatAdvisorStatus?: () => string;
   getPrewalkState?: () => { target: PlanModel } | undefined;
@@ -1079,6 +1083,7 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
     const cleared = event.type === "session_clear";
     const agent = ctx.agent;
     if (agent && agent.kind !== "main") return;
+    cancelPrediction();
     try {
       // Even a fresh-context plan transition rebinds the spending limits,
       // although it handles plan and model state itself.
@@ -1247,11 +1252,68 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
       }
     }
   };
+  // The desktop composer owns predictions for interactive omp. rpc-ui has
+  // no composer. Use the same session's metered side turn: omp appends the
+  // model_usage entry, preserving the original parent even across a rebind.
+  // Neither a viewer opening the chat nor another phone can start a request.
+  let prediction: AbortController | undefined;
+  let predictedLeaf: string | undefined;
+  const cancelPrediction = () => {
+    prediction?.abort();
+    prediction = undefined;
+  };
+  pi.on("agent_start", (_event, ctx) => {
+    if (!ctx.agent || ctx.agent.kind === "main") cancelPrediction();
+  });
+  const predictReply = async (ctx: ExtensionContext, session: LiveSession, sessionId: string, generation: number) => {
+    const sm = ctx.sessionManager;
+    if (!session.runEphemeralTurn || !session.settings || !session.model || !sessionId) return;
+    const leaf = sm.getLeafId?.();
+    if (!leaf || generation !== lifecycle || sm.getSessionId() !== sessionId) return;
+    const key = JSON.stringify([sessionId, leaf]);
+    if (predictedLeaf === key) return;
+    const entry = sm.getEntry(leaf);
+    if (entry?.type !== "message" || entry.message.role !== "assistant" || entry.message.stopReason !== "stop") return;
+    const content = entry.message.content;
+    if (!Array.isArray(content) || content.some(part => part.type === "toolCall")
+      || !content.some(part => part.type === "text" && part.text.trim())) return;
+    const { lookup } = await loadHandles();
+    const settings = session.settings as unknown as Settings;
+    if (lookup("composer.predictions")?.get(settings) !== true || generation !== lifecycle
+      || sm.getSessionId() !== sessionId || sm.getLeafId() !== leaf || predictedLeaf === key
+      || session.isStreaming || session.isCompacting || session.queuedMessageCount !== 0
+      || session.costGate?.blocked || !ctx.isIdle()) return;
+    const limit = lookup("session.maxCost")?.get(settings);
+    if (typeof limit === "number" && limit > 0 && (session.costGate?.spent ?? 0) >= limit) return;
+    const multiple = lookup("composer.predictionAlternatives")?.get(settings) === true;
+    // Bound the background request even if the provider never replies.
+    const deadline = 15000;
+    const promptText = [
+      "Predict what the user is most likely to type next in this conversation. Write in their voice, not as the assistant.",
+      "If there is no clear next step, reply only NO_PREDICTION. Do not invent work, secrets, commands or permission for risky actions.",
+      multiple ? "Return up to four short, distinct replies, most likely first, one per line." : "Return just one short reply on one line.",
+      "No introductions, quotes or numbering. Do not call tools.",
+    ].join(" ");
+    cancelPrediction();
+    predictedLeaf = key;
+    const request = new AbortController();
+    prediction = request;
+    try {
+      await session.runEphemeralTurn({
+        purpose: "composer-prediction", promptText, minimizeEffort: true,
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(deadline)]),
+      });
+    } finally {
+      if (prediction === request) prediction = undefined;
+    }
+  };
+
   pi.on("agent_end", (event, ctx) => {
     if (event.willContinue === true) return;
     const agent = ctx.agent;
     if (agent && agent.kind !== "main") return;
     const session = liveSession(ctx);
+    const predictionSession = ctx.sessionManager.getSessionId?.();
     const generation = lifecycle;
     // Dispatch happens before AgentSession fully settles; also fence deferred
     // work against a session/branch change while a dialog or compaction awaits.
@@ -1292,7 +1354,14 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
           }
         }
         const compact = compactAfterTurn;
-        if (!compact || compact.session !== session) return;
+        if (!compact || compact.session !== session) {
+          if (!pending && predictionSession && !session.getPlanModeState?.()?.enabled) {
+            // Suggestions are optional. An unsupported host, timeout or
+            // provider failure must not surface as a plan or turn failure.
+            void predictReply(ctx, session, predictionSession, generation).catch(() => {});
+          }
+          return;
+        }
         compactAfterTurn = undefined;
         let cancelled = false;
         let failed = false;
@@ -1337,6 +1406,7 @@ export default function ompPulseChild(pi: ExtensionAPI, loadHandles = loadSettin
   pi.on("session_tree", reconcile);
   pi.on("session_clear", reconcile);
   pi.on("session_shutdown", () => {
+    cancelPrediction();
     capOverrides?.restore();
     capOverrides = undefined;
     ++lifecycle;

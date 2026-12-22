@@ -18,6 +18,7 @@ use tracing::warn;
 use crate::omp::desktop::CONTROL_HELPERS;
 
 const SOURCE: &str = include_str!("../../../extensions/omp-pulse-child.ts");
+const DIRECTOR_SOURCE: &str = include_str!("../../../extensions/omp-pulse-director.ts");
 
 /// `setStatus` keys the extension answers on; never shown to the phone.
 const REPLY_KEY_PREFIX: &str = "omp-pulse:";
@@ -34,6 +35,7 @@ pub(super) const RPC_ID_PREFIX: &str = "pulse-ext:";
 
 const DIR_NAME: &str = "child-extension";
 const FILE_PREFIX: &str = "omp-pulse-child-";
+const DIRECTOR_FILE_PREFIX: &str = "omp-pulse-director-";
 struct Helper {
     name: &'static str,
     prefix: String,
@@ -83,6 +85,12 @@ static FILE_NAME: LazyLock<String> = LazyLock::new(|| {
     let digest = hasher.finalize();
     let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
     format!("{FILE_PREFIX}{hex}.ts")
+});
+
+static DIRECTOR_FILE_NAME: LazyLock<String> = LazyLock::new(|| {
+    let digest = Sha256::digest(DIRECTOR_SOURCE.as_bytes());
+    let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    format!("{DIRECTOR_FILE_PREFIX}{hex}.ts")
 });
 
 /// How long another version's copy must sit untouched before it is pruned.
@@ -138,6 +146,38 @@ pub(super) fn materialize(state_dir: &Path) -> Option<PathBuf> {
     Some(dir.join(FILE_NAME.as_str()))
 }
 
+/// Write the Director extension under `state_dir` (idempotent) and return its path.
+/// Passed with `-e` ONLY to Director children so ordinary coding chats never gain
+/// cross-chat control tools.
+pub(super) fn materialize_director(state_dir: &Path) -> Option<PathBuf> {
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = state_dir.join(DIR_NAME);
+    let name = DIRECTOR_FILE_NAME.as_str();
+    let path = dir.join(name);
+    if std::fs::read_to_string(&path).is_ok_and(|current| current == DIRECTOR_SOURCE) {
+        let _ = std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(SystemTime::now()));
+    } else {
+        let tmp = dir.join(format!(
+            ".{name}.{}.{}.tmp",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let written = std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(&tmp, DIRECTOR_SOURCE))
+            .and_then(|()| std::fs::rename(&tmp, &path));
+        if let Err(error) = written {
+            let _ = std::fs::remove_file(&tmp);
+            warn!(path = %path.display(), error = %error, "could not write the omp director extension");
+            return None;
+        }
+    }
+    prune_stale(&dir, SystemTime::now());
+    Some(path)
+}
+
 /// Remove other versions' copies untouched for [`PRUNE_AFTER`] at `now`.
 fn prune_stale(dir: &Path, now: SystemTime) {
     let Ok(entries) = std::fs::read_dir(dir) else {
@@ -147,11 +187,13 @@ fn prune_stale(dir: &Path, now: SystemTime) {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         if (!name.starts_with(FILE_PREFIX)
+            && !name.starts_with(DIRECTOR_FILE_PREFIX)
             && !HELPERS
                 .iter()
                 .any(|helper| name.starts_with(helper.prefix.as_str())))
             || !name.ends_with(".ts")
             || *name == *FILE_NAME
+            || *name == *DIRECTOR_FILE_NAME
             || HELPERS.iter().any(|helper| *name == helper.file_name)
         {
             continue;

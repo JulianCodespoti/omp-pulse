@@ -31,7 +31,9 @@ DaemonApi.prototype.rpc=async(sessionPath,command,params)=>{
 };
 DaemonApi.prototype.getPromptConfig=async()=>({magicKeywords:[]});
 DaemonApi.prototype.getChangesSummary=async()=>({notRepo:true,files:[],totals:{files:0,additions:0,deletions:0}});
-DaemonApi.prototype.getDesktopAgentRoster=async()=>{const e=new Error('No desktop host');e.code='host_unavailable';throw e;};
+DaemonApi.prototype.getDesktopAgentRoster=async()=>{if(window.desktopRoster)return window.desktopRoster;const e=new Error('No desktop host');e.code='host_unavailable';throw e;};
+DaemonApi.prototype.getDesktopAgentFollowUp=async()=>({available:true});
+DaemonApi.prototype.sendDesktopAgentFollowUp=async(path,target,text)=>{window.delivered.push({path,...target,text});return {delivery:'handoff'}};
 DaemonApi.prototype.getSubagents=async()=>({subagents:window.agentRoster ?? []});
 DaemonApi.prototype.sessionRow=async()=>null;
 const path='/synthetic/core-workflow',store=createOmpStore();
@@ -108,6 +110,58 @@ test('agents keep the chat indicator running without taking Send or giving the p
  await update(authority(2, false));
  assert.equal(c.q('active-agents'), null);
  assert.equal(c.q('composer-send-btn').disabled, false);
+});
+
+async function targetWorker(t) {
+ const c = await fixture(t, { draft: 'Parent draft' });
+ const worker = { kind: 'sub', id: 'worker', displayName: 'Worker', createdAt: 7, status: 'running', hasSessionFile: true };
+ c.w.delivered = [];
+ c.w.desktopRoster = { ok: true, agents: [worker], connectionId: 'desktop-1' };
+ await c.act(async () => {
+  c.f.store.getState().reconcileSessionState(c.f.path, { sessionState: { ...authority(1, true), owner: { kind: 'bridge' }, activeAgents: 1 } }, 1);
+  c.f.store.setState({ liveAgents: [worker] });
+ });
+ await c.click(c.q('composer-agent-target'));
+ const field = c.q('composer-input');
+ assert.equal(field.value, '');
+ await c.act(async () => {
+  Object.getOwnPropertyDescriptor(c.w.HTMLTextAreaElement.prototype, 'value').set.call(field, 'Review this file');
+  field.dispatchEvent(new c.w.Event('input', { bubbles: true }));
+ });
+ return c;
+}
+
+test('a targeted message addresses the actual bridge and worker, not a draft key or the parent', async t => {
+ const c = await targetWorker(t);
+ await c.click(c.q('composer-send-btn'));
+ assert.deepEqual(JSON.parse(JSON.stringify(c.w.delivered)), [{ path: c.f.path, agentId: 'worker', expectedCreatedAt: 7, expectedConnectionId: 'desktop-1', daemonInstanceId: 'core-test', bindingEpoch: 1, text: 'Review this file' }]);
+ await c.click(c.q('composer-agent-target'));
+ assert.equal(c.q('composer-input').value, 'Parent draft');
+});
+
+test('a reused worker id cannot receive the old draft, even on the same tap as the roster change', async t => {
+ const c = await targetWorker(t);
+ const button = c.q('composer-send-btn');
+ await c.act(async () => {
+  c.f.store.setState({ liveAgents: [{ ...c.w.desktopRoster.agents[0], createdAt: 8 }] });
+  button.click();
+ });
+ assert.equal(c.w.delivered.length, 0);
+ await c.click(c.q('composer-agent-target'));
+ assert.equal(c.q('composer-input').value, 'Parent draft');
+});
+
+test('dismissing another chat’s question exposes the next one and never hides a replacement', async t => {
+ const c = await fixture(t);
+ const ask = (name, id) => ({ path: '/' + name, title: name, status: 'waiting', pendingAsk: { id, question: 'Continue?' } });
+ const update = id => c.act(async () => c.f.store.getState().setSessions([ask('One', id), ask('Two', 'second')]));
+ await update('first');
+ const pill = () => c.q('elsewhere-needs-you-pill');
+ assert.match(pill().textContent, /One/);
+ await c.click(pill().querySelector('[aria-label="Dismiss"]'));
+ assert.match(pill().textContent, /Two/);
+ await update('new');
+ assert.match(pill().textContent, /One/);
 });
 
 test('the chat and Agents list use the live count instead of four pending transcript spawns', async t => {
@@ -348,4 +402,100 @@ test('native fallback handoff becomes one durable explanation and survives cold 
  await reopened.act(async () => reopened.f.controller.applyTailPage({ entries: [message('later', null, at + 60000, 'A much later message')], sessionModel: { modelFallback: { ...fallback, entryId: 'fallback', at } }, nextBefore: 123 }));
  assert.equal(reopened.w.document.querySelectorAll('[data-testid="transcript-marker"]').length, 1);
  assert.equal(reopened.f.store.getState().sessionModel.modelFallback.reason, fallback.reason);
+});
+
+test('standing extension updates take no composer space, and the plus menu opens them without touching the draft', async t => {
+ const c = await fixture(t, { draft: 'Finish this thought' });
+ const store = c.f.store;
+ const receive = (feedback) => c.act(async () => store.getState().setExtensionFeedback(previous => ({ ...previous, ...feedback })));
+ await receive({
+  statuses: [{ key: 'lint', text: 'Checks passed' }],
+  widgets: ['aboveEditor', 'belowEditor'].map(placement => ({ key: placement, placement, lines: ['Formatting report'] })),
+ });
+ assert.doesNotMatch(c.w.document.body.textContent, /Checks passed|Formatting report/);
+ await c.click(c.q('composer-plus-btn'));
+ assert.match(c.q('composer-extensions').textContent, /Extensions3/);
+ await c.click(c.q('composer-extensions'));
+ assert.equal(c.q('extension-sheet').querySelectorAll('[data-testid="extension-widget"]').length, 2);
+ assert.match(c.q('extension-sheet').textContent, /Checks passed/);
+ assert.equal(c.q('composer-input').value, 'Finish this thought');
+ await c.act(async () => store.getState().beginSession('/synthetic/elsewhere'));
+ assert.equal(!!c.q('extension-sheet'), false, 'changing session cannot leave the old reader open');
+});
+
+test('a burst of hook messages shows one error first and clears notices without clearing status', async t => {
+ const c = await fixture(t);
+ const notices = ['error', 'warning', 'info'].map(severity => ({ id: severity, severity, message: `${severity} message`, receivedAt: Date.now() }));
+ await c.act(async () => c.f.store.getState().setExtensionFeedback(previous => ({ ...previous, notices, statuses: [{ key: 'branch', text: 'main' }] })));
+ assert.equal(c.q('extension-notice').dataset.severity, 'error');
+ assert.equal(c.w.document.querySelectorAll('[data-testid="extension-notice"]').length, 1);
+ await c.click(c.q('extension-notice-toggle'));
+ assert.deepEqual(Array.from(c.q('extension-sheet').querySelectorAll('[data-testid="extension-notice-detail"]'), el => el.textContent), notices.map(n => n.message));
+ await c.click(Array.from(c.q('extension-sheet').querySelectorAll('button')).find(el => el.textContent === 'Clear notices'));
+ assert.equal(c.q('extension-notice'), null);
+ assert.match(c.q('extension-statuses').textContent, /main/);
+});
+
+test('many running agents have one recipient picker, including workers beyond the first four', async t => {
+ const c = await fixture(t, { draft: 'For the parent' });
+ const workers = Array.from({ length: 6 }, (_, index) => ({ kind: 'sub', id: `worker-${index}`, displayName: 'Review', createdAt: 7 + index, status: 'running', hasSessionFile: true }));
+ c.w.desktopRoster = { ok: true, agents: workers, connectionId: 'desktop-1' };
+ await c.act(async () => {
+  c.f.store.getState().reconcileSessionState(c.f.path, { sessionState: { ...authority(1, true), owner: { kind: 'bridge' }, activeAgents: workers.length } }, 1);
+  c.f.store.setState({ liveAgents: workers });
+ });
+ assert.equal(c.w.document.querySelectorAll('[data-testid="composer-agent-target"]').length, 1);
+ await c.click(c.q('composer-agent-target'));
+ const rows = c.q('agent-recipient-sheet').querySelectorAll('[data-testid="agent-recipient"]');
+ assert.equal(rows.length, workers.length);
+ assert.match(rows[5].textContent, /worker-5/);
+ await c.click(rows[5]);
+ assert.equal(c.q('composer-input').value, '');
+ assert.match(c.q('composer-agent-target').getAttribute('aria-label'), /Close reply/);
+ await c.click(c.q('composer-agent-target'));
+ assert.equal(c.q('composer-input').value, 'For the parent');
+});
+
+test('Activity keeps routine updates out of a busy dock without disturbing the draft', async t => {
+ const c = await fixture(t, { draft: 'Still typing' });
+ const { store, path } = c.f;
+ await c.act(async () => {
+  store.setState({ sessionModel: { ctxPercent: 89 } });
+  store.getState().setExtensionFeedback(previous => ({ ...previous,
+   statuses: [{ key: 'cron', text: '16 of 16 jobs' }],
+   notices: [{ id: 'n', severity: 'info', message: 'Background checks complete', receivedAt: Date.now() }],
+  }));
+ });
+ assert.equal(c.q('compact-pill'), null);
+ assert.doesNotMatch(c.w.document.body.textContent, /16 of 16 jobs|Background checks complete/);
+ await c.act(async () => {
+  store.getState().reconcileSessionState(path, { sessionState: { ...authority(1, true), activeAgents: 2 } }, 1);
+  store.getState().setExtensionFeedback(previous => ({ ...previous, notices: [...previous.notices,
+   { id: 'err', severity: 'error', message: 'Hook failed', receivedAt: Date.now() }] }));
+ });
+ assert.ok(c.q('active-agents'));
+ assert.equal(c.q('extension-notice'), null);
+ await c.click(c.q('session-actions'));
+ await c.click(c.q('session-activity'));
+ const sheet = c.q('extension-sheet');
+ assert.match(sheet.textContent, /Hook failed/);
+ assert.match(sheet.textContent, /16 of 16 jobs/);
+ assert.equal(c.q('composer-input').value, 'Still typing');
+});
+
+test('overlapping passive peeks share one POST; forced and later reads do not reuse it', async t => {
+ const { f: { controller, path } } = await fixture(t);
+ const requests = [];
+ controller.request = async (url, init) => {
+  requests.push(JSON.parse(init.body));
+  return { data: { n: requests.length } };
+ };
+ const reads = Array.from({ length: 10 }, () => controller.peekSessionState(path));
+ assert.equal(requests.length, 1);
+ const forced = controller.peekSessionState(path, true);
+ assert.equal(requests.length, 2);
+ for (const value of await Promise.all(reads)) assert.equal(value.n, 1);
+ assert.equal((await forced).n, 2);
+ assert.equal((await controller.peekSessionState(path)).n, 3);
+ assert.ok(requests.every(r => r.peek && r.sessionPath === path && r.command === 'get_state'));
 });

@@ -28,8 +28,18 @@ assert BASE.startswith('http://127.0.0.1:') and ':7682' not in BASE
 assert ROOT.is_relative_to(TMP) and STATE.is_relative_to(TMP)
 REPO = pathlib.Path(__file__).resolve().parents[2]
 OMP = os.environ.get('OMP_BIN', 'omp')
-MODEL = os.environ.get('OMP_PULSE_TEST_MODEL', 'opencode-go/muse-spark-1.3-contributor')
-PROVIDER, MODEL_ID = MODEL.split('/', 1)
+# The real TUI needs a usable model to accept slash commands, even when
+# no prompt is sent. A personal profile can be signed out or show a login
+# screen instead. This catalogue lives only in the harness's temporary home.
+agent = TMP / 'agent'
+if os.environ.get('PI_CODING_AGENT_DIR') != str(agent):
+    raise SystemExit('use e2e/run.sh e2e/omp/verify-desktop-dialogs.py (isolated agent required)')
+PROVIDER, MODEL_ID = 'pulsefixture', 'desktop-dialogs'
+MODEL = f'{PROVIDER}/{MODEL_ID}'
+(agent / 'models.yml').write_text(json.dumps({'providers': {PROVIDER: {
+    'baseUrl': 'http://127.0.0.1:9/v1', 'auth': 'none', 'api': 'openai-completions',
+    'models': [{'id': MODEL_ID, 'name': 'Desktop dialog fixture', 'reasoning': False}],
+}}}))
 ID = str(uuid.uuid4())
 folder = ROOT / '-tmp-desktop-dialogs'
 folder.mkdir(parents=True)
@@ -38,7 +48,7 @@ entries = [
     {'type': 'session', 'version': 3, 'id': ID, 'cwd': str(TMP), 'title': 'Desktop dialog verification'},
     {'type': 'title', 'title': 'Desktop dialog verification'},
     {'type': 'message', 'id': 'fixture-user', 'message': {'role': 'user', 'content': [{'type': 'text', 'text': 'Isolated dialog fixture; do not send a model prompt.'}]}},
-    {'type': 'message', 'id': 'fixture-reply', 'parentId': 'fixture-user', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'Desktop dialog fixture ready.'}], 'stopReason': 'stop', 'provider': PROVIDER, 'model': MODEL_ID, 'api': 'openai-responses', 'timestamp': int(time.time() * 1000), 'usage': {'input': 1, 'output': 1, 'cacheRead': 0, 'cacheWrite': 0, 'totalTokens': 2, 'cost': {'input': 0, 'output': 0, 'cacheRead': 0, 'cacheWrite': 0, 'total': 0}}}},
+    {'type': 'message', 'id': 'fixture-reply', 'parentId': 'fixture-user', 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'Desktop dialog fixture ready.'}], 'stopReason': 'stop', 'provider': PROVIDER, 'model': MODEL_ID, 'api': 'openai-completions', 'timestamp': int(time.time() * 1000), 'usage': {'input': 1, 'output': 1, 'cacheRead': 0, 'cacheWrite': 0, 'totalTokens': 2, 'cost': {'input': 0, 'output': 0, 'cacheRead': 0, 'cacheWrite': 0, 'total': 0}}}},
 ]
 session.write_text(''.join(json.dumps(entry) + '\n' for entry in entries))
 
@@ -105,7 +115,7 @@ env['TERM'] = 'xterm-256color'
 env['OMP_PULSE_STATE_DIR'] = str(STATE)
 env['PULSE_DIALOG_PROBE_OUT'] = str(results)
 master, slave = pty.openpty()
-child = subprocess.Popen([OMP, '--resume', str(session), '--session-dir', str(folder), '--cwd', str(TMP), '--no-title', '--no-tools', '--no-lsp', '--no-skills', '--no-rules', '--no-extensions', '-e', str(extension), '-e', str(probe), '--model', MODEL], cwd=TMP, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+child = subprocess.Popen([OMP, '--resume', str(session), '--session-dir', str(folder), '--cwd', str(TMP), '--no-title', '--tools', 'read', '--no-lsp', '--no-skills', '--no-rules', '--no-extensions', '-e', str(extension), '-e', str(probe), '--model', MODEL], cwd=TMP, env=env, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
 os.close(slave)
 stop = threading.Event()
 log = TMP / 'desktop-dialogs-tui.log'
@@ -204,7 +214,14 @@ def supported(command):
     return until(f'{command} to be raised or reported missing', state)
 
 try:
-    until('the desktop link', lambda: True if request('/api/rpc', {'sessionPath': str(session), 'command': 'get_state', 'params': {}})[0] == 200 else None, seconds=40)
+    # A generic RPC can start a phone child before the TUI connects. Prove
+    # the owner is the exact terminal we started, not just a responsive omp.
+    def linked():
+        status, result = request('/api/open', {'sessionPath': str(session)})
+        owner = result.get('sessionState', {}).get('owner', {})
+        if status == 200 and owner.get('kind') == 'bridge' and owner.get('pid') == child.pid:
+            return True
+    until('the desktop link', linked, seconds=40)
     version = subprocess.run([OMP, '--version'], capture_output=True, text=True).stdout.strip()
     print(f'ok {version} linked to the daemon', flush=True)
 

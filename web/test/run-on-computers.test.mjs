@@ -9,7 +9,8 @@ import {createElement as h,act} from ${JSON.stringify(require.resolve('react'))}
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {RunOnSettings,useLocalMode} from ${JSON.stringify(resolve(root,'web/src/app/LocalModeSettings.tsx'))};
 function Page(){const local=useLocalMode(()=>{window.fixture.connects++});return local?h(RunOnSettings,{local}):null}
-window.fixture={act,connects:0,mount(){const r=createRoot(document.getElementById('root'));r.render(h(Page));return{unmount:()=>r.unmount()}}};
+import {registerDraftAttachmentFlusher} from ${JSON.stringify(resolve(root,'web/src/runtime/offline-queue.ts'))};
+window.fixture={act,registerDraftAttachmentFlusher,connects:0,mount(){const r=createRoot(document.getElementById('root'));r.render(h(Page));return{unmount:()=>r.unmount()}}};
 `);
 const STUDIO='https://studio.example-tailnet.ts.net/app/',DESK='https://desk.example-tailnet.ts.net/app/';
 async function fixture(t,{mode='laptop',computers=[STUDIO,DESK]}={}){
@@ -70,4 +71,19 @@ test('adding a computer opens the connect page instead of a sheet',async t=>{
   await f.act(async()=>f.w.document.querySelector('[data-testid="add-computer"]').click());
   assert.equal(f.w.fixture.connects,1);
   assert.equal(f.w.document.querySelector('[role="dialog"]'),null);
+});
+
+for (const target of ['desk', 'This phone', 'Computer']) test(`Run on settings: ${target} waits for drafts and releases a refusal`, async t => {
+  const f = await fixture(t, { mode: target === 'Computer' ? 'phone' : 'laptop' });
+  const remove = f.w.fixture.registerDraftAttachmentFlusher(async () => { throw new Error('Unsaved photo'); });
+  const pick = () => f.act(async () => {
+    const options = f.w.document.querySelectorAll('[data-testid="run-on"] button');
+    const option = target === 'desk' ? f.rows()[1] : [...options].find(row => row.textContent.includes(target));
+    option.click();
+  });
+  await pick();
+  assert.deepEqual(f.calls, []);
+  assert.match(f.w.document.body.textContent, /draft/i);
+  remove(); await pick();
+  assert.equal(f.calls.length, 1);
 });

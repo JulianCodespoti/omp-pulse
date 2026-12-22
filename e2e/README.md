@@ -181,15 +181,19 @@ says what it proves and why; exit code is the number of failures.
 | `verify-command-shapes.mjs` | browser | each slash command keeps its laptop shape: pickers open their tab, builtins print into a sheet, drills reveal their subcommands | yes |
 | `verify-commands.mjs` | browser | slash commands keep their laptop shapes on the phone | no |
 | `verify-compact.mjs` | browser | `/compact` opens the style sheet; confirming Auto compacts the conversation or shows omp's reason why it cannot | yes |
-| `verify-composer-busy-enter.mjs` | browser | Enter keeps a busy draft; Stop still works (no daemon traffic) | no |
-| `verify-composer-input.mjs` | browser | held keys do not outrun the composer | no |
+| `verify-composer-busy-enter.mjs` | browser | Enter steers a busy turn. Stop keeps the draft without sending it (no daemon traffic). | no |
+| `verify-composer-input.mjs` | browser | every repeated key reaches the composer, with p95 key to next frame below 50 ms under 4x CPU throttling | no |
+| `verify-composer-keyboard.mjs` | browser | one steady input and no tabs while typing in a new chat, an existing chat or Director, with both keyboard resize modes | no |
 | `verify-composer-parity.mjs` | browser | composer parity with the omp TUI editor against a real child: two tiers, Send disabled when empty, `!cmd` in the Terminal tab | no |
 | `verify-composer.mjs` | browser | drafts survive quick session switches, and two related composer faults | no |
 | `verify-conversation-images.mjs` | browser | project-relative PNGs in Markdown and HTML render from the session workspace; code examples stay literal and importing a remote image requires an approved host | no |
 | `verify-sandbox-images.mjs` | browser | a phone-sized chat paints the sandbox mockup's actual pixels; both labelled image links open the matching full-size picture | no |
 | `verify-double-send.mjs` | browser | a double tap sends once | no |
-| `verify-draft-race.mjs` | browser | Send inside the autosave window leaves no stale draft | yes |
+| `verify-draft-race.mjs` | browser | Send inside the autosave window delivers one prompt to the HTTP boundary and leaves no stale draft | no |
 | `verify-edge-feel.mjs` | browser | visible opening frames stay pinned, delayed history never pulls back, and dead-link waiting and indicator identity remain clear (link checks require embedded mode) | no |
+| `verify-edit-message.mjs` | browser | Edit from a repeated prompt or a timeline sibling. Checks the real branch prefix, intercepted delivery, photos, cancellation and the original draft. | no |
+| `verify-quote-reply.mjs` | browser | selects a reply, opens a recorded multi-file change and checks the exact follow-up at the delivery boundary | no |
+| `verify-director.mjs` | browser | open Director from a chat and verify its private session, chat search and tool results through real omp | loopback only |
 | `verify-features.mjs` | browser | the client's core surfaces (collapsed work groups, reasoning disclosure, command labels and output sheets, projects, slash palette, long-press sheet, image prompts, day separators, no overflow, settings), each its own named check; fails on any page error or `console.error` | no |
 | `verify-history-autoload.mjs` | browser | earlier history loads by itself on scroll-up | no |
 | `verify-image-stash.mjs` | browser | per-session attachment trays survive a switch and back | no |
@@ -217,21 +221,25 @@ says what it proves and why; exit code is the number of failures.
 | `verify-shared-drafts.mjs` | browser | two views of one conversation do not overwrite a saved draft | no |
 | `verify-small-parity.mjs` | browser | `/context`, `/todo`, slow mode and other small parity surfaces | yes |
 | `verify-sockets.mjs` | browser | both live sockets, `/ws` and `/ws/sessions`, connect and speak | no |
-| `verify-surfaces.mjs` | browser | session search, the Files tab and the timeline in the Tasks tab | no |
+| `verify-stream-continuity.mjs` | browser | pause a real turn, join from another page, return via the drawer and keep both replies mounted through a tool call and commit, then accept the inline prediction with Space without sending it | loopback only |
+| `verify-surfaces.mjs` | browser | search sessions and files, browse Tasks, stop a command after tab removal, edit a Git change and preview the saved HTML | no |
 | `verify-svg-preview.mjs` | browser | an `.svg` in the Files sheet and a ```` ```svg ```` fence preview as pictures; an absolute-path SVG loads through `/api/image` (sandbox headers, 403 when not embedded) | no |
-| `verify-switch-landing.mjs` | browser | in-chat session switches land at the bottom; the switcher lists the open chat first, then the list order | no |
+| `verify-switch-landing.mjs` | browser | switch chats while reading, lose the network in the background, recover the draft and reading position, then follow the latest messages again. Set `OMP_PULSE_STRESS=1` for the large tool history. | no |
 | `verify-sync.mjs` | browser | sync fundamentals: paging, polling budget, optimistic echo | no |
 | `verify-tool-images.mjs` | browser | `blob:sha256:` images resolve through the authenticated fetch | no |
 | `verify-transcript-content.mjs` | browser | every content kind omp emits renders | no |
-| `verify-warm-tail.mjs` | browser | the warm tail paints and the authoritative page keeps the reader's place | no |
+| `verify-warm-tail.mjs` | browser | saved history paints before the network replies, preserves the reading position and pages on scroll | no |
 | `verify-windowing.mjs` | browser | the transcript holds a bounded window into the file; an evicted span reloads by itself | no |
-| `verify-answer-intent.mjs` | android | a notification tap opens the chat with the answer sheet | no |
+| `verify-answer-intent.mjs` | android | a question tap delivers the notification kind to the WebView and opens the intended chat | no |
 | `verify-native.mjs` | android | everything only the Android shell has: bridge, plugins, permissions, deep links, predictive Back, native outbox, notifications and bubbles | yes |
 
 `verify-native.mjs` uses a debug-only loopback endpoint and never changes the
 release endpoint. Its predictive-Back swipes need a navigation bar
 (`hw.mainKeys=no` in the AVD config); WebView screenshots stay in the proof
-directory the runner prints.
+directory the runner prints. To check just the keyboard in a new chat,
+Director and an existing chat, append `--keyboard-only` to the command above.
+Use an AVD with the on-screen keyboard enabled. This path sends no messages
+and saves full device screenshots including the keyboard.
 
 Run the Tern handoff suite with `e2e/run.sh e2e/omp/verify-tern-handoff.mjs`. It
 is Linux only and needs `tern`, `xvfb-run` and `omp` (it launches a private Tern

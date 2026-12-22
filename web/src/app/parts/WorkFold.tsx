@@ -51,6 +51,7 @@ import { actionText, describeShell, presentTense, shellKind, shellSummary, type 
 import { PluginBackButton, PluginCard, ToolCardsSuppressed, usePluginClaims } from "../plugins/PluginCard";
 import { PluginFlowCards } from "../plugins/PluginFlowCards";
 import { usePluginKey } from "../plugins/use-plugin-host";
+import { DotActionCard, isDirectorToolPart } from "../director/DotActionCard";
 import type { PluginRenderContext } from "@/domain/plugins";
 import {
   WORK_VISIBLE_TAIL,
@@ -181,6 +182,9 @@ function ThoughtRail({ text, live = false, open = false, trailing }: { text: str
     </span>
   );
 }
+
+/** Pictures a run's gallery shows before a "+N" box. */
+const PHOTO_CAP = 8;
 
 const THOUGHT_TEXT =
   "min-w-0 break-words [overflow-wrap:anywhere] italic text-[12.5px] leading-[1.55] text-muted-foreground/75 " +
@@ -664,6 +668,8 @@ const WorkThoughtStepRow = memo(function WorkThoughtStepRow({
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
 export interface WorkFoldProps {
+  /** The final reply already owns the change counts and the Review action. */
+  hasEditSummary?: boolean;
   /** Stable stretch identity (survives streaming -> committed replacements). */
   stretchKey?: string;
   messages: readonly UiMessage[];
@@ -695,10 +701,10 @@ export interface WorkFoldProps {
  * The unified Tern-aligned work fold for both live and settled tool/thought runs.
  *
  * - Fold work ON (default):
- *   - While live: opens immediately under a single `.sf-work-head` showing the
- *     active shimmering step, live elapsed clock, and diff stats; shows the last
- *     5 steps as crisp 1-line rows with earlier steps behind a `[icons] +N` row,
- *     and streams ONLY the active last step in full (`.sf-work-now`).
+ *   - A live tool shows its current step once, with the clock, change counts
+ *     and a diagnostic when available. Opening it shows the last five steps,
+ *     earlier steps behind +N, and the active step's full output. Live thoughts
+ *     retain their own visibility preference.
  *   - On settle: collapses cleanly to the single `"Worked for Xs · Ran N commands"`
  *     header row.
  *   - Tapping the header ALWAYS expands/collapses immediately (live OR settled).
@@ -713,6 +719,7 @@ export const WorkFold = memo(function WorkFold({
   live,
   toolsLive = live,
   liveMessageId,
+  hasEditSummary,
   continued = false,
   reply = "",
   sessionPath,
@@ -728,7 +735,7 @@ export const WorkFold = memo(function WorkFold({
   const [, redraw] = useReducer((n: number) => n + 1, 0);
 
   const key = stretchKeyOf(messages, explicitKey);
-  const uiState = readStretchState(key, live);
+  const uiState = readStretchState(sessionPath ? JSON.stringify([sessionPath, key]) : key, live);
 
   const plan = useMemo(
     () =>
@@ -744,6 +751,7 @@ export const WorkFold = memo(function WorkFold({
   );
 
   const inlinePhotos = useMemo(() => plan.photos.filter((photo) => photo.inline), [plan.photos]);
+  const [photosOpen, setPhotosOpen] = useState(false);
   const inlineCalls = useMemo(() => {
     const ids = inlinePhotos.flatMap((photo) => (photo.callId === null ? [] : [photo.callId]));
     return ids.length ? new Set(ids) : EMPTY_SET;
@@ -809,12 +817,23 @@ export const WorkFold = memo(function WorkFold({
     return null;
   }
 
-  // Fluid inline open/close state: open while live (or for the newest single-thought
-  // stretch when Thinking -> Latest), smoothly auto-collapses when settled; user tap always wins.
-  const defaultOpen = live || (singleThought !== null && !singleRedacted && latestThought && thinking === "latest");
-  const isOpen = uiState.userOpen ?? defaultOpen;
+  // A live tool already names the operation in the fold title. Keep its log
+  // behind that title, but never hide a live thought or override a tap.
+  const lastStep = visibleSteps.at(-1);
+  const liveTool = live && lastStep?.kind === "tool" && lastStep.part.state === "running" ? lastStep.part : null;
+  const defaultOpen = live ? !liveTool || latestLiveThoughtKey !== null
+    : singleThought !== null && !singleRedacted && latestThought && thinking === "latest";
+  if (live && singleThought && messages[0]?.eagerMarkdown && !singleRedacted && thinking !== "hidden") {
+    uiState.readInPlace = true;
+  }
+  // A completed call briefly has no live tool while the answer is still
+  // arriving. Don't open its log for that frame, then fold it on agent_end.
+  const inlineTool = key.startsWith("work:") && messages[0]?.eagerMarkdown && lastStep?.kind === "tool"
+    && !latestLiveThoughtKey && !endedOnFailure;
+  const isOpen = uiState.userOpen ?? (uiState.readInPlace || (!inlineTool && defaultOpen));
 
   const toggleHead = () => {
+    if (inlineTool) uiState.readInPlace = true;
     uiState.userOpen = !isOpen;
     redraw();
   };
@@ -867,6 +886,15 @@ export const WorkFold = memo(function WorkFold({
         />
       );
     }
+    if (isDirectorToolPart(step.part)) {
+      return (
+        <DotActionCard
+          key={step.key}
+          part={step.part}
+          live={callIsLive(step.messageId)}
+        />
+      );
+    }
     return (
       <WorkToolStepRow
         key={step.key}
@@ -884,22 +912,40 @@ export const WorkFold = memo(function WorkFold({
     );
   };
 
+  // Director's pulse_* cross-chat tools always surface inline as Dot Action
+  // Cards (ChatGPT DotsComputerActivityBubble style) so sent messages, chat
+  // reads, and jump buttons are immediately visible without opening a fold.
+  const directorSteps = visibleSteps.filter(
+    (step): step is WorkToolStep => step.kind === "tool" && isDirectorToolPart(step.part),
+  );
+  const onlyDirectorSteps =
+    directorSteps.length > 0 && directorSteps.length === visibleSteps.length;
+
+  // Tern's run gallery: every picture the run looked at, as 80 px boxes over its head; the
+  // first PHOTO_CAP show and a "+N" box opens the rest. Each opens whole on tap.
+  const shownPhotos = photosOpen ? inlinePhotos : inlinePhotos.slice(0, PHOTO_CAP);
   const photosStrip = inlinePhotos.length ? (
     <div className="mt-1.5 flex flex-wrap gap-1.5" data-testid="work-shots">
-      {inlinePhotos.map((photo) => (
+      {shownPhotos.map((photo) => (
         <figure
           key={photo.key}
-          className="m-0 max-w-40 overflow-hidden rounded-lg bg-surface-1 ring-1 ring-hairline [&_img]:h-20 [&_img]:min-w-10 [&_img]:max-w-40 [&_img]:object-cover"
+          className="m-0 h-20 max-w-40 overflow-hidden rounded-lg bg-surface-1 ring-1 ring-hairline [&_img]:h-20 [&_img]:min-w-10 [&_img]:max-w-40 [&_img]:object-cover"
           data-testid="run-photo"
+          title={photo.caption || undefined}
         >
           <ImagePart src={photo.src} mimeType={photo.mimeType} alt={photo.caption || "Agent screenshot"} />
-          {photo.caption ? (
-            <figcaption className="max-w-40 truncate px-1.5 py-0.5 text-meta text-muted-foreground">
-              {photo.caption}
-            </figcaption>
-          ) : null}
         </figure>
       ))}
+      {shownPhotos.length < inlinePhotos.length ? (
+        <button
+          type="button"
+          data-testid="work-shots-more"
+          onClick={() => setPhotosOpen(true)}
+          className="grid h-20 w-14 place-items-center rounded-lg bg-surface-1 text-meta tabular-nums text-muted-foreground ring-1 ring-hairline"
+        >
+          +{inlinePhotos.length - shownPhotos.length}
+        </button>
+      ) : null}
     </div>
   ) : null;
 
@@ -920,6 +966,33 @@ export const WorkFold = memo(function WorkFold({
     </>
   );
 
+  // Director turns composed purely of pulse_* actions render directly as
+  // inline DotActionCards without wrapping them behind a collapsed fold row.
+  if (onlyDirectorSteps) {
+    return (
+      <>
+        <div
+          className="flex min-w-0 flex-col"
+          data-testid="turn-work"
+          data-folded="false"
+          data-live={live ? "true" : undefined}
+          data-entry-id={messages[0]?.sourceEntryId}
+          data-reading-id={messages.at(-1)?.sourceEntryId}
+        >
+          {directorSteps.map((step) => (
+            <DotActionCard
+              key={step.key}
+              part={step.part}
+              live={callIsLive(step.messageId)}
+            />
+          ))}
+          {photosStrip}
+        </div>
+        {extras}
+      </>
+    );
+  }
+
   // Fold work OFF: render every step directly inline (no outer "Worked for…" fold).
   if (!foldWork) {
     return (
@@ -930,6 +1003,7 @@ export const WorkFold = memo(function WorkFold({
           data-folded="false"
           data-live={live ? "true" : undefined}
           data-entry-id={messages[0]?.sourceEntryId}
+          data-reading-id={messages.at(-1)?.sourceEntryId}
         >
           {visibleSteps.length > 0 ? (
             <div className="flex min-w-0 flex-col gap-0.5" data-testid="work-steps">
@@ -958,6 +1032,7 @@ export const WorkFold = memo(function WorkFold({
           data-folded="true"
           data-open="false"
           data-entry-id={messages[0]?.sourceEntryId}
+          data-reading-id={messages.at(-1)?.sourceEntryId}
         >
           <span
             data-testid="turn-work-title"
@@ -967,6 +1042,17 @@ export const WorkFold = memo(function WorkFold({
             <span>Reasoning hidden</span>
           </span>
           {photosStrip}
+        {directorSteps.length > 0 ? (
+          <div className="mt-1 flex min-w-0 flex-col">
+            {directorSteps.map((step) => (
+              <DotActionCard
+                key={step.key}
+                part={step.part}
+                live={callIsLive(step.messageId)}
+              />
+            ))}
+          </div>
+        ) : null}
         </div>
         {extras}
       </>
@@ -987,6 +1073,10 @@ export const WorkFold = memo(function WorkFold({
     }
   }
 
+  // Work from a bounded tail. A normal progress line is not an error, and
+  // a diagnostic does not mean a running process has exited unsuccessfully.
+  const diagnostic = !isOpen && liveTool?.output && toolKind(liveTool.name) === "bash"
+    ? firstErrorLine(liveTool.output.slice(-4096), 180, false) : "";
   const headShimmer = live && plan.calmLiveTitle !== null;
   const headText = headShimmer ? plan.calmLiveTitle! : plan.calmSettledTitle;
 
@@ -999,6 +1089,7 @@ export const WorkFold = memo(function WorkFold({
         data-open={isOpen ? "true" : "false"}
         data-live={live ? "true" : undefined}
         data-entry-id={messages[0]?.sourceEntryId}
+        data-reading-id={messages.at(-1)?.sourceEntryId}
       >
         <div className="flex min-w-0 items-center">
           <button
@@ -1034,7 +1125,7 @@ export const WorkFold = memo(function WorkFold({
                 · {elapsed}
               </span>
             ) : null}
-            {!headShimmer && plan.totalDiff ? (
+            {!headShimmer && !hasEditSummary && plan.totalDiff ? (
               <ChangeCounts
                 added={plan.totalDiff.added}
                 removed={plan.totalDiff.removed}
@@ -1051,7 +1142,28 @@ export const WorkFold = memo(function WorkFold({
           </button>
         </div>
 
+        {diagnostic ? (
+          <button
+            type="button"
+            data-testid="live-diagnostic"
+            onClick={toggleHead}
+            className="min-h-11 rounded-xl bg-surface-1 px-3 py-2 text-left text-ui text-foreground active:bg-surface-2"
+          >
+            <span className="line-clamp-3 [overflow-wrap:anywhere]">{diagnostic}</span>
+          </button>
+        ) : null}
         {photosStrip}
+        {directorSteps.length > 0 ? (
+          <div className="mt-1 flex min-w-0 flex-col">
+            {directorSteps.map((step) => (
+              <DotActionCard
+                key={step.key}
+                part={step.part}
+                live={callIsLive(step.messageId)}
+              />
+            ))}
+          </div>
+        ) : null}
 
         {singleThought ? (
           <FluidCollapse open={isOpen && !!singleThought.thought.text.trim()}>
@@ -1125,6 +1237,7 @@ export interface TurnWorkFoldItem {
 }
 
 export interface TurnWorkFoldInput {
+  hasEditSummary?: boolean;
   items: TurnWorkFoldItem[];
   summary?: WorkTimingSummary;
   failed: boolean;
@@ -1166,6 +1279,7 @@ export const TurnWorkFold = memo(function TurnWorkFold({
       sessionPath={sessionPath}
       latestThought={latestThought}
       toolResultUnknown={toolResultUnknown}
+      hasEditSummary={work.hasEditSummary}
       summary={work.summary}
       failed={work.failed}
     />

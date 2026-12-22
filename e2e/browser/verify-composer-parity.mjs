@@ -14,9 +14,8 @@
 //      tap fills the composer without sending.
 //   6. `@` lists files in the session folder, filters as you type, and
 //      inserts a path omp inlines.
-//   7. The empty field is one row at 100% and 150% text. The composer is two
-//      tiers (field above, toolbar below) with one action slot that always
-//      holds Send: empty or a lone `/`, Send is disabled beside the mic.
+//   7. At 100% and 150% text the empty composer fits on one row with the
+//      mic and Send. Send stays disabled for an empty draft or a lone `/`.
 //
 // No model calls: builtins and shell commands run locally in omp.
 // Runs under e2e/with-test-daemon.sh. Paths resolve from this checkout, so it
@@ -182,8 +181,8 @@ try {
     sendEnabled: document.querySelector("[data-testid='composer-send-btn']")?.disabled === false,
     mic: !!document.querySelector("[data-testid='voice-button'], [aria-label*='ictat'], [aria-label*='voice' i]"),
   }));
-  // The composer card is two rows (field above, toolbar below); this measures
-  // the FIELD: one line + padding, or its minimum height where that is taller.
+  // Measure the pill, including controls, against the intrinsic height of
+  // the field: one line + padding, or its minimum height if taller.
   const emptyRow = () => page.evaluate((sel) => {
     const t = document.querySelector(sel);
     const cs = getComputedStyle(t);
@@ -203,13 +202,14 @@ try {
   await page.reload({ waitUntil: "networkidle0" });
   await openChat();
 
-  // 7. Resting composer: a one-line field over the toolbar (mic, disabled Send), at 100% and 150% text.
+  // Resting composer: the field, mic and disabled Send share a single line at both sizes.
   await shot("empty-360");
   for (const percent of [100, 150]) {
     await setRootFont(percent);
     await wait(500);
     const row = await emptyRow();
     check(`empty composer field is one line at ${percent}% text`, row.height <= row.single + 2, JSON.stringify(row));
+    check(`composer adds only its two 4px insets at ${percent}% text`, row.card <= row.single + 8 * percent / 100 + 2, JSON.stringify(row));
     if (percent === 150) await shot("empty-360-font150");
   }
   await setRootFont(100);

@@ -452,3 +452,122 @@ test('late known-ID live snapshot before canonical recovery keeps canonical pros
  await f.event({type:'agent_end'});single(f);
  assert.ok(f.store.getState().messages[0].parts.some(p=>p.kind==='thinking'&&p.text==='late thought'));
 });
+
+test('an accepted running bundle restores an in-flight message before another token',async t=>{
+ const f=await fixture(t);
+ const a=authority('running',3);
+ const live={message:wire('live-probe','Already here'),bindingEpoch:a.bindingEpoch,daemonInstanceId:a.daemonInstanceId,sequence:23};
+ await f.frame({type:'bundle',history:{entries:[]},sessionState:a,live});
+ assert.equal(f.store.getState().streamingMessage?.text,'Already here');
+ await f.frame({type:'md',id:'live-probe',a:' now'});await f.flush();
+ assert.equal(f.store.getState().streamingMessage.text,'Already here now');
+ await f.event({type:'message_end',message:wire('live-probe','Already here now')});
+ await f.history([entry(wire('live-probe','Already here now'))]);
+ assert.equal(f.count('Already here now'),1);
+});
+for (const invalid of ['owner','daemon','idle','non-assistant','invalid sequence']) test(`reject checkpoint: ${invalid}`,async t=>{
+ const f=await fixture(t);const a=authority(invalid==='idle'?'idle':'running',3);
+ const live={message:wire('live-probe'),bindingEpoch:a.bindingEpoch,daemonInstanceId:a.daemonInstanceId,sequence:2};
+ if(invalid==='owner')live.bindingEpoch++;
+ if(invalid==='daemon')live.daemonInstanceId='previous';
+ if(invalid==='non-assistant')live.message.role='user';
+ if(invalid==='invalid sequence')live.sequence=-2;
+ await f.frame({type:'bundle',history:{entries:[]},sessionState:a,live});
+ assert.equal(f.store.getState().streamingMessage,null);
+});
+
+test('late explicit final promotes the same lifecycle even after idle and the file won the race',async t=>{
+ const f=await fixture(t);
+ const raw=wire(null,prose,{api:'anthropic-messages',provider:'fixture',model:'sample'});
+ await f.event({type:'message_start',message:{...raw,content:[]}});
+ await f.event({type:'message_update',message:raw});
+ await f.event({type:'agent_end'});
+ const final={...raw,responseId:'known'};
+ await f.history([entry(final)]);
+ await f.event({type:'message_end',message:final});
+ assert.equal(f.store.getState().messages.length,1);
+ assert.equal(f.store.getState().messages[0].id,'persisted');
+});
+
+test('a tool-only checkpoint joins existing calls by ID without reopening completed calls',async t=>{
+ const f=await fixture(t); const a=authority('running',2);
+ const calls=[tool,{...tool,id:'t2'}];
+ const tools=calls.map((c,i)=>({type:'tool_execution_update',toolName:c.name,toolCallId:c.id,partialResult:{content:[{type:'text',text:'line '+i}]}}));
+ const live={daemonInstanceId:a.daemonInstanceId,bindingEpoch:a.bindingEpoch,sequence:6,tools};
+ const history={entries:[entry(wire('tools','',{content:calls}))]};
+ await f.frame({type:'bundle',sessionState:a,history,live});
+ const snapshot=()=>f.store.getState().messages.flatMap(m=>m.parts.filter(p=>p.kind==='tool'));
+ assert.deepEqual(Array.from(snapshot(),c=>c.output),['line 0','line 1']);
+ assert.equal(f.live(),null);
+ await f.event({type:'tool_execution_end',toolCallId:'t1',toolName:'bash',result:'done'});
+ assert.equal(snapshot()[0].state,'ok');
+ assert.equal(snapshot()[1].state,'running');
+});
+
+for(const field of ['timestamp','provider','model','api','new start'])test(`unconfirmed promotion cannot retire a provisional across ${field}`,async t=>{
+ const f=await fixture(t);
+ const raw=wire(null,prose,{api:'anthropic-messages',provider:'fixture',model:'sample'});
+ await f.event({type:'message_start',message:raw});await f.event({type:'agent_end'});
+ const final={...raw,responseId:'known'};
+ if(field==='new start')await f.event({type:'message_start',message:final});
+ else final[field]=field==='timestamp'?1700000000010:'other';
+ await f.history([entry(final)]);await f.event({type:'message_end',message:final});
+ assert.equal(f.store.getState().messages.length,2);
+});
+
+test('history read after the subscription cut wins over stale tool progress',async t=>{
+ const f=await fixture(t);const a=authority('running',3);
+ const live={daemonInstanceId:a.daemonInstanceId,bindingEpoch:a.bindingEpoch,sequence:15,tools:[
+  {type:'tool_execution_update',toolName:'bash',toolCallId:'t1',partialResult:'obsolete'},
+ ]};
+ const history={entries:[entry(wire('tools','',{content:[tool]})),entry({role:'toolResult',toolCallId:'t1',toolName:'bash',content:[{type:'text',text:'complete'}]},'result')]};
+ await f.frame({type:'bundle',sessionState:a,history,live});
+ const call=f.store.getState().messages[0].parts.find(p=>p.kind==='tool');
+ assert.equal(call.state,'ok');assert.equal(call.output,'complete');
+});
+
+test('malformed checkpoint metadata cannot mint or overwrite a response',async t=>{
+ const f=await fixture(t);const a=authority('running',3);
+ const good={daemonInstanceId:a.daemonInstanceId,bindingEpoch:a.bindingEpoch,sequence:7,message:wire('one','earlier')};
+ for(const bad of [null,0,{},[],false,'string',true,1.2,-1,Number.MAX_SAFE_INTEGER+1]){
+   for(const cut of [bad,{...good,sequence:bad},{...good,message:bad},{...good,message:null,tools:[bad]}]){
+     await f.frame({type:'bundle',sessionState:a,history:{entries:[]},live:cut});
+     assert.equal(f.live(),null);
+   }
+ }
+ await f.frame({type:'bundle',sessionState:a,history:{entries:[]},live:good});
+ await f.frame({type:'bundle',sessionState:{...a,revision:2},history:{entries:[]},live:{...good,message:wire('two','stale')}});
+ assert.equal(f.live().text,'earlier');
+});
+
+const prediction = (reply, extra={}) => ({type:'model_usage',id:'suggest',parentId:'persisted',composerPrediction:reply,...extra});
+const finished = {...entry(wire('r1','All done.',{stopReason:'stop'})),parentId:null};
+test('composer offer survives tail reopen, but is not part of history and cannot cross turns',async t=>{
+ const f=await fixture(t);
+ await f.frame({type:'bundle',history:{entries:[finished,prediction('Run it now')]}});
+ assert.deepEqual(Array.from(f.store.getState().replyOffer.choices),['Run it now']);
+ assert.equal(f.store.getState().messages.length,1);
+ await f.event({type:'agent_start'});assert.equal(f.store.getState().replyOffer,null);
+ await f.history([{...entry({role:'user',content:'next'},'followup'),parentId:'suggest'}]);
+ assert.equal(f.store.getState().replyOffer,null);
+});
+test('file-only append recovers alternatives, bounded and safe for a phone composer',async t=>{
+ const f=await fixture(t);await f.history([finished]);
+ await f.history([prediction('1. “Show me the diff”\n2. Show me the diff!\n3. /clear\n4. !cmd\n5. Run the tests\n6. Next\n7. More\n8. Fifth')]);
+ assert.deepEqual(Array.from(f.store.getState().replyOffer.choices),['Show me the diff','Run the tests','Next','More']);
+ await f.history([{...entry({role:'user',content:'hi'},'next'),parentId:'suggest'}]);assert.equal(f.store.getState().replyOffer,null);
+});
+for(const [label,item] of Object.entries({older:prediction('Old',{parentId:'older'}),abandoned:prediction('Wrong',{activeLeafId:'persisted'}),dangling:prediction('Wrong',{activeLeafId:'unknown'}),skip:prediction('NO_PREDICTION'),command:prediction('/delete'),secret:prediction('Use $$SEC1$$'),oversize:prediction('a'.repeat(501)),empty:prediction(' ')}))test(`ignore ${label} prediction`,async t=>{
+ const f=await fixture(t);await f.history([finished,item]);assert.equal(f.store.getState().replyOffer,null);
+});
+
+for (const split of [true,false]) test(`a desktop metadata marker does not lose an offered reply (split=${split})`,async t=>{
+ const f=await fixture(t);
+ const meta={type:'custom',id:'note',customType:'ui-state',parentId:finished.id};
+ const item=prediction('Show me the changes',{activeLeafId:'note'});
+ if(split){await f.history([finished,meta]);await f.history([item])}
+ else await f.history([finished,meta,item]);
+ assert.equal(f.store.getState().replyOffer?.choices[0],'Show me the changes');
+ await f.history([{...entry({role:'user',content:'next'},'user2'),parentId:'note'}]);
+ assert.equal(f.store.getState().replyOffer,null);
+});

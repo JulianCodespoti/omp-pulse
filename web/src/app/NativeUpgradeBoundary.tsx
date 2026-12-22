@@ -14,6 +14,7 @@ import {
   type QueuedImage,
 } from "../runtime/offline-queue";
 import { recoverDraft } from "./composer/use-draft";
+import { isDirectorSessionPath } from "./director/director-state";
 
 type Recovery = {
   text?: string;
@@ -67,12 +68,18 @@ export function NativeUpgradeBoundary({ token, sessionPath, children, onBack }: 
   children: ReactNode;
   onBack: () => void;
 }) {
-  const [ready, setReady] = useState(!plugin);
+  // Director sessions never existed in the legacy native shell, and an empty
+  // sessionPath has no legacy session to migrate.
+  const skipUpgrade = !plugin || !sessionPath || isDirectorSessionPath(sessionPath);
+  const [ready, setReady] = useState(skipUpgrade);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [recording, setRecording] = useState<string>();
   useEffect(() => {
-    if (!plugin || !sessionPath) return;
+    if (skipUpgrade || !sessionPath) {
+      setReady(true);
+      return;
+    }
     let active = true;
     setError("");
     void recover({ token, sessionPath }).then((audio) => {
@@ -81,7 +88,7 @@ export function NativeUpgradeBoundary({ token, sessionPath, children, onBack }: 
       if (active) setError(humanizeDaemonError(failure));
     });
     return () => { active = false; };
-  }, [token, sessionPath, attempt]);
+  }, [token, sessionPath, attempt, skipUpgrade]);
   if (!ready) {
     return (
       <main className="flex min-h-dvh flex-col gap-6 bg-background px-4 pb-[max(2rem,env(safe-area-inset-bottom))] pt-[max(1rem,env(safe-area-inset-top))]">

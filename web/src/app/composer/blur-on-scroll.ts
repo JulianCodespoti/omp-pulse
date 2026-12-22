@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, type RefObject } from "react";
 
 /** The composer's editor; the selector is the composer's own contract. */
 export const COMPOSER_INPUT_SELECTOR = 'textarea[data-composer-input]';
@@ -13,11 +13,12 @@ const FLICK_PX = 24;
  * read back. Without this the keyboard pinned the transcript to a sliver
  * until you found the system back gesture. Only a downward drag (towards
  * older messages) that starts in the scroller dismisses; scrolling to the
- * latest message while typing keeps the keyboard. Takes the element (not a
- * ref) because the transcript scroller remounts per session.
+ * latest message while typing keeps the keyboard. The owning Conversation
+ * remounts with the scroller, so read its ref after the commit.
  */
-export function useBlurComposerOnScroll(scroller: HTMLElement | null): void {
+export function useBlurComposerOnScroll(scrollRef: RefObject<HTMLElement | null>): void {
   useEffect(() => {
+    const scroller = scrollRef.current;
     if (!scroller) return;
     let startY: number | null = null;
     const onStart = (event: TouchEvent) => {
@@ -44,5 +45,5 @@ export function useBlurComposerOnScroll(scroller: HTMLElement | null): void {
       scroller.removeEventListener("touchend", onEnd);
       scroller.removeEventListener("touchcancel", onEnd);
     };
-  }, [scroller]);
+  }, [scrollRef]);
 }

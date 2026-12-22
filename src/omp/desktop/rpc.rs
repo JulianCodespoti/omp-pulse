@@ -377,6 +377,11 @@ impl Owner {
         self.outbound.send(frame).is_ok()
     }
 
+    #[cfg(test)]
+    pub(super) fn pending_count(&self) -> usize {
+        self.pending.len()
+    }
+
     /// Settle the request an `rpc_result` frame of `bytes` wire bytes answers.
     /// An unknown id is ignored: its caller timed out and was told so.
     pub(super) fn resolve(&mut self, frame: Value, bytes: usize) {
@@ -414,7 +419,7 @@ enum Admission {
 }
 
 #[derive(Debug)]
-pub(super) enum CallError {
+pub(crate) enum CallError {
     Unsent(String),
     Unconfirmed(String),
 }
@@ -505,6 +510,31 @@ fn admit(
         },
     );
     Admission::Sent(answer)
+}
+
+/// Keep pre-admission failures distinct from a missing acknowledgement.
+pub(crate) async fn send_prompt(
+    session: &str,
+    owner_pid: i32,
+    params: Value,
+) -> Result<Value, CallError> {
+    call_inner(session, owner_pid, "prompt", params, None).await
+}
+
+// A disconnected HTTP reader can drop the future before its timeout fires.
+// Request ids are process-wide and never reused on a replacement link.
+struct PendingGuard {
+    pid: i32,
+    id: Option<u64>,
+}
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        if let Some(id) = self.id
+            && let Some(link) = registry().links.get_mut(&self.pid)
+        {
+            link.owner.pending.remove(&id);
+        }
+    }
 }
 
 /// Ask the desktop omp `owner_pid`, which must be linked to `session`, to run
@@ -609,21 +639,27 @@ async fn call_inner(
             return Err(CallError::Unsent(UNAVAILABLE.to_string()));
         }
     };
-    match tokio::time::timeout(method_kind.timeout(), answer).await {
+    let mut guard = PendingGuard {
+        pid: owner_pid,
+        id: Some(id),
+    };
+    let started = tokio::time::Instant::now();
+    let response = tokio::time::timeout(method_kind.timeout(), answer).await;
+    crate::metrics::observe_ms("desktop_rpc_ms", started.elapsed().as_millis() as u64);
+    if response.is_ok() {
+        // resolve already removed the slot, or the link itself was dropped.
+        // Disarm without acquiring a second exclusive registry lock.
+        guard.id = None;
+    }
+    match response {
         Ok(Ok(result)) => result.map_err(CallError::Unconfirmed),
         Ok(Err(_)) => Err(CallError::Unconfirmed(
             "the desktop omp disconnected before answering; nothing confirms the request ran"
                 .to_string(),
         )),
-        Err(_) => {
-            if let Some(link) = registry().links.get_mut(&owner_pid) {
-                link.owner.pending.remove(&id);
-            }
-            Err(CallError::Unconfirmed(
-                "the desktop omp did not answer in time; nothing confirms the request ran"
-                    .to_string(),
-            ))
-        }
+        Err(_) => Err(CallError::Unconfirmed(
+            "the desktop omp did not answer in time; nothing confirms the request ran".to_string(),
+        )),
     }
 }
 

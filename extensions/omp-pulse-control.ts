@@ -586,6 +586,9 @@ interface BridgeState {
   streamSeq: number;
   /** Deep clone of the last sent assistant message snapshot/delta base. */
   streamBase: Record<string, unknown> | undefined;
+  /** One borrowed reference, scoped to this binding. Never clone unwatched tokens. */
+  currentAssistant?: Record<string, unknown>;
+  resumeTimer?: ReturnType<typeof setTimeout>;
   /** Last assistantMessageEvent.type sent when unwatched, to deduplicate marks. */
   lastMarkKind: string | undefined;
 }
@@ -1912,6 +1915,9 @@ function sendFrame(state: BridgeState, socket: LinkSocket, frame: string): void 
  * is linked, so an unpaired desktop pays nothing per token.
  */
 function resetStreamState(state: BridgeState): void {
+  if (state.resumeTimer) clearTimeout(state.resumeTimer);
+  state.resumeTimer = undefined;
+  state.currentAssistant = undefined;
   state.streamBase = undefined;
   state.lastMarkKind = undefined;
 }
@@ -2007,6 +2013,9 @@ function broadcastAssistantUpdate(
   const ame = isRecord(event.assistantMessageEvent) ? event.assistantMessageEvent : undefined;
   const ameType = typeof ame?.type === "string" ? ame.type : undefined;
 
+  if (state.resumeTimer) clearTimeout(state.resumeTimer);
+  state.resumeTimer = undefined;
+  state.currentAssistant = message;
   if (!state.watching) {
     // Nobody is watching on the phone: skip token serialisation and cloning,
     // sending at most one tiny activity mark when the phase (writing vs
@@ -2148,7 +2157,7 @@ function broadcastEvent(state: BridgeState, event: unknown): void {
       broadcastAssistantUpdate(state, socket, event);
       return;
     }
-    if (etype === "message_start" || etype === "message_end" || etype === "agent_end") {
+    if (etype === "message_start" || etype === "message_end" || etype === "agent_start" || etype === "agent_end") {
       resetStreamState(state);
     }
   }
@@ -2998,9 +3007,18 @@ async function receiveFrame(state: BridgeState, socket: LinkSocket, raw: string)
   if (frame.type === "watch" && typeof frame.watching === "boolean") {
     if (state.watching !== frame.watching) {
       state.watching = frame.watching;
-      // Watching resumed mid-message (or stopped): drop base so the next
-      // token sends a complete snapshot first.
+      const current = state.currentAssistant;
       resetStreamState(state);
+      state.currentAssistant = current;
+      if (state.watching && current) {
+        // Let an update already in this task supply the fresh full frame. If
+        // the provider is silent, don't wait for it to write another token.
+        state.resumeTimer = setTimeout(() => {
+          state.resumeTimer = undefined;
+          if (state.socket !== socket || !state.watching || state.currentAssistant !== current) return;
+          broadcastAssistantUpdate(state, socket, { type: "message_update", message: current });
+        }, 0);
+      }
     }
     return;
   }
@@ -3296,6 +3314,7 @@ export default function ompPulseControl(pi: ExtensionAPI, loadHandles = loadSett
       const session = linkedOwnerSession(state);
       if (switched) {
         // Navigation retires a run even if omp abandons it without agent_end.
+        resetStreamState(state);
         state.runState = session?.isRunActive && session.isStreaming === false && session.wakeSources !== undefined
           ? "awaiting"
           : session?.isRunActive || !context.isIdle() ? "running" : "idle";

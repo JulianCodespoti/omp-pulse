@@ -105,6 +105,15 @@ test('Changes uses the chat wrap convention for every expanded file without chan
  for(const line of f.all('[data-testid="diff-line"]'))assert.ok(line.classList.contains('whitespace-pre'));
 });
 
+test('review gutters follow both hunk offsets, never count markers and stay out of copied code', async t => {
+ const patch='@@ -18,2 +22,2 @@\n-before\n+after\n stable\n\\ No newline at end of file\n@@ -52 +86 @@\n-last\n+new';
+ const f=await fixture(t,[],[{path:'a.txt',status:'modified',additions:2,deletions:2,patch}]);
+ await f.act(async()=>f.w.document.querySelector('button[aria-label^="Modified a.txt,"]').click());
+ const gutters=f.all('[data-testid="diff-gutter"]');
+ assert.deepEqual(gutters.map(g=>[g.dataset.old,g.dataset.new]), [['18',undefined],[undefined,'22'],['19','23'],[undefined,undefined],['52',undefined],[undefined,'86']]);
+ assert.ok(gutters.every(g=>!g.textContent));
+});
+
 test('Changes distinguishes every Git unmerged index state from normal edits',async t=>{
  const labels={DD:'Both deleted',AU:'Added by us',UD:'Deleted by them',UA:'Added by them',DU:'Deleted by us',AA:'Both added',UU:'Both modified'};
  const files=Object.keys(labels).map(unmerged=>({path:`${unmerged}.txt`,status:'conflicted',unmerged,additions:0,deletions:0,patch:'',binary:false,patchTruncated:false}));

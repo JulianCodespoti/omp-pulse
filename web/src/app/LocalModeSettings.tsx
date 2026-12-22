@@ -1,3 +1,4 @@
+import { useMachineSwitch } from "./use-machine-switch";
 import { useEffect, useState } from "react";
 import type { JSX, ReactNode } from "react";
 import {
@@ -49,6 +50,7 @@ export type LocalRuntime = {
   access: LocalAccess | null;
   onPhone: boolean;
   switching: boolean;
+  switchError: string | null;
   preparing: boolean;
   select: (next: LocalMode) => void;
   tone: Tone;
@@ -72,6 +74,8 @@ export function useLocalMode(onConnect: () => void): LocalRuntime | null {
   const [bridge] = useState(getOmpLocal);
   const [state, setState] = useState(() => (bridge ? readLocalState(bridge) : null));
   // The mode the user asked for while the runtime is still being prepared.
+  const changeMachine = useMachineSwitch();
+  const [switchError, setSwitchError] = useState<string | null>(null);
   const [pending, setPending] = useState<LocalMode | null>(null);
   const [access, setAccess] = useState<LocalAccess | null>(null);
 
@@ -103,9 +107,16 @@ export function useLocalMode(onConnect: () => void): LocalRuntime | null {
   // Switching to the phone is two steps: prepare() installs and starts the
   // runtime, and only once it is ready does the mode flip (which reloads).
   useEffect(() => {
-    if (bridge && pending === "phone" && state?.phase === "ready") bridge.setMode("phone");
-    if (state?.phase === "error") setPending(null);
-  }, [bridge, pending, state?.phase]);
+    if (!bridge || !pending) return;
+    if (pending === "phone" && state?.phase !== "ready") {
+      if (state?.phase === "error") setPending(null);
+      return;
+    }
+    changeMachine(() => { bridge.setMode(pending); }, message => {
+      setSwitchError(message);
+      setPending(null);
+    });
+  }, [bridge, changeMachine, pending, state?.phase]);
 
   if (!bridge || !state) return null;
 
@@ -131,6 +142,7 @@ export function useLocalMode(onConnect: () => void): LocalRuntime | null {
     access,
     onPhone,
     switching,
+    switchError,
     preparing,
     tone,
     status,
@@ -145,9 +157,9 @@ export function useLocalMode(onConnect: () => void): LocalRuntime | null {
         onConnect();
         return;
       }
+      setSwitchError(null);
       setPending(next);
-      if (next === "laptop") bridge.setMode("laptop");
-      else {
+      if (next === "phone") {
         bridge.prepare();
         setState(readLocalState(bridge));
       }
@@ -172,6 +184,7 @@ export function RunOnSettings({ local }: { local: LocalRuntime }): JSX.Element {
             onChange={local.select}
           />
         ) : null}
+        {local.switchError ? <ErrorNotice message={local.switchError} /> : null}
         {local.tone === "error" ? (
           <ErrorNotice
             message="Phone setup couldn't finish."
@@ -202,11 +215,13 @@ function Computers({ local }: { local: LocalRuntime }): JSX.Element {
   const { bridge, state } = local;
   const [forgetting, setForgetting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const changeMachine = useMachineSwitch();
   const list = state.computers ?? [];
   const inUse = (url: string) => state.mode === "laptop" && url === state.laptopUrl;
   const use = (url: string) => {
     if (inUse(url) || local.switching) return;
-    setError(switchComputer(bridge, url));
+    setError(null);
+    changeMachine(() => switchComputer(bridge, url), setError);
   };
   // The saved values are normalized https://host[:port]/app/ URLs.
   const forgetName = forgetting ? computerName(new URL(forgetting).hostname) : "";

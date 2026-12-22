@@ -34,6 +34,7 @@ export function ChoiceRow<T extends string>({
   testId,
   optionTestIdPrefix,
   align = "end",
+  className,
   onChange,
   ...rest
 }: {
@@ -48,6 +49,7 @@ export function ChoiceRow<T extends string>({
   testId?: string;
   optionTestIdPrefix?: string;
   align?: "start" | "center" | "end";
+  className?: string;
   onChange: (value: T) => void;
 } & Record<`data-${string}`, string | number | boolean | undefined>): JSX.Element {
   const current = options.find((option) => option.value === value);
@@ -64,6 +66,7 @@ export function ChoiceRow<T extends string>({
             subtitle={subtitle}
             disabled={disabled}
             testId={testId}
+            className={className}
             onClick={() => {}}
             {...rest}
             trailing={

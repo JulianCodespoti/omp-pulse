@@ -354,11 +354,11 @@ test('delayed native finalization blocks the recovered draft, not another sessio
   await c.remount();assert.equal(c.input().value,'');assert.equal(c.photos().length,0);
 });
 
-test('dictation Insert and send cannot clear a reserved recovered draft',async t=>{
+test('inserting dictation cannot clear a reserved recovered draft',async t=>{
   const c=await fixture(t,{text:'kept',native:true});await c.act(()=>c.seed('spoken','queued',[PHOTO]));c.failFinish();await c.click('Edit');
   await c.act(()=>c.w.document.querySelector('[data-testid="voice-button"]').click());
-  assert.ok(c.w.document.querySelector('[data-testid="dictation-send"]'));
-  await c.act(()=>c.w.document.querySelector('[data-testid="dictation-send"]').click());
+  assert.ok(c.w.document.querySelector('[data-testid="dictation-insert"]'));
+  await c.act(()=>c.w.document.querySelector('[data-testid="dictation-insert"]').click());
   await c.act(()=>c.f.transcribe('spoken words'));
   assert.equal(c.f.sends.length,0);assert.equal(c.input().value,'queued\n\nkept spoken words');assert.equal(c.photos().length,1);
   await c.click('Edit');assert.equal(c.input().value,'queued\n\nkept spoken words');assert.equal(c.photos().length,1);

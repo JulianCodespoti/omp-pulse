@@ -185,6 +185,7 @@ if [ "$FULL" = "1" ]; then
   step "Android unit tests" android_unit_tests
   step "e2e: omp" e2e/run.sh omp
   step "e2e: browser" e2e/run.sh browser
+  step "interrupted conversation and rendering budgets" bash scripts/ui/quality.sh --after-browser
   step "e2e: android" e2e/run.sh android
 fi
 

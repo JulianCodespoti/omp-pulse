@@ -1,4 +1,4 @@
-import { useContext, useEffect, useLayoutEffect, useRef } from "react";
+import { use, useEffect, useLayoutEffect, useRef } from "react";
 
 import { pushBackLayer, type BackLayer } from "../platform/native-back";
 import { ScreenActivityContext } from "./nav/screen-activity";
@@ -22,8 +22,9 @@ import { ScreenActivityContext } from "./nav/screen-activity";
  * read through a ref instead, always the latest render's.
  */
 export function useBackLayer(requestedActive: boolean, layer: BackLayer): void {
-  const screenActive = useContext(ScreenActivityContext);
-  const active = requestedActive && screenActive;
+  // React 19's use reads context conditionally. Closed dialogs own no Back
+  // layer, so popping a pushed screen need not reconcile every hidden menu.
+  const active = requestedActive && use(ScreenActivityContext);
   const latest = useRef(layer);
   useLayoutEffect(() => {
     latest.current = layer;

@@ -1,5 +1,5 @@
 import { BotIcon, FolderIcon, GitCompareArrowsIcon, ListChecksIcon, PuzzleIcon, SquareTerminalIcon, XIcon } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, CSSProperties, JSX, KeyboardEvent, ReactNode, RefObject } from "react";
 import type { LucideIcon } from "lucide-react";
 
@@ -10,7 +10,7 @@ import { haptic } from "@/platform/haptic";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
 import { useSessionTracking, type SessionTracking } from "../chat/session-tracking";
 import { useWorkspacePlugins } from "../plugins/use-plugin-host";
-import { openWorkspace, selectSessionTab, usePanels, type WorkspaceTab } from "./panels";
+import { canSwipeIntoWorkspace, openWorkspace, selectSessionTab, useWorkspaceTab, type WorkspaceTab } from "./panels";
 import { SidePanel, type PanelSize } from "./SidePanel";
 import { LinkBanner } from "../ui/LinkBanner";
 import { retryableLazy as lazy } from "../ui/retryable-lazy";
@@ -57,12 +57,6 @@ const DRAWER_SIZE: PanelSize = { vw: 1, max: 520 };
 
 // Past the pager's settle, so neighbour reads start after the motion.
 const WARM_MS = 260;
-// A chat's cheap agentic pages (Agents and Tasks) are read once while the
-// drawer is closed, so the first swipe lands on rows instead of a skeleton.
-// Files/Changes/Terminal stay unmounted until visited to keep mobile RAM low.
-const PREFETCH_PAGES: readonly WorkspaceTab[] = ["agents", "tasks"];
-const PREFETCH_AFTER_MS = 2500;
-const PREFETCH_WINDOW_MS = 4000;
 /** After closing the workspace, drop inactive tabs past this grace period to free DOM/heap. */
 const IDLE_TRIM_MS = 5000;
 // The dock's indicator can ride the pager's scroll timeline (styles.css .ws-pill).
@@ -98,45 +92,61 @@ function neighbours(pages: readonly Page[], tab: WorkspaceTab): WorkspaceTab[] {
  * closing the drawer. `panels.workspace` stays the state: null is closed, a
  * tab is open on that page.
  *
- * Pages mount when shown or next to the shown page; shortly after the drawer
- * opens the rest mount too, idle, so a swipe never has to build a page
- * mid-gesture. They stay mounted through closing (scroll position, open
- * folder, terminal output survive). Their data is live (`active`) only while
- * the drawer is open and the page is shown, next to the shown page, or being
- * uncovered by a swipe. The one exception is a single quiet read of Agents,
- * Tasks and Files per chat while the drawer is closed (PREFETCH_PAGES).
+ * A tab mounts when opened. Its neighbours mount once the swipe settles.
+ * Closing stops their reads and, after a grace period, frees all but the
+ * last visible tab so its scroll position and local state survive reopening.
  */
 export function SessionPager({
   sessionPath,
   controller,
   header,
+  disableWorkspace = false,
   children,
 }: {
   sessionPath: string | null;
   controller: OmpSessionController;
   /** The chat's bar, given the tracking it badges (read here, once). */
   header: (tracking: SessionTracking) => ReactNode;
+  /** Hide and disable the coding workspace drawer (used for Director mode). */
+  disableWorkspace?: boolean;
   /** The chat. */
   children: ReactNode;
 }): JSX.Element {
   const tracking = useSessionTracking(controller, sessionPath);
-  // This pager re-renders on every drawer change (usePanels); the header must not, it is the costliest
-  // thing on screen and nothing in it depends on the drawers.
+  // Keep transcript renders out of the closed workspace. In the other
+  // direction a page swipe must not re-render the header or its menus.
+  const screenRef = useRef<HTMLElement | null>(null);
+  const setBody = useCallback((el: HTMLDivElement | null) => {
+    screenRef.current = el?.closest<HTMLElement>("[data-screen]") ?? null;
+  }, []);
   const headerEl = useMemo(() => header(tracking), [header, tracking]);
-  const panels = usePanels();
+  return (
+    <>
+      {headerEl}
+      <div ref={setBody} className="flex min-h-0 flex-1 flex-col">{children}</div>
+      {disableWorkspace ? null : (
+        <Workspace sessionPath={sessionPath} screenRef={screenRef} tracking={tracking} />
+      )}
+    </>
+  );
+}
+
+const Workspace = memo(function Workspace({ sessionPath, screenRef, tracking }: {
+  sessionPath: string | null;
+  screenRef: RefObject<HTMLElement | null>;
+  tracking: SessionTracking;
+}) {
+  const tab = useWorkspaceTab();
   const workspacePlugins = useWorkspacePlugins();
   // One of two fixed lists, so a catalogue refresh that changes nothing keeps
   // the identity the effects below depend on.
   const pages = workspacePlugins?.length ? WITH_PLUGINS : WORKSPACE;
   const pagesRef = useRef(pages);
   pagesRef.current = pages;
-  const tab = panels.workspace;
   const open = tab !== null;
   const [shown, setShown] = useState<WorkspaceTab>(tab ?? "agents");
   const [mounted, setMounted] = useState<ReadonlySet<WorkspaceTab>>(() => new Set());
   const [live, setLive] = useState<ReadonlySet<WorkspaceTab>>(() => new Set());
-  const [prefetching, setPrefetching] = useState<ReadonlySet<WorkspaceTab>>(() => new Set());
-  const prefetchedFor = useRef<string | null>(null);
   const pagerNode = useRef<HTMLDivElement | null>(null);
   // The portal mounts after the first render, so effects wait for the element.
   const [pagerEl, setPagerEl] = useState<HTMLDivElement | null>(null);
@@ -165,8 +175,8 @@ export function SessionPager({
 
   // Another conversation starts closed with nothing mounted.
   useLayoutEffect(() => {
-    setMounted(new Set());
-    setLive(new Set());
+    setMounted(prev => prev.size ? new Set() : prev);
+    setLive(prev => prev.size ? new Set() : prev);
     setShown("agents");
   }, [sessionPath]);
 
@@ -175,7 +185,7 @@ export function SessionPager({
   // every page's live data (Agents and Tasks re-read when it reopens).
   useEffect(() => {
     if (!open) {
-      setLive(new Set());
+      setLive(prev => prev.size ? new Set() : prev);
       return;
     }
     const near = neighbours(pages, shown);
@@ -184,29 +194,9 @@ export function SessionPager({
     return () => window.clearTimeout(timer);
   }, [shown, open, pages]);
 
-  // One quiet read per chat, once it has settled. Opening the drawer, a hidden
-  // tab or a chat switch ends the window; the open drawer's own live set takes
-  // over, and the pages keep what they read (see their retained rows).
-  useEffect(() => {
-    if (open || !sessionPath || prefetchedFor.current === sessionPath) {
-      setPrefetching((prev) => (prev.size === 0 ? prev : new Set()));
-      return;
-    }
-    let stop: number | undefined;
-    const start = window.setTimeout(() => {
-      if (document.visibilityState === "hidden") return;
-      prefetchedFor.current = sessionPath;
-      mount(PREFETCH_PAGES);
-      setPrefetching(new Set(PREFETCH_PAGES));
-      stop = window.setTimeout(() => setPrefetching(new Set()), PREFETCH_WINDOW_MS);
-    }, PREFETCH_AFTER_MS);
-    return () => {
-      window.clearTimeout(start);
-      window.clearTimeout(stop);
-      setPrefetching((prev) => (prev.size === 0 ? prev : new Set()));
-    };
-  }, [open, sessionPath, mount]);
-
+  // App warms the Agents and Tasks chunks without rendering them. Mounting
+  // live tabs on a closed drawer ran a whole-history scan and built the
+  // roster underneath the first gesture, even for chats that never opened it.
   // While open, pre-mount only the current tab and its swipe neighbours so
   // swipes never stutter without holding all 5 tabs in mobile memory. Once
   // closed for IDLE_TRIM_MS, release inactive tabs while keeping `shown` hot.
@@ -216,7 +206,7 @@ export function SessionPager({
       return () => window.clearTimeout(timer);
     }
     const timer = window.setTimeout(() => {
-      setMounted((prev) => (prev.size <= 1 && prev.has(shown) ? prev : prev.has(shown) ? new Set([shown]) : new Set()));
+      setMounted((prev) => (prev.size === 0 || (prev.size === 1 && prev.has(shown)) ? prev : new Set(prev.has(shown) ? [shown] : [])));
     }, IDLE_TRIM_MS);
     return () => window.clearTimeout(timer);
   }, [open, shown, mount, pages]);
@@ -359,79 +349,70 @@ export function SessionPager({
   }, [pagerEl, jumpTo, placePill, mount, goLive]);
 
   // A pushed screen over the chat owns every touch; so does the switcher.
-  const swipeOpen = sessionPath !== null && !panels.switcher && !panels.settings && !panels.projects && !panels.inbox;
-  // The whole screen the drawer pushes aside, header included: the same surface the switcher pushes.
-  const screenRef = useRef<HTMLElement | null>(null);
-  const setBody = useCallback((el: HTMLDivElement | null) => {
-    screenRef.current = el?.closest<HTMLElement>("[data-screen]") ?? null;
-  }, []);
+  const swipeOpen = sessionPath !== null && canSwipeIntoWorkspace;
   // With one plugin the Plugins page is that plugin's own: the title names it.
   const nearPage = pages[near];
   const title = nearPage?.value === "plugins" && workspacePlugins?.length === 1 ? workspacePlugins[0].name : nearPage?.label;
 
   return (
-    <>
-      {headerEl}
-      <div ref={setBody} className="flex min-h-0 flex-1 flex-col">{children}</div>
-      <SidePanel
-        side="right"
-        size={DRAWER_SIZE}
-        keepMounted
-        label="Workspace"
-        testId="workspace-drawer"
-        open={open}
-        onOpenChange={(next) => (next ? openWorkspace() : selectSessionTab("chat"))}
-        swipeOpen={swipeOpen}
-        push={screenRef}
-      >
-        <div className="ws-scope group/ws flex min-h-0 flex-1 flex-col">
-        <div className="flex h-14 shrink-0 items-center gap-2 border-b border-hairline pl-4 pr-2">
-          <h2 data-testid="workspace-title" className="min-w-0 flex-1 truncate text-title font-semibold">
-            {title}
-          </h2>
-          <Button
-            aria-label="Close workspace"
-            data-testid="workspace-close"
-            className="text-muted-foreground"
-            onClick={() => selectSessionTab("chat")}
-            size="icon"
-            type="button"
-            variant="ghost"
-          >
-            <XIcon className="size-5" strokeWidth={1.9} aria-hidden />
-          </Button>
-        </div>
-        <LinkBanner className="mx-4 mb-2 shrink-0" />
-        <div
-          ref={pagerRef}
-          data-testid="session-pager"
-          data-session-pager=""
-          className="ws-pager flex min-h-0 flex-1 snap-x snap-mandatory overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+    <SidePanel
+      side="right"
+      size={DRAWER_SIZE}
+      keepMounted
+      label="Workspace"
+      testId="workspace-drawer"
+      open={open}
+      onOpenChange={(next) => (next ? openWorkspace() : selectSessionTab("chat"))}
+      swipeOpen={swipeOpen}
+      push={screenRef}
+    >
+      <div className="ws-scope group/ws flex min-h-0 flex-1 flex-col">
+      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-hairline pl-4 pr-2">
+        <h2 data-testid="workspace-title" className="min-w-0 flex-1 truncate text-title font-semibold">
+          {title}
+        </h2>
+        <Button
+          aria-label="Close workspace"
+          data-testid="workspace-close"
+          className="text-muted-foreground"
+          onClick={() => selectSessionTab("chat")}
+          size="icon"
+          type="button"
+          variant="ghost"
         >
-          {pages.map(({ value, label, Content }) => (
-            <section
-              key={`${sessionPath}:${value}`}
-              id={`session-page-${value}`}
-              role="tabpanel"
-              aria-labelledby={`session-tab-${value}`}
-              inert={value !== shown}
-              data-testid={`workspace-tab-${value}`}
-              className="flex min-h-0 w-full shrink-0 snap-start snap-always flex-col"
-            >
-              {sessionPath && mounted.has(value) ? (
-                <ScreenBoundary title={label} onBack={() => selectSessionTab("chat")} loading={null}>
-                  <Content sessionPath={sessionPath} active={(open && (value === shown || live.has(value))) || prefetching.has(value)} focused={open && value === shown} />
-                </ScreenBoundary>
-              ) : null}
-            </section>
-          ))}
-        </div>
-        <WorkspaceTabs pages={pages} value={shown} tracking={tracking} listRef={tabsRef} pillRef={pillRef} />
-        </div>
-      </SidePanel>
-    </>
+          <XIcon className="size-5" strokeWidth={1.9} aria-hidden />
+        </Button>
+      </div>
+      <LinkBanner className="mx-4 mb-2 shrink-0" />
+      <div
+        ref={pagerRef}
+        data-testid="session-pager"
+        data-session-pager=""
+        className="ws-pager flex min-h-0 flex-1 snap-x snap-mandatory overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        {pages.map(({ value, label, Content }) => (
+          <section
+            key={`${sessionPath}:${value}`}
+            id={`session-page-${value}`}
+            role="tabpanel"
+            aria-labelledby={`session-tab-${value}`}
+            inert={value !== shown}
+            data-testid={`workspace-tab-${value}`}
+            className="flex min-h-0 w-full shrink-0 snap-start snap-always flex-col"
+          >
+            {sessionPath && mounted.has(value) ? (
+              <ScreenBoundary title={label} onBack={() => selectSessionTab("chat")} loading={null}>
+                <Content sessionPath={sessionPath} active={open && (value === shown || live.has(value))} focused={open && value === shown} />
+              </ScreenBoundary>
+            ) : null}
+          </section>
+        ))}
+      </div>
+      <WorkspaceTabs pages={pages} value={shown} tracking={tracking} listRef={tabsRef} pillRef={pillRef} />
+      </div>
+    </SidePanel>
   );
-}
+});
 
 type Badge = { text: string; tone: "neutral" | "running" | "warning"; words: string } | null;
 

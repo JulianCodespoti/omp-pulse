@@ -11,18 +11,10 @@ import { modelChipLabel, thinkingButtonLabel } from "../sessions/thinking-levels
 import { useStoreValue } from "../store-hooks";
 import { contextFill } from "../ui/ContextMeter";
 import { ContextRing } from "../ui/ContextRing";
-import { EffortGaugeIcon, effortRatio } from "./EffortGaugeSlider";
 
-// 36px chip; the pseudo-element stretches the hit area to 44px.
-// Meta size (13px) keeps full model + effort ("Opus 4.1 · Medium") legible on 390px phones.
+// The agent editor keeps its own read-only model and context.
 const CHIP = "press-bounce relative inline-flex h-9 min-w-9 shrink-0 items-center gap-1 rounded-full px-1.5 text-meta font-medium outline-none transition-transform duration-[var(--dur-fast)] active:scale-[0.96] after:absolute after:-inset-y-1 after:inset-x-0 focus-visible:ring-2 focus-visible:ring-ring";
-const DEFAULT_EFFORT_LADDER = ["off", "auto", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
-/**
- * The model chip ("Opus 4.1 · High"). Tapping it opens the unified ModelPicker
- * sheet directly — one route for switching models, filtering providers, inspecting
- * model specs, and adjusting thinking effort.
- */
 export function ModelChip({
   store,
   sessionPath,
@@ -30,13 +22,11 @@ export function ModelChip({
   onOpenModelPicker,
   readOnly,
 }: {
-  store: OmpStoreApi | undefined;
+  store?: OmpStoreApi;
   sessionPath: string | null;
   /** The listing row's model, for a cold open before the session state arrives. */
   fallbackModel?: string | null;
   onOpenModelPicker?: () => void;
-  /** Retained for caller compatibility; ModelPicker invokes its own onChanged hook. */
-  onModelChanged?: () => void;
   /**
    * Shows a model that cannot be changed from here (a delegated agent's own):
    * the same chip, disabled, so what it runs on is still readable.
@@ -89,32 +79,42 @@ function LiveModelChip({
 
   if (!model || !onOpenModelPicker) return null;
   const level = held?.thinkingLevel && held.thinkingLevel !== "inherit" ? held.thinkingLevel : held?.effectiveThinkingLevel ?? "";
-  const name = shortModel(model);
-  const effort = level ? thinkingButtonLabel(level) : "";
-  const label = modelChipLabel(model, level);
+  return <HeaderModelButton model={model} level={level} disabled={!sessionPath} onOpen={onOpenModelPicker} />;
+}
 
+/** Shared by a new draft and an open chat so the model stays put after Send. */
+export function HeaderModelButton({ model, level, disabled, onOpen, draft = false }: {
+  model: string;
+  level?: string;
+  disabled?: boolean;
+  onOpen: () => void;
+  draft?: boolean;
+}): JSX.Element {
+  const name = shortModel(model);
+  const effort = level && level !== "inherit" ? thinkingButtonLabel(level) : "";
+  const testId = draft ? "new-session-model" : "composer-model";
   return (
     <button
       type="button"
-      data-testid="composer-model"
+      data-testid={testId}
       data-level={level || undefined}
-      disabled={!sessionPath}
-      aria-label={`Model: ${label}. Change model`}
+      disabled={disabled}
+      aria-label={`Model: ${modelChipLabel(model, level ?? "")}. Change model`}
       onClick={() => {
         haptic("selection");
-        onOpenModelPicker();
+        onOpen();
       }}
-      className={cn(CHIP, "min-w-0 shrink text-foreground disabled:opacity-50")}
+      className="pointer-events-auto flex min-h-11 min-w-0 max-w-full flex-col items-center justify-center rounded-xl px-1 text-foreground transition-transform active:scale-95 disabled:opacity-50 motion-reduce:transition-none"
     >
-      <span className="min-w-0 truncate">{name || effort}</span>
-      {name && effort ? (
-        <span data-testid="composer-model-effort" className="inline-flex shrink-0 items-center gap-1 text-muted-foreground">
-          <span aria-hidden>·</span>
-          <EffortGaugeIcon ratio={effortRatio(DEFAULT_EFFORT_LADDER, level)} size={13} />
-          {effort}
+      <span className="flex min-w-0 max-w-full items-center gap-1 text-body font-semibold leading-tight">
+        <span className="truncate">{name}</span>
+        <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+      </span>
+      {effort ? (
+        <span data-testid={`${testId}-effort`} className="mt-0.5 max-w-full shrink-0 truncate text-meta font-medium leading-tight text-muted-foreground">
+          <span aria-hidden className="sr-only"> · </span>{effort}
         </span>
       ) : null}
-      <ChevronDownIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
     </button>
   );
 }
@@ -144,11 +144,10 @@ export function ContextChip({ percent, onOpen, readOnly = false }: { percent: nu
         haptic("selection");
         onOpen?.();
       }}
-      // A ring and a short figure can be under 44px wide; the hit area grows sideways too.
-      className={cn(CHIP, "shrink-0 text-meta after:-inset-x-1", contextFill(rounded).tone)}
+      className={cn("flex min-h-[44px] min-w-[44px] shrink-0 flex-col items-center justify-center rounded-full text-[0.75rem] font-medium leading-tight tabular-nums transition-transform active:scale-95 motion-reduce:transition-none", contextFill(rounded).tone)}
     >
-      <ContextRing percent={rounded} compact />
-      <span className="tabular-nums @max-[25.5rem]:hidden">{rounded}%</span>
+      <ContextRing percent={rounded} compact className="size-[20px]" />
+      <span>{rounded}%</span>
     </button>
   );
 }

@@ -1,16 +1,9 @@
 #!/usr/bin/env node
-// Regression proof for landing at the bottom on IN-CHAT session switches
-// (session switcher, branch target, any openSession while already in chat).
-//
-// The bug report: switching from the resume/recent panel "doesn't always
-// take me to the bottom". The scroller element is reused across sessions, so
-// a switch inherits the previous session's offset and only sometimes
-// recovers. The fix remounts the scroller per session, putting every switch
-// on the same mount path; this script switches mid-list twice and asserts
-// the live edge both times. It also pins the switcher's order: the open chat
-// first, then the sessions list's own order. No model calls.
+// A new chat opens at the live edge. A return to an interrupted read must
+// instead recover the entry and the selection, even if the file grew and
+// Chromium went offline in the background. No model calls or live profiles.
 
-import { mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
+import { appendFileSync, mkdirSync, writeFileSync, utimesSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 
 import { openPairedPage } from "../lib/browser-pairing.mjs";
@@ -54,7 +47,7 @@ const DIR = "-tmp-verify-switch-landing";
 const mkSession = (file, sid, title, turns, minute = 0) => {
   const entries = [
     { type: "title", title },
-    { type: "session", id: sid, cwd: "/tmp/verify-switch-landing", title },
+    { type: "session", id: sid, cwd: `${SESSIONS}/${DIR}`, title },
   ];
   for (let i = 1; i <= turns; i++) {
     const t = String(i).padStart(3, "0");
@@ -62,6 +55,26 @@ const mkSession = (file, sid, title, turns, minute = 0) => {
       id: `${sid}-u-${t}`, type: "message", timestamp: shiftTs(`2026-08-20T12:0${minute}:00.000Z`),
       message: { id: `${sid}-mu-${t}`, role: "user", content: [{ type: "text", text: `${title} turn ${t}` }] },
     });
+    if (process.env.OMP_PULSE_STRESS === "1" && title === "Landing Alpha") {
+      for (let j = 0; j < 25; j++) {
+        const id = `read-${i}-${j}`;
+        const timestamp = shiftTs("2026-08-20T12:00:00.500Z");
+        entries.push(
+          {
+            type: "message", id: `${id}-call`, timestamp, message: {
+              role: "assistant",
+              content: [{ type: "toolCall", id, name: "read", arguments: { path: `fixture-${i}-${j}.txt` } }]
+            }
+          },
+          {
+            type: "message", id, timestamp, message: {
+              role: "toolResult", toolCallId: id, toolName: "read", isError: false,
+              content: [{ type: "text", text: "synthetic line\n".repeat(i === 4 && j === 2 ? 489336 : 1720) }]
+            }
+          },
+        );
+      }
+    }
     entries.push({
       id: `${sid}-a-${t}`, type: "message", timestamp: shiftTs(`2026-08-20T12:0${minute}:01.000Z`),
       message: { id: `${sid}-ma-${t}`, role: "assistant", content: [{ type: "text", text: `${title} reply ${t}.` }] },
@@ -71,8 +84,9 @@ const mkSession = (file, sid, title, turns, minute = 0) => {
 };
 
 mkdirSync(`${SESSIONS}/${DIR}`, { recursive: true });
+const alpha = "2026-08-20T12-10-00-000Z_019ff400-0000-7000-0000-0000000000e1.jsonl";
 mkSession(
-  "2026-08-20T12-10-00-000Z_019ff400-0000-7000-0000-0000000000e1.jsonl",
+  alpha,
   "019ff400-0000-7000-0000-0000000000e1",
   "Landing Alpha",
   60,
@@ -136,14 +150,19 @@ try {
     );
   const listOrder = await orderIn("[data-testid='session-switcher']");
 
+  const waitForChat = title => page.waitForFunction(title => {
+    const scroll = document.querySelector(".chat-scroll");
+    const drawer = document.querySelector("[data-testid='session-switcher']");
+    return scroll?.textContent.includes(title) && getComputedStyle(scroll).opacity === "1" &&
+      document.querySelector("[data-testid='jump-next']") && (!drawer || drawer.closest("[hidden]"));
+  }, { timeout: 20000 }, title);
   const openFromList = async (title) => {
     await page.evaluate((title) => {
       const els = Array.from(document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']"));
-      const t = els.find((r) => (r.textContent || "").includes(title)) || els[0];
+      const t = els.find((r) => (r.textContent || "").includes(title));
       if (t instanceof HTMLElement) t.click();
     }, title);
-    await page.waitForSelector("[data-testid='jump-next']", { timeout: 20000 });
-    await sleep(1800);
+    await waitForChat(title);
   };
 
   // In-chat switch via the session switcher: header button -> left panel -> row.
@@ -155,8 +174,10 @@ try {
   };
   const switchViaSwitcher = async (title) => {
     if (!(await openSwitcher())) return false;
-    // Let the 220ms panel slide finish before tapping a row in it.
-    await sleep(400);
+    await page.waitForSelector("[data-testid='session-switcher'][data-open]", { visible: true });
+    await page.evaluate(() => Promise.allSettled(
+      document.querySelector("[data-testid='session-switcher']").getAnimations().map(animation => animation.finished),
+    ));
     const found = await page.evaluate((title) => {
       const rows = Array.from(document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']"));
       const t = rows.find((el) => (el.textContent || "").includes(title));
@@ -167,7 +188,7 @@ try {
       return false;
     }, title);
     if (!found) return false;
-    await sleep(2500);
+    await waitForChat(title);
     return true;
   };
   // The drawer stays mounted while closed (App.tsx keepMounted) and Base UI marks it `hidden`: closed means absent or hidden.
@@ -176,25 +197,104 @@ try {
   const jumpHidden = () =>
     page.evaluate(() => document.querySelector("[data-testid='jump-next']")?.getAttribute("aria-hidden") === "true");
 
-  await openFromList("Landing Alpha");
-  // Leave a stale offset behind: scroll up before switching, exactly the
-  // state a reused scroller would otherwise inherit.
+  // Watch the real DOM rather than sleeping for the expected close duration.
+  // No change of chat should paint through the closing drawer, even on a
+  // warm return where the selected transcript is already in memory.
   await page.evaluate(() => {
-    const el = document.querySelector(".chat-scroll");
-    if (el) el.scrollTo({ top: 0 });
+    window.switchDuringExit = false;
+    let hash = location.hash;
+    function watch() {
+      const panel = document.querySelector("[data-testid='session-switcher']");
+      if (hash !== location.hash && panel && !panel.closest('[hidden]') &&
+          panel.getAnimations().some(a => a.playState === 'running')) window.switchDuringExit = true;
+      hash = location.hash;
+      requestAnimationFrame(watch);
+    }
+    watch();
   });
-  await sleep(600);
+  await openFromList("Landing Alpha");
+  const input = "[data-testid=composer-input]";
+  const draft = "Preserve this unfinished thought";
+  await page.type(input, draft);
+  await page.$eval(input, field => { field.setSelectionRange(2, 8, "backward"); field.blur(); });
+  // One page of collapsed tools can be shorter than one screen. A reader
+  // keeps scrolling as pages arrive, not just setting scrollTop to zero once.
+  await page.mouse.move(170, 350);
+  for (let i = 0; i < 8; i++) {
+    await page.mouse.wheel({ deltaY: -960 });
+    const away = await page.waitForFunction(() => {
+      const el = document.querySelector(".chat-scroll");
+      return el.scrollHeight - el.scrollTop >= 2 * el.clientHeight &&
+        document.querySelector("[data-testid=jump-next][aria-hidden=false]");
+    }, { timeout: 500 }).then(() => true, () => false);
+    if (away) break;
+  }
+  await page.waitForSelector("[data-testid=jump-next][aria-hidden=false]", { timeout: 3000 });
+  const readPlace = () => page.evaluate(async () => {
+    const el = document.querySelector(".chat-scroll");
+    // Chromium resolves content-visibility estimates after the scroll event.
+    // Sample the painted row, not the placeholder from the previous frame.
+    let last;
+    for (let i = 0; i < 30; i++) {
+      await new Promise(requestAnimationFrame);
+      const top = el.getBoundingClientRect().top;
+      const rows = Array.from(el.querySelectorAll("[data-entry-id]"));
+      const row = rows.find(item => {
+        const y = item.getBoundingClientRect().top;
+        return y >= top && y < top + el.clientHeight;
+      }) ?? rows.find(item => item.getBoundingClientRect().bottom > top);
+      if (!row) continue;
+      // Prepending the rest of a folded run changes its first call, not its last.
+      const next = { id: row.dataset.readingId ?? row.dataset.entryId, offset: row.getBoundingClientRect().top - top };
+      if (i >= 2 && last?.id === next.id && last.offset === next.offset) return next;
+      last = next;
+    }
+    throw new Error("The visible transcript did not settle");
+  });
+  const before = await readPlace();
 
   check("switcher switch lands at the bottom", (await switchViaSwitcher("Landing Beta")) && (await atBottom()) === true);
   check("the switcher closes after a switch", (await switcherOpen()) === false);
   check("after the switch the jump-to-latest button is hidden (at the live edge)", await jumpHidden());
-  await page.evaluate(() => {
-    const el = document.querySelector(".chat-scroll");
-    if (el) el.scrollTo({ top: 0 });
-  });
-  await sleep(600);
-  check("switching back lands at the bottom", (await switchViaSwitcher("Landing Alpha")) && (await atBottom()) === true);
-  check("after switching back the jump-to-latest button is hidden", await jumpHidden());
+  check("Beta has its own empty editor", await page.$eval(input, field => field.value === ""));
+  const background = await browser.newPage();
+  await page.setOfflineMode(true);
+  await page.waitForFunction(() => document.hidden && !navigator.onLine, { polling: 50 });
+  appendFileSync(`${SESSIONS}/${DIR}/${alpha}`, JSON.stringify({
+    id: "alpha-arrival", type: "message", timestamp: shiftTs("2026-08-20T12:00:02.000Z"),
+    message: { role: "assistant", content: [{ type: "text", text: "Arrived while away" }] },
+  }) + "\n");
+  await page.setOfflineMode(false);
+  await page.bringToFront();
+  await background.close();
+  await page.waitForFunction(() => !document.hidden && navigator.onLine);
+  check("can return after an interruption", await switchViaSwitcher("Landing Alpha"));
+  // Measure the original entry, not the first row now visible. Earlier pages
+  // fill the blank gap above it. Keep watching through that second layout.
+  const drift = await page.evaluate(async ({ id, offset }) => {
+    const scroll = document.querySelector(".chat-scroll");
+    let worst = 0;
+    for (let i = 0; i < 36; i++) {
+      await new Promise(requestAnimationFrame);
+      const anchor = Array.from(scroll.querySelectorAll("[data-entry-id]"))
+        .find(row => (row.dataset.readingId ?? row.dataset.entryId) === id);
+      if (!anchor) return null;
+      const y = anchor.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+      worst = Math.max(worst, Math.abs(y - offset));
+    }
+    return worst;
+  }, before);
+  check("same entry at the same offset on return", drift !== null && drift <= 2, drift === null ? "missing row" : `worst drift: ${drift}px`);
+  check("draft, range and direction survive", await page.$eval(input, (field, draft) =>
+    field.value === draft && field.selectionStart === 2 && field.selectionEnd === 8 && field.selectionDirection === "backward", draft));
+  await page.waitForSelector("[data-testid=jump-next][aria-hidden=false]");
+  await page.tap("[data-testid=jump-next]");
+  await page.waitForFunction(() => document.querySelector("[data-testid=jump-next]")?.getAttribute("aria-hidden") === "true", { timeout: 5000 });
+  const arrival = await page.waitForFunction(() => document.querySelector(".chat-scroll")?.textContent.includes("Arrived while away"), { timeout: 8000 }).then(() => true, () => false);
+  check("the arrival during disconnection is visible", arrival);
+  check("jump reaches the new live edge", await atBottom());
+  check("returning while following still opens at the bottom", await switchViaSwitcher("Landing Beta") &&
+    await switchViaSwitcher("Landing Alpha") && await atBottom() && await jumpHidden());
 
   // List alignment: the drawer lists Recent newest activity first, the same
   // order as the sessions list, not the order they were viewed in: Gamma,
@@ -209,7 +309,7 @@ try {
   check(
     "the switcher mirrors the sessions list order",
     JSON.stringify(listOrder) === JSON.stringify(["Landing Gamma", "Landing Beta", "Landing Alpha"]) &&
-      JSON.stringify(switcherOrder) === JSON.stringify(expected),
+    JSON.stringify(switcherOrder) === JSON.stringify(expected),
     JSON.stringify({ list: listOrder, switcher: switcherOrder }),
   );
   check("the open chat is the one row marked current", JSON.stringify(currentTitles) === JSON.stringify(["Landing Alpha"]), JSON.stringify(currentTitles));
@@ -222,6 +322,9 @@ try {
     (await switcherOpen()) === false && (await page.evaluate(() => document.querySelector(".chat-scroll") !== null)),
   );
 
+  check("chat does not change while the drawer is animating", !await page.evaluate(() => window.switchDuringExit));
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  check("a reduced-motion close still honours the selection", await switchViaSwitcher("Landing Beta"));
   check("no page errors during switches", pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));
   await browser.close();
 } finally {

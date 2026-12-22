@@ -15,7 +15,7 @@
 //   1. no internal error code, pid or command line ever reaches the screen
 //   2. the surfaces that CAN work from the transcript still do
 import { spawn } from "child_process";
-import { mkdirSync, writeFileSync, mkdtempSync } from "fs";
+import { mkdirSync, writeFileSync, mkdtempSync, symlinkSync } from "fs";
 import { tmpdir } from "os";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
@@ -26,7 +26,7 @@ const puppeteer = await loadPuppeteer();
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
 const SESSIONS = process.env.OMP_PULSE_TEST_SESSIONS;
-if (!BASE || !TOKEN || !SESSIONS) {
+if (!BASE || !TOKEN || !SESSIONS || !process.env.OMP_PULSE_TEST_TMP || BASE.includes(":7682")) {
   console.error("run through e2e/with-test-daemon.sh");
   process.exit(2);
 }
@@ -86,16 +86,11 @@ writeFileSync(sessionFile, entries.map((e) => JSON.stringify(e)).join("\n") + "\
 // The foreign owner. `src/authority/guard.rs::looks_like_omp` matches on argv0's file
 // stem being `omp`, and the fd layer sees the open descriptor.
 // ---------------------------------------------------------------------------
-const fakeBin = mkdtempSync(`${tmpdir()}/omp-fakebin-`);
-const fakeOmp = `${fakeBin}/omp`;
-// `looks_like_omp` matches on argv0's file STEM being `omp`, so a shebang
-// script is not enough — the kernel would report the interpreter. `exec -a`
-// sets argv0 explicitly, which is what makes the guard's argv layer match,
-// while the open descriptor satisfies its fd layer.
-// `exec -a` sets argv0 so the guard's argv layer matches; the trailing `:`
-// stops bash tail-call-exec'ing into `sleep`, which would replace argv0 and
-// hide the process. The open descriptor satisfies the guard's fd layer.
-//
+// Linux also checks the process name. Setting argv[0] with exec -a leaves
+// that as bash. Use an entry named omp, inside the disposable harness.
+const fakeOmp = `${process.env.OMP_PULSE_TEST_TMP}/omp-owned-fixture/omp`;
+mkdirSync(`${process.env.OMP_PULSE_TEST_TMP}/omp-owned-fixture`);
+symlinkSync("/bin/bash", fakeOmp);
 // The holder must NOT inherit this process's terminal identity: a synthetic
 // owner has no pane, and its environment must say so.
 const TERMINAL_ENV_VARS = [
@@ -110,11 +105,15 @@ const TERMINAL_ENV_VARS = [
 const fixtureEnv = { ...process.env };
 for (const key of TERMINAL_ENV_VARS) delete fixtureEnv[key];
 const holder = spawn(
-  "bash",
-  ["-c", `exec -a "${fakeOmp}" /bin/bash -c 'exec 3< "$1"; sleep 600; :' _ "${sessionFile}"`],
-  { stdio: "ignore", env: fixtureEnv },
+  fakeOmp,
+  ["-c", 'exec 3< "$1" || exit 1; echo ready; while read -r line; do :; done', "_", sessionFile],
+  { stdio: ["pipe", "pipe", "ignore"], env: fixtureEnv },
 );
-await new Promise((r) => setTimeout(r, 900));
+await new Promise((resolve, reject) => {
+  holder.once("error", reject);
+  holder.once("exit", () => reject(new Error("Fixture exited before opening the session")));
+  holder.stdout.once("data", resolve);
+});
 
 // Probed, not fixed: a hardcoded port attaches the suite to whatever unrelated
 // dev server already owns it (verify-sync timed out that way on 5188).
@@ -238,7 +237,7 @@ try {
     await page
       .waitForFunction(() => {
         const tab = document.querySelector("[data-testid='workspace-tab-agents']");
-        return tab instanceof HTMLElement && /From this chat|No agents yet|Couldn.t load agents/i.test(tab.innerText);
+        return tab instanceof HTMLElement && /Review the diff|No agents yet|Couldn.t load agents/i.test(tab.innerText);
       }, { timeout: 5000 })
       .catch(() => undefined);
     await scanForLeaks("agents tab");
@@ -246,12 +245,13 @@ try {
       const tab = document.querySelector("[data-testid='workspace-tab-agents']");
       return {
         text: tab instanceof HTMLElement ? tab.innerText || "" : "",
+        recorded: tab?.querySelector('[aria-label="From this chat"]')?.innerText ?? "",
         retry: Array.from(tab?.querySelectorAll("button") ?? []).some((b) => /^retry$/i.test((b.textContent || "").trim())),
       };
     });
     check(
       "agents tab lists this chat's agent from the transcript instead of erroring",
-      /From this chat/i.test(agents.text) && /reviewer|Review the diff/i.test(agents.text) && !/Couldn.t load agents/i.test(agents.text),
+      /reviewer/i.test(agents.recorded) && /Review the diff/i.test(agents.recorded) && !/Couldn.t load agents/i.test(agents.text),
       agents.text.slice(0, 200).replace(/\s+/g, " "),
     );
     check("agents tab offers no impossible Retry", !agents.retry, agents.text.slice(0, 200).replace(/\s+/g, " "));

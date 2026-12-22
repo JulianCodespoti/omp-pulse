@@ -315,6 +315,23 @@ fn feedback_replay_is_owner_scoped_filtered_and_authoritative() {
 }
 
 #[tokio::test]
+async fn cancelled_desktop_request_releases_its_pending_slot() {
+    let session = "/tmp/link-cancelled-reader.jsonl";
+    let pid = FAKE_PID + 875;
+    let (_binding, mut queue) = link(session, pid, 9_124_875, &["prompt"]);
+    let task = tokio::spawn(rpc::send_prompt(session, pid, json!({"message":"hi"})));
+    tokio::time::timeout(std::time::Duration::from_secs(2), queue.next())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(registry().links.get(&pid).unwrap().owner.pending_count(), 1);
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    assert_eq!(registry().links.get(&pid).unwrap().owner.pending_count(), 0);
+    unlink(pid, session);
+}
+
+#[tokio::test]
 async fn requests_outside_the_closed_set_never_reach_an_owner() {
     let session = "/tmp/link-rpc-allowlist.jsonl";
     let pid = FAKE_PID + 40;

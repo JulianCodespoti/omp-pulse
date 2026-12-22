@@ -1,6 +1,7 @@
-import { ChevronRightIcon, XIcon } from "lucide-react";
+import { ChevronRightIcon, MessageSquareQuoteIcon, XIcon } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { AgentDiscussionReference } from "../../domain/agent-discussion";
+import type { DraftReference } from "../../domain/agent-draft-projection";
+import { DiffView } from "../parts/DiffPart";
 import { Button } from "@/components/ui/button";
 import { BottomSheet } from "../ui/Sheet";
 
@@ -13,7 +14,7 @@ type ReferenceVisit = {
 
 /** Presentation only: the Composer owns proof that these bytes are in its draft. */
 export function AgentReferenceRows({ references, onRemove, onEditFullDraft, getEditor }: {
-  references: readonly AgentDiscussionReference[];
+  references: readonly DraftReference[];
   onRemove: (identity: string) => void;
   onEditFullDraft: () => void;
   getEditor: () => HTMLTextAreaElement | null;
@@ -23,6 +24,10 @@ export function AgentReferenceRows({ references, onRemove, onEditFullDraft, getE
   const visit = visitRef.current;
   const reference = references.find((item) => item.identity === selected);
   const open = !!reference;
+  const change = reference?.excerpt === "change" ? reference.selection : undefined;
+  const changePath = change?.split("\n", 1)[0];
+  const hasExcerpt = references.some(item => item.excerpt);
+  const label = `${references.length} ${hasExcerpt ? "" : "agent "}${references.length === 1 ? "reference" : "references"}`;
   useEffect(() => {
     if (!reference) setSelected(null);
   }, [reference]);
@@ -69,16 +74,16 @@ export function AgentReferenceRows({ references, onRemove, onEditFullDraft, getE
   return <>
     {references.length ? <div className="px-3 pt-3">
       {references.length > 2 ? <p className="mb-1 text-meta text-muted-foreground" aria-hidden="true">
-        {references.length} agent references
+        {label}
       </p> : null}
       <div
-        aria-label={`${references.length} agent ${references.length === 1 ? "reference" : "references"}`}
+        aria-label={label}
         className="flex max-h-24 min-w-0 flex-col gap-1 overflow-y-auto overscroll-contain"
         data-testid="compact-reference-list"
         role="group"
       >
         {references.map((item) => <div
-          className="flex h-11 min-w-0 shrink-0 items-center rounded-lg bg-surface-2"
+          className="flex h-11 min-w-0 shrink-0 items-center rounded-xl bg-surface-2"
           data-testid="compact-reference-row"
           key={item.identity}
         >
@@ -93,11 +98,14 @@ export function AgentReferenceRows({ references, onRemove, onEditFullDraft, getE
             }}
             type="button"
           >
-            <span className="shrink-0 text-muted-foreground">About</span>
+            {item.excerpt ? <MessageSquareQuoteIcon aria-hidden className="size-4 shrink-0 text-primary-text" /> : (
+              <span className="shrink-0 text-muted-foreground">About</span>
+            )}
             <span className="min-w-0 flex-1 truncate">{item.name}</span>
             <ChevronRightIcon aria-hidden="true" className="size-5 shrink-0 text-muted-foreground" />
           </button>
           <button
+            onMouseDown={event => event.preventDefault()}
             aria-label={`Remove reference to ${item.name}`}
             className="flex size-11 shrink-0 items-center justify-center rounded-r-lg text-muted-foreground active:bg-surface-3 focus-visible:outline-2 focus-visible:outline-ring"
             data-testid="compact-reference-remove"
@@ -115,16 +123,25 @@ export function AgentReferenceRows({ references, onRemove, onEditFullDraft, getE
       onOpenChange={(open) => { if (!open) closeDetails(); }}
       returnFocus={returnFocus}
       testId="compact-reference-sheet"
-      title="Agent reference"
+      title={reference?.excerpt === "reply" ? "Quoted reply" : reference?.excerpt === "change" ? "Quoted change" : "Agent reference"}
       footer={<Button
         className="w-full"
         data-testid="compact-reference-edit-full-draft"
         onClick={() => { closeDetails(); onEditFullDraft(); }}
       >Edit full draft</Button>}
     >
-      <p className="mb-2 break-words text-ui font-medium [overflow-wrap:anywhere]">{reference?.name}</p>
-      <p className="mb-4 text-ui text-muted-foreground">Included with your message in main chat.</p>
-      <div className="mb-4 whitespace-pre-wrap break-words rounded-md bg-surface-2 p-3 text-meta [overflow-wrap:anywhere]" data-testid="compact-reference-text">{reference?.text}</div>
+      {!reference?.excerpt ? <p className="mb-2 break-words text-ui font-medium [overflow-wrap:anywhere]">{reference?.name}</p> : null}
+      {change ? (
+        <div data-testid="compact-reference-text" className="mb-4 min-w-0">
+          <p className="mb-2 break-all font-mono text-meta text-muted-foreground">{changePath}</p>
+          <DiffView path={changePath} patch={change.slice(change.indexOf("\n") + 1)} wrap />
+        </div>
+      ) : (
+        <>
+          {!reference?.excerpt ? <p className="mb-4 text-ui text-muted-foreground">Included with your message in main chat.</p> : null}
+          <div className="mb-4 whitespace-pre-wrap break-words rounded-md bg-surface-2 p-3 text-ui [overflow-wrap:anywhere]" data-testid="compact-reference-text">{reference?.selection ?? reference?.text}</div>
+        </>
+      )}
     </BottomSheet>
   </>;
 }

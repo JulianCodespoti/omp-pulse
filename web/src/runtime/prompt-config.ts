@@ -14,7 +14,9 @@ const unavailable = () => null;
 
 /** One read-only metadata owner per credential/session, shared by editor and transcript. */
 export function usePromptKeywords(sessionPath: string | null | undefined): readonly MagicKeyword[] | null {
-  const token = readPairingToken() ?? "";
+  // Assistant rows have no keywords. Opening or paging a large conversation
+  // used to read synchronous browser storage for every one of them.
+  const token = sessionPath ? readPairingToken() ?? "" : "";
   const origin = typeof window === "undefined" ? "" : window.location.origin;
   const key = JSON.stringify([origin, token, sessionPath]);
   const subscribe = useCallback((listener: () => void) => {

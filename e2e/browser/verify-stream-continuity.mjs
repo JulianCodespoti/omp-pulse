@@ -1,0 +1,176 @@
+#!/usr/bin/env node
+// Hold a real rpc-ui turn between tokens. Neither a second viewer nor the
+// original viewer returning via the drawer may depend on the next token.
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { chromium, loadPuppeteer } from "../lib/env.mjs";
+import { openPairedPage } from "../lib/browser-pairing.mjs";
+
+const { OMP_PULSE_TEST_BASE: base, OMP_PULSE_TEST_TOKEN: token, OMP_PULSE_TEST_TMP: tmp,
+  OMP_PULSE_TEST_SESSIONS: sessions, PI_CODING_AGENT_DIR: agentDir } = process.env;
+assert(token && tmp && sessions === join(tmp, "data/omp/sessions") && agentDir === join(tmp, "agent")
+  && /^http:\/\/127\.0\.0\.1:\d+$/.test(base) && new URL(base).port !== "7682", "run through e2e/run.sh e2e/browser/verify-stream-continuity.mjs");
+const model = { provider: "pulsefixture", id: "resume-test" };
+const prefix = "Amber checks are running. I will compare the build report with the expected result.";
+const suffix = " I found a file to check.";
+const answer = "Jade: the file check is complete.";
+const resume = Promise.withResolvers();
+const read = Promise.withResolvers();
+const finish = Promise.withResolvers();
+const settled = Promise.withResolvers();
+const suggestion = "Compare the previous run too.";
+let predictions = 0;
+let prompts = 0;
+const provider = createServer(async (req, res) => {
+  if (req.method !== "POST" || !req.url.endsWith("/chat/completions")) return res.writeHead(404).end();
+  let body = "";
+  for await (const chunk of req) body += chunk;
+  const { messages, tools } = JSON.parse(body);
+  const main = tools?.some(t => t.function?.name === "read") && JSON.stringify(messages).includes("SILVER-PROBE-42");
+  const hasResult = messages.at(-1)?.role === "tool";
+  const part = main ? hasResult ? 2 : 1 : 0;
+  res.writeHead(200, { "Content-Type": "text/event-stream" });
+  const frame = (delta, reason = null) => res.write(`data: ${JSON.stringify({
+    id: `chatcmpl-probe-${part}`, object: "chat.completion.chunk", created: 1, model: model.id,
+    choices: [{ index: 0, delta, finish_reason: reason }],
+  })}\n\n`);
+  if (JSON.stringify(messages.at(-1)).includes("NO_PREDICTION")) {
+    predictions++;
+    frame({ role: "assistant", content: suggestion });
+    frame({}, "stop");
+  } else if (!main) {
+    frame({ role: "assistant", content: "Stream continuity fixture" });
+    frame({}, "stop");
+  } else if (!hasResult && ++prompts === 1) {
+    frame({ role: "assistant", reasoning_content: "Check the saved report before comparing the build results." });
+    frame({ content: prefix });
+    await resume.promise;
+    frame({ content: suffix });
+    await read.promise;
+    frame({ tool_calls: [{ index: 0, id: "check", type: "function", function: {
+      name: "read", arguments: JSON.stringify({ path: "report.txt" }),
+    } }] });
+    frame({}, "tool_calls");
+  } else {
+    frame({ role: "assistant", content: answer });
+    await finish.promise;
+    frame({}, "stop");
+    settled.resolve();
+  }
+  res.end("data: [DONE]\n\n");
+});
+const puppeteer = await loadPuppeteer();
+await once(provider.listen(0, "127.0.0.1"), "listening");
+let browser;
+try {
+  const config = join(agentDir, "config.yml");
+  writeFileSync(config, JSON.stringify({ ...JSON.parse(readFileSync(config, "utf8")), composer: { predictions: true } }));
+  writeFileSync(join(agentDir, "models.yml"), JSON.stringify({ providers: { [model.provider]: {
+    baseUrl: `http://127.0.0.1:${provider.address().port}/v1`, auth: "none", api: "openai-completions",
+    models: [{ id: model.id, name: "Stream continuity fixture", reasoning: false }],
+  } } }));
+  const project = join(tmp, "project");
+  const dir = join(sessions, "--resume-fixture--");
+  mkdirSync(project);
+  mkdirSync(dir);
+  const id = crypto.randomUUID(), timestamp = new Date().toISOString();
+  const sessionPath = join(dir, `2026-10-15T01-00-00-000Z_${id}.jsonl`);
+  const rows = [
+    { type: "session", version: 3, id, timestamp, cwd: project, title: "Stream continuity fixture" },
+    { type: "title", title: "Stream continuity fixture" },
+    { type: "message", id: "u1", parentId: null, timestamp, message: { role: "user", content: "Check the build name.", timestamp: Date.now() } },
+  ];
+  writeFileSync(sessionPath, rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+  const post = async (route, payload) => {
+    const res = await fetch(base + route, { method: "POST", signal: AbortSignal.timeout(45_000),
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ sessionPath, ...payload }) });
+    const result = await res.json();
+    assert(res.ok && result.ok, `${payload.command ?? route}: ${res.status}`);
+    return result.data;
+  };
+  const rpc = (command, params = {}) => post("/api/rpc", { command, params });
+  const checkModel = async () => {
+    const { provider, id } = (await rpc("get_state")).model;
+    assert.deepEqual({ provider, id }, model, "refusing to prompt without the loopback model");
+  };
+  await rpc("set_model", { provider: model.provider, modelId: model.id });
+  await checkModel();
+  writeFileSync(join(project, "report.txt"), "Test result: green.\n");
+  browser = await puppeteer.launch({ headless: true, executablePath: chromium(), args: ["--no-sandbox", "--disable-dev-shm-usage"] });
+  const open = async () => {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10_000);
+    await page.setViewport({ width: 411, height: 891, deviceScaleFactor: 2.625, isMobile: true, hasTouch: true });
+    await openPairedPage(page, `${base}/app/#s=${encodeURIComponent(sessionPath)}`, token, { waitUntil: "domcontentloaded" });
+    await page.waitForSelector('.chat-scroll:not(.opacity-0) [data-testid="chat-message"]', { visible: true });
+    return page;
+  };
+  const find = (page, text) => page.waitForFunction(expected => {
+    const rows = [...document.querySelectorAll('.chat-scroll:not(.opacity-0) [data-testid="reply-text"]')];
+    const matching = rows.filter(node => node.textContent.includes(expected));
+    return matching.length === 1 && matching[0];
+  }, {}, text);
+  const first = await open();
+  await checkModel();
+  const prompt = post("/api/prompt", { commandId: crypto.randomUUID(), text: "SILVER-PROBE-42. Read the local report.txt." });
+  await find(first, prefix);
+  const second = await open();
+  await find(second, prefix);
+  await first.bringToFront();
+  await first.$eval('[data-testid="session-new-chat"]', el => el.click());
+  await first.waitForSelector('.chat-scroll', { hidden: true });
+  // The outgoing screen still covers Home during the navigation animation.
+  const menu = '[data-screen="home"]:not([inert]) [data-testid="new-session-menu"]';
+  await first.waitForSelector(menu, { visible: true });
+  await first.$eval(menu, el => el.click());
+  const row = '[data-testid="session-switcher"][data-open] [data-testid="session-row"]';
+  await first.waitForSelector(row, { visible: true });
+  await first.$eval(row, el => el.click());
+  const before = await find(first, prefix);
+  resume.resolve();
+  await find(first, prefix + suffix);
+  read.resolve();
+  const final = await find(first, answer);
+  finish.resolve();
+  await Promise.all([prompt, settled.promise]);
+  await first.waitForFunction(() => !document.querySelector('[data-testid="composer-stop"]'));
+  await first.waitForFunction(() => [...document.querySelectorAll('.chat-scroll [data-entry-id]')]
+    .some(el => el.textContent.includes("Jade: the file check is complete.")));
+  const intact = await first.evaluate((a, b) => {
+    const replies = [...document.querySelectorAll('.chat-scroll [data-testid="reply-text"]')];
+    return a.isConnected && b.isConnected && ["Amber", "Jade"].every(word => replies.filter(el => el.textContent.includes(word)).length === 1);
+  }, before, final);
+  assert.ok(intact, "a live reply was duplicated or replaced on commit");
+  const ghost = '[data-testid="composer-reply-ghost"]';
+  const input = '[data-testid="composer-input"]';
+  await first.waitForSelector(ghost, { visible: true });
+  assert.equal(await first.$eval(`${ghost} span`, node => node.textContent), suggestion);
+  const placement = await first.evaluate((sel, field) => {
+    const ghost = document.querySelector(sel).getBoundingClientRect();
+    const box = document.querySelector(field).getBoundingClientRect();
+    return Math.abs(box.left - ghost.left) <= 1 && Math.abs(box.top - ghost.top) <= 1
+      && Math.abs(box.height - ghost.height) <= 1;
+  }, ghost, input);
+  assert.ok(placement, "the reply must occupy the editor, not a separate row");
+  await first.tap(input);
+  await first.waitForSelector('[data-testid="composer-reply-hint"]', { visible: true });
+  assert.equal(await first.$eval(input, node => node.value), "", "focus must not accept the prediction");
+  // IME commitText uses insertText without a normal desktop keydown.
+  await first.keyboard.sendCharacter(" ");
+  await first.waitForFunction((sel, expected) => document.querySelector(sel)?.value === expected, {}, input, suggestion);
+  assert.equal(await first.$eval(input, node => document.activeElement === node), true);
+  await first.keyboard.type(" Please.");
+  assert.equal(await first.$eval(input, node => node.value), `${suggestion} Please.`);
+  await first.waitForSelector(ghost, { hidden: true });
+  assert.equal(predictions, 1, "two viewers must not generate two predictions");
+  assert.equal(prompts, 1);
+  console.log("ok: paused joins, drawer return, tool execution and finalisation preserve the live replies");
+} finally {
+  resume.resolve(); read.resolve(); finish.resolve();
+  await browser?.close();
+  provider.closeAllConnections();
+  provider.close();
+}

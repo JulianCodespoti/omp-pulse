@@ -28,7 +28,9 @@ const MAX_INFLIGHT: usize = 128;
 // 2: entries carry the files a payload was built from (`watched`). Version 1
 // skills entries never noticed `~/.codex/skills` or an edited SKILL.md, so
 // they are discarded rather than trusted.
-const CACHE_SCHEMA_VERSION: u32 = 2;
+// 3: config entries carry the full categorized omp settings catalog with `tab`
+// and `group` schema metadata rather than the initial 36-key subset.
+const CACHE_SCHEMA_VERSION: u32 = 3;
 /// Upper bound on per-entry watched paths: every stat runs on each lookup.
 const MAX_WATCHED: usize = 512;
 

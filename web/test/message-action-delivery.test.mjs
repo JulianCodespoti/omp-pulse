@@ -33,7 +33,7 @@ window.fixture={act,calls,branches,navigated,blobs,notices,overrides,queue,
  recover:body=>sendPromptDurably(body.sessionPath,'',[],{commandId:body.commandId,token}),
  mount(){const r=createRoot(document.getElementById('root'));const render=(path='/synthetic/original')=>r.render(h(App,{path}));render();return{render,unmount:()=>r.unmount()}},
  open:extra=>window.actions.open({...message,...extra}),replaceCredential:()=>writePairingToken('synthetic-replacement')};
-`, [{name:'capture-notices',resolveId(id,importer){return /\/(MessageActions|EditResendSheet)\.tsx$/.test(importer??'')&&id.endsWith('Notices')?'\0notices':null},load(id){return id==='\0notices'?'export const showToast=(...args)=>window.fixture.notices.push(args);export const showBanner=(...args)=>window.fixture.notices.push(args);':null}}]);
+`, [{name:'capture-notices',resolveId(id,importer){return /\/(MessageActions|EditMessageSheet)\.tsx$/.test(importer??'')&&id.endsWith('Notices')?'\0notices':null},load(id){return id==='\0notices'?'export const showToast=(...args)=>window.fixture.notices.push(args);export const showBanner=(...args)=>window.fixture.notices.push(args);':null}}]);
 
 const plain = value => JSON.parse(JSON.stringify(value));
 const imageParts = [
@@ -54,50 +54,50 @@ async function fixture(t,{customSend=false}={}) {
   return {...f,w,act,button,click,prompts:()=>f.calls.filter(c=>c.path==='/api/prompt'),editor:()=>w.document.querySelector('textarea'),
     render:path=>act(async()=>mounted.render(path)),
     open:extra=>act(async()=>f.open(extra)),
-    edit:async(mode='Edit & resend')=>{await click(mode);await act(async()=>{const ready=[...timers.values()];timers.clear();ready.forEach(cb=>cb())})},
+    edit:async()=>{await click('Edit');await act(async()=>{const ready=[...timers.values()];timers.clear();ready.forEach(cb=>cb())})},
     type:text=>act(async()=>{const input=w.document.querySelector('textarea');Object.getOwnPropertyDescriptor(w.HTMLTextAreaElement.prototype,'value').set.call(input,text);input.dispatchEvent(new w.Event('input',{bubbles:true}))}),
   };
 }
 
-for (const action of ['Edit & resend','Edit & rewind from here','Send again']) {
+for (const action of ['Edit','Send again']) {
   for (const text of ['Caption','']) {
     test(`${action} includes inline and blob photos exactly once${text?'':' without text'}`,async t=>{
       const f=await fixture(t,{customSend:action==='Send again'});await f.open({text,parts:imageParts});
-      if(action==='Send again')await f.click(action);else await f.edit(action);
+      if(action==='Send again')await f.click(action);else await f.edit();
       await f.click('Send');
       assert.equal(f.prompts().length,1);assert.deepEqual(plain(f.prompts()[0].body.images),images);
       assert.equal(f.prompts()[0].body.text,text);assert.equal(f.blobs.length,1);
       assert.equal(f.blobs[0].path,'/api/blob/aaaaaaaa');assert.equal(f.blobs[0].options.headers.Authorization,'Bearer synthetic-message-actions');
-      if(action==='Edit & rewind from here'){assert.deepEqual(plain(f.branches),[{path:'/synthetic/original',entry:'raw-selected'}]);assert.equal(f.prompts()[0].body.sessionPath,'/synthetic/branch')}
-      if(action==='Send again'){assert.equal(f.overrides.length,1);assert.deepEqual(plain(f.overrides[0][2]),images);assert.equal(typeof f.overrides[0][3].onSaved,'function')}
+      if(action==='Edit'){assert.deepEqual(plain(f.branches),[{path:'/synthetic/original',entry:'raw-selected'}]);assert.equal(f.prompts()[0].body.sessionPath,'/synthetic/branch')}
+      if(action==='Send again'){assert.equal(f.prompts()[0].body.sessionPath,'/synthetic/original');assert.equal(f.branches.length,0);assert.equal(f.overrides.length,1);assert.deepEqual(plain(f.overrides[0][2]),images);assert.equal(typeof f.overrides[0][3].onSaved,'function')}
     });
   }
   test(`${action} refuses a partial prompt when a photo is unavailable`,async t=>{
     const f=await fixture(t);f.w.missingBlob=true;await f.open({text:'Do not send alone',parts:imageParts});
-    if(action==='Send again')await f.click(action);else await f.edit(action);
+    if(action==='Send again')await f.click(action);else await f.edit();
     await f.click('Send');assert.equal(f.prompts().length,0);assert.equal(f.branches.length,0);
     assert.equal(f.notices.length,1);assert.match(f.notices[0][0],/photo.*no longer available/);
     if(action!=='Send again')assert.equal(f.editor()?.value,'Do not send alone');
   });
 }
 
-for (const action of ['Edit & resend','Edit & rewind from here','Send again']) {
+for (const action of ['Edit','Send again']) {
   test(`${action} relinquishes a saved payload even if the accepted receipt cannot persist`,async t=>{
     const f=await fixture(t);f.w.failReceipt=true;await f.open({text:'Only once',parts:imageParts});
-    if(action==='Send again')await f.click(action);else await f.edit(action);
+    if(action==='Send again')await f.click(action);else await f.edit();
     await f.click('Send');assert.equal(f.prompts().length,1);assert.equal(f.editor()===null,true);
     const original=f.prompts()[0].body;
     assert.equal(f.w.idb.rows().length,1);assert.equal(f.w.idb.rows()[0].commandId,original.commandId);
     f.w.failReceipt=false;
     await f.act(async()=>f.recover(original));
     assert.equal(f.prompts().length,1,'recovery checks status, never creates or reposts a command');
-    assert.equal(f.w.idb.rows().length,1);assert.equal(f.branches.length,action==='Edit & rewind from here'?1:0);
+    assert.equal(f.w.idb.rows().length,1);assert.equal(f.branches.length,action==='Edit'?1:0);
     assert.equal(f.calls.filter(c=>c.path.startsWith('/api/receipts/')).length,1);
   });
 }
 
 test('failed enqueue retains editable text/photos and retry reuses the created rewind branch',async t=>{
-  const f=await fixture(t);await f.open({parts:imageParts});await f.edit('Edit & rewind from here');await f.type('Edited');
+  const f=await fixture(t);await f.open({parts:imageParts});await f.edit();await f.type('Edited');
   f.w.idb.control.abortNextPut=true;await f.click('Send');
   assert.equal(f.prompts().length,0);assert.equal(f.branches.length,1);assert.equal(f.editor()?.value,'Edited');assert.equal(f.editor()?.readOnly,false);
   await f.click('Send');assert.equal(f.branches.length,1);assert.equal(f.prompts().length,1);assert.deepEqual(plain(f.prompts()[0].body.images),images);
@@ -105,7 +105,7 @@ test('failed enqueue retains editable text/photos and retry reuses the created r
 
 for(const change of ['session','credential','selection']) {
   test(`obsolete ${change} during image loading cannot enqueue, branch or close a newer view`,async t=>{
-    const f=await fixture(t);f.w.holdBlob=true;await f.open({parts:imageParts});await f.edit('Edit & rewind from here');await f.click('Send');
+    const f=await fixture(t);f.w.holdBlob=true;await f.open({parts:imageParts});await f.edit();await f.click('Send');
     if(change==='session')await f.render('/synthetic/other');
     else if(change==='credential')f.replaceCredential();
     else await f.open({id:'ui-newer',text:'Newer',parts:[]});

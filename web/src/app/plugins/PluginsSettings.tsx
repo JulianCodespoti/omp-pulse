@@ -18,7 +18,7 @@ import { ChoiceRow } from "../ui/SelectRow";
 import { usePluginHost } from "./use-plugin-host";
 
 const SLOT_LABEL: Record<string, string> = {
-  "composer.status": "Above the message box",
+  "composer.status": "Extensions in the plus menu",
   "composer.actions": "Message box plus menu",
   drawer: "Side drawer",
   page: "Its own page",
@@ -39,16 +39,16 @@ const PERMISSION_LABEL: Record<string, string> = {
 };
 
 function statusBadge(plugin: PluginInfo, stopped: boolean): { label: string; tone: string; dot: string } {
-  if (stopped) return { label: "Stopped", tone: "bg-warning-tint text-warning", dot: "bg-warning" };
+  if (stopped) return { label: "Stopped", tone: "text-warning", dot: "bg-warning" };
   switch (plugin.status) {
     case "enabled":
-      return { label: "On", tone: "border border-hairline bg-surface-2 text-foreground", dot: "bg-success" };
+      return { label: "On", tone: "text-muted-foreground", dot: "bg-success" };
     case "disabled":
-      return { label: "Off", tone: "border border-hairline bg-surface-2 text-muted-foreground", dot: "bg-muted-foreground" };
+      return { label: "Off", tone: "text-muted-foreground", dot: "bg-muted-foreground" };
     case "needs_review":
-      return { label: plugin.changed ? "Updated" : "Review", tone: "bg-warning-tint text-warning", dot: "bg-warning" };
+      return { label: plugin.changed ? "Updated" : "Review", tone: "text-warning", dot: "bg-warning" };
     case "invalid":
-      return { label: "Invalid", tone: "bg-danger-tint text-danger", dot: "bg-danger" };
+      return { label: "Invalid", tone: "text-danger", dot: "bg-danger" };
   }
 }
 
@@ -174,7 +174,7 @@ export function PluginsSettings(): JSX.Element {
                   }
                   subtitle={subtitle}
                   trailing={
-                    <span className={cn("inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-code font-medium", badge.tone)}>
+                    <span className={cn("inline-flex shrink-0 items-center gap-1.5 text-meta", badge.tone)}>
                       <span aria-hidden className={cn("size-1.5 rounded-full", badge.dot)} />
                       {badge.label}
                     </span>
@@ -261,19 +261,19 @@ export function PluginsSettings(): JSX.Element {
                   </div>
                 ) : null}
                 {hasActions ? (
-                  <div className="flex flex-wrap items-center gap-2 bg-surface-2/30 px-4 py-2.5">
+                  <div className="flex flex-wrap items-center gap-x-3 border-t border-hairline px-2 py-1">
                     {canEnable ? (
-                      <Button size="sm" variant="primary" className="min-h-10 rounded-full px-4" data-testid="plugin-enable" disabled={busy} onClick={() => decide(plugin.id, true, plugin.hash)}>
+                      <Button size="sm" variant="ghost" className="min-h-11 rounded-lg px-2 text-primary-text after:inset-0" data-testid="plugin-enable" disabled={busy} onClick={() => decide(plugin.id, true, plugin.hash)}>
                         Turn on
                       </Button>
                     ) : null}
                     {plugin.status === "enabled" && plugin.slots.includes("page") ? (
-                      <Button size="sm" variant="secondary" className="min-h-10 rounded-full px-4" data-testid="plugin-open" disabled={busy} onClick={() => openPluginPage(plugin.id)}>
+                      <Button size="sm" variant="ghost" className="min-h-11 rounded-lg px-2 text-primary-text after:inset-0" data-testid="plugin-open" disabled={busy} onClick={() => openPluginPage(plugin.id)}>
                         Open
                       </Button>
                     ) : null}
                     {plugin.status === "enabled" ? (
-                      <Button size="sm" variant="ghost" className="min-h-10 rounded-full px-3.5 text-muted-foreground" data-testid="plugin-disable" disabled={busy} onClick={() => decide(plugin.id, false)}>
+                      <Button size="sm" variant="ghost" className="min-h-11 rounded-lg px-2 text-muted-foreground after:inset-0" data-testid="plugin-disable" disabled={busy} onClick={() => decide(plugin.id, false)}>
                         Turn off
                       </Button>
                     ) : null}
@@ -283,7 +283,7 @@ export function PluginsSettings(): JSX.Element {
                         variant="ghost"
                         aria-expanded={showDetails}
                         data-testid="plugin-details-toggle"
-                        className="ml-auto min-h-10 rounded-full px-3 text-muted-foreground"
+                        className="ml-auto min-h-11 rounded-lg px-2 text-muted-foreground after:inset-0"
                         onClick={() => toggleExpanded(plugin.id)}
                       >
                         {showDetails ? "Hide details" : "Details"}

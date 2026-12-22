@@ -40,6 +40,7 @@ mod bootstrap;
 mod control;
 mod desktop;
 mod dialog;
+mod director;
 mod export;
 mod files;
 mod history;
@@ -712,6 +713,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/transcribe/warm", post(transcribe_warm))
         .route(
+            "/director/session",
+            get(director::get_session).post(director::ensure_session),
+        )
+        .route("/director/reset", post(director::reset_session))
+        .route("/director/fleet", get(director::fleet))
+        .route(
             "/prompt",
             post(prompt)
                 .route_layer(middleware::from_fn(json_payload_limit))
@@ -772,6 +779,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/notifications/ack", post(notifications_ack))
         .route("/preview/ports", get(preview::preview_ports))
         .route("/preview/session", post(preview::preview_create_session))
+        .route("/preview/file", post(preview::preview_create_file_session))
         .route("/blob/{hash}", get(blob))
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
         // Compress every /api/* response (measured: session listing 0.128x,

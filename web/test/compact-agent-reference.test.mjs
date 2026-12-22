@@ -10,7 +10,7 @@ import {createElement as h,act,useState} from ${JSON.stringify(require.resolve('
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {Composer} from ${JSON.stringify(resolve(root, 'web/src/app/composer/Composer.tsx'))};
 import {agentDiscussionReference} from ${JSON.stringify(resolve(root, 'web/src/domain/agent-discussion.ts'))};
-import {flushAllDraftWrites,getDraftNamespace,readDraft} from ${JSON.stringify(resolve(root, 'web/src/app/composer/use-draft.ts'))};
+import {flushAllDraftWrites,clearAllDrafts,getDraftNamespace,readDraft} from ${JSON.stringify(resolve(root, 'web/src/app/composer/use-draft.ts'))};
 import {getAttachmentDraft} from ${JSON.stringify(resolve(root, 'web/src/runtime/attachment-draft.ts'))};
 import {DaemonApi} from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
 window.drafts=new Map();window.imageWrites=[];window.decodes=[];window.transcriptions=[];
@@ -31,7 +31,7 @@ function App(){const [view,update]=useState({path:'/synthetic/a',visit:0,allowed
  if(window.sendMode==='fail')throw Error('Synthetic pre-save failure');
  if(window.sendMode==='hold')await new Promise(resolve=>call.release=resolve);
  await onSaved();}})}
-window.fixture={act,actions,sends,commands,pickers,agentDiscussionReference,getDraftNamespace,readDraft,flushAllDraftWrites,
+window.fixture={act,actions,sends,commands,pickers,agentDiscussionReference,getDraftNamespace,readDraft,flushAllDraftWrites,clearAllDrafts,
  owner:()=>getAttachmentDraft(getDraftNamespace(),'/synthetic/a'),setView:patch=>setView(v=>({...v,...patch})),
  mount(){const r=createRoot(document.getElementById('root'));r.render(h(App));return r}};
 `, [{
@@ -277,13 +277,15 @@ test('full-draft expansion during pending transcription settles against current 
   assert.equal(await f.canonical(), raw + 'Later 😀'); assertNoDispatch(f);
 });
 
-test('failed Insert and send keeps the whole draft, its reference and its images', async t => {
+test('failed explicit Send after dictating keeps the whole draft, its reference and its images', async t => {
   const f = await fixture(t, { prefix: 'Typed draft', images: [initialImage] }); const ref = await f.prepare();
   f.w.sendMode = 'fail';
   await f.beginDictation();
-  await f.click('[data-testid="dictation-send"]');
+  await f.click('[data-testid="dictation-insert"]');
   assert.match(f.get('[data-testid="dictation-status"]').textContent, /Transcribing/);
   await f.act(() => f.w.finishTranscription('Only voice'));
+  assertNoDispatch(f);
+  await f.click('[data-testid="composer-send-btn"]');
   const expected = compose('Typed draft Only voice', [ref]);
   assert.equal(f.f.sends.length, 1); assert.equal(f.f.sends[0].text, expected); assert.equal(f.f.sends[0].path, path);
   assert.equal(f.f.sends[0].images.length, 1, 'the draft sends whole, photos included');
@@ -717,4 +719,325 @@ test('a live agent reference never advertises a shell Run action', async t => {
   // a leading command can be submitted, never execute hidden reference text.
   await f.click('[data-testid="composer-send-btn"]');
   assertNoDispatch(f);
+});
+
+test('the first tap owns the prompt and its route before the native outbox answers', async t => {
+  const f = await fixture(t, { prefix: 'First request' });
+  const pending = [];
+  f.w.OmpOutbox = { postMessage(raw) {
+    const request = JSON.parse(raw);
+    assert.equal(request.op, 'list');
+    pending.push(request.id);
+  } };
+  const send = f.get('[data-testid="composer-send-btn"]');
+  await f.act(() => { send.click(); send.click(); });
+  assert.equal(pending.length, 1);
+  assert.equal(send.disabled, true);
+  await f.type('!echo not submitted');
+  await f.act(() => f.w.OmpOutbox.onmessage({ data: JSON.stringify({ id: pending[0], ok: true, value: [] }) }));
+  assert.deepEqual(Array.from(f.f.sends, item => item.text), ['First request']);
+  assert.equal(f.input().value, '!echo not submitted');
+  assert.equal(await f.canonical(), '!echo not submitted');
+});
+
+test('asking about a passage keeps the draft, caret, agent and photo and never sends on selection', async t => {
+  const f = await fixture(t, { prefix: 'Existing question', images: [initialImage] });
+  const agentRef = await f.prepare();
+  f.input().setSelectionRange(3, 6, 'backward');
+  const passage = '!not a command\n\n  /compact';
+  const quote = () => f.f.actions.current.quote(path, passage, 'reply');
+  await f.act(() => {
+    assert.equal(quote(), null);
+    assert.equal(quote(), null);
+  });
+  assertNoDispatch(f);
+  assert.equal(f.w.document.activeElement, f.input());
+  assert.equal(f.input().value, 'Existing question');
+  assert.equal(f.input().selectionStart, 3);
+  assert.equal(f.input().selectionEnd, 6);
+  assert.equal(f.all('[data-testid="compact-reference-row"]').length, 2);
+  const text = 'Existing question\n\n' + agentRef.text + '\n\n> !not a command\n> \n>   /compact';
+  assert.equal(await f.canonical(), text);
+  await f.remove(1);
+  assert.equal(await f.canonical(), 'Existing question\n\n' + agentRef.text);
+  await f.act(quote);
+  await f.click('[data-testid="composer-send-btn"]');
+  assert.equal(f.f.sends.length, 1);
+  assert.equal(f.f.sends[0].text, text);
+  assert.equal(f.f.sends[0].images[0].data, 'original-image');
+  assert.equal(await f.canonical(), '');
+});
+
+test('quotes never modify a command, another session, or a draft after a tap on Send', async t => {
+  const f = await fixture(t, { prefix: '  !pwd' });
+  const quote = (target = path, excerpt = 'src/a.ts\n+next()') => f.f.actions.current.quote(target, excerpt, 'change');
+  assert.match(quote(), /command/);
+  assert.equal(await f.canonical(), '  !pwd');
+  await f.type('Now');
+  assert.match(quote('/synthetic/b'), /conversation changed/);
+  assert.match(quote(path, 'x'.repeat(8001)), /8,000/);
+  assert.equal(await f.canonical(), 'Now');
+  f.w.sendMode = 'hold';
+  await f.click('[data-testid="composer-send-btn"]');
+  assert.match(quote(), /Wait/);
+  await f.releaseSend();
+  assert.equal(f.f.sends[0].text, 'Now');
+  assert.equal(await f.canonical(), '');
+});
+
+test('a quoted change stays ordinary prompt text through remount and cannot dispatch a shell action', async t => {
+  const f = await fixture(t);
+  await f.act(() => f.f.actions.current.quote(path, 'src/a.ts\n!example', 'change'));
+  await f.type('!pwd');
+  await f.click('[data-testid="composer-send-btn"]');
+  assertNoDispatch(f);
+  await f.type('Why?');
+  await f.act(() => f.f.setView({ visit: 1 }));
+  assert.equal(f.input().value, 'Why?\n\nFrom the recorded diff:\n> src/a.ts\n> !example');
+  assertNoDispatch(f);
+});
+
+test('changes in the same file are distinguishable without spending a row on the whole path', async t => {
+  const f = await fixture(t);
+  const quote = diff => f.f.actions.current.quote(path, 'src/payments/client.ts\n' + diff, 'change');
+  await f.act(() => {
+    assert.equal(quote('@@ -5 +7 @@\n-foo\n+bar'), null);
+    assert.equal(quote('@@ -15,1 +14,0 @@\n-baz'), null);
+  });
+  assert.deepEqual(f.all('[data-testid="compact-reference-details"]').map(e => e.textContent), ['client.ts:7', 'client.ts:15']);
+  await f.click('[data-testid="compact-reference-details"]');
+  assert.match(f.get('[data-testid="compact-reference-text"]').textContent, /src\/payments\/client\.ts/);
+  assertNoDispatch(f);
+});
+
+// Use the real native event contract, including delayed and out-of-order callbacks.
+function speechBridge(w) {
+  const listeners = new Map();
+  const timers = new Map();
+  let now = 0, next = -1;
+  const schedule = w.setTimeout.bind(w), clear = w.clearTimeout.bind(w);
+  w.setTimeout = (fn, ms, ...args) => {
+    if (![80, 400, 1500].includes(ms)) return schedule(fn, ms, ...args);
+    timers.set(--next, { at: now + ms, fn });
+    return next;
+  };
+  w.clearTimeout = id => { if (!timers.delete(id)) clear(id); };
+  let takeId;
+  const speech = {
+    isAvailable: async () => ({ available: true }),
+    start: async options => { takeId = options.takeId; return { started: true }; },
+    stop: async () => {}, cancel: async () => {},
+    addListener: async (name, fn) => {
+      listeners.set(name, fn);
+      return { remove: async () => { if (listeners.get(name) === fn) listeners.delete(name); } };
+    },
+  };
+  w.Capacitor = { isNativePlatform: () => true, Plugins: { OmpSpeech: speech } };
+  const emit = (name, text, fields = {}) => listeners.get(name)?.({ takeId, text, complete: true, ...fields });
+  emit.advance = ms => {
+    now += ms;
+    for (const [id, timer] of timers) if (timer.at <= now) { timers.delete(id); timer.fn(); }
+  };
+  return emit;
+}
+
+for (const native of [true, false]) {
+  test(`dictation leaves references and photos for review (${native ? 'Android' : 'browser'})`, async t => {
+    const f = await fixture(t, { prefix: 'Check', images: [initialImage] });
+    const ref = await f.prepare();
+    const speak = native ? speechBridge(f.w) : null;
+    await f.beginDictation();
+    if (native) {
+      await f.act(() => speak('speechPartial', 'the tests'));
+      assert.equal(f.input().value, 'Check the tests');
+      assert.equal(await f.canonical(), compose('Check', [ref]), 'a guess is not persisted');
+    }
+    await f.click('[data-testid="dictation-insert"]');
+    await f.paste('', 'next.png');
+    await f.act(() => native ? speak('speechFinal', 'the tests please') : f.w.finishTranscription('the tests please'));
+    assertNoDispatch(f);
+    assert.equal(f.input().value, 'Check the tests please');
+    assert.equal(await f.canonical(), compose('Check the tests please', [ref]));
+    assert.deepEqual(Array.from(f.f.owner().getSnapshot().images, image => image.data), ['original-image','decoded:next.png']);
+  });
+}
+
+test('Android silence and an utterance boundary keep listening, without persisting partials or sending', async t => {
+  const f = await fixture(t, { prefix: 'Check' }); const speak = speechBridge(f.w);
+  await f.beginDictation();
+  await f.act(() => speak('speechPartial', 'the failing'));
+  await f.act(() => speak('speechFinal', 'the build.'));
+  assert.equal(f.input().value, 'Check the build.');
+  assert.ok(f.get('[data-testid="dictation-insert"]'));
+  assert.equal(f.get('[data-testid="dictation-progress-ring"]'), null);
+  await f.act(() => speak.advance(350), 0);
+  await f.act(() => speak('speechError', '', {code: 'no_match'}));
+  assert.ok(f.get('[data-testid="dictation-insert"]'));
+  await f.act(() => speak.advance(650), 0);
+  await f.act(() => speak('speechPartial', 'Look at this'));
+  assert.equal(f.input().value, 'Check the build. Look at this');
+  await f.click('[data-testid="dictation-insert"]');
+  await f.act(() => speak('speechFinal', 'Look at this screenshot.'));
+  assert.equal(await f.canonical(), 'Check the build. Look at this screenshot.');
+  assertNoDispatch(f);
+});
+
+test('a long thinking pause, more speech and Cancel leave the original text untouched', async t => {
+  const f = await fixture(t, { prefix: 'Original' }); const speak = speechBridge(f.w);
+  await f.beginDictation();
+  await f.act(() => speak('speechFinal', 'Change this'), 0);
+  for (let i = 0; i < 25; i++) {
+    await f.act(() => speak.advance(6000), 0);
+    await f.act(() => speak('speechError', '', { code: 'no_match' }), 0);
+  }
+  await f.act(() => speak.advance(6000), 0);
+  await f.act(() => speak('speechPartial', 'and this'), 0);
+  assert.equal(f.input().value, 'Original Change this and this');
+  await f.click('[data-testid="dictation-cancel"]');
+  await f.act(() => speak.advance(1500), 0);
+  assert.equal(await f.canonical(), 'Original');
+  assertNoDispatch(f);
+});
+
+test('Done between phrases keeps a completed phrase exactly once', async t => {
+  const f = await fixture(t); const speak = speechBridge(f.w);
+  await f.beginDictation();
+  await f.act(() => { speak('speechFinal', 'Keep me'); speak('speechFinal', 'duplicate'); });
+  await f.click('[data-testid="dictation-insert"]');
+  assert.equal(await f.canonical(), 'Keep me');
+  assert.equal(f.get('[data-testid="voice-review"]'), null);
+  assertNoDispatch(f);
+});
+
+test('backgrounding the app saves the hypothesis but never reopens the mic', async t => {
+  const f = await fixture(t); const speak = speechBridge(f.w);
+  await f.beginDictation();
+  await f.act(() => speak('speechPartial', 'Look here'));
+  Object.defineProperty(f.w.document, 'hidden', { configurable: true, value: true });
+  await f.act(() => f.w.document.dispatchEvent(new f.w.Event('visibilitychange')));
+  await f.act(() => speak('speechFinal', 'Look here.'));
+  assert.equal(await f.canonical(), 'Look here.');
+  assert.equal(f.get('[data-testid="dictation-insert"]'), null);
+  assertNoDispatch(f);
+});
+
+test('editing a live word accepts the correction, even when Android revises its guess', async t => {
+  const f = await fixture(t, { prefix: 'Check' }); const speak = speechBridge(f.w);
+  await f.beginDictation();
+  await f.act(() => speak('speechPartial', 'the tire'));
+  await f.act(() => speak('speechPartial', 'the tiles'));
+  assert.equal(f.input().value, 'Check the tiles');
+  await f.type('Check the files');
+  await f.act(() => speak('speechFinal', 'the tiles'));
+  assert.equal(await f.canonical(), 'Check the files');
+  assertNoDispatch(f);
+});
+
+for (const failure of ['timeout', 'empty', 'unconfirmed', 'no match']) {
+  test(`Android ${failure} leaves only an editable draft, never a send`, async t => {
+    const f = await fixture(t); const speak = speechBridge(f.w);
+    await f.beginDictation();
+    await f.act(() => speak('speechPartial', 'Change the'));
+    await f.click('[data-testid="dictation-insert"]');
+    if (failure === 'timeout') await f.act(() => speak.advance(1600), 0);
+    else if (failure === 'no match') await f.act(() => speak('speechError', '', { code: 'no_match' }));
+    else await f.act(() => speak('speechFinal', failure === 'empty' ? '' : 'Change the', { complete: failure !== 'unconfirmed' }));
+    await f.act(() => speak('speechFinal', 'too late'));
+    assertNoDispatch(f);
+    assert.equal(f.input().value, 'Change the');
+    assert.match(f.get('[data-testid="voice-review"]').textContent, /incomplete/i);
+  });
+}
+
+for (const text of ['!echo synthetic', '  !!echo test', '/compact', '?instead']) {
+  test(`voice cannot run a command: ${text}`, async t => {
+    const f = await fixture(t); await f.beginDictation(); await f.click('[data-testid="dictation-insert"]');
+    await f.act(() => f.w.finishTranscription(text));
+    assertNoDispatch(f); assert.equal(await f.canonical(), text.trim());
+    assert.ok(f.get('[data-testid="voice-review"]'));
+  });
+}
+
+test('cancelling discards words before the next automatic final', async t => {
+  const f = await fixture(t, { prefix: 'Please' }); const speak = speechBridge(f.w);
+  await f.beginDictation(); await f.click('[data-testid="dictation-insert"]');
+  await f.click('[data-testid="dictation-cancel"]');
+  await f.beginDictation(); await f.act(() => speak('speechFinal', 'check this'));
+  assertNoDispatch(f); assert.equal(f.input().value, 'Please check this');
+});
+
+for (const stopped of [true, false]) {
+  test(`leaving chat during Android ${stopped ? 'finalisation' : 'recording'} keeps words only in the original draft`, async t => {
+    const f = await fixture(t, { prefix: 'Please' }); const speak = speechBridge(f.w);
+    await f.beginDictation(); await f.act(() => speak('speechPartial', 'check'));
+    if (stopped) await f.click('[data-testid="dictation-insert"]');
+    await f.act(() => f.f.setView({ path: '/synthetic/b' }));
+    await f.act(() => speak('speechFinal', 'check this'));
+    assertNoDispatch(f); assert.equal(f.input().value, '');
+    assert.equal(await f.canonical(), 'Please check this');
+  });
+}
+
+test('a late recording cannot turn replaced text into command arguments', async t => {
+  const f = await fixture(t, { prefix: 'Please' });
+  await f.beginDictation(); await f.click('[data-testid="dictation-insert"]'); await f.type('!echo');
+  await f.act(() => f.w.finishTranscription('check this'));
+  assertNoDispatch(f);
+  assert.equal(await f.canonical(), '!echo');
+  assert.match(f.get('[data-testid="voice-recovery"]').textContent, /Please check this/);
+  await f.act(() => f.f.setView({ visit: 2 }));
+  assert.match(f.get('[data-testid="voice-recovery"]').textContent, /Please check this/);
+});
+
+test('a delayed photo decode still belongs to the draft when transcription wins', async t => {
+  const f = await fixture(t, { prefix: 'Review' });
+  f.w.holdDecode = true;
+  await f.beginDictation(); await f.click('[data-testid="dictation-insert"]');
+  await f.paste('', 'next.png');
+  await f.act(() => f.w.finishTranscription('the patch'));
+  assertNoDispatch(f);
+  await f.act(() => f.w.finishDecode());
+  assert.equal(await f.canonical(), 'Review the patch');
+  assert.deepEqual(Array.from(f.f.owner().getSnapshot().images, image => image.data), ['decoded:next.png']);
+});
+
+test('a final from a cancelled take cannot change a later draft', async t => {
+  const f = await fixture(t); const speak = speechBridge(f.w);
+  await f.beginDictation(); await f.click('[data-testid="dictation-cancel"]');
+  await f.beginDictation(); await f.click('[data-testid="dictation-insert"]');
+  await f.act(() => speak('speechFinal', 'old', { takeId: 'earlier-take' }));
+  assertNoDispatch(f);
+  await f.act(() => speak('speechFinal', 'new'));
+  assertNoDispatch(f); assert.equal(await f.canonical(), 'new');
+});
+
+test('a late transcript cannot re-create a draft cleared while the session was closed', async t => {
+  const f = await fixture(t, { prefix: 'Please' });
+  await f.beginDictation(); await f.click('[data-testid="dictation-insert"]');
+  await f.act(() => f.f.setView({ path: '/synthetic/b' }));
+  await f.act(() => f.f.clearAllDrafts());
+  await f.act(() => f.w.finishTranscription('check this'));
+  assertNoDispatch(f); assert.equal(await f.canonical(), '');
+});
+
+test('a new message written on returning to a chat wins over a late transcript', async t => {
+  const f = await fixture(t, { prefix: 'Please' });
+  await f.beginDictation(); await f.click('[data-testid="dictation-insert"]');
+  await f.act(() => f.f.setView({ path: '/synthetic/b' }));
+  await f.act(() => f.f.setView({ path }));
+  await f.type('Another task');
+  await f.act(() => f.w.finishTranscription('check this'));
+  assertNoDispatch(f); assert.equal(await f.canonical(), 'Another task');
+  assert.match(f.get('[data-testid="voice-recovery"]').textContent, /Please check this/);
+});
+
+test('clearing data invalidates one recording, not the next tap in the same editor', async t => {
+  const f = await fixture(t); const speak = speechBridge(f.w);
+  await f.beginDictation(); await f.click('[data-testid="dictation-insert"]');
+  await f.act(() => f.f.clearAllDrafts());
+  await f.act(() => speak('speechFinal', 'old words'));
+  assertNoDispatch(f); assert.equal(f.input().value, '');
+  await f.beginDictation(); await f.click('[data-testid="dictation-insert"]');
+  await f.act(() => speak('speechFinal', 'new words'));
+  assertNoDispatch(f); assert.equal(await f.canonical(), 'new words');
 });

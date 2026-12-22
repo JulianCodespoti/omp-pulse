@@ -12,6 +12,7 @@ import {
   drawerTarget,
   novaDrawerTarget,
   novaSpringFrames,
+  novaTapFrames,
   releaseVelocity,
   springFrames,
 } from "./drawer-motion";
@@ -89,6 +90,7 @@ function scrollsAlong(target: EventTarget | null, stop: Element | null, towardSt
 export function SidePanel({
   open,
   onOpenChange,
+  onClosed,
   label,
   swipeOpen,
   testId,
@@ -103,10 +105,12 @@ export function SidePanel({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** After the modal has released its hit target, including reduced-motion closes. */
+  onClosed?: () => void;
   /** Accessible name of the panel. */
   label: string;
   /** Listen for a swipe across the chat (toward the drawer's own side's far edge) to open the drawer. */
-  swipeOpen: boolean;
+  swipeOpen: boolean | (() => boolean);
   testId?: string;
   /** The edge it slides in from; a left drawer opens on a rightward swipe, a right one on a leftward swipe. */
   side?: "left" | "right";
@@ -300,7 +304,7 @@ export function SidePanel({
   // `enter` is a swipe-open still waiting for React to open (it holds the open
   // position until it has); `abort` is one that fell back closed, so the popup
   // is hidden again at the end and React never hears of it.
-  const settle = useCallback((to: number, velocity = 0, mode: "plain" | "enter" | "abort" = "plain") => {
+  const settle = useCallback((to: number, velocity = 0, mode: "plain" | "enter" | "abort" | "dismiss" = "plain") => {
     cancelAnimationFrame(raf.current);
     raf.current = 0;
     shown.current = to === 0;
@@ -317,11 +321,17 @@ export function SidePanel({
     }
     motion.current = from;
     paint();
-    const frames = nova ? novaSpringFrames(from, to, velocity) : springFrames(from, to, velocity);
+    // Base UI keeps the modal hit target until its last animation finishes.
+    // After choosing a session, the near-invisible spring tail intercepted
+    // composer taps for 460ms on Android. A tap has no velocity to preserve;
+    // drags, interrupted swipes and predictive Back still get their spring.
+    const dismiss = nova && mode === "dismiss";
+    const frames = dismiss ? novaTapFrames(from, to)
+      : nova ? novaSpringFrames(from, to, velocity) : springFrames(from, to, velocity);
     const total = frames[frames.length - 1].ms;
     const w = width();
     const play = (el: HTMLElement | null | undefined, at: (x: number, isLast: boolean) => Keyframe) =>
-      el?.animate(frames.map((f, idx) => ({ ...at(f.x, idx === frames.length - 1), offset: f.ms / total })), { duration: total, fill: "forwards" });
+      el?.animate(frames.map((f, idx) => ({ ...at(f.x, idx === frames.length - 1), offset: f.ms / total })), { duration: total, easing: "linear", fill: "forwards" });
     const frac = (x: number) => 1 - x / w;
     const animations = [
       play(popup, (x) =>
@@ -354,7 +364,7 @@ export function SidePanel({
 
   useLayoutEffect(() => {
     if (open === shown.current) return;
-    if (popupRef.current) settle(open ? 0 : width());
+    if (popupRef.current) settle(open ? 0 : width(), 0, open ? "plain" : "dismiss");
     else {
       shown.current = open;
       entering.current = open;
@@ -407,7 +417,8 @@ export function SidePanel({
         begin({ kind: "close", startX: touch.clientX, startY: touch.clientY, claimed: false, samples: [] }, event.target);
         return;
       }
-      if (!swipeRef.current) return;
+      const allowed = swipeRef.current;
+      if (!(typeof allowed === "function" ? allowed() : allowed)) return;
       // A sheet over the chat owns every touch until it closes.
       if (document.documentElement.dataset.sheetOpen) return;
       // Typing, selecting text and opted-out surfaces keep their own drags.
@@ -552,6 +563,7 @@ export function SidePanel({
           stop();
           motion.current = null;
           paint();
+          onClosed?.();
         } else if (!gesture.current?.claimed && flight.current.every((a) => a.playState === "finished")) {
           // A swipe-open held the open position until React caught up.
           rest();
