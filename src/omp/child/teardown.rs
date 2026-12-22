@@ -236,7 +236,7 @@ impl ChildManager {
                     gate.intended_exit = None;
                     return HandoffRetirement::NotExited;
                 }
-                child.busy_may_have_changed();
+                child.gate_changed();
             }
             Arc::clone(child)
         };

@@ -1103,12 +1103,25 @@ fn handle_child_event(
         }
         // Says only where to look, so the sender need not own the original:
         // another omp does.
-        ChildEvent::Continued { session, copy, .. } => {
+        ChildEvent::Continued {
+            session,
+            file,
+            writer,
+            moved,
+        } => {
+            omp_pulse::server::http::chat_goes_on(state, &session, &file);
+            let message = if moved {
+                "This chat moved to another folder."
+            } else if writer.is_some() {
+                "This chat was open in another omp, so your message continued in a copy."
+            } else {
+                "This chat went on in a copy that is open on your computer."
+            };
             let frame = serde_json::json!({"type": "event", "event": {
                 "type": "session_follow",
-                "sessionPath": copy,
+                "sessionPath": file,
                 "reason": "continued",
-                "message": "This chat was open in another omp, so your message continued in a copy.",
+                "message": message,
             }});
             let out = delta.encode_plain(hub, &session, frame.to_string().into(), Collapse::None);
             hub.broadcast_frame(&session, out);

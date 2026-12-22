@@ -1,7 +1,10 @@
 //! Whole histories of one child, with the test playing omp.
 
 use super::*;
-use crate::omp::child::tests::played::{MINUTE, Omp};
+use crate::omp::child::tests::{
+    open,
+    played::{MINUTE, Omp},
+};
 
 #[tokio::test(start_paused = true)]
 async fn a_read_omp_never_answered_does_not_stop_the_next_send() {
@@ -48,6 +51,7 @@ async fn a_silent_idle_agent_is_replaced_by_the_next_send() {
     assert!(omp.call("set_model").await.is_err());
     // No omp binary is installed here, so booting another one is as far as it
     // gets. What matters is that the send got that far.
+    omp.manager.note_fresh(&omp.session, "/");
     let refused = omp.sends("c1").await.unwrap_err();
     assert!(
         matches!(&refused, DispatchError::Unsent(why) if why.contains("failed to spawn")),
@@ -76,10 +80,11 @@ async fn stop_reaches_omp_past_every_unanswered_call() {
     omp.event(json!({"type": "agent_start"}));
     assert!(omp.call("set_model").await.is_err());
     // The first Stop is lost too.
-    assert!(omp.manager.abort(&omp.session, false).await.is_err());
-    let stop = omp.manager.abort(&omp.session, false);
+    let chat = Chat::row(&omp.session);
+    assert!(omp.manager.abort(&chat, false).await.is_err());
+    let stopping = omp.manager.abort(&chat, false);
     let stopped = json!({"success": true, "data": {"stopped": true}});
-    let (stop, ()) = tokio::join!(stop, omp.answer("abort", stopped));
+    let (stop, ()) = tokio::join!(stopping, omp.answer("abort", stopped));
     assert_eq!(stop.unwrap(), Some(json!({"stopped": true})));
 }
 
@@ -87,7 +92,7 @@ async fn stop_reaches_omp_past_every_unanswered_call() {
 async fn opening_a_silent_chat_does_not_call_it_open() {
     let omp = Omp::new();
     assert!(omp.call("set_model").await.is_err());
-    let opened = omp.manager.open(&omp.session).await;
+    let opened = open(&omp.manager, &omp.session).await;
     assert!(
         opened.is_err() && !omp.hosted(),
         "no agent took its place, so nothing can be sent: {opened:?}"
@@ -96,22 +101,43 @@ async fn opening_a_silent_chat_does_not_call_it_open() {
     // One that answers is open, and takes a send at once.
     let omp = Omp::new();
     let session = omp.session.clone();
-    let (opened, ()) = tokio::join!(omp.manager.open(&session), omp.says_it_is_on(&session));
+    let (opened, ()) = tokio::join!(open(&omp.manager, &session), omp.says_it_is_on(&session));
     opened.unwrap();
     omp.sends("c1").await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
-async fn an_agent_found_on_another_file_takes_nothing_more_and_is_replaced() {
+async fn an_agent_found_on_another_file_leaves_the_chat_free_at_once() {
+    let elsewhere = "/synthetic/elsewhere.jsonl";
+    for waits_for_a_job in [false, true] {
+        let omp = Omp::new();
+        if waits_for_a_job {
+            omp.child.background_since.store(now_ms(), Ordering::SeqCst);
+        }
+        // A routine state poll is what notices.
+        let (state, ()) = tokio::join!(omp.call("get_state"), omp.says_it_is_on(elsewhere));
+        state.unwrap();
+        assert!(!lock_poisoned(&omp.child.gate).ordinary_ready());
+        omp.says_it_is_on(elsewhere).await;
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        assert!(!omp.hosted());
+        assert!(omp.manager.has_child(elsewhere), "its work is not cut");
+    }
+}
+
+/// Two agents of ours must not write one file.
+#[tokio::test(start_paused = true)]
+async fn an_agent_found_on_a_file_somebody_else_has_is_replaced() {
+    let elsewhere = "/synthetic/elsewhere.jsonl";
     let omp = Omp::new();
-    // A routine state poll is what notices.
-    let poll = omp.call("get_state");
-    let (state, ()) = tokio::join!(poll, omp.says_it_is_on("/synthetic/elsewhere.jsonl"));
+    let other = crate::omp::child::tests::stand_in_child();
+    lock_poisoned(&omp.manager.children).insert(elsewhere.to_string(), Arc::clone(&other));
+    let (state, ()) = tokio::join!(omp.call("get_state"), omp.says_it_is_on(elsewhere));
     state.unwrap();
-    assert!(!lock_poisoned(&omp.child.gate).ordinary_ready());
-    omp.says_it_is_on("/synthetic/elsewhere.jsonl").await;
+    omp.says_it_is_on(elsewhere).await;
     tokio::time::sleep(Duration::from_secs(15)).await;
-    assert!(!omp.hosted());
+    assert!(!omp.hosted() && !omp.child.alive.load(Ordering::SeqCst));
+    assert!(other.alive.load(Ordering::SeqCst));
 }
 
 #[tokio::test(start_paused = true)]
@@ -140,11 +166,12 @@ async fn a_plan_that_never_finishes_moving_does_not_lock_the_chat() {
 
 /// An idle agent is reused for another chat when every slot is taken.
 async fn switch_to(omp: &Omp, target: &str, reply: Value) -> bool {
+    let chat = Chat::row(target);
     let (reused, ()) = tokio::join!(
-        omp.manager.retarget_idle(target, "/synthetic"),
+        omp.manager.retarget_idle(&chat, target, "/synthetic"),
         omp.answer("switch_session", reply)
     );
-    reused.is_some()
+    reused.unwrap().is_some()
 }
 
 #[tokio::test(start_paused = true)]
@@ -157,13 +184,14 @@ async fn a_switch_omp_refused_leaves_the_agent_where_it_was() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_switch_that_lands_late_costs_the_agent_not_the_chat() {
+async fn a_switch_that_lands_late_takes_the_agent_along() {
     let omp = Omp::new();
     let target = "/synthetic/other.jsonl";
     assert!(
         omp.manager
-            .retarget_idle(target, "/synthetic")
+            .retarget_idle(&Chat::row(target), target, "/synthetic")
             .await
+            .unwrap()
             .is_none()
     );
     assert!(
@@ -172,5 +200,5 @@ async fn a_switch_that_lands_late_costs_the_agent_not_the_chat() {
     );
     omp.says_it_is_on(target).await;
     tokio::time::sleep(Duration::from_secs(15)).await;
-    assert!(!omp.hosted() && !omp.manager.has_child(target));
+    assert!(!omp.hosted() && omp.manager.has_child(target));
 }

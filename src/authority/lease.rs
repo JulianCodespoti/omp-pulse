@@ -120,13 +120,20 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn the_state_home_is_read_from_the_other_process() {
+        use std::io::{Read as _, Write as _};
+        use std::process::Stdio;
         let run = |value: Option<&str>| {
-            let mut command = std::process::Command::new("sleep");
-            command.arg("30").env_remove(STATE_HOME);
+            let mut command = std::process::Command::new("cat");
+            command.stdin(Stdio::piped()).stdout(Stdio::piped());
+            command.env_remove(STATE_HOME);
             if let Some(value) = value {
                 command.env(STATE_HOME, value);
             }
             let mut process = command.spawn().unwrap();
+            // Its environment can be read once it runs, which this shows.
+            process.stdin.as_mut().unwrap().write_all(b"x").unwrap();
+            let echoed = process.stdout.as_mut().unwrap().read_exact(&mut [0]);
+            echoed.unwrap();
             let read = state_home_of(process.id() as i32);
             process.kill().unwrap();
             process.wait().unwrap();

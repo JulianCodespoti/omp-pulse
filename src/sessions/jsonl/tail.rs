@@ -112,7 +112,7 @@ pub fn session_metadata(path: &Path) -> SessionMetadata {
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
-        if out.revision.is_none() && is_visible_entry(&v) {
+        if out.revision.is_none() && v.as_object().is_some_and(is_visible_entry) {
             out.revision = Some(stable_revision(line));
             out.latest_entry_id = visible_entry_id(&v);
             out.active_at = entry_time_ms(&v);
@@ -189,13 +189,35 @@ pub fn turn_end(path: &Path, started_ms: u64, window: usize) -> TurnEnd {
     }
 }
 
-fn is_visible_entry(v: &Value) -> bool {
+/// Id and time of the newest visible entry, however much tool output follows it.
+/// More than [`session_metadata`] reads can come after it, and the file then
+/// looked as if it held no turn at all.
+pub(super) fn newest_turn(path: &Path) -> Option<(String, f64)> {
+    let tail = session_metadata(path);
+    if let (Some(id), Some(at)) = (tail.latest_entry_id, tail.active_at) {
+        return Some((id, at));
+    }
+    let entry = newest_matching(path, is_visible_entry)?;
+    Some((visible_entry_id(&entry)?, entry_time_ms(&entry)?))
+}
+
+/// Id of the newest message a person sent.
+pub(super) fn newest_request(path: &Path) -> Option<String> {
+    let entry = newest_matching(path, |entry| role(entry) == Some("user"))?;
+    visible_entry_id(&entry)
+}
+
+fn role(entry: &serde_json::Map<String, Value>) -> Option<&str> {
+    entry.get("message")?.get("role")?.as_str()
+}
+
+fn is_visible_entry(entry: &serde_json::Map<String, Value>) -> bool {
     // Match entries the phone can actually render; bookkeeping events must
     // not make a conversation unread when its visible transcript is unchanged.
-    v.get("type").and_then(Value::as_str) == Some("custom_message")
-        && v.get("customType").and_then(Value::as_str) == Some("collab-prompt")
+    entry.get("type").and_then(Value::as_str) == Some("custom_message")
+        && entry.get("customType").and_then(Value::as_str) == Some("collab-prompt")
         || matches!(
-            v.pointer("/message/role").and_then(Value::as_str),
+            role(entry),
             Some("user" | "assistant" | "bashExecution" | "pythonExecution")
         )
 }

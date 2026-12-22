@@ -9,13 +9,15 @@
 use super::*;
 use crate::types::SessionInfo;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash as _, Hasher as _};
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
 impl SessionHeader {
-    /// Whether this file started as a copy of `original`.
-    pub fn copied_from(&self, original: &SessionHeader) -> bool {
+    /// Whether this file started as a copy of `original`, or as a fork of it
+    /// when omp is too old to mark the difference.
+    fn made_from(&self, original: &SessionHeader) -> bool {
         let source = self
             .continuation_of
             .as_ref()
@@ -50,32 +52,31 @@ pub fn newest_copy(
                 .is_some_and(|name| name.ends_with(".jsonl") && may_be_later(name, own_name))
         })
         .map(|entry| entry.path())
-        .map(|path| (parse_header(&path), path))
-        .filter(|(header, path)| {
-            header.continuation_of.is_some()
-                || path.to_str().is_some_and(|path| observed.contains(path))
+        .filter_map(|path| {
+            let seen = path.to_str().is_some_and(|path| observed.contains(path));
+            let header = if seen {
+                parse_header(&path)
+            } else {
+                marked_header(&path)?
+            };
+            Some((path, header))
         })
-        .map(|(header, path)| (path, header))
         .collect();
     if copies.is_empty() {
         return None;
     }
-    let newest = session_metadata(session);
+    let (newest_turn, mut best_at) = newest_turn(session)?;
     let mut best = None;
-    let mut best_at = newest.active_at?;
     let mut seen = HashSet::new();
-    let mut sources = vec![(start, newest.latest_entry_id?)];
+    let mut sources = vec![(start, newest_turn)];
     while let Some((source, newest_turn)) = sources.pop() {
         for (path, header) in &copies {
-            if !header.copied_from(&source)
-                || seen.contains(path)
-                || !holds_entry(path, &newest_turn)
+            if !header.made_from(&source) || seen.contains(path) || !holds_entry(path, &newest_turn)
             {
                 continue;
             }
             seen.insert(path);
-            let newest = session_metadata(path);
-            let (Some(at), Some(turn)) = (newest.active_at, newest.latest_entry_id) else {
+            let Some((turn, at)) = tail::newest_turn(path) else {
                 continue;
             };
             let used = path
@@ -91,11 +92,80 @@ pub fn newest_copy(
     best
 }
 
+/// The header of a file omp marked as a copy.
+///
+/// Every message asks this about every later session of its folder. A file
+/// never becomes a copy after it was made, so the ones that are none are read
+/// once.
+fn marked_header(path: &Path) -> Option<SessionHeader> {
+    static NO_COPIES: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Mutex::default);
+    const MAX_REMEMBERED: usize = 16 * 1024;
+    let mut hasher = std::hash::DefaultHasher::new();
+    path.hash(&mut hasher);
+    let key = hasher.finish();
+    let no_copies = || {
+        NO_COPIES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    };
+    if no_copies().contains(&key) {
+        return None;
+    }
+    let header = parse_header(path);
+    if header.continuation_of.is_some() {
+        return Some(header);
+    }
+    // One without an id is still being written.
+    if header.id.is_some() {
+        let mut no_copies = no_copies();
+        if no_copies.len() >= MAX_REMEMBERED {
+            no_copies.clear();
+        }
+        no_copies.insert(key);
+    }
+    None
+}
+
+/// Whether nobody has written to `session` since `copy` was made of it. The
+/// answer to a message the copy also holds does not count: an omp that was
+/// busy with it when ours moved on still finishes it there.
+pub fn goes_on_from(copy: &Path, session: &Path) -> bool {
+    newest_request(session).is_none_or(|request| holds_entry(copy, &request))
+}
+
+/// The id of the session a file holds, or held before it was moved away.
+pub fn session_id(session: &Path) -> Option<String> {
+    parse_header(session)
+        .id
+        .or_else(|| Some(named_id(session.file_name()?.to_str()?)?.to_string()))
+}
+
+/// Where omp put a session file that is no longer there. `/move` and `/wt` file
+/// a chat under the folder it works in from then on, with its name and its id.
+pub fn moved_to(session: &Path) -> Option<PathBuf> {
+    let name = session.file_name()?;
+    let id = named_id(name.to_str()?)?;
+    fs::read_dir(session.parent()?.parent()?)
+        .ok()?
+        .flatten()
+        .map(|folder| folder.path().join(name))
+        .filter(|file| parse_header(file).id.as_deref() == Some(id))
+        .max_by_key(|file| {
+            fs::metadata(file)
+                .and_then(|meta| meta.modified())
+                .unwrap_or(std::time::UNIX_EPOCH)
+        })
+}
+
 /// omp names a session file `<creation time>_<id>.jsonl`, and a copy is made
 /// after the session it continues. A file with any other name has to be read.
 fn may_be_later(name: &str, than: &str) -> bool {
-    let stamped = |name: &str| name.as_bytes().get(23..25) == Some(b"Z_");
-    !stamped(name) || !stamped(than) || name > than
+    named_id(name).is_none() || named_id(than).is_none() || name > than
+}
+
+fn named_id(name: &str) -> Option<&str> {
+    let (stamp, id) = name.strip_suffix(".jsonl")?.split_once("Z_")?;
+    (stamp.len() == 23).then_some(id)
 }
 
 /// Link each copy in a listing to the row it was made from.
@@ -109,16 +179,18 @@ pub fn link_copies(rows: &mut Vec<SessionInfo>, metadata: impl Fn(&str) -> Sessi
     if !rows.iter().any(|row| row.continued) {
         return;
     }
+    let newest = |path: &str| {
+        metadata(path)
+            .latest_entry_id
+            .or_else(|| newest_turn(Path::new(path)).map(|(turn, _)| turn))
+    };
     let mut strays = HashSet::new();
     let mut continued: HashMap<String, (f64, String)> = HashMap::new();
     for copy in rows.iter().filter(|row| row.continued) {
         let Some(original) = &copy.parent_session else {
             continue;
         };
-        let (Some(own), Some(theirs)) = (
-            metadata(&copy.path).latest_entry_id,
-            metadata(original).latest_entry_id,
-        ) else {
+        let (Some(own), Some(theirs)) = (newest(&copy.path), newest(original)) else {
             continue;
         };
         if own == theirs || holds_entry(Path::new(original), &own) {
@@ -307,6 +379,39 @@ mod tests {
         assert_eq!(next(&original), None);
         assert!(folder.rows().iter().all(|row| row.continued_in.is_none()));
         assert_eq!(folder.rows().len(), 2, "both hold turns the other lacks");
+    }
+
+    /// One tool result can be larger than what the list reads from the end.
+    #[test]
+    fn a_turn_behind_a_lot_of_tool_output_still_counts() {
+        let folder = Folder::new("copy-long-tail");
+        let original = folder.session(1, "a", json!({}), &[("t1", 1)]);
+        let copy = folder.session(2, "b", continues("a"), &[("t1", 1), ("b1", 2)]);
+        let output = json!({"type": "message", "id": "r1", "timestamp": "2026-09-05T03:00:00.000Z",
+            "message": {"role": "toolResult", "content": [{"type": "text", "text": "x".repeat(100_000)}]}});
+        for file in [&original, &copy] {
+            let text = fs::read_to_string(file).unwrap() + &format!("{output}\n");
+            fs::write(file, text).unwrap();
+        }
+        assert_eq!(next(&original), Some(copy.clone()));
+        let mut rows = list_sessions(&folder.root);
+        link_copies(&mut rows, |path| session_metadata(Path::new(path)));
+        let row = rows.iter().find(|row| row.id == "a").unwrap();
+        assert_eq!(row.continued_in.as_deref(), copy.to_str());
+    }
+
+    #[test]
+    fn a_moved_chat_is_found_by_its_name_and_id() {
+        let folder = Folder::new("copy-moved");
+        let session = folder.session(1, "a", json!({}), &[("t1", 1)]);
+        let other = folder.root.join("-other");
+        fs::create_dir(&other).unwrap();
+        let moved = other.join(session.file_name().unwrap());
+        fs::rename(&session, &moved).unwrap();
+        assert_eq!(moved_to(&session), Some(moved.clone()));
+        // The same name on something else is not the chat.
+        fs::write(&moved, "{\"type\":\"session\",\"id\":\"z\"}\n").unwrap();
+        assert_eq!(moved_to(&session), None);
     }
 
     #[test]

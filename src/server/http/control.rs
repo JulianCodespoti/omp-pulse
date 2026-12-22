@@ -13,7 +13,7 @@ use std::{
     collections::HashSet,
     path::Path as FsPath,
     sync::{Arc, LazyLock, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::sync::broadcast;
 
@@ -35,6 +35,8 @@ pub(super) async fn bash(
     let Ok(session) = session_str(&path) else {
         return err("invalid session path");
     };
+    let chat = Chat::act(&state.children, &session).await;
+    let session = chat.file().to_string();
     let exclude_from_context =
         body.get("excludeFromContext").and_then(Value::as_bool) == Some(true);
     let run_id = body
@@ -47,6 +49,7 @@ pub(super) async fn bash(
         WritePath::Desktop(pid) => {
             let owners = crate::omp::desktop::owners(&session);
             if owners.iter().any(|o| o.pid == pid && o.has("bash")) {
+                state.children.lead_to_desktop(&chat);
                 let params = json!({
                     "command": command,
                     "excludeFromContext": exclude_from_context,
@@ -100,7 +103,7 @@ pub(super) async fn bash(
     let command = command.to_string();
     let run = tokio::spawn(async move {
         children
-            .bash(&session, &command, exclude_from_context, run_id.as_deref())
+            .bash(&chat, &command, exclude_from_context, run_id.as_deref())
             .await
     });
     match run
@@ -334,16 +337,16 @@ async fn await_compaction(
 
 async fn child_slash_compaction(
     children: &ChildManager,
-    session: &str,
+    chat: &Chat,
     text: &str,
     kind: ExplicitCompaction,
 ) -> Result<SlashCommandRun, String> {
-    let session = &*children.open(session).await?;
+    let session = &*children.open(chat).await?;
     let mut events = children.subscribe();
     let binding = children
         .source_snapshot(session)
         .ok_or("agent process not running")?;
-    let run = children.run_command(session, text).await?;
+    let run = children.run_command(chat, text).await?;
     let status = if run.agent_invoked {
         CompactionCompletion::Failed(
             "The agent did not recognise the compaction command.".to_owned(),
@@ -448,6 +451,18 @@ fn conversation_slash(name: &str, text: &str) -> Option<String> {
     }
 }
 
+/// What follows `/session`, `/session:` included.
+fn session_subcommand(text: &str) -> String {
+    text.find(|c: char| c == ':' || c.is_whitespace())
+        .and_then(|idx| text.get(idx..))
+        .unwrap_or_default()
+        .trim_start_matches(':')
+        .split_whitespace()
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+}
+
 fn desktop_slash_capability(name: &str, text: &str) -> Option<(&'static str, String)> {
     if let Some(canonical) = conversation_slash(name, text) {
         return Some(("session_controls", canonical));
@@ -458,19 +473,13 @@ fn desktop_slash_capability(name: &str, text: &str) -> Option<(&'static str, Str
     if BLOCKED.contains(&name) {
         return None;
     }
-    if name == "session" {
-        let sub = text
-            .find(|c: char| c == ':' || c.is_whitespace())
-            .and_then(|idx| text.get(idx..))
-            .unwrap_or_default()
-            .trim_start_matches(':')
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if matches!(sub.as_str(), "delete" | "new" | "switch") {
-            return None;
-        }
+    if name == "session"
+        && matches!(
+            session_subcommand(text).as_str(),
+            "delete" | "new" | "switch"
+        )
+    {
+        return None;
     }
     Some(("slash_commands", text.to_owned()))
 }
@@ -532,8 +541,24 @@ pub(super) async fn run_slash_command(
             .filter(|c| FsPath::new(c).is_dir())
             .unwrap_or_else(|| state.cfg.home.to_string_lossy().into_owned());
         state.children.run_command_detached(&cwd, text).await
+    } else if name == "session" && session_subcommand(text) == "delete" {
+        delete_row(state, &session).await?;
+        return Ok(SlashCommandRun {
+            output: "Session deleted.".to_owned(),
+            agent_invoked: false,
+            compaction: None,
+        });
     } else {
+        let chat = match name.as_str() {
+            // About the row it was typed in, not where the conversation went.
+            "session" | "rename" | "export" | "share" | "dump" => Chat::row(&session),
+            _ => Chat::act(&state.children, &session).await,
+        };
+        let session = chat.file().to_string();
         let owner = write_path(state, &session).await;
+        if matches!(owner, WritePath::Desktop(_)) {
+            state.children.lead_to_desktop(&chat);
+        }
         if let Some((kind, args)) = explicit_compaction(&name, text)
             .map_err(|e| Box::new(err_status(StatusCode::BAD_REQUEST, e)))?
         {
@@ -555,7 +580,7 @@ pub(super) async fn run_slash_command(
                     let text = text.to_owned();
                     tokio::spawn(async move {
                         let _lease = lease;
-                        child_slash_compaction(&children, &session, &text, kind).await
+                        child_slash_compaction(&children, &chat, &text, kind).await
                     })
                     .await
                     .map_err(|_| Box::new(err("Couldn’t observe compaction.")))?
@@ -571,7 +596,7 @@ pub(super) async fn run_slash_command(
         if let Some(response) = ownership_refusal(owner) {
             return Err(Box::new(response));
         }
-        state.children.run_command(&session, text).await
+        state.children.run_command(&chat, text).await
     };
     result
         .map(|run| SlashCommandRun {
@@ -624,65 +649,41 @@ pub(super) async fn delete_session(
     let Ok(session) = session_str(&path) else {
         return err("invalid session path");
     };
-    if let Some(refusal) = daemon_child_refusal(&state, &session, "delete it there") {
-        return refusal;
+    match delete_row(&state, &session).await {
+        Ok(()) => ok(json!({ "ok": true })),
+        Err(response) => *response,
     }
-    let authority = session_authority(&state, &session);
+}
+
+/// INVARIANT: only the file named here goes. Its conversation may go on in a
+/// copy, and deleting the original has deleted that instead.
+async fn delete_row(state: &Arc<AppState>, session: &str) -> Result<(), Box<Response>> {
+    if let Some(refusal) = daemon_child_refusal(state, session, "delete it there") {
+        return Err(Box::new(refusal));
+    }
+    let authority = session_authority(state, session);
     if authority.turn == crate::authority::session_state::Turn::Running
         || state
             .session_states
-            .current(&session)
+            .current(session)
             .is_some_and(|s| s.background_work)
     {
-        return err_status(
+        return Err(Box::new(err_status(
             StatusCode::CONFLICT,
             "the agent is still working in this conversation; stop it or wait, then delete",
-        );
+        )));
     }
-    let run = match state
-        .children
-        .run_command(&session, "/session delete")
+    // Off the request: a phone that leaves halfway must not keep the agent of a
+    // deleted chat alive.
+    let children = Arc::clone(&state.children);
+    let file = session.to_owned();
+    let deleted = tokio::spawn(async move { children.delete_session(&file).await })
         .await
-    {
-        Ok(run) => run,
-        Err(e) if owned_by_terminal(&e) => return refusal_body(&e),
-        Err(e) => return child_error(&e),
-    };
-    // omp answers a refusal ("Cannot delete the session while streaming.")
-    // as printed text too; only its success line means the file is gone.
-    if !run.output.trim_start().starts_with("Session deleted:") {
-        let reason = run.output.trim();
-        return err_status(
-            StatusCode::CONFLICT,
-            if reason.is_empty() {
-                "omp did not delete the session"
-            } else {
-                reason
-            },
-        );
-    }
-    // The stopped child was the only writer (checked above), but omp's
-    // session manager still named the deleted path until it exited, and an
-    // exiting writer can flush one last entry and resurrect the file
-    // (observed in verify-small-parity: `{ok:true}` and the file back a
-    // moment later). `stop_deleted` returns once the process is reaped
-    // (SIGKILL past a deadline); `has_child` turns false at SIGTERM and
-    // never measured the exit. With the writer gone, finish what omp started.
-    let exited = state.children.stop_deleted(&session).await;
-    if !exited {
-        tracing::warn!(%session, "deleted session's agent process did not exit in time");
-    }
-    if path.exists() && !state.children.has_child(&session) {
-        let _ = tokio::fs::remove_file(&path).await;
-    }
-    crate::sessions::index::trigger_refresh(&state);
-    if path.exists() {
-        return err_status(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "omp reported the session deleted, but its file is still there",
-        );
-    }
-    ok(json!({ "ok": true }))
+        .unwrap_or_else(|e| Err(format!("delete task failed: {e}")));
+    crate::sessions::index::trigger_refresh(state);
+    deleted
+        .map_err(slash_error)?
+        .map_err(|refusal| Box::new(err_status(StatusCode::CONFLICT, &refusal)))
 }
 
 pub(super) async fn abort(
@@ -696,9 +697,12 @@ pub(super) async fn abort(
     let Some(path) = resolve_session_path(&state.cfg, raw) else {
         return err("invalid session path");
     };
-    let Ok(session) = session_str(&path) else {
+    let Ok(asked) = session_str(&path) else {
         return err("invalid session path");
     };
+    // The turn may run in a copy this phone has not been taken to yet.
+    let chat = Chat::act(&state.children, &asked).await;
+    let session = state.children.working_file(&chat);
     let authority = session_authority(&state, &session);
     if authority.owner.kind == "ambiguous" {
         return err_status(
@@ -758,17 +762,16 @@ pub(super) async fn abort(
     let outcome = if restore_queue {
         // The withdrawal and its journal write outlive a dropped HTTP waiter.
         let children = Arc::clone(&state.children);
-        let withdrawal_session = session.clone();
         queue_recovery::capture(
             state.cfg.state_dir.clone(),
             session.clone(),
             "queue",
             None,
-            async move { children.abort(&withdrawal_session, true).await },
+            async move { children.abort(&chat, true).await },
         )
         .await
     } else {
-        state.children.abort(&session, false).await
+        state.children.abort(&chat, false).await
     };
     match outcome {
         Ok(Some(restored)) if restore_queue => ok(json!({
@@ -778,9 +781,11 @@ pub(super) async fn abort(
         })),
         Ok(Some(_)) => ok(json!({ "ok": true, "stopped": true })),
         Ok(None) => {
-            if state.session_states.release_retired_child(&session) {
-                crate::authority::activity::publish_idle(&session);
-                index::trigger_refresh(&state);
+            for session in HashSet::from([asked, session]) {
+                if state.session_states.release_retired_child(&session) {
+                    crate::authority::activity::publish_idle(&session);
+                    index::trigger_refresh(&state);
+                }
             }
             ok(json!({ "ok": true, "stopped": false, "reason": "no agent running" }))
         }
@@ -945,16 +950,11 @@ pub(super) async fn new_session(
 
     match state.children.new_session(&effective_cwd).await {
         Ok(session_path) => {
-            // A fresh session's .jsonl is materialized by omp on first write —
-            // until then /api/open and /ws tolerate it via RECENT_NEW. It is
-            // deliberately NOT named here: omp records any `set_session_name`
-            // as a user title, so naming it after its folder blocked every
-            // real title for good. The first prompt titles it instead
-            // (`title_untitled_session`); until that lands the list shows the
-            // prompt itself (`jsonl::first_prompt_title`).
-            if let Ok(mut g) = RECENT_NEW.lock() {
-                g.insert(session_path.clone(), Instant::now());
-            }
+            // It is deliberately NOT named here: omp records any
+            // `set_session_name` as a user title, so naming it after its folder
+            // blocked every real title for good. The first prompt titles it
+            // instead (`title_untitled_session`); until that lands the list
+            // shows the prompt itself (`jsonl::first_prompt_title`).
             let mut resp = json!({ "ok": true, "sessionPath": session_path, "cwd": effective_cwd });
             if let Some(branch) = worktree_branch {
                 resp["worktreeBranch"] = json!(branch);

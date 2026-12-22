@@ -49,6 +49,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **/usage** says "No plan limits reported" when you use an API key. It showed the token counts a second time as provider limits it could not read.
 - A chat no longer stops taking messages after one request to omp goes unanswered. Pulse asks omp where it stands, waits for a running turn, and starts a fresh agent if omp stays silent. Messages sent meanwhile wait instead of failing.
 - A message sent to a chat that is open in another omp no longer disappears. omp continues such a chat in a copy; the phone now goes there with the message, and the original shows **Continued in a copy** with a link. Copies that hold nothing new stay out of the list.
+- Deleting or renaming a chat that went on in a copy changes only that chat. Deleting it used to delete the copy, with everything said since.
+- A chat stays usable after `/move`, `/cd` or `/wt`. The phone goes with it to its new folder, and so does a message sent before that. It used to start an empty chat in the old place.
+- Leaving the app while a chat is being forked no longer sends your next messages into the fork.
+- **Open on computer**, Stop, settings and answers find the agent of a chat that went on in a copy, also when that copy is open in a terminal. A message sent from the original goes there instead of failing.
+- A message that was delivered no longer stays on **Check status** because omp put it in a copy or because it waited long for a free agent.
+- A chat whose file is gone says so when you send to it.
+- Opening the settings of a chat that is open in another omp no longer leaves an empty copy behind.
 - Opening a chat on the computer while the phone starts an agent for it no longer leaves two agents on one chat. The phone's agent steps back before it opens the file, and before every message.
 - A message sent right after the daemon restarts goes to the terminal that has the chat open, once that terminal has reconnected, instead of to a copy. The daemon also logs a warning when a terminal and the phone's agents use different `XDG_STATE_HOME` folders, because omp cannot then tell that both have a chat open.
 - Stop works even when an earlier request, or an earlier Stop, got no answer.
