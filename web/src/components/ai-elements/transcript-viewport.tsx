@@ -604,8 +604,14 @@ class ViewportEngine {
     const height = el.clientHeight;
     const most = el.scrollHeight - height;
     const scrolled = el.scrollTop;
-    // Not on screen, or stretched past an end by iOS, which brings the page back by itself. A write would cut that short.
-    if (height === 0 || scrolled < -1 || scrolled > most + 1) return;
+    if (height === 0) return;
+    // Stretched past an end by iOS, which brings the page back by itself. A write would cut that short, so there is none while
+    // what is read is only where the stretch put it. An older page that lands during it is another matter: left until the
+    // stretch was over, it showed its own first lines, 3,000 px from the reader's.
+    if (scrolled < -1 || scrolled > most + 1) {
+      const { anchor } = this;
+      if (!anchor || (anchor.node.isConnected && Math.abs(offsetOf(anchor.node, el) - anchor.offset + scrolled - this.top) < 1)) return;
+    }
     this.settling = true;
     this.unwatch?.();
     const now = performance.now();
@@ -781,7 +787,9 @@ class ViewportEngine {
     }
     this.left -= by;
     this.drift = Math.sign(by) === Math.sign(this.drift) ? this.drift + by : by;
-    if (Math.abs(this.drift) < 1) return;
+    // A whole pixel is not yet a move: iOS comes back from beyond the end by way of the pixel after it, and that last step up
+    // took a reader who had thrown the page to the end off it again.
+    if (Math.abs(this.drift) <= 1) return;
     if (this.back?.there) this.back = null;
     this.setHeading(this.drift < 0 ? "up" : "down");
     if (this.drift < 0 || !this.following) this.leave("scroll");

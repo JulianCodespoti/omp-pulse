@@ -693,6 +693,50 @@ test('a thumb left on the composer does not keep the chat held once the finger o
   }
 });
 
+/** An iPhone's scroller: whole pixels, and positions beyond either end for as long as it is stretched. */
+function iphone(f) {
+  let stretch = 0;
+  const own = Object.getOwnPropertyDescriptor(f.w.HTMLElement.prototype, 'scrollTop'), rect = f.w.HTMLElement.prototype.getBoundingClientRect;
+  Object.defineProperty(f.scroller, 'scrollTop', {
+    configurable: true,
+    get() { return Math.round(own.get.call(this) + stretch) },
+    set(value) { stretch = 0; own.set.call(this, Math.trunc(value)) },
+  });
+  f.w.HTMLElement.prototype.getBoundingClientRect = function() {
+    const box = rect.call(this);
+    return f.content.contains(this) ? { ...box, top: box.top - stretch, bottom: box.bottom - stretch, y: box.y - stretch } : box;
+  };
+  return async (value) => {
+    stretch = value;
+    await f.act(async () => f.scroller.dispatchEvent(new f.w.Event('scroll')));
+    await f.layout.frame();
+  };
+}
+
+test('an iPhone coming back from beyond the end is still at the end', async t => {
+  for (const back of [[9, 4, 2, 1, 0], [9, 4, 2, 0]]) {
+    const f = await open(t, { streaming: true }), stretch = iphone(f);
+    for (const top of [900, 1390, 1400]) await f.layout.scrollTo(top);
+    for (const px of [14, 22, 15, ...back]) await stretch(px);
+    assert.equal(f.viewport().isFollowing(), true, `by way of ${back}`);
+    f.grow('e9.1', 300);
+    await f.layout.frames(900);
+    assert.ok(f.layout.left <= 1, `${f.layout.left} px of the reply are below the screen`);
+  }
+});
+
+test('an older page that lands while an iPhone is stretched at the top leaves the line where it was', async t => {
+  const f = await open(t), stretch = iphone(f);
+  const at = () => f.block('e0.0').getBoundingClientRect().top;
+  await f.layout.scrollTo(300);
+  await f.layout.scrollTo(0);
+  await stretch(-40);
+  assert.equal(at(), 40);
+  await f.change(state => ({ rows: [...rows(-15, 0), ...state.rows] }));
+  await f.layout.frame();
+  assert.ok(Math.abs(at() - 40) <= 1, `the line was at 40 px and is at ${at()}`);
+});
+
 // ---- Leaving and coming back -----------------------------------------------
 
 test('a reply drawn afresh the moment the chat is left does not take the place with it', async t => {
