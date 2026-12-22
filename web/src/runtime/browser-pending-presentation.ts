@@ -125,7 +125,8 @@ interface ChatView {
  * - Otherwise the transcript, as what the next reply answers.
  *
  * Chips pair one-to-one with waiting messages of the same trimmed text, oldest
- * first. A failed send never reached omp, so it never stands behind a chip. */
+ * first. A failed send never reached omp, nor did one the computer says it does
+ * not know, so neither stands behind a chip. */
 export function projectPendingIntents(
   messages: UiMessage[], entries: readonly QueuedPrompt[], sessionPath: string | null, scope: string, controller: object,
   { queued, clockShift = 0, waiting = NONE, busy = false, hasEarlier = true, hasLater = false, neverArrived = NO_SENDS, movedOn = false }: ChatView = {},
@@ -168,7 +169,8 @@ export function projectPendingIntents(
   const inBar = new Set<string>(), consumed = new Set<string>();
   for (const message of waiting) {
     const commandId = message.id.slice(6), entry = sent.get(commandId);
-    if (!(entry?.state === "failed" && !turnOutcome(entry)) && inQueue(commandId, message.text)) continue;
+    const isKnown = !(entry?.state === "failed" && !turnOutcome(entry) || entry?.state === "uncertain" && neverArrived.has(commandId));
+    if (isKnown && inQueue(commandId, message.text)) continue;
     if (!entry) continue;
     const sentAt = entry.createdAt + CLOCK_SLACK_MS;
     // A command can have run in other words than the ones sent (a prompt template), or leave no row. Once

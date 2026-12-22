@@ -62,6 +62,16 @@ test('a send whose answer was lost is settled by its id, not by another message 
   assert.equal(waiting(['lost']), 'lost', 'the computer never had it: it is still here to send');
 });
 
+test('a send the computer never had does not hide behind the same words in the queue', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const lost = entry('lost', 'uncertain', { text: 'continue' });
+  const waiting = [{ ...row('lost', 'continue', NOW), id: 'local:lost', sourceEntryId: undefined }];
+  const ids = neverArrived => Array.from(dom.window.fixture.projectPendingIntents([], [lost], path, 'scope', {},
+    { waiting, busy: true, neverArrived, queued: { steering: ['continue'], followUp: [], liveSteered: 0 } }).pending, e => e.commandId).join(',');
+  assert.equal(ids(new Set()), '', 'until the computer has been asked, the chip may be the message');
+  assert.equal(ids(new Set(['lost'])), 'lost');
+});
+
 test('a repeated prompt: the newer send is not confirmed by the older twin, even on a skewed clock', t => {
   const dom = createDomFixture(code); t.after(() => dom.close());
   const w = dom.window, shift = 120_000;
