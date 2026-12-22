@@ -173,44 +173,64 @@ function pathTo(node: Element, row: Element): number[] {
   return path;
 }
 
+/** Something that was near a block, or around it: how far below the block it started, and how tall it was. */
+interface Mark {
+  readonly node: Element;
+  readonly below: number;
+  readonly height: number;
+}
+
 /**
  * Enough to find a block again in the page it is on. A reply is drawn afresh when it settles, a page boundary regroups a run
  * of tools, and a long chat's window drops rows from either end.
  */
 export interface Bearings {
-  /** The row the block was in: a child of the content element. */
-  readonly row: Element;
-  readonly id: string | null;
-  /** The message before it. A reply still being written has no id, and its redrawn self comes after the same one. */
-  readonly before: Element | null;
+  /** The row the block was in, a child of the content element, and everything around the block from there down to itself. */
+  readonly around: readonly Mark[];
+  /** The way down, child by child. */
   readonly path: readonly number[];
-  /** The row and the messages next to it, and how far below the block each started. */
-  readonly nearby: ReadonlyArray<{ readonly node: Element; readonly below: number }>;
+  readonly id: string | null;
+  /** The messages on either side. A reply still being written has no id, and its redrawn self comes after the same one. */
+  readonly after: Mark | null;
+  readonly before: Mark | null;
 }
 
 export function takeBearings(node: Element, content: Element): Bearings {
-  const row = rowOf(node, content);
-  const own = named(row);
-  const before = message(row.previousElementSibling, "previousElementSibling");
   const { top } = node.getBoundingClientRect();
-  const nearby = [row, message(row.nextElementSibling, "nextElementSibling"), before].flatMap((other) =>
-    other ? [{ node: other, below: other.getBoundingClientRect().top - top }] : [],
-  );
-  return { row, id: own && readingId(own), before, path: pathTo(node, row), nearby };
+  const mark = (other: Element): Mark => {
+    const box = other.getBoundingClientRect();
+    return { node: other, below: box.top - top, height: box.height };
+  };
+  const row = rowOf(node, content);
+  const path = pathTo(node, row);
+  const around = [mark(row)];
+  for (const index of path) around.push(mark(around[around.length - 1].node.children[index]));
+  const own = named(row);
+  const after = message(row.nextElementSibling, "nextElementSibling");
+  const before = message(row.previousElementSibling, "previousElementSibling");
+  return { around, path, id: own && readingId(own), after: after && mark(after), before: before && mark(before) };
 }
 
-/** What stands where `node` stood, and how far below it that started. Null when nothing that was near it is left. */
-export function findAgain(node: Element, { row, id, before, path, nearby }: Bearings, content: Element): { node: Element; below: number } | null {
+/** What stands where the block stood, by what it was then. Null when nothing that was near it is left. */
+export function findAgain({ around, path, id, after, before }: Bearings, content: Element): Mark | null {
+  const [{ node: row }] = around;
   let again: Element | null = row;
   if (!row.isConnected) {
     const same = id === null ? null : rowById(content, id);
     if (same) again = rowOf(same, content);
-    else again = id === null && before?.isConnected ? message(before.nextElementSibling, "nextElementSibling") : null;
+    else again = id === null && before?.node.isConnected ? message(before.node.nextElementSibling, "nextElementSibling") : null;
   }
-  let block = again;
-  for (const index of path) block = block?.children[index] ?? null;
-  if (block && block.tagName === node.tagName) return { node: block, below: 0 };
-  return again ? { node: again, below: nearby[0].below } : (nearby.find((other) => other.node.isConnected) ?? null);
+  if (!again) return [after, before].find((other) => other?.node.isConnected) ?? null;
+  // As far down as the new row goes. A picture in it may not be there yet: with the whole row held in its place, by a top that
+  // was 3,000 px up and with less in it for now, everything below went off the screen.
+  let found: Mark = { ...around[0], node: again };
+  for (const [depth, index] of path.entries()) {
+    const was = around[depth + 1];
+    const child = found.node.children[index];
+    if (child?.tagName !== was.node.tagName) break;
+    found = { ...was, node: child };
+  }
+  return found;
 }
 
 /** Where a block is, in terms that outlive its element and the page it was on. */
@@ -226,7 +246,7 @@ export interface Address {
   readonly path: readonly number[];
 }
 
-export function addressOf(node: Element, { row }: Bearings): Address | null {
+export function addressOf(node: Element, { around: [{ node: row }] }: Bearings): Address | null {
   const own = node.closest(ROW);
   let after = 0;
   for (let at: Element | null = row; at; at = message(at.previousElementSibling, "previousElementSibling")) {

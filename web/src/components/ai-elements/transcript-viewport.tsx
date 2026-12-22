@@ -620,7 +620,8 @@ class ViewportEngine {
       else if (pushed >= 0.5) tally("scroll.fix");
       if (anchor.asked?.opens && !this.finger) {
         anchor.asked.opens = false;
-        anchor.goal -= hiddenByFold(anchor.node, at, height);
+        // Where it will be, not where it is: something above may have pushed it away in this very frame.
+        anchor.goal -= hiddenByFold(anchor.node, anchor.offset, height);
       }
     }
 
@@ -760,11 +761,12 @@ class ViewportEngine {
 
   /** The anchor again, after its element was thrown away. False when nothing that was near it is left. */
   private refind(content: HTMLElement, anchor: Anchor): boolean {
-    const found = findAgain(anchor.node, anchor.bearings, content);
+    const found = findAgain(anchor.bearings, content);
     if (!found) return false;
     draw(found.node, content);
     anchor.node = found.node;
-    anchor.height = found.node.getBoundingClientRect().height;
+    // Not what it is now: `settle` has to see that it got shorter.
+    anchor.height = found.height;
     anchor.offset += found.below;
     anchor.goal += found.below;
     anchor.bearings = takeBearings(found.node, content);

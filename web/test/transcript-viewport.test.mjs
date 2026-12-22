@@ -18,7 +18,10 @@ const code = await bundleDomFixture(`
  let viewport,change;
  function Probe(){viewport=useTranscriptViewport();return null}
  // A row is its id and the heights of its paragraphs. The live reply has no id yet.
- function Row({row}){return h('div',{'data-testid':'chat-message','data-entry-id':row.live?undefined:row.id},row.parts.map((height,i)=>h('p',{key:i,'data-b':row.id+'.'+i,'data-h':height})))}
+ // A paragraph given as [height] is a box with a picture in it; [] is the box before the picture has loaded.
+ function Row({row}){return h('div',{'data-testid':'chat-message','data-entry-id':row.live?undefined:row.id},row.parts.map((height,i)=>Array.isArray(height)
+  ?h('div',{key:i,'data-b':row.id+'.'+i},height.length?h('img',{'data-h':height[0]}):null)
+  :h('p',{key:i,'data-b':row.id+'.'+i,'data-h':height})))}
  function Chat({first}){const [state,set]=useState(first);change=set;
   return h(TranscriptViewportRoot,{streaming:state.streaming},h(TranscriptViewportContent,{scrollClassName:'chat-scroll'},
    state.rows.map(row=>[state.date===row.id?h('div',{key:'date','data-h':40}):null,h('div',{key:row.key??row.id},h(Row,{row}))]),
@@ -206,6 +209,16 @@ test('inside a long reply it is the paragraph that stays, whatever loads above i
   f.grow('e2.3', 280);
   await f.layout.frame();
   assert.equal(f.at('e2.10'), 200);
+});
+
+test('a long reply drawn afresh, shorter and without its pictures for now, does not leave an empty screen', async t => {
+  const f = await open(t, { rows: [...rows(0, 2), { id: 'e2', parts: [900, 900, [300]] }, ...rows(3, 8)] });
+  // The picture is what is being read, the messages below it fill the rest of the screen.
+  await f.layout.scrollTo(2240);
+  assert.equal(f.at('e2.2'), -40);
+  await f.change(state => ({ rows: state.rows.map(row => row.id === 'e2' ? { id: 'e2', key: 'saved', parts: [60, 60, []] } : row) }));
+  await f.layout.frame();
+  assert.equal(f.at('e3.0'), 240, 'its end is where they were reading');
 });
 
 test('a line more in the text being read and a line less above it, in one frame, move nothing', async t => {
@@ -488,7 +501,7 @@ test('the blank room under a sent message is not the bottom of the chat', async 
 });
 
 test('a tapped fold keeps its title under the thumb, and rises only as far as its content needs', async t => {
-  const tap = async (offset, opened) => {
+  const tap = async (offset, opened, above = 0) => {
     const f = await open(t);
     const work = f.w.document.createElement('div'), title = f.w.document.createElement('button'), body = f.w.document.createElement('div');
     work.dataset.testid = 'turn-work';
@@ -500,7 +513,7 @@ test('a tapped fold keeps its title under the thumb, and rises only as far as it
     f.block('e9.1').dataset.h = 600 - 40 - offset - 100;
     await f.layout.frame();
     assert.equal(f.layout.at(title), offset);
-    title.addEventListener('click', () => { body.dataset.h = opened });
+    title.addEventListener('click', () => { body.dataset.h = opened; f.grow('e1.0', above) });
     await f.act(async () => title.click());
     await f.layout.frame();
     const seen = [f.layout.at(title)];
@@ -512,6 +525,7 @@ test('a tapped fold keeps its title under the thumb, and rises only as far as it
   assert.equal(await tap(120, 140), 120, 'what opened fits: nothing moves');
   const low = await tap(440, 300);
   assert.ok(low >= 150 && low < 440, `what opened would be off the screen: ${low}`);
+  assert.equal(await tap(440, 300, 1100), low, 'a picture that loads above it in that very frame makes no difference');
 });
 
 // ---- Leaving and coming back -----------------------------------------------
