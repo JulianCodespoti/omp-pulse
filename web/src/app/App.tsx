@@ -976,6 +976,16 @@ export function App() {
     }
     openSwitcher();
   }, [inDirector, handleOpen, popToHome]);
+  // Stable: a new element here redraws the whole chat (memo) on every App
+  // render, such as each step of the drawer or the keyboard opening.
+  const mainTabBar = useMemo(() => (
+    <MainTabBar
+      activeTab={inDirector ? "director" : "chats"}
+      hidden={hideTabs}
+      onSelectChats={handleSelectChatsTab}
+      onSelectDirector={() => handleEnterDirector(directorSessionPath.current)}
+    />
+  ), [inDirector, hideTabs, handleSelectChatsTab, handleEnterDirector]);
 
   const handleSwitch = useCallback(
     (path: string, entryId?: string) => {
@@ -1261,14 +1271,6 @@ export function App() {
     directorSessionPath.current = openPath;
   }
 
-  const mainTabBar = (
-    <MainTabBar
-      activeTab={inDirector ? "director" : "chats"}
-      hidden={hideTabs}
-      onSelectChats={handleSelectChatsTab}
-      onSelectDirector={() => handleEnterDirector(directorSessionPath.current)}
-    />
-  );
 
   if (inChat) {
     return (

@@ -19,3 +19,17 @@ pub mod service;
 pub mod sessions;
 pub mod terminal;
 pub mod types;
+
+/// Run blocking work on the calling thread, handing its runtime worker's other
+/// tasks to another thread meanwhile: the daemon runs two workers, and every
+/// socket is served by one of them. A current-thread runtime (unit tests)
+/// cannot hand work off and just blocks.
+pub(crate) fn blocking_in_place<T>(work: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(work)
+        }
+        _ => work(),
+    }
+}

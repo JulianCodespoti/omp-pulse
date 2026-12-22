@@ -67,11 +67,14 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-OMP_REMOTE_PORT="$PORT" \
-OMP_REMOTE_HOST="127.0.0.1" \
-OMP_REMOTE_TOKEN="$TOKEN" \
-OMP_REMOTE_SESSIONS_ROOT="$CORPUS" \
-OMP_REMOTE_STATE_DIR="$TMP/state" \
+# The current names, which win over the old OMP_REMOTE_* ones: a chat hosted by
+# Pulse inherits OMP_PULSE_SESSIONS_ROOT, and the benchmark then ran on the
+# real sessions.
+OMP_PULSE_PORT="$PORT" \
+OMP_PULSE_HOST="127.0.0.1" \
+OMP_PULSE_TOKEN="$TOKEN" \
+OMP_PULSE_SESSIONS_ROOT="$CORPUS" \
+OMP_PULSE_STATE_DIR="$TMP/state" \
 OMP_PULSE_PLUGINS_DIR="$TMP/plugins" \
 OMP_PULSE_SKIP_SKILL_REFRESH=1 \
 RUST_LOG="${RUST_LOG:-warn}" \

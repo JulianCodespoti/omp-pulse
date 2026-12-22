@@ -14,17 +14,17 @@ pub(crate) mod ask_form;
 mod listing;
 mod page;
 mod refile;
+pub(crate) mod resume;
 mod tail;
 mod tree;
 mod turns;
 
-use listing::*;
 use page::*;
 use tail::*;
 
 pub use listing::{
     DIRECTOR_SESSION_DIR, director_session_dir, is_director_session, latest_director_session,
-    line_count, list_sessions,
+    list_sessions,
 };
 pub(crate) use page::{RecentLines, pending_tool_approval};
 pub use page::{read_backward, read_forward, read_tool_result_output};

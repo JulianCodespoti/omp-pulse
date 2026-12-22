@@ -5,7 +5,7 @@ use super::*;
 use memo::FileMemo;
 
 use crate::sessions::jsonl;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path as FsPath;
 use std::sync::Mutex;
 #[cfg(test)]
@@ -180,6 +180,48 @@ pub(super) fn usage_at(
     budget: &mut u64,
 ) -> Option<jsonl::usage::UsageTally> {
     usage_at_with_cache(path, stamp?, &USAGE_CACHE, budget)
+}
+
+/// What a history page or the first screen may fold while the phone waits:
+/// enough for the appends since the last read. A page used to spend a whole
+/// `USAGE_FOLD_BUDGET` first, 130 ms per page of a long chat with its file
+/// cached and most of a second without.
+pub(super) const PAGE_FOLD_BUDGET: u64 = 512 * 1024;
+
+/// Finish folding `path` off the request, once at a time per file. Until then
+/// pages say `sessionModelPending`, and the phone asks again.
+pub(super) fn fold_usage_in_background(path: &str) {
+    static FOLDING: std::sync::LazyLock<Mutex<HashSet<String>>> =
+        std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
+    /// Released however the fold ends, a panic or a thread that never started
+    /// included.
+    struct Claim(String);
+    impl Drop for Claim {
+        fn drop(&mut self) {
+            let mut folding = FOLDING.lock().unwrap_or_else(|p| p.into_inner());
+            folding.remove(&self.0);
+        }
+    }
+    let mut folding = FOLDING.lock().unwrap_or_else(|p| p.into_inner());
+    if !folding.insert(path.to_owned()) {
+        return;
+    }
+    drop(folding);
+    let claim = Claim(path.to_owned());
+    // A plain thread: the runtime waits for its blocking tasks at shutdown.
+    let _ = std::thread::Builder::new()
+        .name("usage-fold".into())
+        .spawn(move || {
+            loop {
+                let mut budget = USAGE_FOLD_BUDGET;
+                // An untouched budget: unreadable, so there is nothing to finish.
+                if usage_at(&claim.0, stamp(&claim.0), &mut budget).is_some()
+                    || budget == USAGE_FOLD_BUDGET
+                {
+                    break;
+                }
+            }
+        });
 }
 
 /// The complete tally for `path` at `stamp`, or None while it is unreadable

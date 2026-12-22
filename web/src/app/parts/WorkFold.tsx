@@ -27,7 +27,7 @@ import {
   WrenchIcon,
   type LucideIcon,
 } from "lucide-react";
-import { memo, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 
 import { MessageResponse } from "@/components/ai-elements/message";
 import { Spinner } from "@/components/ui/spinner";
@@ -321,7 +321,7 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
 }: {
   step: WorkToolStep;
   open: boolean;
-  onToggle: () => void;
+  onToggle: (stepKey: string) => void;
   live: boolean;
   isNow?: boolean;
   sessionPath?: string | null;
@@ -406,7 +406,7 @@ export const WorkToolStepRow = memo(function WorkToolStepRow({
     >
       <button
         type="button"
-        onClick={onToggle}
+        onClick={() => onToggle(step.key)}
         aria-expanded={open}
         data-testid="tool-row"
         data-state={interrupted ? "interrupted" : state}
@@ -598,7 +598,7 @@ const WorkThoughtStepRow = memo(function WorkThoughtStepRow({
 }: {
   step: WorkThoughtStep;
   open: boolean;
-  onToggle: () => void;
+  onToggle: (stepKey: string) => void;
   live: boolean;
   isNow: boolean;
   isLatestLive?: boolean;
@@ -645,7 +645,7 @@ const WorkThoughtStepRow = memo(function WorkThoughtStepRow({
         type="button"
         disabled={step.thought.redacted}
         aria-expanded={step.thought.redacted ? undefined : open}
-        onClick={onToggle}
+        onClick={() => onToggle(step.key)}
         data-testid="thought-toggle"
         className="relative flex w-full min-w-0 rounded-lg py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
@@ -733,6 +733,10 @@ export const WorkFold = memo(function WorkFold({
 }: WorkFoldProps) {
   const { foldWork, thinking } = useAppearance();
   const [, redraw] = useReducer((n: number) => n + 1, 0);
+
+  // Stable, or every settled row would redraw on each streamed token.
+  const toggleStepRef = useRef<(stepKey: string) => void>(() => undefined);
+  const onToggleStep = useCallback((stepKey: string) => toggleStepRef.current(stepKey), []);
 
   const key = stretchKeyOf(messages, explicitKey);
   const uiState = readStretchState(sessionPath ? JSON.stringify([sessionPath, key]) : key, live);
@@ -864,6 +868,7 @@ export const WorkFold = memo(function WorkFold({
     }
     redraw();
   };
+  toggleStepRef.current = toggleStep;
 
   const callIsLive = (messageId: string) => toolsLive && (!liveMessageId || messageId === liveMessageId);
 
@@ -876,7 +881,7 @@ export const WorkFold = memo(function WorkFold({
           key={step.key}
           step={step}
           open={open}
-          onToggle={() => toggleStep(step.key)}
+          onToggle={onToggleStep}
           live={live}
           isNow={isNow}
           isLatestLive={step.key === latestLiveThoughtKey}
@@ -900,7 +905,7 @@ export const WorkFold = memo(function WorkFold({
         key={step.key}
         step={step}
         open={open}
-        onToggle={() => toggleStep(step.key)}
+        onToggle={onToggleStep}
         live={callIsLive(step.messageId)}
         isNow={isNow}
         sessionPath={sessionPath}

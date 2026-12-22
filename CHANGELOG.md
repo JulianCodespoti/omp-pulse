@@ -25,8 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Director shows running and waiting chats instead of describing a page of recent results as watched chats.
 - Switching chats can reuse one recent worker when memory permits. Pulse shares concurrent model and Director lookups and defers building large WebSocket snapshots for receivers using deltas.
 
+- Long chats open and page faster: a page no longer waits for up to 16 MB of unrelated reading. The Timeline of a very large chat uses a fraction of the memory and, once open, keeps up with new messages without reading the chat again.
+- Pictures near the end of a long chat load without searching it from the start.
+
 ### Fixed
 
+- Rewinding or forking a very large chat could use several gigabytes of memory and take the whole service down. It now needs a few megabytes.
+- iPhone notifications: Apple refused every one because of the contact address Pulse sent. A refused push also logs the service's reason.
+- A moment without connection no longer ends the wait for a chat to open on the laptop.
+- A slow, older answer no longer replaces newer models, settings or provider details, or brings back data you just cleared.
+- On Android, going back to a chat no longer flashes "Bringing over your saved work…".
 - On omp 19.8.3 and later, reopening a chat in plan mode showed it as off, and reopening it again really ended it.
 - Output a background job was asked to report appears in the chat again.
 - Text widgets from desktop extensions reach the phone on omp 19.

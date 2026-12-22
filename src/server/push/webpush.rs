@@ -18,9 +18,10 @@ use p256::elliptic_curve::rand_core::{OsRng, RngCore};
 use serde_json::{Value, json};
 use sha2::Sha256;
 
-/// VAPID `sub` claim. Kept byte-identical to the old client so push services
-/// see the same contact they did before.
-const VAPID_SUB: &str = "mailto:omp@localhost";
+/// VAPID `sub` claim: who a push service may contact about this sender. Apple
+/// refuses one it cannot resolve (`mailto:…@localhost` got 403 BadJwtToken,
+/// so an iPhone never received anything).
+const VAPID_SUB: &str = env!("CARGO_PKG_REPOSITORY");
 /// VAPID JWT lifetime: 12 hours (web-push's default).
 const VAPID_EXPIRY_SECS: u64 = 12 * 60 * 60;
 /// RFC 8188 record size. Push is always a single record; rs must exceed
@@ -571,7 +572,8 @@ mod tests {
 
         let payload: Value = serde_json::from_slice(&b64url_decode(segments[1])).unwrap();
         assert_eq!(payload["aud"], "https://fcm.example.com");
-        assert_eq!(payload["sub"], "mailto:omp@localhost");
+        // Apple answers 403 BadJwtToken to a contact on `localhost`.
+        assert!(payload["sub"].as_str().unwrap().starts_with("https://"));
         let exp = payload["exp"].as_u64().unwrap();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
