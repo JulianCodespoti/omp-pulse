@@ -873,10 +873,14 @@ What a page does to the position is nobody's business but `settle`'s.
 - **What is in view is not folded away.** A turn of more than six narrated steps
   keeps its newest three and puts the others behind one line (`step-folds.ts`). A
   step stays as it was drawn until the agent goes on, and for a reader further up
-  even then. An older page only folds steps that were never on the page. The
+  or with a finger on the screen even then. An older page only folds steps that were
+  never on the page. The
   viewport cannot make up for rows that are gone: planned afresh for every page,
   the line took a screen of steps from under the reader each time one landed. Which
   steps were in view is saved with the reading place.
+- **A tap is for what the finger came down on** (`redirectTap`). The browser clicks
+  what is there when the finger lifts, and a step that opened by itself in between had
+  put another one under it. It can as well be another button.
 
 With recording on ([telemetry.md](telemetry.md)), a `scroll.seen` row says that the
 text being read was painted somewhere other than where the reader had scrolled it to
