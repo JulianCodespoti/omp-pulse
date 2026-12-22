@@ -913,7 +913,8 @@ What a page does to the position is nobody's business but `settle`'s.
 
 - **Nothing moves under a finger.** Not the follow, not the keyboard, not a jump
   the app was asked for a moment earlier. What arrived meanwhile is caught up with
-  when the finger lifts.
+  when the last finger that came down on the transcript lifts. One on the composer
+  holds nothing.
 - **Following** ends with an upward scroll, wheel, drag or key, a mouse
   selection, a tapped fold, a jump or a send. It returns when the reader's own
   scroll ends within 24 px of the end, or through `follow()`. The separate 70 px
@@ -936,6 +937,8 @@ What a page does to the position is nobody's business but `settle`'s.
   It is fulfilled when the row is on the page and there is enough above it, and
   dropped as soon as the reader moves. A row found at the very top of the page waits
   behind the opening curtain for the older one that brings it down to where it was.
+  That is measured with every layout until the chat is shown: the computer's page
+  replaces the saved copy meanwhile, and rows that were only guessed at get their height.
 - **`content-visibility`.** A row that was never drawn has a guessed height, and
   asking where something inside it is lays it out. The anchor is therefore always
   a drawn row, and a row the view is about to jump to is drawn before the jump.
@@ -953,9 +956,12 @@ What a page does to the position is nobody's business but `settle`'s.
   viewport cannot make up for rows that are gone: planned afresh for every page,
   the line took a screen of steps from under the reader each time one landed. Which
   steps were in view is saved with the reading place.
-- **A tap is for what the finger came down on** (`redirectTap`). The browser clicks
-  what is there when the finger lifts, and a step that opened by itself in between had
-  put another one under it. It can as well be another button.
+- **A tap is for what the finger came down on** (`redirectTap`, `web/src/lib/press.ts`).
+  The browser clicks what is there when the finger lifts, and a step that opened by itself
+  in between had put another one under it. As long as nothing has moved, the click stays
+  the browser's: a finger that comes down up to 9 px beside a button gets the button, and
+  what is exactly under it is only the text beside that. The sheet with the agent's
+  questions uses the same `Press` to refuse an answer whose tap began anywhere else.
 
 With recording on ([telemetry.md](telemetry.md)), a `scroll.seen` row says that the
 text being read was painted somewhere other than where the reader had scrolled it to

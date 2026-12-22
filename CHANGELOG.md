@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tapping the notification of the chat you have open shows its newest message. It could take you to a place you had read earlier.
 - A picture you have seen before takes its own height straight away. It held a placeholder and slid open every time you came back to a chat, which moved the text under it.
 - A tap goes to what your finger came down on. If a step above it opened in that moment, the tap went to whatever had slid under your finger.
+- An answer to a permission request or a question counts only when your finger came down on that button of that question. With a thumb resting on the message box while the sheet came up, lifting it could tap **Allow** for a request you had not seen.
 - Leaving a chat part-way up and coming back shows the same line in the same place. Scrolling on before the chat has finished loading no longer takes you back.
 - Taking a queued message back with Edit or Remove no longer looks like the end of the turn. **Stop** went, the reply froze until it was finished, and a question the agent was asking closed on the phone.
 - Replies appear once and in order, whatever the connection does. On a weak one they could show twice, out of order, or go missing until you reopened the chat.
@@ -70,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On Linux, setup says when Pulse will stop as you log out, and how to keep it running. A Homebrew install still starts after `brew upgrade`.
 - `omp-pulse setup --bind 0.0.0.0` prints your computer's address on the network. It used to draw a QR code for `0.0.0.0`, which no phone can open. Setup also remembers the address and port you give it.
 - A browser that you pair again is offered notifications. It got none, and nothing said so.
+- **Unpair this phone** also clears what still named that computer's chats, folders and files: pinned, read and watched chats, the last folders you browsed and the pictures you had seen.
 - A pairing link for a Pulse served on another HTTPS port, such as `:8443`, keeps the port. It used to open whatever was on the default one.
 - Setup and `omp-pulse pair` no longer draw a QR code for an address only the computer itself can open. They say what is missing instead.
 - **/usage** says "No plan limits reported" when you use an API key. It showed the token counts a second time as provider limits it could not read.
