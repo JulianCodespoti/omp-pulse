@@ -19,7 +19,7 @@ const bundle = await rolldown({
     resolveId: (id) => id === "history-fixture" ? "\0history-fixture" : null,
     load: (id) => id === "\0history-fixture" ? `
       export { OmpSessionController } from ${JSON.stringify(resolve(root, "web/src/runtime/omp-session-controller.ts"))};
-      export { createOmpStore } from ${JSON.stringify(resolve(root, "web/src/runtime/omp-store.ts"))};
+      export { createOmpStore, selectIsStale } from ${JSON.stringify(resolve(root, "web/src/runtime/omp-store.ts"))};
       export { pageOfTail, peekHotTail, tailOf } from ${JSON.stringify(resolve(root, "web/src/runtime/offline-cache.ts"))};
       export { clearTimelineMarkers, timelineMarkers } from ${JSON.stringify(resolve(root, "web/src/domain/timeline.ts"))};
       export { getOfflineQueueNamespace } from ${JSON.stringify(resolve(root, "web/src/runtime/offline-queue.ts"))};
@@ -31,7 +31,7 @@ const bundle = await rolldown({
 });
 await bundle.write({ file: resolve(directory, "controller.mjs"), format: "esm", codeSplitting: false });
 await bundle.close();
-const { OmpSessionController, clearTimelineMarkers, createOmpStore, getOfflineQueueNamespace, pageOfTail, peekHotTail, tailOf, timelineMarkers } = await import(pathToFileURL(resolve(directory, "controller.mjs")).href);
+const { OmpSessionController, clearTimelineMarkers, createOmpStore, getOfflineQueueNamespace, pageOfTail, peekHotTail, selectIsStale, tailOf, timelineMarkers } = await import(pathToFileURL(resolve(directory, "controller.mjs")).href);
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 const path = "/tmp/synthetic.jsonl";
 const entry = (n) => ({ type: "message", id: `u${n}`, parentId: n ? `u${n - 1}` : null, message: { role: "user", content: [{ type: "text", text: `u${n}` }] } });
@@ -534,6 +534,9 @@ for (const [what, messages, shown] of [["with rows shows them, and that they are
     assert.deepEqual(ids(store), shown);
     assert.equal(store.getState().staleHistory?.savedAt, shown.length > 0 ? 7 : undefined);
     assert.equal(store.getState().error === null, shown.length > 0, "a chat that shows nothing gives a reason");
+    assert.equal(selectIsStale(store.getState()), true, "and nothing is known of where it ends");
+    controller.takeTail({ entries: [], nextBefore: null, endOffset: 0 });
+    assert.equal(selectIsStale(store.getState()), false);
   });
 
 const sent = (id, text) => ({ id: `local:${id}`, role: "user", text, parts: [{ kind: "text", text }], createdAt: new Date(1_000) });

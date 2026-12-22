@@ -2070,7 +2070,7 @@ export class OmpSessionController {
     if (cached.contextBoundary !== undefined) state.setContextBoundary(cached.contextBoundary);
     state.apply({ type: "page", page });
     this.addMarkers(cached.place?.markers ?? []);
-    state.setOpening(false, true);
+    state.setOpening(false);
     track("open.copy", { ms: Math.round(performance.now() - opening.startedAt), held: cached.messages.length, savedMs: Date.now() - cached.savedAt });
     opening.painted = true;
   }
@@ -3691,6 +3691,7 @@ export class OmpSessionController {
     const { leaf } = this.transcript;
     const drawn = entriesToTranscript(entries);
     this.store.getState().apply({ type: "page", page: pageOf(entries, drawn, range), alone, clockShift: this.clockShift, ...this.waitingSends() });
+    if (!range.isNews) this.store.getState().setAwaitsComputer(false);
     const held = this.transcript;
     const known = entries.findLast((entry) => entry.id)?.id;
     const joined = alone || (known === undefined ? held.to >= range.to : held.lines.some((line) => line.id === known));

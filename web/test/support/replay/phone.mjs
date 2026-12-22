@@ -169,7 +169,7 @@ export class Phone {
     const { waiting, asked, live: replying } = state.transcript;
     const { messages, pending } = app.projectPendingIntents(state.messages, outbox, state.sessionPath, scope, this.controller, {
       queued: state.queuedMessages, queueHeardAt: state.queueHeardAt, clockShift: this.controller.getClockShift(), writtenAt: app.writtenAt(state.transcript), waiting, left: state.transcript.left,
-      isStale: state.isSavedCopy || state.transcript.adrift || state.transcript.behind,
+      isStale: app.selectIsStale(state),
       busy: asked || replying !== null || state.evictedBottom > 0, isIdle: app.selectSessionTurn(state, state.sessionPath) === "idle",
       hasEarlier: state.historyCursor !== null, hasLater: state.evictedBottom > 0, neverArrived: state.neverArrived,
       movedOn: this.#omp.original !== null && this.path === this.#origin,
@@ -343,7 +343,7 @@ export class Phone {
     const state = this.store.getState(), connected = state.connection === "open";
     if (connected && !this.#connected) this.#earlierFailed = this.#laterFailed = false;
     this.#connected = connected;
-    const historyCursor = state.isSavedCopy ? null : state.historyCursor;
+    const historyCursor = state.awaitsComputer && !state.staleHistory ? null : state.historyCursor;
     if (state.messages.length === 0 && historyCursor === null) return;
     const layout = this.#layout(), top = this.#scroll(layout), { total } = layout;
     const full = total > SCREEN + FILL_PX, bare = state.transcript.saved.length === 0;

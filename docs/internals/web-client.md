@@ -216,7 +216,7 @@ file yet, then the reply being written, then the messages omp has not taken.
 - **The window sheds whole pages and never what is on the screen.** Scrolling back reads
   them again.
 - **A saved copy is shown as it is.** The chat opens on the rows this phone kept
-  (`isSavedCopy`), and nothing further back is asked for until the computer has answered.
+  (`awaitsComputer`), and nothing further back is asked for until the computer has answered.
   `OpenReveal` would otherwise keep a copy shorter than the screen hidden while older pages
   fill it. A copy from a release that did not note where its rows stand in the file ends at
   offset 0: it is shown, never saved again, and the first page read takes its place. A copy
