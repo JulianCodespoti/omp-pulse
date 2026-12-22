@@ -407,9 +407,11 @@ class ViewportEngine {
 
   readonly readingPlace = (): ReadingPlace | null => {
     const el = this.scrollRef.current;
-    const { anchor, content } = this;
-    if (!el || !content || !anchor?.node.isConnected || this.following || this.distanceFromBottom() <= 2) return null;
-    const address = addressOf(anchor.node, anchor.bearings);
+    const { content } = this;
+    if (!el || !content || this.following || this.distanceFromBottom() <= 2) return null;
+    // A reply that is saved the moment they leave has just been drawn afresh, and the place in it was lost with the old one.
+    const anchor = this.anchored(content);
+    const address = anchor && addressOf(anchor.node, anchor.bearings);
     const block = address && blockAtAddress(content, address);
     if (!block) return null;
     // Where the reader saw it last, and what their finger did since.

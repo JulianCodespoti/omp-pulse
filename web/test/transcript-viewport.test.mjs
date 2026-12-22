@@ -643,6 +643,17 @@ test('a tap is for what the finger came down on, whatever has slid under it sinc
 
 // ---- Leaving and coming back -----------------------------------------------
 
+test('a reply drawn afresh the moment the chat is left does not take the place with it', async t => {
+  const f = await open(t);
+  await f.layout.scrollTo(790);
+  await f.layout.frame();
+  const place = f.viewport().readingPlace();
+  assert.ok(place);
+  const message = f.w.document.querySelector(`[data-entry-id="${place.entryId}"]`);
+  message.replaceWith(message.cloneNode(true));
+  assert.deepEqual(f.viewport().readingPlace(), place);
+});
+
 test('a place outlives its rows: other heights, other elements, another page above', async t => {
   const f = await open(t);
   assert.equal(f.viewport().readingPlace(), null, 'a reader at the end comes back to the end');
