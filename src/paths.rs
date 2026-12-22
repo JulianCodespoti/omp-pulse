@@ -677,7 +677,9 @@ pub(crate) mod testenv {
     }
 
     /// External-tool fixtures hold the mutation lock so concurrent configuration
-    /// tests cannot hide git or mkfifo with a temporary PATH override.
+    /// tests cannot hide git or mkfifo with a temporary PATH override. One that
+    /// cannot hold it gives its program `env!("PATH")`. Running the test binary
+    /// with `PATH=/nonexistent` shows every test that does neither.
     pub(crate) fn with_tool_path() -> EnvGuard {
         set_env_owned(&[("PATH", Some(env!("PATH").to_owned()))])
     }
@@ -1268,6 +1270,14 @@ mod tests {
             {
                 use std::os::unix::fs::PermissionsExt;
                 std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+                // A test that starts a program at this moment passes on the
+                // write handle for an instant, and nobody can run the stub.
+                while std::process::Command::new(path)
+                    .output()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::ExecutableFileBusy)
+                {
+                    std::thread::yield_now();
+                }
             }
         };
         stub(&home.join(".bun/bin/omp"), "17.2.15");
