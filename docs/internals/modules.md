@@ -56,7 +56,7 @@ Last verified: 2026-12-23
 | `omp/child/retarget.rs` | 390 | Re-keying a live child to another file: retargeting an idle child at the cap or following omp's fork, with an explicit stop before a busy fork. |
 | `omp/child/rpc.rs` | 719 | Sending RPC requests to a child: request ids, framing, timeouts, and waiting for the correlated response. |
 | `omp/child/settle.rs` | 216 | Finding out what became of a call omp never answered. |
-| `omp/child/spawn.rs` | 1205 | Spawning and opening children: the boot handshake, registration, the command line and settings overlay, and the monitor task's start. |
+| `omp/child/spawn.rs` | 1208 | Spawning and opening children: the boot handshake, registration, the command line and settings overlay, and the monitor task's start. |
 | `omp/child/teardown.rs` | 446 | Teardown helpers: killing and gracefully terminating children, submitting signals, and recording how a child exited. |
 | `omp/desktop.rs` | 1494 | Desktop link: every interactive omp on this machine dials the daemon and streams its OWN agent events here. |
 | `omp/desktop/agents.rs` | 538 | A linked desktop omp's subagents, as a phone lists, reads and talks to them. |
@@ -68,7 +68,7 @@ Last verified: 2026-12-23
 | `omp/form_dialog.rs` | 99 | Translate omp's native HTML dialogs to the phone's existing question sheet and map checked answers back to values keyed by form control name. |
 | `omp/ui_dialog.rs` | 962 | Store blocking omp dialogs and validate phone answers before either an RPC child or a desktop link sees them. |
 | `omp/ui_feedback.rs` | 330 | Nonblocking extension feedback, independent of pending dialogs and turn state. |
-| `paths.rs` | 1379 | Platform-aware paths. |
+| `paths.rs` | 1389 | Platform-aware paths. |
 | `plugins.rs` | 31 | Plugins: user-supplied folders (a manifest and one client script) that the daemon discovers, hashes, approves and serves, and whose declared host commands ("sources" read on demand, "actions" run on a |
 | `plugins/actions.rs` | 391 | Plugin actions: runs a host command a plugin declared in `[[actions]]` when the owner taps something it drew, with at most one validated argument. |
 | `plugins/manifest.rs` | 1503 | Plugin manifest: parses and validates `pulse-plugin.toml` and the client script next to it, and computes the content hash a plugin is approved by. |
@@ -81,7 +81,7 @@ Last verified: 2026-12-23
 | `server/assets.rs` | 495 | Embedded web app assets. |
 | `server/delta.rs` | 1415 | Prefix-delta encoding for the assistant message stream. |
 | `server/device_auth.rs` | 699 | Independent device credentials and one-time enrollment codes. |
-| `server/git_changes.rs` | 1479 | Git working-tree changes of a session's cwd against HEAD, for the phone's Workspace → Changes panel. |
+| `server/git_changes.rs` | 1489 | Git working-tree changes of a session's cwd against HEAD, for the phone's Workspace → Changes panel. |
 | `server/http.rs` | 837 | Axum HTTP router: REST API (wire-identical to omp-remote/server.ts), static UI serving, and the /ws endpoint. |
 | `server/http/auth.rs` | 628 | Bearer-token authentication and per-route roles, plus the device pairing, listing and revocation endpoints. |
 | `server/http/bootstrap.rs` | 610 | Single-request client bootstrap, conditional ETag responses, background admin cache warmup, external config watching and WebSocket cache-invalidation pushes over the `__sessions__` channel. |
@@ -166,7 +166,7 @@ Last verified: 2026-12-23
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1477 | Shared types for the omp-pulse daemon. |
 
-Totals: 157 module files, 93072 lines (test-only files excluded).
+Totals: 157 module files, 93095 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive
