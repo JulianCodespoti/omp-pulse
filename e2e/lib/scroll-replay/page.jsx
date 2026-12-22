@@ -438,8 +438,8 @@ for (const name of ["scrollTo", "scroll", "scrollBy", "scrollIntoView"]) {
 }
 
 // First in the frame, before any listener of the app's: what the finger (or its momentum) did.
-window.addEventListener("scroll", (event) => {
-  if (event.target !== watched || !watched) return;
+function byReader() {
+  if (!watched) return;
   const top = nativeTop(watched);
   // A scroller that grew taller, or was turned, was first clamped to its new end: that is not the finger. The end it was
   // clamped to is that of the last frame or the one now, whatever else has changed since.
@@ -448,12 +448,16 @@ window.addEventListener("scroll", (event) => {
   since.clamped += clamped;
   since.reader += top - known - clamped;
   known = top;
-}, { capture: true, passive: true });
+}
+window.addEventListener("scroll", (event) => { if (event.target === watched) byReader(); }, { capture: true, passive: true });
 /** The scroller's size in the last painted frame, and that of what it scrolls. */
 const seen = { width: 0, height: 0, area: 0 };
 /** Half the width of what a finger covers. */
 const FINGER_PX = 16;
 window.addEventListener("touchstart", (event) => {
+  // A finger that lands on a coasting page: how far it had come by then is known before the scroll event says so, and the
+  // viewport writes a position right away.
+  byReader();
   // One on the composer or a button holds no text.
   if (!watched?.contains(event.target)) return note("the finger lands beside the transcript");
   const onText = (touches) => [...touches].filter(({ target }) => watched?.contains(target));

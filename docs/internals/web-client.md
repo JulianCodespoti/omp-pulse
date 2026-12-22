@@ -987,6 +987,11 @@ Known cases, all of which leave the line being read in its place unless it says 
   and drawn behind the opening curtain first: about a second, up to 2.5 s for one
   30,000 px up. Drawing them once, at the end, would take most of that away.
 
+- **A reply that starts in the third of a second after tapping Down**, in a chat with more
+  rows than are held. Its first rows can be outside the held window when the view arrives,
+  and `reachLatest` calls that a failure: it says "Couldn't reach the latest messages" and
+  does not follow the reply. A second tap does. Once in 800 schedules, seed 16493.
+
 The rules a reader would state, and what each one tolerates, are written down in
 `e2e/lib/scroll-replay/invariants.mjs`. `e2e/browser/verify-reading-position.mjs`
 replays generated chats against them in Chromium, with real touches, pictures that
