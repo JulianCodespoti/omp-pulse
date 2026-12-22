@@ -319,9 +319,9 @@ mod tests {
 
     #[test]
     fn read_user_turns_both_entry_shapes_oldest_first() {
-        // A `message`/user entry and a `collab-prompt` custom entry (what a
-        // DESKTOP-driven session writes for a prompt) both count as user
-        // turns; assistant messages do not. Multi-block text joins with NO
+        // A `message`/user entry, a `collab-prompt` custom entry (what a
+        // DESKTOP-driven session writes for a prompt) and a `live-delegation`
+        // one (a request spoken in a voice call) all count as user turns; assistant messages do not. Multi-block text joins with NO
         // separator (the phone's concatText convention), so "third"+" part"
         // reads "third part" — not "third part" from a space-join.
         let path = scratch(
@@ -329,10 +329,11 @@ mod tests {
             "{\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"first\"}]}}\n\
              {\"type\":\"message\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"skip me\"}]}}\n\
              {\"type\":\"custom_message\",\"customType\":\"collab-prompt\",\"content\":[{\"type\":\"text\",\"text\":\"second\"}]}\n\
+             {\"type\":\"custom_message\",\"customType\":\"live-delegation\",\"content\":\"spoken\"}\n\
              {\"type\":\"message\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"third\"},{\"type\":\"text\",\"text\":\" part\"}]}}\n",
         );
         let ut = read_user_turns(&path, 25);
-        assert_eq!(ut.turns, vec!["first", "second", "third part"]);
+        assert_eq!(ut.turns, vec!["first", "second", "spoken", "third part"]);
         assert!(!ut.more);
         let _ = std::fs::remove_file(&path);
     }

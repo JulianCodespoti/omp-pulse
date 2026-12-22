@@ -136,6 +136,7 @@ pub(super) fn stand_in_child_process(mut proc: TokioChild) -> Arc<Child> {
         btw_since: AtomicU64::new(0),
         loop_since: AtomicU64::new(0),
         loop_held_since: AtomicU64::new(0),
+        call: Mutex::default(),
         active_prompt: Mutex::new(PromptLifecycle::Idle),
         last_active: AtomicU64::new(1),
         spawned_at: AtomicU64::new(1),

@@ -306,7 +306,8 @@ fn tracks_maintenance(id: &str, command: &str) -> bool {
 }
 
 /// Boot is used only before registration. Operator is restricted to the
-/// pre-existing explicit/forced graceful abort; it cannot reopen admission.
+/// explicit/forced graceful abort and to hanging up a voice call; it cannot
+/// reopen admission.
 #[derive(Clone, Copy)]
 pub(super) enum RpcAccess<'a> {
     Boot,

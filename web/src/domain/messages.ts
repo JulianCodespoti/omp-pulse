@@ -74,6 +74,8 @@ export interface UiMessage {
   sourceEntryId?: string;
   /** Deliberately displayed extension content, not model reasoning or tool activity. */
   customType?: string;
+  /** The user's request as the voice model passed it on: close to what was said, not word for word. */
+  spoken?: true;
   /** Structured `details` an omp extension passed to `pi.sendMessage`; handed to a claiming transcript plugin. */
   customDetails?: unknown;
   /** Client-only composition of the admitted prompt; not a delivery or storage receipt. */
@@ -1061,14 +1063,17 @@ function customEntryMessage(entry: OmpEntry, message: OmpMessage | undefined): U
       : content);
   if (parts.length === 0) return null;
   const timestamp = dateFromValue(source.timestamp);
+  // A request made in a voice call is the user's turn, like a typed one.
+  const spoken = source.customType === "live-delegation";
   return {
     // Unanchored live rows are transient: controllers request authoritative
     // history rather than merging them by text or an approximate timestamp.
     // Equal content is not proof that two deliberate messages are the same.
     id: message?.id ?? entry.id ?? `live:custom:${JSON.stringify([source.customType, timestamp?.getTime()])}`,
-    role: "assistant",
-    customType: typeof source.customType === "string" ? source.customType : undefined,
-    ...(source.details !== undefined ? { customDetails: source.details } : {}),
+    role: spoken ? "user" : "assistant",
+    customType: !spoken && typeof source.customType === "string" ? source.customType : undefined,
+    ...(spoken ? { spoken } : {}),
+    ...(!spoken && source.details !== undefined ? { customDetails: source.details } : {}),
     text: textFromParts(parts),
     parts,
     createdAt: timestamp,

@@ -433,6 +433,25 @@ async function installSpeech(ui) {
     window.Capacitor = { isNativePlatform: () => true, Plugins: { OmpSpeech: speech } };
   });
 }
+const callStubs = [
+  { method: "POST", path: "/api/call/start", body: { ok: true, callId: "call", sdpAnswer: "answer" } },
+  { method: "POST", path: "/api/call/renew", body: { ok: true, active: true, phase: "listening" } },
+  { method: "POST", path: "/api/call/end", body: { ok: true } },
+];
+/** A connected call without a voice service on the other end. */
+async function startCall(ui) {
+  await ui.page.evaluate(() => {
+    window.RTCPeerConnection = class extends EventTarget {
+      iceGatheringState = "complete"; connectionState = "new"; localDescription = { type: "offer", sdp: "offer" };
+      addTrack() {} createDataChannel() {} close() {}
+      async createOffer() { return this.localDescription; }
+      async setLocalDescription() {}
+      async setRemoteDescription() { setTimeout(() => { this.connectionState = "connected"; this.onconnectionstatechange?.(); }); }
+    };
+  });
+  await ui.click("[data-testid='composer-call-btn']");
+  await ui.el("[data-testid='call-timer']");
+}
 async function speak(ui, words) {
   await installSpeech(ui);
   await ui.click("[data-testid='voice-button']");
@@ -1995,6 +2014,30 @@ export const RECIPES = [
     setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [{ method: "POST", path: "/api/prompt", hang: true }, { method: "GET", path: "/api/receipts*", hang: true }] }),
     run: async (ui) => { await focusComposer(ui); await ui.page.keyboard.type("Ship it."); await ui.click("[data-testid='composer-send-btn']"); await ui.text("Ship it."); }
   },
+  ...[["listening", "Listening"], ["working", "Working"], ["muted", "Muted"], ["elsewhere", "Seen from another chat"]].map(([state, title]) => ({
+    id: `call-${state}`, group: "Voice call", title: `Voice call: ${title}`,
+    setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: callStubs }),
+    // The clock runs, and the orb follows the (fake) microphone.
+    mask: ["[data-testid='call-timer']", "[data-testid='call-orb']"],
+    run: async (ui) => {
+      await ui.chat(); await ui.socket("chat");
+      await startCall(ui);
+      if (state === "working") {
+        await ui.frames("chat", [
+          ev({ type: "live_phase", phase: "working" }),
+          ev({ type: "live_transcript", role: "user", turn: 1, text: "Why does the sign-in test fail, and is it the redirect we changed last week?", final: true }),
+        ]);
+        await ui.text("Why does the sign-in test fail");
+      }
+      if (state === "muted") { await ui.click("[data-testid='call-mute']"); await ui.text("Muted"); }
+      if (state === "elsewhere") {
+        await openDrawer(ui);
+        await ui.page.evaluate((title) => [...document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']")]
+          .find((row) => row.textContent.includes(title)).click(), "Rewrite the onboarding guide");
+        await ui.el("[data-testid='call-return-bar']");
+      }
+    }
+  })),
   {
     id: "composer-voice-live", group: "Composer", title: "Live Android dictation",
     setup: (env) => ({ hash: env.chatHash("tsconfig") }),

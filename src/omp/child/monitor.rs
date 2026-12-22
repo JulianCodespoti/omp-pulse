@@ -609,6 +609,9 @@ fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Child>, v: &Va
                 );
                 touch_locked(child);
             }
+            if t.starts_with("live_") {
+                lock_poisoned(&child.call).observe(t, v, now_ms());
+            }
             // omp: "a record's latest turn is its last follow-up, else the
             // record itself"; every lifecycle change re-sends the record.
             if t == "btw_record" {
