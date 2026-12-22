@@ -22,6 +22,8 @@ const FROM = Number(process.env.OMP_PULSE_SCROLL_FROM || 1);
 const AT_ONCE = 2;
 const BATCH = 25;
 const SHRINK_MS = SEEDS ? 120_000 : 30_000;
+/** Four times as long as any schedule takes. */
+const HUNG_MS = 20_000;
 
 const plain = { rows: 160, held: 40, page: 24, cap: 90, latency: 60, composer: 112, arrive: 0, place: 0, streaming: null };
 const up = (at, dy, ms = 300) => ({ at, do: "drag", y: 260, dy, ms, rest: 160 });
@@ -90,21 +92,30 @@ await loadPuppeteer();
 if (!headlessShell()) console.log("no chrome-headless-shell (OMP_PULSE_HEADLESS_SHELL): the 120 Hz phone runs at 60 Hz");
 const site = await serveReplayPage();
 
-async function run(tab, schedule) {
-  const frames = await play(tab, schedule);
-  const [error] = tab.errors.splice(0);
+/** Once in 700 schedules the browser that is drawn on demand stops answering, wherever it is. The same one again, in a new browser. */
+async function run(phone, schedule, again = true) {
+  let timer;
+  const hung = new Promise((resolve) => { timer = setTimeout(resolve, HUNG_MS); });
+  const frames = await Promise.race([play(phone.tab, schedule), hung]);
+  clearTimeout(timer);
+  if (!frames) {
+    await phone.tab.close();
+    phone.tab = await openPhone(site.url, phone.kind);
+    return again ? run(phone, schedule, false) : { frames: [], broken: [{ rule: "browser", t: 0, text: "stopped answering, twice", notes: [] }] };
+  }
+  const [error] = phone.tab.errors.splice(0);
   return { frames, broken: error ? [{ rule: "page error", t: 0, text: error, notes: [] }] : judge(frames) };
 }
 
 /** The shortest schedule that still breaks a rule. Timing is part of it, so each gets three chances to. */
-async function shortest(tab, schedule, broken) {
+async function shortest(phone, schedule, broken) {
   const until = performance.now() + SHRINK_MS;
   let best = { schedule, broken };
   for (let found = true; found;) {
     found = false;
     for (const candidate of smaller(best.schedule)) {
       for (let i = 0; i < 3 && !found && performance.now() < until; i++) {
-        const { broken: still } = await run(tab, candidate);
+        const { broken: still } = await run(phone, candidate);
         if (still.length) { best = { schedule: candidate, broken: still }; found = true; }
       }
       if (found || performance.now() >= until) break;
@@ -115,8 +126,8 @@ async function shortest(tab, schedule, broken) {
 
 const failed = [];
 let frames = 0;
-async function check(tab, { name, seed, schedule, happened }) {
-  const played = await run(tab, schedule);
+async function check(phone, { name, seed, schedule, happened }) {
+  const played = await run(phone, schedule);
   frames += played.frames.length;
   const idle = happened && !happened(played.frames);
   const ok = !idle && played.broken.length === 0;
@@ -125,16 +136,17 @@ async function check(tab, { name, seed, schedule, happened }) {
   if (ok) return;
   failed.push(name);
   if (idle) return;
-  const short = failed.length === 1 ? await shortest(tab, schedule, played.broken) : { schedule, broken: played.broken };
+  const short = failed.length === 1 ? await shortest(phone, schedule, played.broken) : { schedule, broken: played.broken };
   for (const { rule, t, text, notes } of short.broken.slice(0, 3)) console.log(`      ${rule} at ${Math.round(t)} ms: ${text}${notes.length ? ` (${notes.join("; ")})` : ""}`);
   console.log(describe({ seed: name, ...short.schedule }).replace(/^/gm, "      "));
   if (seed !== undefined) console.log(`      again: OMP_PULSE_SCROLL_SEEDS=1 OMP_PULSE_SCROLL_FROM=${seed} node e2e/browser/verify-reading-position.mjs`);
 }
 await Promise.all(Array.from({ length: AT_ONCE }, async () => {
   for (let batch; (batch = batches.shift());) {
-    const tab = await openPhone(site.url, PHONES[batch.phone]);
-    for (const one of batch.cases) await check(tab, one);
-    await tab.close();
+    const kind = PHONES[batch.phone];
+    const phone = { kind, tab: await openPhone(site.url, kind) };
+    for (const one of batch.cases) await check(phone, one);
+    await phone.tab.close();
   }
 }));
 site.stop();

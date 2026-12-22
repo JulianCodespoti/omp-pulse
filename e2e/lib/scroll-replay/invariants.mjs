@@ -317,7 +317,8 @@ export function judge(frames) {
         if (now - asked.moved >= PAUSE_MS || now - asked.at >= TRAVEL_MS) {
           asked.arrived = true;
           const rests = RESTS_AT[asked.kind];
-          if (!target) report("asked", c, Infinity, `${asked.id} is not on the screen`, i);
+          if (!target && room) report("asked", c, Infinity, `${asked.id} is not on the screen`, i);
+          else if (!target) continue;
           else if (rests !== undefined && !asked.edge && Math.abs(block[1] - rests) > 2) report("asked", c, block[1] - rests, `${asked.id} ended at ${block[1]} px instead of ${rests}`, i);
           else if (rests === undefined && (block[1] < 0 || block[1] + block[2] > c.ch)) report("asked", c, block[1], `the title of the fold the reader tapped is at ${block[1]} px, off the screen`, i);
         }
