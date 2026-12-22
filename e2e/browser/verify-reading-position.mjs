@@ -77,7 +77,7 @@ const REPORTED = [
 ];
 
 /** One schedule for each cause found so far: seeds of `scheduleFor` that broke before it was understood. */
-const FOUND = [2, 14, 22, 30, 2109, 2165, 2281, 2358, 2536, 2597, 3002, 3039, 3125, 3150, 3204, 3744, 3752, 7079, 7184, 7469, 8327];
+const FOUND = [2, 14, 22, 30, 2109, 2165, 2281, 2358, 2536, 2597, 3002, 3039, 3125, 3150, 3204, 3744, 3752, 7079, 7184, 7469, 8327, 11068, 11883, 11948, 12268, 12590];
 
 const named = (seed) => ({ name: `seed ${seed}`, seed, schedule: scheduleFor(seed) });
 const cases = SEEDS

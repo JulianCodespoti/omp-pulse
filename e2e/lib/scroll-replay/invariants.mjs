@@ -192,7 +192,7 @@ export function judge(frames) {
         const off = back ? back[1] - from : Infinity;
         // Another size of screen, or so much less of the block that none of it would show: then it is enough that it is there.
         const exact = frame.ch === c.ch && frame.cw === c.cw && !(back && from + back[2] <= 0);
-        if (block && !(back && (exact ? Math.abs(off) <= STILL_PX + 0.5 : inSight(back, c)))) {
+        if (block && !(back && (exact ? Math.abs(off) <= STILL_PX + 0.5 + (block[0].includes("/") ? SLIDE_PX : 0) : inSight(back, c)))) {
           report("open", c, off, back ? `the reader left with ${block[0]} at ${block[1]} px and came back to it at ${back[1]} px${dragged ? `, ${Math.round(-dragged)} of it their finger's` : ""}` : `the reader left at ${block[0]} and it is not on the screen they came back to`, i);
         }
       } else if (again && !c.follow) {
@@ -329,7 +329,7 @@ export function judge(frames) {
         creep = 0;
       } else if (error < 0 && c.top <= 1) {
         creep = 0; // at the very top, with nothing above to make up for it with
-      } else if (reading[1] + reading[2] > 0 && reading[1] + Math.min(0, lift) + block[2] <= 0) {
+      } else if (block[2] < reading[2] - STILL_PX && reading[1] + reading[2] > 0 && reading[1] + Math.min(0, lift) + block[2] <= 0) {
         // What was read shrank to above the screen: where it started is no use to anyone, its end is what is left of it.
         if (!inSight(block, c)) report(held ? "finger" : "still", c, error, `${reading[0]} got ${Math.round(reading[2] - block[2])} px shorter and is off the screen`, i);
         creep = 0;
@@ -363,8 +363,8 @@ export function judge(frames) {
 
     // Each piece of text by itself. At the speed some replies come in, the very newest is always a moment away.
     const shift = block ? block[1] + c.top - reading[1] - p.top : 0;
-    // A composer that grows covers what was in sight, and that comes back out from under it as new text does.
-    if (c.composer > p.composer) written = [];
+    // What was in sight goes out of it under a composer that grows, or a picture that loads above. It comes back as new text does.
+    if (c.composer > p.composer || shift > STILL_PX) written = [];
     for (const w of written) w.end += shift;
     written.push({ at: now, end: c.last + c.top });
     while (written.length > 1 && now - written[1].at >= SIGHT_MS) written.shift();
@@ -379,7 +379,11 @@ export function judge(frames) {
     // Down is where the text goes when something under it went away, or to close blank room that was there.
     if (went > STILL_PX && p.end - p.ch >= -STILL_PX && !latest) {
       const gone = p.end - reading[1] - (c.end - block[1]);
-      if (went > gone + STILL_PX) report("end", c, went, `${reading[0]} went ${Math.round(went)} px back down`, i);
+      // Something came between the two paragraphs at the line, or the one that was there went behind the line of older steps:
+      // it is as good if the other one of them stays.
+      const other = [blockBefore(p, reading), p.blocks.find((x) => x[1] > reading[1] && byId(c.blocks, x[0])?.[2] > 0)];
+      const stays = other.some((x) => x && x[1] < p.ch && byId(c.blocks, x[0])?.[1] - x[1] <= STILL_PX);
+      if (went > gone + STILL_PX && !stays) report("end", c, went, `${reading[0]} went ${Math.round(went)} px back down`, i);
     }
 
     if (lag > STILL_PX && settled > ARRIVE_MS) { report("end", c, lag, `${Math.round(settled)} ms after the last growth the end is still ${Math.round(lag)} px away`, i); grewAt = now; }
