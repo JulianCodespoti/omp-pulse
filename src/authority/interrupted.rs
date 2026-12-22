@@ -5,10 +5,12 @@
 //! projected as `interrupted` on the session list and the chat until a new
 //! turn starts or the user dismisses it. Nothing is ever resent on its own.
 
+use crate::sessions::jsonl::{TurnEnd, turn_end};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use tracing::warn;
 
@@ -54,6 +56,8 @@ pub struct TurnJournal {
     /// None for an in-memory journal (tests).
     path: Option<PathBuf>,
     journal: Mutex<Journal>,
+    /// The daemon is stopping, and aborts the turns that are in flight.
+    closing: AtomicBool,
 }
 
 impl TurnJournal {
@@ -74,9 +78,12 @@ impl TurnJournal {
         let journal = Self {
             path: Some(path),
             journal: Mutex::new(journal),
+            closing: AtomicBool::new(false),
         };
+        // One that the user stopped was settled. An abort that was not is that
+        // of a daemon taking its agents with it.
         let cut = journal.recover(now, |session, started| {
-            crate::sessions::jsonl::turn_left_open(Path::new(session), started, TAIL_ENTRIES)
+            turn_end(Path::new(session), started, TAIL_ENTRIES) != TurnEnd::Closed
         });
         (journal, cut)
     }
@@ -86,6 +93,7 @@ impl TurnJournal {
         Self {
             path: None,
             journal: Mutex::new(Journal::default()),
+            closing: AtomicBool::new(false),
         }
     }
 
@@ -133,8 +141,19 @@ impl TurnJournal {
         }
     }
 
+    /// The daemon is stopping. What is in flight now stays so, whatever the end
+    /// it is brought to: the transcript tells the next daemon which of these
+    /// turns got there by themselves. Their abort used to count as the user's,
+    /// and nobody was told.
+    pub fn close(&self) {
+        self.closing.store(true, Ordering::SeqCst);
+    }
+
     /// The turn settled (finished, failed, stopped): nothing to recover.
     pub fn settled(&self, session: &str) {
+        if self.closing.load(Ordering::SeqCst) {
+            return;
+        }
         let mut journal = self.lock();
         if journal.in_flight.remove(session).is_some() {
             self.persist(&journal);
@@ -144,8 +163,11 @@ impl TurnJournal {
     /// The session's agent process exited. True when a turn was still in
     /// flight and its transcript leaves it open, which is now interrupted.
     pub fn agent_exited(&self, session: &str, now: u64) -> bool {
+        if self.closing.load(Ordering::SeqCst) {
+            return false;
+        }
         self.exited(session, now, |session, started| {
-            crate::sessions::jsonl::turn_left_open(Path::new(session), started, TAIL_ENTRIES)
+            turn_end(Path::new(session), started, TAIL_ENTRIES) == TurnEnd::Open
         })
     }
 
@@ -360,22 +382,30 @@ mod tests {
         );
     }
 
+    /// A chat whose newest message has this `stopReason`, five seconds into
+    /// its turn.
+    fn transcript(dir: &Path, name: &str, stop: &str) -> String {
+        let path = dir.join(name);
+        std::fs::write(
+            &path,
+            format!(
+                "{{\"type\":\"session\",\"id\":\"s\"}}\n\
+                 {{\"type\":\"message\",\"timestamp\":\"2026-10-14T10:00:00.000Z\",\"message\":{{\"role\":\"user\",\"content\":\"go\"}}}}\n\
+                 {{\"type\":\"message\",\"timestamp\":\"2026-10-14T10:00:05.000Z\",\"message\":{{\"role\":\"assistant\",\"stopReason\":\"{stop}\",\"content\":[]}}}}\n"
+            ),
+        )
+        .unwrap();
+        path.to_string_lossy().into_owned()
+    }
+
     #[test]
     fn the_journal_survives_a_restart_on_disk() {
         let dir =
             std::env::temp_dir().join(format!("omp-pulse-turn-journal-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // A transcript cut off mid-tool: its newest message is a tool call.
-        let session = dir.join("s.jsonl");
-        std::fs::write(
-            &session,
-            "{\"type\":\"session\",\"id\":\"s\"}\n\
-             {\"type\":\"message\",\"timestamp\":\"2026-10-14T10:00:00.000Z\",\"message\":{\"role\":\"user\",\"content\":\"go\"}}\n\
-             {\"type\":\"message\",\"timestamp\":\"2026-10-14T10:00:05.000Z\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"toolUse\",\"content\":[]}}\n",
-        )
-        .unwrap();
-        let session = session.to_string_lossy().into_owned();
+        // Cut off mid-tool.
+        let session = transcript(&dir, "s.jsonl", "toolUse");
         let started = 1_791_972_000_000; // 2026-10-14T10:00:00Z
         {
             let (journal, cut) = TurnJournal::open(&dir, 1);
@@ -393,6 +423,34 @@ mod tests {
         assert!(journal.dismiss(&session));
         let (journal, _) = TurnJournal::open(&dir, 4);
         assert_eq!(journal.get(&session), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A daemon that stops aborts the turns of its agents, which looks like the
+    /// user stopping them: nobody was told, and the chat did not say so either.
+    #[test]
+    fn a_turn_that_the_daemon_aborted_as_it_stopped_was_cut_off() {
+        let dir = std::env::temp_dir().join(format!("omp-pulse-turn-abort-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let started = 1_791_972_000_000; // 2026-10-14T10:00:00Z
+        let aborted = transcript(&dir, "aborted.jsonl", "aborted");
+        let finished = transcript(&dir, "finished.jsonl", "stop");
+        let by_user = transcript(&dir, "by-user.jsonl", "aborted");
+        let (journal, _) = TurnJournal::open(&dir, 1);
+        for session in [&aborted, &finished, &by_user] {
+            journal.started(session, started, true);
+        }
+        journal.settled(&by_user);
+        journal.close();
+        for session in [&aborted, &finished] {
+            journal.settled(session);
+            assert!(!journal.agent_exited(session, 2));
+        }
+        let (_, cut) = TurnJournal::open(&dir, 3);
+        assert_eq!(cut, [aborted]);
+        let (_, cut) = TurnJournal::open(&dir, 4);
+        assert!(cut.is_empty(), "told once");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

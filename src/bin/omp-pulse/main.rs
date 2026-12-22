@@ -9,7 +9,9 @@
 mod alert_tests;
 mod native_publish;
 mod plugin;
+mod setup;
 
+use std::collections::HashMap;
 use std::io::{IsTerminal, Write};
 use std::path::Path;
 use std::sync::Arc;
@@ -23,17 +25,16 @@ use tracing_subscriber::EnvFilter;
 use omp_pulse::authority::session_state::{SourceIdentity, SourceKind};
 use omp_pulse::cli::{self, Cli, Command, ServeArgs, ServiceCommand};
 use omp_pulse::omp::child::ChildManager;
-use omp_pulse::paths;
+use omp_pulse::paths::{self, RuntimeInfo};
 use omp_pulse::server::assets;
 use omp_pulse::server::delta::DeltaEncoder;
-use omp_pulse::server::device_auth::{DeviceRegistry, DeviceRole};
+use omp_pulse::server::device_auth::DeviceRegistry;
 use omp_pulse::server::http::AppState;
-use omp_pulse::server::push::{self, Push};
+use omp_pulse::server::push::{self, Push, Run};
 use omp_pulse::server::ws::{Collapse, FrameText, WsHub};
-use omp_pulse::service::ServiceState;
+use omp_pulse::service;
 use omp_pulse::sessions::watcher::Watcher;
-use omp_pulse::setup::{self, Background};
-use omp_pulse::tailscale::{self, Https};
+use omp_pulse::tailscale;
 use omp_pulse::types::{ChildEvent, CliOverrides, Config, SharedConfig, WatchEvent};
 
 fn init_tracing() {
@@ -42,7 +43,13 @@ fn init_tracing() {
     use tracing_subscriber::util::SubscriberInitExt as _;
     let journal = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer().with_filter(journal))
+        .with(
+            tracing_subscriber::fmt::layer()
+                // The service's log is a file or the journal, where colour
+                // codes are noise around every word.
+                .with_ansi(std::io::stdout().is_terminal())
+                .with_filter(journal),
+        )
         .with(omp_pulse::telemetry::log_layer())
         .init();
 }
@@ -66,13 +73,34 @@ fn worker_threads_from(env: Option<&str>, cores: usize) -> usize {
 }
 
 fn main() {
+    #[cfg(not(windows))]
     let cli = Cli::parse();
-    if matches!(&cli.command, Some(Command::NativePublish)) {
-        if let Err(error) = native_publish::run() {
+    #[cfg(windows)]
+    let cli = Cli::parse_from(omp_pulse::service::supervisor::arguments(
+        std::env::args_os(),
+    ));
+    let without_runtime = match &cli.command {
+        Some(Command::NativePublish) => Some(native_publish::run().map_err(str::to_owned)),
+        Some(Command::Service(cli::ServiceArgs {
+            command: ServiceCommand::Run(args),
+        })) => Some(setup::run_in_background(args)),
+        _ => None,
+    };
+    if let Some(result) = without_runtime {
+        if let Err(error) = result {
             eprintln!("omp-pulse error: {error}");
             std::process::exit(1);
         }
         return;
+    }
+    // `serve` starts a daemon with the state its caller chose. Every other
+    // command is about the Pulse this user already has.
+    if !matches!(cli.command, None | Some(Command::Serve(_)))
+        && let Some(dir) =
+            service::state_dir_in_use(service::registered().unwrap_or_default().as_ref())
+    {
+        // SAFETY: this is the only thread until the runtime below is built.
+        unsafe { std::env::set_var("OMP_PULSE_STATE_DIR", dir) };
     }
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(worker_threads())
@@ -85,10 +113,10 @@ fn main() {
 async fn run(cli: Cli) {
     let result = match cli.command.unwrap_or(Command::Serve(ServeArgs::default())) {
         Command::Serve(args) => cmd_serve(args).await,
-        Command::Setup(args) => cmd_setup(args),
+        Command::Setup(args) => setup::setup(args),
         Command::DesktopControl(args) => cmd_desktop_control(args),
         Command::Plugin(args) => plugin::run(args),
-        Command::Pair(args) => cmd_pair(args),
+        Command::Pair(args) => setup::pair(args),
         Command::Doctor => cmd_doctor().await,
         Command::MigrateOwnerToken => cmd_migrate_owner_token(),
         Command::NativePublish => {
@@ -109,7 +137,7 @@ async fn run(cli: Cli) {
                 }
             }
         },
-        Command::Service(service) => cmd_service(service),
+        Command::Service(args) => setup::service(args),
         Command::PushTest(args) => cmd_push_test(args).await,
         Command::Version => cmd_version().await,
     };
@@ -259,252 +287,6 @@ fn write_token_file(path: &Path, token: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn request_pairing_code(
-    host: &str,
-    port: u16,
-    owner_token: &str,
-    role: DeviceRole,
-    name: Option<&str>,
-) -> Result<String, String> {
-    // The daemon is the registry's sole writer while running. Writing a code
-    // from this CLI process would miss its in-memory snapshot and can overwrite
-    // device revocations with an older copy of the registry.
-    let authority = cli::local_authority(host, port);
-    let agent = ureq::Agent::config_builder()
-        .timeout_connect(Some(Duration::from_secs(3)))
-        .timeout_global(Some(Duration::from_secs(6)))
-        .build()
-        .new_agent();
-    let mut response = agent
-        .post(format!("http://{authority}/api/devices/pairing-codes"))
-        .header("Authorization", format!("Bearer {owner_token}"))
-        .send_json(serde_json::json!({ "role": role, "name": name }))
-        .map_err(|error| {
-            format!("cannot issue enrollment code; start the updated daemon first: {error}")
-        })?;
-    let body: serde_json::Value = response
-        .body_mut()
-        .read_json()
-        .map_err(|error| format!("invalid enrollment response: {error}"))?;
-    if body.get("ok").and_then(serde_json::Value::as_bool) != Some(true) {
-        return Err("the daemon did not issue an enrollment code".to_string());
-    }
-    body.get("code")
-        .and_then(serde_json::Value::as_str)
-        .filter(|code| !code.is_empty())
-        .map(str::to_owned)
-        .ok_or_else(|| "the daemon returned no enrollment code".to_string())
-}
-
-/// Role of the code `setup` prints. The person running setup pairs their own
-/// phone, and a `control` default left people unable to add a model provider
-/// or remove a lost device (both admin-only) without ever having heard of roles.
-const PAIRING_ROLE: DeviceRole = DeviceRole::Admin;
-
-fn cmd_setup(args: cli::SetupArgs) -> Result<(), String> {
-    init_tracing();
-    let paths = paths::Paths::resolve()?;
-    paths.ensure_dirs()?;
-    // The bind/port a user passes to `setup` are exactly the ones their phone
-    // will use, so they must flow into the config file AND into the enrollment
-    // URL printed below.
-    let overrides = CliOverrides {
-        bind: args.bind.clone(),
-        port: args.port,
-        ..Default::default()
-    };
-    let cfg: SharedConfig = Arc::new(Config::from_layers(&overrides)?);
-
-    // The owner credential is retained for desktop administration only. Setup
-    // never prints it; it prints a short-lived control enrollment code instead.
-    let owner_token = match current_token(&cfg) {
-        Some(token) => {
-            if !cfg.paths.token_file.exists() {
-                write_token_file(&cfg.paths.token_file, &token)?;
-            }
-            token
-        }
-        None => {
-            let token = cli::generate_token();
-            write_token_file(&cfg.paths.token_file, &token)?;
-            info!(path = %cfg.paths.token_file.display(), "generated a new desktop owner credential");
-            token
-        }
-    };
-    let devices = Arc::new(DeviceRegistry::open(&cfg.state_dir)?);
-    let _push = Push::load_cli(Arc::clone(&cfg), Arc::clone(&devices))?;
-
-    // Config file: written once with commented defaults; never clobbers an
-    // existing one (re-running setup must be safe).
-    if cfg.paths.config_file.exists() {
-        info!(
-            path = %cfg.paths.config_file.display(),
-            "config file exists; leaving it unchanged"
-        );
-    } else {
-        if let Some(parent) = cfg.paths.config_file.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-        }
-        let content = omp_pulse::types::config_toml_with(args.bind.as_deref(), args.port);
-        std::fs::write(&cfg.paths.config_file, content)
-            .map_err(|e| format!("cannot write {}: {e}", cfg.paths.config_file.display()))?;
-        info!(
-            path = %cfg.paths.config_file.display(),
-            "wrote config file with commented defaults"
-        );
-    }
-
-    let extension_path = omp_pulse::omp::desktop::install_extension(&cfg)?;
-    info!(
-        path = %extension_path.display(),
-        "installed omp desktop-control extension"
-    );
-    // A skill or command of the same name that the user wrote is theirs to keep:
-    // the installer refuses it, and setup still completes.
-    match paths::omp_agent_dir(&cfg.home)
-        .and_then(|agent_dir| omp_pulse::plugins::skill::install(&agent_dir))
-    {
-        Ok(done) => info!(
-            path = %done.skill_dir.display(),
-            "installed the pulse-plugin omp skill and /pulse-plugin command"
-        ),
-        Err(e) => warn!(error = %e, "pulse-plugin omp skill not installed"),
-    }
-
-    // A daemon that is already up keeps its address: pairing has to go
-    // through it, and moving it would end every turn it hosts.
-    let running = paths::read_runtime(&cfg.paths);
-    let (host, port) = match &running {
-        Some(runtime) => (runtime.bind.clone(), runtime.port),
-        None => (cfg.host.clone(), cfg.port),
-    };
-    let machine = ThisComputer {
-        host: &host,
-        port,
-        owner_token: &owner_token,
-    };
-    let outcome = setup::finish(
-        &machine,
-        setup::Choices {
-            service: !args.no_service,
-            https: !args.no_tailscale,
-            yes: args.yes,
-        },
-    )?;
-
-    match outcome.background {
-        Background::AlreadyRunning => {
-            println!("Pulse is running.");
-            let moved = args.bind.as_ref().is_some_and(|bind| *bind != host)
-                || args.port.is_some_and(|wanted| wanted != port);
-            if moved {
-                println!(
-                    "It keeps its address, {}. To move it, run `omp-pulse service uninstall`, \
-                     then this command again. That stops any agent it is running.",
-                    cli::local_authority(&host, port)
-                );
-            }
-        }
-        Background::Started => {
-            println!("Pulse is running in the background and starts each time you log in.");
-        }
-        Background::NotStarted => {
-            println!(
-                "Pulse isn't running yet. Start it in the background with `omp-pulse service \
-                 install`, or in this terminal with `omp-pulse serve`."
-            );
-        }
-        Background::Unsupported => {
-            println!(
-                "This system has no service manager Pulse can use, so start it yourself with \
-                 `omp-pulse serve`."
-            );
-        }
-    }
-    println!("If omp is already open in a terminal, reopen it so Pulse can join that chat.\n");
-
-    // The daemon is the registry's only writer while it runs. Before the first
-    // start there is none, and the code goes straight into the registry.
-    let code = if paths::read_runtime(&cfg.paths).is_some() {
-        request_pairing_code(&host, port, &owner_token, PAIRING_ROLE, None)?
-    } else {
-        devices.issue_pairing_code(PAIRING_ROLE, None)?.code
-    };
-    cli::print_pairing(&cli::plan_pairing(host, port, outcome.https, &code));
-    cli::print_pairing_role(PAIRING_ROLE);
-    Ok(())
-}
-
-/// The real machine behind [`setup::finish`].
-struct ThisComputer<'a> {
-    host: &'a str,
-    port: u16,
-    owner_token: &'a str,
-}
-
-/// How long a new service gets to answer: a cold start on a slow disk takes
-/// a few seconds, and Task Scheduler takes its time to launch a task.
-const SERVICE_START_LIMIT: Duration = Duration::from_secs(20);
-
-impl setup::Machine for ThisComputer<'_> {
-    fn can_ask(&self) -> bool {
-        std::io::stdin().is_terminal() && std::io::stdout().is_terminal()
-    }
-
-    fn ask(&self, question: &str) -> bool {
-        print!("{question} [Y/n] ");
-        if std::io::stdout().flush().is_err() {
-            return false;
-        }
-        let mut answer = String::new();
-        // End of input is not a yes.
-        if !std::io::stdin()
-            .read_line(&mut answer)
-            .is_ok_and(|read| read > 0)
-        {
-            return false;
-        }
-        matches!(
-            answer.trim().to_ascii_lowercase().as_str(),
-            "" | "y" | "yes"
-        )
-    }
-
-    fn answering(&self) -> bool {
-        cli::live_daemon_addr(self.host, self.port, self.owner_token).is_some()
-    }
-
-    fn answers_soon(&self) -> bool {
-        let deadline = std::time::Instant::now() + SERVICE_START_LIMIT;
-        while std::time::Instant::now() < deadline {
-            if self.answering() {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        false
-    }
-
-    fn service_supported(&self) -> bool {
-        omp_pulse::service::supported()
-    }
-
-    fn install_service(&self) -> Result<(), String> {
-        let summary = omp_pulse::service::install(self.host, self.port)?;
-        info!("{summary}");
-        Ok(())
-    }
-
-    fn https(&self) -> Https {
-        tailscale::https_state(&tailscale::installed, self.host, self.port)
-    }
-
-    fn serve_https(&self) -> Https {
-        tailscale::serve(&tailscale::installed, self.host, self.port)
-    }
-}
-
 fn cmd_desktop_control(args: cli::DesktopControlArgs) -> Result<(), String> {
     match args.command {
         cli::DesktopControlCommand::Install => {
@@ -520,30 +302,6 @@ fn cmd_desktop_control(args: cli::DesktopControlArgs) -> Result<(), String> {
             Ok(())
         }
     }
-}
-
-fn cmd_pair(args: cli::PairArgs) -> Result<(), String> {
-    let cfg = Config::from_layers(&CliOverrides::default())?;
-    let owner_token = current_token(&cfg).ok_or_else(|| {
-        "no owner credential found: run `omp-pulse setup` first (or set OMP_PULSE_TOKEN)"
-            .to_string()
-    })?;
-    let role = args.role.parse::<DeviceRole>()?;
-    // Prefer the RUNNING daemon's address: pairing against the configured
-    // default would hand the phone a URL nothing is listening on whenever the
-    // daemon was started by a service unit with its own --bind.
-    let (host, port) = match paths::read_runtime(&cfg.paths) {
-        Some(rt) => (rt.bind, rt.port),
-        None => (cfg.host.clone(), cfg.port),
-    };
-    let pairing_code = request_pairing_code(&host, port, &owner_token, role, args.name.as_deref())?;
-    // The owner token stays in authenticated requests to the local daemon;
-    // the printed URL carries only the one-use enrollment code.
-    let (host, port) = cli::daemon_addr(&host, port, &owner_token);
-    let https = tailscale::https_state(&tailscale::installed, &host, port);
-    cli::print_pairing(&cli::plan_pairing(host, port, https, &pairing_code));
-    cli::print_pairing_role(role);
-    Ok(())
 }
 
 /// Explicitly rotate the desktop owner credential. This is intentionally a
@@ -588,44 +346,6 @@ fn cmd_migrate_owner_token() -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_service(service: cli::ServiceArgs) -> Result<(), String> {
-    match service.command {
-        ServiceCommand::Install { bind, port } => {
-            if !omp_pulse::service::supported() {
-                return Err(format!(
-                    "background service is not supported on this platform (manager: {})",
-                    omp_pulse::service::manager_name()
-                ));
-            }
-            // Defaults come from the resolved daemon config so the unit always
-            // matches what `serve` would do.
-            let cfg = Config::from_layers(&CliOverrides::default())?;
-            let bind = bind.unwrap_or(cfg.host);
-            let port = port.unwrap_or(cfg.port);
-            println!("{}", omp_pulse::service::install(&bind, port)?);
-        }
-        ServiceCommand::Uninstall => {
-            println!("{}", omp_pulse::service::uninstall()?);
-        }
-        ServiceCommand::Status => match omp_pulse::service::status()? {
-            ServiceState::NotInstalled => {
-                println!(
-                    "not installed (manager: {})",
-                    omp_pulse::service::manager_name()
-                );
-                println!("install with: omp-pulse service install");
-            }
-            ServiceState::Installed { running, detail } => {
-                println!(
-                    "installed (manager: {}): running = {running}; {detail}",
-                    omp_pulse::service::manager_name()
-                );
-            }
-        },
-    }
-    Ok(())
-}
-
 async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     init_tracing();
     std::panic::set_hook(Box::new(|info| {
@@ -641,6 +361,22 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         Ok(cfg) => Arc::new(cfg),
         Err(e) => return Err(format!("config error: {e}")),
     };
+    let listener = claim(&cfg).await?;
+    let addr = listener
+        .local_addr()
+        .map_err(|e| format!("local_addr: {e}"))?;
+    // Publish where we actually are, so `omp-pulse doctor` and `omp-pulse pair`
+    // work for a daemon started by a service unit with flags they cannot see.
+    paths::write_runtime(
+        &cfg.paths,
+        &RuntimeInfo {
+            bind: addr.ip().to_string(),
+            port: addr.port(),
+            pid: std::process::id(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            build: assets::build_id().to_string(),
+        },
+    );
     omp_pulse::telemetry::init(&cfg.state_dir);
     // Developer override: serve the web app from a live directory instead of
     // the embedded copy (http.rs reads through `assets::read`, which consults
@@ -755,7 +491,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
 
     // Before the router starts, so that none it has yet to hear of can be taken
     // for an old one.
-    push.withdraw_old_questions();
+    push.take_over();
 
     // Dictation. Construction never fails and never loads a model: the sidecar
     // starts on the first recording and the reaper gives its ~1 GiB back when
@@ -833,16 +569,6 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         warn!(%error, "desktop link unavailable");
     }
 
-    // Bind the resolved host. Desktop omp processes dial the separate loopback
-    // link listener started above (`desktop::serve`), which always binds
-    // 127.0.0.1 regardless of `--bind`.
-    let listener = match tokio::net::TcpListener::bind((cfg.host.as_str(), cfg.port)).await {
-        Ok(l) => l,
-        Err(e) => {
-            error!(host = %cfg.host, port = cfg.port, error = %e, "bind failed");
-            return Err(format!("bind {}:{} failed: {e}", cfg.host, cfg.port));
-        }
-    };
     // Warm the default listing only once the socket is accepting: see
     // `index::warm_default` for why this must never delay the bind.
     {
@@ -853,9 +579,6 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
             }
         });
     }
-    let addr = listener
-        .local_addr()
-        .map_err(|e| format!("local_addr: {e}"))?;
     state.children.set_director_loopback(addr);
     // Loopback verdict from the ACTUAL bound address, never the configured
     // string, so the log cannot diverge from what the listener accepted.
@@ -890,35 +613,6 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         );
     }
     info!("listening on http://{addr}");
-    // Two daemons sharing one state dir is a misconfiguration, not a feature:
-    // they would fight over the token file, the push store and the desktop
-    // link endpoint, and whichever wrote last would own the descriptor that
-    // `doctor` and `pair` trust. Say so plainly rather than letting the symptoms
-    // later as "my phone paired with the wrong instance".
-    if let Some(other) = paths::read_runtime(&cfg.paths)
-        && other.pid != std::process::id()
-    {
-        warn!(
-            other_pid = other.pid,
-            other_bind = %format!("{}:{}", other.bind, other.port),
-            state_dir = %cfg.paths.state_dir.display(),
-            "another omp-pulse is already running against this state directory; \
-             they will contend for the token, push store and desktop link endpoint. Use a \
-             separate OMP_PULSE_STATE_DIR per instance."
-        );
-    }
-    // Publish where we actually are, so `omp-pulse doctor` and `omp-pulse pair`
-    // work for a daemon started by a service unit with flags they cannot see.
-    paths::write_runtime(
-        &cfg.paths,
-        &paths::RuntimeInfo {
-            bind: addr.ip().to_string(),
-            port: addr.port(),
-            pid: std::process::id(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            build: assets::build_id().to_string(),
-        },
-    );
 
     // Live frames are 100-200 B. With Nagle on, a frame written while the last
     // one is unacknowledged waits for that ACK (up to ~40 ms with delayed ACKs
@@ -937,8 +631,14 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         }
         _ = shutdown_signal() => {
             info!("shutdown signal received; killing children");
+            // Before the agents go, as it is not the user who ends their turns.
+            if let Some(journal) = omp_pulse::authority::interrupted::journal() {
+                journal.close();
+            }
+            push.close();
             children.shutdown().await;
             asr.shutdown().await;
+            push.closed().await;
         }
     }
     omp_pulse::omp::desktop::clear_endpoint(&cfg.state_dir);
@@ -946,6 +646,47 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     info!("omp-pulse stopped");
     omp_pulse::telemetry::flush();
     Ok(())
+}
+
+/// Take the port, and with it the state folder, before anything that another
+/// daemon shares is touched.
+///
+/// WHY FIRST: this used to come last. A second Pulse had by then withdrawn the
+/// questions on people's phones, reported running turns as cut off and written
+/// its own address into the desktop link's descriptor, and only then found the
+/// port taken. The daemon that was running never writes that descriptor again,
+/// so terminal chats opened later did not link until it restarted.
+async fn claim(cfg: &Config) -> Result<tokio::net::TcpListener, String> {
+    // Looked at before the bind, or the answer could be our own listener's.
+    // The connection tells a daemon from a leftover file whose process number
+    // something else has by now.
+    let other = match paths::read_runtime(&cfg.paths) {
+        Some(daemon) => {
+            let address = cli::local_authority(&daemon.bind, daemon.port);
+            let connect = tokio::net::TcpStream::connect(&address);
+            let answered = tokio::time::timeout(Duration::from_secs(2), connect).await;
+            matches!(answered, Ok(Ok(_))).then_some((daemon.pid, address))
+        }
+        None => None,
+    };
+    if let Some((pid, address)) = other {
+        // On another port too: both would write the pairings, the push store
+        // and the desktop link's address, and `pair` would reach either one.
+        return Err(format!(
+            "Pulse is already running on {address} (process {pid}), with its state in {}. \
+             Nothing was changed.\n\
+             To run a second one, give it a folder and a port of its own:\n  \
+             omp-pulse serve --state-dir DIR --port PORT",
+            cfg.state_dir.display()
+        ));
+    }
+    let bound = tokio::net::TcpListener::bind((cfg.host.as_str(), cfg.port)).await;
+    bound.map_err(|e| {
+        error!(host = %cfg.host, port = cfg.port, error = %e, "bind failed");
+        omp_pulse::setup::probe(&cfg.host, cfg.port)
+            .obstacle(&cfg.host, cfg.port, "omp-pulse serve")
+            .unwrap_or_else(|| format!("cannot listen on {}:{}: {e}", cfg.host, cfg.port))
+    })
 }
 
 /// The one notification for a turn that was cut off. It goes out as
@@ -1193,6 +934,15 @@ fn handle_child_event(
                     // A newer HTTP snapshot can fence this event, but then
                     // the cached listing and open chat still need its count.
                     publish_roster_projection(state, &session);
+                }
+                // The same goes for the alerts. The page that a phone loaded at
+                // that moment shows how the turn stands, and tells nobody: the
+                // end of the turn was dropped, and its alert with it.
+                let current = state.session_states.source_snapshot(&session);
+                if current.is_some_and(|current| current.identity == source.identity) {
+                    push.observe(&session, &source.identity, &event, || {
+                        open_questions(state, &session, source.identity.kind)
+                    });
                 }
                 return;
             };
@@ -1466,6 +1216,27 @@ fn chats_asking(state: &AppState) -> Vec<(String, SourceIdentity, Vec<serde_json
         .collect()
 }
 
+/// How the runs of these chats stand, by the word of whoever runs them.
+fn runs_now(state: &AppState, chats: Vec<String>) -> HashMap<String, Run> {
+    use omp_pulse::omp::desktop;
+    let run = |chat: &str| {
+        if state.children.is_streaming(chat) || desktop::is_streaming(chat) {
+            Run::On
+        } else if state.children.awaits_work(chat) || desktop::awaits_work(chat) {
+            Run::Waiting
+        } else {
+            Run::Over
+        }
+    };
+    chats
+        .into_iter()
+        .map(|chat| {
+            let run = run(&chat);
+            (chat, run)
+        })
+        .collect()
+}
+
 fn publish_roster_projection(state: &Arc<AppState>, session: &str) {
     if state.hub.client_count(session) > 0 {
         let frame =
@@ -1550,6 +1321,9 @@ fn handle_watch_event(
     }
 }
 
+/// Time enough for the router to deal with what a lag has left it.
+const CATCH_UP: Duration = Duration::from_secs(10);
+
 /// The ONE serializer: consumes child + watcher events, serializes each to a
 /// frame string exactly once, and broadcasts it to the session's WS clients.
 async fn router_task(
@@ -1575,6 +1349,13 @@ async fn router_task(
                     hub.forget_streams();
                     hub.resync_all("lagged");
                     push.events_lost(&chats_asking(&state));
+                    // What is left in the channel comes first: it may hold the
+                    // end of a turn, and what the agent said in it.
+                    let (push, state) = (Arc::clone(&push), Arc::clone(&state));
+                    tokio::spawn(async move {
+                        tokio::time::sleep(CATCH_UP).await;
+                        push.runs_are(&runs_now(&state, push.open_runs()));
+                    });
                 }
                 Err(broadcast::error::RecvError::Closed) => {
                     info!("child event channel closed; router task ending");

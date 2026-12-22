@@ -133,12 +133,39 @@ omp-pulse.exe service install
 omp-pulse.exe service status
 ```
 
-On Windows this registers a Task Scheduler task called `OmpPulse` that runs at
-logon as you, with no admin rights. Installation also starts it immediately and
-waits up to 30 seconds for its listener; failure or timeout is reported instead of
-claiming it is ready to pair. A real Windows Service would need a
-service-control binary; a logon task keeps this user-level. Remove it with
-`omp-pulse.exe service uninstall`.
+On Windows this registers a Task Scheduler task called `OmpPulse` that starts
+Pulse when you sign in. The task belongs to your account and needs no admin
+rights. Installation also starts it, waits until Pulse answers and says so if it
+doesn't. A real Windows Service would need a service-control binary; a logon task
+keeps this user-level.
+
+Pulse runs without a window, though one may flash up for a moment when you sign
+in. It keeps running on battery, starts again after a crash and stops when you
+sign out. Its log is `%APPDATA%\omp-pulse\logs\service.log`.
+
+`omp-pulse.exe service uninstall` ends Pulse and removes the task. Your pairings
+and settings stay.
+
+If Windows answers `Access is denied`, the task was made in an administrator's
+terminal, which older versions needed. Remove it in one, then run
+`service install` again in an ordinary terminal:
+
+```powershell
+schtasks /Delete /TN OmpPulse /F
+```
+
+### Updating
+
+Windows can't replace a program while it runs, so stop Pulse first, when no agent
+is working:
+
+```powershell
+omp-pulse.exe service uninstall
+powershell -ExecutionPolicy Bypass -File install.ps1
+omp-pulse.exe service install
+```
+
+Your phones stay paired.
 
 ## 6. Check it
 

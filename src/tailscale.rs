@@ -14,12 +14,15 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::cli::{is_loopback, is_wildcard, local_authority, parse_host_port};
+
 /// `tailscale serve` waits, without a limit of its own, for someone to approve
 /// HTTPS in the admin console. Setup must come back and say so instead.
 const COMMAND_LIMIT: Duration = Duration::from_secs(20);
 
-/// The ports offered when another service already holds the default one.
-const SPARE_HTTPS_PORTS: [u16; 3] = [8443, 9443, 10443];
+/// The first port offered when another service already holds the default one.
+/// The next ones are a thousand apart: 9443, 10443 and so on.
+const FIRST_SPARE_PORT: u16 = 8443;
 
 /// What one `tailscale` invocation said.
 #[derive(Debug, Clone, Default)]
@@ -136,16 +139,11 @@ pub fn https_state(run: Run, host: &str, port: u16) -> Https {
     else {
         return Https::Off;
     };
-    let roots = served_roots(&serving);
-    let holder = roots.iter().find(|root| root.port == 443);
-    match holder {
-        Some(root) => Https::Taken {
+    match holder(&serving) {
+        Some(target) => Https::Taken {
             origin: origin_of(domain, 443),
-            target: root.target.to_string(),
-            spare_port: SPARE_HTTPS_PORTS
-                .into_iter()
-                .find(|port| roots.iter().all(|root| root.port != *port))
-                .unwrap_or(SPARE_HTTPS_PORTS[0]),
+            target: target.to_string(),
+            spare_port: spare_port(&serving),
         },
         None => Https::Available,
     }
@@ -178,7 +176,15 @@ pub fn serve(run: Run, host: &str, port: u16) -> Https {
 
 /// Run the installed `tailscale`, bounded by [`COMMAND_LIMIT`].
 pub fn installed(args: &[&str]) -> Option<Reply> {
-    run_bounded(Command::new(binary()?).args(args), COMMAND_LIMIT)
+    // The macOS app and its CLI are one binary, and it takes launchd as its
+    // parent for a sign to be the app. This variable settles it: a daemon
+    // started at login would otherwise wait out the limit for an answer.
+    run_bounded(
+        Command::new(binary()?)
+            .args(args)
+            .env("TAILSCALE_BE_CLI", "1"),
+        COMMAND_LIMIT,
+    )
 }
 
 fn run_bounded(command: &mut Command, limit: Duration) -> Option<Reply> {
@@ -292,30 +298,44 @@ struct ServedRoot<'a> {
     target: &'a str,
 }
 
-/// Every root handler in a `tailscale serve status --json` table. Modern
-/// releases publish it flat under `Web`; older ones nested it under
-/// `ServeConfig.Web`. Accept both so a stale tailscale still yields a link.
-fn served_roots(status: &Value) -> Vec<ServedRoot<'_>> {
-    let web = status
-        .get("Web")
-        .or_else(|| status.get("ServeConfig")?.get("Web"))
-        .and_then(Value::as_object);
-    let mut roots: Vec<_> = web
+/// One table of a `tailscale serve status --json` report. Modern releases
+/// publish them flat; older ones nested them under `ServeConfig`. Accept both
+/// so a stale tailscale still yields a link.
+fn table<'a>(status: &'a Value, name: &str) -> impl Iterator<Item = (&'a str, &'a Value)> {
+    status
+        .get(name)
+        .or_else(|| status.get("ServeConfig")?.get(name))
+        .and_then(Value::as_object)
         .into_iter()
         .flatten()
+        .map(|(key, entry)| (key.as_str(), entry))
+}
+
+/// The port a table's key is about: `name:port`, or a port alone under `TCP`.
+fn port_of(key: &str) -> Option<u16> {
+    key.rsplit(':').next()?.parse().ok()
+}
+
+/// Every root handler that answers over HTTPS.
+fn served_roots(status: &Value) -> Vec<ServedRoot<'_>> {
+    let mut roots: Vec<_> = table(status, "Web")
         .filter_map(|(key, entry)| {
             // The app lives at the root: a handler mounted below it (or a
             // static path) is some other service.
             let handler = entry.get("Handlers")?.get("/")?;
             let (dns_name, port) = match key.rsplit_once(':') {
                 Some((name, port)) => (name, port.parse().ok()?),
-                None => (key.as_str(), 443),
+                None => (key, 443),
             };
+            // An `--http` address has no certificate. It was printed as
+            // `https://name:80/`, which opens nothing.
+            let plain = table(status, "TCP")
+                .any(|(key, tcp)| port_of(key) == Some(port) && tcp["HTTP"] == true);
             let target = handler
                 .get("Proxy")
                 .and_then(Value::as_str)
                 .unwrap_or("something else");
-            Some(ServedRoot {
+            (!plain).then_some(ServedRoot {
                 dns_name,
                 port,
                 target,
@@ -327,18 +347,47 @@ fn served_roots(status: &Value) -> Vec<ServedRoot<'_>> {
     roots
 }
 
-/// The public origin whose root proxies to this daemon's `host:port`. Accepts
-/// a loopback target as well as the bind address itself: serve proxies to a
-/// local address, so the daemon's own tailnet IP rarely appears in the table.
+/// What already uses the default HTTPS address, if anything does.
+fn holder(status: &Value) -> Option<&str> {
+    if let Some(root) = served_roots(status).iter().find(|root| root.port == 443) {
+        return Some(root.target);
+    }
+    // Funnel opens the port to the internet, and `tailscale serve` closes it
+    // again without a word, even when the root itself is still free.
+    if table(status, "AllowFunnel").any(|(key, on)| port_of(key) == Some(443) && *on == true) {
+        return Some("a public page (Tailscale Funnel)");
+    }
+    let (_, tcp) = table(status, "TCP").find(|(key, _)| port_of(key) == Some(443))?;
+    (tcp["HTTPS"] != true).then(|| tcp["TCPForward"].as_str().unwrap_or("something else"))
+}
+
+/// An HTTPS port that nothing uses in any way. `tailscale serve` replaces what
+/// it finds, so offering a used one would cut that service off.
+fn spare_port(status: &Value) -> u16 {
+    let used = |port: u16| {
+        ["Web", "TCP", "AllowFunnel"]
+            .into_iter()
+            .any(|name| table(status, name).any(|(key, _)| port_of(key) == Some(port)))
+    };
+    (FIRST_SPARE_PORT..=u16::MAX)
+        .step_by(1000)
+        .find(|port| !used(*port))
+        .unwrap_or(FIRST_SPARE_PORT)
+}
+
+/// The public origin whose root proxies to this daemon's `host:port`: to the
+/// bind address itself, or to loopback when the daemon listens there.
 ///
 /// The port is part of the origin. Dropping it turned a daemon served on
 /// `:8443` into a pairing link for whatever held `:443`.
 fn front_door_from_status(status: &Value, host: &str, port: u16) -> Option<String> {
+    // A daemon moved to its LAN address no longer answers on loopback. The old
+    // HTTPS address was still offered, and phones got a 502 from it.
+    let on_loopback = is_loopback(host) || is_wildcard(host);
     served_roots(status).into_iter().find_map(|root| {
         let (target_host, target_port) = proxy_target(root.target)?;
-        let ours = target_port == port
-            && (target_host == host || target_host == "127.0.0.1" || target_host == "localhost");
-        ours.then(|| origin_of(root.dns_name, root.port))
+        let reached = target_host == host || (on_loopback && is_loopback(&target_host));
+        (reached && target_port == port).then(|| origin_of(root.dns_name, root.port))
     })
 }
 
@@ -350,10 +399,17 @@ fn origin_of(dns_name: &str, port: u16) -> String {
     }
 }
 
+/// The command that takes an address made by [`serve`] down again, and leaves
+/// whatever else is served beside it.
+pub fn take_down(origin: &str) -> String {
+    let port = port_of(origin.trim_end_matches('/')).unwrap_or(443);
+    format!("tailscale serve --https={port} --set-path / off")
+}
+
 /// Where serve should send requests: the address the daemon listens on, which
 /// for a loopback or every-interface bind is loopback.
 fn serve_target(host: &str, port: u16) -> String {
-    format!("http://{}", crate::cli::local_authority(host, port))
+    format!("http://{}", local_authority(host, port))
 }
 
 /// The `host:port` a `tailscale serve` proxy target URL points at.
@@ -361,7 +417,7 @@ fn proxy_target(url: &str) -> Option<(String, u16)> {
     let rest = url
         .strip_prefix("http://")
         .or_else(|| url.strip_prefix("https://"))?;
-    crate::cli::parse_host_port(rest.split(['/', '?']).next()?)
+    parse_host_port(rest.split(['/', '?']).next()?)
 }
 
 #[cfg(test)]
@@ -385,7 +441,7 @@ mod tests {
         json!({"BackendState": "Running", "CertDomains": ["desk.tail1.ts.net"]})
     }
 
-    fn table(entries: &[(&str, &str)]) -> Value {
+    fn roots(entries: &[(&str, &str)]) -> Value {
         let web: serde_json::Map<_, _> = entries
             .iter()
             .map(|(key, target)| {
@@ -445,7 +501,7 @@ mod tests {
 
     #[test]
     fn someone_elses_address_is_reported_with_a_free_port_beside_it() {
-        let serving = table(&[
+        let serving = roots(&[
             ("desk.tail1.ts.net:443", "http://127.0.0.1:3000"),
             ("desk.tail1.ts.net:8443", "http://127.0.0.1:8787"),
         ]);
@@ -471,7 +527,7 @@ mod tests {
                     Some(match args {
                         ["status", ..] => says(connected()),
                         ["serve", "status", ..] if *served.borrow() => {
-                            says(table(&[("desk.tail1.ts.net:443", "http://127.0.0.1:7681")]))
+                            says(roots(&[("desk.tail1.ts.net:443", "http://127.0.0.1:7681")]))
                         }
                         ["serve", "status", ..] => says(json!({})),
                         _ => {
@@ -513,7 +569,7 @@ mod tests {
 
     #[test]
     fn the_origin_keeps_a_port_other_than_443() {
-        let serving = table(&[
+        let serving = roots(&[
             ("desk.tail1.ts.net:443", "http://127.0.0.1:3000"),
             ("desk.tail1.ts.net:8443", "http://localhost:7681"),
         ]);
@@ -525,7 +581,7 @@ mod tests {
 
     #[test]
     fn the_plain_address_wins_when_both_reach_the_daemon() {
-        let serving = table(&[
+        let serving = roots(&[
             ("desk.tail1.ts.net:10443", "http://127.0.0.1:7681"),
             ("desk.tail1.ts.net:443", "http://127.0.0.1:7681"),
         ]);
@@ -535,32 +591,84 @@ mod tests {
         );
     }
 
+    /// After a move from loopback to a LAN address, setup went on offering the
+    /// old HTTPS address, which answered 502.
     #[test]
-    fn a_tailnet_bind_is_matched_by_loopback_or_its_own_address_in_either_shape() {
-        let bind = "100.64.100.16";
+    fn a_target_counts_only_where_the_daemon_listens_in_either_shape() {
+        let reached = |target: &str, bind: &str| {
+            let flat = roots(&[("desk.tail1.ts.net:443", target)]);
+            let nested = json!({ "ServeConfig": flat.clone() });
+            let [flat, nested] =
+                [flat, nested].map(|status| front_door_from_status(&status, bind, 7682).is_some());
+            assert_eq!(flat, nested);
+            flat
+        };
         for target in [
             "http://127.0.0.1:7682",
             "http://localhost:7682",
-            "http://100.64.100.16:7682",
+            "http://[::1]:7682",
         ] {
-            let flat = table(&[("desk.tail1.ts.net:443", target)]);
-            let nested = json!({ "ServeConfig": flat.clone() });
-            for status in [flat, nested] {
-                assert_eq!(
-                    front_door_from_status(&status, bind, 7682).as_deref(),
-                    Some("https://desk.tail1.ts.net/"),
-                    "{target}"
-                );
+            for bind in ["127.0.0.1", "localhost", "::1", "0.0.0.0", "::"] {
+                assert!(reached(target, bind), "{target} {bind}");
             }
+            assert!(!reached(target, "192.168.1.50"), "{target}");
         }
+        assert!(reached("http://192.168.1.50:7682", "192.168.1.50"));
+    }
+
+    #[test]
+    fn an_address_used_in_any_way_is_left_alone() {
+        let below_the_root = json!({"desk.tail1.ts.net:443": {
+            "Handlers": {"/blog": {"Proxy": "http://127.0.0.1:4000"}}
+        }});
+        let private = json!({"TCP": {"443": {"HTTPS": true}}, "Web": below_the_root});
+        assert_eq!(state(connected(), private.clone()), Https::Available);
+
+        // Funnel: `tailscale serve` would take the public page off the internet.
+        let mut public = private;
+        public["AllowFunnel"] = json!({"desk.tail1.ts.net:443": true});
+        assert!(matches!(
+            state(connected(), public),
+            Https::Taken {
+                spare_port: 8443,
+                ..
+            }
+        ));
+
+        // Something else than a web page on every port offered so far.
+        let busy = json!({
+            "TCP": {
+                "443": {"TCPForward": "127.0.0.1:22"},
+                "8443": {"TCPForward": "127.0.0.1:23"},
+            },
+            "Web": {"desk.tail1.ts.net:9443": {"Handlers": {"/x": {"Text": "x"}}}},
+            "AllowFunnel": {"desk.tail1.ts.net:10443": true},
+        });
+        assert_eq!(
+            state(connected(), busy),
+            Https::Taken {
+                origin: "https://desk.tail1.ts.net/".into(),
+                target: "127.0.0.1:22".into(),
+                spare_port: 11443,
+            }
+        );
+    }
+
+    #[test]
+    fn an_address_without_a_certificate_is_not_a_front_door() {
+        let plain = json!({
+            "TCP": {"80": {"HTTP": true}},
+            "Web": {"desk.tail1.ts.net:80": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:7681"}}}},
+        });
+        assert_eq!(state(connected(), plain), Https::Available);
     }
 
     #[test]
     fn other_services_and_malformed_tables_are_not_a_front_door() {
         for status in [
-            table(&[("other.example.com:443", "http://127.0.0.1:9999")]),
-            table(&[("other.example.com:443", "http://127.0.0.1:notaport")]),
-            table(&[("other.example.com:443", "not a url")]),
+            roots(&[("other.example.com:443", "http://127.0.0.1:9999")]),
+            roots(&[("other.example.com:443", "http://127.0.0.1:notaport")]),
+            roots(&[("other.example.com:443", "not a url")]),
             // Right daemon, wrong place: the app is served from the root.
             json!({"Web": {"other.example.com:443": {"Handlers": {"/pulse": {"Proxy": "http://127.0.0.1:7681"}}}}}),
             json!(null),

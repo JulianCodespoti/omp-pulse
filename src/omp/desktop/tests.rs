@@ -153,6 +153,37 @@ fn continuation_stays_running_until_the_owner_ends_the_turn() {
     crate::authority::activity::end(session);
 }
 
+/// A turn that ended while the daemon restarted was told by nobody: a hello
+/// said that the owner was idle, and nothing more.
+#[test]
+fn a_hello_brings_the_end_that_the_daemon_was_not_there_to_hear() {
+    let events = |hello: Value, reconnecting| {
+        let mut full = json!({"protocol": PROTOCOL, "pid": 1, "sessionPath": "/s.jsonl"});
+        let fields = hello.as_object().unwrap().clone();
+        full.as_object_mut().unwrap().extend(fields);
+        let hello: Hello = serde_json::from_value(full).unwrap();
+        let run = if hello.is_streaming {
+            RunState::Streaming
+        } else {
+            RunState::Idle
+        };
+        run_events(run, reconnecting, hello.missed)
+    };
+    let reply = json!({"type": "message_end", "message": {"role": "assistant"}});
+    let end = json!({"type": "agent_end", "messages": [], "isTerminal": true});
+    for reconnecting in [true, false] {
+        // The end itself, and no guess that it must have come beside it.
+        let hello = json!({"missed": [reply, end]});
+        assert_eq!(events(hello, reconnecting), [reply.clone(), end.clone()]);
+    }
+    // The turn goes on. What it said meanwhile is not to be lost.
+    let resumed = json!({"type": "agent_start", "bridgeResumed": true});
+    let hello = json!({"isStreaming": true, "missed": [reply]});
+    assert_eq!(events(hello, true), [resumed, reply]);
+    // Nothing was missed, or the extension is from before it could say so.
+    assert_eq!(events(json!({}), false), [Value::Null; 0]);
+}
+
 #[test]
 fn a_background_pause_is_not_streaming_or_terminal_and_can_wake() {
     let session = "/tmp/link-background-pause.jsonl";
