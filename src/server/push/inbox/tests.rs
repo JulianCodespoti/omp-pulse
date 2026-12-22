@@ -1,5 +1,4 @@
 use super::*;
-use std::time::Duration;
 
 fn temp_path() -> PathBuf {
     let dir = std::env::temp_dir().join(format!("omp-pulse-inbox-{}", rand::random::<u64>()));
@@ -213,10 +212,26 @@ async fn what_was_held_back_is_known_after_a_restart() {
         )
         .await
         .unwrap();
-    assert_eq!(
-        Inbox::open(path).held_back(),
-        std::slice::from_ref(undecided)
-    );
+    let held_back = Inbox::open(path.clone()).held_back();
+    let [(id, age)] = &held_back[..] else {
+        panic!("{held_back:?}")
+    };
+    assert_eq!(id, undecided);
+    assert!(*age < Duration::from_secs(3600));
+
+    // A file from before the time was kept is read, and what it holds is old.
+    let mut saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for record in saved["notifications"].as_array_mut().unwrap() {
+        record.as_object_mut().unwrap().remove("at");
+    }
+    std::fs::write(&path, saved.to_string()).unwrap();
+    let updated = Inbox::open(path);
+    assert_eq!(updated.daemon_id(), inbox.daemon_id());
+    let [(id, age)] = &updated.held_back()[..] else {
+        panic!("{:?}", updated.held_back())
+    };
+    assert_eq!(id, undecided);
+    assert!(*age > Duration::from_secs(365 * 24 * 3600));
 }
 
 /// Unreadable state starts a new identity (so clients resynchronise silently)

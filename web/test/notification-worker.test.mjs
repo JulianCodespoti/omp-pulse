@@ -9,7 +9,7 @@ import vm from 'node:vm';
 const source = readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
 const scope = 'https://pulse.test/app/';
 
-function worker({ windows = [], storageFails = false } = {}) {
+function worker({ windows = [], storageFails = false, endpoint = 'https://fcm.googleapis.com/fcm/send/1' } = {}) {
   const listeners = new Map();
   const timers = [];
   const shade = [];
@@ -47,6 +47,7 @@ function worker({ windows = [], storageFails = false } = {}) {
           shown.push(n);
         },
         async getNotifications(filter = {}) { return shade.filter((n) => filter.tag === undefined || n.tag === filter.tag); },
+        pushManager: { async getSubscription() { return endpoint && { endpoint }; } },
       },
       location: { origin: 'https://pulse.test' },
       clients: {
@@ -170,8 +171,9 @@ test('an alert whose payload already says read never alerts', async () => {
 // (maxSilentPushCount), and a visible window is no excuse: with the app open, a
 // phone that read three replies was never told anything again. Chrome and
 // Firefox excuse a visible window, and otherwise look at what is on screen once
-// the event is over.
-test('every push shows something, and leaves it up until the browser has looked', async () => {
+// the event is over. With the app in front they used to flash a note for every
+// reply that was read there.
+test('no push goes by unseen, and none is shown where the app is in sight', async () => {
   const paths = {
     'a new alert': [[], notify(1)],
     'a second delivery': [[notify(1)], notify(1)],
@@ -186,24 +188,43 @@ test('every push shows something, and leaves it up until the browser has looked'
     'a type from a newer daemon': [[], { type: 'something_new' }],
     'nothing readable': [[], null],
   };
-  for (const windows of [[], visibleElsewhere]) {
-    for (const storageFails of [false, true]) {
-      for (const [path, [before, payload, swiped]] of Object.entries(paths)) {
-        const w = worker({ windows, storageFails });
-        const where = `${path}, ${windows.length ? 'app open' : 'app closed'}${storageFails ? ', no storage' : ''}`;
-        for (const earlier of before) await w.push(earlier);
-        if (swiped) for (const n of [...w.shade]) n.close();
-        const [shown, heard] = [w.shown.length, loud(w).length];
-        await w.pushOnly(payload);
-        assert.ok(w.shown.length > shown, `showed nothing: ${where}`);
-        if (windows.length === 0) assert.ok(w.shade.length > 0, `left nothing up: ${where}`);
-        if (payload?.type) assert.equal(loud(w).length, heard, `made a sound: ${where}`);
-        await w.later();
-        const stays = w.shade.filter((n) => n.body === 'Up to date' || n.body.endsWith('elsewhere'));
-        assert.equal(stays.length, 0, `a note stayed: ${where}`);
+  const isNote = (n) => n.body === 'Up to date' || n.body.endsWith('elsewhere');
+  // The last one is a browser that will not say who carries its pushes.
+  const services = [undefined, 'https://web.push.apple.com/QOexample', null];
+  for (const endpoint of services) {
+    for (const windows of [[], visibleElsewhere]) {
+      for (const storageFails of [false, true]) {
+        for (const [path, [before, payload, swiped]] of Object.entries(paths)) {
+          const w = worker({ windows, storageFails, endpoint });
+          const where = [path, windows.length ? 'app open' : 'app closed', storageFails && 'no storage', endpoint]
+            .filter((part) => typeof part === 'string').join(', ');
+          for (const earlier of before) await w.push(earlier);
+          if (swiped) for (const n of [...w.shade]) n.close();
+          const [shown, heard] = [w.shown.length, loud(w).length];
+          await w.pushOnly(payload);
+          const showed = w.shown.slice(shown);
+          if (endpoint === undefined && windows.length > 0) {
+            assert.ok(!showed.some(isNote), `flashed a note: ${where}`);
+          } else {
+            assert.ok(showed.length > 0, `showed nothing: ${where}`);
+          }
+          if (windows.length === 0) assert.ok(w.shade.length > 0, `left nothing up: ${where}`);
+          if (payload?.type) assert.equal(loud(w).length, heard, `made a sound: ${where}`);
+          await w.later();
+          assert.ok(!w.shade.some(isNote), `a note stayed: ${where}`);
+        }
       }
     }
   }
+});
+
+test('with the app in front, a clear takes its notification down without a word', async () => {
+  const w = worker({ windows: visibleElsewhere });
+  await w.push(notify(1));
+  await w.push(notify(2));
+  await w.push(state(1));
+  assert.equal(JSON.stringify(w.shade.map((n) => n.body)), JSON.stringify(['reply 2']));
+  assert.equal(w.shown.length, 2);
 });
 
 test('a withdrawn question says so under its own tag, without a sound, and then goes', async () => {
@@ -276,7 +297,7 @@ test('the active worker states its inbox version over the reply port only', () =
   const w = worker();
   const replies = [];
   w.message({ data: { type: 'inbox-capability' }, ports: [{ postMessage: (m) => replies.push(m) }] });
-  assert.equal(JSON.stringify(replies), JSON.stringify([{ inboxVersion: 1 }]));
+  assert.equal(JSON.stringify(replies), JSON.stringify([{ inboxVersion: 2 }]));
   // Without a port there is nowhere to answer and nothing throws.
   w.message({ data: { type: 'inbox-capability' }, ports: [] });
 });

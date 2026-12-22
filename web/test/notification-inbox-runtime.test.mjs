@@ -195,18 +195,24 @@ test('clearing local state forgets the list and its owed changes', async () => {
   assert.equal(storage.saved, null);
 });
 
-// No push may tell an iPhone that a question was answered, and another phone can
-// have been away for too long. The question stayed until it was swiped away.
+// An iPhone is not told what was read elsewhere, and any phone can have been
+// away for too long. That stayed until it was swiped away. So did a note of the
+// worker when it was stopped before it had closed it.
 test('opening the app takes down what was settled while it was closed', async (t) => {
   const up = (id, daemonId = 'd1') => ({ data: { daemonId, notificationId: id }, close() { this.closed = true; } });
-  const settled = [up('d1-3'), up('d1-4'), up('d1-1')];
+  const note = { tag: 'omp-pulse-quiet', data: {}, close() { this.closed = true; } };
+  const settled = [up('d1-3'), up('d1-4'), up('d1-1'), note];
   const waiting = [up('d1-5'), up('d1-9'), up('d2-2', 'd2'), { data: null, close() { this.closed = true; } }];
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   const registration = { getNotifications: async () => [...settled, ...waiting] };
   Object.defineProperty(globalThis, 'navigator', {
     configurable: true, value: { serviceWorker: { getRegistration: async () => registration } },
   });
-  t.after(() => Object.defineProperty(globalThis, 'navigator', previous));
+  globalThis.document = { hidden: true };
+  t.after(() => {
+    Object.defineProperty(globalThis, 'navigator', previous);
+    delete globalThis.document;
+  });
   let closing;
   const inbox = new NotificationInbox({
     api: {
@@ -220,6 +226,10 @@ test('opening the app takes down what was settled while it was closed', async (t
     onSnapshot: (current) => { closing = closeSettledNotifications(current); },
     pollMs: 0,
   });
+  await inbox.refresh();
+  await closing;
+  assert.ok(settled.every((n) => !n.closed), 'a page in the background leaves them to the worker');
+  document.hidden = false;
   await inbox.refresh();
   await closing;
   assert.ok(settled.every((n) => n.closed), 'read, answered or forgotten');

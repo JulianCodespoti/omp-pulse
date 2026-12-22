@@ -146,9 +146,36 @@ impl PendingRpc {
 /// named a file this child is not registered for.
 struct LostBinding {
     since: u64,
-    /// The file a lost `switch_session` was for. The child may be on it, so no
-    /// other process of ours may open it yet.
-    toward: Option<String>,
+    by: Lost,
+}
+
+/// How the file a child is on came into question. Of two reasons at once the
+/// earlier one here says more about where the child is.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Lost {
+    /// By a fork nobody heard the end of. The file it makes names its source in
+    /// `parentSession`, as a copy by an older omp does, so without this the
+    /// fork passed for the chat itself and got its next message.
+    Fork,
+    /// By a switch to this file. The child may be on it, so no other process
+    /// of ours may open it yet.
+    Switch(String),
+    /// omp said that it could not keep writing the file.
+    Copied,
+    Unexplained,
+}
+
+/// What the file omp is on has to do with the one its child is registered for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Kin {
+    /// It is that file, in another folder.
+    Moved,
+    /// Its header says that it goes on with it (`continuationOf`).
+    Continues,
+    /// Its header names it as the source (`parentSession`): a fork, or a copy
+    /// by an omp older than 18.13.2.
+    Names,
+    Unrelated,
 }
 
 /// Where omp says the child is, when asked after an unanswered call.
@@ -156,6 +183,7 @@ struct LostBinding {
 pub(super) enum Whereabouts {
     /// On the file it is registered for.
     Bound,
+    /// On one it cannot be registered for: another agent or a desktop has it.
     Elsewhere,
     /// No answer by the deadline.
     Silent,
@@ -232,12 +260,29 @@ impl ChildGate {
     pub(super) fn may_be_on(&self, session: &str) -> bool {
         self.lost_binding
             .as_ref()
-            .is_some_and(|lost| lost.toward.as_deref() == Some(session))
+            .is_some_and(|lost| matches!(&lost.by, Lost::Switch(file) if file == session))
     }
 
     /// The file a lost switch was for, taken as the child leaves.
     pub(super) fn take_lost_target(&mut self) -> Option<String> {
-        self.lost_binding.take().and_then(|lost| lost.toward)
+        match self.lost_binding.take()?.by {
+            Lost::Switch(file) => Some(file),
+            _ => None,
+        }
+    }
+
+    /// Whether the conversation itself is in the file omp is on now, so that
+    /// everyone goes along. Otherwise the child has only left it.
+    pub(super) fn conversation_went(&self, kin: Kin) -> bool {
+        match kin {
+            Kin::Moved | Kin::Continues => true,
+            Kin::Names => self.said_it_copied(),
+            Kin::Unrelated => false,
+        }
+    }
+
+    pub(super) fn said_it_copied(&self) -> bool {
+        matches!(&self.lost_binding, Some(lost) if lost.by == Lost::Copied)
     }
 
     /// A write that omp may still be carrying out within its deadline.
@@ -400,17 +445,24 @@ impl ChildGate {
         }
         rpc.call = Call::Abandoned;
         if effect(&rpc.command) == Effect::Moves {
-            self.lose_binding(None);
+            let by = match rpc.command.as_str() {
+                "fork" => Lost::Fork,
+                _ => Lost::Unexplained,
+            };
+            self.lose_binding(by);
         }
     }
 
     /// Nothing may be sent under this child's registry key until omp has said
     /// which file the child is on.
-    pub(super) fn lose_binding(&mut self, toward: Option<String>) {
-        let known = self.take_lost_target();
+    pub(super) fn lose_binding(&mut self, by: Lost) {
+        let by = match self.lost_binding.take() {
+            Some(known) => known.by.min(by),
+            None => by,
+        };
         self.lost_binding = Some(LostBinding {
             since: self.next_token,
-            toward: toward.or(known),
+            by,
         });
     }
 
@@ -422,10 +474,10 @@ impl ChildGate {
     }
 
     /// The exclusive move ended without anyone learning where it left the
-    /// child. `toward` is the file it was for, when the daemon chose it.
-    pub(super) fn lose_retarget(&mut self, token: u64, toward: Option<String>) {
+    /// child.
+    pub(super) fn lose_retarget(&mut self, token: u64, by: Lost) {
         if self.phase == ChildPhase::Retargeting(token) {
-            self.lose_binding(toward);
+            self.lose_binding(by);
             self.phase = ChildPhase::Active;
         }
     }
@@ -434,7 +486,7 @@ impl ChildGate {
     /// never said how that ended, which used to lock the chat for good.
     pub(super) fn expire_plan_transition(&mut self, token: u64) {
         if self.phase == ChildPhase::PlanTransition(token) {
-            self.lose_binding(None);
+            self.lose_binding(Lost::Unexplained);
             self.phase = ChildPhase::Active;
         }
     }
@@ -444,10 +496,14 @@ impl ChildGate {
     ///
     /// WHY one read is proof: omp runs the calls it reads one at a time, in
     /// order, and answers each before the next (its RPC input dispatcher,
-    /// checked in 18.10.4 to 19.8.9). It only starts prompts and shell
-    /// commands in that order, but those never change the file. So a read sent
-    /// after an unanswered switch is answered after the switch has ended, and
-    /// the file it names is where the child stays.
+    /// checked in 18.10.4 to 19.8.9). So a read sent after an unanswered
+    /// switch is answered after the switch has ended, and the file it names is
+    /// where the child stays.
+    ///
+    /// Prompts and shell commands it only starts in that order. One of them,
+    /// `/move`, still changes the file after such a read. That is the same
+    /// chat in a new place, so nothing sent meanwhile goes astray, and the read
+    /// that follows every command finds it.
     ///
     /// `working` is a turn or other work that stopping the child would cut.
     pub(super) fn judge(&mut self, omp: Whereabouts, working: bool) -> Verdict {
@@ -464,7 +520,7 @@ impl ChildGate {
                     Verdict::Settled
                 };
             }
-            Whereabouts::Elsewhere if working => self.lose_binding(None),
+            Whereabouts::Elsewhere if working => self.lose_binding(Lost::Unexplained),
             // The file was never in question. omp takes calls in order, so a
             // send now waits behind the unanswered one inside omp and cannot
             // overtake it; holding it back here would only refuse it.
@@ -498,12 +554,14 @@ impl ChildGate {
 pub(super) const UNAVAILABLE: &str =
     "agent process unavailable: it has not answered an earlier request yet";
 
+pub(super) const COMMAND_ID_PREFIX: &str = "pulse-command:";
+
 /// Internal request lanes, not slash-command content. These may acknowledge
 /// before native maintenance finishes; extension controls have their own
 /// completion guard and are deliberately not included.
 fn tracks_maintenance(id: &str, command: &str) -> bool {
     matches!(command, "prompt" | "abort_and_prompt")
-        && (id.starts_with("pulse-command:") || id.starts_with("pulse-prompt:"))
+        && (id.starts_with(COMMAND_ID_PREFIX) || id.starts_with("pulse-prompt:"))
 }
 
 #[derive(Clone, Copy)]
@@ -553,15 +611,14 @@ pub(super) fn extension_reply_result(mut reply: Value) -> Result<Value, String> 
 pub(super) struct RetargetLease {
     pub(super) child: Arc<Child>,
     pub(super) token: u64,
-    /// The file the child is being switched to; a fork picks its own.
-    pub(super) toward: Option<String>,
+    pub(super) doing: Lost,
 }
 
 impl Drop for RetargetLease {
     fn drop(&mut self) {
         // Cancellation cannot establish which session the remote now owns.
         // A move that ended properly left this phase already.
-        lock_poisoned(&self.child.gate).lose_retarget(self.token, self.toward.take());
+        lock_poisoned(&self.child.gate).lose_retarget(self.token, self.doing.clone());
         self.child.gate_changed();
     }
 }
@@ -854,7 +911,7 @@ mod tests {
         gate.unknown_write = Some(gate.next_token);
         let owner = gate.token().unwrap();
         gate.phase = ChildPhase::Retargeting(owner);
-        gate.lose_retarget(owner, None);
+        gate.lose_retarget(owner, Lost::Fork);
         gate.complete_rpc("read");
         assert!(gate.pending.is_empty());
         assert!(gate.unknown_write.is_some());

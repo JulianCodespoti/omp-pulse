@@ -62,7 +62,7 @@ impl Fixture {
         if let Some(expected) = expected {
             body["expectedContent"] = expected;
         }
-        post_file_sync(&self.cfg, Some(Json(body)))
+        post_file_sync(&self.cfg, |_| false, Some(Json(body)))
     }
 }
 

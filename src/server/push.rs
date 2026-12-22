@@ -219,30 +219,31 @@ struct VapidKeys {
     private_key: String,
 }
 
-/// Whether a push that has nothing to tell may go to this subscription: its
-/// service worker has to know what to do with one, and its browser to allow it.
+/// Whether this browser may be sent a push for `purpose`. An alert always; one
+/// that has nothing to tell only when its service worker knows what to do with
+/// it, and only if the browser puts up with it.
 ///
 /// Apple's does not. WebKit ends every subscription of a site at the third push
 /// that shows no notification (`maxSilentPushCount`), for good and even while
 /// the app is open, and nothing lowers the count. A phone that had read three
-/// replies was never told anything again. So an iPhone keeps a question that
-/// was answered elsewhere until the app is opened, which takes it down
+/// replies was never told anything again. A worker of version 2 therefore shows
+/// a short silent note for each, which is worth it only to take back a question:
+/// an iPhone that was off while it was asked and answered rang for it when it
+/// came back. The rest goes when the app is opened
 /// (`closeSettledNotifications` in web/src/platform/service-worker.ts).
-fn takes_silent_pushes(subscription: &Value) -> bool {
+fn takes(subscription: &Value, purpose: Purpose) -> bool {
     let endpoint = subscription["endpoint"].as_str().unwrap_or_default();
     // Apple asks senders to allow every subdomain of push.apple.com.
     let apple =
         origin_of_endpoint(endpoint).is_none_or(|origin| origin.ends_with(".push.apple.com"));
-    !apple && subscription_inbox_capable(subscription)
-}
-
-/// Whether a stored subscription declared inbox support, which is what makes
-/// it eligible for silent `notification_state` pushes.
-fn subscription_inbox_capable(subscription: &Value) -> bool {
-    subscription
-        .get(SUBSCRIPTION_INBOX_VERSION)
-        .and_then(Value::as_u64)
-        .is_some_and(|version| version >= 1)
+    let version = subscription[SUBSCRIPTION_INBOX_VERSION].as_u64();
+    let least = match purpose {
+        Purpose::Alert => return true,
+        Purpose::State if apple => return false,
+        Purpose::Withdrawal if apple => 2,
+        Purpose::State | Purpose::Withdrawal => 1,
+    };
+    version.is_some_and(|version| version >= least)
 }
 
 /// Decode the server-owned subscription binding. A record must contain
@@ -743,9 +744,22 @@ impl Push {
     pub async fn notify(&self, session_path: &str, title: &str, body: &str, kind: &str) {
         let payload = push_payload(title, body, session_path, kind, None);
         let recorded = self.inbox.record(payload.clone()).await;
-        let notification = or_unrecorded(recorded, payload);
-        self.deliver(session_path, &notification, Purpose::Alert)
-            .await;
+        self.deliver_alert(&or_unrecorded(recorded, payload)).await;
+    }
+
+    /// Send an alert to every browser. Its record is marked as unsent until each
+    /// has it or never will: the tries that were still to come used to end with
+    /// the daemon, and the next one took the alert for told.
+    async fn deliver_alert(&self, notification: &Value) {
+        let session = notification["sessionPath"].as_str().unwrap_or_default();
+        self.deliver(session, notification, Purpose::Alert).await;
+        // Not worth a write per alert when all phones have the app.
+        if self.has_device_subscription()
+            && let Some(id) = notification["notificationId"].as_str()
+            && let Err(error) = self.inbox.sent(id).await
+        {
+            warn!(error, "a restart may send an alert twice");
+        }
     }
 
     /// Encrypt and POST `payload_value` to every eligible subscription. A
@@ -788,7 +802,7 @@ impl Push {
                 );
                 continue;
             }
-            if purpose != Purpose::Alert && !takes_silent_pushes(sub) {
+            if !takes(sub, purpose) {
                 continue;
             }
             // Browser `PushSubscription.toJSON()` yields {endpoint, keys:
@@ -951,21 +965,28 @@ impl Push {
     /// Tell capable service workers that notifications changed state, silently:
     /// each view goes out as `{type: "notification_state", ...Notification}`
     /// so the worker can close the matching notification. Legacy workers are
-    /// never sent one, because they show every push they receive.
+    /// never sent one, because they show every push they receive. One that a
+    /// later alert has replaced is on no screen, and is left out.
+    ///
+    /// All at once: a push service that is out is tried again for minutes, and
+    /// every other browser used to wait that long for the next one.
     pub async fn push_state(&self, views: &[Value]) {
-        for view in views {
-            // A question that has been read is not taken back when it is
-            // answered, so this is all a sleeping phone hears of it.
-            let purpose = if view["kind"] == KIND_NEEDS_INPUT {
-                Purpose::Withdrawal
-            } else {
-                Purpose::State
-            };
-            self.deliver_state(view, purpose).await;
-        }
+        let on_screen = |view: &&Value| {
+            let id = view["notificationId"].as_str();
+            id.is_some_and(|id| self.inbox.standing(id).latest)
+        };
+        let views = views.iter().filter(on_screen);
+        futures_util::future::join_all(views.map(|view| self.deliver_state(view))).await;
     }
 
-    async fn deliver_state(&self, view: &Value, purpose: Purpose) {
+    async fn deliver_state(&self, view: &Value) {
+        // A question that has been read is not taken back when it is answered,
+        // so this is all a sleeping phone hears of it.
+        let purpose = if view["kind"] == KIND_NEEDS_INPUT {
+            Purpose::Withdrawal
+        } else {
+            Purpose::State
+        };
         let mut payload = view.clone();
         payload["type"] = json!("notification_state");
         self.deliver("notification_state", &payload, purpose).await;

@@ -2,6 +2,7 @@ use super::*;
 use axum::body::Bytes;
 use axum::http::{HeaderMap, StatusCode};
 use p256::ecdsa::SigningKey;
+use tracing::{Dispatch, subscriber::NoSubscriber};
 
 use crate::authority::session_state::{SourceIdentity, SourceKind};
 
@@ -339,9 +340,128 @@ async fn an_answered_question_is_taken_back_from_a_browser() {
     }
 }
 
+/// The daemon ends, and another one starts `later` with what it has saved.
+fn next_daemon(push: &Push, later: Duration) -> Arc<Push> {
+    let inbox = |push: &Push| push.store_path.with_file_name(INBOX_FILE);
+    let mut saved: Value = serde_json::from_str(&fs::read_to_string(inbox(push)).unwrap()).unwrap();
+    for record in saved["notifications"].as_array_mut().unwrap() {
+        record["at"] = json!(record["at"].as_u64().unwrap() - later.as_millis() as u64);
+    }
+    let mut next = Push::for_test();
+    fs::write(inbox(&next), saved.to_string()).unwrap();
+    let reopened = Inbox::open(inbox(&next));
+    Arc::get_mut(&mut next).unwrap().inbox = reopened;
+    next
+}
+
+/// The tries that were still to come ended with the daemon, and the next one
+/// took the alert for told. A browser never heard of a turn that finished just
+/// before a restart, while the network was out.
+#[tokio::test]
+async fn an_alert_that_had_not_been_sent_is_sent_by_the_next_daemon() {
+    const LATER: [Duration; 1] = [LONGEST_RETRY];
+    let minutes = |n: u64| Duration::from_secs(60 * n);
+    let provider = Provider::answering(StatusCode::CREATED, "").await;
+    let phone = provider.subscription("phone");
+    let mut sent = 0;
+    for (is_out, read, off_for, comes) in [
+        (true, false, minutes(1), true),
+        // By then it is no news, or no longer true.
+        (true, false, minutes(11), false),
+        (true, true, minutes(1), false),
+        (false, false, minutes(1), false),
+    ] {
+        let mut push = Push::for_test();
+        Arc::get_mut(&mut push).unwrap().retries = &LATER;
+        push.subscribe(&phone, &PushPrincipal::Owner, Some(1))
+            .unwrap();
+        if is_out {
+            *provider.first.lock().unwrap() = vec![(503, 0)];
+        }
+        let told = Arc::clone(&push);
+        let telling = tokio::spawn(async move {
+            told.notify(CHAT, "T", "Tests pass.", KIND_AGENT_END).await;
+        });
+        sent += 1;
+        provider.has_received(sent).await;
+        if is_out {
+            assert!(!telling.is_finished(), "it is to be tried again");
+        } else {
+            telling.await.unwrap();
+        }
+        if read {
+            let ids = push.inbox().unread(KIND_AGENT_END);
+            let daemon = push.inbox().daemon_id();
+            let ack = push.inbox().acknowledge(&daemon, &ids, AckState::Read);
+            ack.await.unwrap();
+        }
+
+        let next = next_daemon(&push, off_for);
+        next.subscribe(&phone, &PushPrincipal::Owner, Some(1))
+            .unwrap();
+        next.take_over();
+        next.closed().await;
+        sent += usize::from(comes);
+        provider.has_received(sent).await;
+        if comes {
+            let received = provider.received.lock().unwrap();
+            let [.., first, again] = &received[..] else {
+                panic!("sent once");
+            };
+            // The worker of a browser that did get it stays silent.
+            assert_eq!(first.payload, again.payload);
+        }
+        let next = next_daemon(&next, Duration::ZERO);
+        next.subscribe(&phone, &PushPrincipal::Owner, Some(1))
+            .unwrap();
+        next.take_over();
+        next.closed().await;
+        assert_eq!(provider.received.lock().unwrap().len(), sent, "once");
+    }
+}
+
+/// A push service that was out held up every other browser: each question that
+/// was settled waited until the one before it had been given up on, a quarter
+/// of an hour later.
+#[tokio::test]
+async fn a_push_service_that_is_out_holds_up_no_other_browser() {
+    const LATER: [Duration; 1] = [LONGEST_RETRY];
+    let mut push = Push::for_test();
+    Arc::get_mut(&mut push).unwrap().retries = &LATER;
+    let out = Provider::answering(StatusCode::SERVICE_UNAVAILABLE, "").await;
+    let well = Provider::answering(StatusCode::CREATED, "").await;
+    for provider in [&out, &well] {
+        let phone = provider.subscription("phone");
+        push.subscribe(&phone, &PushPrincipal::Owner, Some(1))
+            .unwrap();
+    }
+    let both_chats = |event: Value| {
+        for chat in ["/sessions/a.jsonl", "/sessions/b.jsonl"] {
+            push.observe(chat, &agent(), &event, Vec::new);
+        }
+    };
+    both_chats(asks("Which port?"));
+    well.has_received(2).await;
+    push.take_over();
+    well.has_received(4).await;
+
+    both_chats(answered("Which port?"));
+    both_chats(asks("Which host?"));
+    well.has_received(6).await;
+    let ids = push.inbox().unread(KIND_NEEDS_INPUT);
+    let daemon = push.inbox().daemon_id();
+    let ack = push.inbox().acknowledge(&daemon, &ids, AckState::Read);
+    let read = ack.await.unwrap().updated;
+    let telling = Arc::clone(&push);
+    tokio::spawn(async move { telling.push_state(&read).await });
+    well.has_received(8).await;
+}
+
 /// WebKit ends an iPhone's subscription at the third push that shows nothing.
 /// Reading three replies with the app open was enough, and it was never told
-/// anything again. It still gets every alert.
+/// anything again. It still gets every alert. That a question is settled it
+/// hears once its worker shows a note for that: an iPhone that was off while one
+/// was asked and answered used to ring for it when it came back.
 #[tokio::test]
 async fn an_iphone_is_sent_nothing_that_would_show_nothing() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -368,24 +488,28 @@ async fn an_iphone_is_sent_nothing_that_would_show_nothing() {
         .build()
         .new_agent();
     let iphone = test_subscription("https://web.push.apple.com/QOexample");
-    push.subscribe(&iphone, &PushPrincipal::Owner, Some(1))
-        .unwrap();
-
-    for n in 1..=4 {
-        let body = format!("reply {n}");
-        push.notify(CHAT, "omp", &body, KIND_AGENT_END).await;
-        assert_eq!(made(), n, "an alert always goes out");
-        dismiss(&push, &body).await;
-        assert_eq!(made(), n, "what was read is not worth it");
+    let mut sent = 0;
+    for (version, question) in [(1, "Which port?"), (2, "Which host?")] {
+        push.subscribe(&iphone, &PushPrincipal::Owner, Some(version))
+            .unwrap();
+        for _ in 0..4 {
+            push.notify(CHAT, "omp", "reply", KIND_AGENT_END).await;
+            sent += 1;
+            assert_eq!(made(), sent, "an alert always goes out");
+            dismiss(&push, "reply").await;
+            assert_eq!(made(), sent, "what was read is not worth it");
+        }
+        let send = |event: Value| push.observe(CHAT, &agent(), &event, Vec::new);
+        send(asks(question));
+        sent += 1;
+        until(|| made() == sent).await;
+        assert_eq!(push.inbox().unread(KIND_NEEDS_INPUT).len(), 1);
+        send(answered(question));
+        sent += usize::from(version == 2);
+        until(|| push.inbox().unread(KIND_NEEDS_INPUT).is_empty() && made() == sent).await;
+        push.closed().await;
+        assert_eq!(made(), sent, "a settled question, version {version}");
     }
-    let send = |event: Value| push.observe(CHAT, &agent(), &event, Vec::new);
-    send(asks("Which port?"));
-    until(|| made() == 5).await;
-    assert_eq!(push.inbox().unread(KIND_NEEDS_INPUT).len(), 1);
-    send(answered("Which port?"));
-    until(|| push.inbox().unread(KIND_NEEDS_INPUT).is_empty()).await;
-    push.closed().await;
-    assert_eq!(made(), 5, "nor is an answered question");
     let calls = calls.lock().unwrap();
     assert!(
         calls.iter().all(|call| call.contains("web.push.apple.com")),
@@ -427,7 +551,11 @@ impl Write for Log {
 }
 
 impl Log {
-    fn capture() -> (Self, tracing::subscriber::DefaultGuard) {
+    fn capture() -> (Self, impl Sized) {
+        // While there is one subscriber, tracing asks only the thread that gets
+        // to a log line first whether anyone wants it. That was another test
+        // at times, and this log stayed empty.
+        let second = Dispatch::new(NoSubscriber::new());
         let log = Self::default();
         let writer = log.clone();
         let guard = tracing::subscriber::set_default(
@@ -437,7 +565,7 @@ impl Log {
                 .with_writer(move || writer.clone())
                 .finish(),
         );
-        (log, guard)
+        (log, (guard, second))
     }
 
     fn text(&self) -> String {
@@ -523,19 +651,17 @@ fn inbox_capability_is_declared_by_the_request_and_never_by_the_subscription() {
         .unwrap();
     let stored =
         |push: &Push| push.store.lock().unwrap_or_else(|p| p.into_inner())[DEVICE_SCOPE][0].clone();
-    assert!(
-        !subscription_inbox_capable(&stored(&push)),
-        "browser JSON cannot grant the capability"
-    );
+    let told = |push: &Push| takes(&stored(push), Purpose::State);
+    assert!(!told(&push), "browser JSON cannot grant the capability");
 
     push.subscribe(&smuggled, &PushPrincipal::Owner, Some(1))
         .unwrap();
-    assert!(subscription_inbox_capable(&stored(&push)));
+    assert!(told(&push));
 
     push.subscribe(&smuggled, &PushPrincipal::Owner, None)
         .unwrap();
     assert!(
-        !subscription_inbox_capable(&stored(&push)),
+        !told(&push),
         "a client that stops declaring support stops receiving silent state"
     );
 }

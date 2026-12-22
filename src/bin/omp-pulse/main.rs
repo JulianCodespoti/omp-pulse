@@ -22,7 +22,8 @@ use tokio::sync::broadcast;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-use omp_pulse::authority::session_state::{SourceIdentity, SourceKind};
+use omp_pulse::authority::interrupted::{self, Cause, Lost};
+use omp_pulse::authority::session_state::{SessionState, SourceIdentity, SourceKind, Turn};
 use omp_pulse::cli::{self, Cli, Command, ServeArgs, ServiceCommand};
 use omp_pulse::omp::child::ChildManager;
 use omp_pulse::paths::{self, RuntimeInfo};
@@ -102,13 +103,20 @@ fn main() {
         // SAFETY: this is the only thread until the runtime below is built.
         unsafe { std::env::set_var("OMP_PULSE_STATE_DIR", dir) };
     }
-    tokio::runtime::Builder::new_multi_thread()
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(worker_threads())
         .enable_all()
         .build()
-        .expect("build the tokio runtime")
-        .block_on(run(cli));
+        .expect("build the tokio runtime");
+    runtime.block_on(run(cli));
+    // Dropping it waits for whatever still blocks a thread. That is up to 20
+    // seconds for a push service that does not answer, and for good when the
+    // computer's display hangs: the daemon had stopped, and was not gone.
+    runtime.shutdown_timeout(STOP_TIMEOUT);
 }
+
+/// Longest that a daemon which has stopped waits for its last writes.
+const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 async fn run(cli: Cli) {
     let result = match cli.command.unwrap_or(Command::Serve(ServeArgs::default())) {
@@ -515,14 +523,11 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         Arc::new(omp_pulse::authority::session_state::SessionStateRegistry::default());
     // Turns the previous daemon's children were running when it died: each is
     // shown as interrupted until a new turn starts or the user dismisses it,
-    // and announced once. Before the router starts, so no new turn can race it.
-    for session in omp_pulse::authority::interrupted::init(&cfg.state_dir) {
-        info!(session = %session, "turn cut off by the last shutdown");
-        notify_interrupted(
-            &push,
-            &session,
-            omp_pulse::authority::interrupted::Cause::Restart,
-        );
+    // and announced once. So is background work that died with one that was
+    // killed. Before the router starts, so no new turn can race it.
+    for (session, lost) in interrupted::init(&cfg.state_dir) {
+        info!(session = %session, ?lost, "cut off by the last shutdown");
+        notify_interrupted(&push, &session, Cause::Restart, lost);
     }
     let state = Arc::new(AppState {
         cfg: cfg.clone(),
@@ -632,7 +637,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         _ = shutdown_signal() => {
             info!("shutdown signal received; killing children");
             // Before the agents go, as it is not the user who ends their turns.
-            if let Some(journal) = omp_pulse::authority::interrupted::journal() {
+            if let Some(journal) = interrupted::journal() {
                 journal.close();
             }
             push.close();
@@ -689,22 +694,18 @@ async fn claim(cfg: &Config) -> Result<tokio::net::TcpListener, String> {
     })
 }
 
-/// The one notification for a turn that was cut off. It goes out as
-/// `agent_end`, the kind the phone already treats as "this turn is over":
-/// it clears the live working notification and offers Reply, and the user
-/// asked to be notified on turn ends only. Nothing is resent; the chat offers
-/// Continue.
-fn notify_interrupted(
-    push: &Arc<Push>,
-    session: &str,
-    cause: omp_pulse::authority::interrupted::Cause,
-) {
+/// The one notification for a turn that was cut off, or for background work
+/// that an agent waited for in vain. It goes out as `agent_end`, the kind the
+/// phone already treats as "this turn is over": it clears the live working
+/// notification and offers Reply, and the user asked to be notified on turn
+/// ends only. Nothing is resent; the chat offers Continue for a turn.
+fn notify_interrupted(push: &Arc<Push>, session: &str, cause: Cause, lost: Lost) {
     let push = Arc::clone(push);
     let title = push::session_title(session);
-    let body = omp_pulse::authority::interrupted::notice(cause).to_string();
+    let body = interrupted::notice(cause, lost);
     let session = session.to_string();
     tokio::spawn(async move {
-        push.notify(&session, &title, &body, push::KIND_AGENT_END)
+        push.notify(&session, &title, body, push::KIND_AGENT_END)
             .await;
     });
 }
@@ -915,9 +916,7 @@ fn handle_child_event(
                     omp_pulse::authority::activity::publish_idle(&session);
                 }
                 // A turn that moved with it ends in the other chat, never here.
-                if let Some(journal) = omp_pulse::authority::interrupted::journal() {
-                    journal.settled(&session);
-                }
+                clear_journal(state, &session);
                 omp_pulse::sessions::index::trigger_refresh(state);
                 return;
             }
@@ -935,14 +934,17 @@ fn handle_child_event(
                     // the cached listing and open chat still need its count.
                     publish_roster_projection(state, &session);
                 }
-                // The same goes for the alerts. The page that a phone loaded at
-                // that moment shows how the turn stands, and tells nobody: the
-                // end of the turn was dropped, and its alert with it.
+                // The same goes for the alerts and the turn journal. The page
+                // that a phone loaded at that moment shows how the turn stands,
+                // and tells nobody: the end of the turn was dropped, its alert
+                // with it, and the next daemon called the turn cut off.
                 let current = state.session_states.source_snapshot(&session);
                 if current.is_some_and(|current| current.identity == source.identity) {
                     push.observe(&session, &source.identity, &event, || {
                         open_questions(state, &session, source.identity.kind)
                     });
+                    let stands = state.session_states.current(&session);
+                    keep_journal(push, &session, &source.identity, &event, stands.as_ref());
                 }
                 return;
             };
@@ -1016,23 +1018,16 @@ fn handle_child_event(
                 delta.reset_session(&session);
             }
             omp_pulse::authority::activity::observe(&session, &event);
-            // The turn journal follows the authority's turn: a turn the
-            // daemon's own child starts is in flight until the record goes
-            // idle, so a kill in between leaves it to be found at startup.
-            if let Some(journal) = omp_pulse::authority::interrupted::journal() {
-                if event.get("type").and_then(serde_json::Value::as_str) == Some("agent_start") {
-                    journal.started(
-                        &session,
-                        omp_pulse::authority::activity::now_ms(),
-                        source.identity.kind
-                            == omp_pulse::authority::session_state::SourceKind::Child,
-                    );
-                } else if authority.as_ref().map(|a| a.turn)
-                    == Some(omp_pulse::authority::session_state::Turn::Idle)
-                {
-                    journal.settled(&session);
-                }
-            }
+            push.observe(&session, &source.identity, &event, || {
+                open_questions(state, &session, source.identity.kind)
+            });
+            keep_journal(
+                push,
+                &session,
+                &source.identity,
+                &event,
+                authority.as_deref(),
+            );
             // Neither owner activity nor a roster count change requires new
             // transcript bytes. Also invalidate the HTTP cache with no phone
             // watching, so the next listing has the current count.
@@ -1051,9 +1046,6 @@ fn handle_child_event(
             {
                 omp_pulse::sessions::index::trigger_refresh(state);
             }
-            push.observe(&session, &source.identity, &event, || {
-                open_questions(state, &session, source.identity.kind)
-            });
         }
         ChildEvent::BashResult {
             session,
@@ -1103,12 +1095,25 @@ fn handle_child_event(
         }
         // Says only where to look, so the sender need not own the original:
         // another omp does.
-        ChildEvent::Continued { session, copy, .. } => {
+        ChildEvent::Continued {
+            session,
+            file,
+            writer,
+            moved,
+        } => {
+            omp_pulse::server::http::chat_goes_on(state, &session, &file);
+            let message = if moved {
+                "This chat moved to another folder."
+            } else if writer.is_some() {
+                "This chat was open in another omp, so your message continued in a copy."
+            } else {
+                "This chat went on in a copy that is open on your computer."
+            };
             let frame = serde_json::json!({"type": "event", "event": {
                 "type": "session_follow",
-                "sessionPath": copy,
+                "sessionPath": file,
                 "reason": "continued",
-                "message": "This chat was open in another omp, so your message continued in a copy.",
+                "message": message,
             }});
             let out = delta.encode_plain(hub, &session, frame.to_string().into(), Collapse::None);
             hub.broadcast_frame(&session, out);
@@ -1139,6 +1144,7 @@ fn handle_child_event(
             }
             push.owner_gone(&session, &source.identity);
             if !accepted {
+                clear_journal(state, &session);
                 return;
             }
             if !session.is_empty() {
@@ -1146,15 +1152,13 @@ fn handle_child_event(
                 omp_pulse::authority::activity::end(&session);
                 // Notify-only-on-agent-end: child_died pushes are disabled per
                 // user preference. A turn the death cut off is the exception:
-                // it is a turn ending, so it says so once, as one.
-                if omp_pulse::authority::interrupted::journal().is_some_and(|journal| {
-                    journal.agent_exited(&session, omp_pulse::authority::activity::now_ms())
-                }) {
-                    notify_interrupted(
-                        push,
-                        &session,
-                        omp_pulse::authority::interrupted::Cause::Exited,
-                    );
+                // it is a turn ending, so it says so once, as one. So is
+                // background work that would have woken the agent.
+                let now = omp_pulse::authority::activity::now_ms();
+                if let Some(lost) =
+                    interrupted::journal().and_then(|journal| journal.agent_exited(&session, now))
+                {
+                    notify_interrupted(push, &session, Cause::Exited, lost);
                     omp_pulse::sessions::index::trigger_refresh(state);
                 }
             }
@@ -1190,7 +1194,44 @@ fn handle_child_event(
                 omp_pulse::authority::activity::publish_idle(&session);
                 omp_pulse::sessions::index::trigger_refresh(state);
             }
+            clear_journal(state, &session);
         }
+    }
+}
+
+/// Write down what would be lost if the daemon were killed now, for the next one
+/// to find. A turn that the daemon's own child starts is in flight until the
+/// authority record (`stands`) goes idle. Background work that an agent waits
+/// for is what `push` would tell of, which has heard `event` by now.
+fn keep_journal(
+    push: &Push,
+    session: &str,
+    owner: &SourceIdentity,
+    event: &serde_json::Value,
+    stands: Option<&SessionState>,
+) {
+    let Some(journal) = interrupted::journal() else {
+        return;
+    };
+    let kind = event.get("type").and_then(serde_json::Value::as_str);
+    if kind == Some("agent_start") {
+        let now = omp_pulse::authority::activity::now_ms();
+        journal.started(session, now, owner.kind == SourceKind::Child);
+    } else if stands.is_some_and(|stands| stands.turn == Turn::Idle) {
+        journal.settled(session);
+    }
+    if let Some("agent_start" | "agent_end" | "prompt_result" | "session_settled") = kind {
+        journal.waits(session, push.would_miss_work(session));
+    }
+}
+
+/// An agent has left `session` for good, and nothing of it was cut off. What is
+/// written down there now may be about another one that has come since.
+fn clear_journal(state: &AppState, session: &str) {
+    if state.session_states.source_snapshot(session).is_none()
+        && let Some(journal) = interrupted::journal()
+    {
+        journal.released(session);
     }
 }
 
@@ -1354,7 +1395,15 @@ async fn router_task(
                     let (push, state) = (Arc::clone(&push), Arc::clone(&state));
                     tokio::spawn(async move {
                         tokio::time::sleep(CATCH_UP).await;
-                        push.runs_are(&runs_now(&state, push.open_runs()));
+                        let runs = runs_now(&state, push.open_runs());
+                        push.runs_are(&runs);
+                        // Or the next daemon would say that work ended with this
+                        // one which had long been done.
+                        if let Some(journal) = interrupted::journal() {
+                            for chat in runs.keys() {
+                                journal.waits(chat, push.would_miss_work(chat));
+                            }
+                        }
                     });
                 }
                 Err(broadcast::error::RecvError::Closed) => {

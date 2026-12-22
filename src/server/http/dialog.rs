@@ -46,7 +46,13 @@ fn open_dialogs(state: &AppState, session: &str) -> (Asker, Vec<Value>) {
 }
 
 /// Hand a checked reply to the asker. `Some` is the failure response to send.
-async fn deliver(state: &AppState, session: &str, asker: Asker, reply: &Value) -> Option<Response> {
+async fn deliver(
+    state: &AppState,
+    chat: &Chat,
+    session: &str,
+    asker: Asker,
+    reply: &Value,
+) -> Option<Response> {
     let uncertain = |error: String| {
         json_response(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -54,7 +60,7 @@ async fn deliver(state: &AppState, session: &str, asker: Asker, reply: &Value) -
         )
     };
     match asker {
-        Asker::Child => match state.children.answer_ui_response(session, reply).await {
+        Asker::Child => match state.children.answer_ui_response(chat, reply).await {
             Ok(()) => None,
             Err(ChildAnswerError::Invalid(error)) => {
                 Some(err_status(StatusCode::BAD_REQUEST, &error))
@@ -94,6 +100,13 @@ pub(super) async fn answer_pane(
     let Some(path) = resolve_session_path(&state.cfg, raw) else {
         return err("invalid session path");
     };
+    let Ok(session) = session_str(&path) else {
+        return err("invalid session path");
+    };
+    // The question may be asked in a copy this phone has not been taken to yet.
+    let chat = Chat::act(&state.children, &session).await;
+    let session = state.children.working_file(&chat);
+    let path = PathBuf::from(&session);
     if !path.is_file() {
         return err_status(StatusCode::NOT_FOUND, "session file not found");
     }
@@ -107,7 +120,6 @@ pub(super) async fn answer_pane(
     {
         return err_status(StatusCode::BAD_REQUEST, e);
     }
-    let session = session_str(&path).unwrap_or_default();
     // Keep the question-position guard and its delivery indivisible per session
     // (a process-wide mutex let one hung desktop link block answers on every
     // other conversation for up to 9 s).
@@ -135,7 +147,7 @@ pub(super) async fn answer_pane(
             Ok(reply) => reply,
             Err(e) => return err_status(StatusCode::BAD_REQUEST, &e),
         };
-        if let Some(response) = deliver(&state, &session, asker, &reply).await {
+        if let Some(response) = deliver(&state, &chat, &session, asker, &reply).await {
             return response;
         }
         crate::omp::ui_dialog::forget_partial(request_id);
@@ -185,7 +197,7 @@ pub(super) async fn answer_pane(
         Err(e) => return err_status(StatusCode::BAD_REQUEST, &e),
     };
     if let crate::omp::ui_dialog::TextReply::Send(frame) = &reply {
-        if let Some(response) = deliver(&state, &session, asker, frame).await {
+        if let Some(response) = deliver(&state, &chat, &session, asker, frame).await {
             return response;
         }
         if let Some(id) = frame.get("id").and_then(Value::as_str) {

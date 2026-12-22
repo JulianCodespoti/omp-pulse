@@ -151,18 +151,29 @@ export function onInboxMessage(handler: () => void): () => void {
   };
 }
 
+/** What the worker calls its note for a push with nothing to tell (`QUIET_TAG` in public/sw.js). */
+const QUIET_TAG = "omp-pulse-quiet";
+
 /**
  * Take down what this browser still shows of notifications that are settled:
  * read, answered or dismissed anywhere, or forgotten since. The worker is told
- * while the app is closed, but not on an iPhone (`takes_silent_pushes` in
- * src/server/push.rs), nor on a phone that was away for too long.
+ * while the app is closed, but not of everything on an iPhone (`takes` in
+ * src/server/push.rs), nor on a phone that was away for too long. Its own notes
+ * go too: a browser may stop it before it has closed them.
  */
 export async function closeSettledNotifications(inbox: InboxSnapshot): Promise<void> {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+  // A page in the background would take a note down before the browser has looked
+  // for one (`showNote`). It is asked again when it comes to the front.
+  if (typeof document !== "undefined" && document.hidden) return;
   const registration = await navigator.serviceWorker.getRegistration();
   const waiting = new Set(inbox.notifications.filter((item) => !item.read && !item.dismissed).map((item) => item.notificationId));
   const asOf = Number(inbox.cursor.slice(inbox.cursor.lastIndexOf(".") + 1));
   for (const shown of (await registration?.getNotifications()) ?? []) {
+    if (shown.tag === QUIET_TAG) {
+      shown.close();
+      continue;
+    }
     const { daemonId, notificationId } = (shown.data ?? {}) as { daemonId?: unknown; notificationId?: unknown };
     if (daemonId !== inbox.daemonId || typeof notificationId !== "string" || waiting.has(notificationId)) continue;
     // One that has come since is not in this snapshot yet.
@@ -171,7 +182,6 @@ export async function closeSettledNotifications(inbox: InboxSnapshot): Promise<v
 }
 
 /** The silent-state version the ACTIVE worker speaks, 0 for a worker that predates it or does not answer. */
-export const INBOX_VERSION = 1;
 export async function activeWorkerInboxVersion(timeoutMs = 1500): Promise<number> {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return 0;
   // `active` of the registration, not `controller` and never `waiting`: a
@@ -189,7 +199,9 @@ export async function activeWorkerInboxVersion(timeoutMs = 1500): Promise<number
       window.clearTimeout(timer);
       channel.port1.close();
       const version = (event.data as { inboxVersion?: unknown } | null)?.inboxVersion;
-      resolve(version === INBOX_VERSION ? INBOX_VERSION : 0);
+      // Passed on as it is: only the worker and the daemon know what it means,
+      // and this page can be older or newer than its worker.
+      resolve(typeof version === "number" && version >= 1 ? version : 0);
     };
     worker.postMessage({ type: "inbox-capability" }, [channel.port2]);
   });

@@ -205,7 +205,7 @@ pub(super) async fn changes(
         let Ok(session) = session_str(&path) else {
             return err("invalid session path");
         };
-        if !is_recent_new(&session) {
+        if !state.children.is_fresh(&session) {
             return err_status(StatusCode::NOT_FOUND, "session file not found");
         }
         return err("session has not started yet");
@@ -840,10 +840,16 @@ pub(super) async fn post_file(
     State(state): State<Arc<AppState>>,
     body: Option<Json<Value>>,
 ) -> Response {
-    file_io_response(file_io::run(move || post_file_sync(&state.cfg, body)).await)
+    let children = Arc::clone(&state.children);
+    let is_fresh = move |session: &str| children.is_fresh(session);
+    file_io_response(file_io::run(move || post_file_sync(&state.cfg, is_fresh, body)).await)
 }
 
-fn post_file_sync(cfg: &Config, body: Option<Json<Value>>) -> Response {
+fn post_file_sync(
+    cfg: &Config,
+    is_fresh: impl Fn(&str) -> bool,
+    body: Option<Json<Value>>,
+) -> Response {
     let body = body_value(body);
     let Some(raw) = session_path_from_body(&body) else {
         return err_status(StatusCode::BAD_REQUEST, "sessionPath required");
@@ -859,7 +865,7 @@ fn post_file_sync(cfg: &Config, body: Option<Json<Value>>) -> Response {
         let Ok(session) = session_str(&path) else {
             return err("invalid session path");
         };
-        if !is_recent_new(&session) {
+        if !is_fresh(&session) {
             return err_status(StatusCode::NOT_FOUND, "session file not found");
         }
     }

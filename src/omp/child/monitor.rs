@@ -536,7 +536,7 @@ pub(super) fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Chi
         {
             let mut gate = lock_poisoned(&child.gate);
             if gate.phase == ChildPhase::Active && !child.unrouted_work.load(Ordering::SeqCst) {
-                gate.lose_binding(None);
+                gate.lose_binding(Lost::Copied);
                 child.gate_changed();
             }
         }
@@ -847,12 +847,16 @@ fn handle_response(child: &Arc<Child>, v: &Value) {
                 && !child.unrouted_work.load(Ordering::SeqCst)
                 && settle::other_file(data, lock_poisoned(&child.session).as_str()).is_some()
             {
-                gate.lose_binding(None);
+                gate.lose_binding(Lost::Unexplained);
                 child.gate_changed();
             }
         }
         let pending = gate.complete_rpc(id);
-        if pending.is_some() {
+        // Making the worktree for a `/wt` can outlast everyone who waited for
+        // it. Its answer still says that the chat has moved.
+        let late_command = pending.is_none() && id.starts_with(COMMAND_ID_PREFIX);
+        gate.maintenance_pending |= late_command;
+        if pending.is_some() || late_command {
             busy::start_maintenance_probe(child, &mut gate);
         }
         if pending.as_ref().is_some_and(PendingRpc::overdue) {
@@ -1586,7 +1590,9 @@ mod tests {
             .unwrap()
         };
         assert!(matches!(
-            manager.answer_ui_response(&session, &answer("1")).await,
+            manager
+                .answer_ui_response(&Chat::row(&session), &answer("1"))
+                .await,
             Err(ChildAnswerError::Invalid(_))
         ));
         assert_eq!(
@@ -1594,7 +1600,7 @@ mod tests {
             std::slice::from_ref(&session)
         );
         manager
-            .answer_ui_response(&session, &answer("3"))
+            .answer_ui_response(&Chat::row(&session), &answer("3"))
             .await
             .unwrap();
         let line = tokio::time::timeout(Duration::from_secs(2), wire.next_line())
@@ -1628,7 +1634,7 @@ mod tests {
         dispatch_value(&tx, &child, &request("f2"));
         let dismissal = json!({"type":"extension_ui_response", "id":"f2", "cancelled":true});
         manager
-            .answer_ui_response(&session, &dismissal)
+            .answer_ui_response(&Chat::row(&session), &dismissal)
             .await
             .unwrap();
         let line = tokio::time::timeout(Duration::from_secs(2), wire.next_line())

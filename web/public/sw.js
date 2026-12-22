@@ -184,7 +184,11 @@ const NOTE_MS = 5000;
 // dismissed on some device. The worker never holds a credential and never calls
 // the daemon: it only closes what it showed and remembers ids so a delayed push
 // cannot bring a cleared notification back. The open page owns every request.
-const INBOX_VERSION = 1;
+//
+// Version 2 promises that every push shows something on Apple's browsers. The
+// daemon tells them only then that a question was answered (`takes` in
+// src/server/push.rs).
+const INBOX_VERSION = 2;
 const NOTIFICATION_STATE = "notification_state";
 const NOTIFY_STATE_URL = BASE + "__worker_notification_state__";
 const LEDGER_LIMIT = 128;
@@ -235,23 +239,43 @@ async function tellPages(notificationId) {
 
 const idOf = (notification) => textOr(notification.data && notification.data.notificationId, null);
 
-// INVARIANT: every push shows a notification, also while a page of this app is
-// in front. WebKit has no exception for that: the third push that shows none
-// ends every subscription of this site for good. Chrome and Firefox do have
-// one, but want to find something still on screen otherwise. Chrome then posts
-// an "updated in the background" of its own, and Firefox ends the subscription
-// after 16. A note that was closed within its event counted as nothing there.
+// Whether Apple carries this browser's pushes, by the rule the daemon uses.
+// When there is no telling it is assumed: a needless note costs less than the
+// subscription.
+async function pushedByApple() {
+  try {
+    const subscription = await self.registration.pushManager.getSubscription();
+    return new URL(subscription.endpoint).hostname.endsWith(".push.apple.com");
+  } catch (_err) {
+    return true;
+  }
+}
+
+// Take down what `tag` shows about `data`, in such a way that the browser goes
+// on delivering pushes.
+//
+// INVARIANT: a push leaves something of this app in sight, or shows a note, and
+// on Apple's browsers always shows one. WebKit has no exception: the third push
+// that shows nothing ends every subscription of this site for good. Chrome and
+// Firefox are content with a page in front or another notification that is up.
+// Finding neither once the event is over, Chrome posts an "updated in the
+// background" of its own, and Firefox ends the subscription after 16. A note
+// that was closed within its event counted as nothing there.
 //
 // The note makes no sound and takes itself down. Should the worker be stopped
-// before that, what stays on screen is at least true.
+// before that, what stays on screen is at least true, and the app closes it the
+// next time it opens.
 async function showNote(title, body, tag, data) {
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const others = await self.registration.getNotifications();
   const inSight = windows.some((client) => client.visibilityState === "visible") ||
     others.some((notification) => notification.tag !== tag);
-  await self.registration.showNotification(title, {
-    body: body, tag: tag, data: data, silent: true, icon: BASE + "icon-192.png", badge: BASE + "badge-96.png",
-  });
+  // With the app in front, every reply read there used to flash a note.
+  if (!inSight || (await pushedByApple())) {
+    await self.registration.showNotification(title, {
+      body: body, tag: tag, data: data, silent: true, icon: BASE + "icon-192.png", badge: BASE + "badge-96.png",
+    });
+  }
   const takeDown = async () => {
     for (const notification of await self.registration.getNotifications({ tag: tag })) {
       if (idOf(notification) === idOf({ data })) notification.close();

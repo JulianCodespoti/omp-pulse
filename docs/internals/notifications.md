@@ -39,7 +39,8 @@ A push service holds what it cannot deliver yet, and how is decided by three hea
 - **`Topic`** is a hash of the tag, so a phone that comes back is told the latest per
   chat and kind instead of everything it missed. A `notification_state` push takes the
   topic of its alert, which also takes back an alert still waiting there, unless a later
-  one has the slot by then. Whichever message arrives last is the one kept, so
+  one has the slot by then. An iPhone is sent that for a question and for nothing else
+  (below). Whichever message arrives last is the one kept, so
   `Push::send_in_turn` sends to one subscription under one topic one at a time, and
   skips an alert that was read, dismissed or replaced before its turn came. Firebase
   documents four collapse keys per device and counts `Topic` as one, so a browser on
@@ -50,17 +51,22 @@ A push that fails on the network, or is answered with 429 or a server error, is 
 again after 5 seconds, 30 seconds, 2 minutes and 10 minutes, or later when `Retry-After`
 asks for up to an hour (`Push::send_until_through`). Every try starts by asking whether
 the alert is still unread and the latest of its slot, so nothing is told late that is
-no longer true.
+no longer true. Until every browser has it or never will, its inbox record is marked
+`unsent`. Should the daemon end before that, the next one sends it again under the same
+ID, for which a browser that did get it stays silent. A push service that is out holds
+up nobody else: devices and notifications are all sent at once.
 
 A push that has nothing to tell is a risk to the ones that do. Browsers allow push on
 the promise that each message shows a notification, and enforce it in three ways:
 
 - **WebKit** counts the pushes whose handler never calls `showNotification`. The third
   ends every subscription of the site for good (`maxSilentPushCount` in
-  `WebPushDaemonConstants.h`), and an open app is no excuse. So `takes_silent_pushes`
-  in `src/server/push.rs` sends an Apple endpoint alerts and nothing else, and the
-  worker shows something for every push it gets. The app takes down what an iPhone
-  still shows of settled notifications when it opens (`closeSettledNotifications`).
+  `WebPushDaemonConstants.h`), and an open app is no excuse. So `takes` in
+  `src/server/push.rs` sends an Apple endpoint alerts, and one thing more: that a
+  question is settled, once its worker says `inboxVersion: 2`, which promises to show
+  something for every push. A reply that was read elsewhere is not taken back. An
+  iPhone that was off when it was read still rings for it, and the app takes the
+  notification down when it opens (`closeSettledNotifications`).
 - **Chrome** looks at the screen when the push event is over, unless a tab of the site
   is visible. Finding nothing costs it a budget of at most six a day, and after that it
   posts "This site has been updated in the background".
@@ -68,8 +74,11 @@ the promise that each message shows a notification, and enforce it in three ways
 
 A notification that has to go is therefore first replaced by a silent "Handled
 elsewhere" (or "Read elsewhere") under its own tag, which the worker closes five seconds
-later (`showNote` in `web/public/sw.js`). A phone that was away is sent only the last
-message of a tag, so a clear takes down whatever is up under that tag and no newer.
+later (`showNote` in `web/public/sw.js`). In Chrome and Firefox it goes without that
+while the app is in front or shows another notification. If the browser stops the worker
+before the five seconds are over, the app closes the note the next time it is in front. A
+phone that was away is sent only the last message of a tag, so a clear takes down
+whatever is up under that tag and no newer.
 
 Browser Web Push and native notifications are separate opt-ins, and the daemon does
 not merge separately enrolled devices: a phone with both enabled alerts twice.
@@ -128,14 +137,20 @@ knew only what had been sent.
   from `xprintidle` (X11) or `ioreg` (macOS). Where there is no telling (Wayland,
   Windows, a headless server, `OMP_PULSE_DESKTOP_PRESENCE=0`) nothing is held back.
 - **A daemon that stops** tells at once what it was holding back, and gives its pushes
-  two seconds to go out. Work in the background of a chat that Pulse hosts dies with
-  it, so that is told even to someone who knows that it was running. A turn that it
-  aborts was not stopped by the user, and is told by the next daemon
+  two seconds to go out. It is gone two seconds after that, whatever still blocks one of
+  its threads. Work in the background of a chat that Pulse hosts dies with it, so that is
+  told even to someone who knows that it was running. A turn that it aborts was not
+  stopped by the user, and is told by the next daemon
   ([Interrupted turns](session-state.md#interrupted-turns)).
 - **A daemon that starts** dismisses the last one's questions. Its agents are gone, and
   a desktop omp asks its open ones again once it links up. Those alert again: the
-  one-tap answers of the old notification name an ID that no longer exists. A finished
-  turn that the last one was still holding back when it was killed is told.
+  one-tap answers of the old notification name an ID that no longer exists. What the
+  last one had not told when it was killed, or not sent to every browser, is told if it
+  is less than ten minutes old (`STILL_NEWS`, and `UNHEARD_END_MS` for the turns that a
+  desktop omp ended meanwhile): a computer that loses power on a Friday must not ring on
+  Monday. The turns and the background work that a crash cut off are told however long
+  ago that was, and once: those chats wait for their user. A service on Windows always
+  ends that way, as it is never asked to stop.
 - **A router that falls behind** misses events. What rested on them is dropped and the
   open questions are read again. Ten seconds later, when what was left of the events
   has been dealt with, the owners are asked how their runs stand, because the end of a
@@ -195,10 +210,11 @@ marked read. Native streams only carry recorded notifications.
   and reported.
 - **Other channels.** Every change sends `{"type":"notification_inbox_changed",
   daemonId, cursor}` on `/ws/sessions`; the web client refetches. A Web Push
-  subscription that sent `inboxVersion: 1` with its subscribe request also gets a
-  silent, very-low-urgency `{"type":"notification_state", ...}` push when a
-  notification changes state. Subscriptions without it are never sent one, because
-  they would show it as an alert, and neither are Apple's (above).
+  subscription that sent an `inboxVersion` with its subscribe request, which is what its
+  active worker says it speaks, also gets a silent, very-low-urgency
+  `{"type":"notification_state", ...}` push when a notification changes state, unless a
+  later alert has its slot. Subscriptions without it are never sent one, because they
+  would show it as an alert, and Apple's only for a question (above).
 
 ## Running-turn progress (native only)
 

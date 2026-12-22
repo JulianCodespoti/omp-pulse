@@ -8,7 +8,6 @@ use futures_util::FutureExt as _;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::future::{Future, poll_fn};
-use std::io::Read;
 use std::path::Path;
 use std::pin::pin;
 use std::process::Stdio;
@@ -80,31 +79,6 @@ pub(super) async fn wait_registered(
         Ok(_) => registry.remove_reaped(owner),
         Err(error) => warn!("registered child wait() failed; capacity retained: {error}"),
     }
-}
-
-/// First `session` entry's `cwd` from the session file header (first 4096
-/// bytes). Independent of jsonl.rs (written concurrently). Torn lines are
-/// skipped.
-fn header_cwd(path: &Path) -> Option<String> {
-    let mut f = std::fs::File::open(path).ok()?;
-    let mut buf = [0u8; 4096];
-    let n = f.read(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf[..n]);
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
-        if v.get("type").and_then(|t| t.as_str()) == Some("session")
-            && let Some(cwd) = v.get("cwd").and_then(|c| c.as_str())
-        {
-            return Some(cwd.to_string());
-        }
-    }
-    None
 }
 
 /// JavaScriptCore options (read by Bun from `BUN_JSC_<name>`) for a headless
@@ -257,6 +231,12 @@ pub(super) fn refuse_linked(session: &str) -> Result<(), String> {
 /// terminal to link. A terminal redials within 2 s of a daemon restart.
 const HOLDER_GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 3 });
 const HOLDER_POLL: Duration = Duration::from_millis(100);
+/// How long a chat found held is taken to be, for calls that only look at it.
+/// Finding out costs a whole boot, and one opened settings sheet makes several.
+const HELD_FOR: Duration = Duration::from_secs(10);
+
+/// The refusal of a call that must not go on in a copy.
+const HELD: &str = "session_owned_by_terminal: this chat is open in another omp on the computer";
 
 impl ChildManager {
     /// Before `child` opens a session, ask it whether another omp holds the
@@ -264,16 +244,18 @@ impl ChildManager {
     /// and one in a terminal links and can be given the message itself. After a
     /// daemon restart such a message used to go on in a copy of the chat.
     ///
-    /// Whoever still holds it then is no reason to refuse. omp goes on in a
-    /// copy by itself, and follow.rs takes the phone there.
+    /// Whoever still holds it then is no reason to refuse a message. omp goes on
+    /// in a copy by itself, and follow.rs takes the phone there. Any other call
+    /// is refused at once, before a copy is made that nobody wanted.
     pub(super) async fn await_holder(
         &self,
         child: &Arc<Child>,
+        chat: &Chat,
         session_path: &str,
         access: RpcAccess<'_>,
-    ) {
+    ) -> Result<(), String> {
         let Some(id) = crate::sessions::jsonl::parse_header(Path::new(session_path)).id else {
-            return;
+            return Ok(());
         };
         let asked = Instant::now();
         while refuse_linked(session_path).is_ok() {
@@ -288,42 +270,58 @@ impl ChildManager {
             .await;
             // No answer is no evidence: omp 18.10.4 does not know the command.
             if !answer.is_ok_and(|report| crate::authority::lease::is_held(&report, &id)) {
-                return;
+                return Ok(());
+            }
+            if !chat.may_copy() {
+                lock_poisoned(&self.held).insert(session_path.to_string(), Instant::now());
+                return Err(HELD.to_string());
             }
             if asked.elapsed() >= HOLDER_GRACE {
                 info!("another omp still holds {session_path}");
-                return;
+                return Ok(());
             }
             tokio::time::sleep(HOLDER_POLL).await;
         }
+        Ok(())
+    }
+
+    /// Whether [`Self::await_holder`] refused this session a moment ago.
+    fn known_held(&self, session_path: &str) -> bool {
+        let mut held = lock_poisoned(&self.held);
+        held.retain(|_, since| since.elapsed() < HELD_FOR);
+        held.contains_key(session_path)
     }
 
     /// Refuse a session another process may write. omp rewrites whole files
     /// from memory, so a second writer destroys what the first one appended.
-    /// `booting` is a child of ours that is not registered yet.
-    pub(super) fn refuse_foreign(
-        &self,
-        session_path: &str,
-        booting: Option<i32>,
-    ) -> Result<(), String> {
-        let mut ours = self.live_pids();
-        ours.extend(booting);
-        match crate::authority::guard::foreign_session_owner(session_path, &ours) {
+    pub(super) fn refuse_foreign(&self, session_path: &str) -> Result<(), String> {
+        match crate::authority::guard::foreign_session_owner(session_path, &self.live_pids()) {
             Some(owner) => Err(crate::authority::guard::refusal_message(&owner)),
             None => refuse_linked(session_path),
         }
     }
 
-    pub(super) async fn do_open(&self, session_path: &str) -> Result<Ready, String> {
+    /// Get a child for `session_path`, the file `chat` is about by now.
+    pub(super) async fn do_open(&self, chat: &Chat, session_path: &str) -> Result<Ready, String> {
         // The browser owns these even when no current process can be found.
         if crate::sessions::jsonl::parse_header(Path::new(session_path)).is_chrome() {
             return Err("This conversation belongs to the Chrome side panel.".to_string());
         }
         // Every write path (prompt, prewarm, open) funnels through here.
-        self.refuse_foreign(session_path, None)?;
+        self.refuse_foreign(session_path)?;
+        if chat.only_looks() && self.known_held(session_path) {
+            return Err(HELD.to_string());
+        }
         // Before a warm child is given up for it.
         let cwd = self.session_cwd(session_path)?;
         self.clear_of_writers(session_path).await?;
+        // One whose switch here went unanswered did arrive.
+        if let Some(child) = self.child(session_path) {
+            return Ok(Ready {
+                child,
+                session: session_path.to_string(),
+            });
+        }
         // Reuse before spawn: when the pool is at the cap and an idle child
         // exists, retarget it to this session instead of evicting + booting —
         // switch_session on a warm child costs 59-444 ms vs a 1.3-2.7 s boot
@@ -336,13 +334,19 @@ impl ChildManager {
                 self.occupied.load(Ordering::SeqCst),
                 self.config.max_children,
             ) == 0
-            && let Some(ready) = self.retarget_idle(session_path, &cwd).await
+            && let Some(ready) = self.retarget_idle(chat, session_path, &cwd).await?
         {
             return Ok(ready);
         }
         // The child that was to be switched may have landed here after all.
         self.clear_of_writers(session_path).await?;
-        self.refuse_foreign(session_path, None)?;
+        if let Some(child) = self.child(session_path) {
+            return Ok(Ready {
+                child,
+                session: session_path.to_string(),
+            });
+        }
+        self.refuse_foreign(session_path)?;
         // Reservation taken here, after the ownership refusal (a refused open
         // must not consume a slot): counts this spawn against the cap while it
         // is still invisible to `children`; at most one retirement is attempted.
@@ -396,11 +400,11 @@ impl ChildManager {
                 Ok(_) => {}
                 Err(_) => warn!("set_subagent_subscription failed (non-fatal)"),
             }
-            self.await_holder(&child, session_path, RpcAccess::Boot)
-                .await;
+            self.await_holder(&child, chat, session_path, RpcAccess::Boot)
+                .await?;
             // From here omp has the file open, and it writes to it even to say
             // that it exits.
-            self.refuse_foreign(session_path, Some(child.pid))?;
+            self.refuse_foreign(session_path)?;
             let switch = |extra: Value| {
                 let mut params = json!({ "sessionPath": session_path });
                 if let (Some(p), Value::Object(e)) = (params.as_object_mut(), extra) {
@@ -436,7 +440,15 @@ impl ChildManager {
             let state = self
                 .rpc_on(&child, "get_state", Value::Null, GET_STATE_TIMEOUT)
                 .await?;
-            follow::landing(&state, session_path).await
+            follow::landing(&state, session_path)
+                .await
+                .and_then(|session| {
+                    // Taken between the question about the lease and the switch.
+                    if chat.is_row() && session != session_path {
+                        return Err(HELD.to_string());
+                    }
+                    Ok(session)
+                })
         }
         .await;
         let outcome = outcome.and_then(|session| {
@@ -547,10 +559,12 @@ impl ChildManager {
         let Some(owner) = &child.physical else {
             return Err("unregistered child cannot publish a session route".to_string());
         };
+        let mut retired = None;
         owner
             .publish(|| {
                 let mut binding = lock_poisoned(&child.session);
                 if binding.as_str() != session {
+                    retired = Some((binding.clone(), child_source_stamp(child)));
                     child.binding_epoch.fetch_add(1, Ordering::SeqCst);
                     lock_poisoned(&child.retained_agents)
                         .reset(child.binding_epoch.load(Ordering::SeqCst));
@@ -563,6 +577,18 @@ impl ChildManager {
                 child.unrouted_work.store(false, Ordering::SeqCst);
             })
             .ok_or_else(|| "agent process ended during boot".to_string())?;
+        // What it said while it started, it said as the owner of the file it was
+        // to open. Left standing, that made the next agent there a second owner,
+        // and nothing could be sent to the chat until the daemon restarted.
+        if let Some((from, source)) = retired
+            && !from.is_empty()
+        {
+            let _ = self.tx.send(ChildEvent::Event {
+                session: from,
+                event: json!({"type": "session_binding_retired"}),
+                source: Some(source),
+            });
+        }
         // The only path that grows the map from empty: wake a parked
         // maintenance ticker, and count the new child's work toward busy.
         self.child_added.notify_one();
@@ -790,7 +816,7 @@ impl ChildManager {
         };
         let child = Arc::new(Child {
             session: Mutex::new(session.clone()),
-            copied_from: Mutex::new(Vec::new()),
+            came_from: Mutex::new(Vec::new()),
             pid,
             source_id: self.next_source_id.fetch_add(1, Ordering::SeqCst),
             binding_epoch: AtomicU64::new(1),
@@ -798,6 +824,7 @@ impl ChildManager {
             process_start: crate::authority::session_state::process_start_time(pid)
                 .unwrap_or_else(crate::authority::session_state::now_ms),
             cwd: cwd.to_string(),
+            changed_folder: AtomicBool::new(false),
             model_inputs_at_spawn,
             proc: Mutex::new(proc),
             physical,
@@ -930,8 +957,20 @@ impl ChildManager {
     /// session recorded for another folder, so a child booted in $HOME instead
     /// was killed half a second later, on every focus of the message box, and
     /// the phone could only say that the agent had stopped unexpectedly.
+    ///
+    /// Refused too when the file is gone (see fresh.rs).
     pub(super) fn session_cwd(&self, session_path: &str) -> Result<String, String> {
-        match header_cwd(Path::new(session_path)) {
+        let file = Path::new(session_path);
+        let cwd = if file.exists() {
+            crate::sessions::jsonl::parse_header(file).cwd
+        } else {
+            let made_here = self.fresh_cwd(session_path);
+            Some(
+                made_here
+                    .ok_or("This chat is no longer on the computer. It was moved or deleted.")?,
+            )
+        };
+        match cwd {
             Some(cwd) if Path::new(&cwd).is_dir() => Ok(cwd),
             Some(_) => Err("working directory no longer exists".to_string()),
             None => Ok(self.config.home.to_string_lossy().into_owned()),
@@ -971,7 +1010,7 @@ mod tests {
         for existing in [true, false] {
             let mut request = Box::pin(async {
                 if existing {
-                    manager.open(session).await
+                    super::super::tests::open(&manager, session).await
                 } else {
                     manager.new_session(root.to_str().unwrap()).await
                 }
@@ -1016,7 +1055,9 @@ mod tests {
         let header = json!({"type": "session", "id": "s1", "cwd": root.join("deleted-checkout")});
         std::fs::write(&path, format!("{header}\n")).unwrap();
         assert_eq!(
-            manager.open(path.to_str().unwrap()).await.unwrap_err(),
+            super::super::tests::open(&manager, path.to_str().unwrap())
+                .await
+                .unwrap_err(),
             "working directory no longer exists"
         );
         assert_eq!(manager.occupied.load(Ordering::SeqCst), 0);

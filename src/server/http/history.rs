@@ -195,7 +195,7 @@ pub(super) async fn history(
         let Ok(session) = session_str(&path) else {
             return err("invalid session path");
         };
-        if is_recent_new(&session) {
+        if state.children.is_fresh(&session) {
             let mut page = json!({ "entries": [], "endOffset": 0, "nextBefore": null });
             let turn = turn_state(&state, &session);
             if q.feedback == Some(true)
@@ -355,7 +355,7 @@ pub(super) async fn turns(
         let Ok(session) = session_str(&path) else {
             return err("invalid session path");
         };
-        if !is_recent_new(&session) {
+        if !state.children.is_fresh(&session) {
             return err_status(StatusCode::NOT_FOUND, "session file not found");
         }
     }
@@ -690,7 +690,7 @@ pub(super) async fn tree(
         let Ok(session) = session_str(&path) else {
             return err("invalid session path");
         };
-        if !is_recent_new(&session) {
+        if !state.children.is_fresh(&session) {
             return err_status(StatusCode::NOT_FOUND, "session file not found");
         }
         return ok(json!({ "ok": true, "rows": [], "nextBefore": null, "total": 0 }));

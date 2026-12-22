@@ -23,7 +23,7 @@ use listing::*;
 use page::*;
 use tail::*;
 
-pub use continuation::{link_copies, newest_copy};
+pub use continuation::{goes_on_from, link_copies, moved_to, newest_copy, session_id};
 pub use listing::{
     DIRECTOR_SESSION_DIR, director_session_dir, is_director_session, latest_director_session,
     line_count, list_sessions,
@@ -43,7 +43,7 @@ pub use turns::{Subagent, UserTurns, read_subagents, read_user_turns};
 
 use serde_json::Value;
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, Read};
 use std::path::Path;
 
 /// Header region fields parsed from the first 4 KiB of a session file.
@@ -172,6 +172,8 @@ pub struct PendingToolApproval {
 
 /// Bytes of header region examined by `parse_header` (matches server.ts:4096).
 const HEADER_BYTES: u64 = 4096;
+/// Longest `session` line `parse_header` still reads to its end.
+const HEADER_LINE_MAX: u64 = 256 * 1024;
 /// Max bytes read per backward-window growth step (matches server.ts HISTORY_CHUNK).
 const BACKWARD_CHUNK: u64 = 256 * 1024;
 
@@ -185,20 +187,36 @@ fn count_newlines(s: &[u8]) -> usize {
 /// `type:"session"` entry's `id`/`cwd`. Blank, torn, or non-object lines are
 /// skipped. Any read failure yields the default header.
 pub fn parse_header(path: &Path) -> SessionHeader {
-    let f = match fs::File::open(path) {
-        Ok(f) => f,
-        Err(_) => return SessionHeader::default(),
+    let Ok(mut file) = fs::File::open(path) else {
+        return SessionHeader::default();
     };
     let mut buf = Vec::with_capacity(HEADER_BYTES as usize);
-    if f.take(HEADER_BYTES).read_to_end(&mut buf).is_err() {
+    let region = file.by_ref().take(HEADER_BYTES).read_to_end(&mut buf);
+    if region.is_err() {
         return SessionHeader::default();
     }
+    let header = header_fields(&buf);
+    // Nothing bounds a session line. Cut off, it had no id, and the chat could
+    // not be told from a file that is no session at all.
+    if header.id.is_none()
+        && buf.len() as u64 == HEADER_BYTES
+        && std::io::BufReader::new(file)
+            .take(HEADER_LINE_MAX)
+            .read_until(b'\n', &mut buf)
+            .is_ok()
+    {
+        return header_fields(&buf);
+    }
+    header
+}
+
+fn header_fields(region: &[u8]) -> SessionHeader {
     let mut out = SessionHeader::default();
     let mut first_title: Option<String> = None;
     let mut first_title_at: Option<f64> = None;
     let mut first_session_title: Option<String> = None;
     let mut title_change_at: Option<f64> = None;
-    for line in buf.split(|&b| b == b'\n') {
+    for line in region.split(|&b| b == b'\n') {
         let text = String::from_utf8_lossy(line);
         if text.trim().is_empty() {
             continue;

@@ -205,7 +205,7 @@ pub(super) async fn ws_handler(
         let Ok(session) = session_str(&path) else {
             return err_status(StatusCode::NOT_FOUND, "session file not found");
         };
-        if !is_recent_new(&session) {
+        if !state.children.is_fresh(&session) {
             return err_status(StatusCode::NOT_FOUND, "session file not found");
         }
     }
@@ -461,19 +461,8 @@ async fn handle_ws(
     // child (measured F1/F8 in docs/internals/performance.md). The phone signals intent
     // explicitly via POST /api/prewarm on composer focus instead. Set
     // OMP_REMOTE_PREWARM_ON_ATTACH=1 to restore the old eager behavior.
-    // Same exemptions as /api/open: a linked desktop session needs no child of
-    // ours, and a session a terminal owns must not get a second writer.
-    if state.cfg.prewarm_on_attach
-        && crate::omp::desktop::live_pid(&session).is_none()
-        && !state.children.has_child(&session)
-    {
-        let children = Arc::clone(&state.children);
-        let warm = session.clone();
-        tokio::spawn(async move {
-            if children.open(&warm).await.is_err() {
-                tracing::debug!(session = %warm, "ws pre-warm skipped");
-            }
-        });
+    if state.cfg.prewarm_on_attach {
+        prompt::warm_up(&state, &session);
     }
     let (mut sink, mut stream) = socket.split();
     // First-screen bundle BEFORE the pump loop starts: the hub's receiver
@@ -613,11 +602,16 @@ async fn handle_ws(
                                 continue;
                             }
                         };
+                        // Both are for whoever works on the chat now, which this
+                        // phone may not have been taken to yet.
+                        let mut chat = None;
                         if matches!(
                             frame.get("type").and_then(Value::as_str),
                             Some("extension_ui_response" | "agent-cmd")
                         ) {
-                            let refusal = if session_authority(&state, &session).owner.kind == "ambiguous" {
+                            let meant = Chat::act(&state.children, &session).await;
+                            let working = state.children.working_file(&meant);
+                            let refusal = if session_authority(&state, &working).owner.kind == "ambiguous" {
                                 Some("Conflicting session owners; the answer was not sent")
                             } else if !context.can_control() {
                                 Some("This connection is read-only; the answer was not sent")
@@ -628,9 +622,10 @@ async fn handle_ws(
                                 tracing::debug!(%session, error, "refused websocket control");
                                 continue;
                             }
+                            chat = Some((meant, working));
                         }
-                        match frame.get("type").and_then(|t| t.as_str()) {
-                            Some("extension_ui_response") if context.can_control() => {
+                        match (frame.get("type").and_then(|t| t.as_str()), chat) {
+                            (Some("extension_ui_response"), Some((chat, session))) => {
                                 // Only a reply to a dialog still pending on this
                                 // session, in the shape its method reads — route
                                 // to whichever live owner (desktop link or child)
@@ -651,24 +646,23 @@ async fn handle_ws(
                                 } else {
                                     let pending = state.children.pending_ui_requests(&session);
                                     match crate::omp::ui_dialog::socket_reply(&pending, &frame) {
-                                        Ok(reply) => state.children.forward_ui_response(&session, &reply),
+                                        Ok(reply) => state.children.forward_ui_response(&chat, &reply),
                                         Err(e) => tracing::debug!(%session, error = %e, "dropped a dialog reply"),
                                     }
                                 }
                             }
-                            Some("agent-cmd") if context.can_control() => {
+                            (Some("agent-cmd"), Some((_, session))) => {
                                 let cmd = frame.get("cmd").and_then(Value::as_str).unwrap_or("").to_owned();
                                 let agent_id = frame.get("agentId").and_then(Value::as_str).unwrap_or("").to_owned();
                                 let text = frame.get("text").and_then(Value::as_str).map(str::to_owned);
                                 // The owner answers in its own time; the socket keeps reading.
-                                let session = session.clone();
                                 tokio::spawn(async move {
                                     if let Err(e) = crate::omp::desktop::agent_command(&session, &cmd, &agent_id, text.as_deref()).await {
                                         tracing::warn!(%session, error = %e, "agent-cmd failed");
                                     }
                                 });
                             }
-                            Some("visibility") => {
+                            (Some("visibility"), _) => {
                                 // Reaping only: a hidden page keeps its socket,
                                 // its stream and its notifications, but no
                                 // longer keeps an idle omp child alive.
@@ -676,7 +670,7 @@ async fn handle_ws(
                                     state.hub.set_visible(client_id, visible);
                                 }
                             }
-                            other => {
+                            (other, _) => {
                                 tracing::debug!(%session, ?other, "ignoring ws frame type");
                             }
                         }
