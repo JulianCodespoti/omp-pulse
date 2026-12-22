@@ -58,7 +58,7 @@ function fixture({ cap = 4, atBottom = true, held = [8, 9], last = 9 } = {}) {
   };
   Object.assign(controller, {
     activeSession: path, generation: 1, disposed: false, earlierInFlight: false, laterInFlight: false, earlierLimit: 50,
-    windowMessages: cap, atBottom, clockShift: 0, store,
+    windowMessages: cap, atBottom, clockShift: 0, store, catchUpTimer: null,
     fetchHistory: async (_path, options) => {
       reads.push(options);
       const { before, after } = options, { perPage } = f;
@@ -119,6 +119,28 @@ test("an older page says nothing of where a rewritten file ends now", async () =
   // Lines after the held ones moved: these are not what follows, though the offset reads as if they were.
   assert.equal(f.controller.takePage([entry(12)], { from: 100, to: 110, isNews: true }), false);
   assert.deepEqual(ids(f.store), rows(6, 9));
+});
+
+test("a page that starts where the chat ends, but shares no line with it, is not what follows", () => {
+  const f = fixture();
+  assert.equal(f.controller.takeTail({ entries: [entry(20), entry(21)], nextBefore: 100, endOffset: 120 }), false);
+  assert.deepEqual(ids(f.store), rows(8, 9));
+  // The file was rewritten, so the next frame's offsets are not those of the held lines either.
+  assert.equal(f.controller.takePage([entry(22)], { from: 100, to: 110, isNews: true }), false);
+  assert.deepEqual(ids(f.store), rows(8, 9));
+});
+
+test("a reader further up keeps his rows when the conversation goes on far from an earlier turn", async (t) => {
+  globalThis.document = { visibilityState: "visible" };
+  t.after(() => { delete globalThis.document; });
+  const f = fixture({ cap: 30, atBottom: false });
+  f.controller.seedQueuedMessages = async () => {};
+  const onward = (line) => line.id === "u10" ? { ...line, parentId: "u8" } : line;
+  f.answer = (_options, page) => ({ ...page, entries: page.entries.map(onward) });
+  f.last = 19;
+  f.controller.takePage([onward(entry(10))], { from: 100, to: 110, isNews: true });
+  await new Promise(setImmediate);
+  assert.deepEqual(ids(f.store), ["u8", ...rows(10, 19)], "without the turn omp left, and without a gap");
 });
 
 test("an empty failure heard after the next message was saved does not come back under it", () => {
