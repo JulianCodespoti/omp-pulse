@@ -3,8 +3,8 @@
 // follow-up queue. The phone must show it as a removable chip (omp's own
 // queue_update, not a guess), and Remove must take it out again.
 //
-// Runs under e2e/with-test-daemon.sh. Spawns a real omp child and makes a real
-// model call, so run it alone. Exit code = number of failures.
+// Runs under e2e/with-test-daemon.sh. Spawns a real omp child, answered by the
+// scripted model. Exit code = number of failures.
 
 import { mkdtempSync } from "fs";
 import { tmpdir } from "os";

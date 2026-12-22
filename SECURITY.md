@@ -52,6 +52,10 @@ account at the level of its role.
   enough to hand them to the caller. Comparisons are constant-time. A copy of the registry cannot
   be used to pair a new device or to authenticate. The owner `token` file itself is a live secret:
   protect the state directory.
+- **The recording.** Off by default. While someone has it on, `<state_dir>/telemetry/` holds what
+  the app and the daemon did (timings, taps, errors, chat ids), never messages, replies, tokens or
+  push endpoints. Any paired device can add rows about itself; turning it on or off and deleting it
+  need `control`. What is in it: [docs/internals/telemetry.md](docs/internals/telemetry.md).
 - **Revocation.** Any device can revoke itself; an `admin` device (or the owner) can revoke
   another device (`DELETE /api/devices/{id}`, exposed in the app's settings). A revoked
   credential stops authenticating immediately.
@@ -82,8 +86,9 @@ account at the level of its role.
 ### Web Push
 
 Push notifications are encrypted (AES-128-GCM) before they reach the browser vendor's
-push service, which sees only ciphertext and metadata (endpoint, size, timing). The decrypted
-payload contains the session title, a short message body, the session file path and the
+push service, which sees only ciphertext and metadata: the endpoint, size, timing and an opaque
+label per chat and kind of alert, which lets it replace an undelivered alert with a newer one. The
+decrypted payload contains the session title, a short message body, the session file path and the
 notification kind.
 
 ## Threat model: on-device runtime (phone mode)

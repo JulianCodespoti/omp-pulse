@@ -157,11 +157,12 @@ pub fn observe(session: &str, event: &Value) {
     let Some(etype) = event.get("type").and_then(Value::as_str) else {
         return;
     };
-    let bridge_lost = event.get("bridgeLost").and_then(Value::as_bool) == Some(true);
-    if etype == "agent_end"
-        && event.get("isTerminal").and_then(Value::as_bool) != Some(false)
-        && !bridge_lost
-    {
+    let flag = |name: &str| event.get(name).and_then(Value::as_bool);
+    let bridge_lost = flag("bridgeLost") == Some(true);
+    // A run that only waits for background work is not over, but its model has
+    // stopped: Android said "Thinking" for as long as a dev server ran.
+    let stopped = flag("isTerminal") != Some(false) || flag("awaitingAsyncWork") == Some(true);
+    if etype == "agent_end" && stopped && !bridge_lost {
         // The idle bridge poll can evict the activity cache before the router
         // accepts this terminal event. Still publish the newly accepted idle
         // projection: the earlier eviction may have published running state.
@@ -452,6 +453,21 @@ mod tests {
         assert!(now_for(s).is_some());
         observe(s, &json!({"type": "agent_end"}));
         assert!(now_for(s).is_none());
+
+        // Waiting for background work alone, the model does nothing until the
+        // work ends and wakes it.
+        observe(s, &json!({"type": "agent_start"}));
+        observe(
+            s,
+            &json!({"type": "agent_end", "isTerminal": false, "awaitingAsyncWork": true}),
+        );
+        assert!(now_for(s).is_none());
+        observe(
+            s,
+            &json!({"type": "tool_execution_start", "toolName": "read"}),
+        );
+        assert_eq!(now_for(s).unwrap()["state"], "tool");
+        fresh(s);
     }
 
     #[test]

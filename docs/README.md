@@ -48,4 +48,5 @@ Directory guides:
 - [Notifications](internals/notifications.md): Web Push and the Android native stream.
 - [Dictation](internals/dictation.md): local speech-to-text.
 - [Performance](internals/performance.md): measured baseline and findings F1 to F13.
+- [The recording](internals/telemetry.md): what the opt-in recording holds, what it never holds, and the report that ranks problems from it.
 - [Phone mode internals](internals/phone-mode.md): the on-device runtime, install, upgrades and harness wiring.

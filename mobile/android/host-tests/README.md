@@ -12,6 +12,7 @@ default gate (`scripts/ci.sh`) runs every harness.
 |---|---|
 | `notify-backoff/` | the native notification stream's reconnect backoff, and that a computer switch under an open stream reconnects at once for the new computer without acting on the old one's events |
 | `notify-inbox/` | the shared notification inbox on the phone, with the production classes run unchanged: per-computer-and-pairing stream positions (laptop A, then the Pi, then A and B again, with stale connections and callbacks from each), exact-ID display, clear and de-duplication from `snapshot`/`notify`/`state` events, older-computer compatibility, and read/dismiss acknowledgements (durable, bounded, idempotent, retried offline, never sent to another computer). The HTTP half runs against a loopback server; org.json is a stand-in |
+| `notify-progress/` | the ongoing notification of a running turn: shown, updated and cleared by the daemon's own payloads (`payloads.json`, which a Rust test holds the daemon to). `NotificationHelper`'s progress code is extracted verbatim; the shade and the notification builder are fakes |
 | `native-receipts/` | the native outbox's receipts, delivery and SQLite migration ([README](native-receipts/README.md)) |
 | `native-attachments/` | the native attachment recovery ([README](native-attachments/README.md)) |
 | `busy-lock-policy/` | timed busy leases, report ownership and daemon client behaviour |

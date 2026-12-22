@@ -223,6 +223,7 @@ async function fixture(t, configure = () => { }, loadSpeed, loaders) {
     editor: terminalDialog('editor', 2),
     askDialog: terminalDialog('askDialog', 1),
     formDialog: terminalDialog('formDialog', 1),
+    declinableFormDialog: terminalDialog('declinableFormDialog', 1),
     approve: terminalDialog('approve', 1),
   };
   const originalUI = { ...ui };
@@ -1260,6 +1261,10 @@ test('phone answers become exactly what each terminal method returns', async (t)
   assert.deepEqual((await settle(f.ui.approve(prompt), { value: 'Always approve for build/' })).value, { grant: 'folder', always: true });
   assert.equal((await settle(f.ui.approve({ full: 'Allow tool: bash' }), { value: 'Approve' })).value, 'once');
   assert.equal((await settle(f.ui.approve(prompt), { cancelled: true })).value, 'deny', 'dismissing an approval denies it');
+  f.host.VERSION = '18.11.2'; // the last omp that took a plain yes or no
+  assert.equal((await settle(f.ui.approve({ full: 'Allow tool: bash' }), { value: 'Approve' })).value, true);
+  assert.equal((await settle(f.ui.approve({ full: 'Allow tool: bash' }), { value: 'Deny' })).value, false);
+  f.host.VERSION = '19.4.1';
 
   assert.equal((await settle(f.ui.confirm('Sure?'), { cancelled: true })).value, false);
   assert.equal((await settle(f.ui.input('Name', 'e.g. main'), { value: 'release' })).value, 'release');
@@ -1273,6 +1278,24 @@ test('phone answers become exactly what each terminal method returns', async (t)
   const form = await settle(f.ui.formDialog(html), { data: { db: 'pg' } });
   assert.deepEqual(form.asked, { type: 'extension_ui_request', id: form.asked.id, method: 'form', html });
   assert.deepEqual(form.value, { data: { db: 'pg' } });
+});
+
+test("an MCP server's questions reach the phone, and dismissing them there never declines for the user", async (t) => {
+  const f = await fixture(t);
+  const html = '<form><input name="branch"></form>';
+  const stream = await f.connect();
+  const settle = async (pending, reply) => {
+    const asked = await stream.next();
+    assert.equal((await answer(f, { id: asked.id, ...reply })).status, 200);
+    await stream.next(); // the notice that the dialog has settled
+    return { asked, value: await pending };
+  };
+
+  const answered = await settle(f.ui.declinableFormDialog(html), { data: { branch: 'main' } });
+  assert.deepEqual(answered.asked, { type: 'extension_ui_request', id: answered.asked.id, method: 'form', html });
+  assert.deepEqual(answered.value, { data: { branch: 'main' } });
+  // "decline" tells the server the user refused; closing a sheet does not.
+  assert.equal((await settle(f.ui.declinableFormDialog(html), { cancelled: true })).value, 'cancel');
 });
 
 test('a single-choice ask refuses two answers, and an ask refuses answers for other questions', async (t) => {

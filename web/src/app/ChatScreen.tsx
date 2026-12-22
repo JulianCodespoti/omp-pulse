@@ -50,7 +50,7 @@ import { OmpSessionController } from "../runtime/omp-session-controller";
 import { SessionHeader } from "./chat/SessionHeader";
 import { CloseOnLaptopDialog } from "./CloseOnLaptopDialog";
 import { ExtensionDialogSheet } from "./chat/ExtensionDialogSheet";
-import { ExtensionFeedback, ExtensionMenuItem, type ExtensionReader } from "./chat/ExtensionFeedback";
+import { ExtensionFeedback, ExtensionMenuItem, OutdatedExtension, type ExtensionReader } from "./chat/ExtensionFeedback";
 import {
   dismissAllExtensionNotices,
   dismissExtensionNotice,
@@ -2766,10 +2766,24 @@ export const ChatScreen = memo(function ChatScreen({
     [sessionPath],
   );
 
+  // omp goes on in a copy when another omp has the chat open. Its newer turns
+  // are in no transcript but the copy's, so the original has to say so.
+  const linkedChat = summary?.continuedIn
+    ? { path: summary.continuedIn, label: "Continued in a copy", action: "Open copy", testId: "view-copy" }
+    : summary?.parentSession
+      ? {
+          path: summary.parentSession,
+          label: summary.continued ? "Continued in a copy" : "Branched chat",
+          action: "View original",
+          testId: "view-original",
+        }
+      : null;
+
   const feedbackReader = (
     <ChatFeedback key={`updates:${sessionPath}`} store={store} messages={messages} reader={extensionReader}
-      quiet={!!targetSubagent || dockBusy || !!summary?.parentSession}
+      quiet={!!targetSubagent || dockBusy || !!linkedChat}
       activity={<>
+        {summary?.linkOutdated ? <OutdatedExtension /> : null}
         <ChatInboxStrip controller={controller} sessionPath={sessionPath} atLatest={false} />
         <FloatingNeedsYouCard controller={controller} sessionPath={sessionPath} />
         {compactOffer || compaction.phase ? <CompactPill phase={compaction.phase} offer={compactOffer}
@@ -3165,22 +3179,22 @@ export const ChatScreen = memo(function ChatScreen({
                       </button>
                     </div>
                   ) : null}
-                  {summary?.parentSession && !dockBusy ? (
+                  {linkedChat && !dockBusy ? (
                     <div className="flex min-h-11 items-center gap-1.5 pl-4 pr-2 text-meta text-muted-foreground">
                       <GitBranchIcon className="size-4" aria-hidden />
-                      <span className="min-w-0 flex-1 truncate">Branched chat</span>
+                      <span className="min-w-0 flex-1 truncate">{linkedChat.label}</span>
                       <Button
                         type="button"
                         variant="ghost"
-                        data-testid="view-original"
+                        data-testid={linkedChat.testId}
                         className="min-h-11 shrink-0 text-meta text-primary-text"
                         onClick={() => {
-                          if (summary.parentSession && sessionPath === store.getState().sessionPath) {
-                            void controller.openSession(summary.parentSession);
+                          if (sessionPath === store.getState().sessionPath) {
+                            void controller.openSession(linkedChat.path);
                           }
                         }}
                       >
-                        View original
+                        {linkedChat.action}
                       </Button>
                     </div>
                   ) : null}

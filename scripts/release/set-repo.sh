@@ -17,13 +17,17 @@
 # run with different arguments rewrites cleanly from the current values.
 #
 # What it rewrites (every tracked or untracked, non-ignored text file outside
-# node_modules): "<owner>/<name>" slugs. Cargo.toml's `repository` is the
-# source of the CURRENT values and is rewritten last, so an interrupted run can
-# simply be rerun.
+# node_modules): "<owner>/<name>" slugs, the GitHub Pages address and the
+# Homebrew tap. Cargo.toml's `repository` is the source of the CURRENT values
+# and is rewritten last, so an interrupted run can simply be rerun.
+#
+# What it leaves alone: website/build.mjs and website/site.test.mjs work the
+# Pages address and the tap out from `repository`, so they follow by
+# themselves. A site address of any other shape is not ours to guess.
 set -euo pipefail
 
 if [ $# -lt 1 ]; then
-  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 fi
 
@@ -90,7 +94,19 @@ rewrite() {
 mapfile -t slug_files < <(files_with "$CUR_OWNER/$CUR_NAME" | grep -vx Cargo.toml)
 rewrite "$CUR_OWNER/$CUR_NAME" "$NEW_OWNER/$NEW_NAME" "${slug_files[@]}"
 
-# 2. Cargo.toml last: it is where the next run reads the current slug from.
+# 2. The names GitHub Pages and Homebrew derive from the slug, by the rules in
+# website/build.mjs (the owner in lower case). The slug itself never matches
+# them, so a fork's README and Cargo.toml went on naming the original project's
+# site, which the daemon also gives push services as its contact address.
+pages_site() { printf '%s.github.io/%s' "${1,,}" "$2"; }
+brew_tap() { printf '%s/tap/%s' "${1,,}" "$2"; }
+for derived in pages_site brew_tap; do
+  current="$("$derived" "$CUR_OWNER" "$CUR_NAME")"
+  mapfile -t derived_files < <(files_with "$current")
+  rewrite "$current" "$("$derived" "$NEW_OWNER" "$NEW_NAME")" "${derived_files[@]}"
+done
+
+# 3. Cargo.toml's slug last: it is where the next run reads the current one from.
 rewrite "$CUR_OWNER/$CUR_NAME" "$NEW_OWNER/$NEW_NAME" Cargo.toml
 
 if [ "${#CHANGED[@]}" -eq 0 ]; then

@@ -24,7 +24,6 @@ const DIR = "-tmp-verify-tool-images";
 const FILE = "2026-08-20T12-10-00-000Z_019ff400-0000-7000-0000-0000000000e6.jsonl";
 const HASH = "aa".repeat(32);
 const entries = [
-  { type: "title", title: "Tool images fixture" },
   { type: "session", id: "019ff400-0000-7000-0000-0000000000e6", cwd: "/tmp/tool-images", title: "Tool images fixture" },
   { id: "e-u-1", type: "message", timestamp: "2026-08-20T12:00:00.000Z",
     message: { id: "m-u-1", role: "user", content: [{ type: "text", text: "Screenshot please." }] } },

@@ -135,6 +135,13 @@ test('Kiro shows fractional credits, grant expiry, charges, and unparsed rows wi
   assert.match(f.q('usage-limits').textContent, /New report row: no limits reported.*trial status is pending/s);
 });
 
+test('without a plan the sheet says so, instead of repeating the token counters as unreadable limits', async (t) => {
+  const raw = 'Usage\nInput tokens: 0\nOutput tokens: 0\nCache read tokens: 0\nTotal tokens: 0\nPremium requests: 0\nCost: $0.000000';
+  const f = await open(t, { limits: { providers: [], raw } });
+  assert.match(f.q('usage-limits').textContent, /No plan limits reported/);
+  assert.ok(!/couldn’t read|Premium requests: 0/.test(f.text()));
+});
+
 test('limits loading draws meter-shaped skeletons and keeps the conversation facts', async (t) => {
   const f = await open(t, { limits: 'loading' });
   assert.ok(f.q('usage-limits-loading'));

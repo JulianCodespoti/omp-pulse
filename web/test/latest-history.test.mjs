@@ -27,7 +27,7 @@ const bundle = await rolldown({
   resolve: { alias: { "@": resolve(root, "web/src") } },
   transform: { define: { "import.meta.env": JSON.stringify({ VITE_PROTOCOL_VERSION: 1, VITE_RELEASE_ID: "unit" }) } },
 });
-await bundle.write({ file: resolve(directory, "controller.mjs"), format: "esm" });
+await bundle.write({ file: resolve(directory, "controller.mjs"), format: "esm", codeSplitting: false });
 await bundle.close();
 const { OmpSessionController, createOmpStore, tailOf } = await import(pathToFileURL(resolve(directory, "controller.mjs")).href);
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };

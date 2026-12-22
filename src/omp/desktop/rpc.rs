@@ -704,6 +704,14 @@ async fn call_inner(
     let started = tokio::time::Instant::now();
     let response = tokio::time::timeout(method_kind.timeout(), answer).await;
     crate::metrics::observe_ms("desktop_rpc_ms", started.elapsed().as_millis() as u64);
+    crate::telemetry::record("link.rpc", || {
+        json!({
+            "chat": crate::telemetry::chat_id(session),
+            "method": method,
+            "ms": started.elapsed().as_millis() as u64,
+            "ok": matches!(&response, Ok(Ok(Ok(_)))),
+        })
+    });
     if response.is_ok() {
         // resolve already removed the slot, or the link itself was dropped.
         // Disarm without acquiring a second exclusive registry lock.

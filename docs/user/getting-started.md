@@ -30,30 +30,28 @@ and to `%LOCALAPPDATA%\Programs\omp-pulse` on Windows. The Windows guide has
 more detail, including how to inspect the script first:
 [Windows](windows.md).
 
-## 3. Start it
+## 3. Set it up
 
 ```sh
 omp-pulse setup
-omp-pulse service install
 ```
 
-`setup` prepares Pulse and connects it to omp. `service install` starts Pulse in
-the background whenever you log in. If you would rather run it in a terminal
-window, use `omp-pulse serve` instead.
+Setup connects Pulse to omp, then asks before it does two more things:
+
+- starts Pulse in the background, now and each time you log in;
+- gives Pulse a private https address on your Tailscale network, like
+  `https://<machine>.<tailnet>.ts.net/`.
+
+It finishes by printing a QR code for your phone. If something is in the way
+(Tailscale isn't signed in, or https is turned off for your network), setup says
+what to do. Run it again afterwards: it only does what is still missing.
+
+Use `--yes` to skip the question, and `--no-service` or `--no-tailscale` to
+leave either one out. To run Pulse in a terminal window instead of the
+background, use `omp-pulse serve`.
 
 Reopen any omp sessions that were already open, so they load the Pulse
 extension.
-
-## 4. Give it a secure address
-
-Pulse listens on `127.0.0.1:7681`, which only your computer can reach. With
-Tailscale signed in, one command gives it a private https address:
-
-```sh
-tailscale serve --bg --set-path / http://127.0.0.1:7681
-```
-
-Your address will look like `https://<machine>.<tailnet>.ts.net/`.
 
 Why https matters: browsers only allow notifications and adding Pulse to your
 Home Screen on a secure (https) address. Without one, Pulse still works on your
@@ -63,19 +61,16 @@ home Wi-Fi, but you lose both. See
 Prefer not to use Tailscale? [Networking](networking.md) covers Cloudflare
 Tunnel and plain home Wi-Fi.
 
-## 5. Pair your phone
+## 4. Pair your phone
 
-```sh
-omp-pulse pair
-```
+- **Android app:** install the [Android app](https://github.com/JulianCodespoti/omp-pulse/releases/latest/download/omp-pulse.apk), tap **Connect a computer** and scan the QR code. It carries your computer's address, so there is nothing to type.
+- **iPhone:** scan the QR code with the camera and open the link in Safari, but don't connect yet. Tap **Share**, then **Add to Home Screen**. Open Pulse from your Home Screen and scan the code there. Notifications only work from the Home Screen, which keeps its own pairing.
+- **Another phone's browser:** scan the QR code, open the link and tap **Connect**.
 
-Pulse prints a QR code and a link.
+Pulse then offers to turn on notifications.
 
-- **Android app:** install the [Android app](https://github.com/JulianCodespoti/omp-pulse/releases/latest/download/omp-pulse.apk), tap **Connect a computer**, enter your address (it ends in `/app/`), then scan the QR code or type the code.
-- **Any phone's browser, including iPhone:** open the link or scan the QR code, finish pairing, then add Pulse to your Home Screen. On iPhone, use Safari and choose **Add to Home Screen**.
-
-Each code works once and expires after five minutes; run `omp-pulse pair` again
-for a fresh one. The code pairs your phone as an **admin**. Every paired device
+Each code works once and expires after five minutes; run `omp-pulse pair` for a
+fresh one. The code pairs your phone as an **admin**. Every paired device
 has a role:
 
 | Role | What it can do |
@@ -88,7 +83,7 @@ To pair someone else's device, or a spare one, with less access, run
 `omp-pulse pair --role control` or `omp-pulse pair --role read`. More on roles:
 [Pairing roles](configuration.md#pairing-roles).
 
-## 6. Start a conversation
+## 5. Start a conversation
 
 Start a new conversation in a project folder, or open a session that is already
 running on your computer, including one you began in your terminal. You can read
@@ -113,10 +108,10 @@ the same chat on another device does not request another prediction. Turn on
 **Prediction Alternatives** to get up to four choices. Swipe across the empty
 message box to see the other predictions one at a time.
 
-## 7. Turn on notifications
+## 6. Check notifications
 
-Open **Settings** in the app and choose **Notifications** to get a tap when a
-reply is ready or the agent is waiting on you. To check that everything is
+If you skipped them while pairing, open **Settings** in the app and choose
+**Notifications**. To check that everything is
 connected, run this on your computer:
 
 ```sh
@@ -127,7 +122,7 @@ It sends a real notification to every device that has them on. On iPhone,
 notifications work only once Pulse is added to your Home Screen. See
 [Notifications](configuration.md#notifications).
 
-## 8. If something doesn't work
+## 7. If something doesn't work
 
 Run:
 
@@ -138,7 +133,7 @@ omp-pulse doctor
 It checks every link between your phone, Pulse and omp. If that does not point
 you at the problem, see [Troubleshooting](configuration.md#troubleshooting).
 
-## 9. Next
+## 8. Next
 
 - [Phone mode](phone-mode.md): run the agent on your Android phone.
 - [Plugins](plugins.md): add your own buttons, chips and cards.

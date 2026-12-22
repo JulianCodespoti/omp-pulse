@@ -9,6 +9,7 @@ import { createContext, useContext, useLayoutEffect, useMemo, useState, useSyncE
 import type { ComponentProps, MouseEvent, RefObject } from "react";
 
 import { prefersReducedMotion } from "@/platform/appearance";
+import { tally, track } from "@/platform/telemetry";
 
 /**
  * One owner of the transcript's scroll position.
@@ -415,6 +416,7 @@ class ViewportEngine {
     const following = this.mode.kind === "following";
     if (following === this.snapshot.following && this.near === this.snapshot.nearBottom) return;
     this.snapshot = { following, nearBottom: this.near };
+    track("follow", { following, near: this.near });
     for (const listener of this.listeners) listener();
   }
 
@@ -693,6 +695,9 @@ class ViewportEngine {
       const clamped = this.placeLastTop > end && Math.abs(el.scrollTop - end) < 1;
       const top = clamped && !this.touching && !this.mouseDown ? this.placeLastTop : el.scrollTop;
       if (Math.abs(shift) >= PLACE_DRIFT_PX) {
+        // The reader's row had moved this far before it was put back.
+        if (Math.abs(shift) >= 24) track("scroll.fix", { px: Math.round(shift) });
+        else tally("scroll.fix");
         this.write(top + shift);
         corrected = true;
         place = null;
@@ -718,6 +723,7 @@ class ViewportEngine {
     const next = decideLock(this.mode, event, this.distanceFromBottom());
     if (next === this.mode) return;
     this.mode = next;
+    track("scroll.lock", { to: next.kind, by: event.kind });
     if (next.kind === "free") this.stopSpring();
     this.publish();
   }
@@ -986,6 +992,9 @@ class ViewportEngine {
     this.watchPlace();
     // Our own write, or the native smooth scroll we started, is not the reader.
     if (top === ignored || this.smoothing) return;
+    // Nobody's finger and none of our own writes: the reader saw this as a jump.
+    if (Math.abs(top - previous) > 200 && !this.touching && !this.mouseDown && performance.now() > this.flingUntil)
+      track("scroll.jump", { px: Math.round(top - previous), shrank: Math.round(shrinkPx), following: this.mode.kind === "following" });
     this.wakeHold();
     // A scroll event can arrive before the ResizeObserver callback for the layout
     // that caused it (https://github.com/WICG/resize-observer/issues/25), so the

@@ -32,6 +32,14 @@ pub fn inc(counter: &'static str) {
         Err(p) => p.into_inner(),
     };
     *guard.entry(counter).or_insert(0) += 1;
+    // The streaming counters move many times a second; the sampler's totals
+    // (`server::http::telemetry`) say as much about them.
+    if !["delta_", "watch_", "ws_lean"]
+        .iter()
+        .any(|hot| counter.starts_with(hot))
+    {
+        crate::telemetry::record("count", || serde_json::json!({ "name": counter }));
+    }
 }
 
 /// Record a named observation of `ms` (e.g. `adopt_ms`), keeping the call
@@ -45,6 +53,7 @@ pub fn observe_ms(name: &'static str, ms: u64) {
     t.count += 1;
     t.total_ms += ms;
     t.max_ms = t.max_ms.max(ms);
+    crate::telemetry::record("timing", || serde_json::json!({ "name": name, "ms": ms }));
 }
 
 /// Current snapshot as

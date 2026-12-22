@@ -1271,6 +1271,13 @@ pub struct SessionInfo {
     /// A branch can return to its source only if it is still in this catalogue.
     #[serde(rename = "parentSession", skip_serializing_if = "Option::is_none")]
     pub parent_session: Option<String>,
+    /// omp made this file because it could not keep writing `parent_session`:
+    /// the same conversation, not a branch someone asked for.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub continued: bool,
+    /// The copy that holds the newer turns of this conversation.
+    #[serde(rename = "continuedIn", skip_serializing_if = "Option::is_none")]
+    pub continued_in: Option<String>,
     pub id: String,
     pub title: String,
     pub cwd: String,
@@ -1317,6 +1324,14 @@ pub enum ChildEvent {
         id: String,
         text: String,
         source: Option<crate::authority::session_state::SourceStamp>,
+    },
+    /// omp could not keep writing `session` and went on in `copy`, with work a
+    /// person asked for. Phones looking at the original go there, and a prompt
+    /// already accepted is now reported by `writer`.
+    Continued {
+        session: String,
+        copy: String,
+        writer: crate::authority::session_state::SourceIdentity,
     },
     Exited {
         session: String,

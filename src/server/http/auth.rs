@@ -227,6 +227,11 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
             RequiredRole::Control
         };
     }
+    // Reporting how a chat behaved on a device that may read it. The switch
+    // and the deletion, on `/api/telemetry` itself, stay with Control.
+    if path == "/api/telemetry/rows" {
+        return RequiredRole::Read;
+    }
     if path == "/api/director/fleet" {
         return RequiredRole::Read;
     }
@@ -447,6 +452,24 @@ mod tests {
         assert!(!director.is_admin());
         assert!(allows(&director, RequiredRole::Control));
         assert!(!allows(&director, RequiredRole::Admin));
+    }
+
+    /// The person holding a read-only phone can report how it behaved, but not
+    /// decide what the computer records or throw the recording away.
+    #[test]
+    fn a_read_only_device_reports_to_the_recording_but_does_not_control_it() {
+        let get = axum::http::Method::GET;
+        let post = axum::http::Method::POST;
+        let delete = axum::http::Method::DELETE;
+        for (path, method) in [("/api/telemetry", &get), ("/api/telemetry/rows", &post)] {
+            assert!(matches!(required_role(path, method), RequiredRole::Read));
+        }
+        for method in [&post, &delete] {
+            assert!(matches!(
+                required_role("/api/telemetry", method),
+                RequiredRole::Control
+            ));
+        }
     }
 
     /// The inbox is shared by every paired device, so a read-only pairing may

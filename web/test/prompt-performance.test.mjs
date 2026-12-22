@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'vite';
-import { PromptTiming } from '../src/runtime/prompt-timing.ts';
+import { importBundled } from './support/bundle-module.mjs';
+
+const { PromptTiming } = await importBundled('web/src/runtime/prompt-timing.ts');
 
 test('one model read per scope with independent cancellation; predictions use the native word contract', async t => {
   const vite = await createServer({ root: new URL('..', import.meta.url).pathname, configFile: false,

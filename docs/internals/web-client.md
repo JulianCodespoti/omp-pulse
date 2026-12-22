@@ -953,7 +953,7 @@ Reply-ready batches share the `reply-ready` group and a 10 s duration. One
 reply shows its conversation title and preview; several say "N replies ready".
 Open goes to the newest reply. Android and Web Push still alert for the visible
 chat, then clear its completed-reply notification after 4 s; questions remain.
-The always-notify invariant in `src/bin/omp-pulse/main.rs` is unchanged.
+The always-notify invariant in `src/server/push/policy.rs` is unchanged.
 
 ## Director conversation
 

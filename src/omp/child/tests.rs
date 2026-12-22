@@ -2,6 +2,14 @@ use super::*;
 #[cfg(unix)]
 use std::process::Stdio;
 
+#[cfg(unix)]
+pub(super) mod played;
+/// A stand-in omp that is really started, for what happens around a boot.
+#[cfg(unix)]
+pub(super) mod scripted;
+#[cfg(unix)]
+mod takeover;
+
 // These lifecycle regressions use only in-memory records and oneshot
 // channels. No process, runtime, socket, session file or signal is created.
 
@@ -118,6 +126,7 @@ pub(super) fn stand_in_child_process(mut proc: TokioChild) -> Arc<Child> {
     let pid = proc.id().map(|p| p as i32).unwrap_or(0);
     Arc::new(Child {
         session: Mutex::new("/synthetic/turn.jsonl".to_string()),
+        copied_from: Mutex::new(Vec::new()),
         pid,
         source_id: 1,
         binding_epoch: AtomicU64::new(1),
@@ -127,7 +136,7 @@ pub(super) fn stand_in_child_process(mut proc: TokioChild) -> Arc<Child> {
         model_inputs_at_spawn: None,
         proc: Mutex::new(Some(proc)),
         physical: None,
-        stdin: AsyncMutex::new(stdin),
+        stdin: Arc::new(AsyncMutex::new(stdin)),
         alive: AtomicBool::new(true),
         unrouted_work: AtomicBool::new(false),
         streaming: AtomicBool::new(false),
@@ -158,6 +167,8 @@ pub(super) fn stand_in_child_process(mut proc: TokioChild) -> Arc<Child> {
         extension_ready: AtomicBool::new(false),
         chunks: Mutex::new(HashMap::new()),
         busy_wake: Arc::new(Notify::new()),
+        doubt: Notify::new(),
+        settled: Notify::new(),
     })
 }
 

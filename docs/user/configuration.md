@@ -14,7 +14,7 @@ indexed in [docs/README.md](../README.md).
 | Command | Purpose |
 |---|---|
 | `omp-pulse serve` | run the daemon in the foreground |
-| `omp-pulse setup [--bind HOST] [--port PORT]` | first-run configuration: writes `config.toml`, creates the desktop owner credential, installs the desktop-control extension, prints a one-use enrollment QR |
+| `omp-pulse setup [--bind HOST] [--port PORT] [--yes] [--no-service] [--no-tailscale]` | everything the computer needs: writes `config.toml`, creates the desktop owner credential, installs the desktop-control extension, then (after asking, or with `--yes`) starts the background service and creates the Tailscale HTTPS address, and prints a one-use enrollment QR. Safe to run again. Without a terminal and without `--yes` it changes only Pulse's own files |
 | `omp-pulse pair [--role admin\|control\|read] [--name NAME]` | ask the running daemon for a five-minute, single-use enrollment QR (default role `admin`) |
 | `omp-pulse doctor` | walk the live-sync chain and print one line per check, with a remedy on every failure |
 | `omp-pulse service install [--bind HOST] [--port PORT]` / `status` / `uninstall` | run as a background service: systemd user unit on Linux, launchd on macOS, Task Scheduler on Windows |
@@ -125,6 +125,7 @@ The state directory holds:
 | `daemon.json` | written while the daemon runs, so `doctor` and `pair` can find it whatever flags it was started with |
 | `commands.json`, `command-receipts/` | the command ledger and archived delivery receipts |
 | `turns-in-flight.json` | turns running when the daemon stopped, so the phone can say they were interrupted |
+| `telemetry.json`, `telemetry/` | whether **Record how Pulse behaves** is on, and what it recorded (at most 200 MB, 30 days) |
 | `child-extension/`, `queue-recovery/` | the child extension the daemon's omp children load, and the withdrawn-queue recovery journal |
 | `logs/` | service logs |
 | `catalogues/`, `exports/`, `omp-child-settings.yml`, `doctor-version.json` | caches and scratch files the daemon regenerates |
@@ -238,6 +239,7 @@ honoured. `OMP_BIN` names an external binary. omp's own variables also affect
 | `OMP_PULSE_OWNER_CACHE_MS` (`OMP_REMOTE_OWNER_CACHE_MS`) | `3000` | terminal-ownership verdict cache |
 | `OMP_PULSE_WS_DEFLATE_MIN` (`OMP_REMOTE_WS_DEFLATE_MIN`) | `4096` | frames at or above this size are sent as deflated binary |
 | `OMP_PULSE_WORKER_THREADS` | `2` (fewer on a single core) | async runtime worker threads |
+| `OMP_PULSE_DESKTOP_PRESENCE` | on | `0` alerts your phone at once even while you use the computer ([Notifications](#notifications)) |
 | `OMP_PULSE_PUBLIC_DIR` | embedded assets | serve the web app from a directory (development) |
 | `OMP_PULSE_CONFIG` | `<config_dir>/omp-pulse/config.toml` | explicit config file |
 | `OMP_BIN` | `omp` on PATH, then `~/.bun/bin/omp`, `~/.local/bin/omp` | the omp executable |
@@ -315,6 +317,18 @@ to the system prompt, earlier messages or future sends.
 
 ## Notifications
 
+Your phone is told when a reply is ready, when the agent asks something, and
+when an agent has stopped but something it started, such as a dev server, has
+kept running for two minutes. It is not told about a turn that you stopped or
+that failed. An answered question disappears from every phone.
+
+For a chat that is open in a terminal, Pulse checks whether someone is using
+the computer. If its keyboard or mouse was touched within the last minute, your
+phone waits 30 seconds. It stays quiet if you answer the question there, or go
+on using the computer after the reply. This works on macOS, and on Linux under
+X11 with `xprintidle` installed. Anywhere else, or with
+`OMP_PULSE_DESKTOP_PRESENCE=0`, your phone is told at once.
+
 In a chat, open **⋮ → Activity** to see notifications for the conversation,
 recent extension updates and suggestions to compact long chats. Reading a
 question there does not answer it. Use **Answer** above the message box for
@@ -333,6 +347,9 @@ a finished turn uses and prints how many were accepted. If nothing arrives, the
 app is not installed to the home screen or notifications are blocked on the
 phone. The Android app delivers notifications over its own connection to the
 daemon, not Firebase.
+
+A browser's alert waits up to a day for a phone that is off or out of reach. When
+it comes back you get the latest one for each chat.
 
 Browser Web Push and the Android app's native notifications are separate
 opt-ins. If both are enabled on the same phone you get every alert twice: turn

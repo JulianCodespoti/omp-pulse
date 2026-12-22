@@ -11,6 +11,7 @@ import type { NoticePauseReason } from "./notice-pause";
 import { admit, dragOffsetY, dropUndo, expire, isToastPaused, swipeOutcome, toastDurationMs } from "./toast-stack";
 import type { Toast, ToastTone } from "./toast-stack";
 import { humanizeDaemonError, humanizeReceiptError } from "./ui/OwnedBySession";
+import { noticeText, track } from "@/platform/telemetry";
 import { errorRecoveryAction, type RecoveryAction } from "./ui/error-recovery";
 import { NoticePill } from "./ui/NoticePill";
 
@@ -62,6 +63,11 @@ function setToasts(next: readonly Toast[]): void {
   emit();
 }
 
+/** The recording keeps the words of a problem. Good news often names a chat, so only its tone is kept. */
+function noteShown(kind: "toast" | "banner", message: string, tone: Tone, action: RecoveryAction | undefined): void {
+  track(kind, { tone, text: tone === "warn" || tone === "error" ? noticeText(message) : undefined, action: action?.label });
+}
+
 /**
  * `options.durationMs` is the countdown; without one an actionable toast stays
  * until dismissed (setup cannot race a countdown) and any other toast lasts as
@@ -76,6 +82,7 @@ export function showToast(
   options?: { durationMs?: number; kind?: "undo"; group?: string; title?: string; dismissible?: boolean },
 ): void {
   const recovery = action ?? (tone === "error" ? errorRecoveryAction(message) : undefined);
+  noteShown("toast", message, tone, recovery);
   setToasts(admit(toasts, {
     message,
     tone,
@@ -103,6 +110,7 @@ function removeToast(id: number): void {
  */
 export function showBanner(message: string, tone: Tone = "info", action?: RecoveryAction): void {
   bannerEntry = { message, tone, action: action ?? (tone === "error" ? errorRecoveryAction(message) : undefined) };
+  noteShown("banner", message, tone, bannerEntry.action);
   emit();
 }
 

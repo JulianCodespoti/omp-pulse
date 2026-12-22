@@ -11,6 +11,7 @@ use qrcode::QrCode;
 use qrcode::render::unicode;
 
 use crate::server::device_auth::DeviceRole;
+use crate::tailscale::Https;
 use crate::types::CliOverrides;
 
 /// Drive your Oh My Pi coding sessions from your phone.
@@ -25,8 +26,8 @@ use crate::types::CliOverrides;
                   send prompts and watch agents work.\n\
                   \n\
                   The safe default binds to 127.0.0.1 only, so nothing is exposed. To pair \
-                  a phone, run `omp-pulse setup`, then bind a LAN or Tailscale address \
-                  (--bind) and keep a firewall in front of the port."
+                  a phone, run `omp-pulse setup`: it starts Pulse in the background, gives it \
+                  a private HTTPS address through Tailscale and prints a QR code."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -91,6 +92,15 @@ pub struct SetupArgs {
     /// Port to record in the config file (default 7681)
     #[arg(long, value_name = "PORT")]
     pub port: Option<u16>,
+    /// Start the background service and create the HTTPS address without asking
+    #[arg(long, short)]
+    pub yes: bool,
+    /// Leave the background service alone
+    #[arg(long)]
+    pub no_service: bool,
+    /// Leave Tailscale alone
+    #[arg(long)]
+    pub no_tailscale: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -272,48 +282,35 @@ pub fn is_loopback(host: &str) -> bool {
     )
 }
 
-/// Everything `pair` (and the pairing block of `setup`) needs to print: the
-/// primary link, the daemon facts behind it, and whether an HTTPS front door
-/// fronts the daemon.
+/// Everything `pair` and `setup` need to print: the link and where it works.
 pub struct Pairing {
-    /// The primary link the phone should open: the HTTPS front door when one
-    /// serves this daemon, otherwise the direct `http://host:port` link.
+    /// The link the phone should open: the HTTPS address when one serves this
+    /// daemon, otherwise the direct `http://host:port` link.
     pub url: String,
-    /// The daemon's actual bind host: from `/api/status` when it answers,
-    /// otherwise the caller's resolution (runtime file, then config).
+    /// The daemon's actual bind host and port.
     pub host: String,
-    /// The daemon's actual port.
     pub port: u16,
-    /// The HTTPS front-door origin (e.g. `https://desktop.tail1234ab.ts.net/`)
-    /// when `tailscale serve` fronts this daemon, else `None`.
-    pub front_door: Option<String>,
-    /// True when the daemon binds loopback only. The loopback warning is only
-    /// printed when this is true AND no front door was found.
-    pub loopback_only: bool,
+    pub https: Https,
 }
 
-/// Resolve the pairing display with the owner token only for the local
-/// `/api/status` probe. The returned URL contains `code`, never `owner_token`.
-pub fn plan_pairing_with_owner(host: &str, port: u16, owner_token: &str, code: &str) -> Pairing {
-    // The daemon's own word beats any file: `/api/status` publishes `bind`
-    // as "host:port". Fall back to the caller's resolution when it does not
-    // answer. An empty owner token intentionally disables this probe.
-    let (host, port) = match live_daemon_addr(host, port, owner_token) {
-        Some((host, port)) => (host, port),
-        None => (host.to_string(), port),
+/// Where the daemon really listens. Its own word beats any file:
+/// `/api/status` publishes `bind` as "host:port", and answers only to this
+/// user's credential. Falls back to the caller's resolution.
+pub fn daemon_addr(host: &str, port: u16, owner_token: &str) -> (String, u16) {
+    live_daemon_addr(host, port, owner_token).unwrap_or_else(|| (host.to_string(), port))
+}
+
+/// Choose the link for `code`. The URL never carries the owner token.
+pub fn plan_pairing(host: String, port: u16, https: Https, code: &str) -> Pairing {
+    let url = match https.origin() {
+        Some(origin) => pairing_url(origin, code),
+        None => pairing_url(&format!("http://{}", authority(&host, port)), code),
     };
-    let front_door = detect_front_door(&host, port);
-    let url = match &front_door {
-        Some(door) => pairing_url(door, code),
-        None => pairing_url(&format!("http://{host}:{port}"), code),
-    };
-    let loopback_only = is_loopback(&host);
     Pairing {
         url,
         host,
         port,
-        front_door,
-        loopback_only,
+        https,
     }
 }
 
@@ -332,51 +329,72 @@ pub fn print_pairing_role(role: DeviceRole) {
     }
 }
 
-/// Print the pairing block: the primary link, a QR code encoding exactly that
-/// enrollment URL, and the notes. The URL carries only a short-lived,
-/// single-use code; the desktop owner token is never printed.
+/// Print the pairing block. The link carries only a short-lived, single-use
+/// code; the desktop owner token is never printed.
 pub fn print_pairing(plan: &Pairing) {
-    println!("{}\n", plan.url);
-    match render_qr(&plan.url) {
-        Ok(qr) => println!("{qr}\n"),
-        Err(e) => eprintln!("{e}"),
+    println!("{}", pairing_text(plan));
+}
+
+/// A phone cannot open a loopback address, and a QR code for one looked like
+/// setup had worked until someone scanned it. So the code is drawn only when
+/// a phone can use it; otherwise the text says what is missing.
+fn pairing_text(plan: &Pairing) -> String {
+    let next = plan.https.next_step(&plan.host, plan.port);
+    let expiry =
+        "The code works once and expires in five minutes. `omp-pulse pair` prints a new one.";
+    let Some(next) = next else {
+        return format!(
+            "Scan this with your phone's camera, or in the Android app with Connect a computer:\n\n{}\n\n{}",
+            qr_and_link(&plan.url),
+            expiry
+        );
+    };
+    let others = concat!(
+        "Other ways to connect: ",
+        env!("CARGO_PKG_HOMEPAGE"),
+        "docs/networking.html"
+    );
+    if is_loopback(&plan.host) {
+        return format!(
+            "Your phone can't reach this computer yet.\n{next}\n{others}\n\n\
+             To open Pulse in a browser on this computer:\n  {}\n{expiry}",
+            plan.url
+        );
     }
-    // A plain-HTTP origin is not a secure context, so the PWA's microphone,
-    // service worker (offline support) and Web Push would all be unavailable
-    // there. The HTTPS origin fixes all three, which is why it is preferred.
-    // The URL contains only a one-use enrollment code, never the owner token.
-    if plan.front_door.is_some() {
-        println!(
-            "This HTTPS link is preferred: it is a secure context, which the microphone, \
-             offline support and notifications require."
-        );
-        println!(
-            "The link contains a short-lived, single-use enrollment code. Treat it as \
-             sensitive until pairing completes."
-        );
+    format!(
+        "Scan this with your phone's camera while it can reach {}:\n\n{}\n\n{expiry}\n\n\
+         This address isn't HTTPS, so notifications, offline use and dictation won't work on the \
+         phone, and any device that can reach port {} can try to connect.\n{next}\n{others}",
+        plan.host,
+        qr_and_link(&plan.url),
+        plan.port,
+    )
+}
+
+fn qr_and_link(url: &str) -> String {
+    match render_qr(url) {
+        Ok(qr) => format!("{qr}\n\n{url}"),
+        // Longer than a QR code holds: the link alone still works.
+        Err(_) => url.to_string(),
+    }
+}
+
+/// `host:port` for a URL, with an IPv6 address bracketed.
+fn authority(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
     } else {
-        // No front door: offer the one-liner that creates one. It always
-        // targets 127.0.0.1 because tailscale serve proxies to a local
-        // address regardless of what the daemon binds.
-        println!(
-            "No HTTPS front door found. Make the link secure (needed for the microphone, \
-             offline support and notifications) with:\n  tailscale serve --bg --set-path / \
-             http://127.0.0.1:{}\n",
-            plan.port
-        );
-        if plan.loopback_only {
-            println!(
-                "Note: the daemon binds {} (loopback only), so the direct link above only \
-                 works from this machine.",
-                plan.host
-            );
-        } else {
-            println!(
-                "Warning: binding {} exposes the daemon to every machine that can reach it. \
-                 Keep a firewall in front of port {} (see docs/user/networking.md).",
-                plan.host, plan.port
-            );
-        }
+        format!("{host}:{port}")
+    }
+}
+
+/// `host:port` to reach a daemon on this computer: a bind to every interface
+/// is not an address a client can connect to on every platform.
+pub fn local_authority(host: &str, port: u16) -> String {
+    match host {
+        "0.0.0.0" | "localhost" => authority("127.0.0.1", port),
+        "::" | "[::]" => authority("::1", port),
+        other => authority(other, port),
     }
 }
 
@@ -385,8 +403,8 @@ pub fn print_pairing(plan: &Pairing) {
 /// `bind` as `"host:port"`. Returns `None` on any failure — daemon down,
 /// wrong token, non-JSON body, missing `bind` — so the caller keeps its own
 /// resolution instead.
-fn live_daemon_addr(host: &str, port: u16, token: &str) -> Option<(String, u16)> {
-    let url = format!("http://{host}:{port}/api/status");
+pub fn live_daemon_addr(host: &str, port: u16, token: &str) -> Option<(String, u16)> {
+    let url = format!("http://{}/api/status", local_authority(host, port));
     // Bounded like the push client so a dead address cannot pin `pair`
     // forever; the daemon answers in milliseconds when it is up.
     let agent = ureq::Agent::config_builder()
@@ -408,135 +426,13 @@ fn live_daemon_addr(host: &str, port: u16, token: &str) -> Option<(String, u16)>
 /// Split a `"host:port"` string (as `/api/status` publishes `bind`),
 /// tolerating a bracketed IPv6 host. `None` when the port is absent or not
 /// numeric — the caller then keeps its own resolution.
-fn parse_host_port(s: &str) -> Option<(String, u16)> {
+pub(crate) fn parse_host_port(s: &str) -> Option<(String, u16)> {
     if let Some(rest) = s.strip_prefix('[') {
         let (host, after) = rest.split_once(']')?;
         let port = after.strip_prefix(':')?.parse().ok()?;
         Some((host.to_string(), port))
     } else {
         let (host, port) = s.rsplit_once(':')?;
-        Some((host.to_string(), port.parse().ok()?))
-    }
-}
-
-/// Find the HTTPS front door that serves this daemon, if any. The lookup is
-/// strictly best-effort: `tailscale` missing, failing or returning something
-/// we do not understand all mean "no front door".
-/// The HTTPS origin a phone should use, if a tailscale serve front door proxies
-/// this daemon. Shelling out to `tailscale serve status --json` costs ~50ms, so
-/// callers on a hot path (the status endpoint) MUST cache the result; `pair` calls
-/// it once per invocation.
-pub fn detect_front_door(host: &str, port: u16) -> Option<String> {
-    let status = tailscale_serve_status_json()?;
-    front_door_from_status(&status, host, port)
-}
-
-/// Locate the `tailscale` CLI.
-///
-/// WHY NOT JUST PATH: a systemd/launchd service inherits a minimal PATH
-/// (`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`), while the
-/// binary is frequently a per-user install — measured on this machine at
-/// `~/.local/bin/tailscale`, which the service could not see. The result was a
-/// daemon that silently reported no HTTPS front door while `pair`, run from an
-/// interactive shell, found one: the same class of bug as resolving `omp` from a
-/// shell PATH that the service did not share.
-fn tailscale_binary() -> Option<std::path::PathBuf> {
-    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
-    if let Some(paths) = std::env::var_os("PATH") {
-        for dir in std::env::split_paths(&paths) {
-            candidates.push(dir.join("tailscale"));
-            // WHY: the Windows installer ships `tailscale.exe`, and a candidate
-            // without the extension is never a file there — `is_file` rejected
-            // it, so a Windows daemon with a working `tailscale serve` front
-            // door reported none and printed a loopback-only pairing link.
-            #[cfg(windows)]
-            candidates.push(dir.join("tailscale.exe"));
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
-        candidates.push(home.join(".local/bin/tailscale"));
-        candidates.push(home.join("bin/tailscale"));
-    }
-    // The Windows installer's fixed location, which a logon task's PATH (and
-    // %LOCALAPPDATA%-only installs) may not include. Same class of bug as the
-    // minimal service PATH above.
-    #[cfg(windows)]
-    if let Some(program_files) = std::env::var_os("ProgramFiles") {
-        candidates.push(
-            std::path::Path::new(&program_files)
-                .join("Tailscale")
-                .join("tailscale.exe"),
-        );
-    }
-    candidates.push(std::path::PathBuf::from("/usr/bin/tailscale"));
-    candidates.push(std::path::PathBuf::from("/usr/local/bin/tailscale"));
-    // macOS App Store build ships the CLI inside the bundle.
-    candidates.push(std::path::PathBuf::from(
-        "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
-    ));
-    candidates.into_iter().find(|p| p.is_file())
-}
-
-/// Run `tailscale serve status --json`. `None` on any failure (binary
-/// missing, non-zero exit, unparseable output) — pairing must keep working
-/// on machines without tailscale.
-fn tailscale_serve_status_json() -> Option<serde_json::Value> {
-    let output = std::process::Command::new(tailscale_binary()?)
-        .args(["serve", "status", "--json"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    serde_json::from_slice(&output.stdout).ok()
-}
-
-/// Recover the public `https://<dns-name>/` origin of the first `tailscale
-/// serve` handler whose proxy target is this daemon's `host:port`. Accepts a
-/// loopback target (`127.0.0.1`/`localhost`) as well as the bind address
-/// itself — serve always proxies to a local address, so the daemon's own
-/// tailnet IP never appears in the table.
-fn front_door_from_status(status: &serde_json::Value, host: &str, port: u16) -> Option<String> {
-    // Modern `tailscale serve status --json` publishes the table flat under
-    // `Web`; older releases nested it under `ServeConfig.Web`. Accept both so
-    // a stale tailscale still yields a working link.
-    let web = status
-        .get("Web")
-        .or_else(|| status.get("ServeConfig").and_then(|c| c.get("Web")))?;
-    let web = web.as_object()?;
-    for (key, entry) in web {
-        // The key is "<dns-name>:<port>"; the origin wants the dns-name only.
-        let dns_name = key.rsplit_once(':').map(|(name, _)| name).unwrap_or(key);
-        let Some(handlers) = entry.get("Handlers").and_then(|h| h.as_object()) else {
-            continue;
-        };
-        for handler in handlers.values() {
-            let Some(proxy) = handler.get("Proxy").and_then(|p| p.as_str()) else {
-                continue;
-            };
-            if let Some((target_host, target_port)) = proxy_target(proxy)
-                && target_port == port
-                && (target_host == host || target_host == "127.0.0.1" || target_host == "localhost")
-            {
-                return Some(format!("https://{dns_name}/"));
-            }
-        }
-    }
-    None
-}
-
-/// The `host:port` a `tailscale serve` proxy target URL points at.
-fn proxy_target(url: &str) -> Option<(String, u16)> {
-    let rest = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))?;
-    let host_port = rest.split(['/', '?']).next()?;
-    if let Some(after_bracket) = host_port.strip_prefix('[') {
-        let (host, after) = after_bracket.split_once(']')?;
-        let port = after.strip_prefix(':')?.parse().ok()?;
-        Some((host.to_string(), port))
-    } else {
-        let (host, port) = host_port.rsplit_once(':')?;
         Some((host.to_string(), port.parse().ok()?))
     }
 }
@@ -609,104 +505,49 @@ mod tests {
         assert_eq!(parse_host_port("host:notaport"), None);
     }
 
-    #[test]
-    fn front_door_matches_loopback_proxy_targets() {
-        // Modern `tailscale serve status --json` shape; the daemon binds a
-        // tailnet IP while serve proxies to 127.0.0.1.
-        let status = serde_json::json!({
-            "TCP": { "443": { "HTTPS": true } },
-            "Web": {
-                "desktop.tail1234ab.ts.net:443": {
-                    "Handlers": { "/": { "Proxy": "http://127.0.0.1:7682" } }
-                }
-            }
-        });
-        assert_eq!(
-            front_door_from_status(&status, "100.64.100.16", 7682),
-            Some("https://desktop.tail1234ab.ts.net/".to_string())
-        );
-        // `localhost` is an equally valid loopback spelling.
-        let localhost = serde_json::json!({
-            "Web": {
-                "phone.example.com:443": {
-                    "Handlers": { "/": { "Proxy": "http://localhost:7682" } }
-                }
-            }
-        });
-        assert_eq!(
-            front_door_from_status(&localhost, "100.64.100.16", 7682),
-            Some("https://phone.example.com/".to_string())
-        );
+    fn plan(host: &str, https: Https) -> Pairing {
+        plan_pairing(host.to_string(), 7681, https, "abc")
     }
 
     #[test]
-    fn front_door_matches_the_bind_address_and_legacy_shape() {
-        // A proxy target written as the daemon's own bind address matches,
-        // and the older `ServeConfig` nesting is accepted too.
-        let status = serde_json::json!({
-            "ServeConfig": {
-                "Web": {
-                    "phone.example.com:443": {
-                        "Handlers": { "/": { "Proxy": "http://100.64.100.16:7682" } }
-                    }
-                }
-            }
-        });
-        assert_eq!(
-            front_door_from_status(&status, "100.64.100.16", 7682),
-            Some("https://phone.example.com/".to_string())
-        );
+    fn the_qr_code_carries_the_address_that_was_served() {
+        let door = "https://desk.tail1.ts.net:8443/";
+        let pairing = plan("127.0.0.1", Https::Ready(door.into()));
+        assert_eq!(pairing.url, format!("{door}app/#pair=abc"));
+        let text = pairing_text(&pairing);
+        assert!(text.contains(&render_qr(&pairing.url).unwrap()));
+        assert!(text.contains(&pairing.url));
     }
 
     #[test]
-    fn front_door_rejects_other_ports_and_garbage_input() {
-        // A handler pointing at a different port does not front this daemon.
-        let wrong_port = serde_json::json!({
-            "Web": {
-                "other.example.com:443": {
-                    "Handlers": { "/": { "Proxy": "http://127.0.0.1:9999" } }
-                }
-            }
-        });
-        assert_eq!(
-            front_door_from_status(&wrong_port, "100.64.100.16", 7682),
-            None
-        );
-        // Unrelated handlers, non-JSON-shaped tables and absent `Web` must
-        // all yield `None` — never a panic.
-        let unrelated = serde_json::json!({
-            "Web": {
-                "other.example.com:443": {
-                    "Handlers": { "/static": { "Proxy": "http://127.0.0.1:7681" } }
-                }
-            }
-        });
-        assert_eq!(
-            front_door_from_status(&unrelated, "100.64.100.16", 7682),
-            None
-        );
-        assert_eq!(
-            front_door_from_status(&serde_json::json!(null), "100.64.100.16", 7682),
-            None
-        );
-        assert_eq!(
-            front_door_from_status(&serde_json::json!({"Web": 42}), "100.64.100.16", 7682),
-            None
-        );
-        assert_eq!(
-            front_door_from_status(&serde_json::json!({}), "100.64.100.16", 7682),
-            None
-        );
-        assert_eq!(
-            front_door_from_status(
-                &serde_json::json!({"Web": {"x:443": 7}}),
-                "100.64.100.16",
-                7682
-            ),
-            None
-        );
-        assert_eq!(proxy_target("not a url"), None);
-        assert_eq!(proxy_target("http://127.0.0.1:notaport"), None);
+    fn no_qr_code_is_drawn_for_an_address_the_phone_cannot_open() {
+        for https in [
+            Https::NotInstalled,
+            Https::SignedOut,
+            Https::Off,
+            Https::Available,
+        ] {
+            let step = https.next_step("127.0.0.1", 7681).unwrap();
+            let text = pairing_text(&plan("127.0.0.1", https));
+            assert!(!text.contains('\u{2588}'));
+            assert!(text.contains(&step), "{text}");
+            assert!(text.contains("http://127.0.0.1:7681/app/#pair=abc"));
+        }
+    }
+
+    #[test]
+    fn a_home_network_address_gets_a_qr_code_and_the_honest_limit() {
+        let text = pairing_text(&plan("192.168.1.5", Https::NotInstalled));
+        assert!(text.contains(&render_qr("http://192.168.1.5:7681/app/#pair=abc").unwrap()));
+        assert!(text.contains("notifications"));
+    }
+
+    #[test]
+    fn a_wildcard_bind_is_reached_over_loopback_and_ipv6_is_bracketed() {
+        assert_eq!(local_authority("0.0.0.0", 1), "127.0.0.1:1");
+        assert_eq!(local_authority("::", 1), "[::1]:1");
+        assert_eq!(local_authority("fd7a::1", 1), "[fd7a::1]:1");
+        assert_eq!(local_authority("100.64.0.1", 1), "100.64.0.1:1");
     }
 
     #[test]

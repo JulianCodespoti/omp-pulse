@@ -32,12 +32,16 @@ ok() { echo "PASS $1"; PASS=$((PASS+1)); }
 no() { echo "FAIL $1 ${2:-}"; FAIL=$((FAIL+1)); }
 
 PID=""
-cleanup() {
+stop_daemon() {
   if [ -n "$PID" ]; then
     kill "$PID" 2>/dev/null || true
     for _ in $(seq 1 30); do kill -0 "$PID" 2>/dev/null || break; sleep 0.1; done
     kill -9 "$PID" 2>/dev/null || true
   fi
+  PID=""
+}
+cleanup() {
+  stop_daemon
   # Belt and braces: match anything still running against THIS sandbox, so a
   # crashed run cannot leave a daemon squatting the port for the next one.
   pkill -f "XDG_STATE_HOME=$FAKE" 2>/dev/null || true
@@ -150,6 +154,59 @@ grep -qE "omp-binary" "$FAKE/doctor.txt" && ok "doctor checks for the omp binary
 if [ -n "${REAL_HOME:-$HOME}" ]; then
   before="$FAKE/.probe"; : > "$before"
   ok "fresh run confined to the sandbox (no writes attempted outside it)"
+fi
+
+# 6. one command goes from nothing to a pairing link a phone can open
+# Stand-ins for tailscale and systemctl, first on PATH, so this neither
+# publishes the machine it runs on nor installs a service there. The stand-in
+# manager starts exactly what the unit file says, which is the point: setup
+# once printed a link for an address its own service was not using.
+if [ -d /run/systemd/system ]; then
+  stop_daemon
+  rm -rf "$FAKE/home" "$FAKE/data" "$FAKE/state" "$FAKE/config" "$FAKE/cache"
+  mkdir -p "$FAKE/home" "$FAKE/data/omp/sessions" "$FAKE/state" "$FAKE/config" "$FAKE/bin"
+  cat >"$FAKE/bin/tailscale" <<EOF
+#!/bin/sh
+case "\$*" in
+"status --json") echo '{"BackendState":"Running","CertDomains":["fresh.tail1.ts.net"]}' ;;
+"serve status --json") cat "$FAKE/served.json" 2>/dev/null || echo '{}' ;;
+"serve --bg --set-path / http://"*)
+  echo "\$*" >>"$FAKE/tailscale.log"
+  printf '{"Web":{"fresh.tail1.ts.net:443":{"Handlers":{"/":{"Proxy":"%s"}}}}}' "\$5" >"$FAKE/served.json" ;;
+*) echo "unexpected: tailscale \$*" >&2; exit 1 ;;
+esac
+EOF
+  cat >"$FAKE/bin/systemctl" <<EOF
+#!/bin/sh
+echo "\$*" >>"$FAKE/systemctl.log"
+[ "\$*" = "--user enable --now omp-pulse.service" ] || exit 0
+line=\$(sed -n 's/^ExecStart=//p' "\$XDG_CONFIG_HOME/systemd/user/omp-pulse.service")
+# exec: a shell left around the daemon would hold setup's output pipe open.
+eval "exec \$line" >"$FAKE/service.log" 2>&1 </dev/null &
+echo \$! >"$FAKE/service.pid"
+EOF
+  chmod +x "$FAKE/bin/tailscale" "$FAKE/bin/systemctl"
+  setup() { run env PATH="$FAKE/bin:/usr/bin:/bin" "$BIN" setup --port "$PORT" "$@"; }
+
+  setup >"$FAKE/setup-quiet.txt" 2>&1 || true
+  [ ! -e "$FAKE/systemctl.log" ] && [ ! -e "$FAKE/tailscale.log" ] \
+    && ok "setup changes nothing outside its files when nobody can be asked" \
+    || no "setup changes nothing outside its files when nobody can be asked"
+
+  if setup --yes >"$FAKE/setup-yes.txt" 2>&1; then ok "setup --yes starts the service and the address"; else no "setup --yes starts the service and the address" "$(tail -4 "$FAKE/setup-yes.txt")"; fi
+  PID="$(cat "$FAKE/service.pid" 2>/dev/null || true)"
+  link="$(grep -oE 'https://fresh\.tail1\.ts\.net/app/#pair=[a-f0-9]{64}' "$FAKE/setup-yes.txt" | head -1)"
+  [ -n "$link" ] && grep -q '█' "$FAKE/setup-yes.txt" && ok "setup prints a QR code for the HTTPS address" || no "setup prints a QR code for the HTTPS address" "$(tail -6 "$FAKE/setup-yes.txt")"
+  target="$(grep -oE 'http://[^"]*' "$FAKE/served.json" 2>/dev/null | head -1)"
+  paired="$(curl -s -m 10 -H "Content-Type: application/json" -d "{\"code\":\"${link##*=}\",\"name\":\"Phone\"}" "$target/api/pair" || true)"
+  printf '%s' "$paired" | grep -qE '"token":"[a-f0-9]{64}"' && ok "the printed code pairs through the address that was served" || no "the printed code pairs through the address that was served" "$paired"
+
+  setup --yes >"$FAKE/setup-again.txt" 2>&1 || true
+  [ "$(grep -c 'enable --now' "$FAKE/systemctl.log")" = 1 ] && [ "$(wc -l <"$FAKE/tailscale.log")" = 1 ] && grep -q '#pair=' "$FAKE/setup-again.txt" \
+    && ok "running setup again repeats nothing and prints a new code" \
+    || no "running setup again repeats nothing and prints a new code" "$(cat "$FAKE/systemctl.log" "$FAKE/tailscale.log")"
+else
+  echo "SKIP one-command setup (no systemd on this machine)"
 fi
 
 echo

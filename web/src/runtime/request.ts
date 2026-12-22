@@ -1,5 +1,6 @@
 import { noteHttp } from "../platform/data-meter";
 import { linkEvidence, linkOriginRevision, probeLink, reportLinkError, reportLinkResponse } from "./link-state";
+import { telemetryOn, track, type Fields } from "../platform/telemetry";
 
 // A deadline covers headers AND body consumption. Clearing a timer as soon as
 // fetch resolves leaves a stalled JSON body holding the same loading locks.
@@ -27,6 +28,23 @@ export function readRequestSignal(signal?: AbortSignal | null, timeoutMs = READ_
   return signal ? AbortSignal.any([signal, deadline]) : deadline;
 }
 
+let requests = 0;
+
+/**
+ * What the recording says about a request: the route, never the query, which
+ * names folders and files. The id is sent along, so the daemon's row for the
+ * same request can be set beside this one.
+ */
+function requestNote(url: URL, method: string, body: unknown): Fields {
+  const note: Fields = { path: url.pathname, method, req: `${Date.now().toString(36)}-${++requests}` };
+  for (const key of ["after", "before", "limit"]) {
+    const value = url.searchParams.get(key);
+    if (value !== null) note[key] = Number(value);
+  }
+  if (url.pathname === "/api/rpc" && typeof body === "string") note.op = /"command"\s*:\s*"([a-z_]{1,40})"/.exec(body)?.[1];
+  return note;
+}
+
 /** Every daemon request ends here, so each one is evidence about the link. */
 export async function fetchWithDeadline(input: string | URL, init: RequestInit = {}, readTimeoutMs = READ_TIMEOUT_MS): Promise<Response> {
   const method = (init.method ?? "GET").toUpperCase();
@@ -36,13 +54,24 @@ export async function fetchWithDeadline(input: string | URL, init: RequestInit =
   const slow = setTimeout(() => {
     if (started === linkEvidence() && !init.signal?.aborted) void probeLink();
   }, SLOW_REQUEST_MS);
+  const url = telemetryOn() ? new URL(input, window.location.href) : null;
+  const note = url && requestNote(url, method, init.body);
+  const began = performance.now();
+  // Another origin would have to allow the header before it answered at all.
+  if (note && url.origin === window.location.origin) {
+    const headers = new Headers(init.headers);
+    headers.set("x-pulse-request", String(note.req));
+    init = { ...init, headers };
+  }
   try {
     const response = await fetch(input, read ? { ...init, signal: readRequestSignal(init.signal, readTimeoutMs) } : init);
     if (origin === linkOriginRevision()) reportLinkResponse(response, started);
     // The size the daemon states for the body: the compressed one when it compressed it. A chunked reply states none.
     noteHttp(Number(response.headers?.get("content-length")));
+    if (note) track("api", { ...note, status: response.status, ms: Math.round(performance.now() - began), bytes: Number(response.headers?.get("content-length")) || undefined });
     return response;
   } catch (error) {
+    if (note) track("api", { ...note, failed: init.signal?.aborted ? "cancelled" : error instanceof Error ? error.name : "error", ms: Math.round(performance.now() - began) });
     if (started === linkEvidence()) reportLinkError(error);
     throw error;
   } finally {

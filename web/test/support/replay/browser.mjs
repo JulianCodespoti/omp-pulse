@@ -260,7 +260,7 @@ async function bundle() {
   const directory = await mkdtemp(resolve(tmpdir(), "pulse-replay-"));
   try {
     const file = resolve(directory, "app.mjs");
-    await build.write({ file, format: "esm", sourcemap: "inline" });
+    await build.write({ file, format: "esm", sourcemap: "inline", codeSplitting: false });
     const surface = installGlobals();
     return { app: await import(pathToFileURL(file).href), ...surface };
   } finally {

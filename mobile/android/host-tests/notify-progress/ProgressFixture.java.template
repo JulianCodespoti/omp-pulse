@@ -1,0 +1,135 @@
+package com.omppulse.app;
+
+import org.json.JSONObject;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * NotificationHelper's progress code, extracted verbatim, over a shade that is
+ * a map from tag to notification.
+ */
+public final class ProgressFixture {
+    // EXACT_SOURCE_METHODS
+
+    public static void main(String[] args) throws Exception {
+        JSONObject payloads = new JSONObject(Files.readString(Path.of(args[0])));
+        JSONObject running = payloads.optJSONObject("running");
+        JSONObject ended = payloads.optJSONObject("ended");
+        String tag = running.optString("tag");
+        Context phone = new Context();
+
+        postProgress(phone, running, null);
+        check(phone.shade.keySet().equals(Set.of(tag)), "a running turn is shown", phone);
+        check(phone.shade.get(tag).text.equals("Running the tests"), "with its live line", phone);
+        postProgress(phone, new JSONObject(running.toString()).put("body", "Writing"), null);
+        check(phone.shade.keySet().equals(Set.of(tag)), "an update replaces it", phone);
+        check(phone.shade.get(tag).text.equals("Writing"), "with the newer line", phone);
+
+        String other = "omp-progress-1";
+        postProgress(phone, new JSONObject(running.toString())
+                .put("sessionPath", "/sessions/other.jsonl").put("tag", other), null);
+        postProgress(phone, ended, null);
+        check(phone.shade.keySet().equals(Set.of(other)), "the end clears that turn and no other", phone);
+        System.out.println("PASS notify-progress: a turn's end clears its own notification");
+    }
+
+    private static void check(boolean holds, String what, Context phone) {
+        if (!holds) throw new AssertionError(what + "; the shade holds " + phone.shade);
+    }
+
+    // ---- fakes: only what the extracted code calls ----
+
+    static final class Context {
+        final Map<String, Notification> shade = new LinkedHashMap<>();
+    }
+
+    record Notification(String title, String text) {}
+
+    static final class PendingIntent {}
+
+    static final class SecurityException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+    }
+
+    private static final String TAG = "fixture";
+    private static final String CH_PROGRESS = "omp_progress";
+
+    private static int smallIconRes() { return 1; }
+
+    private static PendingIntent buildContentPendingIntent(Context ctx, String path, String reqId, String kind,
+            String tag, String title, String body, NotificationOrigin origin) { return new PendingIntent(); }
+
+    private static PendingIntent actionPendingIntent(Context ctx, String action, String path, String title,
+            String body, String kind, String tag, NotificationOrigin origin) { return new PendingIntent(); }
+
+    static final class NotificationActionReceiver { static final String ACTION_STOP = "stop"; }
+
+    static final class NotifyScope { String key() { return "scope"; } }
+
+    record NotificationOrigin(String scope, String daemon, String notification) {}
+
+    static final class NotificationPreferences {
+        static final String EVENT_AGENT_END = "agent_end";
+        static boolean isEventEnabled(Context ctx, String path, String event) { return true; }
+    }
+
+    static final class NotificationManagerCompat {
+        private final Context ctx;
+        private NotificationManagerCompat(Context ctx) { this.ctx = ctx; }
+        static NotificationManagerCompat from(Context ctx) { return new NotificationManagerCompat(ctx); }
+        void notify(String tag, int id, Notification shown) { ctx.shade.put(tag, shown); }
+        void cancel(String tag, int id) { ctx.shade.remove(tag); }
+    }
+
+    static final class NotificationCompat {
+        static final String CATEGORY_PROGRESS = "progress";
+        static final int PRIORITY_LOW = -1;
+        static final int VISIBILITY_PRIVATE = 0;
+
+        static final class Action {
+            static final class Builder {
+                Builder(int icon, String title, PendingIntent intent) {}
+                Action build() { return new Action(); }
+            }
+        }
+
+        static final class Builder {
+            private String title;
+            private String text;
+            Builder(Context ctx, String channel) {}
+            Builder setContentTitle(String value) { title = value; return this; }
+            Builder setContentText(String value) { text = value; return this; }
+            Builder setSmallIcon(int icon) { return this; }
+            Builder setContentIntent(PendingIntent intent) { return this; }
+            Builder setOngoing(boolean on) { return this; }
+            Builder setOnlyAlertOnce(boolean on) { return this; }
+            Builder setSilent(boolean on) { return this; }
+            Builder setCategory(String category) { return this; }
+            Builder setPriority(int priority) { return this; }
+            Builder setVisibility(int visibility) { return this; }
+            Builder setUsesChronometer(boolean on) { return this; }
+            Builder setWhen(long at) { return this; }
+            Builder setShowWhen(boolean on) { return this; }
+            Builder setTimeoutAfter(long ms) { return this; }
+            Builder addAction(Action action) { return this; }
+            Notification build() { return new Notification(title, text); }
+        }
+    }
+
+    static final class Log {
+        // postProgress swallows whatever it catches, so a fake that threw would
+        // read as "nothing shown". Say what really happened instead.
+        static void w(String tag, String message, Throwable cause) { throw new AssertionError(message, cause); }
+    }
+
+    /** Stands in for the {@code android} package the extracted code names in full. */
+    static final class android {
+        static final class R {
+            static final class drawable { static final int ic_menu_close_clear_cancel = 2; }
+        }
+    }
+}

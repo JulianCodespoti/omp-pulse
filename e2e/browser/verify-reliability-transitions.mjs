@@ -10,6 +10,7 @@ import { createServer } from "node:net";
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { backToSessions, showSessionsList } from "../lib/chat-nav.mjs";
 import { loadPuppeteer, chromium, testModel } from "../lib/env.mjs";
+import { solidPng } from "../lib/png.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -327,17 +328,15 @@ try {
   await openPairedPage(page, `http://127.0.0.1:${vitePort}/`, TOKEN, {
     waitUntil: "networkidle0",
   });
-  // Cold start lands on a chat or home; reach the All chats page (search field).
+  // Cold start lands on a chat or home; reach the list of chats.
   await showSessionsList(page);
-  await page.waitForSelector('[data-testid="session-search"]');
   // Exercise the real Composer, including StrictMode's mount/cleanup replay.
   // An empty pre-hydration tray used to erase its durable photos on cleanup.
   const photoSession = `${SESSIONS}/-tmp-reliability-transitions/2026-09-05T00-00-00-000Z_${randomUUID()}.jsonl`;
   writeFileSync(
     photoSession,
     [
-      { type: "session", id: randomUUID(), cwd },
-      { type: "title", title: "Attachment restoration" },
+      { type: "session", id: randomUUID(), cwd, title: "Attachment restoration" },
       {
         type: "message",
         id: "photo-user",
@@ -359,8 +358,7 @@ try {
       .map((entry) => JSON.stringify(entry))
       .join("\n") + "\n",
   );
-  const png =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=";
+  const png = solidPng(1, 1, [200, 40, 40]).toString("base64");
   const photoFile = `${TMP}/new-photo.png`;
   writeFileSync(photoFile, Buffer.from(png, "base64"));
   const setupPhotos = async (path, data) => {
@@ -431,17 +429,33 @@ try {
         .find((row) => row.textContent.includes("Attachment restoration"))
         .click(),
     );
+    // Until the switch is done the composer on screen is the last chat's, and
+    // a photo added there stays there.
+    await page.waitForFunction(
+      (path) =>
+        new URLSearchParams(location.hash.slice(1)).get("s") === path &&
+        !document.documentElement.dataset.nav,
+      {},
+      photoSession,
+    );
   };
   await openPhotoSession();
   try {
+    // The new-chat screen stays mounted behind the chat, with a photo input of
+    // its own that comes first in the document.
     const photoInput = await page.waitForSelector(
-      'input[type="file"][multiple]',
+      '[data-screen="chat"]:not([inert]) input[type="file"][multiple]',
     );
     await photoInput.uploadFile(photoFile);
-    await page.waitForFunction(
-      () =>
-        document.querySelectorAll('button[aria-label^="Remove "]').length === 2,
-    );
+    await page
+      .waitForFunction(
+        () =>
+          document.querySelectorAll('button[aria-label^="Remove "]').length === 2,
+      )
+      .catch(() => null);
+    const tray = await page.evaluate(() =>
+      [...document.querySelectorAll('button[aria-label^="Remove "]')].map((el) => el.getAttribute("aria-label")));
+    const reads = await page.evaluate(() => sessionStorage.getItem("photo-reads-delayed"));
     check(
       "restoring photos and selecting a new photo retains both",
       await page.evaluate(
@@ -450,6 +464,7 @@ try {
           !!document.querySelector('[aria-label="Remove saved-photo.png"]') &&
           !!document.querySelector('[aria-label="Remove new-photo.png"]'),
       ),
+      JSON.stringify({ tray, reads }),
     );
   } finally {
     await photoCdp.send("Runtime.evaluate", {
@@ -693,7 +708,11 @@ try {
     );
     const cacheBound = await migrationPage.evaluate(async () => {
       const cache = await import("/src/runtime/offline-cache.ts");
-      for (let i = 0; i < 12; i++) {
+      const { getPerformance } = await import("/src/platform/performance.ts");
+      // Settings → Performance decides how many chats stay on the phone.
+      const limit = getPerformance().profile.cachedChats;
+      const saved = limit + 4;
+      for (let i = 0; i < saved; i++) {
         await cache.saveTail(
           `/tmp/bounded-${i}`,
           [
@@ -708,13 +727,14 @@ try {
         );
       }
       const records = await Promise.all(
-        Array.from({ length: 12 }, (_, i) =>
+        Array.from({ length: saved }, (_, i) =>
           cache.loadTail(`/tmp/bounded-${i}`, "credential:bounded"),
         ),
       );
       return {
+        limit,
         retained: records.filter(Boolean).length,
-        newest: records[11]?.messages[0]?.id,
+        newestKept: records.at(-1)?.messages[0]?.id === `bounded-${saved - 1}`,
         otherCredential: (
           await cache.loadTail("/tmp/cache-migration", "credential:b")
         )?.messages[0]?.id,
@@ -722,8 +742,8 @@ try {
     });
     check(
       "history retention bounds each credential without dropping its newest tail",
-      cacheBound.retained === 8 &&
-        cacheBound.newest === "bounded-11" &&
+      cacheBound.retained === cacheBound.limit &&
+        cacheBound.newestKept &&
         cacheBound.otherCredential === "credential-b",
       JSON.stringify(cacheBound),
     );

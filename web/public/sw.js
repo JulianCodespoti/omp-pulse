@@ -172,7 +172,6 @@ self.addEventListener("fetch", (event) => {
 
 // Kind strings are a contract with the daemon (src/server/push/alerts.rs).
 const KIND_AGENT_END = "agent_end";
-const KIND_NEEDS_INPUT = "needs_input";
 const AUTO_CLOSE_MS = 4000;
 
 // Notification inbox contract (src/server/push). A capable worker is told, by a
@@ -310,9 +309,11 @@ self.addEventListener("push", (event) => {
         badge: BASE + "badge-96.png",
         data: data,
       };
-      // A second question from the same conversation shares the first one's
-      // tag; without renotify it replaced the first silently, with no buzz.
-      if (payload.kind === KIND_NEEDS_INPUT && payload.tag) options.renotify = true;
+      // A later alert of the same kind from the same conversation shares the
+      // earlier one's tag; without renotify it replaces that one silently. Only
+      // questions used to say so, and a second finished turn made no sound
+      // while the first one's notification was still up.
+      if (payload.tag) options.renotify = true;
       if (notificationId) {
         // A delayed push can arrive after the notification was read or
         // dismissed elsewhere, and a provider may deliver one twice. Neither

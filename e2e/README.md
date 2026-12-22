@@ -1,8 +1,7 @@
 # End-to-end suites
 
 Every suite here runs against a throwaway daemon that its own run starts. They
-spawn real `omp` children (about 280 MiB each) and some make real model calls,
-so they are slow, load-sensitive and never part of `cargo test`. Where these
+spawn real `omp` children (about 280 MiB each), so they are slow, load-sensitive and never part of `cargo test`. Where these
 suites sit among the project's other tests, and which ones the gate runs, is in
 [docs/contributing/testing.md](../docs/contributing/testing.md).
 
@@ -30,8 +29,8 @@ needs everything the one above it needs.
 | Tier | Needs | In the gate |
 |---|---|---|
 | `daemon/` | a release build with the web client embedded, `curl`, `python3` (with `websockets` for the smoke suite), Node.js | default |
-| `omp/` | also omp (`OMP_BIN` or `omp` on PATH); suites marked Model=yes need a configured provider. Desktop control also needs Chromium and `npm ci` in `web/`; laptop handoff needs `herdr`; the Tern suite needs Linux, `tern`, `xvfb-run`, `Xvfb` and usable GL or software rendering | `--full` |
-| `browser/` | also Chromium and `npm ci` in `web/` (provides puppeteer-core and vite); several suites spawn an omp child or make model calls | `--full` |
+| `omp/` | also omp (`OMP_BIN` or `omp` on PATH). The two terminal handoff suites need a configured model provider; the rest use the scripted model below. Desktop control also needs Chromium and `npm ci` in `web/`; laptop handoff needs `herdr`; the Tern suite needs Linux, `tern`, `xvfb-run`, `Xvfb` and usable GL or software rendering | `--full` |
+| `browser/` | omp, Chromium and `npm ci` in `web/` (provides puppeteer-core and vite). No model account | `--group browser`: every pull request, and `--full` |
 | `android/` | also the Android SDK, an AVD and JDK 21; see the header of `e2e/with-emulator.sh` | `--full` |
 
 Build first:
@@ -47,12 +46,15 @@ cargo build --release
 e2e/run.sh daemon                         # every suite in e2e/daemon/
 e2e/run.sh omp browser android            # several tiers, in that order
 e2e/run.sh e2e/browser/verify-send.mjs    # one suite
+e2e/run.sh --shard 2/4 browser            # the second of four parts, as CI runs them
 ```
 
 `e2e/run.sh` finds every `*.mjs` and `*.py` directly in a tier directory, runs
 it with `node` or `python3` under `e2e/with-test-daemon.sh` (android suites also
 under `e2e/with-emulator.sh`), prints one line per suite and the tail of the
-output of any that failed. Unit tests of the suites' own helpers
+output of any that failed. A suite that runs longer than five minutes is stopped
+and fails (`OMP_PULSE_SUITE_LIMIT`, in seconds). With `OMP_PULSE_E2E_FAILURES`
+set to a folder, each failure leaves its whole output and screenshots there. Unit tests of the suites' own helpers
 (`*.test.mjs`, `test_*.py`) are skipped here; the gate runs them separately.
 
 To run one suite by hand, wrap it the same way:
@@ -61,6 +63,18 @@ To run one suite by hand, wrap it the same way:
 e2e/with-test-daemon.sh python3 e2e/daemon/pulse-smoke.py
 e2e/with-test-daemon.sh e2e/with-emulator.sh node e2e/android/verify-native.mjs
 ```
+
+### The scripted model
+
+Suites that send messages talk to `e2e/lib/scripted-model.mjs`: a server on
+loopback that answers from the wording of the prompt ("Reply with exactly: ok"
+gets "ok", "numbers from 1 to 400" gets a slow stream, a request for a subagent
+gets one). omp is real, with an agent directory of its own, so no account is used
+and a run costs nothing. `e2e/run.sh` passes `--scripted-model` to the harness for
+you. A suite that asks for something new needs a rule in `answer`.
+
+Set `OMP_PULSE_TEST_MODEL=provider/id` to run the same suites against a real
+model with your own omp sign-in.
 
 ### Upstream omp compatibility
 
@@ -102,13 +116,15 @@ Two further scripts are not suites:
 - named herdr session (`HERDR_SESSION`) and herdr config. Never isolate herdr
   with `HERDR_SOCKET_PATH` alone;
 - plugins folder (`OMP_PULSE_PLUGINS_DIR`) and `OMP_PULSE_SKIP_SKILL_REFRESH`.
-  Suites that use real model sign-ins keep omp's agent directory, so the daemon
+  The terminal handoff suites keep omp's own agent directory, so the daemon
   must not rewrite the developer's installed `pulse-plugin` skill.
 
-For the two compatibility suites `e2e/run.sh` adds `--isolated-agent`, which
-also gives the daemon and suite a scratch home, agent directory and configuration.
-If running either suite by hand, pass that flag before the command. They install
-their own `models.yml` and will not run against the operator's agent directory.
+`--isolated-agent` also gives the daemon and suite a scratch home, agent directory
+and configuration, and `--scripted-model` adds the local model to it. `e2e/run.sh`
+passes one or the other for every suite except the terminal handoffs and Android.
+If you run a suite by hand, pass the same flag before the command. Suites with a
+server of their own install their own `models.yml` and will not run against your
+agent directory.
 
 It also unsets the terminal-integration variables (`HERDR_PANE_ID`, `TERN_PANE`,
 `TERN_WINDOW_KEY` and friends) so spawned processes cannot inherit the developer's
@@ -134,7 +150,9 @@ Machine-specific inputs are resolved in one place, the header of
 | `OMP_PULSE_WS` | `ws` module file | `web/node_modules` |
 | `OMP_PULSE_OMP_MODULES` | an omp checkout's `node_modules` to borrow puppeteer-core and ws from | unset |
 | `OMP_PULSE_E2E_APP` | `embedded` (the daemon's `/app/`) or `vite` (a dev server over `web/src`) | `vite` when mise is on PATH, else `embedded` |
-| `OMP_PULSE_TEST_MODEL` | `provider/id` for suites that make model calls | a cheap model the test daemon's omp offers |
+| `OMP_PULSE_TEST_MODEL` | `provider/id` of a real model to use instead of the scripted one, with your own omp sign-in | unset: the scripted model |
+| `OMP_PULSE_SUITE_LIMIT` | seconds before a suite is stopped and fails | `300` |
+| `OMP_PULSE_E2E_FAILURES` | folder that keeps the whole output and screenshots of each failed suite | unset |
 | `OMP_PULSE_TEST_REQUIRE_TERN` | `1` turns the Tern suite's named SKIP (missing optional prerequisite) into a failure | unset: skip and exit 0 |
 
 The emulator's overrides (`ANDROID_SDK_ROOT`, `OMP_PULSE_EMU_AVD`,
@@ -152,13 +170,16 @@ The emulator's overrides (`ANDROID_SDK_ROOT`, `OMP_PULSE_EMU_AVD`,
 - `ux-fixture.mjs`: the synthetic session corpus used by several browser suites,
   the UI state capture and the review daemon.
 - `jump-latest.mjs`: the jump-to-latest gesture used by the navigation suites.
+- `scripted-model.mjs`: the local model described above.
+- `png.mjs`: a small decodable picture for photo suites.
 - `file-write-validation.py`: file-write checks the smoke suite runs.
 
 ## Suites
 
-"Model" is whether a suite makes real model calls (they cost money and need
-`OMP_PULSE_TEST_MODEL` or a configured provider). Each suite's header comment
-says what it proves and why; exit code is the number of failures.
+"Model" is whether a suite needs a model to answer: "scripted" is the local one
+above, "own" a scripted server inside the suite, and "yes" a real provider. Each
+suite's header comment says what it proves and why; exit code is the number of
+failures.
 
 | Suite | Tier | What it proves | Model |
 |---|---|---|---|
@@ -166,22 +187,24 @@ says what it proves and why; exit code is the number of failures.
 | `verify-answer-loop.mjs` | daemon | every rejection branch of `POST /api/panes/answer` | no |
 | `verify-issue-regressions.py` | daemon | provider-free HTTP smoke: project-scoped search, no HOME fallback and 404 downloads, resume targets, Git conflicts, withdrawn-queue journal replay and acknowledgement | no |
 | `verify-session-discovery.mjs` | daemon | real filesystem events reach the listing WebSocket with no polling | no |
-| `verify-bridge.mjs` | omp | the desktop bridge makes a desktop conversation live on the phone with the desktop omp as the only writer | yes |
+| `verify-continued-copy.mjs` | omp | a message for a chat another omp holds lands once in the copy omp makes, and the phone is taken there | scripted |
+| `verify-bridge.mjs` | omp | the desktop bridge makes a desktop conversation live on the phone with the desktop omp as the only writer | scripted |
 | `verify-desktop-control.py` | omp | real TUI over the desktop link: model and reasoning changes persist; editor, select and (where supported) whole-form answers reach the same TUI after a phone reload | no |
 | `verify-desktop-dialogs.py` | omp | real omp TUI dialogs over the desktop link: a select, input, tool approval, structured ask and (omp 18.18.6+) HTML form ask raised in the terminal are answered or dismissed from the phone, a terminal answer closes the phone's copy, and an exiting omp withdraws them; set `OMP_BIN` to a Tern-managed build for the form ask | no |
 | `verify-tern-handoff.mjs` | omp | "Open on laptop" with Tern: a conversation moves into a tab of a private Tern session (re-runs itself under a second harness whose `OMP_BIN` is `tern-omp-wrapper.sh`), is bridged back, and an idle one closes; the user's own Tern session is untouched | no |
+| `verify-private-surfaces.py` | omp | every undocumented omp surface Pulse uses, each proved by its effect in a real desktop omp and a real worker; a failure names the surface, what Pulse loses and the omp version | own |
 | `verify-laptop-handoff.mjs` | omp | "Open on laptop" moves a conversation into a herdr tab, starting herdr when safe; busy refusals | yes |
-| `verify-notify-e2e.mjs` | omp | a finished turn reaches a subscribed phone | yes |
-| `verify-stop.mjs` | omp | Stop interrupts a turn promptly | yes |
+| `verify-notify-e2e.mjs` | omp | a finished turn reaches a subscribed phone | scripted |
+| `verify-stop.mjs` | omp | Stop interrupts a turn promptly | scripted |
 | `verify-a11y.mjs` | browser | contrast, touch-target size and clipped text across the main surfaces | no |
-| `verify-ask-compat.mjs` | browser | real omp asks via structured questions, separate HTML fields or one native form; the pending question survives reload, rejected values can be corrected, and the answers reach the running turn | loopback only |
-| `verify-agent-transcript.mjs` | browser | a real subagent's reply is readable from the Agents tab | yes |
+| `verify-ask-compat.mjs` | browser | real omp asks via structured questions, separate HTML fields or one native form; the pending question survives reload, rejected values can be corrected, and the answers reach the running turn | own |
+| `verify-agent-transcript.mjs` | browser | a real subagent's reply is readable from the Agents tab | scripted |
 | `verify-batch-pills.mjs` | browser | identical prompts in flight get one status card per row | no |
 | `verify-branch.mjs` | browser | rewinding from the Tasks tab's timeline creates and opens the new session | no |
 | `verify-chrome.mjs` | browser | app chrome does not bury or crowd the transcript | no |
-| `verify-command-shapes.mjs` | browser | each slash command keeps its laptop shape: pickers open their tab, builtins print into a sheet, drills reveal their subcommands | yes |
+| `verify-command-shapes.mjs` | browser | each slash command keeps its laptop shape: pickers open their tab, builtins print into a sheet, drills reveal their subcommands | scripted |
 | `verify-commands.mjs` | browser | slash commands keep their laptop shapes on the phone | no |
-| `verify-compact.mjs` | browser | `/compact` opens the style sheet; confirming Auto compacts the conversation or shows omp's reason why it cannot | yes |
+| `verify-compact.mjs` | browser | `/compact` opens the style sheet; confirming Auto compacts the conversation or shows omp's reason why it cannot | scripted |
 | `verify-composer-busy-enter.mjs` | browser | Enter steers a busy turn. Stop keeps the draft without sending it (no daemon traffic). | no |
 | `verify-composer-input.mjs` | browser | every repeated key reaches the composer, with p95 key to next frame below 50 ms under 4x CPU throttling | no |
 | `verify-composer-keyboard.mjs` | browser | one steady input and no tabs while typing in a new chat, an existing chat or Director, with both keyboard resize modes | no |
@@ -194,7 +217,7 @@ says what it proves and why; exit code is the number of failures.
 | `verify-edge-feel.mjs` | browser | visible opening frames stay pinned, delayed history never pulls back, and dead-link waiting and indicator identity remain clear (link checks require embedded mode) | no |
 | `verify-edit-message.mjs` | browser | Edit from a repeated prompt or a timeline sibling. Checks the real branch prefix, intercepted delivery, photos, cancellation and the original draft. | no |
 | `verify-quote-reply.mjs` | browser | selects a reply, opens a recorded multi-file change and checks the exact follow-up at the delivery boundary | no |
-| `verify-director.mjs` | browser | open Director from a chat and verify its private session, chat search and tool results through real omp | loopback only |
+| `verify-director.mjs` | browser | open Director from a chat and verify its private session, chat search and tool results through real omp | own |
 | `verify-features.mjs` | browser | the client's core surfaces (collapsed work groups, reasoning disclosure, command labels and output sheets, projects, slash palette, long-press sheet, image prompts, day separators, no overflow, settings), each its own named check; fails on any page error or `console.error` | no |
 | `verify-history-autoload.mjs` | browser | earlier history loads by itself on scroll-up | no |
 | `verify-image-stash.mjs` | browser | per-session attachment trays survive a switch and back | no |
@@ -211,18 +234,19 @@ says what it proves and why; exit code is the number of failures.
 | `verify-outbox-storage.mjs` | browser | outbox locks and IndexedDB transactions in real Chromium (no daemon traffic) | no |
 | `verify-owned-session.mjs` | browser | the phone against a session a terminal omp owns | no |
 | `verify-partial.mjs` | browser | a session file's unterminated tail renders as a provisional row | no |
-| `verify-plan-tree.mjs` | browser | plan mode, tree moves, labels and `!!` through the child extension | yes |
+| `verify-plan-tree.mjs` | browser | plan mode, tree moves, labels and `!!` through the child extension | scripted |
 | `verify-plugin-slots.mjs` | browser | plugin slots and tap rules: review facts, options, row chips, conversation menus, composer actions, tool and message cards, host action refusals | no |
 | `verify-plugins.mjs` | browser | plugins: review and enable, drawer and page slots, sandbox isolation probes, runaway and changed plugins | no |
-| `verify-queue.mjs` | browser | queued follow-ups show as removable chips | yes |
-| `verify-reliability-transitions.mjs` | browser | cross-layer reliability transitions | yes |
-| `verify-resync-turn.mjs` | browser | a turn whose end frames were dropped still ends on screen | yes |
-| `verify-send.mjs` | browser | the primary journey: create a session, send, get a reply | yes |
+| `verify-queue.mjs` | browser | queued follow-ups show as removable chips | scripted |
+| `verify-recording.mjs` | browser | the opt-in recording: off until asked, both sides arrive, no message text in it, the report reads it, off and delete work | no |
+| `verify-reliability-transitions.mjs` | browser | cross-layer reliability transitions | scripted |
+| `verify-resync-turn.mjs` | browser | a turn whose end frames were dropped still ends on screen | scripted |
+| `verify-send.mjs` | browser | the primary journey: create a session, send, get a reply | scripted |
 | `verify-session-actions.mjs` | browser | every session-sheet action does its job | no |
 | `verify-shared-drafts.mjs` | browser | two views of one conversation do not overwrite a saved draft | no |
-| `verify-small-parity.mjs` | browser | `/context`, `/todo`, slow mode and other small parity surfaces | yes |
+| `verify-small-parity.mjs` | browser | `/context`, `/todo`, slow mode and other small parity surfaces | scripted |
 | `verify-sockets.mjs` | browser | both live sockets, `/ws` and `/ws/sessions`, connect and speak | no |
-| `verify-stream-continuity.mjs` | browser | pause a real turn, join from another page, return via the drawer and keep both replies mounted through a tool call and commit, then accept the inline prediction with Space without sending it | loopback only |
+| `verify-stream-continuity.mjs` | browser | pause a real turn, join from another page, return via the drawer and keep both replies mounted through a tool call and commit, then accept the inline prediction with Space without sending it | own |
 | `verify-surfaces.mjs` | browser | search sessions and files, browse Tasks, stop a command after tab removal, edit a Git change and preview the saved HTML | no |
 | `verify-svg-preview.mjs` | browser | an `.svg` in the Files sheet and a ```` ```svg ```` fence preview as pictures; an absolute-path SVG loads through `/api/image` (sandbox headers, 403 when not embedded) | no |
 | `verify-switch-landing.mjs` | browser | switch chats while reading, lose the network in the background, recover the draft and reading position, then follow the latest messages again. Set `OMP_PULSE_STRESS=1` for the large tool history. | no |
@@ -260,7 +284,7 @@ when the bug is fixed; until then `scripts/ci.sh --full` reports them.
 2. Add `e2e/<tier>/verify-<name>.mjs` (or `.py`). `e2e/run.sh` picks it up; there
    is nothing to register.
 3. Start with a header comment: what it proves, why it exists (name the bug),
-   and whether it makes model calls.
+   and which model answers. Prefer the scripted one.
 4. Read `OMP_PULSE_TEST_BASE`, `OMP_PULSE_TEST_TOKEN` and friends from the
    environment; if they are missing, print `run through e2e/with-test-daemon.sh`
    and exit non-zero. Pair browser pages with `openPairedPage()`. Exit with the

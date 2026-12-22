@@ -14,6 +14,11 @@
 # Usage:  e2e/with-test-daemon.sh python3 e2e/daemon/pulse-smoke.py
 #         e2e/with-test-daemon.sh node e2e/browser/verify-sockets.mjs
 #         e2e/with-test-daemon.sh --isolated-agent node e2e/browser/verify-ask-compat.mjs
+#         e2e/with-test-daemon.sh --scripted-model node e2e/browser/verify-send.mjs
+#
+# --isolated-agent gives omp a scratch home and agent directory; the suite
+# writes its own models.yml. --scripted-model does that too, and adds the local
+# model in e2e/lib/scripted-model.mjs as omp's default.
 #
 # Exports OMP_PULSE_TEST_BASE, OMP_PULSE_TEST_WS, OMP_PULSE_TEST_TOKEN,
 # OMP_PULSE_TEST_STATE_DIR, OMP_PULSE_TEST_SESSIONS, OMP_PULSE_TEST_TMP,
@@ -54,7 +59,9 @@ TMP="$(mktemp -d "${TMPDIR:-/tmp}/omp-pulse-test-XXXXXX")"
 # Compatibility suites supply their own models.yml. A named profile overrides
 # PI_CODING_AGENT_DIR, so clear profile and config overrides before either the
 # daemon or a desktop omp starts. Keep XDG_DATA_HOME for native addons.
-if [[ ${1:-} == --isolated-agent ]]; then
+SCRIPTED_MODEL=
+if [[ ${1:-} == --isolated-agent || ${1:-} == --scripted-model ]]; then
+  [[ $1 == --scripted-model ]] && SCRIPTED_MODEL=1
   shift
   unset OMP_PROFILE PI_PROFILE PI_CONFIG_DIR PI_CONFIG_FILES OMP_PULSE_CONFIG OMP_PULSE_PUBLIC_DIR
   export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/config" XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state"
@@ -109,6 +116,7 @@ export TERN_CONFIG_DIR="$TMP/tern"
 export TERN_DAEMON_SOCKET="$TMP/tern/daemon.sock"
 
 PID=""
+MODEL_PID=""
 cleanup() {
   local code=$?
   if [ -n "$PID" ]; then
@@ -119,10 +127,12 @@ cleanup() {
     done
     kill -9 "$PID" 2>/dev/null || true
   fi
+  [ -z "$MODEL_PID" ] || kill "$MODEL_PID" 2>/dev/null || true
   # Keep the log when the run failed — it is the only record of why.
   if [ "$code" -ne 0 ] && [ -f "$TMP/daemon.log" ]; then
     echo "--- test daemon log (tail) ---" >&2
     tail -30 "$TMP/daemon.log" >&2 || true
+    [ ! -f "$TMP/scripted-model.log" ] || tail -15 "$TMP/scripted-model.log" >&2
   fi
   # A suite that started this run's herdr server normally stops it; a crashed
   # one must not leave it, and the omp TUIs in its panes, running.
@@ -134,6 +144,21 @@ cleanup() {
   exit "$code"
 }
 trap cleanup EXIT INT TERM
+
+if [ -n "$SCRIPTED_MODEL" ]; then
+  node "$ROOT/e2e/lib/scripted-model.mjs" "$PI_CODING_AGENT_DIR" >"$TMP/scripted-model.log" 2>&1 &
+  MODEL_PID=$!
+  for _ in $(seq 1 100); do
+    grep -qs '^ready$' "$TMP/scripted-model.log" && break
+    kill -0 "$MODEL_PID" 2>/dev/null || break
+    sleep 0.1
+  done
+  if ! grep -qs '^ready$' "$TMP/scripted-model.log"; then
+    echo "the scripted model did not start" >&2
+    cat "$TMP/scripted-model.log" >&2
+    exit 1
+  fi
+fi
 
 OMP_PULSE_PORT="$PORT" \
   OMP_PULSE_HOST="127.0.0.1" \

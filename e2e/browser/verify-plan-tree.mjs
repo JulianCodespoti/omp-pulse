@@ -16,7 +16,7 @@
 //     approve the plan and leaves plan mode once approved.
 //
 // The tree/label/bash half needs no model call (fixture session). The plan
-// half makes 1-2 cheap model calls. Runs under e2e/with-test-daemon.sh with
+// half uses the scripted model. Runs under e2e/with-test-daemon.sh with
 // the worktree's release binary, so build web + daemon first. Exit code =
 // number of failures.
 

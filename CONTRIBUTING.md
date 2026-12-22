@@ -65,6 +65,7 @@ a round trip.
 ```sh
 scripts/ci.sh              # default tier
 scripts/ci.sh --group web  # only the non-cargo steps (or --group rust: only the cargo ones)
+scripts/ci.sh --group browser   # every browser suite; needs omp and Chromium, no model account
 scripts/ci.sh --full       # also the musl build, the Android JVM tests and every e2e tier
 ```
 
@@ -92,15 +93,15 @@ Prerequisites (the script's header is authoritative):
 - `omp` on PATH is optional: the daemon tier skips its live-child checks
   without it and names them.
 - `--full` only: Docker (`DOCKER="sudo docker"` if your user cannot reach the
-  Docker daemon); `omp` with a model provider configured (`OMP_PULSE_TEST_MODEL`
-  picks the model; several suites make real model calls); Chromium
+  Docker daemon); `omp` with a model provider configured, for the two terminal
+  handoff suites (every other suite uses a scripted local model); Chromium
   (`OMP_PULSE_CHROMIUM`); `herdr`; and for the Android steps the Android SDK,
   JDK 21 (`OMP_PULSE_JDK`), an aarch64 musl toolchain and an AVD.
 
 Zero warnings on both the host and `x86_64-pc-windows-gnu` is part of the gate:
 Windows-only warnings are invisible from a host build.
 
-The end-to-end suites spawn real omp children and some make real model calls.
+The end-to-end suites spawn real omp children.
 Run them only through `e2e/run.sh` (or `e2e/with-test-daemon.sh`), one at a
 time, and never against your own daemon; [e2e/README.md](e2e/README.md) explains
 why.

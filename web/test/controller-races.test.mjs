@@ -235,6 +235,14 @@ try {
     chat.ws.text({ type: "event", event: { type: "session_follow", sessionPath: destination, reason: "approved_plan" } });
     await nextTask();
     check("late fresh approval cannot replace an unrelated active conversation", chat.state().sessionPath === unrelated);
+
+    // omp went on in a copy: the next message, half written, goes along.
+    const copy = "/sessions/unrelated-copy.jsonl";
+    seedDraft(unrelated, "And then");
+    unrelatedSocket.text({ type: "event", event: { type: "session_follow", sessionPath: copy, reason: "continued", message: "Continued in a copy." } });
+    await nextTask();
+    check("a chat that goes on in a copy is followed there", chat.state().sessionPath === copy);
+    check("the draft moves to the copy", readDraft(copy) === "And then" && readDraft(unrelated) === "");
     chat.controller.dispose();
   }
 
