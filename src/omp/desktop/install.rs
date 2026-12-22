@@ -27,6 +27,10 @@ pub(crate) const CONTROL_HELPERS: &[(&str, &str)] = &[
         "pulse-models",
         include_str!("../../../extensions/pulse-models.ts"),
     ),
+    (
+        "pulse-quiet-run",
+        include_str!("../../../extensions/pulse-quiet-run.ts"),
+    ),
 ];
 
 /// Marker used to establish ownership before replacing an existing extension.

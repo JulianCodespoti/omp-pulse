@@ -97,7 +97,10 @@ knew only what had been sent.
   server never ends, so neither did the turn that started it, and the phone was told
   nothing at all. The end of the turn is still told, whenever it comes. A desktop omp
   repeats the pause when it reconnects: that keeps a timer that is running and starts
-  none, so a restarted daemon does not buzz once per dev server.
+  none, so a restarted daemon does not buzz once per dev server. omp leaves the pause
+  out when it had announced that the agent goes on, for a retry or after a compaction,
+  and then drops that plan. Both extensions find it out by looking at the run after
+  such a loop (`extensions/pulse-quiet-run.ts`).
 - **An end that got lost** is told when the owner of a running or waiting turn says it
   has nothing left to do (`session_settled`, or an idle reconnect). Should its own
   events turn up after all, they are not told again. A desktop omp that could not say

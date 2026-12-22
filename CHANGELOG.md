@@ -71,7 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Alerts reach iPhones. Apple refused every one of them because of the contact address Pulse gave. When a push service turns an alert away, the daemon's log now says why.
 - On Android, the ongoing notification of a running turn goes away when the turn ends. It used to stay for up to 15 minutes.
 - A browser alert waits up to a day for a phone that is off or out of reach, and you get the latest one for each chat when it is back. Alerts used to expire after a minute.
-- When an agent stops and something it started is still running in the background, such as a dev server, your phone is told after two minutes. It used to be told nothing.
+- When an agent stops and something it started is still running in the background, such as a dev server, your phone is told after two minutes. It used to be told nothing. This also holds when omp gives up on a retry and does not say that it now only waits.
 - In a browser, a finished reply is heard even while the notification of an earlier one from the same chat is still up.
 - Every question alerts you. A second one in the same chat used to be dropped when it came within half a minute of the first.
 - A question that has been answered, on any phone or at the computer, disappears from all your phones, also from one that was asleep. It used to stay until you swiped it away. An iPhone clears it when you open the app.

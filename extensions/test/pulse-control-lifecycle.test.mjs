@@ -609,6 +609,55 @@ test('an omp loop waiting on background work stops streaming, survives hello, an
   assert.notEqual((await f.connect()).hello.awaitingAsyncWork, true);
 });
 
+test('a run that omp meant to go on with, and that only waits now, is reported', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const waiting = { type: 'agent_end', messages: [], isTerminal: false, awaitingAsyncWork: true, yielded: true };
+  const run = (state) => Object.assign(f.owner, { isRunActive: true, isStreaming: false, isRetrying: false, wakeSources: { jobs: [{}] } }, state);
+  const pause = async () => {
+    await f.emit('agent_start');
+    await stream.next();
+    await f.emit('agent_end', { messages: [], willContinue: true });
+    assert.equal((await stream.next()).awaitingAsyncWork, undefined);
+  };
+
+  // A retry is on its way, then dropped. The dev server is still running.
+  run({ isRetrying: true });
+  await pause();
+  t.mock.timers.tick(60_000);
+  run({});
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(stream.socket.frames, [], 'the retry may be about to start');
+  t.mock.timers.tick(5_000);
+  assert.deepEqual(await stream.next(), waiting);
+  t.mock.timers.tick(60_000);
+  assert.deepEqual(stream.socket.frames, [], 'said once');
+  assert.equal((await f.connect()).hello.awaitingAsyncWork, true);
+});
+
+test('a run that goes on, ends or has nothing to wait for is not reported as waiting', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const f = await fixture(t);
+  const stream = await f.connect();
+  const quiet = { isRunActive: true, isStreaming: false, wakeSources: { jobs: [{}] } };
+  for (const [state, next] of [
+    [{ isStreaming: true }, undefined], [{ isCompacting: true }, undefined], [{ wakeSources: undefined }, undefined],
+    [{ isRunActive: false }, undefined], [{}, 'agent_start'], [{}, 'agent_end'],
+  ]) {
+    Object.assign(f.owner, quiet, { isCompacting: false }, state);
+    await f.emit('agent_end', { messages: [], willContinue: true });
+    await stream.next();
+    t.mock.timers.tick(5_000);
+    if (next) {
+      await f.emit(next, { messages: [] });
+      await stream.next();
+    }
+    t.mock.timers.tick(60_000);
+    assert.deepEqual(stream.socket.frames, [], JSON.stringify([state, next]));
+  }
+});
+
 test('a run that stops while the daemon is away reaches it with the next hello, once', async (t) => {
   const f = await fixture(t);
   const said = (text, stopReason = 'stop') => ({ type: 'message_end', message: { role: 'assistant', stopReason, content: [{ type: 'text', text }] } });

@@ -31,6 +31,7 @@ type TodoPhase = {
 import { OwnerQueueAccess, type QueueOwner } from "./pulse-queue.ts";
 import { applyModelSpeed, loadModelSpeedApi, modelSpeedState, type ModelSpeedOwner } from "./pulse-model-speed.ts";
 import { refreshModels, refreshProviderModels, type ModelRegistryRefresh } from "./pulse-models.ts";
+import { watchQuietRun, type RunOwner } from "./pulse-quiet-run.ts";
 
 /**
  * The desktop link for omp-pulse: live events, prompt delivery and settings.
@@ -235,16 +236,12 @@ type QueueState = { steering: readonly string[]; followUp: readonly string[]; li
 type SkillInvocation = { name: string; args: string; prompt: string };
 type SkillPrompt = { message: string; details: unknown };
 
-type OwnerSession = QueueOwner & ModelSpeedOwner & {
+type OwnerSession = QueueOwner & ModelSpeedOwner & RunOwner & {
   prompt?: (text: string, options: Record<string, unknown>) => Promise<boolean>;
   promptCustomMessage?: (message: Record<string, unknown>, options: Record<string, unknown>) => Promise<boolean>;
   clearQueue?: (options: { forInterrupt: true }) => OwnerQueue;
   abort?: (options: { reason: string; deliverQueuedMessages?: boolean; detachTools?: boolean }) => Promise<void>;
   resume?: (options: { onAdmitted: () => void }) => Promise<void>;
-  readonly isStreaming?: boolean;
-  readonly isCompacting?: boolean;
-  readonly isRunActive?: boolean;
-  readonly wakeSources?: object;
   readonly hasInterruptibleInput?: boolean;
   readonly messages?: readonly { role: string }[];
   getQueuedMessages?: () => QueueState;
@@ -690,6 +687,8 @@ interface BridgeState {
   lastReply: { event: Record<string, unknown>; heard: boolean } | undefined;
   /** How this run stopped, when no daemon was linked to hear of it. */
   unheardEnd: { event: Record<string, unknown>; at: number } | undefined;
+  /** Stop looking whether omp has let the run go quiet. */
+  unwatchRun: (() => void) | undefined;
   feedback: Map<string, RetainedFeedback>;
   feedbackBytes: number;
   feedbackSessionPath: string | undefined;
@@ -2837,6 +2836,20 @@ function broadcastEvent(state: BridgeState, event: unknown): boolean {
 function forgetRun(state: BridgeState): void {
   state.lastReply = undefined;
   state.unheardEnd = undefined;
+  state.unwatchRun?.();
+  state.unwatchRun = undefined;
+}
+
+/** The agent has stopped: the turn is over, or it waits for background work. */
+function runStopped(state: BridgeState, event: Record<string, unknown>, runState: "idle" | "awaiting"): void {
+  state.runState = runState;
+  const end = {
+    ...event,
+    isTerminal: runState === "idle",
+    ...(runState === "awaiting" ? { yielded: true } : {}),
+  };
+  // The messages are those of the whole run; what it said last is enough.
+  if (!broadcastEvent(state, end)) state.unheardEnd = { event: { ...end, messages: [] }, at: Date.now() };
 }
 
 /**
@@ -4055,6 +4068,7 @@ export default function ompPulseControl(
     runState: "idle",
     lastReply: undefined,
     unheardEnd: undefined,
+    unwatchRun: undefined,
     feedback: new Map(),
     feedbackBytes: 0,
     feedbackSessionPath: undefined,
@@ -4183,13 +4197,15 @@ export default function ompPulseControl(
     const isTerminal = event.willContinue !== true && event.isTerminal !== false;
     // Since omp 18.21 the extension runner projects native agent_pause to
     // `agent_end` with these flags. Match the RPC wire's awaiting loop end.
-    const awaiting = !isTerminal && event.awaitingAsyncWork === true;
-    if (isTerminal) state.runState = "idle";
-    else if (awaiting) state.runState = "awaiting";
-    const end = { ...event, isTerminal, ...(awaiting ? { yielded: true } : {}) };
-    const heard = broadcastEvent(state, end);
-    // The messages are those of the whole run; what it said last is enough.
-    if (!heard && (isTerminal || awaiting)) state.unheardEnd = { event: { ...end, messages: [] }, at: Date.now() };
+    state.unwatchRun?.();
+    state.unwatchRun = undefined;
+    if (isTerminal || event.awaitingAsyncWork === true) {
+      runStopped(state, event, isTerminal ? "idle" : "awaiting");
+      return;
+    }
+    broadcastEvent(state, { ...event, isTerminal });
+    state.unwatchRun = watchQuietRun(() => linkedOwnerSession(state), () =>
+      runStopped(state, { type: "agent_end", messages: [], awaitingAsyncWork: true }, "awaiting"));
   });
 
   pi.on("plan_review_requested", (event: PlanReviewRequestedEvent) => {

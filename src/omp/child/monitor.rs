@@ -399,6 +399,18 @@ pub(super) fn dispatch_value(tx: &broadcast::Sender<ChildEvent>, child: &Arc<Chi
             }
             return;
         }
+        // The extension found out that the run waits for background work, which
+        // omp does not say about a loop that it had meant to go on with.
+        if v.get("method").and_then(Value::as_str) == Some("setStatus")
+            && v.get("statusKey").and_then(Value::as_str) == Some("omp-pulse-waiting")
+        {
+            let pause = json!({
+                "type": "agent_end", "messages": [], "isTerminal": false,
+                "yielded": true, "awaitingAsyncWork": true,
+            });
+            dispatch_value(tx, child, &pause);
+            return;
+        }
         if v.get("method").and_then(Value::as_str) == Some("setStatus")
             && v.get("statusKey").and_then(Value::as_str) == Some("omp-pulse-dialog-scope")
         {
@@ -1355,6 +1367,26 @@ mod tests {
             "new owner must eventually become idle"
         );
         finish_test_child(&events, &child);
+    }
+
+    /// omp had announced that the agent goes on, dropped the plan and waited for
+    /// a dev server without a word: a phone was told nothing for hours.
+    #[tokio::test]
+    async fn a_wait_that_omp_leaves_out_is_published_as_its_own() {
+        let child = stand_in_child();
+        let (tx, mut events) = broadcast::channel(16);
+        let found = json!({
+            "type": "extension_ui_request", "id": "1", "method": "setStatus",
+            "statusKey": "omp-pulse-waiting", "statusText": "true"
+        });
+        dispatch_value(&tx, &child, &found);
+        let Ok(ChildEvent::Event { event, .. }) = events.try_recv() else {
+            panic!("nothing was published");
+        };
+        assert_eq!(event["type"], "agent_end");
+        assert_eq!(event["isTerminal"], false);
+        assert_eq!(event["awaitingAsyncWork"], true);
+        assert!(events.try_recv().is_err(), "the marker itself is private");
     }
 
     #[tokio::test]
