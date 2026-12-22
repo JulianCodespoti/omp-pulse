@@ -3112,7 +3112,8 @@ export class OmpSessionController {
     try {
       let known = settled();
       if (known) return (result = known);
-      if (this.store.getState().evictedBottom > 0) await this.seedTail(current);
+      const stopsShort = () => this.store.getState().evictedBottom > 0;
+      if (stopsShort()) await this.seedTail(() => current() && stopsShort());
       if (!current()) return result;
       if (this.earlierInFlight) {
         if (!this.earlierFinished) return result;
@@ -3145,10 +3146,12 @@ export class OmpSessionController {
    * Returns false when nothing is missing there and the caller should just scroll.
    */
   async jumpToLatest(shouldApply: () => boolean = () => true): Promise<boolean> {
-    if (this.store.getState().evictedBottom === 0) return false;
+    const stopsShort = () => this.store.getState().evictedBottom > 0;
+    if (!stopsShort()) return false;
     // The reader has left the turn a Timeline tap went to.
     this.revealWindow = null;
-    return this.seedTail(shouldApply);
+    // The newest rows can be read another way while this page is on its way, and go further than it does.
+    return this.seedTail(() => shouldApply() && stopsShort());
   }
 
   /** Hold the tail of the file and nothing else. */

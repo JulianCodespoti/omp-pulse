@@ -174,6 +174,19 @@ test("an empty failure heard after the next message was saved does not come back
   assert.equal(f.store.getState().messages.at(-1).errorMessage, "context overflow", "one that began after it is what came of it");
 });
 
+test("a jump whose page comes after the newest rows were read another way takes none of them away", async () => {
+  const f = fixture({ cap: 10, atBottom: false, last: 29 });
+  const gate = f.gate = deferred();
+  const slow = f.controller.jumpToLatest();
+  f.gate = null;
+  assert.equal(await f.controller.jumpToLatest(), true);
+  f.grow(1);
+  assert.deepEqual(ids(f.store), rows(28, 30));
+  gate.resolve();
+  assert.equal(await slow, false, "nothing is missing: the reader is just taken to the end");
+  assert.deepEqual(ids(f.store), rows(28, 30));
+});
+
 test("a cancelled latest visit cannot replace the visible history", async () => {
   const f = fixture({ atBottom: false, last: 29 });
   const original = f.store.getState();
