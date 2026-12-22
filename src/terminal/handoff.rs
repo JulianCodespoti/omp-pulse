@@ -86,10 +86,10 @@ pub fn in_progress(session: &str) -> bool {
 
 /// Holds a session in [`IN_FLIGHT`] for the lifetime of one handoff, so every
 /// exit path (success, refusal, panic) releases it exactly once.
-struct Claim(String);
+pub(crate) struct Claim(String);
 
 impl Claim {
-    fn new(session: &str) -> Self {
+    pub(crate) fn new(session: &str) -> Self {
         IN_FLIGHT
             .lock()
             .unwrap_or_else(|p| p.into_inner())

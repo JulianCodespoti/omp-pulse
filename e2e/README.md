@@ -187,6 +187,7 @@ failures.
 | `verify-answer-loop.mjs` | daemon | every rejection branch of `POST /api/panes/answer` | no |
 | `verify-issue-regressions.py` | daemon | provider-free HTTP smoke: project-scoped search, no HOME fallback and 404 downloads, resume targets, Git conflicts, withdrawn-queue journal replay and acknowledgement | no |
 | `verify-session-discovery.mjs` | daemon | real filesystem events reach the listing WebSocket with no polling | no |
+| `verify-continued-copy.mjs` | omp | a message for a chat another omp holds lands once in the copy omp makes, and the phone is taken there | scripted |
 | `verify-bridge.mjs` | omp | the desktop bridge makes a desktop conversation live on the phone with the desktop omp as the only writer | scripted |
 | `verify-desktop-control.py` | omp | real TUI over the desktop link: model and reasoning changes persist; editor, select and (where supported) whole-form answers reach the same TUI after a phone reload | no |
 | `verify-desktop-dialogs.py` | omp | real omp TUI dialogs over the desktop link: a select, input, tool approval, structured ask and (omp 18.18.6+) HTML form ask raised in the terminal are answered or dismissed from the phone, a terminal answer closes the phone's copy, and an exiting omp withdraws them; set `OMP_BIN` to a Tern-managed build for the form ask | no |

@@ -8,7 +8,7 @@ import { ReceiptValidationError, RECEIPT_BINDING_CAPABILITY, validateBoundReceip
 import { RunningAgentCountTracker } from "./running-agent-count";
 import { noteDaemonReachable } from "./daemon-reachability";
 import { getLinkState, probeLink, reportChatSocket, reportLinkOk, setLinkOrigin, subscribeLink } from "./link-state";
-import { clearAttachmentDrafts } from "./attachment-draft";
+import { clearAttachmentDrafts, getAttachmentDraftSnapshot } from "./attachment-draft";
 import { clearFileDraftMemory } from "./file-draft";
 import { clearNewSessionDraftMemory } from "./new-session-draft";
 import { clearResourceCache, invalidateResourceScopes } from "./resource-cache";
@@ -62,7 +62,7 @@ import {
   parseOmpActivity,
   parseSessionAuthority,
 } from "../domain/protocol";
-import { clearAllDrafts } from "../app/composer/use-draft";
+import { carryDraft, clearAllDrafts, getDraftNamespace } from "../app/composer/use-draft";
 import { clearPromptHistory } from "../app/composer/prompt-history-store";
 import { restoreWithdrawnDraft } from "../app/composer/withdrawn-draft";
 import { showBanner, showToast } from "../app/Notices";
@@ -4657,17 +4657,27 @@ export class OmpSessionController {
     switch (event.type) {
       case "session_follow": {
         const destination = event.sessionPath;
-        if (event.reason !== "approved_plan" || typeof destination !== "string" || !destination || destination === path) return;
+        // omp goes on in a copy when another omp has the chat open. The daemon
+        // has already sent the message there, so nothing is posted again.
+        const copied = event.reason === "continued";
+        if ((!copied && event.reason !== "approved_plan") || typeof destination !== "string" || !destination || destination === path) return;
         // Source + generation fencing prevents a late approval from stealing
         // a different conversation, including while photos are being saved.
-        // Keep source-scoped drafts; opening restores the destination's own.
+        // A plan's drafts stay with their chats; opening restores the
+        // destination's own. Photos are saved under their chat, so a draft
+        // with some stays there too.
         void (async () => {
           await prepareForReload();
           if (!this.isCurrent(generation, path) || this.store.getState().sessionPath !== path
             || this.store.getState().authRejected || this.queueNamespace !== getOfflineQueueNamespace()) return;
+          if (copied) {
+            if (!getAttachmentDraftSnapshot(getDraftNamespace(), path).images.length) carryDraft(path, destination);
+            if (typeof event.message === "string") showToast(event.message);
+          }
           await this.openSession(destination);
         })().catch((error: unknown) => {
-          showToast(`The approved plan started in a new conversation, but this draft could not be saved: ${String(error)}`, "error");
+          const what = copied ? "Your message continued in a copy of this chat" : "The approved plan started in a new conversation";
+          showToast(`${what}, but this draft could not be saved: ${String(error)}`, "error");
         });
         return;
       }

@@ -7,7 +7,7 @@
 //! Session paths are canonicalized and must resolve under `cfg.sessions_root`.
 
 use crate::{
-    authority::command_ledger::CommandLedger,
+    authority::{command_ledger::CommandLedger, guard::owned_by_terminal},
     omp::child::ChildManager,
     server::assets,
     server::push::Push,
@@ -323,13 +323,6 @@ fn child_error(error: &str) -> Response {
         ),
         None => err(error),
     }
-}
-
-/// True when a child-manager error is a session-file guard refusal: the file
-/// is held open by a foreign omp terminal process, so spawning a writer was
-/// refused. Surfaced to clients with a stable `code` alongside the error text.
-fn owned_by_terminal(err: &str) -> bool {
-    err.starts_with("session_owned_by_terminal")
 }
 
 /// Where a write for a session must be routed.

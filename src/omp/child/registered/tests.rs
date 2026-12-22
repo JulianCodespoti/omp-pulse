@@ -83,7 +83,7 @@ fn setup_failure_retains_before_fallible_setup() {
     let owner = owner(&registry, &slots);
     let result: Result<(), &str> = owner.setup(|_| Err("inert missing pipe"));
     assert!(result.is_err());
-    owner.finish();
+    owner.finish(Vec::new());
     assert!(!owner.request_stop(|_| false));
     assert!(registry.pending_retirement());
     drop(owner);
@@ -98,7 +98,7 @@ fn publication_is_zero_accounting_and_rejects_ended_owner() {
     let owner = owner(&registry, &slots);
     assert_eq!(owner.publish(|| 7), Some(7));
     assert_eq!(slots.load(Ordering::SeqCst), 1);
-    owner.finish();
+    owner.finish(Vec::new());
     assert!(
         owner
             .publish(|| panic!("must not publish ended owner"))
@@ -192,7 +192,7 @@ fn logical_eof_without_signal_marks_pending_retirement() {
     let slots = Arc::new(AtomicUsize::new(0));
     let registry = Registry::new();
     let owner = owner(&registry, &slots);
-    owner.finish();
+    owner.finish(Vec::new());
     assert!(registry.pending_retirement());
     assert_eq!(owner.lock().process.stops, 0);
     assert!(reap(&owner).is_pending());

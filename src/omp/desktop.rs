@@ -986,7 +986,10 @@ pub(crate) fn bind(
     }
     match was_streaming {
         Some(_) => tracing::debug!(pid, %session, streaming, "desktop link reconnected"),
-        None => tracing::info!(pid, %session, streaming, "desktop link connected"),
+        None => {
+            tracing::info!(pid, %session, streaming, "desktop link connected");
+            crate::authority::lease::warn_if_apart(pid);
+        }
     }
     BOUND.notify_waiters();
 
@@ -1464,4 +1467,4 @@ fn registry_is_current(binding: &Binding) -> bool {
     is_current(&registry(), binding)
 }
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

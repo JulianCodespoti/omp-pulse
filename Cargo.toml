@@ -61,11 +61,13 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # test-util feature. Same crate as the runtime dependency; tests only.
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["full", "test-util"] }
+# Drives the child gate (src/omp/child/gate/properties.rs) and the alert policy
+# (src/server/push/policy/tests/any_order.rs) through random histories. Without
+# its default features it brings no process, timer or TLS crates.
+proptest = { version = "1", default-features = false, features = ["std"] }
 # The saved-image tests run a real local HTTPS upstream. rustls is already in
 # the tree through ureq (same version, ring provider); this adds no package.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-# The alert policy is held to its promise in random orders of events.
-proptest = { version = "1", default-features = false, features = ["std"] }
 
 # build.rs parses the shared protocol-version.json. serde_json is already a
 # runtime dependency, so this adds no new package to the tree.

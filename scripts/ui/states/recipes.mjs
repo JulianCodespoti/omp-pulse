@@ -1528,6 +1528,13 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await ui.click("[data-testid='chat-message'].is-user"); await ui.text("Edit"); }
   },
   {
+    id: "chat-continued-in-copy", group: "Conversation", title: "Original of a chat that went on in a copy", note: "omp copies a chat another omp has open; the newer turns are in the copy only",
+    setup: (env) => ({
+      hash: env.chatHash("tsconfig"), stubs: [env.listingStub((row) => row.path === env.path("tsconfig") ? { continuedIn: env.row(MAIN).path } : null)],
+    }),
+    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='view-copy']"); }
+  },
+  {
     id: "chat-branch-original", group: "Conversation", title: "Branch with a link to the original",
     setup: (env) => ({
       hash: env.chatHash(MAIN), stubs: [env.listingStub(r => r.title?.includes(MAIN) ? { parentSession: env.path("tsconfig") } : null)],

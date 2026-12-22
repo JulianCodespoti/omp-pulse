@@ -25,6 +25,10 @@
 //!      no root needed, any error counts as "unknown" not "not an owner");
 //!      Windows has no cheap equivalent, so the layer contributes nothing.
 //!
+//!  (d) omp's own lease (`lease`), which only an omp can be asked about. The
+//!      child that is about to open the file asks, so it is not part of
+//!      [`foreign_session_owner`].
+//!
 //! Layer (c) exists because a freshly resumed TUI holds the file open before
 //! it has written anything, so argv matching alone leaves a window: a session
 //! chosen from INSIDE a running TUI (the picker, `/resume`) appears in no
@@ -56,6 +60,12 @@ pub(crate) fn refusal_message(owner: &ForeignOwner) -> String {
         "session_owned_by_terminal: session file is held open by another omp process (pid {}, {})",
         owner.pid, owner.cmdline
     )
+}
+
+/// Whether an error is a refusal because another process has the session.
+/// Clients get a stable `code` alongside its text.
+pub(crate) fn owned_by_terminal(err: &str) -> bool {
+    err.starts_with("session_owned_by_terminal")
 }
 
 /// What protection this build provides, for `doctor` to report honestly:

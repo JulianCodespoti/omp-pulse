@@ -91,6 +91,11 @@ impl RetainedAgents {
         self.running = 0;
     }
 
+    /// The same agents, reported by the same process, under its next binding.
+    pub(super) fn rebind(&mut self, epoch: u64) {
+        self.epoch = epoch;
+    }
+
     pub(super) fn running(&self) -> u32 {
         self.running
     }

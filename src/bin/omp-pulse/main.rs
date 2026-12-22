@@ -1173,6 +1173,10 @@ fn handle_child_event(
                     hub.forget_stream(&session);
                     omp_pulse::authority::activity::publish_idle(&session);
                 }
+                // A turn that moved with it ends in the other chat, never here.
+                if let Some(journal) = omp_pulse::authority::interrupted::journal() {
+                    journal.settled(&session);
+                }
                 omp_pulse::sessions::index::trigger_refresh(state);
                 return;
             }
@@ -1346,6 +1350,19 @@ fn handle_child_event(
             ));
             let out = delta.encode_plain(hub, &session, frame, Collapse::None);
             hub.broadcast_frame(&session, out);
+        }
+        // Says only where to look, so the sender need not own the original:
+        // another omp does.
+        ChildEvent::Continued { session, copy, .. } => {
+            let frame = serde_json::json!({"type": "event", "event": {
+                "type": "session_follow",
+                "sessionPath": copy,
+                "reason": "continued",
+                "message": "This chat was open in another omp, so your message continued in a copy.",
+            }});
+            let out = delta.encode_plain(hub, &session, frame.to_string().into(), Collapse::None);
+            hub.broadcast_frame(&session, out);
+            omp_pulse::sessions::index::trigger_refresh(state);
         }
         ChildEvent::Exited {
             session,
