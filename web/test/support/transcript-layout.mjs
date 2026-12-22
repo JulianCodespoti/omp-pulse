@@ -6,8 +6,10 @@
  * Install before mounting. The scroller is the element with the class `chat-scroll`, its first child the content.
  *
  * @param w a createDomFixture window whose bundle set `window.fixture.act`
+ * @param pixels the screen's own pixels to one of the page. The scroll position goes by whole ones of those, and sizes the page
+ *   can ask for are rounded to its own.
  */
-export function layOut(w, { view = 600 } = {}) {
+export function layOut(w, { view = 600, pixels = 1 } = {}) {
   const doc = w.document;
   let now = 1000, top = 0, width = 390, scale = 1, moved = false;
   let frames = [], ids = 0;
@@ -31,7 +33,8 @@ export function layOut(w, { view = 600 } = {}) {
     if (content()?.contains(element)) return box(place(element) - top, height(element));
     return box(0, 0);
   };
-  const clamp = value => Math.max(0, Math.min(Math.round(value), area() - view));
+  const snap = value => Math.round(value * pixels) / pixels;
+  const clamp = value => Math.max(0, Math.min(snap(value), snap(area() - view)));
 
   const define = (name, own, set) => {
     const native = Object.getOwnPropertyDescriptor(w.Element.prototype, name) ?? Object.getOwnPropertyDescriptor(w.HTMLElement.prototype, name);
@@ -41,10 +44,10 @@ export function layOut(w, { view = 600 } = {}) {
       set(value) { if (this === scroller()) set?.(value); else others.set(this, { ...others.get(this), [name]: value }) },
     });
   };
-  define('clientHeight', () => view);
-  define('offsetHeight', () => view);
+  define('clientHeight', () => Math.round(view));
+  define('offsetHeight', () => Math.round(view));
   define('clientWidth', () => width);
-  define('scrollHeight', area);
+  define('scrollHeight', () => Math.round(area()));
   define('scrollTop', () => top, value => { const next = clamp(value); moved ||= next !== top; top = next });
   w.HTMLElement.prototype.getBoundingClientRect = function() { return rect(this) };
   const style = w.getComputedStyle.bind(w);

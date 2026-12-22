@@ -636,8 +636,13 @@ class ViewportEngine {
     const next = first || turned || !this.glides(distance, now) ? target : this.due ? still + this.step(distance, height) : still;
     const arrived = Math.abs(target - next) < 0.5;
     this.due = false;
-    this.reach(Math.max(end, Math.ceil(next + height)));
-    if (Math.abs(next - scrolled) >= 0.5) el.scrollTop = next;
+    const moves = Math.abs(next - scrolled) >= 0.5;
+    const bottom = (moves ? next : scrolled) + box.height / scale;
+    // To the bottom of the view, and no lower than it was unless the view goes there now. A phone's position is a fraction of a
+    // pixel, and the area it was in used to be rounded up from that: a fling into the end moved the view by the difference,
+    // which made more, and the message a reader had just sent crept up by 40 px a second.
+    this.reach(Math.max(end, moves ? bottom : Math.min(this.reached, bottom + 1)));
+    if (moves) el.scrollTop = next;
 
     if (anchor && rect) {
       anchor.offset = at - (next - scrolled);

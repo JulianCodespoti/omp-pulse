@@ -32,7 +32,7 @@ const code = await bundleDomFixture(`
 const rows = (from, to, parts = [100, 100]) => Array.from({ length: to - from }, (_, i) => ({ id: `e${from + i}`, parts: [...parts] }));
 
 /** Ten messages of two paragraphs each, 2000 px of chat on a 600 px screen, opened at the end. */
-async function open(t, { rows: held = rows(0, 10), view, ...state } = {}) {
+async function open(t, { rows: held = rows(0, 10), view, pixels, ...state } = {}) {
   const dom = createDomFixture(code), w = dom.window;
   const listeners = [];
   const add = w.EventTarget.prototype.addEventListener;
@@ -40,7 +40,7 @@ async function open(t, { rows: held = rows(0, 10), view, ...state } = {}) {
     if (this === w.document || this.classList?.contains('chat-scroll')) listeners.push({ type, signal: options?.signal });
     return add.call(this, type, listener, options);
   };
-  const layout = layOut(w, { view });
+  const layout = layOut(w, { view, pixels });
   let mounted;
   await w.fixture.act(async () => { mounted = w.fixture.mount({ rows: held, streaming: false, ...state }) });
   await layout.frame();
@@ -498,6 +498,17 @@ test('the blank room under a sent message is not the bottom of the chat', async 
   await f.layout.frame();
   assert.equal(f.at('e9.0'), 50, 'the reply fills the room');
   assert.equal(f.viewport().distanceFromBottom(), 150, 'measured to the text, not to the room');
+});
+
+test('a fling into the blank room under a sent message does not carry the message off', async t => {
+  // 2,099 of the screen's own pixels at 3.5 to one of the page: a view that says it is 600 high.
+  const f = await open(t, { view: 2099 / 3.5, pixels: 3.5 });
+  await f.act(async () => { void f.viewport().hold(f.block('e9.1'), 12, { room: true }) });
+  await f.layout.frame();
+  const sent = f.at('e9.1');
+  assert.ok(Math.abs(sent - 12) < 0.5, `the message is where a sent one goes: ${sent}`);
+  for (let frame = 0; frame < 30; frame++) await f.layout.scrollTo(1e6);
+  assert.ok(Math.abs(f.at('e9.1') - sent) <= 1, `30 frames of it moved the message by ${f.at('e9.1') - sent} px`);
 });
 
 test('a tapped fold keeps its title under the thumb, and rises only as far as its content needs', async t => {
