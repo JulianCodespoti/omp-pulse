@@ -155,7 +155,8 @@ async function fixture({ unavailable = false } = {}) {
       }, { context });
     }
     const url = new URL(`${name}.ts`, parent.identifier);
-    if (!url.href.startsWith(domainRoot)) throw new Error(`Unexpected source dependency: ${name}`);
+    // The tail is cut by the record it is cut from.
+    if (!url.href.startsWith(domainRoot) && !/\/runtime\/(transcript-record|branch-view)\.ts$/.test(url.href)) throw new Error(`Unexpected source dependency: ${name}`);
     if (!domainModules.has(url.href)) {
       const { code } = await transformWithOxc(readFileSync(url, 'utf8'), url.pathname, { lang: 'ts' });
       domainModules.set(url.href, new vm.SourceTextModule(code, { context, identifier: url.href }));

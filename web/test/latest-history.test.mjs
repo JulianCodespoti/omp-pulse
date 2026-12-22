@@ -20,7 +20,7 @@ const bundle = await rolldown({
     load: (id) => id === "\0history-fixture" ? `
       export { OmpSessionController } from ${JSON.stringify(resolve(root, "web/src/runtime/omp-session-controller.ts"))};
       export { createOmpStore } from ${JSON.stringify(resolve(root, "web/src/runtime/omp-store.ts"))};
-      export { tailOf } from ${JSON.stringify(resolve(root, "web/src/runtime/offline-cache.ts"))};
+      export { pageOfTail, tailOf } from ${JSON.stringify(resolve(root, "web/src/runtime/offline-cache.ts"))};
     ` : null,
   }],
   platform: "node",
@@ -29,7 +29,7 @@ const bundle = await rolldown({
 });
 await bundle.write({ file: resolve(directory, "controller.mjs"), format: "esm", codeSplitting: false });
 await bundle.close();
-const { OmpSessionController, createOmpStore, tailOf } = await import(pathToFileURL(resolve(directory, "controller.mjs")).href);
+const { OmpSessionController, createOmpStore, pageOfTail, tailOf } = await import(pathToFileURL(resolve(directory, "controller.mjs")).href);
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 const path = "/tmp/synthetic.jsonl";
 const entry = (n) => ({ type: "message", id: `u${n}`, parentId: n ? `u${n - 1}` : null, message: { role: "user", content: [{ type: "text", text: `u${n}` }] } });
@@ -504,3 +504,90 @@ test('a stale cursor or another visit can never select a different prompt for ed
   assert.equal(await f.controller.readEditablePrompt(path, 'u2', 30), null);
   assert.equal(await f.controller.readEditablePrompt('another', 'u9', 30), null);
 });
+
+const saved = (n) => ({ id: `u${n}`, sourceEntryId: `u${n}`, role: "user", text: `u${n}`, parts: [{ kind: "text", text: `u${n}` }], createdAt: new Date(n) });
+for (const [what, page, kept] of [["one that shares rows with it", [4, 6], rows(4, 6)], ["one from far on", [8, 9], rows(8, 9)]])
+  test(`a copy that does not know where its rows stand is shown until a page is read: ${what}`, () => {
+    const f = fixture();
+    f.store.getState().beginSession("/tmp/old-copy.jsonl");
+    f.store.getState().apply({ type: "page", page: pageOfTail({ messages: [saved(3), saved(4)], savedAt: 1, stale: true }) });
+    assert.deepEqual(ids(f.store), rows(3, 4));
+    assert.equal(tailOf(f.store.getState().transcript), null, "nor is it saved as one that knows");
+    f.controller.takeTail(f.span(...page));
+    assert.deepEqual(ids(f.store), kept);
+    assert.equal(f.store.getState().historyCursor, page[0] * 10, "reading up goes on from the page");
+  });
+
+for (const [what, messages, shown] of [["with rows shows them, and that they are old", [saved(3)], rows(3, 3)], ["with nothing to show says what went wrong", [], []]])
+  test(`the computer cannot be reached: a copy of an earlier release ${what}`, async () => {
+    const f = fixture(), { controller, store } = f, settled = deferred();
+    store.getState().beginSession(path);
+    Object.assign(controller, { fetchHistory: async () => { throw new Error("no route"); }, reviveSocket: () => {}, platformOffline: () => false });
+    const opening = {
+      generation: 1, path, cachedTail: Promise.resolve({ messages, savedAt: 7, stale: true }), startedAt: 0,
+      painted: false, pageApplied: false, fallbackStarted: false, settled: false, warmTimer: null, fallbackTimer: null, resolve: settled.resolve,
+    };
+    controller.startInitialHistoryFallback(opening);
+    await settled.promise;
+    assert.deepEqual(ids(store), shown);
+    assert.equal(store.getState().staleHistory?.savedAt, shown.length > 0 ? 7 : undefined);
+    assert.equal(store.getState().error === null, shown.length > 0, "a chat that shows nothing gives a reason");
+  });
+
+const sent = (id, text) => ({ id: `local:${id}`, role: "user", text, parts: [{ kind: "text", text }], createdAt: new Date(1_000) });
+const written = (text) => ({ type: "message", id: "asked", parentId: "u9", timestamp: 6_000, message: { role: "user", timestamp: 5_000, content: [{ type: "text", text }] } });
+test("a command omp writes out stands above its answer, and its line takes its place", () => {
+  const { store, controller } = fixture({ cap: 60 }), { apply } = store.getState();
+  controller.getSavedPrompts = () => [{ commandId: "a", state: "forwarded" }];
+  apply({ type: "sent", message: sent("a", "/review it"), waits: false });
+  controller.hearMessage(written("Look over it with care").message, false);
+  assert.deepEqual(store.getState().transcript.waiting, []);
+  controller.takePage([written("Look over it with care")], { from: 100, to: 110, isNews: true });
+  const last = store.getState().messages.at(-1);
+  assert.equal(last.slotKey, "local:a");
+  assert.equal(last.text, "Look over it with care");
+  assert.equal(store.getState().transcript.unsaved.length, 0);
+});
+for (const [when, state, waits] of [["is still on its way", "dispatching", false], ["waits behind a running turn", "forwarded", true]])
+  test(`a command that ${when} is not taken for what somebody typed at the computer`, () => {
+    const { store, controller } = fixture({ cap: 60 });
+    controller.getSavedPrompts = () => [{ commandId: "a", state }];
+    store.getState().apply({ type: "sent", message: sent("a", "/review it"), waits });
+    controller.hearMessage(written("something else").message, false);
+    controller.takePage([written("something else")], { from: 100, to: 110, isNews: true });
+    assert.deepEqual(store.getState().transcript.waiting.map((message) => message.id), ["local:a"]);
+  });
+test("a skill is known by how it was asked for", () => {
+  const { store, controller } = fixture({ cap: 60 });
+  controller.getSavedPrompts = () => [];
+  for (const [id, text] of [["a", "/skill:one it"], ["b", "/skill:two it"]]) store.getState().apply({ type: "sent", message: sent(id, text), waits: false });
+  const skill = { customType: "skill-prompt", content: "A long skill", display: true, details: { name: "two", args: "it" } };
+  controller.hearMessage({ role: "custom", timestamp: 5_000, ...skill }, false);
+  assert.deepEqual(store.getState().transcript.unsaved.map((message) => message.id), ["local:b"]);
+  controller.takePage([{ type: "custom_message", id: "asked", parentId: "u9", timestamp: 6_000, ...skill }], { from: 100, to: 110, isNews: true });
+  assert.equal(store.getState().transcript.unsaved.length, 0);
+});
+
+for (const removed of [true, false])
+  test(`Edit or Remove on a message in omp's queue ${removed ? "takes it out of the chat" : "that omp has taken already leaves it there"}`, async () => {
+    const { store, controller } = fixture();
+    store.getState().apply({ type: "sent", message: sent("a", "Wait"), waits: true });
+    controller.execRpc = async () => ({ data: { removed, text: "Wait" } });
+    await controller.removeQueuedMessage("followUp", "Wait", "item");
+    assert.equal(store.getState().transcript.waiting.length, removed ? 0 : 1);
+  });
+
+for (const [who, view, rowsHeld] of [
+  ["who has not touched it is taken to the end", { awaitsNewest: true, onScreen: () => ({ first: "u8", last: "u9", atEnd: true }) }, rows(48, 49)],
+  ["who has pulled it down keeps his rows", { awaitsNewest: false, onScreen: () => ({ first: "u8", last: "u9", atEnd: true }) }, rows(8, 11)],
+])
+  test(`a chat shorter than the screen went on far while the phone was away: a reader ${who}`, async () => {
+    // No scroll event ever said that he is at the end.
+    const f = fixture({ cap: 60, atBottom: false });
+    Object.assign(f.controller, { viewportMetrics: () => view, catchUpWithResult: async () => { f.controller.takePage(f.span(10, 11).entries, { from: 100, to: 120, after: "u9" }); return false; } });
+    f.last = 49;
+    const newest = f.span(48, 49);
+    f.controller.takeTail(newest);
+    await f.controller.closeGap(newest);
+    assert.deepEqual(ids(f.store), rowsHeld);
+  });

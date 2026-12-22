@@ -237,6 +237,8 @@ export interface OmpSessionState {
    * phone does not infer queue contents from the transcript.
    */
   queuedMessages: QueuedMessages;
+  /** When omp told of its queue last, on the phone's clock: of a message sent since, it says nothing. */
+  queueHeardAt: number;
   /** Sends whose answer was lost and that the computer, asked by id, says it never had. */
   neverArrived: ReadonlySet<string>;
   isOpening: boolean;
@@ -335,7 +337,7 @@ export interface OmpSessionActions {
   /** File commits refresh only file-owned controls; live commits acquire ownership. */
   setSessionModel(patch: Partial<SessionModel>, source?: SessionModelSource): void;
   setContextBoundary(boundary: UiContextBoundary | null): void;
-  setQueuedMessages(queued: QueuedMessages): void;
+  setQueuedMessages(queued: QueuedMessages, heardAt?: number): void;
   noteNeverArrived(commandId: string): void;
   setGoal(goal: GoalSnapshot | null): void;
   setPlanMode(planMode: PlanModeState | null): void;
@@ -650,6 +652,7 @@ const EMPTY_SESSION: SessionScopedState = {
   ...shownOf(EMPTY_TRANSCRIPT),
   agentWorking: false,
   queuedMessages: NO_QUEUED_MESSAGES,
+  queueHeardAt: 0,
   neverArrived: new Set(),
   isOpening: false,
   isSavedCopy: false,
@@ -986,11 +989,13 @@ export function createOmpStore(): OmpStoreApi {
         sessionModelProvenance: provenance,
       };
     }),
-    setQueuedMessages: (queuedMessages) =>
-      set((state) =>
-        (state.queuedMessages === NO_QUEUED_MESSAGES) === (queuedMessages === NO_QUEUED_MESSAGES)
-          && sameQueue(state.queuedMessages, queuedMessages) ? state : { queuedMessages },
-      ),
+    setQueuedMessages: (queuedMessages, heardAt) =>
+      set((state) => {
+        const queueHeardAt = Math.max(state.queueHeardAt, heardAt ?? 0);
+        if ((state.queuedMessages === NO_QUEUED_MESSAGES) !== (queuedMessages === NO_QUEUED_MESSAGES) || !sameQueue(state.queuedMessages, queuedMessages))
+          return { queuedMessages, queueHeardAt };
+        return queueHeardAt === state.queueHeardAt ? state : { queueHeardAt };
+      }),
     noteNeverArrived: (commandId) =>
       set((state) => state.neverArrived.has(commandId) ? state : { neverArrived: new Set(state.neverArrived).add(commandId) }),
     setGoal: (goal) => set((state) => (state.goal === goal ? state : { goal })),

@@ -175,7 +175,8 @@ export function QueuedMessagesBar({ controller, pending, onChooseModel }: {
         const restored = await actions.edit(async (withdrawn, namespace, recoveryId) => {
           await restoreWithdrawnDraft(entry.sessionPath, withdrawn, namespace, recoveryId);
         });
-        if (!restored) showToast("This saved message has moved on.", "info");
+        if (restored) dropEcho(entry.commandId);
+        else showToast("This saved message has moved on.", "info");
       }) : entry.state === "failed" ? () => act(key, () => editFailedSend(entry, actions.cancel, dropEcho)) : undefined,
       sendNow: (entry.state === "saved" || entry.state === "uncertain") && !entry.editToken ? () => act(key, async () => {
         const receipt = await actions.retry();

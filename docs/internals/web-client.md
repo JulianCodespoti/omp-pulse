@@ -193,7 +193,9 @@ file yet, then the reply being written, then the messages omp has not taken.
   a catch-up reads what lies between. When that is too far (more than one page of 200 lines
   if the newest page is there already, otherwise five), a reader at the end gets the newest
   page alone. One who is elsewhere, or starts to scroll while it is on its way, keeps his
-  rows, and the jump button leads to the end.
+  rows, and the jump button leads to the end. The view says which he is (`awaitsNewest`), not
+  the last scroll event: a chat that fits on the screen has none, and counts as its end until
+  he pulls it down by hand.
 - **A byte offset is a hint.** omp can rewrite the file, for example to drop a failed turn.
   The phone names the line its offset belongs to (`/api/history?before=…&id=…`, or
   `after`). The daemon answers from where that line is now (`from`), or says that it is gone
@@ -216,12 +218,19 @@ file yet, then the reply being written, then the messages omp has not taken.
 - **A saved copy is shown as it is.** The chat opens on the rows this phone kept
   (`isSavedCopy`), and nothing further back is asked for until the computer has answered.
   `OpenReveal` would otherwise keep a copy shorter than the screen hidden while older pages
-  fill it.
+  fill it. A copy from a release that did not note where its rows stand in the file ends at
+  offset 0: it is shown, never saved again, and the first page read takes its place.
+- **A call's result outlives a cut.** The run is cut at the start of a page, which can fall
+  between a call and its result. The first line held then keeps the results of the calls
+  above it (`results`), for when their page is read again.
 
 A message omp has not taken yet is in exactly one place
 (`projectPendingIntents` in `browser-pending-presentation.ts`): omp's own queue shows it when
 it holds it; the queue bar while a turn that answers something else runs; otherwise the
-transcript, as what the next reply answers. After a restart the outbox is all there is until
+transcript, as what the next reply answers. omp can take a command in other words than it was
+sent in. A skill's row notes how it was asked for (`typedText`). Any other words are taken for
+a waiting command's only while omp works on nothing else and the computer is known to have the
+command. After a restart the outbox is all there is until
 the file has the message, and the bar shows it. A delivered message leaves the bar when its
 row arrives, or when its row cannot be among those held: it was sent before everything the
 chat still shows and omp's queue no longer holds it, omp is at work on it while the reader

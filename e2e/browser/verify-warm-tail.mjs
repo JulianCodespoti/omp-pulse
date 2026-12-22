@@ -127,15 +127,16 @@ try {
   const pageErrors = [];
   page.on("pageerror", (e) => pageErrors.push(String(e)));
 
-  // Exercise the delayed HTTP fallback with a real socket that does not
-  // negotiate bundle history. Otherwise a fast bundle wins before the warm
-  // timer, and delaying /api/history proves nothing about cached painting.
+  // The first open is a real one: the socket brings the page. After it, exercise
+  // the delayed HTTP fallback with a socket that does not negotiate bundle
+  // history. Otherwise a fast bundle wins before the warm timer, and delaying
+  // /api/history proves nothing about cached painting.
   await page.evaluateOnNewDocument(() => {
     const NativeWebSocket = window.WebSocket;
     window.WebSocket = class extends NativeWebSocket {
       constructor(url, protocols) {
         const endpoint = new URL(url, location.href);
-        if (endpoint.pathname === "/ws") {
+        if (endpoint.pathname === "/ws" && localStorage.getItem("e2e-no-bundle")) {
           endpoint.searchParams.set("caps", (endpoint.searchParams.get("caps") || "")
             .split(",").filter((cap) => cap !== "bundle").join(","));
         }
@@ -292,9 +293,11 @@ try {
   await page.waitForSelector("[data-testid='session-row']", { timeout: 20000 });
   await sleep(500);
 
-  // No cached history exists on the first open. The HTTP fallback must paint
-  // the authoritative page and persist it for the following warm openings.
+  // No cached history exists on the first open. The page the socket brings must
+  // be painted, without waiting for the HTTP fallback (1.5 s), and be persisted
+  // for the following warm openings.
   const coldPaint = await timeToPaint(20000);
+  await page.evaluate(() => localStorage.setItem("e2e-no-bundle", "1"));
   await page.waitForSelector("[data-testid='jump-next']", { timeout: 20000 });
   for (let i = 0; i < 200 && earlierResponses === 0; i++) await sleep(100);
   await sleep(1500); // let saveTail land
@@ -302,7 +305,7 @@ try {
   const authoritativeRows = await rendered();
   check(
     "cold open paints the authoritative page",
-    authoritativeRows > 0 && coldPaint < 5000,
+    authoritativeRows > 0 && coldPaint < 1500,
     `${authoritativeRows} rows in ${coldPaint}ms`,
   );
   const cached = await readCache();

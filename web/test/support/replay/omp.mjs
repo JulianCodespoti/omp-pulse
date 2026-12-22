@@ -171,6 +171,8 @@ export class SimOmp {
     this.#row(asked, "user", { words: `haul ${asked}` });
     this.#append({ type: "message", message: { role: "user", content: [{ type: "text", text: `haul ${asked}` }], timestamp: clock.now } }, { id: asked });
     for (let i = 0; i < steps; i++) {
+      // Every line has a time of its own. In no time at all, the last of them would be from after what comes next.
+      clock.freeze(10);
       const id = this.#id(), call = { type: "toolCall", id: `call-${id}`, name: TOOLS[i % TOOLS.length], arguments: { command: `run ${id}` } };
       this.#now();
       this.#row(id, "assistant", { key: `response:msg-${id}` });

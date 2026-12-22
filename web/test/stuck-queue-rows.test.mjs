@@ -17,10 +17,11 @@ import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {QueuedMessagesBar} from ${source('app/chat/QueuedMessagesBar.tsx')};
 import {projectPendingIntents} from ${source('runtime/browser-pending-presentation.ts')};
 import {createOmpStore} from ${source('runtime/omp-store.ts')};
+import {withLocalSendOwner} from ${source('domain/local-send-provenance.ts')};
 const path='/synthetic/stuck';
 const store=createOmpStore();store.setState({sessionPath:path});
 const controller={getStore:()=>store};
-window.fixture={act,projectPendingIntents,
+window.fixture={act,projectPendingIntents,withLocalSendOwner,
  mount(pending){const r=createRoot(document.getElementById('root'));
   const render=next=>r.render(h(QueuedMessagesBar,{controller,pending:next}));render(pending);return {render,unmount:()=>r.unmount()};}};
 `);
@@ -195,4 +196,23 @@ test('a held send keeps its own row beside the delivered summary', async t => {
   const f = await mountBar(t, [...delivered, held]);
   assert.equal(f.summary().textContent, '2 messages delivered');
   assert.deepEqual(f.labels(), ['Waiting for a free agent']);
+});
+
+test('a message goes from the bar only on word of the queue that is newer than the message', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const sent = entry('c1', 'received'), later = row('9', 'Said later', NOW + 60_000), queued = { steering: [], followUp: [], liveSteered: 0 };
+  const pending = queueHeardAt => Array.from(dom.window.fixture.projectPendingIntents(
+    [later], [sent], path, 'scope', {}, { queued, queueHeardAt, hasEarlier: true }).pending, e => e.commandId).join(',');
+  assert.equal(pending(NOW - 1), 'c1', 'the queue was empty before the message got there');
+  assert.equal(pending(NOW + 1), '');
+});
+
+test('a command handed to a desktop goes once it has run, whatever it left in the chat', t => {
+  const dom = createDomFixture(code); t.after(() => dom.close());
+  const sent = entry('c1', 'forwarded', { text: '/note' }), later = row('9', 'Said later', NOW + 60_000);
+  const { projectPendingIntents, withLocalSendOwner } = dom.window.fixture, controller = {};
+  const waiting = [withLocalSendOwner({ id: 'local:c1', role: 'user', text: '/note', parts: [], createdAt: new Date(NOW) }, sent, 'scope', controller, () => true)];
+  const shown = busy => Array.from(projectPendingIntents([later, ...waiting], [sent], path, 'scope', controller, { waiting, busy }).messages, m => m.id).join(',');
+  assert.equal(shown(true), 'row-9,local:c1', 'a turn runs, and nothing says that omp is past it');
+  assert.equal(shown(false), 'row-9');
 });

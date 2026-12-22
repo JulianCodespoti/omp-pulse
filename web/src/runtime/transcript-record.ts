@@ -23,7 +23,7 @@
  * the controller reads what is between them.
  */
 import {
-  applyToolResults, inheritSlot, mergeToolParts,
+  applyToolResults, inheritSlot, mergeToolParts, resultOf, typedText,
   type Transcript, type UiMessage, type UiPart, type UiToolResult,
 } from "../domain/messages";
 import type { OmpEntry } from "../domain/protocol";
@@ -42,12 +42,10 @@ export interface TranscriptLine extends BranchEntry {
    * copy. A tool's result is let go with the row that showed it.
    */
   readonly shed?: Partial<Pick<UiMessage, "role" | "responseKey" | "startKey" | "startedAt">>;
-  /** The result this line records, when its call was made on an earlier page: that page can be let go and read again. */
-  readonly result?: UiToolResult;
-  /** A user message's own time, which omp's news of it carries as well. The line is dated when it was written. */
-  readonly said?: number;
   /** Byte offset of the line, where one is known: the first line of each page. The run can only be cut there. */
   readonly at?: number;
+  /** Results that calls made above this line got below it. Their page can be let go and read again, and does not have them. */
+  readonly results?: readonly UiToolResult[];
 }
 
 /** A stretch of the session file as it was read. */
@@ -64,14 +62,21 @@ export interface TranscriptPage {
   readonly isNews?: boolean;
 }
 
+/** What else is known of the messages waiting here, to tell which of them omp took. */
+export interface WaitingSends {
+  /** Those the computer is not known to have, by id. */
+  readonly unconfirmed?: ReadonlySet<string>;
+  /** The one omp can have taken in other words than it was sent in, which is what it does with a command. Only while it works on nothing else. */
+  readonly command?: string;
+}
+
 export type TranscriptChange =
   /**
    * `alone`: hold this page and nothing else from the file. `clockShift` is
    * the phone's clock minus the computer's, for telling a message just sent
-   * from an older one with the same words. `unconfirmed`: messages waiting
-   * here that the computer is not known to have, by id.
+   * from an older one with the same words.
    */
-  | { type: "page"; page: TranscriptPage; alone?: boolean; clockShift?: number; unconfirmed?: ReadonlySet<string> }
+  | ({ type: "page"; page: TranscriptPage; alone?: boolean; clockShift?: number } & WaitingSends)
   /** Lines were lost or the file was rewritten: offsets heard before say nothing now. */
   | { type: "adrift" }
   /** The file goes on past the held run, too far to read while the reader is elsewhere. */
@@ -86,7 +91,7 @@ export type TranscriptChange =
   /** `waits`: a turn was already running, so the reply after this one is not its answer. */
   | { type: "sent"; message: UiMessage; waits: boolean }
   /** omp took a message, the user's own when `text` is given, at `at` on the phone's clock; the next reply answers it. */
-  | { type: "taken"; text: string | null; said?: number; at?: number; unconfirmed?: ReadonlySet<string> }
+  | ({ type: "taken"; text: string | null; startKey?: string; at?: number } & WaitingSends)
   /** Sent messages that came back: one per text, or by id. */
   | { type: "withdrawn"; texts?: readonly string[]; id?: string }
   | { type: "retry"; attempt: number }
@@ -139,20 +144,27 @@ export function pageOf(
   entries: readonly OmpEntry[], drawn: Pick<Transcript, "rows" | "orphanResults">,
   range: Omit<TranscriptPage, "lines">,
 ): TranscriptPage {
-  const earlier = new Map(drawn.orphanResults.map((result) => [result.callId, result] as const));
   return {
     ...range,
-    lines: entries.map((entry, index) => {
-      const result = entry.message?.role === "toolResult" ? earlier.get(String(entry.message.toolCallId)) : undefined;
-      return {
-        id: entry.id, type: entry.type, customType: entry.customType, parentId: entry.parentId, activeLeafId: entry.activeLeafId,
-        row: drawn.rows[index] ?? null,
-        ...(result ? { result } : {}),
-        ...(entry.message?.role === "user" && typeof entry.message.timestamp === "number" ? { said: entry.message.timestamp } : {}),
-        ...(index === 0 ? { at: range.from ?? 0 } : {}),
-      };
-    }),
+    lines: entries.map((entry, index) => ({
+      id: entry.id, type: entry.type, customType: entry.customType, parentId: entry.parentId, activeLeafId: entry.activeLeafId,
+      row: drawn.rows[index] ?? null,
+      ...(index === 0 ? { at: range.from ?? 0, ...(drawn.orphanResults.length > 0 ? { results: drawn.orphanResults } : {}) } : {}),
+    })),
   };
+}
+
+/** The run from the line at `cut` on. */
+export function runFrom(lines: readonly TranscriptLine[], cut: number): readonly TranscriptLine[] {
+  if (cut === 0) return lines;
+  const [first, ...rest] = lines.slice(cut);
+  // omp has every result of a reply before it writes the next one, so only the last reply above can have some below.
+  const caller = lines.findLast(({ row }, index) => index < cut && !!row?.parts.some((part) => part.kind === "tool"));
+  const known = caller?.row?.parts.flatMap((part) => (part.kind === "tool" ? resultOf(part) : null) ?? []);
+  return [{ ...first!, results: allResults(first!.results, known) }, ...rest];
+}
+function allResults(some: readonly UiToolResult[] | undefined, others: readonly UiToolResult[] | undefined): readonly UiToolResult[] | undefined {
+  return some?.length && others?.length ? [...new Map([...some, ...others].map((result) => [result.callId, result] as const)).values()] : some ?? others;
 }
 
 export function applyChange(held: TranscriptRecord, change: TranscriptChange): TranscriptRecord {
@@ -220,9 +232,10 @@ function isSame(sent: UiMessage, text: string, at = Infinity): boolean {
 /**
  * Which of the messages sent from here this one is. One the computer is known
  * to have goes before one that may never have reached it: sent twice because
- * the first send was lost, the second is the one omp took.
+ * the first send was lost, the second is the one omp took. Words that are none
+ * of theirs are a command's, where one waits.
  */
-function sentAs(rows: readonly (UiMessage | null)[], text: string, at: number | undefined, unconfirmed?: ReadonlySet<string>): number {
+function sentAs(rows: readonly (UiMessage | null)[], text: string, at: number | undefined, { unconfirmed, command }: WaitingSends): number {
   let doubtful = -1;
   for (let index = 0; index < rows.length; index++) {
     const row = rows[index];
@@ -230,7 +243,7 @@ function sentAs(rows: readonly (UiMessage | null)[], text: string, at: number | 
     if (!unconfirmed?.has(row.id)) return index;
     if (doubtful < 0) doubtful = index;
   }
-  return doubtful;
+  return doubtful >= 0 || !command ? doubtful : rows.findIndex((row) => row?.id === command && isSame(row, row.text, at));
 }
 
 // ---- pages ---------------------------------------------------------------------
@@ -247,10 +260,11 @@ interface Joined {
   readonly isCurrent: boolean;
 }
 
-function takePage(held: TranscriptRecord, { page, alone, clockShift = 0, unconfirmed }: Extract<TranscriptChange, { type: "page" }>): TranscriptRecord {
+function takePage(held: TranscriptRecord, { page, alone, clockShift = 0, ...sends }: Extract<TranscriptChange, { type: "page" }>): TranscriptRecord {
   const heard = page.isNews ? Math.max(held.heard, page.to) : held.heard;
-  // Lines the file has just gained can come before its first page. Held as the whole chat, they showed an empty one.
-  const joined = alone || (held.lines.length === 0 && held.to === 0 && !page.isNews) ? hold(held, page) : join(held, page);
+  // Rows from a copy that does not know where they stand end at 0, as an empty record does: any page read takes over from
+  // them. Not lines the file has just gained: before its first page, they showed an empty chat.
+  const joined = alone || (held.to === 0 && !page.isNews) ? hold(held, page) : join(held, page);
   if (!joined) {
     // The newest lines of the file as it is now touch none of these. It goes on past these then, and where they end says nothing.
     if (!page.isNews && page.after === undefined && page.before === undefined) return { ...held, heard: Math.max(heard, page.to), adrift: true };
@@ -260,7 +274,7 @@ function takePage(held: TranscriptRecord, { page, alone, clockShift = 0, unconfi
     ...held, lines: joined.lines, from: joined.from, to: joined.to, heard, adrift: held.adrift && !joined.isCurrent,
     // A page from further up says nothing of what follows the run.
     behind: held.behind && !alone && (!joined.isCurrent || joined.to < heard),
-  }, joined, clockShift, unconfirmed, alone === true && page.from !== null), resultsFor(joined.lines));
+  }, joined, clockShift, sends, alone === true && page.from !== null), resultsFor(joined.lines));
   // What is written below rows the reader has left behind waits there with them.
   const gap = next.lines.findIndex((line) => line.shed);
   return gap < 0 ? next : { ...next, lines: next.lines.map((line, index) => index > gap ? shed(line) : line) };
@@ -336,7 +350,7 @@ function join(held: TranscriptRecord, page: TranscriptPage): Joined | null {
 }
 
 function renewLine(next: TranscriptLine, prior: TranscriptLine): TranscriptLine {
-  return { ...next, row: next.row && prior.row ? renew(next.row, prior.row) : next.row, at: next.at ?? prior.at };
+  return { ...next, row: next.row && prior.row ? renew(next.row, prior.row) : next.row, at: next.at ?? prior.at, results: allResults(prior.results, next.results) };
 }
 
 /**
@@ -372,7 +386,7 @@ function alike(a: unknown, b: unknown): boolean {
  * below what was held, and a copy older than its first row stands above it.
  */
 function settleCopies(
-  held: TranscriptRecord, { added, newer }: Joined, clockShift: number, unconfirmed: ReadonlySet<string> | undefined, cut: boolean,
+  held: TranscriptRecord, { added, newer }: Joined, clockShift: number, { unconfirmed, command }: WaitingSends, cut: boolean,
 ): TranscriptRecord {
   const { live } = held, ends = held.unsaved.length;
   if (!live && ends === 0 && held.waiting.length === 0) return held;
@@ -385,18 +399,23 @@ function settleCopies(
   for (const index of added) {
     const row = held.lines[index]!.row;
     if (!row) continue;
+    const typed = typedText(row);
     let at = -1;
-    if (row.role === "assistant") {
+    if (typed === null) {
       if (index >= newer) replied = Math.max(replied, row.startedAt ?? -Infinity);
       at = copies.findIndex((copy) => copy !== null && sameReply(copy, row));
       if (at >= 0) answered = Math.max(answered, Math.min(at, ends));
-    } else if (index >= newer) {
+    } else {
       const savedAt = row.createdAt && row.createdAt.getTime() + clockShift;
-      taken = Math.max(taken, row.createdAt?.getTime() ?? -Infinity);
-      at = sentAs(copies, row.text, savedAt, unconfirmed);
-      // Either omp took the first message waiting here, or another went before it.
-      const first = held.waiting[0];
-      if (first && copies[ends] && isSame(first, first.text, savedAt)) asked = true;
+      if (index >= newer) {
+        taken = Math.max(taken, row.createdAt?.getTime() ?? -Infinity);
+        // Either omp took the first message waiting here, or another went before it.
+        const first = held.waiting[0];
+        if (first && isSame(first, first.text, savedAt)) asked = true;
+      }
+      // One sent here can be further up as well: read back to, or left behind by a tree move and never shown.
+      at = copies.findIndex((copy) => copy !== null && sameReply(copy, row));
+      if (at < 0) at = sentAs(copies, typed, savedAt, { unconfirmed, command: index >= newer && !held.asked ? command : undefined });
     }
     if (at < 0) continue;
     claimed.set(index, renew(row, copies[at]!));
@@ -481,16 +500,19 @@ function finishLive(held: TranscriptRecord): TranscriptRecord {
   return { ...held, live: null, unsaved: said ? [...held.unsaved, live] : held.unsaved };
 }
 
-function takeMessage(held: TranscriptRecord, { text, said, at, unconfirmed }: Extract<TranscriptChange, { type: "taken" }>): TranscriptRecord {
+function takeMessage(held: TranscriptRecord, { text, startKey, at, unconfirmed, command }: Extract<TranscriptChange, { type: "taken" }>): TranscriptRecord {
   // Other messages (a background job reporting) can come while a reply is written.
   if (text === null) return held.asked ? held : { ...held, asked: true };
   // Its line can overtake the news of it. Heard again, it would claim the next message waiting with the same words.
-  if (said !== undefined && held.lines.some((line) => line.said === said)) return held;
+  if (startKey && held.lines.some(({ row, shed }) => (row ?? shed)?.startKey === startKey)) return held;
   // omp takes the user's only once the reply before it is done.
   const next = finishLive(held);
-  const mine = sentAs(next.waiting, text, at, unconfirmed);
+  const mine = sentAs(next.waiting, text, at, { unconfirmed, command: held.asked ? undefined : command });
   if (mine < 0) return next.asked ? next : { ...next, asked: true };
-  return { ...next, asked: true, unsaved: [...next.unsaved, next.waiting[mine]!], waiting: next.waiting.toSpliced(mine, 1) };
+  return {
+    ...next, asked: true, waiting: next.waiting.toSpliced(mine, 1),
+    unsaved: [...next.unsaved, startKey ? { ...next.waiting[mine]!, startKey } : next.waiting[mine]!],
+  };
 }
 
 function withdraw(held: TranscriptRecord, { texts = [], id }: Extract<TranscriptChange, { type: "withdrawn" }>): TranscriptRecord {
@@ -550,7 +572,7 @@ function placeCalls(held: TranscriptRecord, within?: UiMessage): TranscriptRecor
 function resultsFor(lines: readonly TranscriptLine[]): UiToolResult[] {
   const open = new Set<string>();
   for (const { row } of lines) for (const part of row?.parts ?? []) if (part.kind === "tool" && part.state === "running") open.add(part.callId);
-  return open.size === 0 ? [] : lines.flatMap(({ result }) => result && open.has(result.callId) ? [result] : []);
+  return open.size === 0 ? [] : lines.flatMap(({ results }) => results?.filter(({ callId }) => open.has(callId)) ?? []);
 }
 
 function settleCalls(held: TranscriptRecord, results: readonly UiToolResult[]): TranscriptRecord {
@@ -596,7 +618,7 @@ function trim(held: TranscriptRecord, { max, keep, spare }: Extract<TranscriptCh
       if (spare !== undefined && line.id === spare) break;
       if (shown(line)) over--;
     }
-    return cut === 0 ? held : { ...held, lines: held.lines.slice(cut), from: held.lines[cut]!.at! };
+    return cut === 0 ? held : { ...held, lines: runFrom(held.lines, cut), from: held.lines[cut]!.at! };
   }
   let cut = held.lines.length;
   for (let i = held.lines.length - 1; i > 0; i--) {

@@ -80,7 +80,7 @@ export interface UiMessage {
   localAttachmentCount?: number;
   /** The provider's id for this reply, or where it started when it never got one. See `reply-identity.ts`. */
   responseKey?: string;
-  /** Where this reply started: the one name its live and saved copies always share. Absent when any part of it is. */
+  /** Where this reply started, or when omp took this message of the user's: the one name its live and saved copies always share. */
   startKey?: string;
   /**
    * The id this row had on screen before the message that replaced it took its place
@@ -1082,6 +1082,13 @@ function customEntryMessage(entry: OmpEntry, message: OmpMessage | undefined): U
   };
 }
 
+/** What the user typed for this row; null for one that is not the user's. A skill's row holds the skill, and notes how it was asked for. */
+export function typedText({ role, text, customType, customDetails }: UiMessage): string | null {
+  if (customType !== "skill-prompt") return role === "user" ? text : null;
+  const { prompt, name, args } = isJsonObject(customDetails) ? customDetails : {};
+  return typeof prompt === "string" ? prompt : [`/skill:${String(name)}`, args].filter(Boolean).join(" ");
+}
+
 /** Normalize a live custom/hook end without touching the assistant stream. */
 export function customMessageToTranscript(message: OmpMessage): Transcript | null {
   if (message.role !== "custom" && message.role !== "hookMessage") return null;
@@ -1163,7 +1170,8 @@ export function entryToUiMessage(entry: OmpEntry, index: number): UiMessage | nu
   const rawDuration = (message as JsonObject | undefined)?.duration;
   // Entry timestamps record persistence, not response start.
   const startedAt = dateFromValue(message?.timestamp);
-  const startKey = role === "assistant" ? replyStart(message as JsonObject) : undefined;
+  const startKey = role === "assistant" ? replyStart(message as JsonObject)
+    : role === "user" && typeof message.timestamp === "number" ? `said:${message.timestamp}` : undefined;
   const responseKey = role !== "assistant" ? undefined
     : typeof message?.responseId === "string" && message.responseId ? `response:${message.responseId}` : startKey;
   const createdAt = dateFromValue(entry.timestamp ?? message?.timestamp);
@@ -1324,6 +1332,13 @@ export function applyToolResults(
     messages: next ?? (messages as UiMessage[]),
     unmatched: results.filter((result) => !matched.has(result.callId)),
   };
+}
+
+/** The result a finished call shows, as `applyToolResults` takes it. Null while the call runs. */
+export function resultOf(part: Extract<UiPart, { kind: "tool" }>): UiToolResult | null {
+  const { callId, name, state, output = "", pruned = false, outputTruncated, outputBytes, images, shell, search, presentation, endedAt: at, edits, todo, agents } = part;
+  return state === "running" ? null
+    : { callId, name, output, isError: state === "error", pruned, outputTruncated, outputBytes, images, shell, search, presentation, at, edits, todo, agents };
 }
 
 /**

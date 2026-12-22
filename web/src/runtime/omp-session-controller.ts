@@ -1,7 +1,7 @@
 import { readPairingToken } from "../platform/browser-storage";
 import { DaemonApi } from "./rpc-client";
 import { NotificationInbox, browserInboxStorage } from "./notification-inbox";
-import { isPendingIntent } from "./browser-pending-presentation";
+import { heldQueueCounts, isPendingIntent } from "./browser-pending-presentation";
 import { capturePairingRecovery, clearPairingRecovery } from "./offline-queue";
 import { withLocalSendOwner } from "../domain/local-send-provenance";
 import { ReceiptValidationError, RECEIPT_BINDING_CAPABILITY, validateBoundReceiptResponse, retainedReceiptBinding } from "./command-receipt";
@@ -27,6 +27,7 @@ import {
   entriesToTranscript,
   customMessageToTranscript,
   entryToUiMessage,
+  typedText,
   recordedEdits,
   parseToolImages,
   parseToolSearch,
@@ -134,7 +135,7 @@ import { goalFromState, reduceGoal, type GoalSnapshot } from "./goal-state";
 import { loopFromReport } from "./loop-state";
 import { newestPlanMode, type PlanModeState } from "./plan-state";
 import { filterAbandoned } from "./branch-view";
-import { heldCall, heldReply, pageOf, type ToolPart, type TranscriptPage, type TranscriptRecord } from "./transcript-record";
+import { heldCall, heldReply, pageOf, type ToolPart, type TranscriptPage, type TranscriptRecord, type WaitingSends } from "./transcript-record";
 import { parseQueueImages, parseWithdrawnQueue, type WithdrawnQueue } from "./withdrawn-queue";
 
 // Markers use the same humane alias as the header pill ("Opus 4.1"), so the
@@ -428,6 +429,8 @@ const WINDOW_STRETCH_MAX = 4;
 interface ViewportMetrics {
   scrollHeight: number;
   clientHeight: number;
+  /** The reader is at the end for what comes next, and not among older rows. */
+  awaitsNewest: boolean;
   /** The saved entries nearest its top and bottom edge, and whether its bottom is the end of what is held. */
   onScreen(): { first?: string; last?: string; atEnd: boolean };
 }
@@ -2429,6 +2432,22 @@ export class OmpSessionController {
   }
 
   /**
+   * Whether the reader is at the end of the chat, and so should have its newest rows. Asked of the view, not of the last
+   * scroll event (`atBottom`): a chat that fits on the screen has none, so its end was never shown after a long absence.
+   */
+  private awaitsNewest(): boolean {
+    return this.store.getState().evictedBottom === 0 && (this.viewportMetrics?.()?.awaitsNewest ?? this.atBottom);
+  }
+  /** The same of a reader who looks up from the end while the file is still being read: at replies heard since, and at no row it has given. */
+  private staysWithNewest(): boolean {
+    if (this.awaitsNewest()) return true;
+    const { evictedBottom, transcript: { live, unsaved, lines } } = this.store.getState(), view = this.viewportMetrics?.();
+    if (evictedBottom > 0 || !view || (!live && unsaved.length === 0)) return false;
+    const { first } = view.onScreen();
+    return first === undefined || !lines.some((line) => line.id === first);
+  }
+
+  /**
    * The window cap for what is held now: `windowMessages`, stretched (up to
    * WINDOW_STRETCH_MAX times) while those messages render shorter than
    * WINDOW_TARGET_SCREENS screens. In a tool-heavy chat 400 messages fold into
@@ -2677,7 +2696,7 @@ export class OmpSessionController {
     if (this.store.getState().ownerTodos !== undefined) this.store.setState({ ownerTodos: undefined });
   }
 
-  private peekFlight?: { path: string; generation: number; auth: number; promise: Promise<JsonObject> };
+  private peekFlight?: { path: string; generation: number; auth: number; askedAt: number; promise: Promise<JsonObject> };
 
   /** Header and socket opens share only overlapping passive reads, never a
    * cached reply. An explicit owner update must take a fresh measurement. */
@@ -2693,7 +2712,7 @@ export class OmpSessionController {
     }).then(data => isJsonObject(data.data) ? data.data : data).finally(() => {
       if (this.peekFlight?.promise === promise) this.peekFlight = undefined;
     });
-    this.peekFlight = { path, generation, auth, promise };
+    this.peekFlight = { path, generation, auth, askedAt: Date.now(), promise };
     return promise;
   }
 
@@ -2710,13 +2729,15 @@ export class OmpSessionController {
         this.todoSeedTicket = ticket;
       }
       const before = startingState.sessionModel;
-      const snapshot = await this.peekSessionState(path, fresh);
+      const reading = this.peekSessionState(path, fresh);
+      const askedAt = this.peekFlight?.askedAt;
+      const snapshot = await reading;
       if (generation !== this.generation || path !== this.activeSession) return;
       const queued = parseQueuedMessages(snapshot);
       if (queued && ticket !== null && this.queueSeedTicket === ticket
         && this.store.getState().queuedMessages === queueBefore
         && this.isCurrent(generation, path) && this.store.getState().sessionPath === path) {
-        this.store.getState().setQueuedMessages(queued);
+        this.store.getState().setQueuedMessages(queued, askedAt);
       }
       if (this.store.getState().sessionModel === before) {
         if (isJsonObject(snapshot)) {
@@ -2834,8 +2855,11 @@ export class OmpSessionController {
   }> {
     const namespace = this.queueNamespace;
     const sessionPath = this.activeSession;
+    const gen = this.generation;
     const result = (await this.execRpc("remove_queued_message", { itemId, queue })) as JsonObject;
     const data = result.data as JsonObject | undefined;
+    // The chip goes with omp's word of its queue. The bubble of a message sent from here nobody else takes away.
+    if ((data?.removed === true || data?.recoveryPending === true) && sessionPath && this.isCurrent(gen, sessionPath)) this.store.getState().apply({ type: "withdrawn", texts: [message] });
     if (data?.recoveryPending === true && sessionPath) {
       if (restore) await this.recoverWithdrawnQueue(sessionPath, namespace);
       else await this.acknowledgeQueueRecovery(sessionPath, typeof data.recoveryId === "string" ? data.recoveryId : undefined, namespace);
@@ -3050,7 +3074,7 @@ export class OmpSessionController {
       // e.g. tool-heavy sessions where 20 entries = 1–3 collapsed rows), save
       // the wider window so reopening paints a full screenful at once instead
       // of re-chaining 4 backward history pages from 1 collapsed row.
-      if (before.length < 12 && this.atBottom) this.persistCurrentTail(sessionPath);
+      if (before.length < 12 && this.awaitsNewest()) this.persistCurrentTail(sessionPath);
     } catch (error) {
       ok = false;
       if (this.isCurrent(gen, sessionPath))
@@ -3113,7 +3137,7 @@ export class OmpSessionController {
       let known = settled();
       if (known) return (result = known);
       const stopsShort = () => this.store.getState().evictedBottom > 0;
-      if (stopsShort()) await this.seedTail(() => current() && stopsShort());
+      if (stopsShort()) await this.seedTail(false, () => current() && stopsShort());
       if (!current()) return result;
       if (this.earlierInFlight) {
         if (!this.earlierFinished) return result;
@@ -3141,8 +3165,8 @@ export class OmpSessionController {
   }
 
   /**
-   * Jump to the newest rows when the window stops short of them: hold the tail
-   * of the file alone, since the span in between was never read or was let go.
+   * Jump to the newest rows when the window stops short of them. Where the span
+   * in between was never read or was let go, the tail of the file is held alone.
    * Returns false when nothing is missing there and the caller should just scroll.
    */
   async jumpToLatest(shouldApply: () => boolean = () => true): Promise<boolean> {
@@ -3151,11 +3175,11 @@ export class OmpSessionController {
     // The reader has left the turn a Timeline tap went to.
     this.revealWindow = null;
     // The newest rows can be read another way while this page is on its way, and go further than it does.
-    return this.seedTail(() => shouldApply() && stopsShort());
+    return this.seedTail(false, () => shouldApply() && stopsShort());
   }
 
-  /** Hold the tail of the file and nothing else. */
-  private async seedTail(shouldApply: () => boolean = () => true): Promise<boolean> {
+  /** Hold the tail of the file: `alone`, or with the rows held next to it, as long as none of them were let go. */
+  private async seedTail(alone = true, shouldApply: () => boolean = () => true): Promise<boolean> {
     const sessionPath = this.activeSession;
     if (!sessionPath) return false;
     const gen = this.generation;
@@ -3163,7 +3187,7 @@ export class OmpSessionController {
     try {
       const page = await this.fetchHistory(sessionPath, { limit: HISTORY_PAGE });
       if (!this.isCurrent(gen, sessionPath) || !shouldApply()) return false;
-      this.takeTail(page, true);
+      if (alone || this.transcript.below > 0 || !this.takeTail(page)) this.takeTail(page, true);
       this.store.getState().setError(null);
       this.recordSuccess();
       return true;
@@ -3245,7 +3269,7 @@ export class OmpSessionController {
       this.store.getState().setPlanMode(null);
       clearTimelineMarkers();
       // Where the reader is now: he can have started to scroll while the page was on its way.
-      const isNewest = this.takeTail(page) || (!keepsPlace || this.atBottom) && this.takeTail(page, true);
+      const isNewest = this.takeTail(page) || (!keepsPlace || this.staysWithNewest()) && this.takeTail(page, true);
       this.store.getState().setError(null);
       this.store.getState().setStaleHistory(null);
       if (isNewest && resyncVersion === this.resyncVersion) this.resyncPending = false;
@@ -3280,7 +3304,7 @@ export class OmpSessionController {
     const { generation, activeSession } = this;
     const isClosed = await this.catchUpWithResult("gap", 1);
     if (isClosed || !activeSession || !this.isCurrent(generation, activeSession) || this.catchUpInFlight || this.transcript.heard <= this.transcript.to) return;
-    if (!this.atBottom) return this.store.getState().apply({ type: "behind" });
+    if (!this.staysWithNewest()) return this.store.getState().apply({ type: "behind" });
     this.takeTail(newest, true);
     this.persistCurrentTail(activeSession);
   }
@@ -3384,7 +3408,7 @@ export class OmpSessionController {
       }
       // Too far to read it all. A reader at the end wants the end; one who is
       // elsewhere keeps his rows, and reads on from them when he gets there.
-      if (more && this.atBottom) {
+      if (more && this.awaitsNewest()) {
         // `closeGap` holds the newest page already.
         if (maxPages < CATCH_UP_PAGES) return false;
         if (await reread(true)) return true;
@@ -3441,7 +3465,14 @@ export class OmpSessionController {
         note.result = "reloaded";
         return false;
       }
-      if (more) this.store.getState().apply({ type: "behind" });
+      if (more) {
+        if (this.staysWithNewest()) {
+          if (maxPages < CATCH_UP_PAGES) return false;
+          if (await reread(true)) return true;
+          if (!this.isCurrent(gen, sessionPath)) return false;
+        }
+        this.store.getState().apply({ type: "behind" });
+      }
       this.store.getState().setError(null);
       this.store.getState().setStaleHistory(null);
       if (resyncVersion === this.resyncVersion) this.resyncPending = false;
@@ -3626,7 +3657,7 @@ export class OmpSessionController {
   ): boolean {
     const { leaf } = this.transcript;
     const drawn = entriesToTranscript(entries);
-    this.store.getState().apply({ type: "page", page: pageOf(entries, drawn, range), alone, clockShift: this.clockShift, unconfirmed: this.unconfirmedSends() });
+    this.store.getState().apply({ type: "page", page: pageOf(entries, drawn, range), alone, clockShift: this.clockShift, ...this.waitingSends() });
     const held = this.transcript;
     const known = entries.findLast((entry) => entry.id)?.id;
     const joined = alone || (known === undefined ? held.to >= range.to : held.lines.some((line) => line.id === known));
@@ -4433,7 +4464,7 @@ export class OmpSessionController {
         return;
       case "message_start":
         if (message?.role === "custom" || message?.role === "hookMessage") {
-          this.store.getState().apply({ type: "taken", text: null });
+          this.hearMessage(message, false);
           return;
         }
         if (message?.role === "user") this.hearMessage(message, false);
@@ -4455,6 +4486,7 @@ export class OmpSessionController {
           if (message.role === "fileMention") void this.catchUp("poll");
           const custom = customMessageToTranscript(message);
           if (custom) {
+            if (custom.messages.some((row) => typedText(row) !== null)) this.hearMessage(message, true);
             this.store.getState().settleAgents(custom.settledAgents);
             // Native custom ends carry message timestamps, not persisted entry
             // identity. Read canonical appends instead of inventing duplicates.
@@ -4540,7 +4572,7 @@ export class OmpSessionController {
         const queued = parseQueuedMessages(event as JsonObject);
         if (queued) {
           this.queueSeedTicket = null;
-          this.store.getState().setQueuedMessages(queued);
+          this.store.getState().setQueuedMessages(queued, typeof frame.at === "number" ? frame.at + this.clockShift : Date.now());
         }
         return;
       }
@@ -4680,23 +4712,33 @@ export class OmpSessionController {
     this.scheduleStreamFlush(generation, path);
   }
 
-  /** Messages shown as sent that the computer has not said it has. */
-  private unconfirmedSends(): ReadonlySet<string> | undefined {
-    if (this.transcript.waiting.length < 2) return undefined;
-    return new Set(this.getSavedPrompts().filter((entry) => isPendingIntent(entry) || entry.state === "failed").map((entry) => `local:${entry.commandId}`));
+  /** What the outbox and omp's queue say of the messages shown as sent that omp has not taken yet. */
+  private waitingSends(): WaitingSends {
+    const { waiting } = this.transcript;
+    if (waiting.length < 2 && !waiting[0]?.text.startsWith("/")) return {};
+    const sends = new Map<string, QueuedPrompt>(this.getSavedPrompts().map((entry) => [`local:${entry.commandId}`, entry]));
+    const queued = heldQueueCounts(this.store.getState().queuedMessages);
+    const unconfirmed = new Set([...sends].filter(([, entry]) => isPendingIntent(entry) || entry.state === "failed").map(([id]) => id));
+    return {
+      unconfirmed,
+      // One still on its way is not it: somebody at the computer has typed something.
+      command: waiting.find(({ id, text }) => text.startsWith("/") && !unconfirmed.has(id) && !queued.has(text.trim()))?.id,
+    };
   }
 
-  /** omp took a user message. Its start and its end both say so, and a socket can miss either. */
+  /** omp took a message. Its start and its end both say so, and a socket can miss either. */
   private hearMessage(message: OmpMessage, ended: boolean): void {
-    const text = entryToUiMessage({ type: "message", message }, 0)?.text ?? "";
+    const row = entryToUiMessage({ type: "message", message }, 0), text = message.role === "user" ? row?.text ?? "" : row && typedText(row);
     const heard = JSON.stringify([message.timestamp, text]);
     const known = ended && this.hearing === heard;
     this.hearing = ended ? null : heard;
-    const said = typeof message.timestamp === "number" ? message.timestamp : undefined;
     if (known) return;
+    const { unconfirmed, command } = this.waitingSends();
     this.store.getState().apply({
-      type: "taken", text, said, at: said === undefined ? undefined : said + this.clockShift, unconfirmed: this.unconfirmedSends(),
+      type: "taken", text, startKey: row?.startKey, at: typeof message.timestamp === "number" ? message.timestamp + this.clockShift : undefined,
+      unconfirmed, command: message.attribution === "agent" ? undefined : command,
     });
+    if (text === null) return;
     // One that waited for a free agent, or behind this chat's turn, waits no more.
     if (this.activeSession) void this.reconcileReceipts(this.activeSession);
   }
