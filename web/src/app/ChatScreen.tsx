@@ -2418,7 +2418,7 @@ export const ChatScreen = memo(function ChatScreen({
           {/* Asked once the turn is over: until then its files are still being written. */}
           {settled && sessionPath && summaryForTurn.reply ? (
             <div className={cn("mt-1 mb-2 empty:hidden", bubbles && AGENT_THREAD)}>
-              <MadeFiles session={sessionPath} reply={summaryForTurn.reply} writes={summaryForTurn.writes}
+              <MadeFiles key={slotOf(summaryForTurn.reply)} session={sessionPath} reply={summaryForTurn.reply} writes={summaryForTurn.writes}
                 startedAt={summaryForTurn.startedAt} onOpen={handleOpenTranscriptPath} />
             </div>
           ) : null}

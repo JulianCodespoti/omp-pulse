@@ -70,7 +70,8 @@ const SIXTY_FPS_INTERVAL_MS = 1000 / 60;
 const COAST_MS = 1_500;
 
 /** What folds in place. A popup menu does not change the transcript. */
-const DISCLOSURE = "[aria-expanded]:not([aria-haspopup]), [data-testid='show-all']";
+const SHOW_ALL = "[data-testid='show-all'], [data-testid='made-files-all']";
+const DISCLOSURE = `[aria-expanded]:not([aria-haspopup]), ${SHOW_ALL}`;
 /** Finger travel before a drag counts as intent rather than a tap's jitter. */
 const DRAG_ESCAPE_PX = 12;
 /** Vertical travel within one drag that sets (or reverses) the reader's heading. */
@@ -507,7 +508,7 @@ class ViewportEngine {
     if (!(event.target instanceof Element)) return;
     const trigger = event.target.closest(DISCLOSURE);
     if (!trigger || !this.content?.contains(trigger)) return;
-    const opens = trigger.getAttribute("aria-expanded") === "false" || trigger.matches("[data-testid='show-all']");
+    const opens = trigger.getAttribute("aria-expanded") === "false" || trigger.matches(SHOW_ALL);
     const painted = this.painted(trigger);
     this.openUntil = 0;
     this.back = null;

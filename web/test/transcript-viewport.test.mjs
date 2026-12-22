@@ -671,6 +671,28 @@ test('a touch that was no tap has no say in a later click', async t => {
   assert.deepEqual(done.splice(0), ['allow'], 'a second after a touch that was held too long to be a tap');
 });
 
+test('"Show all" gives way to the first of what it shows, and a reader at the end is not taken past it', async t => {
+  for (const testId of ['show-all', 'made-files-all']) {
+    const f = await open(t);
+    const list = f.w.document.createElement('div'), all = f.w.document.createElement('button');
+    const file = () => { const made = f.w.document.createElement('button'); made.dataset.h = 56; return made };
+    all.dataset.testid = testId;
+    all.dataset.h = 44;
+    list.append(file(), file(), file(), all);
+    f.block('e9.1').parentElement.append(list);
+    await f.layout.frame();
+    const at = f.layout.at(all);
+    assert.equal(at, 556, 'at the end, above the composer');
+    const fourth = file();
+    all.addEventListener('click', () => all.replaceWith(fourth, ...Array.from({ length: 30 }, file)));
+    await f.act(async () => all.click());
+    const seen = [];
+    for (let i = 0; i < 60; i++) { await f.layout.frame(); seen.push(f.layout.at(fourth)) }
+    assert.ok(seen.every((top, i) => top <= (i ? seen[i - 1] : at)), `it never drops: ${seen}`);
+    assert.ok(seen.at(-1) >= 150, `${testId}: the fourth file is ${Math.round(at - seen.at(-1))} px up from where the finger was`);
+  }
+});
+
 // ---- More than one finger, and an iPhone's stretch ----
 
 test('a thumb left on the composer does not keep the chat held once the finger on it has lifted', async t => {

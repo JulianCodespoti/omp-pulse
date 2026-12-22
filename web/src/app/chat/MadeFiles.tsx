@@ -5,12 +5,13 @@ import { usePageOpener } from "@/app/parts/SessionResources";
 import { formatBytes } from "@/app/tools/format";
 import { fileExtension, type FileKind } from "@/domain/file-kind";
 import { madeFileCandidates, madeFiles, type MadeFile } from "@/domain/made-files";
-import type { UiMessage } from "@/domain/messages";
+import { slotOf, type UiMessage } from "@/domain/messages";
 import { pageLinkFromHref } from "@/domain/page-link";
 import { cn } from "@/lib/utils";
 import { onDaemonReachable } from "@/runtime/daemon-reachability";
 import { readFileInfo } from "@/runtime/file-info";
 import { fetchRawFile } from "@/runtime/raw-file";
+import { isFresh, madeBefore, madeKey, noteMade } from "./made-files-known";
 
 /** Rows before "Show all": a reply that wrote forty charts must not push the next one off the screen. */
 const SHOWN = 3;
@@ -21,16 +22,6 @@ const ICONS: Partial<Record<FileKind, LucideIcon>> = {
   image: ImageIcon, svg: ImageIcon, pdf: FileTextIcon, markdown: FileTextIcon, word: FileTextIcon,
   sheet: SheetIcon, table: SheetIcon, model: BoxIcon, video: FilmIcon, page: GlobeIcon,
 };
-
-/** Settled answers, so a reply scrolled away and back does not grow a second time under the reader. */
-const known = new Map<string, MadeFile[]>();
-const KNOWN_REPLIES = 200;
-
-function remember(key: string, files: MadeFile[]): void {
-  known.delete(key);
-  known.set(key, files);
-  if (known.size > KNOWN_REPLIES) known.delete(known.keys().next().value!);
-}
 
 interface MadeFilesProps {
   session: string;
@@ -48,13 +39,20 @@ interface MadeFilesProps {
 export const MadeFiles = memo(function MadeFiles({ session, reply, writes, startedAt, onOpen }: MadeFilesProps) {
   const candidates = useMemo(() => madeFileCandidates(reply.text, writes), [reply.text, writes]);
   const paths = useMemo(() => [...new Set([...candidates.named, ...candidates.written])], [candidates]);
-  const key = JSON.stringify([session, reply.id, paths]);
-  const [files, setFiles] = useState<MadeFile[]>(() => known.get(key) ?? []);
+  // By its row, which a reply keeps when the computer saves it, as well as by its id, which it gets then and has from there on.
+  // By the id alone the list went and came back at that moment, 200 px down and up again under a reader at the end.
+  const key = madeKey(session, slotOf(reply), paths.length);
+  const saved = madeKey(session, reply.id, paths.length);
+  const [files, setFiles] = useState<MadeFile[]>(() => madeBefore(key) ?? madeBefore(saved) ?? []);
   const [all, setAll] = useState(false);
   useEffect(() => {
-    const settled = known.get(key);
-    setFiles(settled ?? []);
-    if (settled || !paths.length) return;
+    const before = madeBefore(key) ?? madeBefore(saved);
+    if (before) setFiles(before);
+    if (before && (isFresh(key) || isFresh(saved))) {
+      noteMade(saved, before);
+      return;
+    }
+    if (!paths.length) return;
     let gone = false;
     let stopWaiting: (() => void) | undefined;
     const read = () => {
@@ -62,7 +60,8 @@ export const MadeFiles = memo(function MadeFiles({ session, reply, writes, start
       stopWaiting = undefined;
       readFileInfo(session, paths).then((info) => {
         const made = madeFiles(candidates, info, startedAt);
-        remember(key, made);
+        noteMade(key, made);
+        noteMade(saved, made);
         if (!gone) setFiles(made);
       }, () => {
         // Offline, or a device that may not read files. Ask again when the computer answers.
@@ -71,9 +70,9 @@ export const MadeFiles = memo(function MadeFiles({ session, reply, writes, start
     };
     read();
     return () => { gone = true; stopWaiting?.(); };
-    // `key` holds everything the question depends on.
+    // The keys hold everything the question depends on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
+  }, [key, saved]);
   const openPage = usePageOpener();
   if (!files.length) return null;
   const shown = all ? files : files.slice(0, SHOWN);
