@@ -101,7 +101,7 @@ export function ContextBreakdownSheet({
     ? [
       { key: "tools", label: "Tool outputs", tokens: data.categories.toolResults.estimatedTokens + data.categories.toolCalls.estimatedTokens, color: "bg-warning" },
       { key: "assistant", label: "Assistant", tokens: data.categories.assistant.estimatedTokens, color: "bg-primary" },
-      { key: "thinking", label: "Thinking", tokens: data.categories.thinking.estimatedTokens, color: "bg-info" },
+      { key: "thinking", label: "Thinking", tokens: data.categories.thinking.estimatedTokens, color: "bg-running" },
       { key: "user", label: "Your prompts", tokens: data.categories.user.estimatedTokens, color: "bg-success" },
       { key: "images", label: `Images (${data.categories.images.count})`, tokens: data.categories.images.estimatedTokens, color: "bg-danger" },
     ].filter((s) => s.tokens > 0)
@@ -145,8 +145,8 @@ export function ContextBreakdownSheet({
           </div>
         ) : data ? (
           <>
-            <div className="space-y-2.5 rounded-2xl bg-surface-1 p-3.5">
-              <div className="flex h-3 w-full overflow-hidden rounded-full bg-surface-3">
+            <div className="space-y-3 rounded-lg border border-border-subtle bg-surface-2 p-3.5">
+              <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-surface-3">
                 {segments.map((seg) => (
                   <div
                     key={seg.key}
@@ -156,7 +156,7 @@ export function ContextBreakdownSheet({
                   />
                 ))}
               </div>
-              <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 pt-1 text-meta">
+              <div className="grid grid-cols-2 gap-x-4 gap-y-2 pt-0.5 text-meta">
                 {segments.map((seg) => (
                   <div key={seg.key} className="flex items-center justify-between gap-2">
                     <span className="flex min-w-0 items-center gap-1.5 truncate text-muted-foreground">
@@ -172,9 +172,9 @@ export function ContextBreakdownSheet({
             </div>
 
             {data.topTools.length > 0 ? (
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 <h3 className="px-1 text-meta font-medium text-muted-foreground">Heaviest tool outputs</h3>
-                <div className="divide-y divide-hairline overflow-hidden rounded-2xl bg-surface-1">
+                <div className="divide-y divide-border-subtle overflow-hidden rounded-lg border border-border-subtle bg-surface-2">
                   {data.topTools.map((tool, i) => (
                     <button
                       key={`${tool.entryId}-${i}`}
@@ -186,9 +186,9 @@ export function ContextBreakdownSheet({
                           onJumpToEntry(tool.entryId);
                         }
                       }}
-                      className="flex min-h-11 w-full items-center gap-2.5 px-3.5 py-2 text-left active:bg-surface-2 disabled:opacity-70"
+                      className="pressable flex min-h-11 w-full items-center gap-2.5 px-3.5 py-2 text-left disabled:opacity-70"
                     >
-                      <span className="shrink-0 rounded-md bg-surface-2 px-1.5 py-0.5 font-mono text-[0.75rem] text-foreground">
+                      <span className="shrink-0 rounded-sm bg-surface-3 px-1.5 py-0.5 text-code text-foreground">
                         {tool.tool}
                       </span>
                       <span className="min-w-0 flex-1 truncate text-meta text-muted-foreground">
@@ -234,7 +234,7 @@ export function ContextBreakdownSheet({
               </div>
 
               {confirmClear ? (
-                <div className="flex items-center gap-2 rounded-xl border border-danger/30 bg-danger/10 p-2.5">
+                <div className="flex items-center gap-2 rounded-lg border border-danger/30 bg-danger-tint p-3">
                   <span className="min-w-0 flex-1 text-meta text-foreground">
                     Clear all model context in this chat?
                   </span>

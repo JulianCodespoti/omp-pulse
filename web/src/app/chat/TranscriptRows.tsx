@@ -98,6 +98,7 @@ export type WorkItem = Extract<TimelineItem, { kind: "run" | "edits" }> | Messag
 /** One settled turn's tool work, folded into the single chip that heads its assistant side. */
 export interface TurnWork {
   items: WorkItem[];
+  hasEditSummary: boolean;
   summary: TurnSummary | undefined;
   /** The turn ended on a failure (it errored, or its last call failed with nothing after). */
   failed: boolean;
@@ -211,7 +212,7 @@ function splitWorkOf(message: UiMessage): { pre: UiMessage | null; post: UiMessa
       // says what the call is for, so it travels with the call and titles it, instead of leaving a
       // "Thought for 4s" group above the sentence and a "Worked for 2s" group below it.
       const lead = postParts[0];
-      if (preParts.length && preParts.every((part) => part.kind === "thinking")
+      if (!message.eagerMarkdown && preParts.length && preParts.every((part) => part.kind === "thinking")
         && lead?.kind === "tool" && !lead.intent?.trim() && toolKind(lead.name) === "bash") {
         postParts = [...preParts, ...postParts];
         preParts = [];
@@ -234,7 +235,7 @@ function splitWorkOf(message: UiMessage): { pre: UiMessage | null; post: UiMessa
  * message) holding that open question is never folded.
  */
 function sameTurnWork(a: TurnWork | undefined, b: TurnWork): boolean {
-  if (!a || a.failed !== b.failed || a.items.length !== b.items.length) return false;
+  if (!a || a.failed !== b.failed || a.hasEditSummary !== b.hasEditSummary || a.items.length !== b.items.length) return false;
   if (
     a.summary?.startedAt !== b.summary?.startedAt ||
     a.summary?.endedAt !== b.summary?.endedAt ||
@@ -286,9 +287,12 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
       // unfolded too (ChatMessageRow hides all work on a message in `workHidden`), so live
       // streaming never hides active calls or duplicates pre-text thinking.
       const tailHiddenSet = new Set(tailOpen?.hiddenIndexes ?? []);
-      const toFold = tailOpen
-        ? nonEmpty.filter((s) => s !== tailOpen && !s.hiddenIndexes.some((idx) => tailHiddenSet.has(idx)))
-        : nonEmpty;
+      // Rows that streamed in this visit already own their work inline.
+      // Moving it to a summary on commit would destroy the reader's place.
+      const toFold = nonEmpty.filter((s) => s !== tailOpen && !s.hiddenIndexes.some((idx) => {
+        const row = timeline[idx];
+        return tailHiddenSet.has(idx) || (row?.kind === "message" && row.message.eagerMarkdown);
+      }));
 
       if (toFold.length) {
         const lastStretch = nonEmpty.at(-1)!;
@@ -306,6 +310,7 @@ export function foldTurnWork(timeline: readonly TimelineItem[], summaries: Reado
           // The turn's own stop or failure belongs to the stretch it ended in.
           const group: TurnWork = {
             items: stretch.items,
+            hasEditSummary: timeline[last]?.kind === "edits" && !(live && newest),
             summary: timed && final ? { ...timed, stopped: !!summary?.stopped } : timed,
             failed: itemsFailed(stretch.items) || (final && !!summary?.error),
           };
@@ -536,6 +541,7 @@ function UndoableTurn({ echoId, children }: { echoId: string | null; children: (
 
 export const ChatMessageRow = memo(
   function ChatMessageRow({
+    isStreaming,
     message,
     animate,
     nearTail,
@@ -553,6 +559,7 @@ export const ChatMessageRow = memo(
     hideWork,
   }: {
     message: UiMessage;
+    isStreaming?: boolean;
     animate: boolean;
     /** Among the newest rows: they are still arriving, and are laid out at once (see `content-visibility` below). */
     nearTail?: boolean;
@@ -627,9 +634,11 @@ export const ChatMessageRow = memo(
             bubbles && USER_BUBBLE,
           )}
           onClick={bubbles && isUser ? info.onClick : undefined}
+          data-reply-id={isUser ? undefined : message.id}
           data-bubble-tap={bubbles && isUser ? "" : undefined}
         >
           <MessageParts
+            isStreaming={isStreaming}
             message={message}
             toolsLive={toolsLive}
             finalReply={finalReply}

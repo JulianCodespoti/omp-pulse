@@ -1,6 +1,6 @@
 [package]
 name = "omp-pulse"
-version = "0.3.1"
+version = "0.4.1"
 edition = "2024"
 # The newest rust-version among locked dependencies (sysinfo). CI's msrv job
 # builds on exactly this toolchain, so raise it when a dependency does.
@@ -41,7 +41,7 @@ p256 = { version = "0.13", features = ["ecdsa"] }
 qrcode = "0.14.1"
 rand = "0.10.2"
 regex = "1"
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.229", features = ["derive", "rc"] }
 serde_json = "1.0.151"
 # Agent definition frontmatter (model arrays, folded descriptions); pure Rust, no OpenSSL.
 serde_yaml_ng = "0.10.0"

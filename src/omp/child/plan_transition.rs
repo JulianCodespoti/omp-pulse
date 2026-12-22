@@ -3,7 +3,6 @@
 
 use super::*;
 use std::path::Path;
-use tokio::io::AsyncWriteExt;
 
 const TITLE: &str = "omp-pulse-plan-transition";
 
@@ -45,8 +44,7 @@ pub(super) fn consume(
     };
     let child = Arc::clone(child);
     tokio::spawn(async move {
-        let mut stdin = child.stdin.lock().await;
-        match stdin.write_all(line.as_bytes()).await {
+        match write_ui_line(&child, &line).await {
             Ok(()) => lease.complete(),
             Err(error) => warn!("fresh-plan handshake write failed: {error}"),
         }

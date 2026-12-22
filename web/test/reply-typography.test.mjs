@@ -14,7 +14,10 @@ const code=await bundleDomFixture(`
  import {Markdown} from ${JSON.stringify(resolve(root,'web/src/components/markdown.tsx'))};
  import {PROSE} from ${JSON.stringify(resolve(root,'web/src/app/parts/prose.ts'))};
  const text=${JSON.stringify(content)};
- const view=kind=>kind==='direct'?h(Markdown,{},text):h(MessageParts,{message:{id:kind,role:kind,text,parts:[{kind:'text',text}]},finalReply:true});
+ const view=kind=>{
+   const value=kind==='plain'?'One settled paragraph.':text;
+   return kind==='direct'?h(Markdown,{},value):h(MessageParts,{message:{id:kind,role:kind==='plain'?'assistant':kind,text:value,parts:[{kind:'text',text:value}]},finalReply:true});
+ };
  window.fixture={act,PROSE,mount:kind=>{const r=createRoot(document.getElementById('root'));r.render(view(kind));return r}};
 `);
 async function fixture(t,kind='assistant'){
@@ -29,6 +32,15 @@ const inherited=el=>{const out=new Set();for(let n=el;n&&n.classList;n=n.parentE
 // The heading scale sits ABOVE the 16px body (h3 = body, h4 = ui), all 600; bold is 500; tables are ui-sized.
 // Element rules are scoped to rendered markdown (.md-body) so tool details and notices keep their own type.
 const scale=['text-body','[&_.md-body_h1]:text-[1.25rem]','[&_.md-body_h1]:font-semibold','[&_.md-body_h2]:text-[1.125rem]','[&_.md-body_h2]:font-semibold','[&_.md-body_h3]:text-body','[&_.md-body_h3]:font-semibold','[&_.md-body_h4]:text-ui','[&_.md-body_h4]:font-semibold','[&_.md-body_strong]:font-medium','[&_[data-streamdown=strong]]:font-medium','[&_.md-body_table]:text-ui'];
+
+test('a settled paragraph keeps the text measure and word wrap without table and heading styles',async t=>{
+ const {d}=await fixture(t,'plain');
+ const el=d.querySelector('[data-static-paragraph] p');
+ assert.equal(el?.textContent,'One settled paragraph.');
+ const classes=inherited(el);
+ for(const token of ['max-w-[68ch]','text-body','[overflow-wrap:anywhere]','[&_.md-body_p]:break-words'])assert.ok(classes.has(token),token);
+ assert.ok(!classes.has('[&_.md-body_table]:text-ui'));
+});
 
 test('PROSE spec declares the heading scale, body, bold and table sizes',async t=>{
  const {prose}=await fixture(t);

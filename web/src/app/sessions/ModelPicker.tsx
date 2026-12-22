@@ -1,5 +1,5 @@
-import { ArrowUpDownIcon, BoxIcon, CheckIcon, ChevronDownIcon, EyeIcon, PlusIcon, RotateCwIcon, SearchIcon, SparklesIcon, ZapIcon } from "lucide-react";
-import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowUpDownIcon, BoxIcon, CheckIcon, ChevronDownIcon, EyeIcon, PlusIcon, RotateCwIcon, SearchIcon, InfoIcon, ZapIcon } from "lucide-react";
+import { Fragment, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { contextFill, formatTokens } from "../ui/ContextMeter";
 import { ContextRing } from "../ui/ContextRing";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -92,7 +92,7 @@ const LOADING_CATALOGUE: CatalogueRead = { ...EMPTY_CATALOGUE, loading: true };
  * or borrow another project's model configuration.
  */
 export function useModelCatalogue(sessionPath: string | null, enabled: boolean, settings?: { cwd?: string }): ModelCatalogue {
-  const active = useContext(ScreenActivityContext);
+  const active = enabled && use(ScreenActivityContext);
   const scoped = settings !== undefined;
   const cwd = settings?.cwd;
   const cacheKey = resourceKeys.models(scoped ? cwd : undefined);
@@ -116,7 +116,7 @@ export function useModelCatalogue(sessionPath: string | null, enabled: boolean, 
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   useEffect(() => {
-    if (!enabled || !active) return;
+    if (!active) return;
     const request = new AbortController();
     const token = readPairingToken();
     const api = new DaemonApi(token);
@@ -175,7 +175,7 @@ export function useModelCatalogue(sessionPath: string | null, enabled: boolean, 
     return () => { request.abort(); };
     // Returning from connection/provider setup is a new read, not a new draft.
     // Ordinary renders and opening the already-enabled draft picker stay deduped.
-  }, [active, enabled, sessionPath, scoped, cwd, cacheKey, attempt]);
+  }, [active, sessionPath, scoped, cwd, cacheKey, attempt]);
   useEffect(() => {
     if (!active || !catalogue.loading) return;
     const timer = window.setTimeout(() => setCatalogue((previous) => (previous.loading ? { ...previous, stalled: true } : previous)), LOAD_PATIENCE_MS);
@@ -282,7 +282,7 @@ function groupModels(
 // Group titles stay pinned while their rows scroll under them.
 const STICKY_TITLE = "[&>h2]:sticky [&>h2]:top-0 [&>h2]:z-raised [&>h2]:bg-surface-1 [&>h2]:pt-2";
 
-const FILTER_CHIP = "press-bounce inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-meta font-medium outline-none transition-[background-color,color,transform] duration-[var(--dur-fast)] active:scale-[0.95] focus-visible:ring-2 focus-visible:ring-ring";
+const FILTER_CHIP = "press-bounce relative inline-flex h-8 shrink-0 after:absolute after:inset-x-0 after:-inset-y-1.5 after:content-[''] items-center gap-1.5 rounded-full px-3 text-meta font-medium outline-none transition-[background-color,color,transform] duration-[var(--dur-fast)] active:scale-[0.95] focus-visible:ring-2 focus-visible:ring-ring";
 
 const SPEED_LABEL: Record<ModelSpeed, string> = {
   std: "Standard", fast: "Fast", slow: "Slow", ultrafast: "Ultrafast", default: "Default tier", scale: "Scale",
@@ -308,7 +308,7 @@ function ModelSpeedMenu({ state, disabled, pending = false, unsetLabel = "Unavai
           aria-label={label === "Speed" ? label : `Speed: ${label}`}
           aria-busy={pending || undefined}
           disabled={disabled}
-          className={`${FILTER_CHIP} !h-7 bg-surface-2/80 px-2.5 text-muted-foreground ring-1 ring-inset ring-border-subtle disabled:opacity-50`}
+          className={`${FILTER_CHIP} bg-surface-2/80 px-2.5 text-muted-foreground ring-1 ring-inset ring-border-subtle disabled:opacity-50`}
         />}
       >
         <ZapIcon aria-hidden className="size-3 shrink-0" />
@@ -319,7 +319,7 @@ function ModelSpeedMenu({ state, disabled, pending = false, unsetLabel = "Unavai
         {hasTiers ? (
           <DropdownMenuRadioGroup aria-label="Model speed" value={state.active ?? ""}>
             {choices.map((speed) => (
-              <DropdownMenuRadioItem key={speed} value={speed} disabled={pending} data-testid={`model-speed-${speed}`} onClick={() => {
+              <DropdownMenuRadioItem key={speed} value={speed} closeOnClick className="min-h-11" disabled={pending} data-testid={`model-speed-${speed}`} onClick={() => {
                 if (speed !== state.active) onSelect({ speed });
               }}>
                 {SPEED_LABEL[speed]}
@@ -398,14 +398,16 @@ function ModelSheet({
   onSelectModel: (model: ModelInfo, row?: ModelPickerRow) => void;
   onSelectLevel: (level: string) => void;
   /** The open session's context fill; absent for an unsaved choice. */
-  usage?: { percent: number; windowTokens?: number };
+  usage?: { percent: number; windowTokens?: number; usedTokens?: number };
   trailingFooter?: ReactNode;
 }) {
+  const [details, setDetails] = useState<string | null>(null);
   const [draftQuery, setDraftQuery] = useState("");
   const [providerFilter, setProviderFilter] = useState<string | null>(null);
   const [sort, setSort] = useState<ModelSort>("default");
   useEffect(() => {
     if (open) {
+      setDetails(null);
       setDraftQuery("");
       setProviderFilter(null);
       setSort("default");
@@ -471,21 +473,10 @@ function ModelSheet({
     const hasIntel = typeof model.int === "number" && Number.isFinite(model.int) && model.int > 0;
     const hasTps = typeof model.tps === "number" && Number.isFinite(model.tps) && model.tps > 0;
     const vision = modelSupportsVision(model);
-    // Clean icon-anchored micro-metrics (no "Int " text boilerplate or middot soup).
+    const detailKey = row?.role ?? key;
+    const expanded = details === detailKey;
     const subtitleItems = [
       byProvider ? null : <span key="provider" data-testid="model-provider"><HighlightedText text={providerLabel(model.provider)} query={query} /></span>,
-      hasIntel ? (
-        <span key="int" className="inline-flex items-center gap-0.5 tabular-nums text-muted-foreground" title={`Intelligence ${Math.round(model.int!)}`}>
-          <SparklesIcon aria-hidden className="size-3 text-primary-text/75" />
-          {Math.round(model.int!)}
-        </span>
-      ) : null,
-      hasTps ? (
-        <span key="tps" className="inline-flex items-center gap-0.5 tabular-nums text-muted-foreground" title={`${Math.round(model.tps!)} tokens per second`}>
-          <ZapIcon aria-hidden className="size-3 text-tertiary" />
-          {`${Math.round(model.tps!)}/s`}
-        </span>
-      ) : null,
       ambiguous.has(modelLabelKey(model)) ? <span key="id" data-testid="model-exact-id" className="font-mono text-[11px]">{model.id}</span> : null,
       row?.roles?.length ? <span key="roles">{row.roles.map((role) => `${role.label}${role.auto ? " (auto)" : ""}`).join(", ")}</span> : null,
       row?.thinkingLevel ? <span key="level">{`Thinking ${thinkingButtonLabel(row.thinkingLevel)}`}</span> : null,
@@ -496,58 +487,64 @@ function ModelSheet({
         {subtitleItems}
       </span>
     ) : undefined;
-    const hasRightMeta = Boolean(context || price);
-    const trailing = hasRightMeta || checked ? (
-      <span className="flex items-center gap-2">
-        {hasRightMeta ? (
-          <span data-testid="model-metrics" className="flex flex-col items-end font-mono tabular-nums leading-tight">
-            {context ? (
-              <span className={row?.overContext ? "text-[12px] font-medium text-warning" : "text-[12px] font-medium text-foreground/85"}>
-                {context}
-              </span>
-            ) : null}
-            {price ? (
-              <span className="text-[11px] text-tertiary">{price}</span>
-            ) : null}
-          </span>
-        ) : null}
-        {checked ? <CheckIcon data-testid="model-current-check" aria-hidden className="size-5 shrink-0 text-primary-text" /> : null}
-      </span>
-    ) : null;
+    // Separate buttons: inspecting a price must never switch the session model.
     return (
-      <Row
-        key={row?.role ?? key}
-        testId="model-item"
-        data-model={key}
-        data-role={row?.role}
-        data-current={checked ? "true" : undefined}
-        aria-pressed={checked}
-        aria-label={row?.role ? `@${row.role} · ${name} · ${key}` : `${name} · ${key}`}
-        disabled={disabled}
-        className={checked ? "mx-3 !w-[calc(100%-1.5rem)] rounded-lg bg-primary-tint/50 pl-3 ring-1 ring-inset ring-primary-text/20 [&_[data-slot=row-body]]:pr-3" : undefined}
-        onClick={() => {
-          haptic("selection");
-          onSelectModel(model, row);
-        }}
-        // Show the maker rather than the host (one provider can mix makers).
-        leadingSize="sm-tile"
-        leading={
-          <RowTile className={checked ? "border-primary-text/25 bg-primary-tint" : "border-border-subtle bg-surface-2/80"}>
-            <ProviderLogo model={model.id} provider={model.provider} className="size-4.5" />
-          </RowTile>
-        }
-        title={
-          <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
-            <span data-testid="model-name" className={checked ? "min-w-0 truncate font-medium" : "min-w-0 truncate"}>
-              {row?.role ? `@${row.role} · ` : null}
-              <HighlightedText text={name} query={query} />
-            </span>
-            {vision ? <EyeIcon aria-hidden className="size-3 shrink-0 text-tertiary" /> : null}
-          </span>
-        }
-        subtitle={subtitle}
-        trailing={trailing}
-      />
+      <div key={detailKey} className="[content-visibility:auto] [contain-intrinsic-block-size:auto_56px]">
+        <div className="flex items-center pr-2">
+          <Row
+            testId="model-item"
+            data-model={key}
+            data-role={row?.role}
+            data-current={checked ? "true" : undefined}
+            aria-pressed={checked}
+            aria-label={row?.role ? `@${row.role} · ${name} · ${key}` : `${name} · ${key}`}
+            disabled={disabled}
+            className="min-w-0 flex-1"
+            onClick={() => {
+              haptic("selection");
+              onSelectModel(model, row);
+            }}
+            // Show the maker rather than the host (one provider can mix makers).
+            leadingSize="sm-tile"
+            leading={
+              <RowTile className={checked ? "border-primary-text/25 bg-primary-tint" : "border-border-subtle bg-surface-2/80"}>
+                <ProviderLogo model={model.id} provider={model.provider} className="size-4.5" />
+              </RowTile>
+            }
+            title={
+              <span className="inline-flex min-w-0 max-w-full items-center gap-1.5">
+                <span data-testid="model-name" className={checked ? "min-w-0 truncate font-medium" : "min-w-0 truncate"}>
+                  {row?.role ? `@${row.role} · ` : null}
+                  <HighlightedText text={name} query={query} />
+                </span>
+                {vision ? <EyeIcon aria-hidden className="size-3 shrink-0 text-tertiary" /> : null}
+              </span>
+            }
+            subtitle={subtitle}
+            trailing={checked ? <CheckIcon data-testid="model-current-check" aria-hidden className="size-5 shrink-0 text-primary-text" /> : null}
+          />
+          <button
+            type="button"
+            data-testid="model-info"
+            aria-expanded={expanded}
+            aria-label={`Details for ${name}, ${providerLabel(model.provider)}`}
+            className="flex size-11 shrink-0 items-center justify-center rounded-full text-muted-foreground aria-expanded:text-primary-text active:bg-surface-2"
+            onClick={() => setDetails(expanded ? null : detailKey)}
+          >
+            <InfoIcon aria-hidden className="size-[18px]" />
+          </button>
+        </div>
+        {expanded ? (
+          <div data-testid="model-metrics" className="mx-4 mb-2 space-y-1 rounded-xl bg-surface-2 p-3 text-meta tabular-nums">
+            <div className="break-all font-mono text-muted-foreground">{key}</div>
+            {context ? <div>Context window: {context}</div> : null}
+            {price ? <div>{price.includes("/") ? "Input / output per million tokens" : "Price"}: {price}</div> : null}
+            {hasTps ? <div>Speed: {Math.round(model.tps!)} tokens per second</div> : null}
+            {hasIntel ? <div>Intelligence: {Math.round(model.int!)}</div> : null}
+            {vision ? <div>Accepts images</div> : null}
+          </div>
+        ) : null}
+      </div>
     );
   };
 
@@ -612,7 +609,7 @@ function ModelSheet({
 
   const selectedContext = formatContextWindow(selected?.contextWindow);
   const windowTokens = usage?.windowTokens ?? selected?.contextWindow;
-  const usedTokens = usage && windowTokens ? Math.round((usage.percent / 100) * windowTokens) : undefined;
+  const usedTokens = usage?.usedTokens ?? (usage && windowTokens ? Math.round((usage.percent / 100) * windowTokens) : undefined);
   const usageRounded = usage ? Math.round(Math.min(100, Math.max(0, usage.percent))) : 0;
   const usageUsedLabel = formatTokens(usedTokens);
   const usageTotalLabel = formatTokens(windowTokens);
@@ -700,7 +697,7 @@ function ModelSheet({
             className="min-h-10 [&_input]:min-h-10 [&_label]:min-h-10"
           />
           {showControlsRow ? (
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex min-h-11 items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-1.5">
                 {providers.length > 1 ? (
                   <DropdownMenu>
@@ -953,8 +950,7 @@ type PickerRead = {
 };
 
 function useNativePicker(sessionPath: string | null, open: boolean, token: string) {
-  const active = useContext(ScreenActivityContext);
-  const enabled = open && active;
+  const enabled = open && use(ScreenActivityContext);
   const visit = useMemo(() => ({ sessionPath, token, enabled }), [sessionPath, token, enabled]);
   const [search, setSearch] = useState<{ visit: PickerVisit; value: string }>();
   const [revision, refresh] = useState(0);
@@ -1106,7 +1102,11 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
       setOwnerLevels(modelLevels(state, parsed));
       const speed = reportedModelSpeed(state);
       if (speed) setOwnerSpeed({ visit: native.visit, state: speed });
-      setCurrent((previous) => ({ ...previous, ...parsed }));
+      setCurrent((previous) => ({
+        ...previous,
+        ...(parsed.ctxPercent !== undefined ? { measuredContext: undefined } : {}),
+        ...parsed,
+      }));
       // A file snapshot stays file-owned in the store, so it never freezes a
       // value as live that a later file read (or the owner) should still refresh.
       propsRef.current.onStateChanged?.(parsed, state.source === "file" ? "file" : "live");
@@ -1202,7 +1202,11 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
       const speed = observed?.source !== "file" ? reportedModelSpeed(observed) : undefined;
       setOwnerSpeed(speed ? { visit: native.visit, state: speed } : undefined);
       if (native.data) native.retry();
-      setCurrent((previous) => ({ ...previous, ...settled }));
+      setCurrent((previous) => ({
+        ...previous,
+        ...(proven.model ? { ctxPercent: undefined, contextWindow: undefined, measuredContext: undefined } : {}),
+        ...settled,
+      }));
       propsRef.current.onStateChanged?.(settled);
       if (proven.model) {
         const key = `${proven.provider}/${proven.model}`;
@@ -1272,7 +1276,11 @@ function SessionModelPicker({ open, onOpenChange, sessionPath, currentModelHint,
         }
       }}
       onSelectLevel={(level) => void mutate((api, path) => api.setThinkingLevel(path, level), provenThinkingLevel(level), "thinking level")}
-      usage={current.ctxPercent == null ? undefined : { percent: current.ctxPercent, windowTokens: current.contextWindow }}
+      usage={current.ctxPercent == null ? undefined : {
+        percent: current.ctxPercent,
+        windowTokens: current.measuredContext?.window ?? current.contextWindow,
+        usedTokens: current.measuredContext?.used,
+      }}
       trailingFooter={speed ? (
         <ModelSpeedMenu state={speed} disabled={unavailable} pending={busy === "speed"} onSelect={(change) => {
           haptic("selection");

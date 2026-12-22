@@ -2,6 +2,7 @@
 // Derived from Vercel AI Elements (Apache-2.0, Copyright 2023 Vercel, Inc.); modified for omp-pulse. See NOTICE in this directory.
 
 import { cn } from "@/lib/utils";
+import { MagicKeywordText } from "@/app/parts/MagicKeywordText";
 import { Markdown } from "@/components/markdown";
 import type { UIMessage } from "ai";
 import type { HTMLAttributes } from "react";
@@ -56,20 +57,38 @@ export type MessageResponseProps = {
   onOpenPath?: (path: string) => void;
 };
 
+// Most saved messages are a single paragraph. Only skip the rich parser
+// for a conservative subset: no indentation, list markers, entities, paths,
+// GFM autolinks or formatting. A live row always keeps its streaming buffer.
+export function simpleParagraph(text: string): boolean {
+  return /^[\p{L}\p{N}][\p{L}\p{N}\p{M} .,!?;:'’“”()—–-]*$/u.test(text)
+    && !/^\d+[.)]/.test(text) && !/www\./i.test(text);
+}
+
 export const MessageResponse = memo(
-  ({ className, children, isAnimating, progressive, eager, readableTables, onOpenPath }: MessageResponseProps) => (
-    <Markdown
-      // The reading measure for wide screens; the type scale is PROSE (app/parts/prose.ts).
-      className={cn("size-full max-w-[68ch]", className)}
-      isAnimating={isAnimating}
-      progressive={progressive}
-      eager={eager}
-      readableTables={readableTables}
-      onOpenPath={onOpenPath}
-    >
-      {children ?? ""}
-    </Markdown>
-  ),
+  ({ className, children, isAnimating, progressive, eager, readableTables, onOpenPath }: MessageResponseProps) => {
+    // The reading measure for wide screens; the type scale is PROSE (app/parts/prose.ts).
+    const measure = cn("size-full max-w-[68ch]", className);
+    if (!isAnimating && children && simpleParagraph(children)) {
+      return (
+        <div data-static-paragraph="" className={cn("md-body min-w-0", measure)}>
+          <p><MagicKeywordText text={children} sourceStart={0} /></p>
+        </div>
+      );
+    }
+    return (
+      <Markdown
+        className={measure}
+        isAnimating={isAnimating}
+        progressive={progressive}
+        eager={eager}
+        readableTables={readableTables}
+        onOpenPath={onOpenPath}
+      >
+        {children ?? ""}
+      </Markdown>
+    );
+  },
   (prevProps, nextProps) =>
     prevProps.children === nextProps.children &&
     prevProps.isAnimating === nextProps.isAnimating &&

@@ -13,6 +13,9 @@
 //!
 //! `sandbox:` references are the one kind a Markdown *link* also grants, as the
 //! phone opens a linked sandbox image as the picture itself (see [`sandbox`]).
+//!
+//! [`file_mentions_text`] reuses the same bounded reader for page previews: an
+//! HTML file outside the project folder opens only when a message names it.
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use serde_json::Value;
@@ -60,6 +63,47 @@ pub(super) fn file_embeds_remote_image(session: &std::path::Path, url: &str) -> 
     scan_transcript(reader(session)?, |embed| remote_matches(embed, url))
 }
 
+/// True when the displayed text of a user or assistant message (the texts
+/// [`displayed_texts`] yields) contains `needle` verbatim. Page previews use it
+/// for an HTML file outside the project folder: the phone may open a page the
+/// conversation names, as it would tap a link, and nothing else out there.
+///
+/// Streamed with bounded memory, like the image scans.
+pub(in crate::server::http) fn file_mentions_text(
+    session: &std::path::Path,
+    needle: &str,
+) -> io::Result<bool> {
+    // The file name rarely needs JSON escaping; a whole Windows path does
+    // (`C:\\x`), so the cheap byte filter looks for the last segment only.
+    let probe = needle
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(needle)
+        .as_bytes();
+    if probe.is_empty() {
+        return Ok(false);
+    }
+    let mut reader = reader(session)?;
+    let mut line = Vec::new();
+    let mut parsed = 0usize;
+    while read_entry(&mut reader, &mut line)? {
+        if line.is_empty() || !contains(&line, probe) {
+            continue;
+        }
+        parsed += line.len();
+        if parsed > MAX_PARSED_BYTES {
+            break;
+        }
+        let Ok(entry) = serde_json::from_slice::<Value>(&line) else {
+            continue;
+        };
+        if displayed_texts(&entry, &mut |text| text.contains(needle)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn reader(session: &std::path::Path) -> io::Result<io::BufReader<std::fs::File>> {
     Ok(io::BufReader::with_capacity(
         64 * 1024,
@@ -96,13 +140,13 @@ fn drive_path(path: &str) -> bool {
     matches!(path.as_bytes(), [letter, b':', b'/' | b'\\', ..] if letter.is_ascii_alphabetic())
 }
 
-pub(super) fn network_path(path: &str) -> bool {
+pub(in crate::server::http) fn network_path(path: &str) -> bool {
     matches!(path.as_bytes(), [b'/' | b'\\', b'/' | b'\\', ..])
 }
 
 /// Local file URLs have an empty authority. The browser represents a Windows
 /// drive as `/C:/...` in the URL, but sends `C:/...` to the file reader.
-pub(super) fn file_url_path(src: &str) -> Option<&str> {
+pub(in crate::server::http) fn file_url_path(src: &str) -> Option<&str> {
     let path = src.strip_prefix("file://")?;
     let rest = path.strip_prefix('/')?;
     (!network_path(path)).then_some(if drive_path(rest) { rest } else { path })
@@ -136,7 +180,7 @@ fn trim_dot_slash(mut path: &str) -> &str {
     path
 }
 
-pub(super) fn percent_decode(text: &str) -> Option<String> {
+pub(in crate::server::http) fn percent_decode(text: &str) -> Option<String> {
     if !text.contains('%') {
         return None;
     }

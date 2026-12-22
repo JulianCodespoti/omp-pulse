@@ -65,7 +65,7 @@ export function Notice({
             <button
               type="button"
               onClick={action.onClick}
-              className="-ml-2 inline-flex min-h-[48px] max-w-full items-center gap-2 self-start whitespace-normal break-words rounded-lg px-2 py-2 text-left font-medium text-primary-text outline-none active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]"
+              className="-ml-2 inline-flex min-h-[48px] max-w-full items-center gap-2 self-start whitespace-normal break-words rounded-lg px-2 py-2 text-left font-medium text-foreground underline underline-offset-4 outline-none active:bg-surface-3 focus-visible:ring-2 focus-visible:ring-ring [overflow-wrap:anywhere]"
             >
               {ActionIcon ? <ActionIcon aria-hidden className="size-4 shrink-0" strokeWidth={1.5} /> : null}
               {action.label}

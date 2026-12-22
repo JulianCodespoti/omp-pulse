@@ -23,12 +23,12 @@
 //            first mount legitimately counts one or two and this window
 //            includes it.
 //
-// A checked-in baseline (perf/motion-baseline.json, one entry per profile)
+// A checked-in baseline (bench/motion-baseline.json, one entry per profile)
 // turns the numbers into a ratchet: p95 may not grow more than 20% + 2ms and
 // over% not more than 2 points against it. --update-baseline rewrites it.
 //
 //   node scripts/measure-motion.mjs                      # good phone
-//   node scripts/measure-motion.mjs --worst --gate        # the standard
+//   e2e/with-test-daemon.sh node scripts/measure-motion.mjs --worst --gate --json=motion.json
 //   node scripts/measure-motion.mjs --worst --update-baseline
 //
 // Needs a running app: OMP_PULSE_BASE + OMP_PULSE_TOKEN, or run under
@@ -40,6 +40,7 @@ import { readFileSync, writeFileSync, mkdirSync, utimesSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadPuppeteer, chromium, startWebApp } from "../e2e/lib/env.mjs";
+import { showSessionsList } from "../e2e/lib/chat-nav.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BASELINE = resolve(HERE, "../bench/motion-baseline.json");
@@ -57,6 +58,7 @@ const GATE = process.argv.includes("--gate");
 const SAVE = process.argv.includes("--update-baseline");
 const SESSIONS = process.env.OMP_PULSE_TEST_SESSIONS;
 const PROFILE_JS = process.argv.includes("--profile");
+const JSON_OUT = process.argv.find((a) => a.startsWith("--json="))?.slice(7);
 const ONLY = process.argv.find((a) => a.startsWith("--only="))?.slice(7) ?? null;
 const RUNS = (() => {
   const arg = process.argv.find((a) => a.startsWith("--runs="));
@@ -97,13 +99,15 @@ const LONG_TASK_MS = 50 * CPU_FACTOR;
 // code. The same file every run, so the drawer drag and the sheet open are
 // measured against the same DOM.
 const FIXTURE_TITLE = "Motion fixture";
+let fixturePath;
 if (SESSIONS) {
   const dir = `${SESSIONS}/-tmp-motion-fixture`;
   mkdirSync(dir, { recursive: true });
   const file = `${dir}/2026-08-20T12-10-00-000Z_019ff400-0000-7000-0000-0000000000e1.jsonl`;
+  fixturePath = file;
   const entries = [
     { type: "title", title: FIXTURE_TITLE },
-    { type: "session", id: "019ff400-0000-7000-0000-0000000000e1", cwd: "/tmp/motion-fixture", title: FIXTURE_TITLE },
+    { type: "session", id: "019ff400-0000-7000-0000-0000000000e1", cwd: dir, title: FIXTURE_TITLE },
   ];
   for (let i = 1; i <= 120; i++) {
     const t = String(i).padStart(2, "0");
@@ -205,38 +209,26 @@ const errors = [];
 page.on("pageerror", (error) => errors.push(String(error)));
 
 await page.evaluateOnNewDocument((token) => localStorage.setItem("omp-remote-token", token), TOKEN);
-await page.goto(APP_URL, { waitUntil: "domcontentloaded", timeout: 60000 });
-await page.waitForFunction(
-  () => !!document.querySelector("[data-testid='new-session-menu'], [data-testid='session-back']"),
-  { timeout: 60000 },
-);
-
-// Open the seeded conversation: the drawer's list and the chat are then the
-// same content on every run. On a live daemon (no SESSIONS) the launch rule's
-// chat is used as-is and the numbers are a spot check, not a gate.
-async function openFixture() {
-  if (!SESSIONS) return;
-  await page.evaluate(() => (document.querySelector("[data-testid='new-session-menu']") ?? document.querySelector("[data-testid='session-back']"))?.click());
-  await page.waitForSelector("[data-testid='session-switcher'][data-open] [data-testid='session-row']", { timeout: 20000 });
-  await page.evaluate((title) => {
-    const row = [...document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']")].find((r) => (r.textContent || "").includes(title));
-    if (row) row.click();
-  }, FIXTURE_TITLE);
-  await page.waitForFunction(
-    (title) => (document.querySelector("[data-testid='chat-heading']")?.textContent ?? "").includes(title),
-    { timeout: 20000 },
-    FIXTURE_TITLE,
-  );
-  await new Promise((r) => setTimeout(r, 800));
+// A temporary home can disappear beneath the first drawer click when the
+// launch decision arrives. Start at an exact deep link; the measured reopens
+// below still go through the drawer.
+const startUrl = fixturePath ? `${APP_URL}#s=${encodeURIComponent(fixturePath)}` : APP_URL;
+await page.goto(startUrl, { waitUntil: "domcontentloaded", timeout: 60000 });
+if (fixturePath) {
+  await page.waitForFunction(title => document.querySelector("[data-testid='chat-heading']")?.textContent.includes(title)
+    && document.querySelector(".chat-scroll:not(.opacity-0) [data-testid='chat-message']"), { timeout: 20000 }, FIXTURE_TITLE);
+  await new Promise(resolve => setTimeout(resolve, 800));
+} else {
+  await page.waitForSelector("[data-testid='new-session-menu'], [data-testid='session-back']", { timeout: 60000 });
 }
-await openFixture();
 
 const rows = [];
 const failures = [];
 
 /** Samples rAF deltas and long tasks around one interaction. */
-async function measure(name, run, kind = "motion") {
+async function measure(name, run, kind = "motion", prepare) {
   if (ONLY && !name.includes(ONLY)) return;
+  if (prepare) await prepare();
   const before = await debugMetrics();
   await page.evaluate(() => {
     window.__frames = [];
@@ -248,9 +240,10 @@ async function measure(name, run, kind = "motion") {
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
-    new PerformanceObserver((list) => {
+    window.__longObserver = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) window.__long.push(entry.duration);
-    }).observe({ entryTypes: ["longtask"] });
+    });
+    window.__longObserver.observe({ entryTypes: ["longtask"] });
   });
   const error = [];
   let hot = null;
@@ -264,6 +257,7 @@ async function measure(name, run, kind = "motion") {
   await new Promise((r) => setTimeout(r, 700));
   const sample = await page.evaluate(() => {
     window.__sampling = false;
+    window.__longObserver.disconnect();
     const deltas = window.__frames.slice(1).map((t, i) => t - window.__frames[i]);
     return { deltas, long: window.__long.slice() };
   });
@@ -294,11 +288,12 @@ async function measure(name, run, kind = "motion") {
   if (error.length) failures.push(`${name}: ${error[0]}`);
 }
 
-const drawerOpen = () => page.$("[data-testid='session-switcher'] [data-open]");
+const openPanel = "[data-testid='session-switcher'][data-open]";
+const drawerOpen = () => page.$(openPanel);
 const closeDrawer = async () => {
   if (await drawerOpen()) {
     await page.keyboard.press("Escape");
-    await new Promise((r) => setTimeout(r, 400));
+    await page.waitForSelector("[data-testid='session-switcher']", { hidden: true, timeout: 5000 });
   }
 };
 const touch = (type, x, y) =>
@@ -311,66 +306,81 @@ async function sequence() {
   await closeDrawer();
   // 1. The drawer: a drag from the middle of the screen, released past half.
   await measure("drawer swipe open + settle", async () => {
-    const start = { x: 360, y: 520 };
+    const start = { x: 32, y: 520 };
     await touch("touchStart", start.x, start.y);
     for (let step = 1; step <= 10; step++) {
-      await touch("touchMove", start.x - (180 * step) / 10, start.y);
+      await touch("touchMove", start.x + (280 * step) / 10, start.y);
       await new Promise((r) => setTimeout(r, 16));
     }
     await touch("touchEnd", 0, 0);
-    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    await page.waitForSelector(openPanel, { timeout: 3000 });
   });
 
   // 2. A bottom sheet: Session settings from the chat header's ⋮ menu.
   await measure("sheet open (session settings)", async () => {
-    await closeDrawer();
     if (!(await page.$("[data-testid='session-actions']"))) throw new Error("no chat open");
     await page.evaluate(() => document.querySelector("[data-testid='session-actions']").click());
     await page.waitForSelector("[data-testid='session-actions-sheet']", { timeout: 5000 });
     await page.evaluate(() => document.querySelector("[data-testid='session-settings']").click());
     await page.waitForSelector("[data-testid='session-settings-sheet']", { timeout: 5000 });
-  }, "mount");
+  }, "mount", closeDrawer);
 
   // 3. Its exit is part of the same feel.
   await measure("sheet close", async () => {
     await page.keyboard.press("Escape");
-    await new Promise((r) => setTimeout(r, 400));
+    await page.waitForSelector("[data-testid='session-settings-sheet']", { hidden: true, timeout: 5000 });
   }, "mount");
 
-  // 4. Opening a chat is the most common mount in the app: back to the list,
-  //    then into the same 120-turn fixture.
+  // Start on home, not behind the drawer in the same chat. Reselecting the
+  // current row measures dismissal without ever mounting a conversation.
   await measure("chat open (120 turns)", async () => {
-    await closeDrawer();
-    await page.evaluate(() => document.querySelector("[data-testid='session-actions']")?.click());
-    await page.waitForSelector("[data-testid='session-actions-sheet']", { timeout: 5000 });
-    await page.evaluate(() => document.querySelector("[data-testid='session-back-row']")?.click());
-    await page.waitForSelector("[data-testid='session-row']", { timeout: 10000 });
-    await new Promise((r) => setTimeout(r, 300));
     await page.evaluate((title) => {
-      const row = [...document.querySelectorAll("[data-testid='session-row']")].find((r) => (r.textContent || "").includes(title));
-      if (row) row.click();
+      const row = [...document.querySelectorAll("[data-testid='session-switcher'][data-open] [data-testid='session-row']")].find((r) => (r.textContent || "").includes(title));
+      if (!row) throw new Error("Motion fixture missing from the open drawer");
+      row.click();
     }, FIXTURE_TITLE);
-    await page.waitForSelector("[data-testid='chat-message']", { timeout: 15000 });
-  }, "mount");
+    await page.waitForSelector("[data-screen='chat']:not([inert]) .chat-scroll:not(.opacity-0) [data-testid='chat-message']", { visible: true, timeout: 5000 });
+  }, "mount", async () => {
+    await closeDrawer();
+    if (SESSIONS) {
+      await page.click("[data-testid='session-new-chat']");
+      await page.waitForSelector("[data-screen='home']:not([inert]) [data-testid='new-session-menu']");
+    }
+    await showSessionsList(page);
+    await page.waitForSelector(openPanel + " [data-testid='session-row']", { visible: true });
+    await new Promise(resolve => setTimeout(resolve, 400));
+  });
 
-  // 5. The composer expands by a spring; the field is the only layout there.
+  // 5. Expand a long draft and include the card reveal.
   await measure("composer expand", async () => {
-    await page.evaluate(() => document.querySelector("[data-testid='composer-expand']")?.click());
-    await new Promise((r) => setTimeout(r, 200));
-  }, "mount");
+    await page.click("[data-testid='composer-expand']");
+    await page.waitForSelector("[data-testid='composer-expand'][aria-expanded=true]", { timeout: 3000 });
+  }, "mount", async () => {
+    if (!SESSIONS) return;
+    await closeDrawer();
+    await page.focus("[data-testid='composer-input']");
+    await page.keyboard.down("Control");
+    await page.keyboard.press("a");
+    await page.keyboard.up("Control");
+    await page.keyboard.sendCharacter("Synthetic draft line\n".repeat(18));
+    await page.waitForSelector("[data-testid='composer-expand'][aria-expanded=false]", { visible: true, timeout: 5000 });
+  });
 
   // 6. A pushed page (a view transition), and back.
   await measure("settings push", async () => {
-    if (!(await drawerOpen())) {
-      await page.evaluate(() => document.querySelector("[data-testid='session-back'], [data-testid='new-session-menu']")?.click());
-      await new Promise((r) => setTimeout(r, 500));
-    }
-    await page.evaluate(() => document.querySelector("[data-testid='switcher-settings']")?.click());
+    await page.click(openPanel + " [data-testid='switcher-settings']");
     await page.waitForSelector("[data-testid='settings-layer']", { timeout: 5000 });
-  }, "mount");
+  }, "mount", async () => {
+    if (SESSIONS) {
+      const collapse = await page.$("[data-testid='composer-expand'][aria-expanded=true]");
+      if (collapse) await collapse.click();
+    }
+    await showSessionsList(page);
+    await new Promise(resolve => setTimeout(resolve, 500));
+  });
   await measure("settings pop", async () => {
-    await page.evaluate(() => document.querySelector("[data-testid='settings-layer'] [aria-label='Back']")?.click());
-    await new Promise((r) => setTimeout(r, 300));
+    await page.keyboard.press("Escape");
+    await page.waitForSelector("[data-testid='settings-layer']", { hidden: true, timeout: 5000 });
   });
 
 }
@@ -447,7 +457,7 @@ for (const row of results) {
 }
 console.log(
   `\nbudget ${BUDGET.toFixed(1)}ms/frame; over% counts frames > ${SLOW_FRAME.toFixed(1)}ms; ` +
-    `long = tasks >= ${LONG_TASK_MS}ms (${50}ms x ${CPU_FACTOR} CPU)`,
+  `long = tasks >= ${LONG_TASK_MS}ms (${50}ms x ${CPU_FACTOR} CPU)`,
 );
 
 if (SAVE) {
@@ -463,7 +473,18 @@ if (SAVE) {
   writeFileSync(BASELINE, `${JSON.stringify(all, null, 2)}\n`);
   console.log(`baseline written for "${PROFILE}": ${BASELINE}`);
 }
-if (errors.length) console.log(`page errors: ${errors.slice(0, 3).join(" | ")}`);
+if (errors.length) failures.push(`${errors.length} browser errors during measurement`);
+if (!results.length) failures.push("No interactions were measured");
+if (JSON_OUT) {
+  // A timing report is safe to share. Raw browser errors can include paths,
+  // URLs and page text, so keep those out even when a measurement fails.
+  const report = {
+    profile: PROFILE, runs: RUNS, limits: LIMITS, slowFrameMs: SLOW_FRAME, longTaskMs: LONG_TASK_MS,
+    passed: failures.length === 0,
+    rows: results.map(({ error, ...row }) => ({ ...row, measured: !error })),
+  };
+  writeFileSync(JSON_OUT, JSON.stringify(report, null, 2) + "\n");
+}
 if (failures.length) {
   console.log(`\nFAIL ${failures.length}:`);
   for (const failure of failures) console.log(`  ${failure}`);

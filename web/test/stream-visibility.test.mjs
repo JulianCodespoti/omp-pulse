@@ -136,3 +136,35 @@ test("projected snapshots are referentially stable for React subscriptions",()=>
  visibleStreamingMessage([reply("other","response:r2")],reply("live:r2","response:r2"));
  assert.equal(visibleStreamingMessage(history,live),first);
 });
+
+test('a held window is indexed once, including negative lookups across token publications', () => {
+  for (const n of [5, 50, 400]) {
+    let reads = 0;
+    const rows = new Proxy(Array.from({ length: n }, (_, i) => reply(`m${i}`, `response:${i}`)), {
+      get(target, key, receiver) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+    for (let i = 0; i < 50; i++) {
+      const live = reply('live:new', 'response:new', 'x'.repeat(i));
+      assert.equal(visibleStreamingMessage(rows, live), live);
+      assert.equal(visibleStreamingMessage(rows, live), live);
+    }
+    assert.ok(reads <= 2 * n, `visited ${reads} rows for ${n} held messages`);
+  }
+});
+
+test('changing the held window invalidates misses and hits without leaking them to the next session',()=>{
+ for(let n=1;n<=48;n++){
+   const live=reply(`live:${n}`,`response:${n}`,'Amber');
+   const previous=Array.from({length:n},(_,i)=>reply(`entry-${i}`,`response:${i}`,'Amber'));
+   const incoming=reply('saved',live.responseKey,'Amber');
+   const next=Object.freeze([...previous.slice(1),incoming]);
+   const unrelated=Object.freeze(previous.map(m=>({...m})));
+   assert.equal(visibleStreamingMessage(previous,live),live);
+   assert.equal(visibleStreamingMessage(next,live),null);
+   assert.equal(visibleStreamingMessage(unrelated,live),live);
+   assert.equal(visibleStreamingMessage(next,live),null);
+ }
+});

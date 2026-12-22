@@ -723,6 +723,13 @@ pub(super) async fn rpc(State(state): State<Arc<AppState>>, body: Option<Json<Va
             Ok(cwd) => cwd,
             Err(response) => return *response,
         };
+        if cmd == "get_available_models"
+            && params.get("cacheOnly").and_then(Value::as_bool) == Some(true)
+        {
+            // Speculation must not reserve a worker or wait for a live owner.
+            let data = state.children.peek_cached_models(&cwd.to_string_lossy());
+            return ok(json!({"ok":true, "data":data}));
+        }
         return match state
             .children
             .catalogue_rpc(&cwd.to_string_lossy(), cmd)

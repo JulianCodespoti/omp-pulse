@@ -404,6 +404,82 @@ check(
   !(await evaluate(`location.hash`)).includes("pair="),
 );
 
+const proofDir = `/tmp/omp-native-reliability-proof-${Date.now()}`;
+mkdirSync(proofDir, { recursive: true });
+const photographDevice = (name) => {
+  const screenshot = execFileSync(ADB, ['-s', SERIAL, 'exec-out', 'screencap', '-p'], { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 });
+  const validPng = screenshot.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  if (!validPng) throw new Error('Android screenshot unavailable');
+  writeFileSync(proofDir + '/' + name + '.png', screenshot);
+};
+
+// An edge-to-edge WebView can report the full screen height while Android
+// draws its keyboard over the input. Checking only the DOM bounds against
+// visualViewport then passes even though the user cannot see what they type.
+// This journey needs an AVD with a soft keyboard, but no model calls.
+if (process.argv.includes("--keyboard-only")) {
+  const visible = id => evaluate(`!!document.querySelector('[data-testid="${id}"]')?.getBoundingClientRect().height`);
+  const click = id => evaluate(`document.querySelector('[data-testid="${id}"]').click()`);
+  const edit = async (name, id) => {
+    await until(`${name} ready`, async () => await visible(id) && await visible("main-tab-bar")
+      && await evaluate("!document.documentElement.dataset.nav"));
+    // adb touches use device pixels from the screen origin, not the WebView.
+    const page = (await listTargets()).find(item => item.id === target.id);
+    const { screenX, screenY } = JSON.parse(page.description);
+    const { height, x, y } = await evaluate(`(() => {
+      const rect = document.querySelector('[data-testid="${id}"]').getBoundingClientRect();
+      return { height: innerHeight, x: (rect.left + rect.width / 2) * devicePixelRatio,
+        y: (rect.top + rect.height / 2) * devicePixelRatio };
+    })()`);
+    adb("shell", "input", "tap", String(Math.round(x + screenX)), String(Math.round(y + screenY)));
+    await until(`${name} shrinks above the keyboard`, () => evaluate(`innerHeight < ${height - 100}`), 12000);
+    adb("shell", "input", "text", "KeyboardProbe");
+    await until(`${name} draft`, () => evaluate(`document.activeElement?.value === 'KeyboardProbe'`), 5000);
+    const steady = await evaluate(`new Promise(resolve => {
+      const input = document.activeElement;
+      const bottom = input.getBoundingClientRect().bottom;
+      let frames = 0;
+      const sample = () => {
+        const gap = visualViewport.height - bottom;
+        if (document.querySelectorAll('textarea[data-composer-input]').length !== 1 ||
+            document.activeElement !== input || document.querySelector('[data-testid="main-tab-bar"]') ||
+            input.getBoundingClientRect().bottom !== bottom || gap < -1 || gap > 60) return resolve(false);
+        if (++frames === 30) resolve(true);
+        else requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+    })`);
+    photographDevice(`keyboard-${name}`);
+    check(`${name}: one steady input above the keyboard, no tabs for 30 frames`, steady === true);
+    adb("shell", "input", "keyevent", "KEYCODE_BACK");
+    await until(`${name} keyboard dismissed`, async () => await visible("main-tab-bar")
+      && await evaluate(`innerHeight === ${height}`), 9000);
+    check(`${name}: Back restores tabs and keeps the draft`, await evaluate(
+      `document.querySelector('[data-testid="${id}"]')?.value === 'KeyboardProbe'`));
+  };
+  console.log("Android screenshots: " + proofDir);
+  try {
+    if (await visible("composer-input")) {
+      await click("session-back");
+      await until("new chat button", () => visible("switcher-new-chat"));
+      await click("switcher-new-chat");
+    }
+    await edit("home", "new-session-input");
+    await click("tab-director");
+    await until("Director", () => visible("director-header"));
+    await edit("director", "composer-input");
+    adb("shell", "am", "start", "-n", "com.omppulse.app/.MainActivity", "--es", "sessionPath", fixture);
+    await until("fixture chat", async () => await visible("chat-message") && !await visible("director-header"));
+    await edit("chat", "composer-input");
+  } catch (error) {
+    photographDevice("keyboard-failure");
+    throw error;
+  } finally {
+    ws.close();
+  }
+  process.exit(failures);
+}
+
 // ── the bridge, asked directly ──────────────────────────────────────────────
 const bridge = await evaluate(`(() => {
   const cap = window.Capacitor;
@@ -1221,18 +1297,10 @@ async function selectTestModel(sessionPath) {
   const model = state.data?.model;
   if (model?.provider !== want.provider || model?.id !== want.id) throw new Error(`Refusing model-backed test without ${want.provider}/${want.id}`);
 }
-const proofDir = `/tmp/omp-native-reliability-proof-${Date.now()}`;
-mkdirSync(proofDir, { recursive: true });
 const photograph = async (name) => {
   const shot = await send('Page.captureScreenshot', { format: 'png' });
   if (!shot?.result?.data) throw new Error('Screenshot unavailable');
   writeFileSync(proofDir + '/' + name + '.png', Buffer.from(shot.result.data, 'base64'));
-};
-const photographDevice = (name) => {
-  const screenshot = execFileSync(ADB, ['-s', SERIAL, 'exec-out', 'screencap', '-p'], { timeout: 20_000, maxBuffer: 16 * 1024 * 1024 });
-  const validPng = screenshot.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-  if (!validPng) throw new Error('Android screenshot unavailable');
-  writeFileSync(proofDir + '/' + name + '.png', screenshot);
 };
 let reliabilityProxy = null;
 try {

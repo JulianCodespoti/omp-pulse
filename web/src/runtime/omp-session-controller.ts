@@ -41,7 +41,7 @@ import {
   type UiPart,
 } from "../domain/messages";
 import { addTimelineMarkers, clearTimelineMarkers } from "../domain/timeline";
-import { fetchWithDeadline, readJsonResponse } from "./request";
+import { fetchWithDeadline, readJsonResponse, readRequestSignal } from "./request";
 import { consumeReceiptAbsenceBody } from "./receipt-absence-body";
 import {
   decodeBinaryFrame,
@@ -65,9 +65,11 @@ import { clearAllDrafts } from "../app/composer/use-draft";
 import { clearPromptHistory } from "../app/composer/prompt-history-store";
 import { restoreWithdrawnDraft } from "../app/composer/withdrawn-draft";
 import { showBanner, showToast } from "../app/Notices";
+import { humanizeReceiptError } from "../app/ui/OwnedBySession";
 import { shortModel } from "../app/session-format";
 import { UNCERTAIN_SEND_TOAST } from "../app/send-copy";
 import { isPhoneMode } from "../platform/local-mode";
+import { predictedReplies } from "../domain/reply-offer";
 import { parseRetryStart } from "../domain/run-status";
 import type { CommandReceipt, ReceiptResponse } from "./api-types";
 import type { CachedTail } from "./offline-cache";
@@ -103,11 +105,24 @@ import {
   maintainPendingSends,
 } from "./offline-queue";
 import { NO_QUEUED_MESSAGES, parsePassiveSessionModel, parseQueuedMessages, parseSessionModel, sameSessionBinding, selectActivity, selectSessionAuthority, selectSessionCapability, selectSessionTurn, selectCanPromoteQueuedMessage } from "./omp-store";
+import { PromptTiming } from "./prompt-timing";
 import type { OmpStoreApi, SessionStateEvidence } from "./omp-store";
 import type { OutboxDiagnostics, QueuedPrompt } from "./offline-queue";
 import type { PromptDelivery } from "../domain/send-mode";
 import { loadMessageImages } from "./message-images";
 import { reduceStateEvent } from "./omp-state-events";
+
+function extractEventError(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (isJsonObject(value)) {
+    if (typeof value.message === "string" && value.message.trim()) return value.message.trim();
+    if (typeof value.error === "string" && value.error.trim()) return value.error.trim();
+    if (isJsonObject(value.error) && typeof value.error.message === "string" && value.error.message.trim()) {
+      return value.error.message.trim();
+    }
+  }
+  return "";
+}
 import { createBtwStore, reduceBtwFrame, type BtwStore } from "./btw";
 import { clearExtensionDialogs, closeExtensionDialog, markExtensionDialogDelivery, reduceExtensionDialogSnapshot, reduceExtensionUiRequest, type ExtensionDialogResponse } from "./extension-dialogs";
 import { clearExtensionDrafts, consumeExtensionDraft, prepareExtensionDraft, readExtensionDraft, recoverExtensionNotices, reduceExtensionFeedback } from "./extension-feedback";
@@ -354,6 +369,7 @@ interface OpeningHistoryPage {
   settled: boolean;
   warmTimer: number | null;
   fallbackTimer: number | null;
+  ready: Promise<void>;
   resolve: () => void;
 }
 
@@ -371,8 +387,8 @@ const HISTORY_PAGE = 50;
  * Entries in the FIRST page of an open (the `/ws` bundle or its HTTP
  * fallback). Every row costs React render plus a markdown parse even under
  * `content-visibility: auto`, and only the last 6-10 are on screen: profiled
- * at 306 ms of JS for a 50-row open on the phone. The page above follows at
- * once from LoadEarlier's idle prefetch, anchored like any scroll-up page.
+ * at 306 ms of JS for a 50-row open on the phone. The page above can load
+ * while idle but stays off the screen until the reader scrolls towards it.
  */
 const FIRST_HISTORY_PAGE = 20;
 /** A backward page showing fewer readable rows than this is "thin": see loadEarlier. */
@@ -565,6 +581,10 @@ export class OmpSessionController {
   private lastSend: { sessionPath: string; text: string; at: number } | null =
     null;
   private generation = 0;
+  private timing?: PromptTiming;
+  get promptTiming(): PromptTiming {
+    return (this.timing ??= new PromptTiming());
+  }
   private queueSeedTicket: object | null = null;
   private todoSeedTicket: object | null = null;
   private todoJournalEntry: string | undefined;
@@ -630,6 +650,15 @@ export class OmpSessionController {
   private sessionsCacheHydrated = false;
   private sessionsPollIntervalMs = 3_000;
   private earlierInFlight = false;
+  // One speculative page, never a second transcript. The same byte offset can
+  // name a different branch after a rewind, or a different visit after Back.
+  private earlierPrefetch: {
+    path: string;
+    generation: number;
+    epoch: number;
+    cursor: number;
+    page: Promise<OmpHistoryPage | null>;
+  } | null = null;
   /** A second reveal can share the backward read already in flight. */
   private earlierFinished: Promise<void> | null = null;
   /** Temporary oldest-preserving window, released by the caller after landing. */
@@ -715,6 +744,7 @@ export class OmpSessionController {
         this.networkChangedWhileHidden = false;
         this.revalidatedWhileHidden = false;
       }
+      this.promptTiming.reset();
       this.reportVisibility();
       if (this.activeSession) {
         this.resyncPending = true;
@@ -1084,7 +1114,9 @@ export class OmpSessionController {
             ...(entry.delivery ? { delivery: entry.delivery } : {}),
           }),
         });
-        return validateBoundReceiptResponse(data, entry);
+        const response = validateBoundReceiptResponse(data, entry);
+        this.promptTiming.receipt(entry.commandId, !["failed", "uncertain"].includes(response.receipt.state));
+        return response;
       },
       {
         namespace,
@@ -1844,7 +1876,9 @@ export class OmpSessionController {
     this.resume();
     this.cancelOpeningHistoryPage();
     const generation = ++this.generation;
+    this.promptTiming.reset();
     this.historyAbort.abort();
+    this.earlierPrefetch = null;
     this.historyAbort = new AbortController();
     this.earlierInFlight = false;
     this.earlierFinished = null;
@@ -1944,6 +1978,7 @@ export class OmpSessionController {
       settled: false,
       warmTimer: null,
       fallbackTimer: null,
+      ready: firstPageReady,
       resolve: resolveFirstPage,
     };
     this.openingHistory = opening;
@@ -2196,7 +2231,9 @@ export class OmpSessionController {
   }
   closeSession(): void {
     ++this.generation;
+    this.promptTiming.reset();
     this.historyAbort.abort();
+    this.earlierPrefetch = null;
     this.earlierInFlight = false;
     this.earlierFinished = null;
     this.revealWindow = null;
@@ -2250,6 +2287,7 @@ export class OmpSessionController {
     onSaved?: () => Promise<boolean> | void,
     delivery?: PromptDelivery,
   ): Promise<CommandReceipt | null> {
+    const started = performance.now();
     const sessionPath = target ?? this.activeSession;
     const gen = this.generation;
     const trimmed = text.trim();
@@ -2277,6 +2315,15 @@ export class OmpSessionController {
       namespace,
       ...(delivery ? { delivery } : {}),
     });
+    // A steer, concurrent send or queued retry has no unambiguous first reply.
+    if (echoCurrent()) {
+      this.promptTiming.reset();
+      const state = this.store.getState();
+      if (!delivery && !state.agentWorking && !state.streamingMessage && entry.state === "saved" &&
+          document.visibilityState === "visible" && !trimmed.startsWith("/")) {
+        this.promptTiming.start(entry.commandId, started);
+      }
+    }
     const savedAt = entry.createdAt;
     const savedReceipt: CommandReceipt = {
       commandId: entry.commandId,
@@ -2306,7 +2353,12 @@ export class OmpSessionController {
     } else acknowledgeNativeSave(entry, namespace);
     await this.flushQueue();
     const delivered = await getQueued(entry.commandId, namespace);
-    if (!delivered?.receipt) return savedReceipt;
+    if (!delivered?.receipt) {
+      this.promptTiming.receipt(entry.commandId, false);
+      return savedReceipt;
+    }
+    // Native delivery can return its bound receipt without our HTTP callback.
+    this.promptTiming.receipt(entry.commandId, !["saved", "failed", "uncertain"].includes(delivered.receipt.state));
     if (this.isCurrent(gen, sessionPath)) {
       if (delivered.state === "uncertain") {
         this.store.getState().setError(UNCERTAIN_SEND_TOAST);
@@ -2619,8 +2671,28 @@ export class OmpSessionController {
     if (result.leaf !== null) this.branchView.leaf = result.leaf;
   }
 
+  private peekFlight?: { path: string; generation: number; auth: number; promise: Promise<JsonObject> };
+
+  /** Header and socket opens share only overlapping passive reads, never a
+   * cached reply. An explicit owner update must take a fresh measurement. */
+  peekSessionState(path: string, fresh = false): Promise<JsonObject> {
+    const generation = this.generation;
+    const auth = this.authenticationGeneration;
+    const current = this.peekFlight;
+    if (!fresh && current?.generation === generation && current.auth === auth && current.path === path) return current.promise;
+    const promise = this.request<JsonObject>("/api/rpc", {
+      method: "POST",
+      body: JSON.stringify({ sessionPath: path, command: "get_state", params: {}, peek: true }),
+      signal: readRequestSignal(),
+    }).then(data => isJsonObject(data.data) ? data.data : data).finally(() => {
+      if (this.peekFlight?.promise === promise) this.peekFlight = undefined;
+    });
+    this.peekFlight = { path, generation, auth, promise };
+    return promise;
+  }
+
   /** Peek seeds owner state on socket open without booting an idle child. */
-  private async seedQueuedMessages(generation: number, path: string): Promise<void> {
+  private async seedQueuedMessages(generation: number, path: string, fresh = true): Promise<void> {
     try {
       const startingState = this.store.getState();
       const queueBefore = startingState.queuedMessages;
@@ -2632,12 +2704,8 @@ export class OmpSessionController {
         this.todoSeedTicket = ticket;
       }
       const before = startingState.sessionModel;
-      const data = await this.request<JsonObject>("/api/rpc", {
-        method: "POST",
-        body: JSON.stringify({ sessionPath: path, command: "get_state", params: {}, peek: true }),
-      });
+      const snapshot = await this.peekSessionState(path, fresh);
       if (generation !== this.generation || path !== this.activeSession) return;
-      const snapshot = data.data ?? data;
       const queued = parseQueuedMessages(snapshot);
       if (queued && ticket !== null && this.queueSeedTicket === ticket
         && this.store.getState().queuedMessages === queueBefore
@@ -2894,6 +2962,21 @@ export class OmpSessionController {
     this.sendSocketFrame({ type: "agent-cmd", cmd: command, agentId, text });
   }
 
+  /** Warm the next backward read without moving the cursor, evicting rows or
+   * mounting offscreen markdown. A failure leaves the real scroll free to retry. */
+  prefetchEarlier(): void {
+    const path = this.activeSession;
+    const { historyCursor: cursor, evictedTop } = this.store.getState();
+    if (!path || cursor === null || evictedTop || this.earlierInFlight || this.earlierPrefetch || this.activeRevealWindow()) return;
+    const generation = this.generation;
+    const epoch = this.earlierEpoch;
+    // A speculative read must not change the active model, even if a late
+    // response names the same cursor as a replacement branch. Only reuse
+    // its entries. Authoritative tail and live updates own configuration.
+    const page = this.fetchHistory(path, { before: cursor, limit: this.earlierLimit }).catch(() => null);
+    this.earlierPrefetch = { path, generation, epoch, cursor, page };
+  }
+
   /**
    * Load the page above the current transcript. `historyCursor` is the byte
    * offset of the oldest line we hold; the daemon returns the entries that end
@@ -2915,12 +2998,19 @@ export class OmpSessionController {
     this.store.getState().setLoadingEarlier(true);
     let ok = true;
     try {
-      const page = await this.fetchHistory(sessionPath, {
+      const warm = this.earlierPrefetch;
+      this.earlierPrefetch = null;
+      const cached = warm && warm.path === sessionPath && warm.generation === gen && warm.epoch === epoch && warm.cursor === cursor
+        ? await warm.page : null;
+      if (!this.isCurrent(gen, sessionPath) || epoch !== this.earlierEpoch || this.store.getState().historyCursor !== cursor) return true;
+      const page = cached ?? await this.fetchHistory(sessionPath, {
         before: cursor,
-        limit: this.activeRevealWindow() ? Math.min(this.earlierLimit, this.windowMessages) : this.earlierLimit,
+        // An explicit jump has a known destination. Do not make a 1,500-tool
+        // conversation pay a round trip for each folded row on the way there.
+        limit: this.activeRevealWindow() ? Math.min(HISTORY_MAX_PAGE, this.windowMessages) : this.earlierLimit,
       });
-      if (!this.isCurrent(gen, sessionPath) || epoch !== this.earlierEpoch) return true;
-      this.adoptHistoryConfiguration(page);
+      if (!this.isCurrent(gen, sessionPath) || epoch !== this.earlierEpoch || this.store.getState().historyCursor !== cursor) return true;
+      if (!cached) this.adoptHistoryConfiguration(page);
       const branch = filterAbandoned(page.entries ?? [], this.branchView.frontier);
       this.noteBranch(branch);
       this.branchView.frontier = branch.frontier;
@@ -2994,6 +3084,21 @@ export class OmpSessionController {
     return ok;
   }
 
+  /** Timeline text is a preview, and the selected turn may be on another
+   * branch. Read just that entry without moving the chat's viewport or leaf.
+   * A rewritten file invalidates the offset, never substitute a nearby turn. */
+  async readEditablePrompt(sessionPath: string, entryId: string, endOffset: number | null): Promise<UiMessage | null> {
+    const generation = this.generation;
+    if (!entryId.trim() || !this.isCurrent(generation, sessionPath)) return null;
+    const loaded = this.store.getState().messages.find(row => row.sourceEntryId === entryId && row.role === "user");
+    if (loaded) return loaded;
+    if (endOffset == null || !Number.isSafeInteger(endOffset) || endOffset <= 0) return null;
+    const { entries } = await this.fetchHistory(sessionPath, { before: endOffset, limit: 1 });
+    const [entry] = entries;
+    if (!this.isCurrent(generation, sessionPath) || entry?.id !== entryId || entry.type !== "message" || entry.message?.role !== "user") return null;
+    return entryToUiMessage(entry, 0);
+  }
+
   /**
    * Load history until the transcript holds `entryId`: a Timeline tap on a
    * turn older than the loaded window used to search the DOM and do nothing.
@@ -3005,6 +3110,13 @@ export class OmpSessionController {
   async revealEntry(entryId: string, shouldApply: () => boolean = () => true): Promise<RevealResult> {
     const sessionPath = this.activeSession;
     if (!sessionPath || !shouldApply()) return "unreachable";
+    // A warm tail can render before the new visit has its history cursor.
+    // Paging from that provisional window would declare older entries lost.
+    const opening = this.openingHistory;
+    if (opening && !opening.settled) {
+      await opening.ready;
+      if (!this.isCurrent(opening.generation, sessionPath) || !shouldApply()) return "unreachable";
+    }
     const reveal = {
       entryId, sessionPath, generation: this.generation, epoch: this.earlierEpoch, shouldApply,
     };
@@ -3269,6 +3381,7 @@ export class OmpSessionController {
         delete model.effectiveThinkingLevel;
         delete model.modelFallback;
         delete model.ctxPercent;
+        delete model.measuredContext;
         delete model.contextMeasuredAfter;
         this.store.setState({ sessionModel: model, sessionModelProvenance: {}, sessionModelAuthority: null });
         this.modelEntryAt = 0;
@@ -3284,7 +3397,7 @@ export class OmpSessionController {
       this.store.getState().setError(null);
       this.recordSuccess();
       this.persistCurrentTail(sessionPath);
-      void this.seedQueuedMessages(gen, sessionPath);
+      void this.seedQueuedMessages(gen, sessionPath, false);
       return true;
     } catch (error) {
       if (this.isCurrent(gen, sessionPath) && epoch === this.earlierEpoch)
@@ -3570,12 +3683,37 @@ export class OmpSessionController {
     );
   }
 
+  // Model usage isn't a chat message. Resolve it only at the active end,
+  // never when prepending older pages or replaying an abandoned branch.
+  private adoptReplyOffer(entries: readonly OmpEntry[], replace = false): void {
+    const state = this.store.getState();
+    const leaf = this.branchView.leaf;
+    // Desktop extensions can append a custom UI entry during the request.
+    // In that case omp keeps that leaf instead of switching to model_usage.
+    const item = leaf ? entries.findLast(row => row.type === "model_usage" &&
+      (row.activeLeafId === undefined ? row.id === leaf : row.activeLeafId === leaf)) : undefined;
+    const tail = state.messages.at(-1);
+    const previous = state.replyOffer;
+    if (state.sessionPath && leaf && item?.id && tail?.role === "assistant"
+      && tail.sourceEntryId && item.parentId === tail.sourceEntryId && item.activeLeafId !== item.parentId) {
+      const choices = predictedReplies(item.composerPrediction);
+      if (choices.length) {
+        if (previous?.id !== item.id) {
+          this.store.setState({ replyOffer: { sessionPath: state.sessionPath, id: item.id, leaf, choices } });
+        }
+        return;
+      }
+    }
+    if (previous && (replace || leaf !== previous.leaf)) this.store.setState({ replyOffer: null });
+  }
+
   private applyTailPage(
     page: OmpHistoryPage,
     keepListIfKey?: string,
     keepCursorIfPreserved?: number | null,
     keepFrontierIfPreserved?: readonly string[] | "unlinked" | null,
   ): void {
+    this.earlierPrefetch = null;
     this.adoptHistoryConfiguration(page);
     const branch = filterAbandoned(page.entries ?? [], null);
     this.noteBranch(branch);
@@ -3647,6 +3785,7 @@ export class OmpSessionController {
     }
     if (transcript.settledAgents.length > 0) this.store.getState().settleAgents(transcript.settledAgents);
     this.handleToolExecutionStarts(entries);
+    this.adoptReplyOffer(entries, true);
     this.store.getState().setHistoryCursor(effectiveCursor);
     this.store.getState().setEndOffset(normalizeOffset(page.endOffset) ?? 0);
   }
@@ -3888,7 +4027,7 @@ export class OmpSessionController {
       reportLinkOk();
       void this.reconcileReceipts(path);
       void this.flushQueue();
-      void this.seedQueuedMessages(generation, path);
+      void this.seedQueuedMessages(generation, path, false);
       void this.recoverWithdrawnQueue(path);
       const opening = this.openingHistory;
       if (
@@ -3961,7 +4100,7 @@ export class OmpSessionController {
       socket.onclose = null;
       try {
         socket.close();
-      } catch {}
+      } catch { }
       handleClose();
     }, HANDSHAKE_TIMEOUT_MS);
   }
@@ -4061,6 +4200,30 @@ export class OmpSessionController {
           this.store.getState().setStaleHistory(null);
         }
         this.applyTurnState(path, { ...frame, ...frame.history, sessionState: frame.sessionState ?? frame.history.sessionState });
+        // The cut and initial history travel together. Subsequent frames
+        // are ordered behind this bundle by the same socket's ingress queue.
+        const cut = frame.live;
+        const authority = parseSessionAuthority(frame.sessionState);
+        const current = selectSessionAuthority(this.store.getState(), path);
+        if (authority?.turn === "running" && current?.turn === "running" && authority.connection === "connected"
+          && current.revision === authority.revision && sameSessionBinding(current, authority) && isJsonObject(cut)
+          && cut.bindingEpoch === authority.bindingEpoch && cut.daemonInstanceId === authority.daemonInstanceId
+          && typeof cut.sequence === "number" && Number.isSafeInteger(cut.sequence) && cut.sequence > 0
+          && this.isCurrent(generation, path)) {
+          if (isJsonObject(cut.message) && cut.message.role === "assistant"
+            && (typeof cut.message.content === "string" || Array.isArray(cut.message.content))) {
+            this.store.getState().beginResponseLifecycle();
+            this.setStreamingMessage(cut.message);
+          }
+          if (Array.isArray(cut.tools)) {
+            for (const tool of cut.tools.slice(0, 8)) {
+              if (!this.isCurrent(generation, path)) return;
+              if (isJsonObject(tool) && (tool.type === "tool_execution_start" || tool.type === "tool_execution_update")) {
+                this.reduceToolExecution(tool, true);
+              }
+            }
+          }
+        }
         this.store.getState().clearPartialLine();
         return;
       }
@@ -4181,7 +4344,7 @@ export class OmpSessionController {
     return raw == null ? "" : JSON.stringify(raw);
   }
 
-  private reduceToolExecution(event: JsonObject): void {
+  private reduceToolExecution(event: JsonObject, fromCut = false): void {
     const callId = typeof event.toolCallId === "string" ? event.toolCallId
       : typeof event.tool_call_id === "string" ? event.tool_call_id : "";
     if (!callId) return;
@@ -4195,12 +4358,15 @@ export class OmpSessionController {
     // "running", each clocked from the moment of the replay.
     const committed = streaming?.parts.some((part) => part.kind === "tool" && part.callId === callId)
       ? null
-      : [...store.messages].reverse().find((message) =>
+      : store.messages.findLast((message) =>
         message.role === "assistant" && message.parts.some((part) => part.kind === "tool" && part.callId === callId)) ?? null;
     const previous = committed ?? streaming;
     const base: UiMessage = previous ?? { id: `live-tool:${this.activeSession ?? "session"}`, role: "assistant", text: "", parts: [] };
     const existing = base.parts.find((part): part is Extract<UiPart, { kind: "tool" }> =>
       part.kind === "tool" && part.callId === callId);
+    // History is read after socket registration. It can already contain a
+    // result that the immutable snapshot still considered in progress.
+    if (fromCut && existing && existing.state !== "running") return;
     const type = event.type;
     const name = typeof event.toolName === "string" ? event.toolName
       : typeof event.name === "string" ? event.name : existing?.name ?? "tool";
@@ -4296,6 +4462,10 @@ export class OmpSessionController {
     } else if (type === "agent_end") {
       if (event.isTerminal === false || event.bridgeLost === true) return;
       next = null;
+    } else if (type === "prompt_result") {
+      if (event.agentInvoked === false) return;
+      if (typeof event.id === "string" && (event.id.startsWith("pulse-command:") || event.id.startsWith("pulse-ext:"))) return;
+      next = null;
     } else if (type === "tool_execution_start") {
       const args = isJsonObject(event.args) ? event.args : {};
       const label = [event.intent, args.command, args.path, args.pattern, args.query]
@@ -4334,6 +4504,17 @@ export class OmpSessionController {
     return null;
   }
 
+  /** Whether the newest turn already carries an assistant error row in the transcript. */
+  private latestTurnHasAssistantError(): boolean {
+    const messages = this.store.getState().messages;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message.role === "user") return false;
+      if (message.role === "assistant" && (message.errorMessage || message.stopReason === "error")) return true;
+    }
+    return false;
+  }
+
   private handleEventFrame(
     frame: OmpEventFrame,
     generation: number,
@@ -4351,6 +4532,9 @@ export class OmpSessionController {
       ++this.dialogLifecycleSequence;
       this.store.getState().setExtensionDialogs(state =>
         state.pending.reduce((next, dialog) => closeExtensionDialog(next, dialog.id), state));
+    }
+    if ((event.type === "agent_start" || event.type === "message_start") && this.store.getState().replyOffer) {
+      this.store.setState({ replyOffer: null });
     }
     this.noteLocalActivity(path, event as JsonObject);
     switch (event.type) {
@@ -4380,7 +4564,7 @@ export class OmpSessionController {
         return;
       case "message_start":
         if (message?.role === "custom" || message?.role === "hookMessage") return;
-        if (message?.role === "assistant") this.store.getState().beginResponseLifecycle();
+        if (message?.role === "assistant") this.store.getState().beginResponseLifecycle(message);
         this.setWorking(true);
         if (message?.role === "assistant") this.setStreamingMessage(message);
         return;
@@ -4411,6 +4595,47 @@ export class OmpSessionController {
         this.store.getState().setCompacting(null);
         if (this.activeSession) void this.reconcileReceipts(this.activeSession);
         return;
+      case "prompt_result": {
+        if (event.agentInvoked === false) return;
+        if (typeof event.id === "string" && (event.id.startsWith("pulse-command:") || event.id.startsWith("pulse-ext:"))) return;
+        this.commitStreamingMessage();
+        this.setWorking(false);
+        this.store.getState().setAutoRetry(null);
+        this.store.getState().setCompacting(null);
+        if (this.activeSession) void this.reconcileReceipts(this.activeSession);
+        if (event.status === "error") {
+          const reason = extractEventError(event.error) || "The provider returned an error without details.";
+          const commandId = typeof event.commandId === "string" ? event.commandId : "";
+          const tracked = commandId ? getOutboxSnapshot().some((entry) => entry.commandId === commandId) : false;
+          if (!this.latestTurnHasAssistantError() && !tracked) {
+            this.store.getState().setError(reason);
+          }
+          // Fetch any assistant error entry written to JSONL right before prompt_result;
+          // if none landed and no local receipt owns the failure, restore the error notice
+          // that catchUp's refresh-error reset would otherwise clear.
+          void this.catchUp("poll").then(() => {
+            if (!this.isCurrent(generation, path) || this.store.getState().sessionPath !== path) return;
+            if (!this.latestTurnHasAssistantError() && !tracked) {
+              this.store.getState().setError(reason);
+            }
+          }).catch(() => undefined);
+        }
+        return;
+      }
+      case "prompt_response": {
+        if (event.success !== false) return;
+        if (this.activeSession) void this.reconcileReceipts(this.activeSession);
+        const reason = extractEventError(event.error);
+        if (reason) {
+          const commandId = typeof event.commandId === "string" ? event.commandId : "";
+          const tracked = commandId ? getOutboxSnapshot().some((entry) => entry.commandId === commandId) : false;
+          if (!tracked) {
+            // The chat owns the recovery action. A second, global toast can outlive this session.
+            this.store.getState().setError(reason);
+          }
+        }
+        return;
+      }
       // omp is retrying a failed provider call. The attempt that just failed
       // is marked superseded at once (the session file says so only later),
       // so it joins the one muted retry row, which counts down the backoff.
@@ -4432,7 +4657,7 @@ export class OmpSessionController {
           // Without this the retry row just vanishes and the turn looks finished.
           const reason = typeof event.finalError === "string" && event.finalError.trim() ? event.finalError : "Automatic recovery stopped without a final reply.";
           this.addMarkers([{ key: `recovery:${path}:${Date.now()}`, label: "Automatic recovery stopped", detail: reason, at: Date.now(), tone: "warn", icon: "job" }]);
-          showToast(reason, "error");
+          showToast(humanizeReceiptError(reason), "error");
         }
         return;
       // An accepted local observation fences older passive seeds, even when
@@ -4553,15 +4778,14 @@ export class OmpSessionController {
     generation: number,
     path: string,
   ): void {
-    if (
-      this.responseChain !== frame.id ||
-      !this.store.getState().streamingMessage
-    ) {
+    const live = this.store.getState().streamingMessage;
+    if (this.responseChain !== frame.id || !live) {
       this.cancelStreamFlush();
       void this.reloadHistory();
       return;
     }
     const th = frame.th;
+    this.promptTiming.text(live.responseKey ?? live.id, frame.a);
     this.pendingDeltas.push({
       keep: typeof frame.k === "number" ? frame.k : null,
       text: frame.a,
@@ -4585,6 +4809,7 @@ export class OmpSessionController {
     const boundaries = getAssistantDisplayBoundaries(uiMessage);
     this.streamDisplay = streamDisplaySnapshot(this.streamRawText ?? uiMessage.text, uiMessage.text, boundaries);
     if (!liveId && uiMessage.responseKey) uiMessage.id = `live:${uiMessage.responseKey}`;
+    this.promptTiming.text(uiMessage.responseKey ?? uiMessage.id, uiMessage.text);
     this.responseChain = message.responseId ?? message.id ?? "live";
     this.streamText = uiMessage.text;
     this.pendingDeltas = [];
@@ -4603,7 +4828,7 @@ export class OmpSessionController {
     // replaces/resumes the controller. Do not finalize the successor's stream.
     if (!isCurrent()) return;
     this.cancelStreamFlush();
-    this.store.getState().commitStreamingMessage();
+    this.store.getState().commitStreamingMessage(message);
     // The committed reply lands after the held rows; with a span below the
     // window not held it would sit beyond a hole.
     if (this.store.getState().evictedBottom > 0) this.store.getState().dropStrayBottom();
@@ -4773,6 +4998,7 @@ export class OmpSessionController {
     }
     if (transcript.settledAgents.length > 0) this.store.getState().settleAgents(transcript.settledAgents);
     this.handleToolExecutionStarts(entries);
+    this.adoptReplyOffer(entries);
     this.enforceWindow();
   }
 

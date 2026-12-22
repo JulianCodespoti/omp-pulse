@@ -5,7 +5,7 @@ import { ChevronDownIcon, InfoIcon } from "lucide-react";
 
 import { prefersReducedMotion, useAppearance } from "@/platform/appearance";
 
-import { MessageResponse } from "@/components/ai-elements/message";
+import { MessageResponse, simpleParagraph } from "@/components/ai-elements/message";
 import { cn } from "@/lib/utils";
 import { showErrorToast, showToast } from "@/app/Notices";
 import { SEND_KEPT_NOTICE, UNCERTAIN_SEND_TOAST } from "@/app/send-copy";
@@ -24,13 +24,15 @@ import { deliveryFailed } from "@/runtime/receipt-outcome";
 import { usePromptKeywords } from "@/runtime/prompt-config";
 import type { MagicKeyword } from "@/domain/magic-keywords";
 import { MagicKeywordProvider } from "./MagicKeywordText";
-import { SessionResources } from "./SessionResources";
+import { SessionResources, useResourceSession } from "./SessionResources";
 
 import { BackgroundActivity } from "./BackgroundActivity";
+import { DotActionCard, isDirectorToolPart } from "../director/DotActionCard";
+import { retainMinHeight } from "../chat/retain-min-height";
 import { useRevealedText } from "./use-revealed-text";
 import { ImagePart } from "./ImagePart";
 import { AgentBubble } from "./Bubble";
-import { AGENT_THREAD, PROSE } from "./prose";
+import { AGENT_THREAD, PLAIN_PROSE, PROSE } from "./prose";
 import { editFailedSend, QueuedMessage, removeSend, type UndoableDiscard } from "./QueuedMessage";
 import { Thought } from "./Thought";
 import { SwitchModelButton, TranscriptActionsContext } from "./TurnNotices";
@@ -108,9 +110,15 @@ function ClampedTextPart({
   );
   // Smooth streaming paces what is drawn, never what is stored, copied or compared:
   // the store holds the full text and only this row shows a prefix of it.
-  const smooth = appearance.streaming === "smooth" && !prefersReducedMotion();
+  const smooth = !!isStreaming && appearance.streaming === "smooth" && !prefersReducedMotion();
   const paced = useRevealedText(display, !!isStreaming, smooth);
   const drawn = paced.text;
+
+  // Reserve only prose height. Reserving the whole row left a blank screen
+  // when someone deliberately closed the thought above the first sentence.
+  useLayoutEffect(() => {
+    if (isStreaming && bodyRef.current && typeof ResizeObserver !== "undefined") return retainMinHeight(bodyRef.current);
+  }, [isStreaming]);
 
   // Only a folded user message can be over its eight lines, so unfolding ends
   // measuring. Width and late markdown both change the height: watch the box
@@ -118,7 +126,12 @@ function ClampedTextPart({
   useLayoutEffect(() => {
     const body = bodyRef.current;
     if (!userClamp || expanded || !body) return;
-    const measure = () => setOverflows(body.scrollHeight > body.clientHeight + 1);
+    // Reading the height of an offscreen row defeats content-visibility.
+    // ResizeObserver will measure it when the browser lays it out.
+    const measure = () => {
+      if (body.checkVisibility?.({ contentVisibilityAuto: true }) === false) return;
+      setOverflows(body.scrollHeight > body.clientHeight + 1);
+    };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
@@ -135,6 +148,7 @@ function ClampedTextPart({
     <div
       className={cn("min-w-0 max-w-full", collapseReply && "assistant-code-reader")}
       data-testid="reply-text"
+      data-tail-reply={collapseReply && (finalReply || isStreaming) ? "" : undefined}
     >
       <div
         ref={bodyRef}
@@ -213,7 +227,7 @@ function CustomMessageNote({
   return (
     <div
       data-testid="custom-message-note"
-      className="not-prose my-1 flex min-w-0 max-w-full flex-col rounded-xl bg-surface-1 px-3 py-2 text-meta text-muted-foreground"
+      className="not-prose my-1 flex min-w-0 max-w-full flex-col text-meta text-muted-foreground"
     >
       {multiline ? (
         <>
@@ -222,7 +236,7 @@ function CustomMessageNote({
             aria-expanded={expanded}
             data-testid="custom-message-toggle"
             onClick={() => setExpanded((open) => !open)}
-            className="relative flex min-h-6 min-w-0 items-center gap-2 text-left outline-none after:absolute after:inset-x-0 after:-inset-y-2 after:content-[''] focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex min-h-11 min-w-0 items-center gap-2 rounded-lg text-left outline-none active:bg-surface-1 focus-visible:ring-2 focus-visible:ring-ring"
           >
             <InfoIcon aria-hidden className="size-4 shrink-0 text-tertiary" />
             <span className="min-w-0 flex-1 truncate">{summary}</span>
@@ -251,9 +265,12 @@ function CustomMessageNote({
 }
 
 export function MessageParts(props: Parameters<typeof MessagePartsContent>[0]) {
-  const content = <SessionResources sessionPath={props.sessionPath}>
-    <MessagePartsContent {...props} />
-  </SessionResources>;
+  // One preview owner per transcript, not one per mounted message. An
+  // embedded agent or standalone row still needs its own source session.
+  const parent = useResourceSession();
+  const body = <MessagePartsContent {...props} />;
+  const content = parent && parent === props.sessionPath
+    ? body : <SessionResources sessionPath={props.sessionPath}>{body}</SessionResources>;
   // Only extension messages pay for the plugin lookup; every other message is drawn exactly as before.
   return props.message.customType !== undefined
     ? <CustomMessageCard message={props.message}>{content}</CustomMessageCard>
@@ -351,7 +368,7 @@ function MessagePartsContent({
   // Each unbroken stretch of thoughts and calls is one work group, drawn where it starts; its parts render
   // nothing on their own. Every Tool calls mode groups: the mode picks the body (the rail, or tool rows).
   const railGroups = useMemo(() => {
-    if (hideWork || message.role !== "assistant") return null;
+    if (hideWork || message.role !== "assistant" || (lastThinkingIndex < 0 && toolCount === 0)) return null;
     const groups = new Map<number, UiMessage>();
     /** Where each group's parts stop (exclusive), so the tail group is known even after groups merge. */
     const ends = new Map<number, number>();
@@ -371,6 +388,9 @@ function MessagePartsContent({
       parts.push(part.kind === "tool" && part.startedAt === undefined && message.createdAt && soleCall ? { ...part, startedAt: message.createdAt.getTime() } : part);
     });
     flush(message.parts.length);
+    // A streamed thought has already been read above this sentence. Only
+    // compact historical steps that did not stream in the current visit.
+    if (message.eagerMarkdown || isStreaming) return { groups, ends };
     // A step that thinks, says what it is about to do and then does it would draw a
     // "Thought" chip, a sentence and a "Worked for" chip. The thought joins the work
     // that follows the sentence, so the step is one sentence and one chip.
@@ -384,7 +404,7 @@ function MessagePartsContent({
       ends.delete(starts[i]);
     }
     return { groups, ends };
-  }, [hideWork, message, soleCall]);
+  }, [hideWork, message, isStreaming, soleCall, lastThinkingIndex, toolCount]);
 
   const dropEcho = transcriptActions?.dropOptimisticEcho;
   const handleCancelQueued = useCallback(async (commandId: string, cancel: () => Promise<boolean>) => {
@@ -494,10 +514,18 @@ function MessagePartsContent({
     return notice ? <div className={workWrap}><BackgroundActivity reports={notice.reports} /></div> : null;
   }
 
+  // A saved paragraph has no headings, code, tables or lists. Putting all
+  // of PROSE (~5 kB of selectors) on every such row made style resolution
+  // needlessly expensive on the first frame of a chat.
+  const only = message.parts.length === 1 ? message.parts[0] : null;
+  const paragraph = only?.kind === "text" ? only.text : message.parts.length === 0 ? message.text : null;
+  const prose = !isStreaming && !turnError && !otherError && !queuedPill && message.customType === undefined
+    && paragraph && simpleParagraph(paragraph) ? PLAIN_PROSE : PROSE;
+  const textClass = cn(prose, message.role === "user" && "[word-break:break-word]");
   if (message.parts.length === 0) {
     if (!message.text && !turnError && !otherError && !queuedPill && !attachmentSummary) return null;
     return (
-      <div className={cn(PROSE, message.role === "user" && "[word-break:break-word]")}>
+      <div className={textClass}>
         {message.text ? (
           message.customType !== undefined ? (
             <CustomMessageNote text={message.text} onOpenPath={onOpenPath} keywords={keywords} />
@@ -526,7 +554,7 @@ function MessagePartsContent({
   }
 
   return (
-    <div className={cn(PROSE, message.role === "user" && "[word-break:break-word]")}>
+    <div className={textClass}>
       {message.parts.map((part, idx) => {
         if (railGroups && (part.kind === "thinking" || part.kind === "tool")) {
           const group = railGroups.groups.get(idx);
@@ -540,7 +568,7 @@ function MessagePartsContent({
           const stretchKey =
             firstText >= 0 && idx > firstText
               ? `work:${slotOf(message)}`
-              : `prework:${slotOf(message)}:${idx}`;
+              : idx === 0 && message.eagerMarkdown ? `run:${slotOf(message)}` : `prework:${slotOf(message)}:${idx}`;
           return (
             <div key={`rail-${idx}`} className={workWrap}>
               <WorkFold
@@ -602,6 +630,13 @@ function MessagePartsContent({
             part.startedAt === undefined && message.createdAt && ((live && part.state === "running") || soleCall)
               ? { ...part, startedAt: message.createdAt.getTime() }
               : part;
+          if (isDirectorToolPart(toolPart)) {
+            return (
+              <div key={`tool-${part.callId}-${idx}`} className={workWrap}>
+                <DotActionCard part={toolPart} live={live} />
+              </div>
+            );
+          }
           return (
             <div key={`tool-${part.callId}-${idx}`} className={workWrap}>
               <ToolPart
@@ -644,7 +679,7 @@ function turnErrorTitle(view: TurnErrorView): string {
 }
 
 const NOTICE_BUTTON =
-  "relative rounded-sm font-medium outline-none after:absolute after:-inset-x-2 after:-inset-y-3 after:content-[''] active:opacity-85 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+  "min-h-11 min-w-11 rounded-sm font-medium outline-none active:opacity-85 focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 
 /**
  * A failed turn: the provider's own sentence as the summary, its raw text one
@@ -652,7 +687,7 @@ const NOTICE_BUTTON =
  * Only a failure the user must act on is danger; restarts, refusals and
  * network blips that retry on their own are an info notice.
  */
-function TurnError({ view, raw, onRetry, retryDisabled }: { view: TurnErrorView; raw: string; onRetry?: () => void; retryDisabled?: boolean }) {
+export function TurnError({ view, raw, onRetry, retryDisabled }: { view: TurnErrorView; raw: string; onRetry?: () => void; retryDisabled?: boolean }) {
   const [open, setOpen] = useState(false);
   const transcriptActions = useContext(TranscriptActionsContext);
   const cause = daemonErrorCause(raw);
@@ -671,7 +706,7 @@ function TurnError({ view, raw, onRetry, retryDisabled }: { view: TurnErrorView;
         <span className="disclosure mt-2 block whitespace-pre-wrap break-words font-mono text-code text-muted-foreground [overflow-wrap:anywhere]" data-testid="turn-error-raw">{raw}</span>
       ) : null}
       {recovery || onRetry || expandable || view.switchModel ? (
-        <span className="mt-2 flex flex-wrap items-center gap-4">
+        <span className="flex flex-wrap items-center gap-x-4">
           {recovery ? (
             <button type="button" onClick={recovery.onClick} className={cn(NOTICE_BUTTON, "text-primary-text")}>
               {recovery.label}

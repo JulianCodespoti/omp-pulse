@@ -212,7 +212,7 @@ export function AnswerSheet({ session, open, onOpenChange, onSent, onOpenSession
                 <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-surface-3 text-meta tabular-nums text-muted-foreground">{idx + 1}</span>
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span data-testid="answer-option-label" className="break-words [overflow-wrap:anywhere]">{option}</span>
-                  {idx === recommended ? <span className="text-meta font-medium text-primary-text">Recommended</span> : null}
+                  {idx === recommended ? <span className="text-meta font-medium text-foreground">Recommended</span> : null}
                 </span>
               </button>
             ))}

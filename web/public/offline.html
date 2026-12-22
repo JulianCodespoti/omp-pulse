@@ -170,6 +170,65 @@
       color: var(--muted-foreground);
       font-weight: 400;
     }
+
+    .switch-section {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .switch-heading {
+      font-size: 0.8125rem;
+      font-weight: 500;
+      color: var(--muted-foreground);
+    }
+
+    .switch-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    button.machine {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      padding: 0.65rem 1rem;
+      text-align: left;
+    }
+
+    .machine-meta {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .machine-name {
+      font-weight: 500;
+      color: var(--foreground);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .machine-host {
+      font-size: 0.75rem;
+      color: var(--muted-foreground);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .machine-status {
+      font-size: 0.75rem;
+      color: var(--muted-foreground);
+      flex-shrink: 0;
+    }
+
+    .machine-status[data-status="online"] {
+      color: oklch(0.75 0.14 150);
+    }
   </style>
 </head>
 
@@ -182,6 +241,12 @@
     <div class="actions">
       <button id="primary" class="primary" type="button">Try again</button>
       <button id="secondary" type="button" hidden></button>
+    </div>
+    <div class="switch-section" id="switch-section" hidden>
+      <p class="switch-heading" id="switch-heading">Switch to another computer</p>
+      <div class="switch-list" id="switch-list"></div>
+    </div>
+    <div class="actions">
       <button id="change" class="link" type="button" hidden>Connect a different computer</button>
     </div>
     <p class="host" id="status" aria-live="polite"></p>
@@ -207,6 +272,129 @@
     function go(url) {window.location.replace(url + (window.location.hash || ""));}
     function sizeLabel(bytes) {
       return bytes >= 1e9 ? (bytes / 1e9).toFixed(1) + " GB" : Math.max(1, Math.round(bytes / 1e6)) + " MB";
+    }
+    function hostInfo(url) {
+      try {
+        var u = new URL(url);
+        var host = u.hostname || u.host;
+        var name = host.split(".")[0] || host;
+        return { name: name, host: u.host };
+      } catch (_) {
+        return { name: url, host: url };
+      }
+    }
+    function parseStatuses(raw) {
+      try {
+        var parsed = JSON.parse(raw);
+        return parsed && typeof parsed === "object" ? parsed : {};
+      } catch (_) { return {}; }
+    }
+    function renderSwitchTargets(urls, includePhone) {
+      if (!local || (urls.length === 0 && !includePhone)) return;
+      var section = byId("switch-section");
+      var list = byId("switch-list");
+      var heading = byId("switch-heading");
+      heading.textContent = includePhone ? "Switch machine" : "Switch to another computer";
+      section.hidden = false;
+      var statusNodes = {};
+      var switching = false;
+      var statusLabels = { checking: "Checking\u2026", online: "Online", offline: "Offline" };
+
+      if (includePhone) {
+        var phoneBtn = document.createElement("button");
+        phoneBtn.type = "button";
+        phoneBtn.className = "machine";
+        var pMeta = document.createElement("span");
+        pMeta.className = "machine-meta";
+        var pName = document.createElement("span");
+        pName.className = "machine-name";
+        pName.textContent = "This phone";
+        var pSub = document.createElement("span");
+        pSub.className = "machine-host";
+        pSub.textContent = "omp runs here";
+        pMeta.appendChild(pName);
+        pMeta.appendChild(pSub);
+        phoneBtn.appendChild(pMeta);
+        phoneBtn.addEventListener("click", function () {
+          if (switching) return;
+          switching = true;
+          startOnPhone(phoneBtn, function () { local.setMode("phone"); });
+        });
+        list.appendChild(phoneBtn);
+      }
+
+      urls.forEach(function (url) {
+        var info = hostInfo(url);
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "machine";
+        var meta = document.createElement("span");
+        meta.className = "machine-meta";
+        var nameEl = document.createElement("span");
+        nameEl.className = "machine-name";
+        nameEl.textContent = info.name;
+        var hostEl = document.createElement("span");
+        hostEl.className = "machine-host";
+        hostEl.textContent = info.host;
+        meta.appendChild(nameEl);
+        meta.appendChild(hostEl);
+        var badge = document.createElement("span");
+        badge.className = "machine-status";
+        badge.textContent = "Checking\u2026";
+        btn.appendChild(meta);
+        btn.appendChild(badge);
+        statusNodes[url] = badge;
+        btn.addEventListener("click", function () {
+          if (switching) return;
+          switching = true;
+          btn.disabled = true;
+          statusEl.classList.remove("error");
+          statusEl.textContent = "Switching to " + info.name + "\u2026";
+          var ok = false;
+          var err = "Couldn't switch to that computer.";
+          try {
+            var res = JSON.parse(local.useComputer(url));
+            if (res && res.ok) ok = true;
+            else if (res && res.error) err = res.error;
+          } catch (_) {}
+          if (!ok) {
+            switching = false;
+            btn.disabled = false;
+            statusEl.classList.add("error");
+            statusEl.textContent = err;
+          }
+        });
+        list.appendChild(btn);
+      });
+
+      if (urls.length > 0 && typeof local.computerStatus === "function") {
+        var poll = function () {
+          var map = parseStatuses(local.computerStatus(true));
+          urls.forEach(function (url) {
+            var badge = statusNodes[url];
+            if (!badge) return;
+            var s = map[url];
+            badge.dataset.status = s || "checking";
+            badge.textContent = statusLabels[s] || "Checking\u2026";
+          });
+        };
+        poll();
+        var timer = setInterval(function () {
+          if (document.visibilityState === "visible") poll();
+        }, 1000);
+        var stop = function () {
+          clearInterval(timer);
+          try { local.computerStatus(false); } catch (_) {}
+        };
+        document.addEventListener("visibilitychange", function () {
+          if (document.visibilityState === "hidden") {
+            try { local.computerStatus(false); } catch (_) {}
+          } else {
+            poll();
+          }
+        });
+        window.addEventListener("pagehide", stop);
+      }
     }
 
     var state = local ? localState() : null;
@@ -258,19 +446,26 @@
           else window.location.reload();
         });
       });
-      if (laptopUrl) {
+      if (state && Array.isArray(state.computers) && state.computers.filter(isUrl).length > 1) {
+        renderSwitchTargets(state.computers.filter(isUrl), false);
+      } else if (laptopUrl) {
         secondary.hidden = false;
         secondary.textContent = "Use your computer";
         secondary.addEventListener("click", function () {local.setMode("laptop");});
       }
     } else if (laptopUrl) {
-      // Two choices, not five: try again, or go back to where you were. The
-      // usual cause on a phone is Tailscale being off, so say that plainly;
-      // the shell reloads by itself when the network changes.
+      // Try again, or jump straight to another saved machine so a dead computer
+      // never strands the user. The usual cause on a phone is Tailscale being
+      // off, so say that plainly; the shell reloads by itself when the network
+      // changes.
       setText("title", "Can't reach your computer");
       setText("lead", "Check Tailscale is switched on on this phone. Pulse reconnects by itself once it is.");
       setText("host", laptopUrl);
       primary.addEventListener("click", function () {go(laptopUrl);});
+      var otherComputers = (state && Array.isArray(state.computers) ? state.computers : []).filter(function (u) {
+        return isUrl(u) && u !== laptopUrl;
+      });
+      renderSwitchTargets(otherComputers, !!(canRunHere && state && state.installed));
       if (state && local) {
         var back = byId("back");
         back.hidden = false;

@@ -292,3 +292,34 @@ test('failed durable preparation retains notes and the existing prepared inbox',
   assert.equal(f.api.panel.workspace,'changes');
   assert.match(f.w.document.body.textContent,/Synthetic prepared inbox quota failure/);
 });
+
+test('Changes opens the same project file, previews only on request and keeps the diff expanded', async t => {
+  const path = 'nested/Report 1.html';
+  const f = await fixture(t, { files: [{ ...file, path }], storage: [['omp-remote-token', 'synthetic']] });
+  const reads = [], previews = [];
+  const fetch = f.w.fetch;
+  f.w.fetch = async (url, init) => {
+    const route = new URL(String(url), 'https://synthetic.invalid');
+    if (route.pathname === '/api/file') {
+      reads.push(Object.fromEntries(route.searchParams));
+      return { ok: true, status: 200, json: async () => ({ ok: true, content: '<h1>Saved</h1>' }) };
+    }
+    if (route.pathname === '/api/preview/file') {
+      previews.push(JSON.parse(init.body));
+      return { ok: true, status: 200, json: async () => ({ ok: true, url: 'about:blank', name: 'Report 1.html' }) };
+    }
+    return fetch(url, init);
+  };
+  await f.expand(path); await f.click('Open file');
+  assert.deepEqual(reads, [{ session: '/a', path }]);
+  assert.equal(previews.length, 0);
+  await f.click('Preview page');
+  assert.deepEqual(previews, [{ session: '/a', path }]);
+  assert.ok(f.all('[data-testid="preview-iframe"]')[0]);
+  assert.ok(!f.all('[data-testid="preview-iframe"]')[0].getAttribute('sandbox').includes('allow-same-origin'));
+  assert.equal(f.all('[data-testid="changes-file"] button[aria-expanded="true"]').length, 1);
+  await f.render({ sessionPath: '/other' });
+  assert.equal(f.all('[data-testid="preview-iframe"]').length, 0);
+  assert.equal(previews.length, 1);
+  assert.equal(reads.length, 1);
+});

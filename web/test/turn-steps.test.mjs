@@ -159,3 +159,21 @@ test("a Freehand meter line is not shown as command output", () => {
   ]);
   assert.equal(tr.messages[0].parts.find((p) => p.kind === "tool").output, "a.txt\n");
 });
+
+// Freehand attaches a picture the agent asked to see after a note for the model; the note is the
+// picture's caption on the phone, not command output.
+test("an image note becomes the picture's caption and leaves the output", () => {
+  const tr = dom.window.fixture.entriesToTranscript([
+    { type: "message", id: "e1", timestamp: "2026-11-30T04:00:00.000Z", message: { role: "assistant", content: [{ type: "toolCall", id: "tc1", name: "bash", arguments: { command: "grim /tmp/a.png" } }] } },
+    { type: "message", id: "e2", timestamp: "2026-11-30T04:00:01.000Z", message: { role: "toolResult", toolCallId: "tc1", toolName: "bash", content: [
+      { type: "text", text: "ok\n" },
+      { type: "text", text: "[image /tmp/a.png: attached for this turn only; write down now what you will need from it later]" },
+      { type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" },
+      { type: "text", text: "[looked at: lab screenshot]" },
+      { type: "image", data: "iVBORw0KGgp=", mimeType: "image/png" },
+    ] } },
+  ]);
+  const tool = tr.messages[0].parts.find((p) => p.kind === "tool");
+  assert.equal(tool.output, "ok\n");
+  assert.deepEqual(tool.images.map((i) => i.caption), ["a.png", "lab screenshot"]);
+});

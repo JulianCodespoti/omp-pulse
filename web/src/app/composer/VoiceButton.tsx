@@ -7,19 +7,15 @@ import { BottomSheet } from "../ui/Sheet";
 import { Button } from "@/components/ui/button";
 import type { UseDictationReturn } from "./use-dictation";
 
-/**
- * The toolbar mic. A tap starts dictation; the recording bar then takes over
- * the toolbar (DictationBar) with Cancel, Insert and Insert and send, so the
- * button never has to double as a stop control or a hold-to-send gesture.
- */
-export function VoiceButton({ dictation }: { dictation: UseDictationReturn }) {
+/** Start dictation. The recording controls replace the entire send row. */
+export function VoiceButton({ dictation, disabled = false }: { dictation: UseDictationReturn; disabled?: boolean }) {
   const { status, reason, lastError, error } = dictation;
   const [helpOpen, setHelpOpen] = useState(false);
   if (status === "unsupported") {
     const label = reason ?? "Voice input unavailable";
     return (
       <>
-        <Button variant="ghost" size="icon" onClick={() => setHelpOpen(true)} aria-label="Voice input help" title={label} data-testid="voice-button" className="text-muted-foreground">
+        <Button variant="ghost" size="icon" onClick={() => setHelpOpen(true)} aria-label="Voice input help" title={label} data-testid="voice-button" className="size-[40px] text-muted-foreground after:-inset-[2px]">
           <MicOffIcon aria-hidden />
         </Button>
         <BottomSheet open={helpOpen} onOpenChange={setHelpOpen} title="Voice input unavailable">
@@ -36,12 +32,13 @@ export function VoiceButton({ dictation }: { dictation: UseDictationReturn }) {
     <Button
       variant="ghost"
       size="icon"
+      type="button"
       aria-label="Dictate"
       title={status === "denied" ? (lastError ?? error ?? "Microphone blocked") : undefined}
       data-testid="voice-button"
-      disabled={status === "requesting"}
+      disabled={disabled || status === "requesting"}
       onClick={() => void dictation.start()}
-      className="text-foreground"
+      className="size-[40px] text-foreground after:-inset-[2px]"
     >
       <MicIcon aria-hidden strokeWidth={1.75} />
     </Button>

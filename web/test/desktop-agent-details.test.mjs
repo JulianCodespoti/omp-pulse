@@ -187,6 +187,28 @@ for (const rpc of ['owned', 'empty']) test(`${rpc}: desktop roster is flat, qual
   assert.equal(f.calls.length, 0); assert.equal(f.requests.length, 0);
 });
 
+test('roster groups by actual parent, retains orphans and cycles, and searches by parent name', async t => {
+  const f = await fixture(t, {
+    rows: [
+      agent({ id: 'child', parentId: 'p', displayName: 'Tests' }),
+      agent({ id: 'orphan', parentId: 'gone' }),
+      agent({ id: 'p', displayName: 'Checkout', status: 'idle' }),
+      agent({ id: 'a', parentId: 'b' }), agent({ id: 'b', parentId: 'a' }),
+    ]
+  });
+  const ids = () => f.rowButtons().map(b => b.dataset.desktopAgent);
+  await f.act(async () => [...f.roster().querySelectorAll('button')].find(b => b.textContent === 'By parent').click());
+  assert.deepEqual(ids(), ['orphan', 'p', 'child', 'a', 'b']);
+  const input = f.w.document.querySelector('[data-testid=agent-search]');
+  await f.act(async () => {
+    Object.getOwnPropertyDescriptor(f.w.HTMLInputElement.prototype, 'value').set.call(input, 'checkOUT');
+    input.dispatchEvent(new f.w.Event('input', { bubbles: true }));
+  });
+  assert.deepEqual(ids(), ['p', 'child']);
+  await f.click('child');
+  assert.equal(f.requests.length, 1);
+});
+
 test('parked workers stay neutral in the roster and conversation header, then resume working normally', async t => {
   const f = await fixture(t, { rows: [agent({ status: 'parked' })] });
   const assertParked = () => {
@@ -1085,6 +1107,9 @@ test('normal chat keeps live and completed File, Bash, Search and Generic labels
   let mounted;
   await f.act(async () => { mounted = f.mountNormal(message('running'), { toolsLive: true, sessionPath: '/synthetic/normal' }); });
   t.after(async () => { try { await f.act(async () => mounted.unmount()); assert.deepEqual(dom.blocked, []); } finally { dom.close(); } });
+  const heading = w.document.querySelector('[data-testid="turn-work-title"]');
+  assert.equal(heading?.getAttribute('aria-expanded'), 'false');
+  await f.act(async () => heading.click());
   await pastPreviewDelay(f.act);
   const more = w.document.querySelector('[data-testid="work-more"]');
   if (more) await f.act(async () => more.click());

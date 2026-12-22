@@ -32,6 +32,8 @@ const chatCode = await bundleDomFixture(`
   import {createRoot} from ${JSON.stringify(require.resolve("react-dom/client"))};
   import {ChatScreen} from ${JSON.stringify(resolve(root, "web/src/app/ChatScreen.tsx"))};
   import {resetStretchStates} from ${JSON.stringify(resolve(root, "web/src/app/parts/work-fold.ts"))};
+  import {withResponseItem} from ${JSON.stringify(resolve(root, "web/src/domain/response-item-provenance.ts"))};
+  import {entryToUiMessage} from ${JSON.stringify(resolve(root, "web/src/domain/messages.ts"))};
   import {createOmpStore} from ${JSON.stringify(resolve(root, "web/src/runtime/omp-store.ts"))};
   import {DaemonApi} from ${JSON.stringify(resolve(root, "web/src/runtime/rpc-client.ts"))};
   DaemonApi.prototype.rpc = async () => ({});
@@ -42,7 +44,7 @@ const chatCode = await bundleDomFixture(`
 const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};
   const controller = {noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},getReceiptScope:()=>"", getStore:()=>store, loadCommands:async()=>[],
     setAtBottom(){},setViewportMetrics(){}, loadSessions:async()=>{}, startSessionsPolling(){}, stopSessionsPolling(){}, prewarm(){}};
-  window.fixture = {act, store, resetStretchStates, mount(){const r=createRoot(document.getElementById('root'));r.render(h(ChatScreen,{controller,onBack(){}}));return r;}};
+  window.fixture = {act, store, withResponseItem, entryToUiMessage, resetStretchStates, mount(){const r=createRoot(document.getElementById('root'));r.render(h(ChatScreen,{controller,onBack(){}}));return r;}};
 `, [{name:"test-import-meta",options(options){return {...options,transform:{...options.transform,define:{...options.transform?.define,"import.meta":"{}"}}}}}]);
 
 let nextCall = 0;
@@ -276,4 +278,118 @@ test("a settling turn's footer joins the finished reply without remounting it", 
   await f.change(s => s.setAgentWorking(false));
   assert.ok(f.w.document.querySelector('[data-testid="turn-footer"][data-state="done"]'), "the settled footer appears");
   assert.equal(row(), before, "the same DOM node: no remount, no reparse, no one-frame height jump");
+});
+
+const narrated = (text, parts = []) => ({
+  ...assistant('live:r', [{kind:'text', text}, ...parts]), text, responseKey:'response:r',
+});
+const savedReply = live => ({...live, id:'canonical', sourceEntryId:'canonical'});
+for (const first of ['stream', 'file']) test(`one prose node through ${first}-first commit and history`, async t => {
+  const f = await mountChat(t);
+  const live = narrated('Amber checks are green.');
+  const one = () => {
+    const nodes = f.w.document.querySelectorAll('[data-testid="reply-text"]');
+    const rows = [...nodes].filter(n=>n.textContent.includes('Amber'));
+    assert.equal(rows.length, 1);
+    return rows[0];
+  };
+  await f.change(s=>{s.setHistory([user]); s.setAgentWorking(true); s.setStreamingMessage(live);});
+  const node = one();
+  if (first === 'file') {
+    await f.change(s=>s.mergeMessages([savedReply(narrated('Amber checks'))]));
+    assert.equal(one().textContent,live.text);
+    assert.equal(one() === node,true,'file echo must not move the live row');
+  }
+  await f.change(s=>s.commitStreamingMessage());
+  assert.equal(one().textContent,live.text);
+  assert.equal(one() === node,true,'committing a response cannot remount its text');
+  await f.change(s=>s.mergeMessages([savedReply(live)]));
+  await f.change(s=>s.setAgentWorking(false));
+  assert.equal(one() === node,true,'the durable id must take over in place');
+});
+
+test('a call with live progress and a saved echo has one header and keeps its progress',async t=>{
+  const f=await mountChat(t);
+  const call=tool('read','running');
+  await f.change(s=>{s.setHistory([user]);s.setAgentWorking(true);s.setStreamingMessage(narrated('Checking',[{...call,output:'almost done'}]));});
+  await f.change(s=>s.mergeMessages([savedReply(narrated('Checking',[call]))]));
+  const titles=()=>f.w.document.querySelectorAll('[data-testid="turn-work-title"]');
+  assert.equal(titles().length,1);
+  await f.change(s=>s.commitStreamingMessage());
+  assert.ok(f.store.getState().messages.at(-1).parts.some(p=>p.output==='almost done'));
+});
+
+for (const closed of [true,false]) test(`a thought that streamed before prose keeps its place (closed=${closed})`,async t=>{
+  const f=await mountChat(t);
+  const lead=thought(LIVE);
+  const row=parts=>({...assistant('live:thought',parts),text:parts.find(p=>p.kind==='text')?.text??'',responseKey:'response:thought'});
+  await f.change(s=>{s.setHistory([user]);s.setAgentWorking(true);s.setStreamingMessage(row([lead]));});
+  const title=()=>f.w.document.querySelector('[data-testid="turn-work-title"]');
+  if(closed)await f.change(()=>title().click());
+  const say={kind:'text',text:'Reading report.'};
+  const check=()=>{
+    assert.equal(f.count(LIVE),closed?0:1);
+    const text=[...f.w.document.querySelectorAll('[data-testid="reply-text"]')].find(n=>n.textContent.includes(say.text));
+    assert.ok(title().compareDocumentPosition(text)&4,'the thought belongs above its sentence');
+  };
+  await f.change(s=>s.setStreamingMessage(row([lead,say])));check();
+  await f.change(s=>s.setStreamingMessage(row([lead,say,tool('bash','running')])));check();
+  await f.change(s=>s.commitStreamingMessage());check();
+  await f.change(s=>s.setAgentWorking(false));check();
+});
+
+test('a thought keeps the same fold element when the first sentence arrives',async t=>{
+  const f=await mountChat(t);
+  const before=assistant('live:pinned',[thought(LIVE)]);
+  const after={...before,text:'I will read it.',parts:[...before.parts,{kind:'text',text:'I will read it.'}]};
+  const fold=()=>f.w.document.querySelector('[data-testid="turn-work"]');
+  await f.change(s=>{s.setHistory([user]);s.setAgentWorking(true);s.setStreamingMessage(before)});
+  const first=fold();assert.ok(first);
+  await f.change(s=>s.setStreamingMessage(after));
+  assert.equal(fold()===first,true);
+});
+
+for (const idleFirst of [true,false]) test(`late provider ID gets a single slot through the file race (idle first: ${idleFirst})`,async t=>{
+  const f=await mountChat(t);
+  const raw={role:'assistant',api:'anthropic-messages',provider:'fixture',model:'sample',timestamp:2222,content:[{type:'text',text:'Amber'}]};
+  const final={...raw,responseId:'known'};
+  const row=(message,id)=>f.w.fixture.entryToUiMessage({type:'message',id,message},0);
+  const live=message=>{const r=row(message,undefined);r.id=`live:${r.responseKey}`;return f.w.fixture.withResponseItem(r,message,false)};
+  await f.change(s=>{s.setHistory([user]);s.beginResponseLifecycle(raw);s.setStreamingMessage(live(raw))});
+  const visible=()=>[...f.w.document.querySelectorAll('[data-testid="reply-text"]')].filter(n=>n.textContent.includes('Amber'));
+  const first=visible()[0];assert.ok(first);
+  if(idleFirst)await f.change(s=>s.commitStreamingMessage());
+  await f.change(s=>s.mergeMessages([row(final,'saved')]));
+  assert.ok(f.store.getState().messages.some(m=>m.id==='saved'),'file must enter history immediately');
+  assert.equal(visible().length,1,'do not paint two copies while the final is in flight');
+  await f.change(s=>{s.setStreamingMessage(live(final));s.commitStreamingMessage(final)});
+  assert.equal(visible().length,1);
+  assert.equal(visible()[0]===first,true);
+  await f.change(s=>s.mergeMessages([row({...final,responseId:'different'},'different')]));
+  assert.equal(visible().length,2,'a second durable response with identical prose stays visible');
+});
+
+test('an unanswered handoff never conceals a distinct file row indefinitely',async t=>{
+  const f=await mountChat(t);
+  const raw={role:'assistant',api:'anthropic-messages',provider:'fixture',model:'sample',timestamp:2222,content:[{type:'text',text:'Amber'}]};
+  const row=(message,id)=>f.w.fixture.entryToUiMessage({type:'message',id,message},0);
+  const r=row(raw);r.id=`live:${r.responseKey}`;const live=f.w.fixture.withResponseItem(r,raw,false);
+  await f.change(s=>{s.setHistory([user]);s.beginResponseLifecycle(raw);s.setStreamingMessage(live);s.commitStreamingMessage();});
+  await f.change(s=>s.mergeMessages([row({...raw,responseId:'later'},'saved')]));
+  await f.change(async()=>new Promise(resolve=>setTimeout(resolve,1050)));
+  const visible=[...f.w.document.querySelectorAll('[data-testid="reply-text"]')].filter(n=>n.textContent.includes('Amber'));
+  assert.equal(visible.length,2);
+});
+
+test('an inline running command stays behind its header when the result arrives',async t=>{
+  const f=await mountChat(t);
+  const call=tool('read','running');
+  const head=()=>f.w.document.querySelector('[data-testid="turn-work-title"]');
+  await f.change(s=>{s.setHistory([user]);s.setAgentWorking(true);s.setStreamingMessage(narrated('Checking.',[call]))});
+  assert.equal(head().getAttribute('aria-expanded'),'false');
+  await f.change(s=>s.setStreamingMessage(narrated('Checking.',[{...call,state:'ok',output:'done'}])));
+  assert.equal(head().getAttribute('aria-expanded'),'false');
+  await f.change(()=>head().click());
+  await f.change(s=>{s.commitStreamingMessage();s.setAgentWorking(false)});
+  assert.equal(head().getAttribute('aria-expanded'),'true','the reader can keep inspecting the result');
 });

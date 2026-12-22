@@ -110,6 +110,16 @@ try {
   const before = await page.evaluate((sel) => document.querySelector(sel).value.length, ta);
   check("the composer accepted the seed text", before === START.length, `${before} of ${START.length}`);
 
+  // Measure from the event timestamp (including time queued behind JS) to
+  // the next rendering opportunity, not the round trip through Puppeteer.
+  await page.evaluate(sel => {
+    window.keyFrames = [];
+    document.querySelector(sel).addEventListener("keydown", event => {
+      if (event.key !== "Backspace") return;
+      const at = event.timeStamp;
+      requestAnimationFrame(() => window.keyFrames.push(performance.now() - at));
+    }, true);
+  }, ta);
   // ~30/s, which is Android's key-repeat rate.
   const N = 45;
   const t0 = Date.now();
@@ -123,6 +133,11 @@ try {
     deleted === N,
     `deleted ${deleted} of ${N} in ${elapsed}ms (dropped ${N - deleted})`,
   );
+  const timings = await page.evaluate(() => window.keyFrames);
+  timings.sort((a, b) => a - b);
+  const p95 = timings[Math.ceil(timings.length * 0.95) - 1];
+  check("key to next frame stays under 50ms at p95", timings.length === N && p95 < 50,
+    `${timings.length}/${N} samples, ${p95?.toFixed(1)}ms`);
 
   // The visible box and React's state must agree afterwards. A drift here is
   // how the old loop presented: the DOM stopped moving while state ran ahead.

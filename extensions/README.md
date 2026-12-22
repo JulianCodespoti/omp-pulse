@@ -17,6 +17,10 @@ labels and user shell commands as RPC `prompt` slash commands (`/pulse-plan`,
   `<state_dir>/child-extension/` (atomically, versioned per build) and passes it
   with `-e` to each child it spawns.
 - Never installed into the user's own omp.
+- After a normal turn, `composer.predictions` allows one metered side request
+  through the active session. This replaces the interactive composer's
+  prediction step in `rpc-ui`. Desktop sessions still make their own requests.
+  Both record the offer in `model_usage`, so reconnecting only reads it.
 - `/pulse-command-templates` exposes loaded project template metadata without
   copying template bodies. `/pulse-bash` uses the configured user shell for both
   context-including and context-excluding execution, with piped output.

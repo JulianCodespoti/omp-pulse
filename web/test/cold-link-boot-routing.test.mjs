@@ -214,6 +214,10 @@ async function runColdBoot(strict, options={}) {
 
   const controls={w,f,sockets,events,requests,unexpected,historyPushes,tokenAttempts,nativeCalls,deferredFetches,timers,intervals,memory,act,
     async settle(){for(let i=0;i<4;i++)await act()},
+    async frame(){
+      const batch=[...frames.entries()];
+      await act(()=>{for(const [id,callback] of batch)if(frames.delete(id))callback(w.performance.now())});
+    },
     controller(){return f.controllers.find(c=>!c.disposed)??f.controllers[0]},
     hash(path){w.history.replaceState(null,'','#s='+encodeURIComponent(path));w.dispatchEvent(new w.HashChangeEvent('hashchange'))},
     notify(path){for(const fn of swHandlers)fn({data:{type:'omp-open',sessionPath:path,kind:'message'}})},
@@ -370,6 +374,10 @@ test('the session drawer is the sole list over home: search focuses inline, pick
     await c.act(()=>c.w.document.querySelector('[data-testid="switcher-search-toggle"]').click());await c.settle();
     assert.ok(c.w.document.querySelector('[data-testid="session-search"]'),'inline search opens');
     await c.act(()=>c.w.document.querySelector('[data-testid="session-row"]').click());await c.settle();
+    // A tap closes the drawer first. Base UI samples getAnimations on the
+    // next frame before opening the chat, even with reduced motion.
+    assert.equal(c.counts().opens.length,0);
+    await c.frame();await c.settle();
     return {chat:Boolean(c.w.document.querySelector('[data-screen="chat"]'))};
   }});safety(result);
   assert.deepEqual(result.scenario,{chat:true});assert.equal(result.currentSession,OTHER);

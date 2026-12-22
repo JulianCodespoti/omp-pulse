@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type JSX } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
 
 import { useTranscriptViewport } from "@/components/ai-elements/transcript-viewport";
 import { isMarkdownLoaded, markdownReady } from "@/components/markdown";
@@ -6,7 +6,7 @@ import { isMarkdownLoaded, markdownReady } from "@/components/markdown";
 /** The longest a chat stays hidden behind its opening: a slow open shows what it has. */
 export const REVEAL_MAX_MS = 800;
 /**
- * Warm/hot opens settle in 2 rAFs (~32 ms) and never show a skeleton. Any open
+ * Settled paragraphs can show at commit; rich text needs two stable frames. Any open
  * still assembling past ~120 ms (cold Tailscale open or tool-heavy multi-page
  * fill) immediately shows the full-height 4-turn skeleton until geometry settles.
  */
@@ -20,18 +20,25 @@ const PINNED_PX = 16;
  * assembled (plain text swapped for rich markdown, composer/chip resizes, rows
  * arriving, or the view travelling to the end).
  *
- * Revealed when the rows have arrived, the markdown layer is loaded, the view
- * is at the end AND `scrollHeight`/`clientHeight` match across two consecutive
+ * A settled plain-text screen can be pinned at commit (no late renderer).
+ * Otherwise wait until the rows have arrived, the markdown layer is loaded,
+ * the view is at the end and `scrollHeight`/`clientHeight` match across two consecutive
  * frames, or after REVEAL_MAX_MS whatever is missing.
  */
 export function OpenReveal({
   rowsReady,
+  restoring = false,
+  plainRows = 0,
   hasEarlier = false,
   revealed,
   onReveal,
 }: {
   /** The history read has answered: rows exist, or the chat is known to be empty. */
   rowsReady: boolean;
+  /** ReadingPosition owns the timeout until the requested entry lands. */
+  restoring?: boolean;
+  /** Number of single text rows on a settled visit. Zero for mixed content. */
+  plainRows?: number;
   /** Older pages exist on disk (`historyCursor !== null || evictedTop !== null`). */
   hasEarlier?: boolean;
   revealed: boolean;
@@ -42,25 +49,43 @@ export function OpenReveal({
   const [skeleton, setSkeleton] = useState(false);
   const skeletonShownRef = useRef(false);
 
+  useLayoutEffect(() => {
+    // Only the paragraph fast path has no asynchronous content to settle.
+    // Validate the actual DOM: a text part could contain Markdown, a diagram
+    // or an image, and a folded turn may have no visible body at all.
+    if (revealed || !plainRows || !rowsReady || restoring || skeletonShownRef.current || !viewport.isFollowing()) return;
+    const el = viewport.scrollRef.current;
+    if (!el || !el.clientHeight || el.scrollHeight <= el.clientHeight + 4) return;
+    if (el.querySelectorAll("[data-static-paragraph]").length !== plainRows) return;
+    void viewport.follow("instant");
+    if (viewport.distanceFromBottom() <= PINNED_PX) onReveal({ fade: false });
+  }, [revealed, plainRows, rowsReady, restoring, viewport, onReveal]);
+
   useEffect(() => {
     if (revealed) return;
     skeletonShownRef.current = false;
     let live = true;
     if (!markdown) void markdownReady().then(() => { if (live) setMarkdown(true); });
-    const cap = window.setTimeout(() => onReveal({ fade: skeletonShownRef.current }), REVEAL_MAX_MS);
     const skeletonTimer = window.setTimeout(() => {
       skeletonShownRef.current = true;
       setSkeleton(true);
     }, SKELETON_AFTER_MS);
     return () => {
       live = false;
-      window.clearTimeout(cap);
       window.clearTimeout(skeletonTimer);
     };
   }, [revealed, onReveal]);
 
   useEffect(() => {
-    if (revealed || !rowsReady || !markdown) return;
+    // The ordinary 800ms cap must not show the tail for a frame (or several
+    // seconds) before a long history read lands at the requested entry.
+    if (revealed || restoring) return;
+    const cap = window.setTimeout(() => onReveal({ fade: skeletonShownRef.current }), REVEAL_MAX_MS);
+    return () => window.clearTimeout(cap);
+  }, [revealed, restoring, onReveal]);
+
+  useEffect(() => {
+    if (revealed || restoring || !rowsReady || !markdown) return;
     let lastGeometry = "";
     let stableFrames = 0;
     let frame = requestAnimationFrame(function check() {
@@ -85,7 +110,7 @@ export function OpenReveal({
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [revealed, rowsReady, hasEarlier, markdown, viewport, onReveal]);
+  }, [revealed, restoring, rowsReady, hasEarlier, markdown, viewport, onReveal]);
 
   if (revealed || !skeleton) return null;
   return (

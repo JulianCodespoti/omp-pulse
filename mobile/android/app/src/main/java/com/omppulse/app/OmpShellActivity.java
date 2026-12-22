@@ -11,8 +11,10 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.webkit.GeolocationPermissions;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -24,12 +26,16 @@ import androidx.activity.BackEventCompat;
 import androidx.activity.OnBackPressedCallback;
 import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.lifecycle.Lifecycle;
 import androidx.webkit.ScriptHandler;
 
 import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.BridgeWebChromeClient;
 import com.omppulse.app.bridge.LocalModeBridge;
 import com.omppulse.app.runtime.LocalRuntime;
 import com.omppulse.app.runtime.RuntimeStatus;
@@ -200,6 +206,22 @@ public class OmpShellActivity extends BridgeActivity {
                 // MainActivity, so the bubble (which shares this shell)
                 // renders the same.
                 s.setTextZoom(100);
+                // Capacitor normally honours an existing Android location grant
+                // for any requesting origin. Restrict it to this Pulse document,
+                // including the return from a system permission dialog.
+                wv.setWebChromeClient(new BridgeWebChromeClient(getBridge()) {
+                    @Override
+                    public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
+                        long navigation = navigationGeneration;
+                        if (!allowsLocation(wv, origin)) {
+                            callback.invoke(origin, false, false);
+                            return;
+                        }
+                        super.onGeolocationPermissionsShowPrompt(origin, (request, allowed, retain) ->
+                                callback.invoke(origin, allowed && navigation == navigationGeneration
+                                        && allowsLocation(wv, origin), false));
+                    }
+                });
                 injectFallbackClient(wv);
                 wv.stopLoading();
                 // Include the cold intent in the first document URL. A hash
@@ -218,6 +240,18 @@ public class OmpShellActivity extends BridgeActivity {
         NotifyService.startIfPaired(this);
         try {
             WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+            // With edge-to-edge on Android 15, adjustResize alone can leave
+            // both WebView viewports at full height under the IME. Resize the
+            // parent once, using the larger of overlapping insets (not their
+            // sum). Consuming them keeps newer WebViews from applying them too.
+            View content = findViewById(android.R.id.content);
+            ViewCompat.setOnApplyWindowInsetsListener(content, (view, insets) -> {
+                Insets safe = insets.getInsets(WindowInsetsCompat.Type.systemBars()
+                        | WindowInsetsCompat.Type.displayCutout() | WindowInsetsCompat.Type.ime());
+                view.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return WindowInsetsCompat.CONSUMED;
+            });
+            ViewCompat.requestApplyInsets(content);
             getWindow().setStatusBarColor(Color.TRANSPARENT);
             getWindow().setNavigationBarColor(Color.TRANSPARENT);
             WindowInsetsControllerCompat insetsController =
@@ -245,8 +279,9 @@ public class OmpShellActivity extends BridgeActivity {
         moveTaskToBack(true);
     }
 
-    /** Match the underlying WebView clear color to the active theme background. */
+    /** The transparent system bars now show the padded parent, not the WebView. */
     void setShellBackgroundColor(int color) {
+        findViewById(android.R.id.content).setBackgroundColor(color);
         WebView wv = webView();
         if (wv != null) wv.setBackgroundColor(color);
     }
@@ -760,6 +795,17 @@ public class OmpShellActivity extends BridgeActivity {
                 if (original != null) {
                     try { original.onReceivedHttpError(view, request, errorResponse); } catch (Throwable ignore) {}
                 }
+                if (!ownsView(view) || request == null || !request.isForMainFrame() || errorResponse == null) return;
+                // A Tailscale Serve or reverse-proxy 502/503/504 (when the host
+                // is up but omp-pulse stopped) fires onReceivedHttpError, never
+                // onReceivedError. Fall back to offline.html so the user is not
+                // stranded on a bare error page and can switch to another machine.
+                int status = errorResponse.getStatusCode();
+                if (status >= 500 || status == 404) {
+                    String url = request.getUrl() == null ? "" : request.getUrl().toString();
+                    handleLoadFailure(view, url,
+                            "configured app load returned HTTP " + status + ", falling back to bundled assets: ", status);
+                }
             }
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -1008,6 +1054,13 @@ public class OmpShellActivity extends BridgeActivity {
     private static boolean isHttp(android.net.Uri u) {
         String s = u.getScheme();
         return "http".equalsIgnoreCase(s) || "https".equalsIgnoreCase(s);
+    }
+
+    private boolean allowsLocation(WebView view, String origin) {
+        if (origin == null || !ownsStartedView(view) || view.getUrl() == null) return false;
+        Uri configured = Uri.parse(NativeConfig.appUrl(this));
+        return isHttp(configured) && sameOrigin(Uri.parse(origin), configured)
+                && sameOrigin(Uri.parse(view.getUrl()), configured);
     }
 
     private static boolean sameOrigin(android.net.Uri a, android.net.Uri b) {

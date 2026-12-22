@@ -238,6 +238,7 @@ for (const [shape, args] of [['flat', stagedTasks[0]], ['batch', { context: 'Pre
 
 test('task work step rows use the stable flat agent handle', async t => {
   const f = await fixture(t, [toolCall('task', stagedTasks[0])], 'rail');
+  await f.f.act(async () => f.w.document.querySelector('[data-testid="turn-work-title"]').click());
   assert.match(f.w.document.querySelector('[data-testid="tool-row"]').textContent, /NorthStar/);
 });
 

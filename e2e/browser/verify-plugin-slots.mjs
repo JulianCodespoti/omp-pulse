@@ -2,7 +2,7 @@
 // Plugin slots, options and tap actions, end to end through the product path.
 //
 // One scratch plugin, `probe`, declares every slice 2 slot (session.row,
-// session.menu, composer.actions, transcript.tool, transcript.message, page),
+// session.menu, composer.status, composer.actions, transcript.tool, transcript.message, page),
 // one permission (session.compose only), a tool claim, a message claim, two
 // options and one host action (`printf %s {arg}`). Each check drives the real
 // app against the real daemon and reads what a person would see.
@@ -153,7 +153,7 @@ writeFileSync(
     'version = "0.0.1"',
     'description = "Exercises every slot for the browser suite"',
     'client = "client.js"',
-    'slots = ["session.row", "session.menu", "composer.actions", "transcript.tool", "transcript.message", "page", "workspace"]',
+    'slots = ["session.row", "session.menu", "composer.status", "composer.actions", "transcript.tool", "transcript.message", "page", "workspace"]',
     'permissions = ["session.compose"]',
     'tools = ["probe_tool"]',
     'messages = ["probe:card"]',
@@ -203,6 +203,9 @@ pulse.slot("session.menu", () =>
     { actions: { click: "menu" } },
   ));
 
+pulse.slot("composer.status", () =>
+  pulse.ui.chip("Probe ready", { actions: { click: "inspect" } }));
+
 pulse.slot("composer.actions", () =>
   pulse.ui.list(
     [
@@ -243,6 +246,8 @@ pulse.on("action", async (event) => {
   if (event.slot === "session.menu") {
     const r = await pulse.host.run("echo", event.item);
     pulse.toast("probe-echo: " + (r.ok ? r.text : "refused " + r.error));
+  } else if (event.slot === "composer.status") {
+    pulse.toast("probe-status-tap");
   } else if (event.slot === "composer.actions") {
     if (event.item === "insert") {
       await pulse.composer.insert("hello from probe");
@@ -434,6 +439,9 @@ try {
 
   // 2. Options: saved from Settings, reported by the daemon, picked up live.
   try {
+    // Enabling the plugin folds the review. Options live behind Details
+    // from then on, including after returning from the plugin page.
+    await tap(`${ROW("enabled")} [data-testid='plugin-details-toggle'][aria-expanded='false']`);
     const input = `${ROW()} [data-testid='plugin-option'][data-option='label_prefix'] input`;
     await page.waitForSelector(input, { timeout: WAIT });
     await page.focus(input);
@@ -618,6 +626,18 @@ try {
       { timeout: WAIT },
     );
     check("composer.insert puts the text in the composer's field", (await composerValue())?.includes("hello from probe") === true, JSON.stringify(await composerValue()));
+
+    // A status uses no space beside the input. The live plugin still owns
+    // the tap in Extensions, and inspecting it must not change the draft.
+    const status = "[data-testid='plugin-slot-composer.status'] [data-plugin='probe'] [data-testid='plugin-chip']";
+    check("no standing plugin status beside the draft", !(await page.$(status)));
+    const draft = await composerValue();
+    await tap("[data-testid='composer-plus-btn']");
+    await tap("[data-testid='composer-extensions']");
+    await tap(`[data-testid='extension-sheet'] ${status}`);
+    await bodyHas("probe-status-tap", WAIT);
+    await page.waitForSelector("[data-testid='extension-sheet']", { hidden: true, timeout: WAIT });
+    check("Extensions dispatches the plugin action and keeps the draft", (await composerValue()) === draft);
 
     // Count user messages, not bytes: opening the conversation lets the daemon's
     // omp child append its own setup entries (model, thinking level) at any time.

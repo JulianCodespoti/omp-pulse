@@ -10,8 +10,10 @@ const code = await bundleDomFixture(`
   import {createElement as h,act} from ${JSON.stringify(require.resolve('react'))};
   import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
   import {useMessageActions} from ${JSON.stringify(resolve(root, 'web/src/app/parts/MessageActions.tsx'))};
-  const sends=[];
-  const message={id:'old-failed-command',role:'user',text:'Original request',parts:[
+  import {DaemonApi} from ${JSON.stringify(rpc)};
+  const sends=[],branches=[];
+  DaemonApi.prototype.branch=async(path,id)=>{branches.push(id);return {sessionPath:'/synthetic/edited',cancelled:false}};
+  const message={id:'declined',sourceEntryId:'declined-turn',role:'user',text:'Original request',parts:[
     {kind:'text',text:'Original request'},
     {kind:'image',src:'data:image/png;base64,cGhvdG8=',mimeType:'image/png'},
   ]};
@@ -19,14 +21,14 @@ const code = await bundleDomFixture(`
     window.actions=useMessageActions({sessionPath:'/synthetic/failed',messages:[message]});
     return window.actions.sheet;
   }
-  window.fixture={act,sends,message,mount(){
+  window.fixture={act,sends,branches,message,mount(){
     const r=createRoot(document.getElementById('root'));
     r.render(h(App));return r;
   }};
 `, [{
   name: 'capture-explicit-edit',
   resolveId(id, importer) {
-    if (!/\/(MessageActions|EditResendSheet)\.tsx$/.test(importer ?? '')) return null;
+    if (!/\/(MessageActions\.tsx|message-edit\.ts)$/.test(importer ?? '')) return null;
     return id.endsWith('runtime/rpc-client') ? '\0edit-delivery' : null;
   },
   load(id) {
@@ -74,31 +76,31 @@ async function fixture(t) {
   };
 }
 
-test('Edit & resend requires review and preserves photos with the edited text', async t => {
+test('Edit requires review and preserves photos with the edited text', async t => {
   const f = await fixture(t);
-  await f.open();
+  await f.act(async () => f.w.actions.edit(f.w.fixture.message));
   assert.equal(f.sends.length, 0);
-  await f.click('Edit & resend');
   assert.equal(f.editor() === null, true);
   await f.tick();
   assert.equal(f.editor()?.value, 'Original request');
-  assert.ok(f.w.document.body.textContent.includes('Sends as a new message. The original stays in the transcript.'));
+  assert.ok(f.w.document.body.textContent.includes('Later messages stay in the original chat.'));
   assert.equal(f.sends.length, 0);
   await f.type(' Reviewed request ');
   assert.equal(f.sends.length, 0);
   await f.act(async () => { const send = f.button('Send'); send.click(); send.click(); send.click(); });
+  assert.deepEqual(Array.from(f.w.fixture.branches), ['declined-turn']);
   assert.equal(f.sends.length, 1);
-  assert.deepEqual(Array.from(f.sends[0].args).slice(0,2), ['/synthetic/failed', 'Reviewed request']);
+  assert.deepEqual(Array.from(f.sends[0].args).slice(0,2), ['/synthetic/edited', 'Reviewed request']);
   assert.deepEqual(JSON.parse(JSON.stringify(f.sends[0].args[2])), [{data:'cGhvdG8=',mimeType:'image/png'}]);
   assert.equal(f.sends[0].args[3].commandId,undefined,'editing is a new command, not a retry of the old failed one');
   await f.act(async () => f.sends[0].resolve({ state: 'completed' }));
   assert.equal(f.editor() === null, true);
 });
 
-test('cancelling existing Edit & resend never submits the failed message', async t => {
+test('cancelling existing Edit never submits the failed message', async t => {
   const f = await fixture(t);
   await f.open();
-  await f.click('Edit & resend');
+  await f.click('Edit');
   await f.tick();
   await f.type('Unsent revision');
   await f.click('Cancel');
@@ -106,7 +108,7 @@ test('cancelling existing Edit & resend never submits the failed message', async
   assert.equal(f.editor() === null, true);
   assert.equal(f.sends.length, 0);
   await f.open();
-  await f.click('Edit & resend');
+  await f.click('Edit');
   await f.tick();
   assert.equal(f.editor()?.value, 'Original request');
   assert.equal(f.sends.length, 0);

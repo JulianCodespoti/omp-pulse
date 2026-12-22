@@ -37,6 +37,12 @@ impl ChildManager {
     /// Only boot and this exclusive capability can switch; the generic RPC
     /// surface cannot move a child behind its registry key.
     pub(super) async fn retarget_idle(&self, session_path: &str) -> bool {
+        // INVARIANT: Director children carry the Director extension and internal
+        // bearer token; ordinary children must never inherit them, and Director
+        // sessions must never be hosted inside an ordinary child.
+        if crate::sessions::jsonl::is_director_session(std::path::Path::new(session_path)) {
+            return false;
+        }
         let _guard = self.retarget_lock.lock().await;
         if self.live_count() > self.config.max_children {
             return false;
@@ -53,6 +59,9 @@ impl ChildManager {
             let oldest = map
                 .iter()
                 .filter_map(|(path, child)| {
+                    if crate::sessions::jsonl::is_director_session(std::path::Path::new(path)) {
+                        return None;
+                    }
                     if child.cwd != target_cwd {
                         return None;
                     }

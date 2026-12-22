@@ -1,36 +1,94 @@
-import { useEffect, useState } from "react";
+import { useLayoutEffect, useState } from "react";
+import { COMPOSER_INPUT_SELECTOR } from "../composer/blur-on-scroll";
 
-/**
- * iOS visualViewport keyboard inset.
- * Subscribes to `visualViewport` resize + scroll and computes
- * inset = max(0, innerHeight - (visualViewport.height + visualViewport.offsetTop)).
- * Degrades to 0 where visualViewport is absent, and while pinch-zoomed: a
- * zoomed visual viewport is shorter than the layout viewport with no keyboard
- * at all, and reading that gap as a keyboard lifted the composer mid-zoom.
- */
-export function useKeyboardInset(): number {
-  const [inset, setInset] = useState(0);
+// Browser chrome can move by tens of pixels. Only a keyboard-sized reduction
+// followed by a return to full height counts as Back without a blur.
+const KEYBOARD_PX = 100;
 
-  useEffect(() => {
-    if (typeof window === "undefined") return;
+type Editing = {
+  width: number;
+  height: number;
+  phase: "focused" | "open" | "dismissed";
+};
+
+/** Mount once in App. Android already subtracts the keyboard from 100dvh;
+ * only the part covering the layout viewport belongs in the shared --kb.
+ * Focus hides the tabs even when that inset stays zero throughout typing. */
+export function useKeyboardInset(): { hideTabs: boolean } {
+  const [hideTabs, setHideTabs] = useState(false);
+
+  useLayoutEffect(() => {
     const vv = window.visualViewport;
-    if (!vv) return;
+    const style = document.documentElement.style;
+    let editing: Editing | null = null;
+    let frame = 0;
+    let inset = 0;
+    let hidden = false;
 
-    const compute = () => {
-      // `scale` is 1 unless the reader pinch-zoomed; only then is the gap a keyboard.
-      const zoomed = Math.abs((vv.scale || 1) - 1) > 0.01;
-      const value = zoomed ? 0 : Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
-      setInset(value);
+    const begin = (): Editing => ({ width: window.innerWidth, height: window.innerHeight, phase: "focused" });
+    const measure = () => {
+      frame = 0;
+      // Fractional CSS pixels used to toggle the entire 55px tab bar. Pinch
+      // zoom also shortens the visual viewport without opening a keyboard.
+      const zoomed = vv && Math.abs(vv.scale - 1) > 0.01;
+      const gap = vv && !zoomed ? window.innerHeight - vv.height - vv.offsetTop : 0;
+      const next = gap > 1 ? Math.round(gap) : 0;
+      if (!document.activeElement?.matches(COMPOSER_INPUT_SELECTOR)) editing = null;
+      if (editing && !zoomed) {
+        if (editing.width !== window.innerWidth) editing = begin();
+        const lost = editing.height - window.innerHeight + next;
+        if (lost >= KEYBOARD_PX) editing.phase = "open";
+        else if (editing.phase === "open" && lost <= 1) editing.phase = "dismissed";
+      }
+      if (next !== inset) {
+        inset = next;
+        style.setProperty("--kb", `${inset}px`);
+      }
+      const hide = inset > 0 || (editing !== null && editing.phase !== "dismissed");
+      if (hidden !== hide) {
+        hidden = hide;
+        setHideTabs(hide);
+      }
     };
-
-    compute();
-    vv.addEventListener("resize", compute);
-    vv.addEventListener("scroll", compute);
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(measure);
+    };
+    // A fast Back can restore the layout before the next animation frame.
+    // Remember the resize now, but only update the UI with the final size.
+    const resize = () => {
+      if (editing && editing.width === window.innerWidth && editing.height - window.innerHeight >= KEYBOARD_PX) {
+        editing.phase = "open";
+      }
+      schedule();
+    };
+    const focus = () => {
+      if (!document.activeElement?.matches(COMPOSER_INPUT_SELECTOR)) return;
+      editing = begin();
+      schedule();
+    };
+    // Tapping the still-focused field after Android Back sends no focusin.
+    const reopen = (event: MouseEvent) => {
+      if (editing?.phase === "dismissed" && event.target === document.activeElement) focus();
+    };
+    if (document.activeElement?.matches(COMPOSER_INPUT_SELECTOR)) editing = begin();
+    measure();
+    document.addEventListener("focusin", focus);
+    document.addEventListener("focusout", schedule);
+    document.addEventListener("click", reopen, true);
+    window.addEventListener("resize", resize);
+    vv?.addEventListener("resize", schedule);
+    vv?.addEventListener("scroll", schedule);
     return () => {
-      vv.removeEventListener("resize", compute);
-      vv.removeEventListener("scroll", compute);
+      cancelAnimationFrame(frame);
+      document.removeEventListener("focusin", focus);
+      document.removeEventListener("focusout", schedule);
+      document.removeEventListener("click", reopen, true);
+      window.removeEventListener("resize", resize);
+      vv?.removeEventListener("resize", schedule);
+      vv?.removeEventListener("scroll", schedule);
+      style.removeProperty("--kb");
     };
   }, []);
 
-  return inset;
+  return { hideTabs };
 }

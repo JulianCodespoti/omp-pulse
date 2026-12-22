@@ -23,9 +23,12 @@ use subtle::ConstantTimeEq;
 /// The authenticated principal for a request. The desktop owner is an
 /// out-of-band administrator, while phone requests carry an independent
 /// device identity that can be revoked without changing other devices.
+/// The internal Director child authenticates over loopback with a per-run
+/// ephemeral token that grants Control (never Admin).
 #[derive(Clone)]
 pub(super) struct AuthContext {
     owner: bool,
+    director: bool,
     device: Option<AuthenticatedDevice>,
 }
 
@@ -33,6 +36,15 @@ impl AuthContext {
     fn owner() -> Self {
         Self {
             owner: true,
+            director: false,
+            device: None,
+        }
+    }
+
+    fn director() -> Self {
+        Self {
+            owner: false,
+            director: true,
             device: None,
         }
     }
@@ -40,11 +52,15 @@ impl AuthContext {
     fn device(device: AuthenticatedDevice) -> Self {
         Self {
             owner: false,
+            director: false,
             device: Some(device),
         }
     }
 
     pub(super) fn role(&self) -> DeviceRole {
+        if self.director {
+            return DeviceRole::Control;
+        }
         self.device
             .as_ref()
             .map(|device| device.role)
@@ -52,11 +68,11 @@ impl AuthContext {
     }
 
     pub(super) fn can_control(&self) -> bool {
-        self.owner || self.role().can_control()
+        self.owner || self.director || self.role().can_control()
     }
 
     pub(super) fn is_admin(&self) -> bool {
-        self.owner || self.role().is_admin()
+        !self.director && (self.owner || self.role().is_admin())
     }
 
     pub(super) fn device_id(&self) -> Option<&str> {
@@ -105,6 +121,9 @@ pub(super) fn bearer_token(header: &str) -> Option<&str> {
 pub(super) fn authenticate_token(state: &AppState, token: &str) -> Option<AuthContext> {
     if token_matches(&state.cfg, token) {
         return Some(AuthContext::owner());
+    }
+    if state.children.matches_director_token(token) {
+        return Some(AuthContext::director());
     }
     let device = state.devices.authenticate(token)?;
     // `observe` rewrites and double-fsyncs devices.json at most once per minute.
@@ -201,6 +220,16 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
         // not trigger the optional child pre-warm in the handler.
         return RequiredRole::Read;
     }
+    if path == "/api/director/session" {
+        return if read_method {
+            RequiredRole::Read
+        } else {
+            RequiredRole::Control
+        };
+    }
+    if path == "/api/director/fleet" {
+        return RequiredRole::Read;
+    }
     if path == "/api/prompt"
         || path == "/api/bash"
         || path == "/api/command"
@@ -210,6 +239,7 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
         || path == "/api/abort"
         || path == "/api/new"
         || path == "/api/prewarm"
+        || path == "/api/director/reset"
         || path == "/api/transcribe"
         || path == "/api/transcribe/warm"
         || path == "/api/panes/answer"
@@ -220,6 +250,7 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
         || path == "/api/notifications/ack"
         || path == "/api/preview/ports"
         || path == "/api/preview/session"
+        || path == "/api/preview/file"
     {
         return RequiredRole::Control;
     }
@@ -392,11 +423,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn export_and_delete_need_a_control_device() {
+    fn export_delete_and_director_need_a_control_device() {
+        let get = axum::http::Method::GET;
         let post = axum::http::Method::POST;
-        for path in ["/api/export", "/api/session/delete"] {
+        for path in [
+            "/api/export",
+            "/api/session/delete",
+            "/api/director/session",
+            "/api/director/reset",
+        ] {
             assert!(matches!(required_role(path, &post), RequiredRole::Control));
         }
+        assert!(matches!(
+            required_role("/api/director/session", &get),
+            RequiredRole::Read
+        ));
+        assert!(matches!(
+            required_role("/api/director/fleet", &get),
+            RequiredRole::Read
+        ));
+        let director = AuthContext::director();
+        assert!(director.can_control());
+        assert!(!director.is_admin());
+        assert!(allows(&director, RequiredRole::Control));
+        assert!(!allows(&director, RequiredRole::Admin));
     }
 
     /// The inbox is shared by every paired device, so a read-only pairing may

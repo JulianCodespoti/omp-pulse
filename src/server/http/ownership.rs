@@ -16,8 +16,9 @@ type OwnerVerdicts = HashMap<String, (Instant, Option<crate::authority::guard::F
 ///
 /// WHY (measured, docs/internals/performance.md F11): `guard::foreign_session_owner` walks all
 /// of /proc (~7.5 ms, 815 pids) and runs on every prompt/bash/mutating-rpc
-/// write-path decision. The verdict only changes when a process starts or
-/// exits, so caching it by time alone is sound. Tradeoff, stated: a TUI that
+/// write-path decision. A booting child declares ownership before it becomes
+/// routable, so a cached refusal for our now-registered PID needs a fresh
+/// sweep (another terminal may still own the file). A TUI that
 /// appears mid-window is invisible here for at most owner_cache_ms — a
 /// refusal is deferred by one prompt, and `ChildManager::do_open` re-checks
 /// at spawn time anyway (the authoritative gate), so no file can be damaged.
@@ -36,6 +37,8 @@ pub(super) fn session_owner(
     let mut g = OWNER_VERDICT.lock().unwrap_or_else(|p| p.into_inner());
     if let Some((ts, v)) = g.get(session)
         && ts.elapsed() < ttl
+        && v.as_ref()
+            .is_none_or(|owner| state.children.pid_for(session) != Some(owner.pid))
     {
         return v.clone();
     }
@@ -61,6 +64,9 @@ pub(super) fn session_owner(
 ///    writing behind its back.
 /// 4. Otherwise -> `Child`.
 pub(super) async fn write_path(state: &Arc<AppState>, session: &str) -> WritePath {
+    // Like laptop handoff, wait for any existing prewarm to publish its PID
+    // before distinguishing our writer from a terminal. Never starts a child.
+    state.children.settle_open(session).await;
     let authority = session_authority(state, session);
     if authority.owner.kind == "ambiguous" {
         return WritePath::Refused(

@@ -9,14 +9,15 @@
  * Element rules reach only rendered markdown (`.md-body`): tool details,
  * notices and live tails inside a message keep their own <p>/<pre> styling.
  */
+export const PLAIN_PROSE = "min-w-0 max-w-full text-body [&_.md-body_p]:break-words [overflow-wrap:anywhere]";
 export const PROSE =
-  "min-w-0 max-w-full text-body " +
+  PLAIN_PROSE + " " +
   "[&_.md-body_h1]:mt-5 [&_.md-body_h1]:mb-2 [&_.md-body_h1]:text-[1.25rem] [&_.md-body_h1]:leading-7 [&_.md-body_h1]:font-semibold [&_.md-body_h1]:tracking-[-0.015em] " +
   "[&_.md-body_h2]:mt-5 [&_.md-body_h2]:mb-2 [&_.md-body_h2]:text-[1.125rem] [&_.md-body_h2]:leading-[1.625rem] [&_.md-body_h2]:font-semibold [&_.md-body_h2]:tracking-[-0.01em] " +
   "[&_.md-body_h3]:mt-4 [&_.md-body_h3]:mb-1.5 [&_.md-body_h3]:text-body [&_.md-body_h3]:font-semibold " +
   "[&_.md-body_h4]:mt-4 [&_.md-body_h4]:mb-1 [&_.md-body_h4]:text-ui [&_.md-body_h4]:font-semibold " +
   "[&_.md-body_strong]:font-medium [&_[data-streamdown=strong]]:font-medium " +
-  "[&_.md-body_p]:my-3 [&_.md-body_p]:break-words [overflow-wrap:anywhere] " +
+  "[&_.md-body_p]:my-3 " +
   "[&_.md-body_ul]:my-3 [&_.md-body_ul]:pl-5 [&_.md-body_ol]:my-3 [&_.md-body_ol]:pl-5 [&_.md-body_li]:my-1 [&_.md-body_li]:marker:text-muted-foreground [&_.md-body_li>p]:my-1 " +
   // Long URLs were tall stacked buttons; keep them as inline <a>
   // with break-all so they flow with the sentence instead of destroying rhythm.

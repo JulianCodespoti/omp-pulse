@@ -31,6 +31,18 @@ fn unrestorable_model(error: &str) -> Option<&str> {
     Some(model.trim_end_matches(['.', ',', ';']))
 }
 
+// An assistant entry without model metadata makes omp report literal
+// `undefined/undefined`. It still needs the retry, but isn't a model name.
+fn model_restore_notice(saved: &str, provider: &str, model_id: &str) -> String {
+    if saved
+        .split('/')
+        .any(|part| matches!(part, "" | "undefined" | "null"))
+    {
+        return format!("This chat has incomplete model details. Using {provider}/{model_id}.");
+    }
+    format!("{saved} isn't available here. Using {provider}/{model_id}.")
+}
+
 /// `(provider, modelId)` from a get_state `model` object.
 fn current_model(state: &Value) -> Option<(&str, &str)> {
     let model = state.get("model")?;
@@ -281,6 +293,7 @@ impl ChildManager {
         let cwd = self.session_cwd(session_path);
         let boot_started = Instant::now();
         let child = self.spawn(&cwd, session_path.to_string(), reserved)?;
+        let _boot = BootGuard(&child);
         // Declare ownership in the sidecar the moment the pid exists: a
         // second omp-pulse instance recognises our children ONLY through the
         // sidecar — their argv is `omp --mode rpc-ui`, which the guard's argv
@@ -348,9 +361,7 @@ impl ChildManager {
                         return Err(e);
                     };
                     let sw = switch(json!({ "provider": provider, "modelId": model_id })).await?;
-                    *notice = Some(format!(
-                        "{saved} isn't available here — using {provider}/{model_id}"
-                    ));
+                    *notice = Some(model_restore_notice(saved, provider, model_id));
                     sw
                 }
             };
@@ -475,7 +486,8 @@ impl ChildManager {
         purpose: EphemeralPurpose,
     ) -> Result<(Arc<Child>, ephemeral::RequestScope), String> {
         let (scope, ended) = ephemeral::request_scope();
-        let child = self.spawn_inner(cwd, String::new(), reserved, Some((ended, purpose)))?;
+        let child =
+            self.spawn_inner(cwd, String::new(), reserved, Some((ended, purpose)), false)?;
         Ok((child, scope))
     }
 
@@ -485,7 +497,16 @@ impl ChildManager {
         session: String,
         reserved: Reservation,
     ) -> Result<Arc<Child>, String> {
-        self.spawn_inner(cwd, session, reserved, None)
+        self.spawn_inner(cwd, session, reserved, None, false)
+    }
+
+    pub(super) fn spawn_director(
+        &self,
+        cwd: &str,
+        session: String,
+        reserved: Reservation,
+    ) -> Result<Arc<Child>, String> {
+        self.spawn_inner(cwd, session, reserved, None, true)
     }
 
     fn spawn_inner(
@@ -494,7 +515,12 @@ impl ChildManager {
         session: String,
         reserved: Reservation,
         ephemeral: Option<(oneshot::Receiver<()>, EphemeralPurpose)>,
+        explicit_director: bool,
     ) -> Result<Arc<Child>, String> {
+        let is_director = ephemeral.is_none()
+            && (explicit_director
+                || (!session.is_empty()
+                    && crate::sessions::jsonl::is_director_session(Path::new(&session))));
         // omp's per-project session directory (session-paths.ts
         // getDefaultSessionDirName). The old code passed the sessions ROOT
         // itself as --session-dir, which overrode omp's per-project
@@ -503,11 +529,18 @@ impl ChildManager {
         // globs `*/*.jsonl` — invisible on BOTH surfaces (measured: 87 real
         // sessions stranded there, largest 8.5 MB). Passing the encoded
         // per-project directory files new sessions where every lister looks.
-        let session_dir = crate::sessions::jsonl::project_session_dir(
-            &self.config.sessions_root,
-            cwd,
-            &self.config.home,
-        );
+        // Director conversations live in their own hidden subdirectory so they
+        // never clutter the regular session list while remaining resolvable
+        // under sessions_root.
+        let session_dir = if is_director {
+            crate::sessions::jsonl::director_session_dir(&self.config.sessions_root)
+        } else {
+            crate::sessions::jsonl::project_session_dir(
+                &self.config.sessions_root,
+                cwd,
+                &self.config.home,
+            )
+        };
         // Best-effort creation: an uncreatable directory must not fail the
         // spawn (a session the phone can reach is better than none) — fall
         // back to the root exactly like the old behaviour, and say so. The
@@ -570,6 +603,10 @@ impl ChildManager {
         // loads in them too, and without this marker it would ALSO stream
         // their events over the desktop bridge — every token twice.
         cmd.env("OMP_PULSE_CHILD", "1");
+        // Never leak the internal Director token into ordinary coding sessions.
+        cmd.env_remove("OMP_PULSE_DIRECTOR_URL");
+        cmd.env_remove("OMP_PULSE_DIRECTOR_TOKEN");
+        cmd.env_remove("OMP_PULSE_DIRECTOR_SESSION");
         configure_project_role_writer(&mut cmd, ephemeral.as_ref().map(|(_, purpose)| *purpose));
         if self.config.child_lean_js {
             apply_lean_js_env(cmd.as_std_mut(), |key| std::env::var_os(key).is_some());
@@ -580,11 +617,25 @@ impl ChildManager {
             &session_dir,
             child_settings_overlay(state_dir).as_deref(),
             extension::materialize(state_dir).as_deref(),
-        ))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        ));
+        if is_director {
+            // Isolate Director from user workspace LSPs/context files/extensions
+            // and attach only the bundled Director orchestration extension.
+            cmd.args(["--no-lsp", "--no-context-files", "--no-extensions"]);
+            if let Some(director_ext) = extension::materialize_director(state_dir) {
+                cmd.arg("-e").arg(director_ext);
+            }
+            let base_url = self.director_base_url();
+            cmd.env("OMP_PULSE_DIRECTOR_URL", base_url);
+            cmd.env("OMP_PULSE_DIRECTOR_TOKEN", &self.director_token);
+            if !session.is_empty() {
+                cmd.env("OMP_PULSE_DIRECTOR_SESSION", &session);
+            }
+        }
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         // Own process group, so teardown reaches the MCP servers omp starts.
         // Signalling only omp's pid left them behind: an `azmcp` from a child
         // reaped 40 minutes earlier was still running under init, holding
@@ -770,6 +821,58 @@ impl ChildManager {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn disconnect_during_open_or_new_releases_the_writer_and_only_slot() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut manager = super::super::tests::fixture_manager();
+        let root = std::env::temp_dir().join(format!(
+            "pulse-cancel-boot-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        let cfg = Arc::make_mut(&mut manager.config);
+        cfg.max_children = 1;
+        cfg.home = root.clone();
+        cfg.sessions_root = root.join("sessions");
+        cfg.state_dir = root.join("state");
+        Arc::make_mut(&mut cfg.paths).state_dir = cfg.state_dir.clone();
+        cfg.omp_bin = root.join("wait-for-input");
+        // Never answer negotiation, regardless of the RPC flags passed in.
+        std::fs::write(&cfg.omp_bin, "#!/bin/sh\nexec /bin/cat >/dev/null\n").unwrap();
+        std::fs::set_permissions(&cfg.omp_bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = root.join("existing.jsonl");
+        std::fs::write(&path, b"{\"type\":\"session\"}\n").unwrap();
+        let session = path.to_str().unwrap();
+        for existing in [true, false] {
+            let mut request = Box::pin(async {
+                if existing {
+                    manager.open(session).await
+                } else {
+                    manager.new_session(root.to_str().unwrap()).await.map(drop)
+                }
+            });
+            assert!(futures_util::poll!(&mut request).is_pending());
+            let child = lock_poisoned(&manager.work_children)[0].upgrade().unwrap();
+            if existing {
+                assert_eq!(
+                    crate::authority::owner::lookup(session).unwrap().pid,
+                    child.pid
+                );
+            }
+            drop(request);
+            assert!(lock_poisoned(&manager.opening).is_empty());
+            assert!(await_reaped(&child, Duration::from_secs(3)).await);
+            assert!(crate::authority::owner::lookup(session).is_none());
+            assert!(!root.join("existing.jsonl.owner").exists());
+            assert_eq!(manager.occupied.load(Ordering::SeqCst), 0);
+            assert!(!manager.any_busy());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn only_the_isolated_child_can_advertise_project_role_writes() {
         for (purpose, expected) in [
@@ -791,6 +894,27 @@ mod tests {
                 assert!(args.is_empty());
             }
         }
+    }
+
+    #[test]
+    fn missing_assistant_metadata_still_retries_without_showing_placeholder_model_names() {
+        for id in [
+            "undefined/undefined",
+            "null/fixture",
+            "provider/undefined",
+            "/x",
+        ] {
+            let error = format!("Could not restore model {id}.");
+            let saved = unrestorable_model(&error).unwrap();
+            assert_eq!(
+                model_restore_notice(saved, "local", "current"),
+                "This chat has incomplete model details. Using local/current."
+            );
+        }
+        assert_eq!(
+            model_restore_notice("host/team/fixture", "local", "current"),
+            "host/team/fixture isn't available here. Using local/current."
+        );
     }
 
     #[test]

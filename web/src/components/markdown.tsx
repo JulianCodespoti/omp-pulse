@@ -3,8 +3,9 @@
 import * as React from "react";
 import { lazy, memo, Suspense } from "react";
 
-import { CheckIcon, CopyIcon } from "lucide-react";
+import { CheckIcon, CopyIcon, Maximize2Icon } from "lucide-react";
 
+import { CodeReaderPage } from "@/app/parts/CodeReaderPage";
 import { showToast } from "@/app/Notices";
 import { cn } from "@/lib/utils";
 import { ClipboardAttempt } from "@/platform/clipboard";
@@ -17,7 +18,8 @@ import { PathChip } from "@/app/parts/PathChip";
 import { ImagePart } from "@/app/parts/ImagePart";
 import { SandboxImageLink } from "@/app/parts/SandboxImageLink";
 import { MagicKeywordText, useMagicKeywordSource } from "@/app/parts/MagicKeywordText";
-import { isSessionResource, SessionResourceLink } from "@/app/parts/SessionResources";
+import { isSessionResource, PageLinkButton, SessionResourceLink, usePageOpener } from "@/app/parts/SessionResources";
+import { pageLinkFromHref, pageLinkFromText } from "@/domain/page-link";
 import { isSvgFence, SvgFence } from "@/app/parts/SvgFence";
 import type { CodeHighlighterPlugin as CodePlugin } from "@streamdown/code";
 import type * as MathModule from "./math-plugin";
@@ -137,12 +139,19 @@ function processChildren(
     }
     if (React.isValidElement(child)) {
       const type = (child as unknown as { type: unknown }).type;
-      if (type === "code" || type === "a" || type === "pre") return child;
       const props = (
         child as unknown as {
           props: { children?: React.ReactNode; node?: { tagName?: string; position?: { start?: { offset?: number } } } };
         }
       ).props;
+      // Inline code that is wholly a localhost URL or an HTML path (agents
+      // write "running at `http://localhost:5173`") opens as a page. Only
+      // inline code reaches here: fences arrive inside their `pre`.
+      if ((type === "code" || props?.node?.tagName === "code") && typeof props?.children === "string") {
+        const page = resourceLinks ? pageLinkFromText(props.children) : null;
+        return page ? <InlineCodePage page={page}>{child}</InlineCodePage> : child;
+      }
+      if (type === "code" || type === "a" || type === "pre") return child;
       // Streamdown supplies wrapped components rather than literal <pre>.
       // Cloning their child into an array loses the single code element that
       // its pre wrapper marks as a block, turning nested fences into inline code.
@@ -159,6 +168,11 @@ function processChildren(
     }
     return child;
   });
+}
+
+/** Inline code naming a page: a page link where the transcript can open one. */
+function InlineCodePage({ page, children }: { page: NonNullable<ReturnType<typeof pageLinkFromText>>; children: React.ReactNode }) {
+  return usePageOpener() ? <PageLinkButton page={page}>{children}</PageLinkButton> : <>{children}</>;
 }
 
 function chipWrapper(tag: string, onOpenPath?: (path: string) => void, readableTableCell = false) {
@@ -376,9 +390,16 @@ function LinkWrapper(props: {
 }): React.ReactNode {
   const { children, node: _node, href, ...rest } = props;
   const source = useMagicKeywordSource();
+  const openPage = usePageOpener();
   const start = (_node as { position?: { start?: { offset?: number } } } | undefined)?.position?.start?.offset;
   if (href && isSessionResource(href)) {
     return <SessionResourceLink uri={href}>{children}</SessionResourceLink>;
+  }
+  // `http://localhost:5173` or `/tmp/report.html` means the agent's computer;
+  // opened as an anchor it loaded the phone's own localhost, or nothing.
+  const page = href && openPage ? pageLinkFromHref(href) : null;
+  if (page) {
+    return <PageLinkButton page={page}>{processChildren(children, undefined, source, start, false) as React.ReactNode}</PageLinkButton>;
   }
   // A historical sandbox image: a button that opens the image viewer, never an anchor.
   if (href && isSandboxImagePath(href)) return <SandboxImageLink path={href}>{children}</SandboxImageLink>;
@@ -920,6 +941,52 @@ async function buildHeavyMarkdown() {
     return isSvgFence(language) && typeof code === "string" ? <SvgFence code={code}>{block}</SvgFence> : block;
   }
 
+  // Keep Streamdown in charge of the highlighted block, metadata and Copy.
+  // A second action is worth the space only for assistant code that will
+  // otherwise need a long scroll inside the transcript's 400px window.
+  function AssistantPre(props: { children?: React.ReactNode; node?: unknown }) {
+    const { children } = props;
+    const block = MarkdownPre(props);
+    if (!React.isValidElement<{ className?: string; children?: unknown; node?: HastElement }>(children)) return block;
+    const { className, children: code, node } = children.props;
+    if (typeof code !== "string" || (!/[^\n]{96}/.test(code) && code.split("\n", 22).length < 22)) return block;
+    const language = /language-(\S+)/.exec(className ?? "")?.[1] ?? "";
+    if (language === "mermaid" || isSvgFence(language) || isUnifiedDiff(language, code)) return block;
+    const meta = String(node?.properties?.metastring ?? "");
+    const start = Number(/startLine=(\d+)/.exec(meta)?.[1]);
+    return (
+      <LongCode code={code} language={language} start={Number.isSafeInteger(start) && start > 0 ? start : 1}>
+        {block}
+      </LongCode>
+    );
+  }
+
+  function LongCode({ children, code, language, start }: { children: React.ReactNode; code: string; language: string; start: number }) {
+    const [open, setOpen] = React.useState(false);
+    const live = React.useContext(TableStreaming);
+    return (
+      <div className="relative [&_[data-streamdown=code-block-header]]:pr-11">
+        {children}
+        <button
+          type="button"
+          className="press-bounce absolute -top-1.5 right-14 z-raised flex size-11 items-center justify-center rounded-full text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+          data-testid="expand-reply-code"
+          disabled={live}
+          aria-label="Open code full screen"
+          onClick={() => setOpen(true)}
+        >
+          <Maximize2Icon aria-hidden className="size-4" />
+        </button>
+        {open ? (
+          <CodeReaderPage
+            open onOpenChange={setOpen} mode="code" title={language || "Code"}
+            startLine={start} text={code} copyLabel="Copy code" testId="reply-code-reader"
+          />
+        ) : null}
+      </div>
+    );
+  }
+
   function ProgressiveBlock(props: React.ComponentProps<typeof Block>) {
     const schedule = React.useContext(RevealContext);
     const [visible, setVisible] = React.useState(() => props.index === 0);
@@ -996,7 +1063,7 @@ async function buildHeavyMarkdown() {
     // one stable callback, so this memoizes to a constant in practice.
     const components = React.useMemo(
       () =>
-        ({ ...makePathChipComponents(onOpenPath, readableTables), pre: MarkdownPre }) as React.ComponentProps<
+        ({ ...makePathChipComponents(onOpenPath, readableTables), pre: readableTables ? AssistantPre : MarkdownPre }) as React.ComponentProps<
           typeof Streamdown
         >["components"],
       [onOpenPath, readableTables],

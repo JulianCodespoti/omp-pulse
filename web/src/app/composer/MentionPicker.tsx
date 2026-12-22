@@ -2,7 +2,7 @@ import { FileIcon, FolderIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { cn } from "@/lib/utils";
-import { rankMentionEntries, type MentionEntry, type MentionToken } from "../../domain/file-mention";
+import { rankMentionEntries, type MentionEntry } from "../../domain/file-mention";
 import type { DaemonApi } from "../../runtime/rpc-client";
 import { humanizeDaemonError } from "../ui/OwnedBySession";
 import { errorRecoveryAction } from "../ui/error-recovery";
@@ -10,17 +10,16 @@ import { ErrorNotice } from "../ui/ErrorNotice";
 
 type Listing = { api: DaemonApi; key: string; entries: MentionEntry[] | null; truncated: boolean; error: string | null };
 
-/** A bare `@` browses the root; typed names search the entire current project. */
-export function useMentionEntries(
+/** Both the Files tab and @ use the same project index. Empty browses the root; null closes the visit. */
+export function useProjectFiles(
   api: DaemonApi,
   sessionPath: string | null,
-  token: MentionToken | null,
+  query: string | null,
 ): Pick<Listing, "entries" | "truncated" | "error"> {
   const cache = useRef({ api, values: new Map<string, Listing>() });
   if (cache.current.api !== api) cache.current = { api, values: new Map() };
   const [listing, setListing] = useState<Listing>({ api, key: "", entries: null, truncated: false, error: null });
-  const query = token ? (token.dir ? `${token.dir}/${token.leaf}` : token.leaf) : "";
-  const key = token && sessionPath ? `${sessionPath}\0${query}` : "";
+  const key = query !== null && sessionPath ? `${sessionPath}\0${query}` : "";
   useEffect(() => {
     // Closing the picker invalidates its bounded visit cache: files may change.
     if (!key) {

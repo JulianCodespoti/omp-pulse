@@ -214,6 +214,8 @@ pub struct Config {
     /// down, so a conversation nobody has open must not pin one for the full
     /// idle TTL. The next prompt/open respawns it lazily (~1.3-2.7 s boot).
     pub child_unwatched_secs: u64,
+    /// With headroom, grace for the last unwatched coding session only.
+    pub child_recent_secs: u64,
     /// Recycle a non-streaming child once its resident + swapped memory
     /// (VmRSS + VmSwap) reaches this (MiB); 0 disables.
     /// `switch_session` accumulates (measured 291 -> 582 MiB over five switches),
@@ -278,6 +280,7 @@ struct FileConfig {
     ws_queue_bytes: Option<usize>,
     child_idle_secs: Option<u64>,
     child_unwatched_secs: Option<u64>,
+    child_recent_secs: Option<u64>,
     child_rss_mb: Option<u64>,
     child_lean_js: Option<bool>,
     prewarm_on_attach: Option<bool>,
@@ -457,6 +460,9 @@ impl Config {
             arr.copy_from_slice(&out);
             arr
         });
+        let unwatched = env_nonempty("OMP_PULSE_CHILD_UNWATCHED_SECS")
+            .and_then(|v| v.trim().parse().ok())
+            .or(file.child_unwatched_secs);
         Ok(Config {
             host,
             port,
@@ -492,14 +498,17 @@ impl Config {
             child_idle_secs: env_u64("OMP_PULSE_CHILD_IDLE_SECS", "OMP_REMOTE_CHILD_IDLE_SECS")
                 .or(file.child_idle_secs)
                 .unwrap_or(900),
-            // 60 s, not the former 300 s: a child is ~380 MB on the phone, and
-            // reading history never needs one (only a send does, and composer
-            // focus prewarms it). With the 10 s maintenance tick it is released
-            // 60-70 s after the last visible viewer leaves.
-            child_unwatched_secs: env_nonempty("OMP_PULSE_CHILD_UNWATCHED_SECS")
+            child_unwatched_secs: unwatched.unwrap_or(60),
+            child_recent_secs: env_nonempty("OMP_PULSE_CHILD_RECENT_SECS")
                 .and_then(|v| v.trim().parse().ok())
-                .or(file.child_unwatched_secs)
-                .unwrap_or(60),
+                .or(file.child_recent_secs)
+                .unwrap_or_else(|| {
+                    if unwatched.is_none() && !host_is_android() {
+                        180
+                    } else {
+                        0
+                    }
+                }),
             child_rss_mb: env_u64("OMP_PULSE_CHILD_RSS_MB", "OMP_REMOTE_CHILD_RSS_MB")
                 .or(file.child_rss_mb)
                 .unwrap_or(700),
@@ -692,6 +701,10 @@ pub fn default_config_toml() -> &'static str {
 # Reap sooner when no running turn, no open dialog and no visible viewer for
 # this many seconds (0 disables). A backgrounded app is not a viewer.
 # child_unwatched_secs = 60
+
+# With spare capacity, keep one recent chat warm for this long (0 disables).
+# Defaults to 0 on phones or with an explicit child_unwatched_secs.
+# child_recent_secs = 180
 
 # Recycle a non-streaming child past this resident + swapped size in MiB
 # (0 disables).
@@ -1255,6 +1268,9 @@ mod tests {
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SessionInfo {
     pub path: String,
+    /// A branch can return to its source only if it is still in this catalogue.
+    #[serde(rename = "parentSession", skip_serializing_if = "Option::is_none")]
+    pub parent_session: Option<String>,
     pub id: String,
     pub title: String,
     pub cwd: String,
@@ -1302,7 +1318,7 @@ pub enum ChildEvent {
         text: String,
         source: Option<crate::authority::session_state::SourceStamp>,
     },
-    Notice {
+    Exited {
         session: String,
         message: String,
         source: Option<crate::authority::session_state::SourceStamp>,

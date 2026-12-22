@@ -23,7 +23,7 @@ export interface OmpCommand {
   source: string;
   shape: CommandShape;
   rpc?: string;
-  picker?: "model" | "agents" | "files" | "timeline" | "settings" | "todo" | "btw" | "goal" | "plan" | "export" | "new-session" | "recent";
+  picker?: "model" | "agents" | "files" | "timeline" | "settings" | "todo" | "btw" | "next" | "goal" | "plan" | "export" | "new-session" | "recent";
   /**
    * A row the phone adds because omp's command is TUI-only (no RPC-mode text
    * handler). Typed with or without arguments it runs the phone's own action;
@@ -94,6 +94,16 @@ export const SIDE_QUESTION_COMMAND: OmpCommand = {
   native: true,
 };
 
+// RPC expands a side:true file command as a main prompt. Always use the phone
+// picker, including when the same file is installed on the desktop.
+const NEXT_COMMAND: OmpCommand = {
+  ...SIDE_QUESTION_COMMAND,
+  name: "next",
+  description: "Suggest what to prompt next, or when to wait or stop",
+  hint: "[focus]",
+  picker: "next",
+};
+
 // Same for `/goal`: TUI-only as text, but omp's `goal` RPC (get/create/
 // pause/resume/drop) is real, so the row opens the phone's goal sheet.
 export const GOAL_COMMAND: OmpCommand = {
@@ -140,10 +150,11 @@ export const TUI_ONLY_COMMANDS: readonly OmpCommand[] = [
  * authoritative for every other command and alias.
  */
 export function buildComposerCommands(raw: readonly RpcAvailableSlashCommand[], planOn: boolean): OmpCommand[] {
-  const native = [SIDE_QUESTION_COMMAND, GOAL_COMMAND, PLAN_COMMAND, ...TUI_ONLY_COMMANDS];
+  const native = [SIDE_QUESTION_COMMAND, NEXT_COMMAND, GOAL_COMMAND, PLAN_COMMAND, ...TUI_ONLY_COMMANDS];
   const reserved = new Set([...native, ...raw.filter(command => command.source !== "prompt")]
     .flatMap(command => [command.name, ...(command.aliases ?? [])].map(token => token.replace(/^\/+/, "").toLowerCase())));
   const advertised = raw
+    .filter(command => command.name.replace(/^\/+/, "").toLowerCase() !== "next")
     .filter(command => command.source !== "prompt" || !reserved.has(command.name.replace(/^\/+/, "").toLowerCase()))
     .map(classifyCommand)
     .filter(command => command.picker !== "plan");
@@ -152,6 +163,7 @@ export function buildComposerCommands(raw: readonly RpcAvailableSlashCommand[], 
   return [
     ...advertised,
     ...(has("btw") ? [] : [SIDE_QUESTION_COMMAND]),
+    NEXT_COMMAND,
     ...(has("goal") ? [] : [GOAL_COMMAND]),
     planOn ? { ...PLAN_COMMAND, description: PLAN_COMMAND_LEAVE_DESCRIPTION } : PLAN_COMMAND,
     ...TUI_ONLY_COMMANDS.filter(command => !has(command.name)),

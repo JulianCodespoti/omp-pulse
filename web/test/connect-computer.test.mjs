@@ -8,7 +8,8 @@ const code=await bundleDomFixture(`
 import {createElement as h,act} from ${JSON.stringify(require.resolve('react'))};
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {ConnectComputer} from ${JSON.stringify(resolve(root,'web/src/app/ConnectComputer.tsx'))};
-window.fixture={act,mount(bridge){const r=createRoot(document.getElementById('root'));r.render(h(ConnectComputer,{bridge}));return{unmount:()=>r.unmount()}}};
+import {registerDraftAttachmentFlusher} from ${JSON.stringify(resolve(root,'web/src/runtime/offline-queue.ts'))};
+window.fixture={act,registerDraftAttachmentFlusher,mount(bridge){const r=createRoot(document.getElementById('root'));r.render(h(ConnectComputer,{bridge}));return{unmount:()=>r.unmount()}}};
 `);
 // A shell bridge that records what the page asked of it.
 function bridge(){
@@ -38,4 +39,15 @@ test('an address without a code is refused: there is no address-only route',asyn
   await f.enter('https://box.example-tailnet.ts.net/app/');
   assert.deepEqual(b.calls,[]);
   assert.ok(f.text().includes('isn\u2019t a pairing link'));
+});
+
+test('adding a computer cannot replace the page with an unsaved attachment', async t => {
+  const b = bridge(), f = await fixture(t, b);
+  const remove = f.w.fixture.registerDraftAttachmentFlusher(async () => { throw new Error('Unsaved photo'); });
+  await f.enter(LINK);
+  assert.deepEqual(b.calls, []);
+  assert.match(f.text(), /draft/i);
+  remove();
+  await f.enter(LINK);
+  assert.deepEqual(b.calls, [['connectLaptop', LINK]]);
 });

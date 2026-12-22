@@ -15,7 +15,7 @@ returns.
 
 A plugin can draw in nine slots:
 
-- `composer.status`: a chip, or a row of chips, beside the composer.
+- `composer.status`: a chip or row of chips under **+ > Extensions** in the composer.
 - `composer.actions`: rows in the composer's plus sheet.
 - `drawer`: a few chips, text, progress bars and rows in the drawer.
 - `page`: a full page of your own, opened from a chip or button.

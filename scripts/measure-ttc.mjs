@@ -86,7 +86,7 @@ const ROWS = "[data-slot='row'], [data-slot='row-body'], [data-slot='empty-state
 const SESSIONS = process.env.OMP_PULSE_TEST_SESSIONS;
 const FIXTURE_TITLE = "TTC fixture";
 if (SESSIONS) {
-  const cwd = "/tmp/ttc-fixture";
+  const cwd = `${SESSIONS}/../ttc-fixture`;
   mkdirSync(cwd, { recursive: true });
   const dir = `${SESSIONS}/-tmp-ttc-fixture`;
   mkdirSync(dir, { recursive: true });
@@ -155,7 +155,9 @@ const INTERACTIONS = [
       name: "drawer > open chat",
       open: openDrawerList,
       tap: "[data-testid='session-switcher'] [data-testid='session-row'][data-ttc-fixture]",
-      ready: "[data-screen='chat']:not([inert])",
+      // Text exists under the opening curtain while the viewport pins. It is
+      // not content on screen until OpenReveal has actually lifted it.
+      ready: "[data-screen='chat']:not([inert]) .chat-scroll:not(.opacity-0)",
       text: "TTC TURN 30",
       leave: goHome,
       first: 1500,
@@ -239,7 +241,7 @@ async function goHome() {
 async function openDrawerList() {
   await goHome();
   await page.evaluate(() => document.querySelector("[data-testid='new-session-menu']")?.click());
-  await page.waitForSelector("[data-testid='session-switcher'] [data-testid='session-row']", { timeout: TIMEOUT_MS });
+  await page.waitForSelector("[data-testid='session-switcher'][data-open] [data-testid='session-row']", { timeout: TIMEOUT_MS });
   // Mark the fixture's row so the tap selector is exact.
   await page.evaluate((title) => {
     const row = [...document.querySelectorAll("[data-testid='session-switcher'] [data-testid='session-row']")]
@@ -252,7 +254,7 @@ async function openFixtureChat() {
   if (await page.$("[data-screen='chat']:not([inert]) [data-testid='composer-model']")) return;
   await openDrawerList();
   await page.evaluate(() => document.querySelector("[data-ttc-fixture]")?.click());
-  await page.waitForSelector("[data-screen='chat'] [data-testid='composer-model']", { timeout: TIMEOUT_MS }).catch(async (error) => {
+  await page.waitForSelector("[data-screen='chat']:not([inert]) button[data-testid='composer-model']:enabled", { visible: true, timeout: TIMEOUT_MS }).catch(async (error) => {
     const shown = await page.evaluate(() => [...new Set([...document.querySelectorAll("[data-screen='chat'] [data-testid]")].map((e) => e.dataset.testid))].join(" "));
     throw new Error(`${String(error).slice(0, 80)}; chat shows: ${shown.slice(0, 600)}`);
   });
@@ -294,9 +296,15 @@ async function tapToContent(interaction) {
       const shown = [...new Set([...document.querySelectorAll("[data-screen]:not([inert]) [data-testid], [role='dialog'] [data-testid]")].map((e) => e.dataset.testid))];
       return { error: `no control ${tap}; on screen: ${shown.join(" ").slice(0, 300)}` };
     }
-    target.scrollIntoView({ block: "center" });
+    target.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
     window.__ttcClick = null;
-    document.addEventListener("click", () => { window.__ttcClick ??= performance.now(); }, { capture: true, once: true });
+    window.__ttcMiss = null;
+    document.addEventListener("click", event => {
+      if (!event.composedPath().includes(target)) {
+        window.__ttcMiss = event.target.closest("[data-testid]")?.dataset.testid ?? event.target.tagName;
+      }
+      window.__ttcClick = performance.now();
+    }, { capture: true, once: true });
     const rect = target.getBoundingClientRect();
     return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
   }, interaction.tap);
@@ -319,6 +327,7 @@ async function tapToContent(interaction) {
             else schedule();
             return;
           }
+          if (window.__ttcMiss) return resolve({ error: "tap landed on " + window.__ttcMiss });
           const root = [...document.querySelectorAll(ready)].at(-1);
           const visible = root && root.getClientRects().length > 0;
           // First frame with the screen up at all, skeleton or not.
@@ -410,5 +419,6 @@ for (const row of rows) {
 console.log("shown = first frame with the screen up at all (skeleton or content), first visit");
 if (errors.length) console.log(`page errors:\n  ${[...new Set(errors)].join("\n  ")}`);
 if (JSON_OUT) writeFileSync(JSON_OUT, JSON.stringify({ profile: PROFILE_NAME, runs: RUNS, rows }, null, 2) + "\n");
-const breaches = rows.filter((row) => row.breaches.length).length;
+// A median must not hide a tap that never opened anything.
+const breaches = rows.filter(row => row.breaches.length || row.errors.length).length + Number(!rows.length || errors.length !== 0);
 process.exit(GATE ? breaches : 0);

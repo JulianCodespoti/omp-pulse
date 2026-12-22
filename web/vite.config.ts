@@ -335,6 +335,9 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/api": { target: daemonTarget },
+      // Preview URLs are relative. Without this route the sandbox renders
+      // another copy of the Vite app instead of the saved page.
+      "/p/": { target: daemonTarget, ws: true },
       "/ws": { target: daemonTarget, ws: true },
     },
   },

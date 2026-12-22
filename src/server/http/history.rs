@@ -687,6 +687,7 @@ pub(super) async fn tree(
             let s = &r.stats;
             let mut row = json!({
                 "id": r.id,
+                "endOffset": r.end_offset,
                 "text": truncate_tree_text(&r.text),
                 "kind": r.kind,
                 "answer": r.answer,

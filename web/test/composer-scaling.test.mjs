@@ -26,7 +26,8 @@ const bundle = await rolldown({ input: "composer-test-entry", platform: "node",
   plugins: [{ name: "composer-test-entry", resolveId: (id) => id === "composer-test-entry" ? "\0composer-test-entry" : null,
     load: (id) => id === "\0composer-test-entry" ? source : null }],
 });
-await bundle.write({ file: resolve(directory, "composer.mjs"), format: "esm" });
+// A quoted diff can lazy-load syntax colouring; keep its chunk in the fixture directory.
+await bundle.write({ dir: directory, entryFileNames: "composer.mjs", format: "esm" });
 await bundle.close();
 const { render, seedDraft } = await import(pathToFileURL(resolve(directory, "composer.mjs")).href);
 const storage = new Map();
@@ -64,7 +65,8 @@ test("busy typed composer offers Send and a compact Stop together, with the send
 test("busy empty composer retains Stop without inventing a sendable draft", () => {
   const markup = html("", { busy: true });
   assert.ok(button(markup, "composer-stop-btn"));
-  assert.equal(button(markup, "composer-send-btn"), undefined);
+  assert.ok(button(markup, "composer-send-btn")?.includes('disabled=""'));
+  assert.ok(markup.indexOf('data-testid="composer-stop-btn"') < markup.indexOf('data-testid="composer-card"'), "Stop stays outside the submit slot");
 });
 
 test("send and stop permission states still constrain their own controls", () => {

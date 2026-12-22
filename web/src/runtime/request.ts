@@ -1,5 +1,5 @@
 import { noteHttp } from "../platform/data-meter";
-import { probeLink, reportLinkError, reportLinkResponse } from "./link-state";
+import { linkEvidence, linkOriginRevision, probeLink, reportLinkError, reportLinkResponse } from "./link-state";
 
 // A deadline covers headers AND body consumption. Clearing a timer as soon as
 // fetch resolves leaves a stalled JSON body holding the same loading locks.
@@ -31,15 +31,19 @@ export function readRequestSignal(signal?: AbortSignal | null, timeoutMs = READ_
 export async function fetchWithDeadline(input: string | URL, init: RequestInit = {}, readTimeoutMs = READ_TIMEOUT_MS): Promise<Response> {
   const method = (init.method ?? "GET").toUpperCase();
   const read = method === "GET" || method === "HEAD";
-  const slow = setTimeout(() => void probeLink(), SLOW_REQUEST_MS);
+  const started = linkEvidence();
+  const origin = linkOriginRevision();
+  const slow = setTimeout(() => {
+    if (started === linkEvidence() && !init.signal?.aborted) void probeLink();
+  }, SLOW_REQUEST_MS);
   try {
     const response = await fetch(input, read ? { ...init, signal: readRequestSignal(init.signal, readTimeoutMs) } : init);
-    reportLinkResponse(response);
+    if (origin === linkOriginRevision()) reportLinkResponse(response, started);
     // The size the daemon states for the body: the compressed one when it compressed it. A chunked reply states none.
     noteHttp(Number(response.headers?.get("content-length")));
     return response;
   } catch (error) {
-    reportLinkError(error);
+    if (started === linkEvidence()) reportLinkError(error);
     throw error;
   } finally {
     clearTimeout(slow);

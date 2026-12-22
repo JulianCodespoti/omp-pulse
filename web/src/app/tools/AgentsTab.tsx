@@ -764,6 +764,7 @@ function AgentsPanel({
 
   const derivedList = hasDesktopRows ? (
     <DesktopAgentList
+      key={JSON.stringify([sourceKey, sessionPath])}
       agents={fromLive}
       selectedId={lastSelection?.visit === listVisit && lastSelection.source === "desktop" && fromLive.some((agent) => agent.id === lastSelection.id && agent.createdAt === lastSelection.createdAt) ? lastSelection.id : null}
       onOpen={(agent: DesktopAgent, trigger) => openConversation(agent, "desktop", agent.displayName ?? agent.id, AGENT_STATE_LABEL[desktopAgentState(agent.status)], trigger, agent.hasSessionFile === false)}

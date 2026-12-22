@@ -5,6 +5,14 @@ use std::io::{self, Write};
 
 use serde_json::{Value, json};
 
+fn priority(frame: &Value) -> u8 {
+    match frame.get("notifyType").and_then(Value::as_str) {
+        Some("error") => 2,
+        Some("warning") => 1,
+        _ => 0,
+    }
+}
+
 const MAX_ENTRIES: usize = 64;
 const MAX_NOTICES: usize = 32;
 const MAX_BYTES: usize = 256 * 1024;
@@ -97,10 +105,13 @@ impl Feedback {
             ),
             _ => return None,
         };
-        let notice = json!({
+        let mut notice = json!({
             "type": "extension_ui_request", "method": "notify",
             "id": id, "message": message, "notifyType": severity,
         });
+        if frame["type"] == "command_output" {
+            notice["commandOutput"] = json!(true);
+        }
         self.apply(&notice, now);
         Some(notice)
     }
@@ -157,12 +168,29 @@ impl Feedback {
         }
         if notice
             && self.entries.iter().filter(|entry| entry.notice).count() >= MAX_NOTICES
-            && let Some(index) = self.entries.iter().position(|entry| entry.notice)
+            && let Some((index, victim)) = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.notice)
+                .min_by_key(|(_, entry)| priority(&entry.frame))
         {
+            if priority(frame) < priority(&victim.frame) {
+                return;
+            }
             self.remove(index);
         }
         while self.entries.len() >= MAX_ENTRIES || self.bytes + size.0 > MAX_BYTES {
-            self.remove(0);
+            let (index, victim) = self
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, entry)| priority(&entry.frame))
+                .unwrap();
+            if notice && priority(frame) < priority(&victim.frame) {
+                return;
+            }
+            self.remove(index);
         }
         self.bytes += size.0;
         self.entries.push_back(Entry {
@@ -218,6 +246,7 @@ mod tests {
             feedback.snapshot(3)["requests"].as_array().unwrap().len(),
             MAX_NOTICES
         );
+        assert_eq!(feedback.snapshot(3)["requests"][0], notice);
         feedback.clear();
         assert_eq!(feedback.snapshot(4)["requests"], json!([]));
     }
