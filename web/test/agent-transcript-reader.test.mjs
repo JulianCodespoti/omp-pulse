@@ -70,35 +70,58 @@ function fixture(t, source = "desktop", selection = {}) {
   const api = {
     getDesktopAgentTranscript: (path, id, fromByte, signal, expectedCreatedAt, expectedConnectionId) =>
       enqueue("desktop", path, id, fromByte, signal, expectedCreatedAt, expectedConnectionId),
-    getSubagentMessages: (path, sel, signal) => {
-      assert.deepEqual(Object.keys(sel).sort(), ["fromByte", "subagentId"], "never select an arbitrary session file");
-      return enqueue("rpc", path, sel.subagentId, sel.fromByte, signal);
-    },
+    getAgentFileTranscript: (path, id, fromByte, signal, expectedFile) => enqueue(expectedFile ?? "file", path, id, fromByte, signal),
   };
   const reader = new AgentTranscriptReader(api, sessionPath, { source, id: agentId, ...selection }, (snapshot) => snapshots.push(snapshot));
   t.after(() => reader.dispose());
   const respond = (index, values = [], nextByte = requests[index].fromByte, extra = {}) => {
     const request = requests[index];
-    request.resolve(source === "desktop"
-      ? { ok: true, connectionId, agentId: request.id, fromByte: request.fromByte, nextByte, text: Array.isArray(values) ? jsonl(...values) : values, reset: false, ...extra }
-      : { entries: values, nextByte, ...extra });
+    request.resolve({
+      ok: true, ...(source === "desktop" ? { connectionId } : {}), agentId: request.id, fromByte: request.fromByte, nextByte,
+      text: Array.isArray(values) ? jsonl(...values) : values, reset: false, ...extra,
+    });
     return nextByte;
   };
-  // Normal desktop reads expose exactly the bytes returned. RPC offsets are
-  // independent and may include records that never become visible messages.
   // Use respond directly only for explicit reset/protocol-error fixtures.
-  const advance = (index, values = [], rpcNextByte = requests[index].fromByte) => respond(index, values,
-    source === "desktop" ? requests[index].fromByte + byteLength(Array.isArray(values) ? jsonl(...values) : values) : rpcNextByte);
+  const advance = (index, values = []) => respond(index, values, requests[index].fromByte + byteLength(Array.isArray(values) ? jsonl(...values) : values));
   return { reader, requests, snapshots, respond, advance, latest: () => snapshots.at(-1) };
 }
 
-test("phone transcript reuse cannot append another registry file into a retained completed conversation", async t => {
-  const f=fixture(t,"rpc",{sessionFile:"/synthetic/agent-original.jsonl"});
-  let pending=f.reader.read();f.respond(0,[row("old","Original completed conversation")],100,{sessionFile:"/synthetic/agent-original.jsonl"});await pending;
-  pending=f.reader.read();f.respond(1,[row("new","Other agent's private output")],200,{sessionFile:"/synthetic/agent-reused.jsonl"});await pending;
-  assert.deepEqual(texts(f.latest()),["Original completed conversation"]);
-  assert.equal(f.latest().retryable,false);assert.match(f.latest().error,/identity/);
-  await f.reader.read(true);assert.equal(f.requests.length,2);
+test("an agent of our own omp is read from the file its list named, never another", async (t) => {
+  const f = fixture(t, "rpc", { sessionFile: "/synthetic/agent-original.jsonl" });
+  let pending = f.reader.read();
+  f.advance(0, [row("old", "Original completed conversation")]);
+  await pending;
+  pending = f.reader.read();
+  assert.equal(f.requests[1].kind, "/synthetic/agent-original.jsonl", "the daemon is told which file is meant");
+  f.requests[1].reject(codedError("agent_changed"));
+  await pending;
+  assert.deepEqual(texts(f.latest()), ["Original completed conversation"]);
+  assert.equal(f.latest().retryable, false);
+  assert.match(f.latest().error, /previous identity/);
+  await f.reader.read(true);
+  assert.equal(f.requests.length, 2);
+});
+
+test("a long transcript opens at its newest messages, says so, and still knows the agent's settings", async (t) => {
+  const f = fixture(t, "rpc");
+  const settings = jsonl({ type: "model_change", model: "anthropic/opus" }, { type: "thinking_level_change", thinkingLevel: "max" });
+  const page = [row("newest", "Newest reply")];
+  const start = 28_000_000;
+  let pending = f.reader.read();
+  f.respond(0, page, start + byteLength(jsonl(...page)), { fromByte: start, settings });
+  await pending;
+  assert.deepEqual(texts(f.latest()), ["Newest reply"]);
+  assert.deepEqual([f.latest().limited, f.latest().model, f.latest().thinkingLevel, f.latest().error], [true, "anthropic/opus", "max", null]);
+  pending = f.reader.read();
+  assert.equal(f.requests[1].fromByte, start + byteLength(jsonl(...page)));
+  f.advance(1, [row("later")]);
+  await pending;
+  assert.deepEqual(texts(f.latest()), ["Newest reply", "later"]);
+  pending = f.reader.read();
+  f.respond(2, [row("skipped")], f.requests[2].fromByte + 500, { fromByte: f.requests[2].fromByte + 400 });
+  await pending;
+  assert.match(f.latest().error, /invalid response/i, "only a first page may skip ahead");
 });
 
 test("empty buffers and snapshots are independent visit-owned values", () => {
@@ -332,7 +355,7 @@ test("desktop holds the byte cursor until complete emoji records arrive exactly 
   assert.deepEqual(f.latest().messages.map((message) => message.id), ["unicode", "later"]);
 });
 
-for (const source of ["desktop", "rpc"]) {
+for (const source of ["desktop", "file"]) {
   test(`${source}: selection is exact and synchronous duplicate reads are single-flight`, async (t) => {
     const f = fixture(t, source);
     const first = f.reader.read();
@@ -345,11 +368,11 @@ for (const source of ["desktop", "rpc"]) {
     assert.equal(f.requests[0].id, agentId);
     assert.equal(f.requests[0].fromByte, 0);
     assert.ok(f.requests[0].signal instanceof AbortSignal);
-    const cursor = f.advance(0, [row("first")], 137);
+    const cursor = f.advance(0, [row("first")]);
     await first;
     const next = f.reader.read();
     assert.equal(f.requests[1].fromByte, cursor);
-    f.advance(1, [], 137);
+    f.advance(1, []);
     await next;
     assert.deepEqual(texts(f.latest()), ["first"]);
     assert.equal(f.latest().loading, false);
@@ -359,14 +382,14 @@ for (const source of ["desktop", "rpc"]) {
     const f = fixture(t, source);
     for (let index = 0; index < 3; index++) {
       const pending = f.reader.read();
-      f.advance(index, index === 0 ? [call(), result()] : [call()], (index + 1) * 1000);
+      f.advance(index, index === 0 ? [call(), result()] : [call()]);
       await pending;
       assert.equal(f.latest().messages.length, 1);
       assert.equal(tool(f.latest().messages[0]).output, "line one\n\nline two\n");
       assert.equal(tool(f.latest().messages[0]).state, "ok");
     }
     const idle = f.reader.read();
-    f.advance(3, [], 3000);
+    f.advance(3, []);
     await idle;
     assert.equal(f.latest().messages.length, 1);
   });
@@ -380,7 +403,7 @@ for (const source of ["desktop", "rpc"]) {
       const fresh = fixture(t, source);
       const current = fresh.reader.read();
       const oldCount = old.snapshots.length;
-      if (outcome === "success") old.advance(0, [row("stale")], 900);
+      if (outcome === "success") old.advance(0, [row("stale")]);
       else old.requests[0].reject(new Error("stale failure"));
       await pending;
       assert.equal(old.snapshots.length, oldCount);
@@ -389,66 +412,50 @@ for (const source of ["desktop", "rpc"]) {
       assert.equal(fresh.latest().loading, true, "obsolete finally must not unlock a replacement visit");
       await fresh.reader.read();
       assert.equal(fresh.requests.length, 1);
-      fresh.advance(0, [row("current")], 100);
+      fresh.advance(0, [row("current")]);
       await current;
       assert.deepEqual(texts(fresh.latest()), ["current"]);
     });
   }
 
-  for (const mode of source === "desktop" ? ["explicit reset"] : ["explicit reset", "shrinking cursor"]) {
-    test(`${source}: ${mode} clears history with source-specific replacement semantics`, async (t) => {
-      const f = fixture(t, source);
-      const initial = f.reader.read();
-      f.advance(0, [row("old"), result("old-orphan", "must be discarded")], 700);
-      await initial;
-      const reset = f.reader.read();
-      const replacement = [row("new"), call("new-call", "old-orphan")];
-      f.respond(1, source === "desktop" ? [] : replacement, source === "desktop" ? 20 : mode === "explicit reset" ? 800 : 20,
-        mode === "explicit reset" ? { reset: true } : {});
-      if (source === "desktop") {
-        // Desktop reset responses contain no records. Observe the cleared view
-        // before the immediate zero-byte replacement read has settled.
-        await Promise.resolve();
-        assert.equal(f.requests.length, 3);
-        assert.equal(f.requests[2].fromByte, 0);
-        assert.equal(f.latest().nextByte, 0);
-        assert.equal(f.latest().loading, true);
-        assert.deepEqual(f.latest().messages, []);
-        f.advance(2, replacement);
-      }
-      await reset;
-      assert.equal(f.requests.length, source === "desktop" ? 3 : 2, "RPC reset pages already contain the replacement transcript");
-      assert.deepEqual(f.latest().messages.map((message) => message.id), ["new", "new-call"]);
-      assert.equal(tool(f.latest().messages[1]).state, "running", "reset must also drop orphan results");
-      assert.equal(f.latest().nextByte, source === "desktop" ? byteLength(jsonl(...replacement)) : mode === "explicit reset" ? 800 : 20);
-      assert.equal(f.latest().limited, false);
-      assert.equal(f.latest().error, null);
-    });
-  }
-
-  test(`${source}: reset at zero is bounded and honors source-specific semantics`, async (t) => {
+  test(`${source}: a rewritten file clears history and is read again from its start`, async (t) => {
     const f = fixture(t, source);
-    const pending = f.reader.read();
-    f.respond(0, [], 0, { reset: true });
-    await pending;
-    assert.equal(f.requests.length, 1);
-    assert.equal(f.latest().loading, false);
-    if (source === "desktop") {
+    const initial = f.reader.read();
+    f.advance(0, [row("old"), result("old-orphan", "must be discarded")]);
+    await initial;
+    const reset = f.reader.read();
+    const replacement = [row("new"), call("new-call", "old-orphan")];
+    f.respond(1, [], 0, { reset: true });
+    // Observe the cleared view before the immediate replacement read has settled.
+    await Promise.resolve();
+    assert.equal(f.requests.length, 3);
+    assert.equal(f.requests[2].fromByte, 0);
+    assert.equal(f.latest().nextByte, 0);
+    assert.equal(f.latest().loading, true);
+    assert.deepEqual(f.latest().messages, []);
+    f.advance(2, replacement);
+    await reset;
+    assert.equal(f.requests.length, 3);
+    assert.deepEqual(f.latest().messages.map((message) => message.id), ["new", "new-call"]);
+    assert.equal(tool(f.latest().messages[1]).state, "running", "reset must also drop orphan results");
+    assert.equal(f.latest().nextByte, byteLength(jsonl(...replacement)));
+    assert.equal(f.latest().limited, false);
+    assert.equal(f.latest().error, null);
+  });
+
+  test(`${source}: a reset of a read that began at zero is refused, not repeated`, async (t) => {
+    for (const extra of [{}, { fromByte: 5 }]) {
+      const f = fixture(t, source);
+      const pending = f.reader.read();
+      f.respond(0, [], 0, { reset: true, ...extra });
+      await pending;
+      assert.equal(f.latest().loading, false);
       assert.equal(f.latest().retryable, false);
       assert.match(f.latest().error, /invalid response/i);
       await f.reader.read();
       await f.reader.read(true);
       assert.equal(f.requests.length, 1);
-      return;
-    } else {
-      assert.equal(f.latest().retryable, false);
-      assert.equal(f.latest().error, null, "an empty replacement RPC transcript is valid");
     }
-    const retry = f.reader.read(true);
-    assert.equal(f.requests[1].fromByte, 0);
-    f.advance(1, [row("recovered")], 100);
-    await retry;
-    assert.deepEqual(texts(f.latest()), ["recovered"]);
   });
 
   for (const [name, error, match] of [
@@ -460,7 +467,7 @@ for (const source of ["desktop", "rpc"]) {
     test(`${source}: ${name} preserves content and retries the same server cursor only on request`, async (t) => {
       const f = fixture(t, source);
       const initial = f.reader.read();
-      const cursor = f.advance(0, [row("kept")], 777);
+      const cursor = f.advance(0, [row("kept")]);
       await initial;
       const pending = f.reader.read();
       f.requests[1].reject(error);
@@ -476,7 +483,7 @@ for (const source of ["desktop", "rpc"]) {
       assert.equal(f.requests[2].fromByte, cursor);
       assert.equal(f.latest().loading, true);
       assert.equal(f.latest().error, null);
-      const nextCursor = f.advance(2, [row("after-retry")], 901);
+      const nextCursor = f.advance(2, [row("after-retry")]);
       await retry;
       assert.deepEqual(texts(f.latest()), ["kept", "after-retry"]);
       assert.equal(f.latest().nextByte, nextCursor);
@@ -486,13 +493,13 @@ for (const source of ["desktop", "rpc"]) {
 
   for (const error of [
     codedError("host_error"), codedError("transcript_unavailable"), codedError("session_not_found"), codedError("agent_changed"),
-    codedError("session_owned_by_terminal"), new Error("Unknown subagent agent-one"),
+    codedError("session_owned_by_terminal"),
     new Error("No transcript available for that agent"),
   ]) {
     test(`${source}: terminal ${error.code ?? error.message} retains content and never retries`, async (t) => {
       const f = fixture(t, source);
       const initial = f.reader.read();
-      const cursor = f.advance(0, [row("kept")], 100);
+      const cursor = f.advance(0, [row("kept")]);
       await initial;
       const pending = f.reader.read();
       f.requests[1].reject(error);
@@ -617,7 +624,7 @@ for (const seeded of [false, true]) {
   });
 }
 
-for (const source of ["desktop", "rpc"]) {
+for (const source of ["desktop", "file"]) {
   test(`${source}: successful empty history settles loading and later polls stay quiet until explicit retry`, async (t) => {
     const f = fixture(t, source);
     const initial = f.reader.read();
@@ -665,20 +672,18 @@ test("disposal during the desktop reset reread prevents its stale replacement fr
   assert.equal(f.requests.length, 3);
 });
 
-for (const source of ["desktop", "rpc"]) {
+for (const source of ["desktop", "file"]) {
   test(`${source}: replacement reset clears a previously displayed retention limit`, async (t) => {
     const f = fixture(t, source);
     const initial = f.reader.read();
-    f.advance(0, Array.from({ length: 201 }, (_, index) => row(`old-${index}`)), 1000);
+    f.advance(0, Array.from({ length: 201 }, (_, index) => row(`old-${index}`)));
     await initial;
     assert.equal(f.latest().limited, true);
     const reset = f.reader.read();
-    f.respond(1, source === "desktop" ? [] : [row("new")], 100, { reset: true });
-    if (source === "desktop") {
-      await Promise.resolve();
-      assert.equal(f.latest().limited, false);
-      f.advance(2, [row("new")]);
-    }
+    f.respond(1, [], 0, { reset: true });
+    await Promise.resolve();
+    assert.equal(f.latest().limited, false);
+    f.advance(2, [row("new")]);
     await reset;
     assert.equal(f.latest().limited, false);
     assert.deepEqual(texts(f.latest()), ["new"]);
@@ -777,7 +782,7 @@ for (const [name, response] of [
   });
 }
 
-for (const source of ["desktop", "rpc"]) {
+for (const source of ["desktop", "file"]) {
   test(`${source}: nonempty replay without cursor advance is terminal`, async (t) => {
     const f = fixture(t, source);
     const pending = f.reader.read();
@@ -785,61 +790,9 @@ for (const source of ["desktop", "rpc"]) {
     await pending;
     assert.deepEqual(f.latest().messages, []);
     assert.equal(f.latest().retryable, false);
-    assert.match(f.latest().error, source === "desktop" ? /invalid response/i : /cursor did not advance/i);
+    assert.match(f.latest().error, /invalid response/i);
   });
 }
-
-test("RPC messages response shape is normalized without inventing a cursor", async (t) => {
-  const f = fixture(t, "rpc");
-  const pending = f.reader.read();
-  f.requests[0].resolve({ messages: [{ id: "raw", role: "assistant", content: "RPC reply" }], nextByte: 9001 });
-  await pending;
-  assert.deepEqual(texts(f.latest()), ["RPC reply"]);
-  assert.equal(f.latest().nextByte, 9001);
-});
-
-test("RPC raw-message revisions preserve their source ID and replace one row across progressive ranges", async (t) => {
-  const f = fixture(t, "rpc");
-  const cursors = [1001, 3700, 9001];
-  for (let index = 0; index < cursors.length; index++) {
-    const pending = f.reader.read();
-    assert.equal(f.requests[index].fromByte, index === 0 ? 0 : cursors[index - 1]);
-    f.requests[index].resolve({
-      messages: [{ id: "stable-raw-message", role: "assistant", content: `revision-${index}` }],
-      nextByte: cursors[index],
-    });
-    await pending;
-    assert.equal(f.latest().messages.length, 1);
-    assert.equal(f.latest().messages[0].id, "stable-raw-message");
-    assert.equal(f.latest().messages[0].sourceEntryId, "stable-raw-message", "normalization must not invent a new source entry for each revision");
-    assert.equal(f.latest().messages[0].text, `revision-${index}`);
-    assert.equal(f.latest().nextByte, cursors[index]);
-    assert.equal(f.latest().error, null);
-  }
-});
-
-test("RPC may advance over nonmessage records without applying desktop text-span rules", async (t) => {
-  const f = fixture(t, "rpc");
-  const initial = f.reader.read();
-  f.advance(0, [row("kept")], 9001);
-  await initial;
-  const empty = f.reader.read();
-  f.respond(1, [], 12345);
-  await empty;
-  assert.deepEqual(texts(f.latest()), ["kept"]);
-  assert.equal(f.latest().nextByte, 12345);
-  assert.equal(f.latest().error, null);
-});
-
-test("RPC response without message records stops as an explicit protocol error", async (t) => {
-  const f = fixture(t, "rpc");
-  const pending = f.reader.read();
-  f.requests[0].resolve({ nextByte: 100 });
-  await pending;
-  assert.equal(f.latest().retryable, false);
-  assert.equal(f.latest().nextByte, 0);
-  assert.match(f.latest().error, /no message records/i);
-});
 
 test("reader exposes truncation while keeping newest bounded messages", async (t) => {
   const f = fixture(t);
@@ -964,7 +917,7 @@ test("agent_changed HTTP 409 is terminal through the actual desktop transport", 
   assert.equal(requests, 1);
 });
 
-for (const source of ["desktop", "rpc"]) {
+for (const source of ["desktop", "file"]) {
   for (const stalled of ["headers", "body"]) {
     test(`${source}: read deadline bounds stalled ${stalled} and surfaces retryable timeout`, async (t) => {
       const deadlines = [];
@@ -992,12 +945,6 @@ for (const source of ["desktop", "rpc"]) {
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(requests.length, 1);
       assert.equal(deadlines.length, 1);
-      if (source === "rpc") {
-        assert.equal(requests[0].url, "/api/rpc");
-        assert.deepEqual(JSON.parse(requests[0].init.body), {
-          sessionPath, command: "get_subagent_messages", params: { subagentId: agentId, fromByte: 0 },
-        });
-      }
       deadlines[0].abort(new DOMException("Synthetic deadline expired", "TimeoutError"));
       await pending;
       const snapshot = snapshots.at(-1);

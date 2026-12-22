@@ -637,14 +637,15 @@ pub async fn agent_transcript(
         .await
         .map_err(|_| TranscriptError::Host)?;
     match read {
-        Ok((text, next_byte, reset)) => Ok(Chunk {
+        Ok(records) => Ok(Chunk {
             ok: true,
             agent_id: agent_id.to_owned(),
             connection_id: connection,
-            from_byte,
-            next_byte,
-            text,
-            reset,
+            from_byte: records.from,
+            next_byte: records.next,
+            text: records.text,
+            reset: records.reset,
+            settings: records.settings,
         }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             Err(TranscriptError::Unavailable)

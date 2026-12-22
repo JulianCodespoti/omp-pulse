@@ -505,8 +505,15 @@ impl Config {
                 .and_then(|v| v.trim().parse().ok())
                 .or(file.child_recent_secs)
                 .unwrap_or_else(|| {
+                    // As long as any idle child may live. Returning to a chat
+                    // after 3 to 15 minutes is ordinary, and each time meant
+                    // 1.5 s of booting omp and reading the chat back. The cost
+                    // is one idle omp, about 280 MiB and at most
+                    // `child_rss_mb`, for those 12 minutes. It is given up
+                    // as soon as another chat needs the slot or memory runs
+                    // low (`recent_slot`, `pressure_victims`).
                     if unwatched.is_none() && !host_is_android() {
-                        180
+                        900
                     } else {
                         0
                     }
@@ -749,7 +756,7 @@ pub fn default_config_toml() -> &'static str {
 
 # With spare capacity, keep one recent chat warm for this long (0 disables).
 # Defaults to 0 on phones or with an explicit child_unwatched_secs.
-# child_recent_secs = 180
+# child_recent_secs = 900
 
 # Recycle a non-streaming child past this resident + swapped size in MiB
 # (0 disables).

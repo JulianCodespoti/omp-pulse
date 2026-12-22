@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Open **Activity** from the chat menu for notifications, extension updates and context suggestions. The composer prioritizes one action at a time, and a lost connection shows Retry in the header instead of covering the conversation.
 - Pulse skips redundant state requests and connection checks. It distinguishes rejected messages from missing acknowledgements and keeps recovery actions and Undo ahead of routine confirmations.
 - Director shows running and waiting chats instead of describing a page of recent results as watched chats.
+- The agent of the chat you left last stays ready for 15 minutes instead of 3 when memory permits, so coming back to it needs no start-up.
 - Switching chats can reuse one recent worker when memory permits. Pulse shares concurrent model and Director lookups and defers building large WebSocket snapshots for receivers using deltas.
 - The model picker opens in its final layout. **Current** and **Recent** are there from the start, so rows no longer move under your finger as the list finishes loading. A search typed while it loads is kept.
 - New chat and the model picker reuse the model list until you sign in or out of a provider or change omp's configuration, instead of starting an omp process most times they open.
@@ -43,6 +44,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Older messages that failed to load when the connection dropped load by themselves once it is back.
 - A chat stays up to date when omp rewrites its file, for example after a failed attempt.
 - Pulse uses less battery while an agent works. The phone asked your computer every second about each message you had sent, for as long as the turn ran.
+- Opening an agent in the **Agents** tab shows its newest messages at once, also for an agent that has worked for hours. Pulse used to have omp read its whole conversation each time, which could stop every agent in the chat for a second or more, and a finished agent showed its oldest messages first.
 - Android stops saying "Thinking" about a chat where only a background job, such as a dev server, is still running.
 - The background service finds omp's files where your terminal does when you have moved them with `XDG_*` variables or chosen an omp profile. omp could not see that a chat was open in the other place, so both could write to it. To pick this up, run `omp-pulse service install`, then `omp-pulse service restart` when no agent is working. Your phones stay paired, and the service keeps its address and anything you added to it.
 - Setup finishes on an ordinary Windows account. It used to end in `Access is denied` unless you were an administrator. In the background, Pulse no longer has a window you can close by mistake, keeps running on battery and past three days, starts again after a crash and writes a log.

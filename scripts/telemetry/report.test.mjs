@@ -54,6 +54,35 @@ test("a chat that opens empty is a fault only when its file has messages", () =>
   assert.deepEqual(opened(20, 18), []);
 });
 
+test("a message is accepted once an agent has it, whatever the phone last heard", () => {
+  const send = (cmd) => [phone(1, "send", { cmd, stage: "saved", ms: 30 }), phone(1.1, "send", { cmd, stage: "waiting", ms: 90 })];
+  assert.deepEqual(titles(send("a")), ["Message not accepted"]);
+  const taken = (after) => [...send("a"), daemon(1.05, "prompt", { cmd: "a", state: "dispatching" }), daemon(after, "prompt", { cmd: "a", state: "received" })];
+  assert.deepEqual(titles(taken(1.2)), []);
+  assert.deepEqual(titles(taken(6)), ["Message took over 3 s to reach the agent"]);
+  assert.deepEqual(analyse(taken(6)).latency.Sending[0], { what: "reached the agent", times: 1, p50: 5030, p95: 5030, worst: 5030 });
+});
+
+test("a move while a chat opens is not a jump, corrections count in bursts, and a shorter page than the saved copy is found", () => {
+  const jump = (s) => phone(s, "scroll.jump", { px: -900, shrank: 0, following: true });
+  assert.deepEqual(titles([phone(1, "open"), jump(1.2)]), ["Position moved while a chat was opening"]);
+  assert.deepEqual(titles([phone(1, "open"), jump(4)]), ["Screen jumped by itself"]);
+  const fixes = (...times) => times.map((s) => phone(s, "scroll.fix", { px: -500 }));
+  assert.deepEqual(titles(fixes(1, 1.1, 3, 5)), []);
+  assert.match(analyse(fixes(1, 1.1, 1.2, 1.3, 9)).problems[0].examples[0].detail, /4 times in 300 ms, by up to 500 px/);
+  const { problems } = analyse([phone(1, "scroll.seen", { px: 649 }), ...fixes(2, 2.1, 2.2, 2.3), phone(3, "shift", { score: 0.9, moved: [] })]);
+  assert.equal(problems[0].title, "Text jumped while reading", "what was drawn outranks what was put right in time");
+  const opened = (held) => [phone(1, "open"), phone(1.01, "open.copy", { held: 18, ms: 2 }), phone(1.1, "open.ready", { held, messages: 12, hadCopy: true, ms: 90, via: "socket" })];
+  assert.deepEqual(titles(opened(5)), ["Opening a chat dropped messages it already showed"]);
+  assert.deepEqual(titles(opened(18)), []);
+});
+
+test("one question asked all minute long is found, a chat full of pictures is not", () => {
+  const minute = (route, times) => Array.from({ length: times }, (_, i) => daemon(i, "http", { route, status: 200, ms: 1 }));
+  assert.deepEqual(titles(minute("/api/receipts/{command_id}", 50)), ["Asked the computer the same thing over and over"]);
+  assert.deepEqual(titles([...minute("/api/blob/{hash}", 50), ...minute("/api/sessions", 20)]), []);
+});
+
 test("friction: a model searched for and not chosen, a chat opened again at once", () => {
   const rows = [
     phone(0, "open"), phone(5, "picker", { query: "opus 5.6", rows: 0, chosen: "" }),

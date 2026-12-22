@@ -33,7 +33,8 @@ tokens and push endpoints. Chats are named by id, controls by their test id.
 Three things are kept that someone may not expect: what was typed into the
 **model** search, the text of warnings and errors (cut to 300 characters), and
 the daemon's own log lines at debug level. An error or a log line can quote a
-file's path. `e2e/browser/verify-recording.mjs` puts a marker in a chat's title,
+file's path; the folders chats are kept in, which are named after projects, are
+cut out. `e2e/browser/verify-recording.mjs` puts a marker in a chat's title,
 folder and messages and fails if it reaches a row.
 
 ## Where it is and how much
@@ -64,14 +65,15 @@ From the phone (`web/src/platform/telemetry-recorder.ts` unless noted):
 | Kind | Says |
 | --- | --- |
 | `app.start` | release, device, time to first paint, and how the last launch ended: `before: "shown"` means it vanished while someone was looking |
-| `shown`, `net`, `keyboard`, `view`, `sample` | page visibility, connection, soft keyboard, screen changes (`nav/panels.ts`); once a minute memory, DOM size, battery and counts of socket frames, including frames refused as belonging to another owner |
+| `shown`, `net`, `keyboard`, `view`, `sample` | page visibility, connection, soft keyboard, screen changes (`nav/panels.ts`); once a minute memory, DOM size, battery and counts of socket frames, including frames refused as belonging to another owner, and of layout that a resize callback changed again (`resizeLoops`) |
 | `tap`, `tap.dead`, `tap.repeated`, `tap.disabled` | what was tapped; that nothing on screen answered within a second; three taps on one thing in 1.5 s; a disabled control |
-| `scroll`, `scroll.jump`, `scroll.fix`, `scroll.lock`, `follow` | frame times while scrolling; a move nobody's finger made; a row put back after layout moved it; following the newest message or not (`transcript-viewport.tsx`) |
-| `shift`, `freeze`, `slow.input` | the browser's own layout-shift, long-frame and slow-event reports, with the elements or scripts responsible |
+| `scroll.seen` | the text being read was drawn somewhere other than where the finger left it. Measured after the paint, so it is what someone saw, and there should be none (`transcript-viewport.tsx`) |
+| `scroll`, `scroll.jump`, `scroll.fix`, `scroll.lock`, `follow` | frame times while scrolling; a move nobody's finger made; a row put back after layout moved it, usually before the frame is drawn; following the newest message or not (`transcript-viewport.tsx`) |
+| `shift`, `freeze`, `slow.input` | the browser's own layout-shift, long-frame and slow-event reports, with the elements or scripts responsible. A `shift` counts moves that were put right before the frame was drawn too, so it is no proof that anyone saw one |
 | `open`, `open.copy`, `open.ready`, `open.failed`, `close` | opening a chat: when a saved copy was on screen, when it was up to date and by which route (controller) |
 | `sync`, `told`, `gap`, `history` | every decision to catch up, or not, and its result; the daemon's order to; live entries that start past what the phone holds (controller) |
 | `socket`, `api` | the live connection's life; every request with its duration. `req` matches the daemon's `http` row (`runtime/request.ts`) |
-| `send`, `send.timing` | a message by command id: kept, accepted, first words received, first words on screen |
+| `send`, `send.timing` | a message by command id: kept, what the phone had heard when it let go of it (Android's own sender may still be working then: the daemon's `prompt` row says when an agent had it), first words received, first words on screen |
 | `chat`, `reply` | changes in what the open chat shows (connection, working, error, queue…); how a reply arrived: updates and the longest silence |
 | `picker`, `toast`, `banner`, `error` | a visit to the model picker; notices; errors with their stack |
 | `bug.duplicate`, `bug.repeat`, `bug.echo`, `bug.vanished`, `bug.blank` | something the transcript must never do, checked as it changes |

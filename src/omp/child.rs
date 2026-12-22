@@ -1158,13 +1158,12 @@ impl ChildManager {
             && params["query"].as_str().is_none_or(str::is_empty)
             && self.has_child(chat.file());
         let model_provider = (command == "set_model").then(|| params["provider"].clone());
-        // A transcript reference belongs to the existing native owner; a new
-        // child cannot recover it and must not be started merely for this read.
-        // Word prediction must also stay cold if the child retired between
-        // HTTP admission and this lookup.
+        // A new child knows nothing of the agents an earlier one started, and
+        // must not be started merely to say so. Word prediction must also stay
+        // cold if the child retired between HTTP admission and this lookup.
         let ready = if matches!(
             command,
-            "get_subagents" | "get_subagent_messages" | "predict_word" | "predict_word_feedback"
+            "get_subagents" | "predict_word" | "predict_word_feedback"
         ) {
             self.running(chat)
                 .ok_or_else(|| "agent process not running".to_string())?
@@ -1236,18 +1235,7 @@ impl ChildManager {
                 data["modelSpeed"] = speed;
             }
         }
-        if command == "get_subagent_messages"
-            && let Some(file) = data.get("sessionFile").and_then(Value::as_str)
-            && !std::path::Path::new(file).is_file()
-        {
-            return Err(
-                "Agent transcript is unavailable; its retained file no longer exists.".to_string(),
-            );
-        }
-        if matches!(
-            command,
-            "get_state" | "get_subagents" | "get_subagent_messages"
-        ) {
+        if matches!(command, "get_state" | "get_subagents") {
             let _gate = lock_poisoned(&child.gate);
             let binding = lock_poisoned(&child.session);
             if !child.alive.load(Ordering::SeqCst)

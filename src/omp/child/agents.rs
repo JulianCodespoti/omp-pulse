@@ -100,6 +100,11 @@ impl RetainedAgents {
         self.running
     }
 
+    pub(super) fn file(&self, id: &str) -> Option<String> {
+        let row = self.rows.iter().find(|row| row["id"] == id)?;
+        row["sessionFile"].as_str().map(str::to_owned)
+    }
+
     fn remove_row(&mut self, index: usize) -> Option<Value> {
         let row = self.rows.remove(index)?;
         self.running = self.running.saturating_sub(u32::from(row_is_running(&row)));

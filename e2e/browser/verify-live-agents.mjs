@@ -138,7 +138,7 @@ try {
           }
           return;
         }
-        if (["get_subagents", "get_subagent_messages", "steer_subagent", "cancel_subagent"].includes(body.command)) {
+        if (["get_subagents", "steer_subagent", "cancel_subagent"].includes(body.command)) {
           forbiddenAgentRpc.push(body.command);
           await reply(403, { ok: false, code: "session_owned_by_terminal", error: "Synthetic desktop fixture must use the passive route" });
           return;
