@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A chat no longer stops taking messages after one request to omp goes unanswered. Pulse asks omp where it stands, waits for a running turn, and starts a fresh agent if omp stays silent. Messages sent meanwhile wait instead of failing.
+- Stop works even when an earlier request, or an earlier Stop, got no answer.
+- Locking the phone while a request is on its way no longer blocks the next message in that chat.
+- An agent that ignores its shutdown is ended after 20 seconds instead of holding its place in the pool.
 - On omp 19.8.3 and later, reopening a chat in plan mode showed it as off, and reopening it again really ended it.
 - Output a background job was asked to report appears in the chat again.
 - Text widgets from desktop extensions reach the phone on omp 19.

@@ -227,6 +227,14 @@ impl Child {
     pub(super) fn busy_may_have_changed(&self) {
         self.busy_wake.notify_one();
     }
+
+    /// The same, after a write that can raise or settle a doubt about the
+    /// child: wakes its settler and every send waiting for the verdict.
+    pub(super) fn gate_changed(&self) {
+        self.busy_may_have_changed();
+        self.doubt.notify_one();
+        self.settled.notify_waiters();
+    }
 }
 
 impl ChildManager {

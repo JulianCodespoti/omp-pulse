@@ -61,6 +61,9 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # test-util feature. Same crate as the runtime dependency; tests only.
 [dev-dependencies]
 tokio = { version = "1.53.1", features = ["full", "test-util"] }
+# Drives the child gate through random histories (src/omp/child/gate/properties.rs).
+# Without its default features it brings no process, timer or TLS crates.
+proptest = { version = "1", default-features = false, features = ["std"] }
 # The saved-image tests run a real local HTTPS upstream. rustls is already in
 # the tree through ureq (same version, ring provider); this adds no package.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

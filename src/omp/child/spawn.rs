@@ -70,7 +70,7 @@ fn take_child_pipes(
 
 /// Tokio 1.53.1 wait is cancel-safe and caches completed status on Child.
 /// Each temporary wait future and mutex guard die before returning Pending.
-async fn wait_registered(
+pub(super) async fn wait_registered(
     registry: &registered::Registry<TokioChild>,
     owner: &Arc<registered::Owner<TokioChild>>,
 ) {
@@ -264,6 +264,7 @@ impl ChildManager {
         }
         // Before a warm child is given up for it.
         let cwd = self.session_cwd(session_path)?;
+        self.clear_of_writers(session_path).await?;
         // Reuse before spawn: when the pool is at the cap and an idle child
         // exists, retarget it to this session instead of evicting + booting —
         // switch_session on a warm child costs 59-444 ms vs a 1.3-2.7 s boot
@@ -280,6 +281,8 @@ impl ChildManager {
         {
             return Ok(());
         }
+        // The child that was to be switched may have landed here after all.
+        self.clear_of_writers(session_path).await?;
         // Reservation taken here, after the ownership refusal (a refused open
         // must not consume a slot): counts this spawn against the cap while it
         // is still invisible to `children`; at most one retirement is attempted.
@@ -351,10 +354,6 @@ impl ChildManager {
                     let Some(saved) = unrestorable_model(&e) else {
                         return Err(e);
                     };
-                    // The failed switch latched the gate's unknown binding
-                    // (handle_response), which refuses every later RPC, so
-                    // without this the retry below could never run.
-                    lock_poisoned(&child.gate).release_boot_switch_failure();
                     let state = self
                         .rpc_on(&child, "get_state", Value::Null, GET_STATE_TIMEOUT)
                         .await?;
@@ -401,6 +400,33 @@ impl ChildManager {
                 Err(e)
             }
         }
+    }
+
+    /// Wait out every process of ours that may still write this file: one that
+    /// was told to stop and has not exited, or one whose switch to this file
+    /// went unanswered.
+    ///
+    /// INVARIANT: one writer per session file. omp appends to it as it exits,
+    /// so a replacement that was already writing could interleave with it.
+    async fn clear_of_writers(&self, session_path: &str) -> Result<(), String> {
+        let until = tokio::time::Instant::now() + settle::READY_TIMEOUT;
+        loop {
+            let undecided = lock_poisoned(&self.children)
+                .values()
+                .find(|child| lock_poisoned(&child.gate).may_be_on(session_path))
+                .cloned();
+            let Some(child) = undecided else { break };
+            let bound = lock_poisoned(&child.session).clone();
+            if settle::ready(&child, &bound, until).await == settle::Readiness::Unsettled {
+                return Err(UNAVAILABLE.to_string());
+            }
+        }
+        while let Some(owner) = self.physical.leaving(session_path) {
+            if !ensure_exited(&owner, DELETED_EXIT_GRACE).await {
+                return Err("agent process still shutting down; try again in a moment".to_string());
+            }
+        }
+        Ok(())
     }
 
     /// Opt extensions using `ui.askDialog` into one structured `ask` request
@@ -460,7 +486,7 @@ impl ChildManager {
         // The only path that grows the map from empty: wake a parked
         // maintenance ticker, and count the new child's work toward busy.
         self.child_added.notify_one();
-        child.busy_may_have_changed();
+        child.gate_changed();
         Ok(())
     }
 
@@ -665,7 +691,7 @@ impl ChildManager {
                 if let Some(owner) = physical {
                     // Existing setup-error immediate-kill policy; only a
                     // successful owned wait can return this slot afterward.
-                    owner.finish();
+                    owner.finish(Vec::new());
                     owner.request_stop(|process| process.start_kill().is_ok());
                     let registry = Arc::clone(&self.physical);
                     tokio::spawn(async move {
@@ -694,7 +720,7 @@ impl ChildManager {
             model_inputs_at_spawn,
             proc: Mutex::new(proc),
             physical,
-            stdin: AsyncMutex::new(stdin),
+            stdin: Arc::new(AsyncMutex::new(stdin)),
             alive: AtomicBool::new(true),
             unrouted_work: AtomicBool::new(true),
             streaming: AtomicBool::new(false),
@@ -725,6 +751,8 @@ impl ChildManager {
             extension_ready: AtomicBool::new(false),
             chunks: Mutex::new(HashMap::new()),
             busy_wake: Arc::clone(&self.busy_wake),
+            doubt: Notify::new(),
+            settled: Notify::new(),
         });
         {
             let mut work = lock_poisoned(&self.work_children);
@@ -780,6 +808,11 @@ impl ChildManager {
             return;
         }
         let physical = Arc::clone(&self.physical);
+        tokio::spawn(settle::settler(
+            tx.clone(),
+            Arc::clone(&children),
+            Arc::clone(&child),
+        ));
         tokio::spawn(async move {
             // Panic guard: a monitor panic must never leak a live child.
             let fut = std::panic::AssertUnwindSafe(

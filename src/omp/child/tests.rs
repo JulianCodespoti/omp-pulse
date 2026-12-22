@@ -127,7 +127,7 @@ pub(super) fn stand_in_child_process(mut proc: TokioChild) -> Arc<Child> {
         model_inputs_at_spawn: None,
         proc: Mutex::new(Some(proc)),
         physical: None,
-        stdin: AsyncMutex::new(stdin),
+        stdin: Arc::new(AsyncMutex::new(stdin)),
         alive: AtomicBool::new(true),
         unrouted_work: AtomicBool::new(false),
         streaming: AtomicBool::new(false),
@@ -158,6 +158,8 @@ pub(super) fn stand_in_child_process(mut proc: TokioChild) -> Arc<Child> {
         extension_ready: AtomicBool::new(false),
         chunks: Mutex::new(HashMap::new()),
         busy_wake: Arc::new(Notify::new()),
+        doubt: Notify::new(),
+        settled: Notify::new(),
     })
 }
 

@@ -185,11 +185,36 @@ resident-plus-swap accounting, unconditional followUp, direct libc TERM and
 `Result<bool>` abort remain intact. Planned stop intent is latched under the gate
 before signal submission; failed submission rolls back both intent and phase. These
 are observed-work fences, not proof of every post-ACK continuation. Idle maintenance
-never invokes the forced graceful-abort path. A registered timeout or cancellation
-keeps exact-response ownership: ordinary new requests are refused while abandoned
-work remains, and the exact reply or teardown releases it. Uncertain raw writes or
-bindings stay quarantined. Registered physical-reap capacity retention and
-unobserved post-ACK continuations are outside these fences.
+never invokes the forced graceful-abort path. Registered physical-reap capacity
+retention and unobserved post-ACK continuations are outside these fences.
+
+**A call omp never answered.** A dropped phone request leaves its call alone: the
+call belongs to the daemon until omp answers or its own deadline passes. After the
+deadline only omp knows how it ended, so the child's settler (`settle.rs`) asks with
+one `get_state`. omp runs the calls it reads in order and answers each before the
+next (checked in 18.10.4 to 19.8.9), so the `sessionFile` in that answer is final.
+`ChildGate::judge` decides:
+
+| omp says | nothing running | a turn or other work running |
+|---|---|---|
+| the expected file | reopen | reopen |
+| another file | replace the child | wait for the work, then replace |
+| nothing for 30 s | replace the child | reopen if the file was never in doubt, else wait |
+
+Until then an unanswered write refuses new calls at the gate, and sends wait for the
+verdict instead of failing. An unanswered read refuses nothing. While the file is
+unknown only Stop and the settler's own read are admitted. Stop is admitted whatever
+else is unanswered. An error answer to `switch_session` is not a doubt: omp restores
+the session it came from. A plan hand-off that never reports its end becomes a doubt
+after two minutes. Any `get_state` that names a file other than the registry key
+closes the gate the same way.
+
+A replaced child gets SIGTERM, then SIGKILL after 20 s, or after 5 s when its chat is
+being reopened. A new child for a session is not started while an older one that may
+still write the file is alive.
+
+`gate/properties.rs` checks the table against random histories: no call runs in a
+conversation it was not admitted for, and every state ends open or replaced.
 
 **Physical admission.** Registered physical admission is retained separately from
 live routing: successful spawn installs a manager-owned handle and charge before

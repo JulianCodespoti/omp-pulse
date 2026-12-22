@@ -12,6 +12,8 @@ use tracing::{debug, info};
 fn retarget_ready(child: &Child, gate: &ChildGate) -> bool {
     child.alive.load(Ordering::SeqCst)
         && !child_busy_locked(child, gate, now_ms())
+        // A switch would queue behind a read omp has not answered.
+        && gate.pending.is_empty()
         && lock_poisoned(&child.active_prompt).command_id().is_none()
         // A switch ends a waiting or paused loop, which only this omp holds.
         && !background_pending(child.loop_held_since.load(Ordering::SeqCst), now_ms())
@@ -84,6 +86,7 @@ impl ChildManager {
                     RetargetLease {
                         child: Arc::clone(&child),
                         token,
+                        toward: Some(session_path.to_string()),
                     }
                 };
                 let epoch = child.binding_epoch.load(Ordering::SeqCst);
@@ -93,7 +96,7 @@ impl ChildManager {
         let Some((old_path, child, epoch, lease)) = candidate else {
             return false;
         };
-        let sw = match Self::rpc_with_id(
+        let switched = Self::dispatch_rpc(
             &child,
             &self.next_rpc_id(),
             "switch_session",
@@ -101,17 +104,24 @@ impl ChildManager {
             SWITCH_SESSION_TIMEOUT,
             RpcAccess::Retarget(lease.token),
         )
-        .await
-        {
-            Ok(sw) => sw,
-            Err(e) => {
-                debug!("retarget switch_session failed ({e}); falling back to spawn");
-                return false; // lease quarantines an uncertain binding
+        .await;
+        match switched {
+            Ok(sw) if sw.get("cancelled").and_then(Value::as_bool) != Some(true) => {}
+            // omp answered that it did not switch, or never got the call. A
+            // failed switch restores the session it came from (its
+            // switchSession, 18.10.4 to 19.8.9), so the child is as it was.
+            // Treating that as unknown cost a healthy child every time a
+            // chat's saved model was gone.
+            Ok(_) | Err(DispatchError::Rejected(_) | DispatchError::Unsent(_)) => {
+                debug!("the idle child could not switch; falling back to spawn");
+                lock_poisoned(&child.gate).end_retarget(lease.token);
+                child.gate_changed();
+                return false;
             }
-        };
-        if sw.get("cancelled").and_then(Value::as_bool) == Some(true) {
-            lock_poisoned(&child.gate).end_retarget(lease.token, true);
-            return false;
+            Err(DispatchError::Unconfirmed(e)) => {
+                debug!("retarget switch_session went unanswered ({e})");
+                return false; // the lease leaves the settler to ask where it is
+            }
         }
         // Hold exclusive ownership through refresh, even after switch ACK.
         if let Err(e) = Self::rpc_with_id(
@@ -161,9 +171,10 @@ impl ChildManager {
             }
             map.insert(session_path.to_string(), Arc::clone(&child));
             touch_locked(&child);
-            gate.end_retarget(lease.token, true);
+            gate.end_retarget(lease.token);
             retired_source
         };
+        child.gate_changed();
         let _ = self.tx.send(ChildEvent::Event {
             session: old_path.clone(),
             event: json!({"type":"session_binding_retired"}),
@@ -260,6 +271,7 @@ impl ChildManager {
             let lease = RetargetLease {
                 child: Arc::clone(&child),
                 token,
+                toward: None,
             };
             (child.binding_epoch.load(Ordering::SeqCst), lease, !idle)
         };
@@ -282,7 +294,8 @@ impl ChildManager {
             };
             if let Err(error) = retained {
                 // No operation that can move the binding was submitted.
-                lock_poisoned(&child.gate).end_retarget(lease.token, true);
+                lock_poisoned(&child.gate).end_retarget(lease.token);
+                child.gate_changed();
                 return Err(error);
             }
         }
@@ -296,8 +309,8 @@ impl ChildManager {
         )
         .await;
         // Whatever the answer said, the file the child writes now decides the
-        // key. A timed-out fork leaves an abandoned request, which refuses
-        // this read and so quarantines the child.
+        // key. A timed-out fork refuses this read, and the settler asks once
+        // omp is past it.
         let current = Self::rpc_with_id(
             &child,
             &self.next_rpc_id(),
@@ -318,13 +331,15 @@ impl ChildManager {
         let new_path = match forked {
             Err(e) => {
                 if stayed {
-                    lock_poisoned(&child.gate).end_retarget(lease.token, true);
+                    lock_poisoned(&child.gate).end_retarget(lease.token);
+                    child.gate_changed();
                 }
                 return Err(e);
             }
             Ok(data) if data.get("cancelled").and_then(Value::as_bool) == Some(true) => {
                 if stayed {
-                    lock_poisoned(&child.gate).end_retarget(lease.token, true);
+                    lock_poisoned(&child.gate).end_retarget(lease.token);
+                    child.gate_changed();
                     return Ok(None);
                 }
                 return Err("fork was cancelled but the session file changed".to_string());
@@ -366,9 +381,10 @@ impl ChildManager {
             *binding = new_path.clone();
             map.insert(new_path.clone(), Arc::clone(&child));
             touch_locked(&child);
-            gate.end_retarget(lease.token, true);
+            gate.end_retarget(lease.token);
             retired_source
         };
+        child.gate_changed();
         let _ = self.tx.send(ChildEvent::Event {
             session: session_path.to_string(),
             event: json!({"type":"session_binding_retired"}),

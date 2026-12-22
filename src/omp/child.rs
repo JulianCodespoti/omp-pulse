@@ -42,6 +42,7 @@ mod reap;
 mod registered;
 mod retarget;
 mod rpc;
+mod settle;
 mod spawn;
 mod teardown;
 
@@ -266,7 +267,7 @@ struct Child {
     /// Registered handle and charge also retained by the manager registry.
     physical: Option<Arc<registered::Owner<TokioChild>>>,
     /// Serializes all stdin writes so frames never interleave mid-line.
-    stdin: AsyncMutex<ChildStdin>,
+    stdin: Arc<AsyncMutex<ChildStdin>>,
     alive: AtomicBool,
     /// Boots and one-shot RPC scopes are work even between protocol frames.
     unrouted_work: AtomicBool,
@@ -350,6 +351,10 @@ struct Child {
     /// The manager's busy-watcher wake (src/omp/child/busy.rs), poked after
     /// every write that can flip [`child_busy_locked`].
     busy_wake: Arc<Notify>,
+    /// Wakes this child's settler (src/omp/child/settle.rs), its only waiter.
+    doubt: Notify,
+    /// Wakes every send waiting for the gate to reopen, or for the child to go.
+    settled: Notify,
 }
 
 /// Busy = stopping or retargeting this child abandons someone's work: a live
@@ -367,7 +372,13 @@ fn child_busy(c: &Child, now: u64) -> bool {
 /// Called only while the shared gate is held: observations and admissions
 /// cannot race the final eligibility decision or signal submission.
 fn child_busy_locked(c: &Child, gate: &ChildGate, now: u64) -> bool {
-    !gate.quiescent()
+    !gate.quiescent() || child_working_locked(c, gate, now)
+}
+
+/// The part of busy that is real work, as opposed to calls nobody answered:
+/// what decides whether a child in doubt may be replaced.
+fn child_working_locked(c: &Child, gate: &ChildGate, now: u64) -> bool {
+    gate.call_running()
         || c.streaming.load(Ordering::SeqCst)
         || c.compacting.load(Ordering::SeqCst)
         || lock_poisoned(&c.active_prompt).outstanding(now)
@@ -931,10 +942,24 @@ impl ChildManager {
     /// Sending a prompt or querying state already has its own RPC. Going through
     /// open's UI refresh first serialized a second state read ahead of both.
     async fn ensure_child(&self, path: &str) -> Result<(), String> {
-        if self.has_child(path) {
+        if self.ready_child(path).await?.is_some() {
             return Ok(());
         }
         self.open(path).await
+    }
+
+    /// The session's child, once nothing about it is in doubt. `None` means
+    /// one has to be booted: there was none, or it ended while in doubt.
+    async fn ready_child(&self, session_path: &str) -> Result<Option<Arc<Child>>, String> {
+        let until = tokio::time::Instant::now() + settle::READY_TIMEOUT;
+        while let Some(child) = self.child(session_path) {
+            match settle::ready(&child, session_path, until).await {
+                settle::Readiness::Ready => return Ok(Some(child)),
+                settle::Readiness::Gone => {}
+                settle::Readiness::Unsettled => return Err(UNAVAILABLE.to_string()),
+            }
+        }
+        Ok(None)
     }
 
     /// Lazy spawn/reuse. Coalesces concurrent opens for the same path so only
@@ -943,7 +968,7 @@ impl ChildManager {
     /// set_subagent_subscription{level:"progress"} (5s, non-fatal) →
     /// switch_session{sessionPath} (30s) → get_state (30s).
     pub async fn open(&self, session_path: &str) -> Result<(), String> {
-        if let Some(child) = self.child(session_path) {
+        if let Some(child) = self.ready_child(session_path).await? {
             // Reuse: refresh cached state best-effort (server.ts openChild); a
             // stale cache is preferable to a failed open.
             match self
@@ -959,7 +984,11 @@ impl ChildManager {
                 Ok(_) => touch(&child),
                 Err(e) => debug!("get_state refresh on re-open failed: {e}"),
             }
-            return Ok(());
+            // The refresh may be what found the agent silent. Say the chat is
+            // open only when it can take a send, or once another agent can.
+            if self.ready_child(session_path).await?.is_some() {
+                return Ok(());
+            }
         }
         // Single in-flight spawn per path: the first caller inserts the gate
         // and spawns; concurrent callers await the same gate, then re-check.
@@ -974,7 +1003,7 @@ impl ChildManager {
             )
         };
         let _guard = gate.lock().await;
-        if self.has_child(session_path) {
+        if self.ready_child(session_path).await?.is_some() {
             return Ok(());
         }
         self.do_open(session_path).await
@@ -1170,20 +1199,43 @@ impl ChildManager {
         images: &[Value],
         delivery: PromptDelivery,
     ) -> Result<crate::authority::session_state::SourceIdentity, DispatchError> {
-        let warm = self.has_child(session_path);
-        let start = std::time::Instant::now();
-        self.ensure_child(session_path).await?;
-        crate::metrics::observe_ms(
-            if warm {
-                "prompt_ready_warm_ms"
-            } else {
-                "prompt_ready_cold_ms"
-            },
-            start.elapsed().as_millis() as u64,
-        );
-        let child = self
-            .child(session_path)
-            .ok_or_else(|| "agent process not running".to_string())?;
+        let mut retried = false;
+        loop {
+            let warm = self.has_child(session_path);
+            let start = std::time::Instant::now();
+            self.ensure_child(session_path).await?;
+            crate::metrics::observe_ms(
+                if warm {
+                    "prompt_ready_warm_ms"
+                } else {
+                    "prompt_ready_cold_ms"
+                },
+                start.elapsed().as_millis() as u64,
+            );
+            let child = self
+                .child(session_path)
+                .ok_or_else(|| "agent process not running".to_string())?;
+            match Self::prompt_child(&child, session_path, command_id, text, images, delivery).await
+            {
+                // It ended after it was found ready: an idle reap, or a
+                // desktop took the session. Nothing was sent, so find out
+                // again who can take the message instead of refusing it.
+                Err(DispatchError::Unsent(_))
+                    if !child.alive.load(Ordering::SeqCst)
+                        && !std::mem::replace(&mut retried, true) => {}
+                result => return result,
+            }
+        }
+    }
+
+    async fn prompt_child(
+        child: &Arc<Child>,
+        session_path: &str,
+        command_id: &str,
+        text: &str,
+        images: &[Value],
+        delivery: PromptDelivery,
+    ) -> Result<crate::authority::session_state::SourceIdentity, DispatchError> {
         let source = {
             let _gate = lock_poisoned(&child.gate);
             let binding = lock_poisoned(&child.session);
@@ -1192,7 +1244,7 @@ impl ChildManager {
                     "agent process session binding changed".to_string(),
                 ));
             }
-            child_identity(&child)
+            child_identity(child)
         };
         let mut params = serde_json::Map::<String, Value>::with_capacity(3);
         params.insert("message".to_string(), Value::String(text.to_string()));
@@ -1218,7 +1270,7 @@ impl ChildManager {
             );
         }
         let result = Self::dispatch_rpc(
-            &child,
+            child,
             &format!("pulse-prompt:{command_id}"),
             command,
             Value::Object(params),
@@ -1494,7 +1546,7 @@ impl ChildManager {
             command,
             Value::Null,
             ABORT_TIMEOUT,
-            RpcAccess::Bound(session_path, child.binding_epoch.load(Ordering::SeqCst)),
+            RpcAccess::Stop(session_path, child.binding_epoch.load(Ordering::SeqCst)),
         )
         .await
         {
@@ -1723,24 +1775,10 @@ impl ChildManager {
         };
         self.graceful_terminate(&child, "session deleted", Exit::Planned)
             .await;
-        if await_reaped(&child, DELETED_EXIT_GRACE).await {
+        let Some(owner) = &child.physical else {
             return true;
-        }
-        warn!(
-            "deleted session's child pid={} ignored SIGTERM; killing it",
-            child.pid
-        );
-        if let Some(owner) = &child.physical {
-            owner.request_stop(|process| submit_kill(child.pid, process));
-        }
-        let reaped = await_reaped(&child, DELETED_KILL_GRACE).await;
-        if !reaped {
-            warn!(
-                "deleted session's child pid={} still not reaped after SIGKILL",
-                child.pid
-            );
-        }
-        reaped
+        };
+        ensure_exited(owner, DELETED_EXIT_GRACE).await
     }
 
     // --- internal -----------------------------------------------------------

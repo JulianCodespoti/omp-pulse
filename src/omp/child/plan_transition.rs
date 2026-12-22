@@ -44,7 +44,7 @@ pub(super) fn consume(
     };
     let child = Arc::clone(child);
     tokio::spawn(async move {
-        match write_ui_line(&child, &line).await {
+        match write_ui_line(&child, line).await {
             Ok(()) => lease.complete(),
             Err(error) => warn!("fresh-plan handshake write failed: {error}"),
         }
@@ -90,12 +90,18 @@ fn apply_transition(
             {
                 return false;
             }
-            gate.phase = ChildPhase::PlanTransition;
+            let Ok(token) = gate.token() else {
+                return false;
+            };
+            gate.phase = ChildPhase::PlanTransition(token);
+            // Starts the settler's clock on a "finish" that never comes.
+            child.gate_changed();
             true
         }
-        Some("finish") if gate.phase == ChildPhase::PlanTransition => {
+        Some("finish") if matches!(gate.phase, ChildPhase::PlanTransition(_)) => {
             if from == to {
                 gate.phase = ChildPhase::Active;
+                child.gate_changed();
                 return true;
             }
             let destination = Path::new(to);
@@ -134,6 +140,7 @@ fn apply_transition(
             *lock_poisoned(&child.context_percent) = None;
             gate.phase = ChildPhase::Active;
             touch_locked(child);
+            child.gate_changed();
             crate::authority::owner::release(from, child.pid);
             let _ = tx.send(ChildEvent::Event {
                 session: from.to_string(),
