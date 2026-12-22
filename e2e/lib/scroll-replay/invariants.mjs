@@ -44,7 +44,7 @@ const PAUSE_MS = 100;
  */
 const AT_END_PX = 24;
 /** Where a jump puts its row (message-navigation.ts), and a send its message (the transcript's top padding). */
-const RESTS_AT = { row: 12, sent: 72 };
+const RESTS_AT = { row: 12, sent: 72, arrow: 104 };
 /** A turned phone wraps every line anew. The paragraph being read may be up to three lines from where the eyes were. */
 const TURNED_PX = 80;
 /** Two lines. Turned on its side with the keyboard open, a phone has less than that between the header and the composer. */
@@ -178,6 +178,8 @@ export function judge(frames) {
       arrivedOnce = false;
     }
     if (!arrivedOnce) dragged += c.reader;
+    // The keyboard was up for some of the opening: the place was found for that screen, and a finger may hold it there.
+    if (!arrivedOnce && left && c.visit !== left.frame.visit && c.ch !== left.frame.ch) left.other = true;
     const room = c.ch - c.composer >= ROOM_PX;
     if (!c.shown) continue;
     if (!c.blocks.length) {
@@ -198,7 +200,7 @@ export function judge(frames) {
         const from = block && block[1] - (frame.after ?? 0) - dragged;
         const off = back ? back[1] - from : Infinity;
         // Another size of screen, or so much less of the block that none of it would show: then it is enough that it is there.
-        const exact = frame.ch === c.ch && frame.cw === c.cw && !(back && from + back[2] <= 0);
+        const exact = frame.ch === c.ch && !left.other && frame.cw === c.cw && !(back && from + back[2] <= 0);
         if (block && !(back && (exact ? Math.abs(off) <= STILL_PX + 0.5 + (block[0].includes("/") ? SLIDE_PX : 0) : inSight(back, c)))) {
           report("open", c, off, back ? `the reader left with ${block[0]} at ${block[1]} px and came back to it at ${back[1]} px${dragged ? `, ${Math.round(-dragged)} of it their finger's` : ""}` : `the reader left at ${block[0]} and it is not on the screen they came back to`, i);
         }
@@ -316,6 +318,8 @@ export function judge(frames) {
       }
       // A finger landing or lifting in the very frame the keyboard moves in: either one can have come first.
       if (height && c.finger !== p.finger && Math.abs(error + lift) < Math.abs(error)) error += lift;
+      // Nor a message that a tap on one of the arrows has placed near the top of the screen.
+      if (height && Math.abs(error + lift) <= STILL_PX && p.blocks.some((x) => Math.abs(x[1] - RESTS_AT.arrow) <= 2)) error = 0;
 
       // ---- What was asked for, on its way --------------------------------------
       if (asked && !asked.arrived) {

@@ -114,14 +114,19 @@ function set(patch) {
 
 // ---- What a row looks like --------------------------------------------------
 
+/** The pictures that have been drawn. */
+const sized = new Set();
+
 function useLate(part) {
   const block = useBlock(part.id);
-  const [arrived, setArrived] = useState(!part.late || config.lateOff);
+  // The app remembers how large a picture was, and gives it that box from the start the next time (image-sizes.ts).
+  const [arrived, setArrived] = useState(!part.late || config.lateOff || sized.has(part.id));
   useEffect(() => {
     if (arrived) return;
     const timer = setTimeout(() => setArrived(true), part.late);
     return () => clearTimeout(timer);
   }, [arrived, part.late]);
+  if (arrived && part.kind === "image") sized.add(part.id);
   return (arrived ? part.height : part.before) + (block?.extra ?? 0);
 }
 
@@ -274,7 +279,8 @@ const loadEarlier = () => {
     const from = Math.max(0, state.from - config.page);
     note(`older page: ${state.from - from} rows above`);
     commit(() => {
-      const [a, b] = state.live ? [from, state.to] : trimmed(from, state.to, true);
+      // A message sent from here is no line of the file yet, and only those are dropped (transcript-record.ts).
+      const [a, b] = state.live || state.sentId ? [from, state.to] : trimmed(from, state.to, true);
       // The run at the top continues in the page that arrived: its first call, and so its row's id, change.
       const rows = state.rows.map((row, i) => (i === 0 && row.role === "run" ? { ...row, first: `e${row.n - 1}+`, key: `${row.id}+${from}` } : row));
       state = { ...state, rows, loadingEarlier: false };
@@ -693,6 +699,7 @@ const ACTIONS = {
   send() {
     if (fingers > 0) return "a finger is still on the transcript";
     if (state.live) return "a reply is still being written";
+    if (!state.ready || !state.rows.length) return "the chat is not there yet";
     if (state.evictedBottom > 0) return "the newest rows are not loaded";
     const n = state.newest;
     const row = { ...rowSpec(config.seed ^ 99, n), role: "user", parts: [{ kind: "text", id: `e${n}.0`, text: words(rng(config.seed ^ n), 12) }] };
@@ -824,6 +831,7 @@ window.replay = {
     config = { seed, steps, page, cap, latency: ms, random: rng(seed ^ 0x1234567), lateOff: false };
     liveText = 0;
     const from = Math.max(0, rows - held);
+    sized.clear();
     state = {
       visit: `v${seed}`, newest: rows, from, to: rows, rows: rowsOf(from, rows), messages: [], evictedBottom: 0, hasEarlier: from > 0,
       loadingEarlier: false, streaming: false, live: false, sentId: null, composer, keyboard: false, ready: arrive === 0, sessionPath: `/replay/${++opened}`,
