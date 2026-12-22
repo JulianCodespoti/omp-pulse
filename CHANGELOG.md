@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Talk with omp: with an empty message box, tap the call button. omp works in the same chat and answers aloud. You can mute, look at other chats and come back. A call ends itself after 3 quiet minutes. Needs a Codex (ChatGPT) or Stencil sign-in on the computer, and bills by the minute.
 - Replies can draw callouts, before-and-after figures, checklists, cards, tabs and folded details. Agents in Pulse-hosted chats are told the phone can show them; GitHub `> [!WARNING]` callouts draw too.
 - A table of figures also shows as a chart. It opens first when the chart holds everything in the table; otherwise tap **Chart**. Copy still copies the table.
 - **+ → Add file** attaches PDFs up to 32 MB, and text files. A PDF is saved with the conversation on the computer, where the agent opens it.

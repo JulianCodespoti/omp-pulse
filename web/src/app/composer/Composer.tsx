@@ -9,6 +9,7 @@ import {
   InfoIcon,
   Maximize2Icon,
   Minimize2Icon,
+  PhoneIcon,
   PlayIcon,
   SquareIcon,
   TerminalIcon,
@@ -100,6 +101,10 @@ import {
   useDraftPosition
 } from "./use-draft";
 import { VoiceButton } from "./VoiceButton";
+import { CallBar } from "../call/CallBar";
+import { useCall } from "../call/use-call";
+import { callSupported, voiceCall } from "../../runtime/voice-call";
+import { stopSpeaking } from "../../platform/speech";
 import { saveVoiceRecovery, VoiceRecovery } from "./VoiceRecovery";
 import { dictatedText, type TranscriptQuality } from "../../domain/voice-intent";
 import { composerAction, findCatalogueCommand, leadsWithCommand, voiceReviewReason } from "../../domain/composer-route";
@@ -1439,16 +1444,21 @@ export function Composer({
       setAnnotatingIndex(null);
     }
   }, [annotatingIndex, images]);
+  const call = useCall();
+  const inCall = !agent && call.sessionPath !== null && call.sessionPath === sessionPath;
   // Steer | Queue only matters when there is a running turn to join; it
   // arrives with focus (the keyboard), not under the thumb on the first keystroke.
   const modeContext = { running: busy, hasContent, canQueue, canInterrupt };
-  const showSendModes = action.label === "Send" && !dictating && sendAllowed && sendModeChoiceVisible({ ...modeContext, focused });
+  const showSendModes = !inCall && action.label === "Send" && !dictating && sendAllowed && sendModeChoiceVisible({ ...modeContext, focused });
   const canStopAndSend = action.label === "Send" && stopAllowed && sendAllowed && stopAndSendAvailable(modeContext);
   const [stopAndSendOpen, setStopAndSendOpen] = useState(false);
   const sendPress = useLongPress(() => setStopAndSendOpen(true));
   const sendRef = useRef<HTMLButtonElement | null>(null);
   const sendDisabled = composing || !sendAllowed || !sendable || attachmentsLoading || intakePending
     || (!cleanupPending && (blockedCommand || device.conflict)) || sendPending;
+  // An empty message box has nothing to send, so its button starts a call. One call at a time.
+  const canCall = !agent && call.status === "idle" && !sendable && !sendPending && !attachmentsLoading && !device.snapshot
+    && !!sessionPath?.endsWith(".jsonl") && !linkDown && !sendBlockedReason && callSupported();
   const formRef = useRef<HTMLFormElement | null>(null);
   const compactHeight = useRef(0);
   useLayoutEffect(() => {
@@ -1641,6 +1651,7 @@ export function Composer({
           </div>
         ) : null}
 
+        {inCall ? <CallBar call={call} /> : null}
         <form
           ref={formRef}
           onSubmit={handlePromptSubmit}
@@ -1653,7 +1664,8 @@ export function Composer({
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
           }}
           data-testid="composer-card"
-          className={COMPOSER_CARD_CLASS}
+          // Hidden, not unmounted: the draft and its photos wait out the call.
+          className={inCall ? "hidden" : COMPOSER_CARD_CLASS}
         >
           {device.chip}
           {images.length > 0 || pendingFiles.length > 0 ? (
@@ -1827,8 +1839,22 @@ export function Composer({
               </div>
             ) : (
               <div className="col-start-3 flex items-center gap-1">
-                <VoiceButton dictation={dictation} disabled={sendPending} />
-                <Button
+                <VoiceButton dictation={dictation} disabled={sendPending || call.status !== "idle"} />
+                {canCall ? <Button
+                  type="button"
+                  variant="primary"
+                  size="icon"
+                  className="size-[40px] rounded-full after:-inset-[2px]"
+                  aria-label="Start a voice call"
+                  data-testid="composer-call-btn"
+                  onClick={() => {
+                    haptic("light");
+                    stopSpeaking();
+                    void voiceCall.start(dictationApi, sessionPath!);
+                  }}
+                >
+                  <PhoneIcon aria-hidden />
+                </Button> : <Button
                   type="submit"
                   variant={sendDisabled ? "secondary" : "primary"}
                   // Something to send: the filled accent circle grows in (0.85 → 1).
@@ -1873,7 +1899,7 @@ export function Composer({
                   ) : (
                     <ArrowUpIcon aria-hidden className="size-5" />
                   )}
-                </Button>
+                </Button>}
               </div>
             )}
           </div>

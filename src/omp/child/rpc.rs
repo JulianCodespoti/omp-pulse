@@ -48,7 +48,7 @@ impl Drop for PartialLine<'_> {
     }
 }
 
-fn retire_stalled_writer(child: &Child) {
+pub(super) fn retire_stalled_writer(child: &Child) {
     let mut gate = lock_poisoned(&child.gate);
     if child.alive.load(Ordering::SeqCst) && gate.phase != ChildPhase::Terminating {
         gate.phase = ChildPhase::Terminating;

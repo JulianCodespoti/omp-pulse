@@ -279,6 +279,7 @@ error elsewhere. The cross-check catches platform drift across all of them.
 - [notifications.md](notifications.md): Web Push and the Android native stream: one
   payload, two transports.
 - [dictation.md](dictation.md): local speech-to-text.
+- [voice-calls.md](voice-calls.md): voice calls over WebRTC, and who ends them.
 - [phone-mode.md](phone-mode.md): the phone-mode runtime (proot, Alpine guest,
   install and upgrades, phone harness wiring).
 - [performance.md](performance.md): measured baseline and findings F1–F13.

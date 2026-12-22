@@ -47,5 +47,6 @@ Directory guides:
 - [I/O bounds](internals/io-bounds.md): file-I/O admission, session-index memos, watcher boundaries, socket queue accounting.
 - [Notifications](internals/notifications.md): Web Push and the Android native stream.
 - [Dictation](internals/dictation.md): local speech-to-text.
+- [Voice calls](internals/voice-calls.md): talking with omp, and who ends a call.
 - [Performance](internals/performance.md): measured baseline and findings F1 to F13.
 - [Phone mode internals](internals/phone-mode.md): the on-device runtime, install, upgrades and harness wiring.

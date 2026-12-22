@@ -702,6 +702,7 @@ impl ChildManager {
             btw_since: AtomicU64::new(0),
             loop_since: AtomicU64::new(0),
             loop_held_since: AtomicU64::new(0),
+            call: Mutex::default(),
             active_prompt: Mutex::new(PromptLifecycle::Idle),
             last_active: AtomicU64::new(now_ms()),
             spawned_at: AtomicU64::new(now_ms()),

@@ -395,10 +395,18 @@ fn concat_text_blocks(content: Option<&Value>) -> Option<String> {
     if out.is_empty() { None } else { Some(out) }
 }
 
+/// Custom messages that carry the user's own request to the agent.
+fn is_prompt_type(custom_type: Option<&Value>) -> bool {
+    matches!(
+        custom_type.and_then(Value::as_str),
+        Some("collab-prompt" | "live-delegation")
+    )
+}
+
 /// The text of a user turn, from either entry shape: a `type:"message"` entry
 /// whose `message.role` is "user", or a `type:"custom_message"` entry with
 /// `customType:"collab-prompt"` (what a DESKTOP-driven session writes for a
-/// prompt). None for every other entry, and for turns whose text is empty or
+/// prompt) or `"live-delegation"` (a request spoken in a voice call). None for every other entry, and for turns whose text is empty or
 /// whitespace-only — the scan skips those (the phone's `entryUserText` skips
 /// the same way).
 fn user_turn_text(v: &Value) -> Option<String> {
@@ -412,7 +420,7 @@ fn user_turn_text(v: &Value) -> Option<String> {
             m.get("content")
         }
         Some("custom_message") => {
-            if obj.get("customType").and_then(|t| t.as_str()) != Some("collab-prompt") {
+            if !is_prompt_type(obj.get("customType")) {
                 return None;
             }
             obj.get("content")

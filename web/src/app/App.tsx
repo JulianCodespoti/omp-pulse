@@ -46,6 +46,8 @@ import { consumeNewChatLink, readDeepLink, readNewChatLink } from "./deep-link";
 import { DirectorScope, type DirectorScopeProps } from "./director/DirectorScope";
 import { isDirectorSessionPath } from "./director/director-state";
 import { DictationScope } from "./composer/DictationScope";
+import { CallReturnBar } from "./call/CallReturnBar";
+import { CallScope } from "./call/CallScope";
 import { MainTabBar } from "./nav/MainTabBar";
 import { useKeyboardInset } from "./hooks/use-keyboard-inset";
 import { Notices, showToast } from "./Notices";
@@ -160,7 +162,9 @@ function PairingScope({
 }: DirectorScopeProps) {
   return (
     <DictationScope>
-      <DirectorScope {...directorProps}>{children}</DirectorScope>
+      <CallScope>
+        <DirectorScope {...directorProps}>{children}</DirectorScope>
+      </CallScope>
     </DictationScope>
   );
 }
@@ -976,17 +980,6 @@ export function App() {
     }
     openSwitcher();
   }, [inDirector, handleOpen, popToHome]);
-  // Stable: a new element here redraws the whole chat (memo) on every App
-  // render, such as each step of the drawer or the keyboard opening.
-  const mainTabBar = useMemo(() => (
-    <MainTabBar
-      activeTab={inDirector ? "director" : "chats"}
-      hidden={hideTabs}
-      onSelectChats={handleSelectChatsTab}
-      onSelectDirector={() => handleEnterDirector(directorSessionPath.current)}
-    />
-  ), [inDirector, hideTabs, handleSelectChatsTab, handleEnterDirector]);
-
   const handleSwitch = useCallback(
     (path: string, entryId?: string) => {
       repairRestore.current = null;
@@ -1002,6 +995,21 @@ export function App() {
     },
     [controller, handleOpen],
   );
+
+  // Stable: a new element here redraws the whole chat (memo) on every App
+  // render, such as each step of the drawer or the keyboard opening.
+  const callElsewhere = screen === "chat" ? openPath : null;
+  const mainTabBar = useMemo(() => (
+    <>
+      {hideTabs ? null : <CallReturnBar store={store} openPath={callElsewhere} onReturn={handleSwitch} />}
+      <MainTabBar
+        activeTab={inDirector ? "director" : "chats"}
+        hidden={hideTabs}
+        onSelectChats={handleSelectChatsTab}
+        onSelectDirector={() => handleEnterDirector(directorSessionPath.current)}
+      />
+    </>
+  ), [store, callElsewhere, handleSwitch, inDirector, hideTabs, handleSelectChatsTab, handleEnterDirector]);
 
   // Let the old chat come back into focus with the closing glass. Replacing
   // its DOM mid-spring stalls the animation on long chats. The drawer (not a

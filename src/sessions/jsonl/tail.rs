@@ -179,7 +179,7 @@ fn is_visible_entry(v: &Value) -> bool {
     // Match entries the phone can actually render; bookkeeping events must
     // not make a conversation unread when its visible transcript is unchanged.
     v.get("type").and_then(Value::as_str) == Some("custom_message")
-        && v.get("customType").and_then(Value::as_str) == Some("collab-prompt")
+        && is_prompt_type(v.get("customType"))
         || matches!(
             v.pointer("/message/role").and_then(Value::as_str),
             Some("user" | "assistant" | "bashExecution" | "pythonExecution")

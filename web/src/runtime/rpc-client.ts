@@ -1,3 +1,4 @@
+import type { CallStatusReply } from "./voice-call";
 import {
   parsePluginInfo,
   parsePluginSourceReading,
@@ -1787,6 +1788,20 @@ export class DaemonApi {
       method: "POST", body: file, headers: { "Content-Type": "application/pdf" }, signal,
     });
     return { name, text: `Attached file: [${name}](local://${encodeURIComponent(name)})` };
+  }
+
+  // ── Voice calls (src/server/http/call.rs) ──────────────────────────────
+  async startCall(sessionPath: string, sdpOffer: string): Promise<{ callId: string; sdpAnswer: string }> {
+    return this.fetchJson("/api/call/start", { method: "POST", body: JSON.stringify({ sessionPath, sdpOffer }) });
+  }
+
+  async renewCall(sessionPath: string, callId: string): Promise<CallStatusReply> {
+    return this.fetchJson("/api/call/renew", { method: "POST", body: JSON.stringify({ sessionPath, callId }) });
+  }
+
+  /** `keepalive`: hanging up is often the last thing a closing page does. */
+  async endCall(sessionPath: string, callId: string): Promise<void> {
+    await this.fetchJson("/api/call/end", { method: "POST", keepalive: true, body: JSON.stringify({ sessionPath, callId }) });
   }
 
   // ── Transcribe (voice dictation) ───────────────────────────────────────

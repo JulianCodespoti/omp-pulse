@@ -51,7 +51,7 @@ And:
 
 - **Pick up right from your terminal.** Links automatically to live desktop omp sessions in any terminal (including [Tern](docs/user/configuration.md#tern)) through the bundled extension, and can hand phone chats into a Herdr or Tern tab without overwriting your terminal's work.
 - **Easy on your phone's battery.** Parks its file watcher and drops its wake lock whenever no turn is running, instead of keeping an active terminal session open in the background.
-- **Talk instead of typing.** Dictate a message; your speech is turned into text on your own computer, not in the cloud.
+- **Talk instead of typing.** Dictate a message; your speech is turned into text on your own computer, not in the cloud. Or call omp and have a conversation while it works.
 - **Switch models on the fly.** Change the model or how hard it thinks, mid-conversation.
 - **Never lose a message.** Drafts and unsent messages survive a dropped connection.
 - **Keep an eye on limits.** See how much of your model provider's usage limits you have left.

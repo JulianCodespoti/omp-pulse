@@ -38,6 +38,7 @@ use tower_http::compression::CompressionLayer;
 mod attachment;
 mod auth;
 mod bootstrap;
+mod call;
 mod control;
 mod desktop;
 mod dialog;
@@ -719,6 +720,9 @@ pub fn router(state: Arc<AppState>) -> Router {
                 .layer(DefaultBodyLimit::max(MAX_BASE64_JSON_BODY)),
         )
         .route("/transcribe/warm", post(transcribe_warm))
+        .route("/call/start", post(call::start))
+        .route("/call/renew", post(call::renew))
+        .route("/call/end", post(call::end))
         .route(
             "/director/session",
             get(director::get_session).post(director::ensure_session),

@@ -5,7 +5,7 @@
  * footer follows.
  */
 import { memo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { ChevronRightIcon } from "lucide-react";
+import { ChevronRightIcon, PhoneIcon } from "lucide-react";
 import { Message, MessageContent } from "@/components/ai-elements/message";
 import { cn } from "@/lib/utils";
 import { useAppearance } from "@/platform/appearance";
@@ -654,6 +654,11 @@ export const ChatMessageRow = memo(
             hideWork={hideWork}
           />
         </MessageContent>
+        {message.spoken ? (
+          <span data-testid="spoken-request" className="flex items-center gap-1 self-end text-meta text-muted-foreground">
+            <PhoneIcon aria-hidden className="size-3" />From a voice call
+          </span>
+        ) : null}
         {bubbles && isUser ? <BubbleInfo text={messageInfo(message)} open={info.open} className="self-end" /> : null}
       </Message>
     );
