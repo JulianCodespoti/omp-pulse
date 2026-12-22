@@ -362,6 +362,8 @@ export type DesktopAgentTranscriptPage = {
   nextByte: number;
   text: string;
   reset: boolean;
+  /** Given with a first page that starts past the top of the file: the agent's model and thinking level from up there. */
+  settings?: string;
 };
 
 export type DesktopAgentFollowUpTarget = {
@@ -1348,17 +1350,6 @@ export class DaemonApi {
   async cancelSubagent(sessionPath: string, id: string): Promise<{ cancelled: boolean }> {
     return this.rpc(sessionPath, "cancel_subagent", { subagentId: id });
   }
-  async getSubagentMessages(
-    sessionPath: string,
-    sel: { subagentId?: string; sessionFile?: string; fromByte?: number },
-    signal?: AbortSignal,
-  ): Promise<unknown> {
-    const params: Record<string, unknown> = {};
-    if (sel.subagentId) params.subagentId = sel.subagentId;
-    if (sel.sessionFile) params.sessionFile = sel.sessionFile;
-    if (typeof sel.fromByte === "number") params.fromByte = sel.fromByte;
-    return this.rpc(sessionPath, "get_subagent_messages", params, undefined, signal);
-  }
 
   /** One-shot passive discovery, including bridge-owned desktop read leases. */
   async getDesktopAgentRoster(sessionPath: string, signal?: AbortSignal): Promise<DesktopAgentRosterPage> {
@@ -1381,9 +1372,14 @@ export class DaemonApi {
     return this.fetchJson(`/api/agents/transcript?${query}`, { signal });
   }
 
-  /** A retained agent file beside the parent session: any agent, live or finished, with no host. */
-  async getAgentFileTranscript(sessionPath: string, agentId: string, fromByte = 0, signal?: AbortSignal): Promise<DesktopAgentTranscriptPage> {
+  /**
+   * The file omp writes for an agent: any the chat started, live or finished.
+   * `expectedFile` is the one the agent list named, so that an id used again
+   * is reported and not read on from the middle.
+   */
+  async getAgentFileTranscript(sessionPath: string, agentId: string, fromByte = 0, signal?: AbortSignal, expectedFile?: string): Promise<DesktopAgentTranscriptPage> {
     const query = new URLSearchParams({ session: sessionPath, agentId, fromByte: String(fromByte) });
+    if (expectedFile !== undefined) query.set("expectedFile", expectedFile);
     return this.fetchJson(`/api/agents/file?${query}`, { signal });
   }
 

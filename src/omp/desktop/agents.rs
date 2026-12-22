@@ -10,6 +10,7 @@
 //! which needed a live Collab room for every desktop conversation.
 
 use std::collections::HashSet;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -18,8 +19,14 @@ use serde_json::{Value, json};
 /// The largest integer a phone (JavaScript) can hold exactly; cursors and
 /// timestamps beyond it would be rounded on the way back.
 pub const MAX_SAFE_CURSOR: u64 = 9_007_199_254_740_991;
-/// One transcript read; a phone pages through the rest.
+/// One transcript read.
 const MAX_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+/// What a phone that holds nothing is given of a longer transcript: its end,
+/// some fifty replies with their tool calls. That is 0.6 MB on the wire, and
+/// already a sixth of a second of parsing on a phone.
+const NEWEST_BYTES: u64 = 2 * 1024 * 1024;
+/// omp writes an agent's model and thinking level in its first records.
+const HEAD_BYTES: u64 = 64 * 1024;
 /// A roster is a phone list, not an archive (the extension holds the same bound).
 const MAX_AGENTS: usize = 256;
 const STATUSES: [&str; 4] = ["running", "idle", "parked", "aborted"];
@@ -57,7 +64,7 @@ impl TranscriptError {
     }
 }
 
-/// One page of an agent's transcript: whole records from `from_byte`.
+/// One page of an agent's transcript, as [`Records`] describes it.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Chunk {
@@ -68,6 +75,7 @@ pub struct Chunk {
     pub next_byte: u64,
     pub text: String,
     pub reset: bool,
+    pub settings: String,
 }
 
 pub fn valid_request(agent: &str, cursor: u64) -> bool {
@@ -242,20 +250,46 @@ impl Roster {
     }
 }
 
-/// Whole records from `from`, at most 4 MiB. A file shorter than the cursor
-/// was rewritten: report a reset at 0 with no text.
-pub fn read_chunk(file: &Path, from: u64) -> std::io::Result<(String, u64, bool)> {
-    use std::io::{Read, Seek, SeekFrom};
+/// Whole records read from an agent's file.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Records {
+    /// Where `text` starts.
+    pub from: u64,
+    pub next: u64,
+    pub text: String,
+    /// The file is shorter than the cursor, so it was rewritten: start again.
+    pub reset: bool,
+    /// When `from` skipped the start of the file: the records there that name
+    /// the agent's model and thinking level, which nothing later repeats.
+    pub settings: String,
+}
+
+/// Whole records from `cursor`, at most 4 MiB. A cursor of 0 comes from a
+/// phone that holds nothing, and it shows the newest messages only, so of a
+/// longer file it gets the end. Reading from the top, a phone that polls every
+/// three seconds took half a minute to reach the end of a 32 MB transcript.
+pub fn read_chunk(file: &Path, cursor: u64) -> std::io::Result<Records> {
     let mut handle = std::fs::File::open(file)?;
     let len = handle.metadata()?.len();
-    if len < from {
-        return Ok((String::new(), 0, true));
+    if len < cursor {
+        return Ok(Records {
+            from: cursor,
+            reset: true,
+            ..Records::default()
+        });
     }
-    handle.seek(SeekFrom::Start(from))?;
-    let mut bytes = Vec::new();
-    handle
-        .take(MAX_CHUNK_BYTES.min(len - from))
-        .read_to_end(&mut bytes)?;
+    let (start, from, mut bytes, settings) = if cursor == 0 && len > NEWEST_BYTES {
+        let (start, from, bytes) = newest(&mut handle, len)?;
+        let settings = if from > 0 {
+            settings_at_the_top(&mut handle)?
+        } else {
+            String::new()
+        };
+        (start, from, bytes, settings)
+    } else {
+        let bytes = read_at(&mut handle, cursor, MAX_CHUNK_BYTES.min(len - cursor))?;
+        (cursor, cursor, bytes, String::new())
+    };
     // An unfinished record (omp mid-append) waits for the next read.
     bytes.truncate(
         bytes
@@ -263,12 +297,70 @@ pub fn read_chunk(file: &Path, from: u64) -> std::io::Result<(String, u64, bool)
             .rposition(|b| *b == b'\n')
             .map_or(0, |at| at + 1),
     );
-    if bytes.is_empty() && len - from >= MAX_CHUNK_BYTES {
+    if bytes.is_empty() && len - start >= MAX_CHUNK_BYTES {
         return Err(std::io::Error::other("agent transcript record too large"));
     }
-    let next = from + bytes.len() as u64;
-    let text = String::from_utf8(bytes).map_err(std::io::Error::other)?;
-    Ok((text, next, false))
+    Ok(Records {
+        from,
+        next: from + bytes.len() as u64,
+        text: String::from_utf8(bytes).map_err(std::io::Error::other)?,
+        reset: false,
+        settings,
+    })
+}
+
+/// The end of a file from the first record that starts in it: where the read
+/// began, where that record is, and its bytes. Further back when one large
+/// record fills the usual stretch.
+fn newest(handle: &mut std::fs::File, len: u64) -> std::io::Result<(u64, u64, Vec<u8>)> {
+    let mut found = (0, 0, Vec::new());
+    for span in [NEWEST_BYTES, MAX_CHUNK_BYTES] {
+        let start = len.saturating_sub(span);
+        let mut bytes = read_at(handle, start, len - start)?;
+        // The read began somewhere inside a record.
+        let partial = if start == 0 {
+            0
+        } else {
+            bytes
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(bytes.len(), |at| at + 1)
+        };
+        bytes.drain(..partial);
+        let whole = bytes.contains(&b'\n');
+        found = (start, start + partial as u64, bytes);
+        if whole {
+            break;
+        }
+    }
+    Ok(found)
+}
+
+fn read_at(handle: &mut std::fs::File, from: u64, limit: u64) -> std::io::Result<Vec<u8>> {
+    handle.seek(SeekFrom::Start(from))?;
+    let mut bytes = Vec::new();
+    handle.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn settings_at_the_top(handle: &mut std::fs::File) -> std::io::Result<String> {
+    #[derive(serde::Deserialize)]
+    struct Kind<'a> {
+        #[serde(rename = "type", borrow)]
+        kind: std::borrow::Cow<'a, str>,
+    }
+    let bytes = read_at(handle, 0, HEAD_BYTES)?;
+    let mut settings = String::new();
+    for line in bytes.split_inclusive(|b| *b == b'\n') {
+        if let Ok(line) = std::str::from_utf8(line)
+            && line.ends_with('\n')
+            && let Ok(record) = serde_json::from_str::<Kind>(line)
+            && matches!(&*record.kind, "model_change" | "thinking_level_change")
+        {
+            settings.push_str(line);
+        }
+    }
+    Ok(settings)
 }
 
 #[cfg(test)]
@@ -389,16 +481,58 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("A.jsonl");
         std::fs::write(&file, "{\"a\":1}\n{\"b\":").unwrap();
-        let (text, next, reset) = read_chunk(&file, 0).unwrap();
-        assert_eq!((text.as_str(), next, reset), ("{\"a\":1}\n", 8, false));
-        let (text, again, _) = read_chunk(&file, next).unwrap();
-        assert_eq!((text.as_str(), again), ("", 8));
+        let first = read_chunk(&file, 0).unwrap();
+        assert_eq!(
+            (first.text.as_str(), first.next, first.reset),
+            ("{\"a\":1}\n", 8, false)
+        );
+        let again = read_chunk(&file, first.next).unwrap();
+        assert_eq!((again.text.as_str(), again.next), ("", 8));
         std::fs::write(&file, "{}\n").unwrap();
-        assert_eq!(read_chunk(&file, 8).unwrap(), (String::new(), 0, true));
+        let rewritten = Records {
+            from: 8,
+            reset: true,
+            ..Records::default()
+        };
+        assert_eq!(read_chunk(&file, 8).unwrap(), rewritten);
         assert_eq!(
             read_chunk(&dir.join("none.jsonl"), 0).unwrap_err().kind(),
             std::io::ErrorKind::NotFound
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_phone_that_holds_nothing_gets_the_end_of_a_long_transcript() {
+        let file = std::env::temp_dir().join(format!("pulse-agent-long-{}", std::process::id()));
+        let level = "{\"type\":\"thinking_level_change\",\"thinkingLevel\":\"max\"}\n";
+        let mut all = format!("{{\"type\":\"session\"}}\n{level}");
+        let mut last = 0;
+        while all.len() as u64 <= NEWEST_BYTES + 100_000 {
+            last += 1;
+            // Two bytes a letter, so most cuts land inside a character.
+            all.push_str(&format!(
+                "{{\"type\":\"message\",\"id\":{last},\"text\":\"{}\"}}\n",
+                "é".repeat(700)
+            ));
+        }
+        let len = all.len() as u64;
+        std::fs::write(&file, format!("{all}{{\"half\":")).unwrap();
+        let newest = read_chunk(&file, 0).unwrap();
+        assert_eq!(newest.settings, level);
+        assert_eq!(newest.next, len, "the unfinished record waits");
+        assert_eq!(all[newest.from as usize..], newest.text, "whole records");
+        assert!(newest.from > 0 && newest.text.len() as u64 > NEWEST_BYTES - 2_000);
+        let more = read_chunk(&file, newest.next).unwrap();
+        assert_eq!((more.from, more.text.as_str()), (len, ""));
+        // One record as long as the usual stretch, a screenshot say.
+        let large = format!("{{\"text\":\"{}\"}}\n", "x".repeat(NEWEST_BYTES as usize));
+        std::fs::write(&file, format!("{all}{large}")).unwrap();
+        assert!(read_chunk(&file, 0).unwrap().text.ends_with(&large));
+        std::fs::write(&file, format!("{all}{large}{large}")).unwrap();
+        assert_eq!(read_chunk(&file, 0).unwrap().text, large);
+        std::fs::write(&file, "x".repeat(MAX_CHUNK_BYTES as usize + 1)).unwrap();
+        assert!(read_chunk(&file, 0).is_err(), "too large to show at all");
+        std::fs::remove_file(&file).unwrap();
     }
 }

@@ -310,10 +310,12 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for LogRows {
     }
 }
 
-/// `text` with each chat file it names cut down to the chat's id: the folder
-/// in front says whose work it is and nothing about what went wrong.
+/// `text` with each chat file it names cut down to the chat's id, and each
+/// folder of chats down to where such folders are: their names say whose work
+/// it is and nothing about what went wrong.
 pub fn without_folders(text: &str) -> String {
-    if !text.contains(".jsonl") {
+    const FOLDERS: [&str; 2] = ["/sessions/-", "\\sessions\\-"];
+    if !text.contains(".jsonl") && !FOLDERS.iter().any(|folder| text.contains(folder)) {
         return text.to_string();
     }
     let words: Vec<&str> = text
@@ -321,6 +323,8 @@ pub fn without_folders(text: &str) -> String {
         .map(|word| {
             if word.contains(".jsonl") {
                 chat_id(word.trim_end_matches(|c: char| !c.is_alphanumeric()))
+            } else if let Some(at) = FOLDERS.iter().find_map(|folder| word.find(folder)) {
+                &word[..at + "/sessions".len()]
             } else {
                 word
             }
@@ -338,8 +342,10 @@ fn name_chats(mut row: Map<String, Value>) -> Map<String, Value> {
     {
         row.insert("chat".into(), chat_id(&session).into());
     }
-    if let Some(Value::String(message)) = row.get_mut("message") {
-        *message = without_folders(message);
+    for value in row.values_mut() {
+        if let Value::String(text) = value {
+            *text = without_folders(text);
+        }
     }
     row
 }
@@ -649,13 +655,17 @@ mod tests {
         let line = json!({
             "message": format!("reaping child (unwatched reap): {session}"),
             "session": session, "cwd": "/home/me/Secret-Client", "pid": 7,
+            "path": "/home/me/sessions/-Secret-Client",
         });
         let Value::Object(line) = line else {
             unreachable!()
         };
         assert_eq!(
             Value::Object(name_chats(line)),
-            json!({"message": "reaping child (unwatched reap): 01a2", "chat": "01a2", "pid": 7})
+            json!({
+                "message": "reaping child (unwatched reap): 01a2", "chat": "01a2", "pid": 7,
+                "path": "/home/me/sessions",
+            })
         );
     }
 

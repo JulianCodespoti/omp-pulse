@@ -770,8 +770,9 @@ def subagents(chat):
     chat.rpc('steer_subagent', subagentId=agent['id'], message='steered from the phone')
     release('helper')
     until('the helper to be sent the phone\'s message', lambda: sent('steered from the phone', since), 30)
-    transcript = chat.rpc('get_subagent_messages', subagentId=agent['id'])
-    assert 'Helping now.' in json.dumps(transcript), json.dumps(transcript)[:300]
+    transcript = until('the helper\'s own file', lambda: http_call(
+        f'/api/agents/file?session={chat.quoted}&agentId={urllib.parse.quote(agent["id"])}&fromByte=0')['text'])
+    assert 'Helping now.' in transcript, transcript[-300:]
     with contextlib.suppress(AssertionError):
         chat.rpc('cancel_subagent', subagentId=agent['id'])
 

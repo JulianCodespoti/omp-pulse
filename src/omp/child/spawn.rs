@@ -387,7 +387,7 @@ impl ChildManager {
             // "progress", not "events": "events" also relays every subagent
             // `message_update` snapshot through the pipe, the parser and the WS
             // fan-out, and nothing reads `subagent_event` (the Agents sheet
-            // polls get_subagents/get_subagent_messages instead).
+            // polls get_subagents and reads the agents' files instead).
             match self
                 .rpc_on(
                     &child,
@@ -872,7 +872,7 @@ impl ChildManager {
         }
         child.busy_may_have_changed();
         self.spawn_monitor(Arc::clone(&child), stdout, stderr, ephemeral);
-        info!("spawned child pid={pid} session={session} cwd={cwd}");
+        info!(pid, session, cwd, "spawned child");
         Ok(child)
     }
 

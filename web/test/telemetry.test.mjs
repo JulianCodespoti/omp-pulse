@@ -123,6 +123,13 @@ test("an element, an error and a notice are recorded without the words they carr
   try { JSON.parse(`${secret} said`); } catch (error) { failure = error; }
   assert.match(failure.message, /velvet/, "the engine quotes the data it could not read");
   assert.doesNotMatch(p.w.recorder.errorText(failure), /velvet/);
+  const stop = p.w.recorder.startRecorder();
+  t.after(() => stop(false));
+  const page = "https://pulse.test/app/#s=%2Fhome%2Fme%2F-Client%2F2026-12-22T03-00-00-000Z_01a2-b3.jsonl";
+  for (const [message, filename] of [["boom", page], ["bang", "https://pulse.test/app/assets/index-1.js"], ["ResizeObserver loop completed with undelivered notifications.", page]])
+    p.w.dispatchEvent(new p.w.ErrorEvent("error", { message, filename, lineno: 3, colno: 4 }));
+  const failed = p.bufferedRows().filter((row) => row.k === "error");
+  assert.deepEqual(Array.from(failed, (row) => [row.text, row.at]), [["boom", undefined], ["bang", "index-1.js:3:4"]], "no folder, and layout churn is not an error");
   p.w.showToast(`Archived ${secret}`, "success");
   p.w.showToast("Couldn’t save the file.", "error");
   p.w.showToast(`Cannot resume session "/home/me/-Client/2026-12-22T03-00-00-000Z_01a2-b3.jsonl": bad header.`, "error");

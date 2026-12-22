@@ -539,12 +539,17 @@ pub(super) struct AgentFileQuery {
     session: String,
     agent_id: String,
     from_byte: Option<String>,
+    /// The file the phone was told this agent writes, to be told when the same
+    /// id names another agent now. Compared, never opened.
+    expected_file: Option<String>,
 }
 
-/// A finished subagent has no live host to ask, but omp keeps its transcript
-/// at `<session stem>/<agent id>.jsonl` beside the parent; a running one is
-/// appended there as it works. Reading it lets the Agents tab open any agent
-/// the chat started, not only the ones a live child or desktop still reports.
+/// The transcript of any agent a chat started, from the file omp appends to as
+/// the agent works: the one our own omp names for it, or, once no omp has the
+/// chat, `<session stem>/<agent id>.jsonl` beside the parent. The running omp
+/// is not asked for the messages: it read and parsed the whole file for each
+/// phone that opened an agent, 1.3 s for one of 15 MB, and every agent it was
+/// running stood still meanwhile.
 /// Same chunk contract as `/agents/transcript`, minus the connection fence.
 pub(super) async fn agent_file(
     State(state): State<Arc<AppState>>,
@@ -557,22 +562,33 @@ pub(super) async fn agent_file(
     let Some(cursor) = transcript_cursor(query.from_byte.as_deref()) else {
         return transcript_error(E::InvalidRequest);
     };
-    let Some(file) = agent_file_path(&query.agent_id).and_then(|name| {
+    let agent_id = query.agent_id;
+    let Some((session, beside)) = agent_file_path(&agent_id).and_then(|name| {
         let session = resolve_session_path(&state.cfg, &query.session)?;
-        let stem = session
-            .file_name()?
-            .to_str()?
-            .strip_suffix(".jsonl")?
-            .to_owned();
-        Some(session.with_file_name(stem).join(name))
+        let beside = session.with_extension("").join(name);
+        Some((session.to_str()?.to_owned(), beside))
     }) else {
         return transcript_error(E::InvalidRequest);
     };
-    let agent_id = query.agent_id;
+    let chat = Chat::look(&state.children, &session).await;
+    let file = state
+        .children
+        .subagent_file(&chat, &agent_id)
+        .and_then(|named| resolve_session_path(&state.cfg, &named))
+        .unwrap_or(beside);
+    if query
+        .expected_file
+        .is_some_and(|expected| resolve_session_path(&state.cfg, &expected).as_ref() != Some(&file))
+    {
+        return transcript_error(E::AgentChanged);
+    }
     match off_runtime(move || crate::omp::desktop::read_chunk(&file, cursor)).await {
-        Some(Ok((text, next, reset))) => transcript_response(
+        Some(Ok(records)) => transcript_response(
             StatusCode::OK,
-            json!({"ok":true, "agentId":agent_id, "fromByte":cursor, "nextByte":next, "text":text, "reset":reset}),
+            json!({
+                "ok": true, "agentId": agent_id, "fromByte": records.from, "nextByte": records.next,
+                "text": records.text, "reset": records.reset, "settings": records.settings,
+            }),
         ),
         Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
             transcript_error(E::Unavailable)

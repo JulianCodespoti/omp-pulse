@@ -173,7 +173,6 @@ const CONTROL_METHODS = [
   "steer_subagent",
   "cancel_subagent",
   "get_subagents",
-  "get_subagent_messages",
   "set_subagent_subscription",
   "execute_bash",
   "abort_bash",
@@ -637,7 +636,6 @@ type DesktopLoaders = {
   loadBtw?: () => Promise<{ RpcBtwController: new (session: unknown, emit: (event: unknown) => void) => BtwControllerLike }>;
   loadGoal?: () => Promise<{ RpcGoalController: new (session: unknown) => GoalControllerLike }>;
   loadPicker?: () => Promise<{ RpcModelPicker: new (session: unknown) => ModelPickerLike; DEFAULT_MODEL_PICKER_LIMIT?: number }>;
-  loadSubagents?: () => Promise<{ readRpcSubagentTranscript: (path: string, fromByte?: number) => Promise<unknown> }>;
   loadAcpBuiltins?: () => Promise<{ executeAcpBuiltinSlashCommand: (...args: unknown[]) => Promise<unknown> }>;
 };
 const defaultLoadBtw: NonNullable<DesktopLoaders["loadBtw"]> = () =>
@@ -646,8 +644,6 @@ const defaultLoadGoal: NonNullable<DesktopLoaders["loadGoal"]> = () =>
   import("@oh-my-pi/pi-coding-agent/modes/rpc/rpc-goal");
 const defaultLoadPicker: NonNullable<DesktopLoaders["loadPicker"]> = () =>
   import("@oh-my-pi/pi-coding-agent/modes/rpc/rpc-model-picker");
-const defaultLoadSubagents: NonNullable<DesktopLoaders["loadSubagents"]> = () =>
-  import("@oh-my-pi/pi-coding-agent/modes/rpc/rpc-subagents");
 const defaultLoadAcpBuiltins: NonNullable<DesktopLoaders["loadAcpBuiltins"]> = () =>
   import("@oh-my-pi/pi-coding-agent/slash-commands/acp-builtins");
 
@@ -1868,17 +1864,6 @@ async function dispatch(
   }
   if (request.method === "get_subagents") {
     return jsonResponse({ ok: true, data: { subagents: agentRoster(state) } });
-  }
-  if (request.method === "get_subagent_messages") {
-    const subagentId = typeof request.params.subagentId === "string" ? request.params.subagentId : "";
-    const fromByte = typeof request.params.fromByte === "number" ? request.params.fromByte : 0;
-    const entry = agentRegistry(state)?.get?.(subagentId);
-    if (!entry || entry.kind !== "sub" || typeof entry.sessionFile !== "string" || !entry.sessionFile) {
-      throw new BridgeError("that agent has no transcript", { status: 404, code: "agent_missing" });
-    }
-    const { readRpcSubagentTranscript } = await state.loaders.loadSubagents();
-    const transcript = await readRpcSubagentTranscript(entry.sessionFile, fromByte);
-    return jsonResponse({ ok: true, data: transcript });
   }
   if (request.method === "set_subagent_subscription") {
     return jsonResponse({ ok: true, data: {} });
@@ -3728,7 +3713,6 @@ async function control(
       request.method === "steer_subagent" ||
       request.method === "cancel_subagent" ||
       request.method === "get_subagents" ||
-      request.method === "get_subagent_messages" ||
       request.method === "set_subagent_subscription" ||
       request.method === "get_model_picker" ||
       request.method === "get_session_stats" ||
@@ -4048,7 +4032,6 @@ export default function ompPulseControl(
       loadBtw: loaders.loadBtw ?? defaultLoadBtw,
       loadGoal: loaders.loadGoal ?? defaultLoadGoal,
       loadPicker: loaders.loadPicker ?? defaultLoadPicker,
-      loadSubagents: loaders.loadSubagents ?? defaultLoadSubagents,
       loadAcpBuiltins: loaders.loadAcpBuiltins ?? defaultLoadAcpBuiltins,
     },
     context: undefined,

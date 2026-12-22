@@ -14,7 +14,7 @@ window.setInterval=(fn,ms)=>{intervals.set(++timer,{fn,ms});return timer};
 window.clearInterval=id=>intervals.delete(id);
 DaemonApi.prototype.getDesktopAgentRoster = async () => { throw Object.assign(new Error('Synthetic no desktop read lease'), { code: 'host_unavailable' }); };
 DaemonApi.prototype.getSubagents=session=>new Promise((resolve,reject)=>requests.push({session,resolve,reject}));
-DaemonApi.prototype.getSubagentMessages=async(session,options)=>{transcriptReads.push({session,options});return {entries:options.fromByte?[]:[{type:'message',id:'agent-answer',message:{role:'assistant',content:[{type:'text',text:'Retained agent conversation'}]}}],nextByte:100}};
+DaemonApi.prototype.getAgentFileTranscript=async(session,agentId,fromByte)=>{transcriptReads.push({session,fromByte});const text=fromByte?'':JSON.stringify({type:'message',id:'agent-answer',message:{role:'assistant',content:[{type:'text',text:'Retained agent conversation'}]}})+'\\n';return {ok:true,agentId,fromByte,nextByte:fromByte+text.length,text,reset:false}};
 for(const method of ['cancelSubagent'])DaemonApi.prototype[method]=(...args)=>new Promise((resolve,reject)=>actions.push({method,args,resolve,reject}));
 const store=createOmpStore(),otherStore=createOmpStore();
 for (const fixtureStore of [store,otherStore]) fixtureStore.setState({ connection: 'open', sessionAuthorities: Object.fromEntries(['/synthetic/a','/synthetic/b','/synthetic/steer'].map(path => [path, { owner: { kind: 'child' }, confidence: 'confirmed', connection: 'connected' }])) });
@@ -123,7 +123,7 @@ test('a phone agent finishing stays open, read-only, and reopenable from the com
  assert.equal([...row.parentElement.querySelectorAll('button')].some(b=>b.textContent==='Stop agent'),false);
  await f.act(async()=>row.click());
  assert.equal(f.text().includes('Retained agent conversation'),true);
- assert.equal(f.w.fixture.transcriptReads.at(-1).options.fromByte,0);
+ assert.equal(f.w.fixture.transcriptReads.at(-1).fromByte,0);
 });
 test('an ownership transition closes the old phone reader with an explicit reopen notice',async t=>{
  const f=await fixture(t);await f.respond(0,'Agent','completed');

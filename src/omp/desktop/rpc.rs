@@ -91,7 +91,6 @@ enum Method {
     SteerSubagent,
     CancelSubagent,
     GetSubagents,
-    GetSubagentMessages,
     SetSubagentSubscription,
     ExecuteBash,
     AbortBash,
@@ -151,7 +150,6 @@ impl Method {
             "steer_subagent" => Self::SteerSubagent,
             "cancel_subagent" => Self::CancelSubagent,
             "get_subagents" => Self::GetSubagents,
-            "get_subagent_messages" => Self::GetSubagentMessages,
             "set_subagent_subscription" => Self::SetSubagentSubscription,
             "execute_bash" => Self::ExecuteBash,
             "abort_bash" => Self::AbortBash,
@@ -188,7 +186,6 @@ impl Method {
             | Self::RemoveQueuedMessage
             | Self::GetMessages
             | Self::GetMessagesPage
-            | Self::GetSubagentMessages
             | Self::GetBtwHistory => MAX_QUEUE_RESPONSE_BYTES,
             _ => MAX_RESPONSE_BYTES,
         }
@@ -298,7 +295,6 @@ impl Method {
             | Self::GetMessages
             | Self::GetMessagesPage
             | Self::GetSubagents
-            | Self::GetSubagentMessages
             | Self::SetSubagentSubscription => Some((
                 "session_queries",
                 "omp on your computer is running an older Pulse extension. Restart omp there to inspect live session state.",
