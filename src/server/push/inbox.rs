@@ -473,6 +473,21 @@ impl Inbox {
             .filter(|r| !only_unread || r.unread())
             .map(|r| r.view(&state.daemon_id))
     }
+
+    /// What a push about `id` may claim now. One the inbox has forgotten, a
+    /// hundred notifications later, may claim nothing.
+    pub fn standing(&self, id: &str) -> Standing {
+        let state = self.lock();
+        let record = state.records.iter().find(|r| r.id == id);
+        let latest = record.and_then(|record| {
+            let tag = &record.payload["tag"];
+            state.records.iter().rfind(|r| r.payload["tag"] == *tag)
+        });
+        Standing {
+            unread: record.is_some_and(Record::unread),
+            latest: latest.is_some_and(|r| r.id == id),
+        }
+    }
 }
 
 fn snapshot_of(state: &State) -> Value {
@@ -481,6 +496,14 @@ fn snapshot_of(state: &State) -> Value {
         "cursor": cursor_for(&state.daemon_id, state.rev),
         "notifications": state.records.iter().map(|r| r.view(&state.daemon_id)).collect::<Vec<_>>(),
     })
+}
+
+/// What a push about a notification may still claim, asked as it is sent.
+pub struct Standing {
+    /// Nobody has read or dismissed it.
+    pub unread: bool,
+    /// Nothing recorded since has taken its notification slot (its `tag`).
+    pub latest: bool,
 }
 
 /// The revision a cursor names, only when it is this daemon's.

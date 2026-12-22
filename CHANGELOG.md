@@ -50,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A message to Director that cannot be sent keeps the reply you were asking about. Returning home from Director stays home after a reload.
 - Alerts reach iPhones. Apple refused every one of them because of the contact address Pulse gave. When a push service turns an alert away, the daemon's log now says why.
 - On Android, the ongoing notification of a running turn goes away when the turn ends. It used to stay for up to 15 minutes.
+- A browser alert waits up to a day for a phone that is off or out of reach, and you get the latest one for each chat when it is back. Alerts used to expire after a minute.
 
 ## [0.4.1] - 2026-12-16
 

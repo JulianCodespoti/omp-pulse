@@ -39,7 +39,7 @@ use webpush::*;
 
 pub use inbox::{
     AckError, AckState, BODY_MAX_BYTES, Delivery, INBOX_CAPACITY, Inbox, MAX_ID_LEN,
-    MAX_SESSION_PATH_BYTES, Mode, Subscription, TITLE_MAX_BYTES, clip,
+    MAX_SESSION_PATH_BYTES, Mode, Standing, Subscription, TITLE_MAX_BYTES, clip,
 };
 
 pub use alerts::{
@@ -55,9 +55,69 @@ pub use turns::{
     take_turn_failed, turn_was_aborted,
 };
 
-/// Push message lifetime on the push service, in seconds (the old web-push
-/// client used the same TTL).
-const PUSH_TTL: &str = "60";
+/// What a Web Push is for: who is sent it, how urgent it is and how long a
+/// push service holds it for a phone it cannot reach.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// Something to tell the user, still worth hearing the next morning. It
+    /// used to expire after a minute, so a phone that was off or out of reach
+    /// when a turn finished never heard about it.
+    Alert,
+    /// A silent change to a notification that a capable service worker may be
+    /// showing; of no use to a phone that comes back later.
+    State,
+}
+
+impl Purpose {
+    /// Seconds, as the `TTL` header wants them.
+    fn ttl(self) -> &'static str {
+        match self {
+            Self::Alert => "86400",
+            Self::State => "60",
+        }
+    }
+
+    fn urgency(self) -> &'static str {
+        match self {
+            Self::Alert => "normal",
+            Self::State => "very-low",
+        }
+    }
+}
+
+/// One message, encrypted for one subscription and ready to POST.
+struct Post {
+    endpoint: String,
+    authorization: String,
+    body: Vec<u8>,
+}
+
+impl Post {
+    /// The provider's status, with its reason when it refused.
+    fn send(
+        &self,
+        agent: &ureq::Agent,
+        purpose: Purpose,
+        topic: Option<&str>,
+    ) -> Result<(u16, Option<String>), ureq::Error> {
+        let mut request = agent
+            .post(self.endpoint.as_str())
+            .header("TTL", purpose.ttl())
+            .header("Urgency", purpose.urgency())
+            .header("Content-Encoding", "aes128gcm")
+            .header("Content-Type", "application/octet-stream")
+            .header("Authorization", self.authorization.as_str());
+        if let Some(topic) = topic {
+            request = request.header("Topic", topic);
+        }
+        let response = request.send(self.body.as_slice())?;
+        let status = response.status();
+        let refusal = (!status.is_success())
+            .then(|| refusal_reason(response.into_body().into_reader()))
+            .flatten();
+        Ok((status.as_u16(), refusal))
+    }
+}
 
 /// Current on-disk format. The previous versions had no authenticated
 /// subscription owner, so they are treated as legacy and rewritten empty.
@@ -199,6 +259,9 @@ fn serialise_store(store: &HashMap<String, Vec<Value>>) -> Value {
     })
 }
 
+/// Held while a send is under way: see [`Push::send_in_turn`].
+type Turn = Arc<tokio::sync::Mutex<()>>;
+
 pub struct Push {
     vapid: VapidKeys,
     store: Mutex<HashMap<String, Vec<Value>>>,
@@ -213,6 +276,8 @@ pub struct Push {
     owner_binding: Option<String>,
     /// Reused across sends (clone is cheap; shares the connection pool).
     agent: ureq::Agent,
+    /// Sends under way, by subscription endpoint and topic.
+    turns: Mutex<HashMap<(String, String), Turn>>,
     /// Every notification raised here lives in this inbox first; Web Push and
     /// the SSE streams only announce what it holds. See [`inbox`].
     inbox: Arc<Inbox>,
@@ -439,6 +504,7 @@ impl Push {
             devices,
             owner_binding,
             agent: provider_agent(),
+            turns: Mutex::default(),
             inbox,
         });
         if migrated {
@@ -580,8 +646,8 @@ impl Push {
         Ok(())
     }
 
-    /// Send `{title, body, sessionPath, kind, tag}` (AES-128-GCM, TTL 60) to
-    /// every currently eligible bound subscription. `kind` is one of the
+    /// Send `{title, body, sessionPath, kind, tag}` (AES-128-GCM) to every
+    /// currently eligible bound subscription. `kind` is one of the
     /// [`KIND_*`](self) constants and the payload `tag` is
     /// `omp-<kind>-<hash(session_path)>`, so the service worker replaces only
     /// notifications of the same kind for the same session. Never errors:
@@ -637,7 +703,10 @@ impl Push {
             quick_actions,
         );
         match self.inbox.record(payload.clone()).await {
-            Ok(notification) => self.deliver(session_path, &notification, false).await,
+            Ok(notification) => {
+                self.deliver(session_path, &notification, Purpose::Alert)
+                    .await;
+            }
             Err(e) => {
                 // Fail closed: nothing was recorded, so no stream event and no
                 // inbox id exists. The Web Push alert still goes out in its
@@ -646,15 +715,14 @@ impl Push {
                 // be marked read.
                 crate::metrics::inc("notify_unrecorded");
                 warn!(error = %e, "notification not recorded; sending an unrecorded push");
-                self.deliver(session_path, &payload, false).await;
+                self.deliver(session_path, &payload, Purpose::Alert).await;
             }
         }
     }
 
-    /// Encrypt and POST `payload_value` to every eligible subscription.
-    /// `state_only` restricts it to subscriptions that declared inbox support
-    /// and marks the push very-low urgency (silent state, not an alert).
-    async fn deliver(&self, session_path: &str, payload_value: &Value, state_only: bool) {
+    /// Encrypt and POST `payload_value` to every eligible subscription. A
+    /// state change goes only to those that declared inbox support.
+    async fn deliver(&self, session_path: &str, payload_value: &Value, purpose: Purpose) {
         let payload = match serde_json::to_vec(payload_value) {
             Ok(p) => p,
             Err(e) => {
@@ -681,22 +749,24 @@ impl Push {
             }
         };
 
+        // Fan out concurrently across subscriptions so one slow or dead push
+        // provider (20 s timeout) never stalls alerts to other devices.
         let mut jobs = Vec::with_capacity(subs.len());
-        for sub in subs {
-            if !self.subscription_eligible(&sub) {
+        for sub in &subs {
+            if !self.subscription_eligible(sub) {
                 debug!(
                     session_path,
                     "skipping push for inactive subscription binding"
                 );
                 continue;
             }
-            if state_only && !subscription_inbox_capable(&sub) {
+            if purpose == Purpose::State && !subscription_inbox_capable(sub) {
                 continue;
             }
             // Browser `PushSubscription.toJSON()` yields {endpoint, keys:
             // {p256dh, auth}}; extra fields such as `expirationTime` are
             // ignored, exactly as the old serde `SubscriptionInfo` did.
-            let (endpoint, p256dh, auth) = match subscription_keys(&sub) {
+            let (endpoint, p256dh, auth) = match subscription_keys(sub) {
                 Some(v) => v,
                 None => {
                     warn!(session_path, "skipping push: invalid subscription object");
@@ -707,91 +777,116 @@ impl Push {
                 warn!(session_path, "skipping push: invalid subscription object");
                 continue;
             };
-            let auth_header = match vapid_authorization(&vapid_key, &origin) {
+            let authorization = match vapid_authorization(&vapid_key, &origin) {
                 Ok(h) => h,
                 Err(e) => {
                     warn!(session_path, error = %e, "skipping push: VAPID signing failed");
                     continue;
                 }
             };
-            let encrypted = match encrypt_payload(&p256dh, &auth, &payload) {
+            let body = match encrypt_payload(&p256dh, &auth, &payload) {
                 Ok(b) => b,
                 Err(e) => {
                     warn!(session_path, error = %e, "skipping push: message build failed");
                     continue;
                 }
             };
-            // Revocation can happen while encryption is running. Re-check
-            // immediately before the blocking provider call to avoid sending
-            // after a registry change whenever the race is observable.
-            if !self.subscription_eligible(&sub) {
-                debug!(session_path, "subscription revoked before push send");
-                continue;
-            }
-
-            // Fan out concurrently across subscriptions so one slow or dead
-            // push provider (20 s timeout) never stalls alerts to other devices.
-            let agent = self.agent.clone();
-            let send_endpoint = endpoint.clone();
-            let urgency = if state_only { "very-low" } else { "normal" };
-            let handle = tokio::task::spawn_blocking(move || {
-                let response = agent
-                    .post(send_endpoint.as_str())
-                    .header("TTL", PUSH_TTL)
-                    .header("Urgency", urgency)
-                    .header("Content-Encoding", "aes128gcm")
-                    .header("Content-Type", "application/octet-stream")
-                    .header("Authorization", auth_header.as_str())
-                    .send(encrypted.as_slice())?;
-                let status = response.status();
-                let refusal = (!status.is_success())
-                    .then(|| refusal_reason(response.into_body().into_reader()))
-                    .flatten();
-                Ok::<_, ureq::Error>((status.as_u16(), refusal))
-            });
-            jobs.push((endpoint, handle));
+            let post = Post {
+                endpoint,
+                authorization,
+                body,
+            };
+            jobs.push(self.send_in_turn(session_path, payload_value, purpose, sub, post));
         }
+        futures_util::future::join_all(jobs).await;
+    }
 
-        let results = futures_util::future::join_all(
-            jobs.into_iter()
-                .map(|(endpoint, handle)| async move { (endpoint, handle.await) }),
+    /// POST one message, after any earlier one to the same subscription and
+    /// topic, and by what is true once its turn comes. A push service keeps
+    /// one message per topic for a phone that is off, so an older alert, or
+    /// the withdrawal of one, arriving late would throw away the newer alert.
+    async fn send_in_turn(
+        &self,
+        session_path: &str,
+        payload: &Value,
+        purpose: Purpose,
+        sub: &Value,
+        post: Post,
+    ) {
+        let topic = topic(payload["tag"].as_str().unwrap_or_default());
+        let turn = self.turn(&post.endpoint, &topic);
+        let _turn = turn.lock().await;
+        // An alert the inbox could not record has no id, and nothing to check.
+        let standing = match payload["notificationId"].as_str() {
+            Some(id) => self.inbox.standing(id),
+            None => Standing {
+                unread: true,
+                latest: true,
+            },
+        };
+        if purpose == Purpose::Alert && !(standing.unread && standing.latest) {
+            debug!(session_path, "alert overtaken before it was sent");
+            return;
+        }
+        // Revocation can happen while encryption is running or the turn is
+        // awaited. Re-check immediately before the blocking provider call to
+        // avoid sending after a registry change whenever the race is
+        // observable.
+        if !self.subscription_eligible(sub) {
+            debug!(session_path, "subscription revoked before push send");
+            return;
+        }
+        let agent = self.agent.clone();
+        let endpoint = post.endpoint.clone();
+        // Taking over the alert's topic also takes back an alert still waiting
+        // for a phone that is off, unless a later one waits there by now.
+        let topic = standing.latest.then_some(topic);
+        let sent =
+            tokio::task::spawn_blocking(move || post.send(&agent, purpose, topic.as_deref())).await;
+        match sent {
+            Ok(Ok((status @ 200..=299, _))) => {
+                // Record the provider's status. "No error logged" is not
+                // evidence of delivery, and after replacing the push crate
+                // with an in-house RFC 8291 implementation the only way to
+                // know the crypto is accepted is to see the provider's own
+                // 201. Counters land in /api/status.
+                crate::metrics::inc("push_sent");
+                debug!(session_path, status, "push accepted by provider");
+            }
+            // Not Found and Gone: the subscription is dead.
+            Ok(Ok((404 | 410, _))) => {
+                // INVARIANT: never log push endpoints (capability URLs).
+                info!("pruning dead push subscription");
+                self.prune(&endpoint);
+            }
+            // The provider's own reason, because a status alone is not one:
+            // Apple turned away every iPhone alert and the log said "403".
+            Ok(Ok((status, reason))) => {
+                crate::metrics::inc("push_failed");
+                let reason = reason.as_deref().unwrap_or("not given");
+                warn!(session_path, status, reason, "push refused by provider");
+            }
+            Ok(Err(e)) => {
+                crate::metrics::inc("push_failed");
+                warn!(session_path, error = %e, "push send failed");
+            }
+            Err(e) => {
+                crate::metrics::inc("push_failed");
+                warn!(session_path, error = %e, "push send failed");
+            }
+        }
+    }
+
+    /// The lock that keeps sends to `endpoint` under `topic` in order.
+    fn turn(&self, endpoint: &str, topic: &str) -> Turn {
+        let mut turns = self.turns.lock().unwrap_or_else(|p| p.into_inner());
+        // Only sends under way are held elsewhere; the rest are history.
+        turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+        Arc::clone(
+            turns
+                .entry((endpoint.to_string(), topic.to_string()))
+                .or_default(),
         )
-        .await;
-
-        for (endpoint, send_result) in results {
-            match send_result {
-                Ok(Ok((status @ 200..=299, _))) => {
-                    // Record the provider's status. "No error logged" is not
-                    // evidence of delivery, and after replacing the push crate
-                    // with an in-house RFC 8291 implementation the only way to
-                    // know the crypto is accepted is to see the provider's own
-                    // 201. Counters land in /api/status.
-                    crate::metrics::inc("push_sent");
-                    debug!(session_path, status, "push accepted by provider");
-                }
-                // Not Found and Gone: the subscription is dead.
-                Ok(Ok((404 | 410, _))) => {
-                    // INVARIANT: never log push endpoints (capability URLs).
-                    info!("pruning dead push subscription");
-                    self.prune(&endpoint);
-                }
-                // The provider's own reason, because a status alone is not one:
-                // Apple turned away every iPhone alert and the log said "403".
-                Ok(Ok((status, reason))) => {
-                    crate::metrics::inc("push_failed");
-                    let reason = reason.as_deref().unwrap_or("not given");
-                    warn!(session_path, status, reason, "push refused by provider");
-                }
-                Ok(Err(e)) => {
-                    crate::metrics::inc("push_failed");
-                    warn!(session_path, error = %e, "push send failed");
-                }
-                Err(e) => {
-                    crate::metrics::inc("push_failed");
-                    warn!(session_path, error = %e, "push send failed");
-                }
-            }
-        }
     }
 
     /// Tell capable service workers that notifications changed state, silently:
@@ -802,7 +897,8 @@ impl Push {
         for view in views {
             let mut payload = view.clone();
             payload["type"] = json!("notification_state");
-            self.deliver("notification_state", &payload, true).await;
+            self.deliver("notification_state", &payload, Purpose::State)
+                .await;
         }
     }
 
@@ -866,6 +962,7 @@ impl Push {
             ),
             owner_binding: Some("test-owner".to_string()),
             agent: provider_agent(),
+            turns: Mutex::default(),
             inbox: Inbox::open(dir.join(INBOX_FILE)),
         })
     }

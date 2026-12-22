@@ -82,8 +82,9 @@ account at the level of its role.
 ### Web Push
 
 Push notifications are encrypted (AES-128-GCM) before they reach the browser vendor's
-push service, which sees only ciphertext and metadata (endpoint, size, timing). The decrypted
-payload contains the session title, a short message body, the session file path and the
+push service, which sees only ciphertext and metadata: the endpoint, size, timing and an opaque
+label per chat and kind of alert, which lets it replace an undelivered alert with a newer one. The
+decrypted payload contains the session title, a short message body, the session file path and the
 notification kind.
 
 ## Threat model: on-device runtime (phone mode)

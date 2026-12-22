@@ -17,7 +17,7 @@ use p256::ecdsa::{SigningKey, VerifyingKey};
 use p256::elliptic_curve::point::AffineCoordinates;
 use p256::elliptic_curve::rand_core::{OsRng, RngCore};
 use serde_json::{Value, json};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 /// VAPID `sub` claim: how a push service reaches whoever runs this sender. It
 /// is Pulse's own page, so there is nothing to configure. It used to be
@@ -81,6 +81,14 @@ pub(super) fn push_payload_with_actions(
 /// same chat replaces the earlier.
 pub(super) fn tag(kind: &str, session_path: &str) -> String {
     format!("omp-{kind}-{:x}", fnv1a(session_path))
+}
+
+/// The `Topic` a push service keeps one waiting message under (RFC 8030 §5.4):
+/// a notification slot, so a phone that comes back gets the latest of each.
+/// Hashed, because a topic is at most 32 URL-safe characters and a tag may be
+/// longer, and because the push service has no need to read the kind in it.
+pub(super) fn topic(tag: &str) -> String {
+    b64url_encode(&Sha256::digest(tag.as_bytes())[..24])
 }
 
 /// FNV-1a hash of a string — a stable, dependency-free fingerprint used to

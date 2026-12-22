@@ -334,6 +334,9 @@ app is not installed to the home screen or notifications are blocked on the
 phone. The Android app delivers notifications over its own connection to the
 daemon, not Firebase.
 
+A browser's alert waits up to a day for a phone that is off or out of reach. When
+it comes back you get the latest one for each chat.
+
 Browser Web Push and the Android app's native notifications are separate
 opt-ins. If both are enabled on the same phone you get every alert twice: turn
 one off. The daemon does not merge separately enrolled devices. How the two

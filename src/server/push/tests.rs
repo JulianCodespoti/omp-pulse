@@ -17,16 +17,25 @@ struct Received {
 
 impl Provider {
     async fn answering(status: StatusCode, body: &'static str) -> Self {
+        Self::start(status, body, Duration::ZERO).await
+    }
+
+    /// `state_delay` holds up state changes on their way in, as a network does.
+    async fn start(status: StatusCode, body: &'static str, state_delay: Duration) -> Self {
         let received = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&received);
         let app = axum::Router::new().fallback(move |headers: HeaderMap, sent: Bytes| {
-            let browser = SigningKey::from_slice(&BROWSER_KEY).unwrap();
-            let payload = decrypt_body(&browser, BROWSER_SECRET, &sent).unwrap();
-            log.lock().unwrap().push(Received {
-                headers,
-                payload: serde_json::from_slice(&payload).unwrap(),
-            });
-            async move { (status, body) }
+            let log = Arc::clone(&log);
+            async move {
+                let browser = SigningKey::from_slice(&BROWSER_KEY).unwrap();
+                let payload = decrypt_body(&browser, BROWSER_SECRET, &sent).unwrap();
+                let payload: Value = serde_json::from_slice(&payload).unwrap();
+                if payload["type"] == "notification_state" {
+                    tokio::time::sleep(state_delay).await;
+                }
+                log.lock().unwrap().push(Received { headers, payload });
+                (status, body)
+            }
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -38,6 +47,118 @@ impl Provider {
     fn subscription(&self, device: &str) -> Value {
         test_subscription(&format!("{}/{device}", self.origin))
     }
+
+    /// The alerts a phone that was off all night finds in the morning. A push
+    /// service holds one message per topic (RFC 8030 §5.4), each until its TTL
+    /// is up (§5.2).
+    fn waiting_after_a_night(&self) -> Vec<String> {
+        let received = self.received.lock().unwrap();
+        let mut held: Vec<&Received> = Vec::new();
+        for message in received.iter() {
+            if let Some(topic) = message.headers.get("topic") {
+                held.retain(|earlier| earlier.headers.get("topic") != Some(topic));
+            }
+            held.push(message);
+        }
+        held.iter()
+            .filter(|message| {
+                let ttl = message.headers["ttl"].to_str().unwrap();
+                ttl.parse::<u64>().unwrap() > 8 * 3600
+            })
+            .map(|message| message.payload["body"].as_str().unwrap().to_string())
+            .collect()
+    }
+}
+
+/// Dismiss the alert that said `body` the way a paired device does.
+async fn dismiss(push: &Push, body: &str) {
+    let inbox = push.inbox();
+    let snapshot = inbox.snapshot();
+    let ids: Vec<String> = snapshot["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|notification| notification["body"] == body)
+        .map(|notification| notification["notificationId"].as_str().unwrap().to_string())
+        .collect();
+    let ack = inbox
+        .acknowledge(&inbox.daemon_id(), &ids, AckState::Dismissed)
+        .await
+        .unwrap();
+    assert_eq!(ack.updated.len(), 1);
+    push.push_state(&ack.updated).await;
+}
+
+/// Alerts expired on the push service after a minute, so a phone that was off
+/// when a turn finished never heard about it. Now they wait, and it is told
+/// the latest of each chat and kind rather than everything it missed.
+#[tokio::test]
+async fn a_phone_that_was_off_hears_the_latest_of_each_chat_and_kind() {
+    let push = Push::for_test();
+    let provider = Provider::answering(StatusCode::CREATED, "").await;
+    push.subscribe(&provider.subscription("phone"), &PushPrincipal::Owner, None)
+        .unwrap();
+    let (a, b) = ("/sessions/a.jsonl", "/sessions/b.jsonl");
+    push.notify(a, "A", "first reply", KIND_AGENT_END).await;
+    push.notify(b, "B", "other chat", KIND_AGENT_END).await;
+    push.notify(a, "A", "question", KIND_NEEDS_INPUT).await;
+    push.notify(a, "A", "latest reply", KIND_AGENT_END).await;
+
+    assert_eq!(
+        provider.waiting_after_a_night(),
+        ["other chat", "question", "latest reply"]
+    );
+    for message in provider.received.lock().unwrap().iter() {
+        let topic = message.headers["topic"].to_str().unwrap();
+        let url_safe = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        assert!(topic.len() <= 32 && topic.chars().all(url_safe), "{topic}");
+    }
+}
+
+/// An alert that waits a day can go stale. Dismissing it elsewhere takes it
+/// back from a phone that is still off, and never a later one along with it.
+#[tokio::test]
+async fn dismissing_an_alert_takes_it_back_from_a_phone_that_is_off() {
+    let push = Push::for_test();
+    let provider = Provider::answering(StatusCode::CREATED, "").await;
+    push.subscribe(
+        &provider.subscription("phone"),
+        &PushPrincipal::Owner,
+        Some(1),
+    )
+    .unwrap();
+    let chat = "/sessions/chat.jsonl";
+    push.notify(chat, "T", "first", KIND_AGENT_END).await;
+    dismiss(&push, "first").await;
+    assert_eq!(provider.waiting_after_a_night(), [""; 0]);
+
+    push.notify(chat, "T", "second", KIND_AGENT_END).await;
+    push.notify(chat, "T", "third", KIND_AGENT_END).await;
+    dismiss(&push, "second").await;
+    assert_eq!(provider.waiting_after_a_night(), ["third"]);
+}
+
+/// The withdrawal and the next alert of a chat share a topic, so the one that
+/// reaches the push service last is the one it keeps.
+#[tokio::test]
+async fn a_withdrawal_held_up_on_its_way_cannot_replace_the_next_alert() {
+    let push = Push::for_test();
+    let slow = Duration::from_millis(200);
+    let provider = Provider::start(StatusCode::CREATED, "", slow).await;
+    push.subscribe(
+        &provider.subscription("phone"),
+        &PushPrincipal::Owner,
+        Some(1),
+    )
+    .unwrap();
+    let chat = "/sessions/chat.jsonl";
+    push.notify(chat, "T", "answered", KIND_NEEDS_INPUT).await;
+    let next = async {
+        tokio::time::sleep(slow / 4).await;
+        push.notify(chat, "T", "asked next", KIND_NEEDS_INPUT).await;
+    };
+    tokio::join!(dismiss(&push, "answered"), next);
+    assert_eq!(provider.waiting_after_a_night(), ["asked next"]);
 }
 
 /// Everything this thread logs while [`Log::capture`]'s guard lives.

@@ -8,8 +8,8 @@ user docs ([configuration](../user/configuration.md)).
 
 ## One payload, two transports
 
-`push_payload` in `src/server/push.rs` builds the title, body, session path, kind,
-replacement tag and optional question ID. Each new notification has its own ID
+`push_payload` in `src/server/push/webpush.rs` builds the title, body, session path,
+kind, replacement tag and optional question ID. Each new notification has its own ID
 within its daemon's inbox. Both transports refer to that same notification:
 
 - **Web Push** (browser): `PushManager` and the service worker. The RFC 8291
@@ -26,6 +26,20 @@ within its daemon's inbox. Both transports refer to that same notification:
   `remoteMessaging` foreground service type for cross-device conversation
   continuity; older versions use `dataSync`. It posts through `NotificationHelper`
   channels. No Firebase.
+
+A push service holds what it cannot deliver yet, and how is decided by two headers:
+
+- **`TTL`** is 24 hours for an alert. It was one minute, so a phone that was off when a
+  turn finished never heard about it. A `notification_state` push lives one minute.
+- **`Topic`** is a hash of the tag, so a phone that comes back is told the latest per
+  chat and kind instead of everything it missed. A `notification_state` push takes the
+  topic of its alert, which also takes back an alert still waiting there, unless a later
+  one has the slot by then. Whichever message arrives last is the one kept, so
+  `Push::send_in_turn` sends to one subscription under one topic one at a time, and
+  skips an alert that was read, dismissed or replaced before its turn came. Firebase
+  documents four collapse keys per device and counts `Topic` as one, so a browser on
+  Android that was off while more than four chats called may buzz for only four of
+  them. The inbox still lists them all.
 
 Browser Web Push and native notifications are separate opt-ins, and the daemon does
 not merge separately enrolled devices: a phone with both enabled alerts twice.
