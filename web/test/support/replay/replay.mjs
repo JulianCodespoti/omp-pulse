@@ -24,8 +24,8 @@ const label = ({ row, message }) => `${row ? row.uid : `?${message.id}`}${messag
 const list = (rows) => rows.slice(-14).map(label).join(" ");
 
 class Replay {
-  constructor({ app, phone, omp, daemon, owner, log, found }) {
-    Object.assign(this, { app, phone, omp, daemon, owner, log, found });
+  constructor({ app, path, phone, omp, daemon, owner, log, found }) {
+    Object.assign(this, { app, path, phone, omp, daemon, owner, log, found });
     this.requests = [];
     this.decodes = [];
     this.sockets = [];
@@ -177,6 +177,14 @@ class Replay {
       case "move": omp.move(a, b > 0); break;
       case "compact": omp.compact(); break;
       case "prune": omp.prune(); break;
+      // Only an omp the daemon started is followed to its copy.
+      case "copy": if (this.owner === "child") daemon.copy(); break;
+      // The other one of a chat and its copy.
+      case "other":
+        if (!omp.original) break;
+        if (phone.open) phone.leave();
+        phone.enter(phone.path === daemon.path ? this.path : daemon.path);
+        break;
       default: throw new Error(`unknown operation ${kind}`);
     }
     await drained();
@@ -223,6 +231,7 @@ class Replay {
     for (let waited = 0; still < quiet && waited < 200_000; waited += 200) {
       // A message omp has in hand starts its turn at once: only the steps of a schedule can hold it up there.
       if (!this.omp.running && !this.omp.idle) this.omp.step(0.5);
+      this.phone.retry();
       const busy = await this.#flow();
       await clock.advance(200);
       const open = !this.phone.open || this.phone.store.getState().connection === "open" && !this.#link?.muted;
@@ -246,6 +255,7 @@ class Replay {
   check(during) {
     const { phone } = this;
     for (const error of this.errors.splice(0)) this.#fail("error", String(error?.stack ?? error));
+    phone.follow();
     if (!phone.open) {
       this.before = null;
       return;
@@ -275,6 +285,8 @@ class Replay {
       if (!isClear(shown)) continue;
       // What omp took of two messages sent, and in what order, the phone hears later.
       const sent = message.id.startsWith("local:");
+      // With frames lost, word that omp took it can be among them. The file says it, once read.
+      if (sent && state.transcript.adrift && during !== "rest") continue;
       if (last && row.seq <= last.row.seq && !(sent && last.sent)) this.#fail("order", `${row.uid} is shown after ${last.row.uid} in ${list(rows)}`);
       last = { row, sent };
     }
@@ -307,6 +319,8 @@ class Replay {
       if (row.gone) continue;
       // Until the phone hears that omp took it, a message sent from it can move between the transcript and the bar.
       if (was.id.startsWith("local:") && (phone.queued(was.id.slice(6)) || phone.hasTwin(row))) continue;
+      // One sent to the original, which the copy has taken.
+      if (was.id.startsWith("local:") && !row.unsent && phone.path !== this.daemon.path) continue;
       if (row.unsent) {
         if (!this.#accounted(uid, seen)) this.#fail("lost-send", `${uid} disappeared during ${during} from ${list(rows)}`);
         continue;
@@ -337,11 +351,12 @@ class Replay {
 
   /** With nothing left to arrive, what is held is a run of the conversation with nothing missing or stale. */
   rest(where) {
-    const { phone, omp } = this;
+    const { phone } = this;
     if (!phone.open) return;
     this.check("rest");
+    const omp = this.daemon.file(phone.path), runs = this.daemon.runs(phone.path);
     const state = phone.store.getState(), rows = phone.rows(), truth = omp.truth();
-    for (const command of phone.sent.keys()) if (!this.#accounted(`local:${command}`)) this.#fail("lost-send", `${command} is nowhere ${where}: ${list(rows)}`);
+    this.#sends(rows, where);
     // A reply with nothing in it yet is not shown, and a desktop keeps one to itself while nobody
     // watches, so a reply already under way may have to wait for its next word.
     const unheard = omp.live && truth.at(-1)?.uid === omp.live.id && (this.owner === "bridge" || !this.daemon.knows(omp.live.message));
@@ -352,11 +367,13 @@ class Replay {
     const at = new Map(truth.map((row, index) => [row.uid, index]));
     let previous = null;
     for (const shown of rows) {
-      const { row } = shown;
+      const { row, message } = shown;
       if (!row || row.unsent) continue;
       // omp writes no empty failure: it is on screen for as long as nothing newer has been written.
       if (row.fleeting && !row.gone) continue;
       if (!at.has(row.uid)) {
+        // What omp was saying as it left for a copy may stand here until the chat is opened again.
+        if (phone.path !== this.daemon.path && !row.gone && !message.sourceEntryId) continue;
         this.#fail("ghost", `${row.uid} is no longer in the conversation ${where}, in ${list(rows)}`);
         continue;
       }
@@ -375,12 +392,37 @@ class Replay {
       this.#fail("top", `history says it is complete ${where} but starts at ${first.uid}`);
     this.#contents(rows, where);
     // The daemon's word, not omp's: it can lose a turn's start itself, and the phone cannot know better.
-    if (state.agentWorking !== this.daemon.running) this.#fail("working", `the chat says working=${state.agentWorking} ${where}`);
-    if (!omp.running && !this.daemon.running && state.streamingMessage) this.#fail("unfinished", `a reply is still being written ${where}, after omp stopped`);
+    if (state.agentWorking !== runs) this.#fail("working", `the chat says working=${state.agentWorking} ${where}`);
+    if (!omp.running && !runs && state.streamingMessage) this.#fail("unfinished", `a reply is still being written ${where}, after omp stopped`);
+  }
+  /**
+   * Every message sent from this chat has a place: its row, a bubble, the bar or omp's own queue. Two with the same
+   * words can stand for one another, so places are counted by the words. One sent to an original stands there until
+   * omp takes it, and in the copy from then on.
+   */
+  #sends(rows, where) {
+    const { phone } = this, { pending } = phone.shown(), { steering, followUp } = phone.store.getState().queuedMessages;
+    const taken = new Map(this.omp.rows.flatMap((row) => row.command ? [[row.command, row]] : []));
+    const saved = new Set(rows.flatMap(({ row, message }) => row && !message.id.startsWith("local:") ? [row.uid] : []));
+    const sent = new Map();
+    for (const [command, path] of phone.sentTo) if (path === phone.path) {
+      const words = phone.sent.get(command);
+      sent.set(words, [...sent.get(words) ?? [], command]);
+    }
+    for (const [words, commands] of sent) {
+      const places = [...rows.flatMap(({ message }) => message.id.startsWith("local:") ? message.text : []), ...pending.map((entry) => entry.text), ...steering, ...followUp];
+      const isPlaced = (row) => row && (row.gone || saved.has(row.uid) || !this.#isHeld(row.uid));
+      const placed = places.filter((other) => other === words).length + commands.filter((command) => isPlaced(taken.get(command))).length;
+      if (placed < commands.length) this.#fail("lost-send", `${commands.join(" or ")} is nowhere ${where}: ${list(rows)}`);
+    }
+    for (const { commandId } of pending) {
+      const row = taken.get(commandId);
+      if (row && !phone.hasTwin(row)) this.#fail("stuck-send", `${row.uid} is shown as waiting ${where}, though omp has it: ${list(rows)}`);
+    }
   }
   /** Each held row against the same row read fresh from the file. */
   #contents(rows, where) {
-    const { app, omp } = this;
+    const { app } = this, omp = this.daemon.file(this.phone.path);
     const saved = app.filterAbandoned(omp.lines.map((line) => line.entry)).kept;
     const fresh = new Map(app.entriesToTranscript(saved).messages.map((message) => [message.sourceEntryId, message]));
     const live = omp.live && app.entriesToTranscript([{ type: "message", id: omp.live.id, message: omp.live.message }]).messages[0];
@@ -435,7 +477,7 @@ export async function run({ profile, ops }, { trace, log, survey = false } = {})
   const daemon = new SimDaemon({ omp, path, owner: profile.owner, cap: profile.queue });
   const phone = new Phone({ app, token, path, omp, cap: profile.window });
   const found = survey ? new Map() : null;
-  const replay = new Replay({ app, phone, omp, daemon, owner: profile.owner, log, found });
+  const replay = new Replay({ app, path, phone, omp, daemon, owner: profile.owner, log, found });
   let at = -1;
   const crash = (error) => replay.errors.push(error);
   process.on("uncaughtException", crash);
@@ -548,6 +590,7 @@ export function schedule(seed) {
     [0.6, () => { op("finish", roll()); if (roll() < 0.5) op("flow"); op("move", roll(), roll() < 0.4 ? 1 : 0); talk(3); }],
     [0.4, () => { op("finish", roll()); op("compact"); some(); }],
     [0.3, () => { op("finish", roll()); op("prune"); talk(2); }],
+    [0.5, () => { if (roll() < 0.5) op("send", roll(), roll()); op("copy"); some(); if (roll() < 0.4) { talk(3); op("other"); some(); } }],
   ];
   // Each seed leans on some scenes and leaves others out, so rare pairs meet.
   const weights = scenes.map(([weight]) => weight * (roll() < 0.35 ? 0 : 0.3 + 2 * roll()));

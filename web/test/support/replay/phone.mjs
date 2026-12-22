@@ -20,15 +20,19 @@ export class Phone {
   visit = 0;
   open = false;
   following = true;
+  /** The chat on the screen. */
+  path;
   /** Every message sent from here, in order: command to words. */
   sent = new Map();
+  /** The chat each was sent to. */
+  sentTo = new Map();
   /** What was on the screen when the last gesture ended. */
   arrived = [];
   /** The reader asked for the newest messages: the window may be replaced under them. */
   jumping = false;
   #app;
   #token;
-  #path;
+  #origin;
   #omp;
   #cap;
   #known = 0;
@@ -51,7 +55,7 @@ export class Phone {
   constructor({ app, token, path, omp, cap }) {
     this.#app = app;
     this.#token = token;
-    this.#path = path;
+    this.path = this.#origin = path;
     this.#omp = omp;
     this.#cap = cap;
     this.start();
@@ -68,9 +72,24 @@ export class Phone {
     this.open = false;
     this.start();
   }
-  enter() {
-    this.visit += 1;
+  enter(path = this.path) {
+    this.#arrive(path);
     this.open = true;
+    void this.controller.openSession(path);
+    this.controller.setViewportMetrics(() => ({
+      scrollHeight: this.#layout().total, clientHeight: SCREEN,
+      onScreen: () => this.#onScreen,
+    }));
+  }
+  /** The app opens another chat by itself: the copy omp went on in. */
+  follow() {
+    const { sessionPath } = this.store.getState();
+    if (this.open && sessionPath && sessionPath !== this.path) this.#arrive(sessionPath);
+  }
+  /** Every chat has a screen of its own, and opens at its end. */
+  #arrive(path) {
+    this.path = path;
+    this.visit += 1;
     this.following = true;
     this.jumping = false;
     this.#anchor = null;
@@ -78,11 +97,6 @@ export class Phone {
     this.#earlierPages = this.#laterPages = 0;
     this.#earlierFailed = this.#laterFailed = this.#laterLoading = this.#connected = false;
     this.#timeline = [];
-    void this.controller.openSession(this.#path);
-    this.controller.setViewportMetrics(() => ({
-      scrollHeight: this.#layout().total, clientHeight: SCREEN,
-      onScreen: () => this.#onScreen,
-    }));
   }
   leave() {
     this.open = false;
@@ -123,10 +137,16 @@ export class Phone {
     const state = this.store.getState();
     const scope = this.controller.getReceiptScope();
     const outbox = scope ? this.controller.getSavedPrompts() : [];
-    for (const { commandId, text } of outbox) this.sent.set(commandId, text);
+    for (const { commandId, text, sessionPath } of outbox) {
+      this.sent.set(commandId, text);
+      this.sentTo.set(commandId, sessionPath);
+    }
     const { waiting, asked, live: replying } = state.transcript;
-    const { messages, pending } = app.projectPendingIntents(state.messages, outbox, state.sessionPath, scope, this.controller,
-      state.queuedMessages, this.controller.getClockShift(), waiting, asked || replying !== null || state.evictedBottom > 0, state.historyCursor !== null, state.neverArrived);
+    const { messages, pending } = app.projectPendingIntents(state.messages, outbox, state.sessionPath, scope, this.controller, {
+      queued: state.queuedMessages, clockShift: this.controller.getClockShift(), waiting,
+      busy: asked || replying !== null || state.evictedBottom > 0, hasEarlier: state.historyCursor !== null, neverArrived: state.neverArrived,
+      movedOn: this.#omp.original !== null && this.path === this.#origin,
+    });
     const live = state.streamingMessage;
     return { messages, pending, outbox, live: live && (live.text || live.parts.length > 0 || live.errorMessage) ? live : null };
   }
@@ -261,6 +281,10 @@ export class Phone {
     };
     if (this.store.getState().evictedBottom === 0) arrive(true);
     else void this.controller.jumpToLatest(() => visit === this.visit).then(arrive);
+  }
+  /** Nothing is on the screen but "Tap to retry". */
+  retry() {
+    if (this.open && this.#earlierFailed && this.shown().messages.length === 0) this.#earlierFailed = false;
   }
   /** What the loaders' observers do between gestures. */
   observe() {

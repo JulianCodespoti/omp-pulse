@@ -41,7 +41,7 @@ controller.request=(path,init)=>new Promise((resolve,reject)=>requests.push({pat
 function App(){const [view,update]=useState({path:controller.activeSession,namespace:controller.queueNamespace});setView=update;
 const entries=useSyncExternalStore(queue.subscribe,queue.getSnapshot,queue.getServerSnapshot);
 const state=useSyncExternalStore(store.subscribe,store.getState,store.getState);
-const projection=projectPendingIntents(state.messages,entries,view.path,view.namespace,controller,state.queuedMessages,0,state.transcript.waiting,state.transcript.asked||state.transcript.live!==null);
+const projection=projectPendingIntents(state.messages,entries,view.path,view.namespace,controller,{queued:state.queuedMessages,waiting:state.transcript.waiting,busy:state.transcript.asked||state.transcript.live!==null});
 const statuses=bindUserRowStatus(projection.messages,entries,view.path,!usesNativeOutbox());
 return h('div',null,h(TranscriptActionsContext.Provider,{value:{switchModel(){},editPrompt(){},stopTurn:async()=>{},dropOptimisticEcho:id=>store.getState().apply({type:'withdrawn',id:'local:'+id})}},h('section',{'data-testid':'projected-transcript'},projection.messages.map(message=>h(MessageParts,{key:message.id,message,sessionPath:view.path,rowStatus:statuses.get(message.id),localPendingEntry:projection.localEntries.get(message)})))),h(Composer,{key:view.namespace+view.path,sessionPath:view.path,controller,pendingSends:projection.pending,busy:true,
 commands:[{name:'compact',description:'Compact conversation',source:'builtin',shape:'immediate'},{name:'model',description:'Choose model',source:'builtin',shape:'pick',picker:'model'}],

@@ -743,9 +743,27 @@ export const ChatScreen = memo(function ChatScreen({
   const busyElsewhere = useStoreValue(store, (s) => s.transcript.asked || s.transcript.live !== null || s.evictedBottom > 0);
   const hasEarlier = useStoreValue(store, (s) => s.historyCursor !== null);
   const neverArrived = useStoreValue(store, (s) => s.neverArrived);
-  const pendingPresentation = useMemo(() => projectPendingIntents(
-    messages, outbox, sessionPath, outboxScope, controller, queuedMessages, clockShift, waitingSends, busyElsewhere, hasEarlier, neverArrived,
-  ), [messages, outbox, sessionPath, outboxScope, controller, queuedMessages, clockShift, waitingSends, busyElsewhere, hasEarlier, neverArrived]);
+  // The open conversation's listing row (`listedSummary` comes directly from
+  // `sessionSlice` so unrelated session updates never re-render this screen).
+  // A chat opened outside the current listing view fetches its own row.
+  const [ownRow, setOwnRow] = useState<OmpSessionSummary | null>(null);
+  useEffect(() => {
+    if (!sessionPath || listedSummary) return;
+    let cancelled = false;
+    // Re-fetched whenever the list reloads (`unlistedRefreshKey`), so it ages with it.
+    void new DaemonApi(readPairingToken() ?? "").sessionRow(sessionPath).then(
+      (row) => { if (!cancelled) setOwnRow(row); },
+      () => undefined,
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [sessionPath, listedSummary, unlistedRefreshKey]);
+  const summary = listedSummary ?? (ownRow?.path === sessionPath ? ownRow : null);
+  const movedOn = summary?.continuedIn !== undefined;
+  const pendingPresentation = useMemo(() => projectPendingIntents(messages, outbox, sessionPath, outboxScope, controller, {
+    queued: queuedMessages, clockShift, waiting: waitingSends, busy: busyElsewhere, hasEarlier, neverArrived, movedOn,
+  }), [messages, outbox, sessionPath, outboxScope, controller, queuedMessages, clockShift, waitingSends, busyElsewhere, hasEarlier, neverArrived, movedOn]);
   const { messages: shownMessages, pending: pendingSends } = pendingPresentation;
 
   const chromeSlice = useStoreSlice(
@@ -1313,23 +1331,6 @@ export const ChatScreen = memo(function ChatScreen({
     [sessionPath],
   );
 
-  // The open conversation's listing row (`listedSummary` comes directly from
-  // `sessionSlice` so unrelated session updates never re-render this screen).
-  // A chat opened outside the current listing view fetches its own row.
-  const [ownRow, setOwnRow] = useState<OmpSessionSummary | null>(null);
-  useEffect(() => {
-    if (!sessionPath || listedSummary) return;
-    let cancelled = false;
-    // Re-fetched whenever the list reloads (`unlistedRefreshKey`), so it ages with it.
-    void new DaemonApi(readPairingToken() ?? "").sessionRow(sessionPath).then(
-      (row) => { if (!cancelled) setOwnRow(row); },
-      () => undefined,
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionPath, listedSummary, unlistedRefreshKey]);
-  const summary = listedSummary ?? (ownRow?.path === sessionPath ? ownRow : null);
   // A turn a kill cut off: offered back (Continue) until the user acts on it
   // or a new turn starts. Acting is remembered locally so the cached list
   // cannot bring the notice back for a few seconds.

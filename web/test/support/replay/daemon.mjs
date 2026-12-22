@@ -57,6 +57,12 @@ function fileView(omp) {
   return { extent: start + Math.ceil(text.length / 2), newline: start };
 }
 
+/** The last bytes before an offset, which is where a line ended when it was reached. */
+function mark(omp, offset) {
+  const line = omp.lines.findLast((other) => other.end <= offset);
+  return line ? `${offset - line.end}:${line.text.slice(-63)}` : "";
+}
+
 // ---- src/server/ws.rs: one client's queue ----------------------------------------
 
 class Viewer {
@@ -75,7 +81,8 @@ class Viewer {
   #owesLive = false;
   #live;
 
-  constructor(cap, cut, limit, live) {
+  constructor(path, cap, cut, limit, live) {
+    this.path = path;
     this.#live = live;
     this.cap = cap;
     this.cut = cut;
@@ -181,14 +188,25 @@ function edit(old, next) {
 
 // ---- the daemon itself --------------------------------------------------------------
 
+/** A chat no agent has been heard in. */
+const IDLE = { daemonInstanceId: "daemon", revision: 0, bindingEpoch: 0, owner: { kind: "none" }, turn: "idle", confidence: "confirmed", connection: "connected", activity: null, capabilities: { read: true, send: true } };
+
 export class SimDaemon {
   /** Events omp sent that the router has not reached. File changes race them. */
   inbox = [];
   viewers = new Map();
   #omp;
+  /** The file omp writes. */
   #path;
+  /** The chat its events were last routed to: they reach the router after the files have changed. */
+  #here;
+  /** What is known of the original omp left for a copy. */
+  #left = null;
+  /** The chat each prompt was sent to. */
+  #sentTo = new Map();
   #cap;
   #owner;
+  #binding = 1;
   #revision = 1;
   #turn = "idle";
   #activity = null;
@@ -198,14 +216,14 @@ export class SimDaemon {
   #stamped = null;
   #sequence = 0;
   #cut = null;
-  #tail = null;
+  #tails = new Map();
   #watching = true;
   #marked = null;
   #lastEntries = null;
 
   constructor({ omp, path, owner, cap }) {
     this.#omp = omp;
-    this.#path = path;
+    this.#path = this.#here = path;
     this.#owner = owner;
     this.#cap = cap;
     omp.emit = (event) => this.#hear(event);
@@ -224,7 +242,7 @@ export class SimDaemon {
     this.inbox.push(event);
   }
   #audience() {
-    const watching = [...this.viewers.values()].some((viewer) => viewer.visible);
+    const watching = [...this.viewers.values()].some((viewer) => viewer.visible && viewer.path === this.#path);
     if (watching === this.#watching) return;
     this.#watching = watching;
     this.#marked = null;
@@ -232,21 +250,29 @@ export class SimDaemon {
       this.inbox.push({ type: "message_update", message: { ...this.#omp.live.message, content: this.#omp.live.message.content.map((part) => ({ ...part })) } });
   }
 
-  get running() {
-    return this.#turn === "running";
+  /** The file behind a chat: the one omp writes, or the original it left for that one. */
+  file(path) {
+    return path === this.#path ? this.#omp : this.#omp.original;
   }
-  authority() {
-    return {
-      daemonInstanceId: "daemon", revision: this.#revision, bindingEpoch: 1,
+  /** The chat omp is in. */
+  get path() {
+    return this.#path;
+  }
+  runs(path) {
+    return path === this.#here && this.#turn === "running";
+  }
+  authority(path = this.#here) {
+    return path === this.#here ? {
+      daemonInstanceId: "daemon", revision: this.#revision, bindingEpoch: this.#binding,
       owner: { kind: this.#owner, pid: 7 }, turn: this.#turn, confidence: "confirmed", connection: "connected",
       observedAt: clock.now, activity: this.#activity,
       capabilities: { read: true, stream: true, control: true, send: true, stop: true, queue: true, interrupt: true },
-    };
+    } : path === this.#path || !this.#left ? { ...IDLE, observedAt: clock.now } : this.#left;
   }
-  #turnFields() {
-    const activity = this.#activity;
+  #turnFields(path = this.#here) {
+    const activity = path === this.#here ? this.#activity : null;
     return {
-      running: this.#turn === "running", at: clock.now, sessionState: this.authority(),
+      running: this.runs(path), at: clock.now, sessionState: this.authority(path),
       now: activity && { state: activity.kind, since: activity.since, turnStartedAt: activity.turnStartedAt, tools: activity.tools, ...(activity.tool ? { tool: activity.tool } : {}) },
     };
   }
@@ -258,13 +284,40 @@ export class SimDaemon {
     for (; n > 0 && this.inbox.length > 0; n--) this.#route(this.inbox.shift());
   }
   #route(event) {
+    if (event.type === "session_follow") return this.#follow(event.from);
     this.#sequence += 1;
     this.#observe(event);
     this.#record(event);
-    if (this.viewers.size > 0) this.#broadcast(this.#encode(event));
+    if (this.#watchers(this.#here).length > 0) this.#broadcast(this.#encode(event));
     else if (event.type === "message_end" || event.type === "agent_end") this.#chains.clear();
     if (event.type === "agent_start" || event.type === "agent_end")
-      this.#broadcast(this.#plain({ type: "activity", path: this.#path, ...this.#turnFields() }));
+      this.#broadcast(this.#plain({ type: "activity", path: this.#here, ...this.#turnFields() }));
+  }
+
+  // ---- src/omp/child/follow.rs -------------------------------------------------------
+
+  /** omp goes on in a copy, its turn with it. */
+  copy() {
+    const from = this.#path;
+    if (!this.#omp.copy()) return;
+    this.#path = from.replace(".jsonl", "-copy.jsonl");
+    this.inbox.push({ type: "session_follow", from });
+    if (this.#omp.running) this.inbox.push({ type: "agent_start" });
+    this.#audience();
+  }
+  /** Whoever has the original open is led to the copy. Said again for each message sent to the original. */
+  #follow(from) {
+    if (this.#here === from) this.#goOver();
+    this.#broadcast(this.#plain({ type: "event", event: { type: "session_binding_retired" }, ...this.#turnFields(from) }), from);
+    this.#broadcast(this.#plain({ type: "event", event: { type: "session_follow", sessionPath: this.#path, reason: "continued", message: "Continued in a copy." } }), from);
+  }
+  #goOver() {
+    this.#left = { ...this.authority(), revision: this.#revision + 1, owner: { kind: "none" }, turn: "idle", activity: null };
+    this.#here = this.#path;
+    this.#binding += 1;
+    this.#turn = "idle";
+    this.#activity = this.#cut = null;
+    this.#chains.clear();
   }
   /** src/authority/session_state.rs reduce_state: a revision for every change it can see. */
   #observe(event) {
@@ -337,37 +390,44 @@ export class SimDaemon {
   #plain(frame, key = null) {
     return { seq: ++this.#seq, text: JSON.stringify(frame), delta: null, key };
   }
-  #broadcast(frame) {
-    for (const viewer of this.viewers.values()) viewer.push(frame);
+  #watchers(path) {
+    return [...this.viewers.values()].filter((viewer) => viewer.path === path);
+  }
+  #broadcast(frame, path = this.#here) {
+    for (const viewer of this.#watchers(path)) viewer.push(frame);
   }
   /** `broadcast::Lagged`: events are lost for good and every client is told to refetch. */
   lag() {
     this.inbox = [];
     this.#chains.clear();
     this.#cut = null;
+    // The word of a copy can be lost too. Whoever has the original open is not led there then.
+    if (this.#here !== this.#path) this.#goOver();
     for (const viewer of this.viewers.values()) viewer.resync("lagged");
   }
 
   // ---- src/sessions/watcher.rs drain -------------------------------------------------
 
   watch() {
-    const tail = this.#tail, omp = this.#omp;
-    if (!tail) return;
+    for (const path of this.#tails.keys()) this.#drain(path);
+  }
+  #drain(path) {
+    const tail = this.#tails.get(path), omp = this.file(path);
     const { extent, newline } = fileView(omp);
     // Lines moved: the end of another one stands before the offset, or nothing does.
-    if (extent < tail.offset || tail.mark !== this.#mark(tail.offset)) {
-      Object.assign(tail, { offset: newline, size: extent, version: omp.version, mark: this.#mark(newline) });
-      return this.#broadcast(this.#plain({ type: "poll" }));
+    if (extent < tail.offset || tail.mark !== mark(omp, tail.offset)) {
+      Object.assign(tail, { offset: newline, size: extent, version: omp.version, mark: mark(omp, newline) });
+      return this.#broadcast(this.#plain({ type: "poll" }), path);
     }
     if (extent === tail.size && omp.version === tail.version) return;
     const rewritten = extent === tail.size;
     Object.assign(tail, { size: extent, version: omp.version });
-    if (rewritten) return this.#broadcast(this.#plain({ type: "poll" }));
+    if (rewritten) return this.#broadcast(this.#plain({ type: "poll" }), path);
     for (; ;) {
-      if (!this.#hasAudience()) {
+      if (!this.#hasAudience(path)) {
         tail.offset = newline;
-        tail.mark = this.#mark(newline);
-        for (const viewer of this.viewers.values()) {
+        tail.mark = mark(omp, newline);
+        for (const viewer of this.#watchers(path)) {
           if (viewer.visible) viewer.requestResync("hidden");
           else viewer.owed = true;
         }
@@ -375,47 +435,49 @@ export class SimDaemon {
       }
       const from = tail.offset, { entries, endOffset } = readForward(omp, from);
       tail.offset = endOffset;
-      tail.mark = this.#mark(endOffset);
+      tail.mark = mark(omp, endOffset);
       if (entries.length === 0) break;
-      this.#lastEntries = { type: "entries", from, to: endOffset, entries };
-      this.#broadcast(this.#plain(this.#lastEntries));
+      this.#lastEntries = { path, frame: { type: "entries", from, to: endOffset, entries } };
+      this.repeat();
     }
     if (omp.torn && tail.offset === newline)
-      this.#broadcast(this.#plain({ type: "partial", text: omp.lines.at(-1).text.slice(0, extent - newline), offset: newline }, `partial:${newline}`));
+      this.#broadcast(this.#plain({ type: "partial", text: omp.lines.at(-1).text.slice(0, extent - newline), offset: newline }, `partial:${newline}`), path);
   }
-  /** The last bytes before an offset, which is where a line ended when it was reached. */
-  #mark(offset) {
-    const line = this.#omp.lines.findLast((other) => other.end <= offset);
-    return line ? `${offset - line.end}:${line.text.slice(-63)}` : "";
-  }
-  #hasAudience() {
-    const looking = [...this.viewers.values()].filter((viewer) => viewer.visible);
+  #hasAudience(path) {
+    const looking = this.#watchers(path).filter((viewer) => viewer.visible);
     if (looking.some((viewer) => viewer.headroom)) return true;
     for (const viewer of looking) viewer.fullToResync();
     return false;
   }
   /** The same batch twice, as after a rewrite moved lines past the watcher's offset. */
   repeat() {
-    if (this.#lastEntries) this.#broadcast(this.#plain(this.#lastEntries));
+    if (this.#lastEntries) this.#broadcast(this.#plain(this.#lastEntries.frame), this.#lastEntries.path);
   }
 
   // ---- src/server/http/socket.rs handle_ws ----------------------------------------------
 
   attach(socket) {
-    const cut = this.#cut;
-    const viewer = new Viewer(this.#cap, cut, Number(socket.url.searchParams.get("limit") ?? 50),
-      () => this.#cut && JSON.stringify({ type: "live", live: { sequence: this.#cut.sequence, daemonInstanceId: "daemon", bindingEpoch: 1, message: this.#cut.message, tools: this.#cut.tools } }));
+    const path = socket.url.searchParams.get("session"), omp = this.file(path);
+    const live = () => {
+      const live = path === this.#here ? this.#live(this.#cut) : null;
+      return live && JSON.stringify({ type: "live", live });
+    };
+    const viewer = new Viewer(path, this.#cap, path === this.#here ? this.#cut : null, Number(socket.url.searchParams.get("limit") ?? 50), live);
     this.viewers.set(socket, viewer);
-    if (!this.#tail) {
-      const { extent, newline } = fileView(this.#omp);
-      this.#tail = { offset: newline, size: extent, version: this.#omp.version, mark: this.#mark(newline) };
+    if (!this.#tails.has(path)) {
+      const { extent, newline } = fileView(omp);
+      this.#tails.set(path, { offset: newline, size: extent, version: omp.version, mark: mark(omp, newline) });
     }
     this.#audience();
     return viewer;
   }
+  #live(cut) {
+    return cut && { sequence: cut.sequence, daemonInstanceId: "daemon", bindingEpoch: this.#binding, message: cut.message, tools: cut.tools };
+  }
   detach(socket) {
+    const path = this.viewers.get(socket)?.path;
     if (!this.viewers.delete(socket)) return;
-    if (this.viewers.size === 0) this.#tail = null;
+    if (this.#watchers(path).length === 0) this.#tails.delete(path);
     this.#audience();
   }
   setVisible(socket, visible) {
@@ -434,15 +496,14 @@ export class SimDaemon {
     if (!viewer) return null;
     if (!viewer.greeted) {
       viewer.greeted = true;
-      const { entries, nextBefore, endOffset } = readBackward(this.#omp, null, viewer.limit);
-      const { cut } = viewer;
-      const live = cut && this.#turn === "running" && cut.turnStart === this.#activity?.turnStartedAt
-        ? { sequence: cut.sequence, daemonInstanceId: "daemon", bindingEpoch: 1, message: cut.message, tools: cut.tools } : null;
+      const { cut, path } = viewer, omp = this.file(path);
+      const { entries, nextBefore, endOffset } = readBackward(omp, null, viewer.limit);
+      const live = this.runs(path) && cut?.turnStart === this.#activity?.turnStartedAt ? this.#live(cut) : null;
       viewer.direct.unshift(JSON.stringify({ type: "event", event: { type: "extension_ui_snapshot", requests: [] } }));
       viewer.direct.unshift(JSON.stringify({
         type: "bundle", live, state: null, etag: "x", interrupted: null,
-        history: { entries, endOffset, fileSize: this.#omp.size, nextBefore, sessionModelPending: false, sessionModel: {} },
-        ...this.#turnFields(),
+        history: { entries, endOffset, fileSize: omp.size, nextBefore, sessionModelPending: false, sessionModel: {} },
+        ...this.#turnFields(path),
       }));
     }
     const text = viewer.take();
@@ -463,13 +524,15 @@ export class SimDaemon {
     if (url.pathname === "/api/version")
       return { protocolVersion: 1, minClientProtocolVersion: 1, releaseId: "replay", capabilities: ["receipt-session-binding-v1"] };
     if (url.pathname === "/api/prompt") {
+      this.#sentTo.set(body.commandId, body.sessionPath);
+      if (body.sessionPath !== this.#path) this.inbox.push({ type: "session_follow", from: body.sessionPath });
       if (body.delivery === "interrupt") this.#omp.abort();
       this.#omp.take({ text: body.text, command: body.commandId }, body.delivery);
       return this.#receipt(body.commandId);
     }
     if (url.pathname.startsWith("/api/receipts/")) return this.#receipt(decodeURIComponent(url.pathname.slice("/api/receipts/".length)));
     if (url.pathname === "/api/rpc" && body.command === "get_state")
-      return { data: { queuedMessages: this.#omp.queue(), sessionModelPending: false, source: "live" } };
+      return { data: { queuedMessages: body.sessionPath === this.#path ? this.#omp.queue() : { steering: [], followUp: [] }, sessionModelPending: false, source: "live" } };
     if (url.pathname === "/api/abort") {
       this.#omp.abort();
       return { stopped: true };
@@ -477,23 +540,24 @@ export class SimDaemon {
     return {};
   }
   #receipt(commandId) {
-    const progress = this.#omp.progress(commandId);
+    const progress = this.#omp.progress(commandId), sessionPath = this.#sentTo.get(commandId);
     // The phone asks after a prompt whose answer it lost. "Never heard of it" is what makes it send again.
     return progress && {
       ok: true,
-      receipt: { commandId, sessionPath: this.#path, ...progress, updatedAt: clock.now },
-      receiptBinding: { version: 1, requestedSessionPath: this.#path, canonicalSessionPath: this.#path },
+      receipt: { commandId, sessionPath, ...progress, updatedAt: clock.now },
+      receiptBinding: { version: 1, requestedSessionPath: sessionPath, canonicalSessionPath: sessionPath },
     };
   }
   #history(query) {
+    const path = query.get("session"), omp = this.file(path);
     const id = query.get("id"), limit = Math.min(200, Number(query.get("limit") ?? 50));
     const cursor = ["after", "before"].find((name) => query.has(name));
-    const at = cursor ? resolve(this.#omp, Number(query.get(cursor)), id, cursor === "after" ? "end" : "start") : null;
+    const at = cursor ? resolve(omp, Number(query.get(cursor)), id, cursor === "after" ? "end" : "start") : null;
     const page = cursor && at === null ? { entries: [], endOffset: 0, lost: true }
-      : cursor === "after" ? { ...readForward(this.#omp, at), from: at } : readBackward(this.#omp, at, limit);
+      : cursor === "after" ? { ...readForward(omp, at), from: at } : readBackward(omp, at, limit);
     return {
       ...page, ...(cursor === "after" ? { more: page.entries.length >= FORWARD_LIMIT } : {}),
-      sessionModelPending: false, sessionModel: {}, ...this.#turnFields(),
+      sessionModelPending: false, sessionModel: {}, ...this.#turnFields(path),
     };
   }
 }

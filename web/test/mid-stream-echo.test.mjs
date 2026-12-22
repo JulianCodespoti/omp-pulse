@@ -39,7 +39,8 @@ function chat() {
     },
     shown() {
       const { messages, queuedMessages, transcript: { waiting, asked, live } } = store.getState();
-      const { messages: rows, pending } = projectPendingIntents(messages, outbox, PATH, "scope", controller, queuedMessages, 0, waiting, asked || live !== null, false);
+      const { messages: rows, pending } = projectPendingIntents(messages, outbox, PATH, "scope", controller,
+        { queued: queuedMessages, waiting, busy: asked || live !== null, hasEarlier: false });
       return { rows: ids(rows), bar: Array.from(pending, (entry) => entry.commandId) };
     },
   };

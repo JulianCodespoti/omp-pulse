@@ -81,7 +81,7 @@ test("held-echo pairing: oldest echo first, delivered twins, live-steered prefix
   const f = await mountChat(t);
   const { projectPendingIntents, controller } = f.w.fixture, path = "/synthetic/held";
   const project = (messages, lists, outbox) => projectPendingIntents(messages, outbox.map(entry => ({ sessionPath: path, createdAt: 0, imageCount: 0, ...entry })),
-    path, "scope", controller, f.queue(lists), 0, messages.filter(message => message.id.startsWith("local:")), true).messages;
+    path, "scope", controller, { queued: f.queue(lists), waiting: messages.filter(message => message.id.startsWith("local:")), busy: true }).messages;
   const hide = (messages, lists, outbox = []) => Array.from(project(messages, lists, outbox), m => m.id).join(",");
   const earlier = userMessage("u0", "yes");
   const echoA = userMessage("local:a", "yes");

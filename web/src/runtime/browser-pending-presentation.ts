@@ -95,6 +95,18 @@ function heldQueueCounts(queued: QueuedMessages): Map<string, number> {
 
 const NONE: readonly UiMessage[] = [], NO_SENDS: ReadonlySet<string> = new Set();
 
+/** What else is known of the chat the intents are shown in. */
+interface ChatView {
+  queued?: QueuedMessages;
+  clockShift?: number;
+  waiting?: readonly UiMessage[];
+  busy?: boolean;
+  hasEarlier?: boolean;
+  neverArrived?: ReadonlySet<string>;
+  /** omp went on in a copy of this chat: what it took of these messages stands there, and never here. */
+  movedOn?: boolean;
+}
+
 /** Read-only projection of the active credential's retained intents. Native
  * persistence survives a WebView/controller; its rowless intents need no local
  * echo proof. Existing local echoes still require their exact live provenance.
@@ -113,9 +125,8 @@ const NONE: readonly UiMessage[] = [], NO_SENDS: ReadonlySet<string> = new Set()
  * Chips pair one-to-one with waiting messages of the same trimmed text, oldest
  * first. A failed send never reached omp, so it never stands behind a chip. */
 export function projectPendingIntents(
-  messages: UiMessage[], entries: readonly QueuedPrompt[], sessionPath: string | null,
-  scope: string, controller: object, queued?: QueuedMessages,
-  clockShift = 0, waiting = NONE, busy = false, hasEarlier = true, neverArrived = NO_SENDS,
+  messages: UiMessage[], entries: readonly QueuedPrompt[], sessionPath: string | null, scope: string, controller: object,
+  { queued, clockShift = 0, waiting = NONE, busy = false, hasEarlier = true, neverArrived = NO_SENDS, movedOn = false }: ChatView = {},
 ): { messages: UiMessage[]; pending: QueuedPrompt[]; localEntries: Map<UiMessage, QueuedPrompt> } {
   const localEntries = new Map<UiMessage, QueuedPrompt>();
   const scoped = scope && sessionPath ? entries.filter(entry => entry.sessionPath === sessionPath) : [];
@@ -133,9 +144,13 @@ export function projectPendingIntents(
   const queueKnown = queued !== undefined && queued !== NO_QUEUED_MESSAGES;
   const { first, lastSaved, last } = windowSpan(messages, clockShift);
   // A send can take a while to get there: what counts is when the computer had it, against the queue it told of since.
-  const passed = ({ state, createdAt, receipt }: QueuedPrompt) => queueKnown && hasEarlier && first !== Infinity
-    && (receipt ? receipt.createdAt + clockShift : createdAt) + CLOCK_SLACK_MS < first
-    && (state === "accepted" || state === "received" || state === "running" || state === "completed");
+  const passed = (entry: QueuedPrompt) => {
+    const { state, createdAt, receipt } = entry;
+    const reached = state === "received" || state === "running" || state === "completed";
+    if (movedOn) return reached || turnOutcome(entry) !== null;
+    return (reached || state === "accepted") && queueKnown && hasEarlier && first !== Infinity
+      && (receipt ? receipt.createdAt + clockShift : createdAt) + CLOCK_SLACK_MS < first;
+  };
   const held = queued ? heldQueueCounts(queued) : new Map<string, number>();
   const heldIds = new Set<string>();
   const inQueue = (commandId: string, text: string): boolean => {
@@ -159,6 +174,7 @@ export function projectPendingIntents(
   }
   // The app restarts and forgets its echoes; what it saved of a delivered message is all there is until the row comes.
   for (const entry of scoped) {
+    if (movedOn && passed(entry)) consumed.add(entry.commandId);
     if (entry.state !== "accepted" && entry.state !== "received" && entry.state !== "running") continue;
     if (canonical.has(`local:${entry.commandId}`) || heldIds.has(entry.commandId) || taken.has(`local:${entry.commandId}`)) continue;
     if (!inQueue(entry.commandId, entry.text) && passed(entry)) consumed.add(entry.commandId);

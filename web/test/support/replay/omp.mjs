@@ -32,6 +32,8 @@ export class SimOmp {
   waiting = [];
   steering = [];
   followUp = [];
+  /** The chat this one is a copy of, as it was left. */
+  original = null;
   emit = () => { };
 
   #provider;
@@ -117,6 +119,19 @@ export class SimOmp {
     });
   }
 
+  /**
+   * Another omp has the chat open, so this one goes on in a file of its own: the same lines under a header of its own,
+   * which moves every offset. Lines not written yet are written there only.
+   */
+  copy() {
+    if (this.original) return false;
+    const lines = [...this.lines], saved = new Set(lines.map(({ entry }) => entry.id));
+    const rows = this.truth().filter((row) => saved.has(row.uid));
+    this.original = { lines, size: this.size, version: this.version, torn: false, rows, running: false, live: null, truth: () => rows };
+    this.rewrite((entry) => entry.type === "session" ? { ...entry, id: "synthetic-copy", parentSession: "synthetic" } : entry);
+    return true;
+  }
+
   // ---- rows ----------------------------------------------------------------
 
   #row(id, role, extra) {
@@ -166,7 +181,12 @@ export class SimOmp {
 
   #rest(roll) {
     const prompt = this.waiting.shift();
-    if (prompt) return this.#begin(prompt, roll);
+    if (prompt) {
+      this.#begin(prompt, roll);
+      if (this.waiting.length === 0) return;
+      this.steering.push(...this.waiting.splice(0));
+      return this.#announceQueue();
+    }
     const x = roll();
     if (x < 0.66) return this.#begin({ text: this.#words(roll), command: null }, roll);
     if (x < 0.76) return void this.#append({ type: "title_change", title: `Synthetic ${this.#made}` });
