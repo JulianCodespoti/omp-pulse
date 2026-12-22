@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Max bytes read per forward chunk; the common watcher drain (a few appended
@@ -143,6 +143,67 @@ pub fn read_forward(path: &Path, after: u64, limit: usize) -> ForwardRead {
         entries,
         end_offset: (after + consumed_bytes).min(after + buf.len() as u64),
     }
+}
+
+/// Which end of a line an offset was read at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineEdge {
+    Start,
+    End,
+}
+
+/// Where a reader's place in the file is now, given the entry `id` of the line
+/// it was read at.
+///
+/// omp rewrites a session file to mark retries and to drop old tool output, and
+/// every later line moves. An offset read before that points into the middle of
+/// some other line or past the end: a phone asking by offset alone was told
+/// there was nothing more, or skipped the line it landed in. The offset is
+/// checked first, which costs one chunk; only a wrong one searches the file.
+/// None when the file no longer has the line.
+pub fn resolve_offset(path: &Path, offset: u64, id: &str, edge: LineEdge) -> Option<u64> {
+    let is_boundary = offset == 0 || bytes_before(path, offset, 1).is_some_and(|b| b == b"\n");
+    if is_boundary {
+        let entries = match edge {
+            LineEdge::Start => read_forward(path, offset, 1).entries,
+            LineEdge::End => read_backward(path, Some(offset), 1).entries,
+        };
+        if entries.first().and_then(|entry| entry.get("id")?.as_str()) == Some(id) {
+            return Some(offset);
+        }
+    }
+    #[derive(serde::Deserialize)]
+    struct EntryId {
+        id: Option<String>,
+    }
+    let needle = format!("\"id\":\"{id}\"");
+    let mut reader = io::BufReader::with_capacity(FORWARD_CHUNK, fs::File::open(path).ok()?);
+    let (mut start, mut line) = (0u64, Vec::new());
+    loop {
+        line.clear();
+        let end = start + reader.read_until(b'\n', &mut line).ok()? as u64;
+        if !line.ends_with(b"\n") {
+            return None;
+        }
+        // A parent link or a tool's output can name the entry too; only its own line has it as its id.
+        if std::str::from_utf8(&line).is_ok_and(|line| line.contains(&needle))
+            && serde_json::from_slice::<EntryId>(&line)
+                .is_ok_and(|entry| entry.id.as_deref() == Some(id))
+        {
+            return Some(if edge == LineEdge::Start { start } else { end });
+        }
+        start = end;
+    }
+}
+
+/// Up to `count` bytes that end at `offset`.
+pub(crate) fn bytes_before(path: &Path, offset: u64, count: u64) -> Option<Vec<u8>> {
+    let count = count.min(offset);
+    let mut file = fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(offset - count)).ok()?;
+    let mut bytes = vec![0u8; count as usize];
+    file.read_exact(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 /// Incremental backward read: pages entries ending before byte offset
@@ -576,6 +637,44 @@ mod tests {
             assert_eq!(approval.as_ref().map(|a| a.tool_name.as_str()), waiting.then_some("bash"), "{name}");
             fs::remove_file(path).unwrap();
         }
+    }
+
+    #[test]
+    fn a_place_in_the_file_is_found_again_after_a_rewrite_moved_it() {
+        let line = |id: &str, pad: usize| {
+            format!(
+                "{{\"type\":\"message\",\"id\":\"{id}\",\"parentId\":null,\"pad\":\"{}\"}}\n",
+                "x".repeat(pad)
+            )
+        };
+        let before = [line("a", 900), line("b", 10), line("c", 10)];
+        let path = scratch("moved", &before.concat());
+        let (start, end) = (
+            before[0].len() as u64,
+            (before[0].len() + before[1].len()) as u64,
+        );
+        assert_eq!(
+            resolve_offset(&path, start, "b", LineEdge::Start),
+            Some(start)
+        );
+        assert_eq!(resolve_offset(&path, end, "b", LineEdge::End), Some(end));
+
+        // Old tool output was dropped. A later line quotes the id without being that line.
+        let quote =
+            "{\"type\":\"message\",\"id\":\"d\",\"parentId\":\"c\",\"text\":{\"id\":\"b\"}}\n";
+        let after = [line("a", 0), quote.to_owned(), line("b", 10), line("c", 10)];
+        fs::write(&path, after.concat()).unwrap();
+        let moved = (after[0].len() + after[1].len()) as u64;
+        assert_eq!(
+            resolve_offset(&path, start, "b", LineEdge::Start),
+            Some(moved)
+        );
+        assert_eq!(
+            resolve_offset(&path, end, "b", LineEdge::End),
+            Some(moved + after[2].len() as u64)
+        );
+        assert_eq!(resolve_offset(&path, end, "gone", LineEdge::End), None);
+        fs::remove_file(path).unwrap();
     }
 
     #[test]
