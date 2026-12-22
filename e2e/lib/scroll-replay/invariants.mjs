@@ -153,6 +153,8 @@ export function judge(frames) {
     }
     for (const note of c.notes) {
       const [, how, on] = /^the finger lands (on|beside) (.+)/.exec(note) ?? [];
+      // On a chat that is still opening it ends what the view was on its way to, as on any other.
+      if (on && on !== "the transcript" && !c.shown) asked = null;
       if (on) landed = { how, on: on.split(" or ").map((what) => what.replace("fold ", "")), at: p };
       const [, toggled] = /^fold (\S+) toggles/.exec(note) ?? [];
       if (toggled && !landed.on.includes(toggled)) report("tap", c, 0, `the finger was ${landed.how} ${landed.on.join(" or ")} and fold ${toggled} moved`, i);
@@ -166,6 +168,8 @@ export function judge(frames) {
       const [, kind, id] = /^(?:(?:the reader (sends) a message)|(?:(jump) to row \S+)) (\S+)/.exec(note)?.filter((x, n) => n === 0 || x) ?? [];
       if (toggled || id) asked = { kind: toggled ? "fold" : kind === "sends" ? "sent" : "row", id: toggled ?? id, at: now };
       if (toggled || id) latest = null;
+      // Asked for while the chat was still opening: that is what it opens at, not where they had left it.
+      if ((toggled || id) && !c.shown) left = null;
       if (note === "Down is pressed") latest = { at: now, wait: 1000 };
       if (note.startsWith("window reseeded") && latest) latest.wait += now - latest.at;
     }
