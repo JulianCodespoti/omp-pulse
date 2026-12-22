@@ -232,10 +232,27 @@ function rowsOf(from, to, previous) {
 /** Rows made while the schedule runs (sent, streamed, appended) are not in the generated history. */
 const added = new Map();
 
+/** The rows on the screen, as numbers, or null before there are any. */
+function spared() {
+  if (!watched || !state.rows.length || state.visit === null) return null;
+  const box = watched.getBoundingClientRect();
+  const on = state.rows.filter((row) => {
+    const r = blockElements.get(row.parts[0].id)?.closest("[data-testid='chat-message']")?.getBoundingClientRect();
+    return r && r.bottom > box.top && r.top < box.bottom;
+  });
+  return on.length ? [on[0].n, on.at(-1).n] : null;
+}
+
 function setWindow(from, to) {
   const rows = rowsOf(from, to, state.rows);
   // `messages` is what ThumbNav counts and `evictedBottom` what it says was dropped (omp-store.ts).
   set({ from, to, rows, messages: rows.map((r) => ({ id: r.id, role: r.role === "user" ? "user" : "assistant", sourceEntryId: r.id })), evictedBottom: state.newest - to, hasEarlier: from > 0 });
+}
+
+/** The window moves on. Rows on the screen are never dropped, however many that leaves (transcript-record.ts, trim). */
+function slide(from, to) {
+  const [first, last] = spared() ?? [from, to - 1];
+  setWindow(Math.min(from, first), Math.max(to, last + 1));
 }
 
 /** How the app keeps its window bounded: the end the reader is not at goes (omp-session-controller.ts, enforceWindow). */
@@ -257,7 +274,7 @@ const loadEarlier = () => {
       // The run at the top continues in the page that arrived: its first call, and so its row's id, change.
       const rows = state.rows.map((row, i) => (i === 0 && row.role === "run" ? { ...row, first: `e${row.n - 1}+`, key: `${row.id}+${from}` } : row));
       state = { ...state, rows, loadingEarlier: false };
-      setWindow(a, b);
+      slide(a, b);
     });
     done(true);
   }));
@@ -265,7 +282,7 @@ const loadEarlier = () => {
 const loadLater = () => new Promise((done) => later(latency(), () => {
   const to = Math.min(state.newest, state.to + config.page);
   note(`newer page: ${to - state.to} rows below`);
-  commit(() => { const [a, b] = trimmed(state.from, to, false); setWindow(a, b === to ? b : to); });
+  commit(() => { const [a, b] = trimmed(state.from, to, false); slide(a, b === to ? b : to); });
   done(true);
 }));
 
@@ -549,7 +566,7 @@ const ACTIONS = {
       const held = state.evictedBottom > 0;
       state = { ...state, newest };
       if (held) set({ evictedBottom: newest - state.to });
-      else setWindow(...trimmed(state.from, newest, false));
+      else slide(...trimmed(state.from, newest, false));
     });
     return `${n} new row${n === 1 ? "" : "s"} at the end`;
   },
@@ -560,7 +577,7 @@ const ACTIONS = {
     const n = state.newest;
     const row = { n, id: `e${n}`, role: "assistant", live: true, parts: [{ kind: "text", id: `e${n}.0`, text: "" }] };
     added.set(n, row);
-    commit(() => { state = { ...state, newest: n + 1, streaming: true, live: true }; setWindow(...trimmed(state.from, n + 1, false)); });
+    commit(() => { state = { ...state, newest: n + 1, streaming: true, live: true }; slide(...trimmed(state.from, n + 1, false)); });
     const until = performance.now() + ms;
     const step = () => {
       const current = state.rows.at(-1);
@@ -597,20 +614,20 @@ const ACTIONS = {
     const from = Math.max(0, state.from - n);
     // The app drops rows only at the end the reader is not at.
     const to = trim && !state.live && !atLowerEnd() ? Math.max(from + 8, state.to - trim) : state.to;
-    commit(() => setWindow(from, to));
+    commit(() => slide(from, to));
     return `${state.from - from + n} older rows above${to < state.newest ? ", newest rows dropped" : ""}`;
   },
   newer({ rows: n, trim }) {
     if (state.evictedBottom === 0) return "already at the newest row";
     const to = Math.min(state.newest, state.to + n);
-    commit(() => setWindow(Math.min(state.from + (trim ?? 0), to - 8), to));
+    commit(() => slide(Math.min(state.from + (trim ?? 0), to - 8), to));
     return "newer rows below, oldest rows dropped";
   },
   trim({ end, rows: n }) {
     if (state.to - state.from < n + 12 || state.live) return "too few rows to trim";
     const lower = atLowerEnd();
     if ((end === "top") !== lower) return `the reader is at the ${lower ? "lower" : "upper"} end`;
-    commit(() => (end === "top" ? setWindow(state.from + n, state.to) : setWindow(state.from, state.to - n)));
+    commit(() => (end === "top" ? slide(state.from + n, state.to) : slide(state.from, state.to - n)));
     return `${n} rows dropped at the ${end}`;
   },
   keyboard({ open, why }) {

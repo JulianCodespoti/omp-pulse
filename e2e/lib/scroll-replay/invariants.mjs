@@ -48,6 +48,11 @@ const RESTS_AT = { row: 12, sent: 72 };
 const TURNED_PX = 80;
 /** Two lines. Turned on its side with the keyboard open, a phone has less than that between the header and the composer. */
 const ROOM_PX = 56;
+/**
+ * The end of a chat is the padding under its newest text, and lies behind the composer. When what was there shrank under a
+ * resting finger, the last few pixels of blank room close one at a time, and the momentum of a fling into them holds that up.
+ */
+const UNDER_PX = 4;
 /** The inside of a fold slides this far while it opens, by design (styles.css, .fluid-collapse-inner). */
 const SLIDE_PX = 4;
 
@@ -148,7 +153,8 @@ export function judge(frames) {
     // ---- A visit begins ------------------------------------------------------
     if (c.visit !== p.visit) {
       const last = frames.slice(0, i).findLast((f) => f.shown && f.visit === p.visit);
-      left = last && !last.follow && last.end - last.ch > 2 ? { frame: last, block: readingBlock(last, last) } : null;
+      // What they had asked for, if they had not touched the chat since: that is what stays where it is.
+      left = last && !last.follow && last.end - last.ch > 2 ? { frame: last, block: (asked && byId(last.blocks, asked.id)) || readingBlock(last, last) } : null;
       creep = dragged = 0;
       written = [];
       asked = latest = gesture = null;
@@ -239,7 +245,8 @@ export function judge(frames) {
     // ---- Turning the phone ---------------------------------------------------
     if (width !== 0) {
       creep = 0;
-      const reading = !p.follow && !latest && ((asked && byId(p.blocks, asked.id)) || readingBlock(p, p));
+      // A message sent in the very same frame was not there to be looked at yet.
+      const reading = !p.follow && !latest && (asked ? byId(p.blocks, asked.id) : readingBlock(p, p));
       if (reading) {
         const turned = byId(c.blocks, reading[0]);
         const line = readingLine(c);
@@ -260,7 +267,7 @@ export function judge(frames) {
       let block = byId(c.blocks, reading[0]);
       // The keyboard moves the text with it, unless a finger is holding the text, or it was placed at the top of the screen.
       // Blank room under the text goes first, and the text stays where it is.
-      const blank = Math.max(0, p.ch - p.end);
+      const blank = Math.max(0, p.ch - p.end + c.reader);
       const moves = height < 0 ? Math.min(0, height + blank) : blank > STILL_PX ? 0 : height;
       const lift = !held && (!target || asked.kind === "fold") ? moves : 0;
       let error = block[1] - reading[1] + c.reader - lift;
@@ -299,7 +306,7 @@ export function judge(frames) {
         creep = 0;
       } else if (error < 0 && c.top <= 1) {
         creep = 0; // at the very top, with nothing above to make up for it with
-      } else if (reading[1] + reading[2] > 0 && reading[1] + block[2] <= 0) {
+      } else if (reading[1] + reading[2] > 0 && reading[1] + Math.min(0, lift) + block[2] <= 0) {
         // What was read shrank to above the screen: where it started is no use to anyone, its end is what is left of it.
         if (!inSight(block, c)) report(held ? "finger" : "still", c, error, `${reading[0]} got ${Math.round(reading[2] - block[2])} px shorter and is off the screen`, i);
         creep = 0;
@@ -353,7 +360,7 @@ export function judge(frames) {
     if (lag > STILL_PX && settled > ARRIVE_MS) { report("end", c, lag, `${Math.round(settled)} ms after the last growth the end is still ${Math.round(lag)} px away`, i); grewAt = now; }
     // What arrives while the view is still on its way there makes the same journey longer.
     else if (lag > STILL_PX && !c.streaming && !p.streaming && !latest && now - Math.max(lifted, streamed, behind > Math.max(lifted, streamed) ? -1e9 : grewAt) > ARRIVE_MS) report("end", c, lag, `nothing is streaming and the end is ${Math.round(lag)} px away`, i);
-    else if (lag < -STILL_PX && p.end - p.ch < -STILL_PX && c.top > 0 && now - lifted > ARRIVE_MS) report("end", c, lag, `${Math.round(-lag)} px of nothing below the end`, i);
+    else if (lag < -UNDER_PX && p.end - p.ch < -UNDER_PX && c.top > 0 && now - lifted > ARRIVE_MS) report("end", c, lag, `${Math.round(-lag)} px of nothing below the end`, i);
   }
   return broken;
 }
