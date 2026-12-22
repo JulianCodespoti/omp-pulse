@@ -92,6 +92,18 @@ impl Purpose {
     }
 }
 
+/// How long a push that did not get through waits before each further try. The
+/// first failure used to be the last, and a laptop that wakes up with a finished
+/// turn has no network for some seconds.
+const RETRIES: [Duration; 4] = [
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+    Duration::from_secs(120),
+    Duration::from_secs(600),
+];
+/// A push service that asks for more patience than this is not asked again.
+const LONGEST_RETRY: Duration = Duration::from_secs(3600);
+
 /// One message, encrypted for one subscription and ready to POST.
 struct Post {
     endpoint: String,
@@ -99,15 +111,24 @@ struct Post {
     body: Vec<u8>,
 }
 
+/// Why a message did not get through.
+struct Failure {
+    /// The provider's answer, if there was one.
+    status: Option<u16>,
+    reason: String,
+    /// It may pass, and the provider asks for this much time.
+    passes_after: Option<Duration>,
+}
+
 impl Post {
-    /// The provider's status, with its reason when it refused.
+    /// The provider's status when it took the message.
     fn send(
         &self,
         agent: &ureq::Agent,
         purpose: Purpose,
         urgency: &str,
         topic: Option<&str>,
-    ) -> Result<(u16, Option<String>), ureq::Error> {
+    ) -> Result<u16, Failure> {
         let mut request = agent
             .post(self.endpoint.as_str())
             .header("TTL", purpose.ttl())
@@ -118,12 +139,29 @@ impl Post {
         if let Some(topic) = topic {
             request = request.header("Topic", topic);
         }
-        let response = request.send(self.body.as_slice())?;
+        let response = request
+            .send(self.body.as_slice())
+            .map_err(|error| Failure {
+                status: None,
+                reason: error.to_string(),
+                passes_after: Some(Duration::ZERO),
+            })?;
         let status = response.status();
-        let refusal = (!status.is_success())
-            .then(|| refusal_reason(response.into_body().into_reader()))
-            .flatten();
-        Ok((status.as_u16(), refusal))
+        if status.is_success() {
+            return Ok(status.as_u16());
+        }
+        let passes = status.as_u16() == 429 || status.is_server_error();
+        // Given as a date, it is left to our own waits, which grow.
+        let asked = response.headers().get("retry-after");
+        let asked = asked.and_then(|asked| asked.to_str().ok()?.trim().parse().ok());
+        Err(Failure {
+            status: Some(status.as_u16()),
+            passes_after: passes.then(|| Duration::from_secs(asked.unwrap_or(0))),
+            // Because a status alone is not a reason: Apple turned away every
+            // iPhone alert and the log said "403".
+            reason: refusal_reason(response.into_body().into_reader())
+                .unwrap_or_else(|| "not given".to_string()),
+        })
     }
 }
 
@@ -301,6 +339,8 @@ pub struct Push {
     owner_binding: Option<String>,
     /// Reused across sends (clone is cheap; shares the connection pool).
     agent: ureq::Agent,
+    /// The waits before each further try of a push that did not get through.
+    retries: &'static [Duration],
     /// Sends under way, by subscription endpoint and topic.
     turns: Mutex<HashMap<(String, String), Turn>>,
     /// Every notification raised here lives in this inbox first; Web Push and
@@ -541,6 +581,8 @@ impl Push {
             devices,
             owner_binding,
             agent: provider_agent(),
+            // Whoever runs a command is there to run it again.
+            retries: if persistent_inbox { &RETRIES } else { &[] },
             turns: Mutex::default(),
             inbox,
             alerts: Mutex::default(),
@@ -782,9 +824,41 @@ impl Push {
                 authorization,
                 body,
             };
-            jobs.push(self.send_in_turn(session_path, payload_value, purpose, sub, post));
+            jobs.push(self.send_until_through(session_path, payload_value, purpose, sub, post));
         }
         futures_util::future::join_all(jobs).await;
+    }
+
+    /// POST one message, and again after a while if the network or the push
+    /// service was out.
+    async fn send_until_through(
+        &self,
+        session_path: &str,
+        payload: &Value,
+        purpose: Purpose,
+        sub: &Value,
+        post: Post,
+    ) {
+        let post = Arc::new(post);
+        let mut waits = self.retries.iter();
+        loop {
+            let sent = self.send_in_turn(session_path, payload, purpose, sub, &post);
+            let Err(failure) = sent.await else { return };
+            let Failure { status, reason, .. } = &failure;
+            // Plain state is of no use to a phone by then.
+            let asked = failure.passes_after.filter(|_| purpose != Purpose::State);
+            let wait = asked
+                .zip(waits.next())
+                .map(|(asked, wait)| asked.max(*wait));
+            let Some(wait) = wait.filter(|wait| *wait <= LONGEST_RETRY) else {
+                crate::metrics::inc("push_failed");
+                warn!(session_path, status, reason, "push did not get through");
+                return;
+            };
+            crate::metrics::inc("push_retried");
+            info!(session_path, status, reason, ?wait, "push is tried again");
+            tokio::time::sleep(wait).await;
+        }
     }
 
     /// POST one message, after any earlier one to the same subscription and
@@ -797,8 +871,8 @@ impl Push {
         payload: &Value,
         purpose: Purpose,
         sub: &Value,
-        post: Post,
-    ) {
+        post: &Arc<Post>,
+    ) -> Result<(), Failure> {
         let topic = topic(payload["tag"].as_str().unwrap_or_default());
         let turn = self.turn(&post.endpoint, &topic);
         let _turn = turn.lock().await;
@@ -812,7 +886,7 @@ impl Push {
         };
         if purpose == Purpose::Alert && !(standing.unread && standing.latest) {
             debug!(session_path, "alert overtaken before it was sent");
-            return;
+            return Ok(());
         }
         // Revocation can happen while encryption is running or the turn is
         // awaited. Re-check immediately before the blocking provider call to
@@ -820,20 +894,20 @@ impl Push {
         // observable.
         if !self.subscription_eligible(sub) {
             debug!(session_path, "subscription revoked before push send");
-            return;
+            return Ok(());
         }
         let agent = self.agent.clone();
-        let endpoint = post.endpoint.clone();
+        let message = Arc::clone(post);
         // Taking over the alert's topic also takes back an alert still waiting
         // for a phone that is off, unless a later one waits there by now.
         let topic = standing.latest.then_some(topic);
         let urgency = purpose.urgency(payload["kind"].as_str());
         let sent = tokio::task::spawn_blocking(move || {
-            post.send(&agent, purpose, urgency, topic.as_deref())
+            message.send(&agent, purpose, urgency, topic.as_deref())
         })
         .await;
         match sent {
-            Ok(Ok((status @ 200..=299, _))) => {
+            Ok(Ok(status)) => {
                 // Record the provider's status. "No error logged" is not
                 // evidence of delivery, and after replacing the push crate
                 // with an in-house RFC 8291 implementation the only way to
@@ -841,28 +915,24 @@ impl Push {
                 // 201. Counters land in /api/status.
                 crate::metrics::inc("push_sent");
                 debug!(session_path, status, "push accepted by provider");
+                Ok(())
             }
             // Not Found and Gone: the subscription is dead.
-            Ok(Ok((404 | 410, _))) => {
+            Ok(Err(Failure {
+                status: Some(404 | 410),
+                ..
+            })) => {
                 // INVARIANT: never log push endpoints (capability URLs).
                 info!("pruning dead push subscription");
-                self.prune(&endpoint);
+                self.prune(&post.endpoint);
+                Ok(())
             }
-            // The provider's own reason, because a status alone is not one:
-            // Apple turned away every iPhone alert and the log said "403".
-            Ok(Ok((status, reason))) => {
-                crate::metrics::inc("push_failed");
-                let reason = reason.as_deref().unwrap_or("not given");
-                warn!(session_path, status, reason, "push refused by provider");
-            }
-            Ok(Err(e)) => {
-                crate::metrics::inc("push_failed");
-                warn!(session_path, error = %e, "push send failed");
-            }
-            Err(e) => {
-                crate::metrics::inc("push_failed");
-                warn!(session_path, error = %e, "push send failed");
-            }
+            Ok(Err(failure)) => Err(failure),
+            Err(e) => Err(Failure {
+                status: None,
+                reason: e.to_string(),
+                passes_after: None,
+            }),
         }
     }
 
@@ -961,6 +1031,7 @@ impl Push {
             ),
             owner_binding: Some("test-owner".to_string()),
             agent: provider_agent(),
+            retries: &[],
             turns: Mutex::default(),
             inbox: Inbox::open(dir.join(INBOX_FILE)),
             alerts: Mutex::default(),

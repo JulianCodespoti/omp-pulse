@@ -46,6 +46,12 @@ A push service holds what it cannot deliver yet, and how is decided by three hea
   Android that was off while more than four chats called may buzz for only four of
   them. The inbox still lists them all.
 
+A push that fails on the network, or is answered with 429 or a server error, is tried
+again after 5 seconds, 30 seconds, 2 minutes and 10 minutes, or later when `Retry-After`
+asks for up to an hour (`Push::send_until_through`). Every try starts by asking whether
+the alert is still unread and the latest of its slot, so nothing is told late that is
+no longer true.
+
 A push that has nothing to tell is a risk to the ones that do. Browsers allow push on
 the promise that each message shows a notification, and enforce it in three ways:
 

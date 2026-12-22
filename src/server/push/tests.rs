@@ -10,6 +10,9 @@ use crate::authority::session_state::{SourceIdentity, SourceKind};
 struct Provider {
     origin: String,
     received: Arc<Mutex<Vec<Received>>>,
+    /// Answers it gives before the usual one, the last first: a status, and how
+    /// many seconds it asks for.
+    first: Arc<Mutex<Vec<(u16, u64)>>>,
 }
 
 struct Received {
@@ -24,10 +27,23 @@ impl Provider {
 
     /// `state_delay` holds up state changes on their way in, as a network does.
     async fn start(status: StatusCode, body: &'static str, state_delay: Duration) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        Self::listen(listener, status, body, state_delay)
+    }
+
+    fn listen(
+        listener: tokio::net::TcpListener,
+        status: StatusCode,
+        body: &'static str,
+        state_delay: Duration,
+    ) -> Self {
         let received = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&received);
+        let first = Arc::new(Mutex::new(Vec::new()));
+        let answers = Arc::clone(&first);
         let app = axum::Router::new().fallback(move |headers: HeaderMap, sent: Bytes| {
             let log = Arc::clone(&log);
+            let answer: Option<(u16, u64)> = answers.lock().unwrap().pop();
             async move {
                 let browser = SigningKey::from_slice(&BROWSER_KEY).unwrap();
                 let payload = decrypt_body(&browser, BROWSER_SECRET, &sent).unwrap();
@@ -36,13 +52,20 @@ impl Provider {
                     tokio::time::sleep(state_delay).await;
                 }
                 log.lock().unwrap().push(Received { headers, payload });
-                (status, body)
+                let (status, wait) = match answer {
+                    Some((status, wait)) => (StatusCode::from_u16(status).unwrap(), wait),
+                    None => (status, 0),
+                };
+                (status, [("retry-after", wait.to_string())], body)
             }
         });
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        Self { origin, received }
+        Self {
+            origin,
+            received,
+            first,
+        }
     }
 
     /// A browser subscribed here under `device`, a capability only it and we know.
@@ -151,6 +174,78 @@ async fn dismissing_an_alert_takes_it_back_from_a_phone_that_is_off() {
     push.notify(chat, "T", "third", KIND_AGENT_END).await;
     dismiss(&push, "second").await;
     assert_eq!(provider.waiting_after_a_night(), ["third"]);
+}
+
+/// One failure lost an alert for good: a laptop that wakes up has no network
+/// for a moment, and a push service that is busy says when to come back.
+#[tokio::test]
+async fn an_alert_that_did_not_get_through_is_tried_again() {
+    const QUICKLY: [Duration; 2] = [Duration::from_millis(50); 2];
+    let mut push = Push::for_test();
+    Arc::get_mut(&mut push).unwrap().retries = &QUICKLY;
+    // Where nobody answers yet.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    drop(listener);
+    let phone = test_subscription(&format!("http://{address}/phone"));
+    push.subscribe(&phone, &PushPrincipal::Owner, Some(1))
+        .unwrap();
+    let back = async {
+        tokio::time::sleep(QUICKLY[0] / 2).await;
+        let listener = tokio::net::TcpListener::bind(address).await.unwrap();
+        Provider::listen(listener, StatusCode::CREATED, "", Duration::ZERO)
+    };
+    let (provider, ()) = tokio::join!(back, push.notify(CHAT, "T", "one", KIND_AGENT_END));
+    provider.has_received(1).await;
+
+    let started = std::time::Instant::now();
+    *provider.first.lock().unwrap() = vec![(503, 0), (429, 1)];
+    push.notify(CHAT, "T", "two", KIND_AGENT_END).await;
+    provider.has_received(4).await;
+    assert!(
+        started.elapsed() >= Duration::from_secs(1),
+        "it asked for one"
+    );
+
+    // Then it is given up. So is what would fail again, or in hours.
+    for (answers, tries) in [
+        (vec![(500, 0); 9], 3),
+        (vec![(400, 0); 9], 1),
+        (vec![(429, 7 * 3600); 9], 1),
+    ] {
+        provider.received.lock().unwrap().clear();
+        *provider.first.lock().unwrap() = answers;
+        push.notify(CHAT, "T", "three", KIND_AGENT_END).await;
+        provider.has_received(tries).await;
+    }
+}
+
+/// What a phone is told late has to be true by then.
+#[tokio::test]
+async fn an_alert_that_was_read_meanwhile_is_not_tried_again() {
+    const LATER: [Duration; 1] = [Duration::from_millis(200)];
+    let mut push = Push::for_test();
+    Arc::get_mut(&mut push).unwrap().retries = &LATER;
+    let provider = Provider::answering(StatusCode::CREATED, "").await;
+    push.subscribe(&provider.subscription("phone"), &PushPrincipal::Owner, None)
+        .unwrap();
+    *provider.first.lock().unwrap() = vec![(503, 0)];
+    let read = async {
+        provider.has_received(1).await;
+        dismiss(&push, "read").await;
+    };
+    tokio::join!(push.notify(CHAT, "T", "read", KIND_AGENT_END), read);
+    provider.has_received(1).await;
+
+    // Nor does it hold up the next one, or come after it.
+    *provider.first.lock().unwrap() = vec![(503, 0)];
+    let next = async {
+        provider.has_received(2).await;
+        push.notify(CHAT, "T", "newer", KIND_AGENT_END).await;
+    };
+    tokio::join!(push.notify(CHAT, "T", "older", KIND_AGENT_END), next);
+    provider.has_received(3).await;
+    assert_eq!(provider.waiting_after_a_night(), ["newer"]);
 }
 
 /// The withdrawal and the next alert of a chat share a topic, so the one that
