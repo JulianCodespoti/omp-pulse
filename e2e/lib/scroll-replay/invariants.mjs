@@ -18,6 +18,7 @@ export const RULES = {
   resize: "The keyboard moves the text with it and puts it back; turning the phone keeps the text being read on screen.",
   latest: "A tap on Down arrives at the end within a second and stays there.",
   blank: "There is always text on the screen.",
+  seen: "What the app records about the text its reader saw move (`scroll.seen`) is what was painted. On a phone it is all there is to go by.",
 };
 
 /** One frame's rounding. The browser draws a block on whole pixels, so its place can differ by one with nothing having moved. */
@@ -35,7 +36,7 @@ const SIGHT_MS = 250;
 const ARRIVE_MS = 600;
 /** How long something the reader asked for may be on its way. They are watching it go. */
 const TRAVEL_MS = 1200;
-/** Six frames without moving end a movement. */
+/** That long without moving ends a movement. */
 const PAUSE_MS = 100;
 /**
  * A reader who stops within a line of the end is following, and stays exactly where they stopped until something arrives:
@@ -115,6 +116,7 @@ export function judge(frames) {
   let grewAt = -1e9;
   let behind = -1e9; // since when a following view has not been at the end
   let rested = false; // following since the reader stopped near the end, with nothing new since
+  let vacant = 0; // the blank room under the end when a reader stopped there: under the message they had sent, for its reply
   let arrivedOnce = false;
   let landed = null; // what the finger came down on
   let asked = null; // what the reader asked to see, until they touch the chat again
@@ -191,6 +193,8 @@ export function judge(frames) {
     }
     if (!p.shown) continue;
 
+    if (c.seen.length) report("seen", c, c.seen[0], `the app recorded text painted ${c.seen.join(" and ")} px out of place`, i);
+
     // ---- Who wrote -----------------------------------------------------------
     // Less than half a pixel is the browser rounding what it was given.
     const writes = c.writes.filter(([a, b]) => Math.abs(a - b) >= 0.5);
@@ -215,7 +219,9 @@ export function judge(frames) {
     if (c.streaming) streamed = now;
     if (c.follow && !p.follow) rested = now - lastMove < 150 || c.reader > 0;
     if (!c.follow || height || width || Math.abs(change) > 0.5) rested = false;
-    const recent = frames.slice(Math.max(0, i - 6), i + 1);
+    // Their own doing. It is filled and never closed, and a keyboard only covers some of it for a while.
+    vacant = !c.follow ? 0 : p.follow ? Math.max(0, vacant + (vacant ? height : 0)) : rested ? Math.max(0, -lag) : 0;
+    const recent = frames.slice(frames.findLastIndex((f) => c.t - f.t > PAUSE_MS) + 1, i + 1);
 
     // ---- Following on and off ------------------------------------------------
     const rejoined = c.follow && !p.follow && !latest && asked?.kind !== "sent";
@@ -245,8 +251,9 @@ export function judge(frames) {
     // ---- Turning the phone ---------------------------------------------------
     if (width !== 0) {
       creep = 0;
-      // A message sent in the very same frame was not there to be looked at yet.
-      const reading = !p.follow && !latest && (asked ? byId(p.blocks, asked.id) : readingBlock(p, p));
+      // A message sent in the very same frame was not there to be looked at yet. A finger that comes down in it stops what was
+      // on its way to them, and what they saw go by has to stay in sight.
+      const reading = !p.follow && !latest && (asked && !touched ? byId(p.blocks, asked.id) : readingBlock(p, p));
       if (reading) {
         const turned = byId(c.blocks, reading[0]);
         const line = readingLine(c);
@@ -254,6 +261,7 @@ export function judge(frames) {
         // At the very top there is nothing above to bring the text down with.
         if (!near && c.top > 1) report("resize", c, turned ? turned[1] - line : Infinity, `the reader was on ${reading[0]}; after turning the phone it is ${turned ? `at ${turned[1]} px, the reading line at ${Math.round(line)}` : "off the screen"}`, i);
       }
+      if (touched) asked = null;
       if (asked) asked.moved = now;
       written = [];
       continue;
@@ -360,7 +368,7 @@ export function judge(frames) {
     if (lag > STILL_PX && settled > ARRIVE_MS) { report("end", c, lag, `${Math.round(settled)} ms after the last growth the end is still ${Math.round(lag)} px away`, i); grewAt = now; }
     // What arrives while the view is still on its way there makes the same journey longer.
     else if (lag > STILL_PX && !c.streaming && !p.streaming && !latest && now - Math.max(lifted, streamed, behind > Math.max(lifted, streamed) ? -1e9 : grewAt) > ARRIVE_MS) report("end", c, lag, `nothing is streaming and the end is ${Math.round(lag)} px away`, i);
-    else if (lag < -UNDER_PX && p.end - p.ch < -UNDER_PX && c.top > 0 && now - lifted > ARRIVE_MS) report("end", c, lag, `${Math.round(-lag)} px of nothing below the end`, i);
+    else if (lag < -vacant - UNDER_PX && p.end - p.ch < -vacant - UNDER_PX && c.top > 0 && now - lifted > ARRIVE_MS) report("end", c, lag, `${Math.round(-lag)} px of nothing below the end`, i);
   }
   return broken;
 }

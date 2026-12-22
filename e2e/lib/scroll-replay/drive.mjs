@@ -2,30 +2,87 @@
 // browser's input pipeline, so the compositor scrolls, flings and hands over
 // exactly as it does on a phone. Nothing here assigns scrollTop.
 
-const PHONE = { width: 390, height: 844, deviceScaleFactor: 1, isMobile: true, hasTouch: true };
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium, headlessShell, loadPuppeteer } from "../env.mjs";
+import { PHONES } from "./schedule.mjs";
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 /** How often a phone's digitiser reports, near enough. */
 const TOUCH_MS = 8;
 
 /**
- * @param scale device pixels per CSS pixel; a fraction, as on many phones, puts text between whole pixels
- * @param slower how many times slower than this computer the page runs: frames are dropped, as on a busy phone
+ * The replay page on one of the PHONES. Each is a browser of its own, because only a browser that was started at a scale scrolls
+ * by that phone's own pixels: 1,000.38 px, never 1,000. Set for a page (`deviceScaleFactor`), a scale draws finer text over
+ * positions that stay whole, and 8,500 schedules ran without one position a phone can have.
  */
-export async function openReplayPage(browser, url, { scale = 1, slower = 1 } = {}) {
-  // Its own window: a tab behind another renders no frames.
-  const context = await browser.createBrowserContext();
+export async function openPhone(url, { scale, hz, slower } = PHONES[0]) {
+  const puppeteer = await loadPuppeteer();
+  const shell = hz > 60 ? headlessShell() : null;
+  const profile = mkdtempSync(join(tmpdir(), "omp-scroll-"));
+  const browser = await puppeteer.launch({
+    headless: shell ? "shell" : true,
+    executablePath: shell ?? chromium(),
+    args: [
+      "--no-sandbox", "--disable-dev-shm-usage", `--force-device-scale-factor=${scale}`, `--user-data-dir=${profile}`,
+      ...(shell ? ["--enable-begin-frame-control", "--run-all-compositor-stages-before-draw"] : []),
+    ],
+  });
   // The app the reader switches to: a tab in the same window, so that bringing it forward hides the chat.
-  const cover = await context.newPage();
-  const page = await context.newPage();
+  const cover = shell ? null : await browser.newPage();
+  const page = shell ? await drawnOnDemand(browser) : await browser.newPage();
+  const cdp = await page.createCDPSession();
+  const screen = shell ? drawAt(cdp, hz) : null;
   const errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
-  const phone = { ...PHONE, deviceScaleFactor: scale };
+  const phone = { width: 390, height: 844, deviceScaleFactor: scale, isMobile: true, hasTouch: true };
   await page.setViewport(phone);
   await page.goto(url);
   await page.waitForFunction(() => Boolean(window.replay));
   if (slower > 1) await page.emulateCPUThrottling(slower);
-  const cdp = await page.createCDPSession();
-  return { context, page, cover, cdp, errors, phone, sideways: false, finger: false, hand: Promise.resolve() };
+  return {
+    page, cover, screen, cdp, errors, phone, sideways: false, finger: false, hand: Promise.resolve(),
+    async close() {
+      await screen?.off();
+      await browser.close();
+      rmSync(profile, { recursive: true, force: true });
+    },
+  };
+}
+
+/** A page of the headless shell that is drawn when `drawAt` says so, and not before. */
+async function drawnOnDemand(browser) {
+  const root = await browser.target().createCDPSession();
+  const { targetId } = await root.send("Target.createTarget", { url: "about:blank", enableBeginFrameControl: true });
+  for (;;) {
+    for (const target of browser.targets()) {
+      if (target.type() !== "page") continue;
+      const session = await target.createCDPSession();
+      const { targetInfo } = await session.send("Target.getTargetInfo");
+      await session.detach();
+      if (targetInfo.targetId === targetId) return target.page();
+    }
+    await sleep(10);
+  }
+}
+
+/** The screen of a page that is `drawnOnDemand`: a frame `hz` times a second. One that takes longer misses its next turn. */
+function drawAt(cdp, hz) {
+  const interval = 1000 / hz;
+  let on = true;
+  let shown = true;
+  const drawing = (async () => {
+    for (let next = performance.now(); on; next += interval * Math.max(1, Math.ceil((performance.now() - next) / interval))) {
+      const wait = next - performance.now();
+      if (wait > 0) await sleep(wait);
+      if (shown && on) await cdp.send("HeadlessExperimental.beginFrame", { interval });
+    }
+  })().catch(() => { /* the page is gone */ });
+  return {
+    show(now) { shown = now; },
+    off() { on = false; return drawing; },
+  };
 }
 
 /** One reader, one thumb: a gesture begins when the last one is over. */
@@ -98,9 +155,13 @@ async function rotate(tab) {
 async function background(tab, ms) {
   // What a phone does with a finger that is on the glass when its app goes away.
   await touch(tab, "touchCancel");
-  await tab.cover.bringToFront();
+  // The shell has no windows to put one behind another. What is left is what the page notices: it is told, and not drawn.
+  const hide = (hidden) => tab.page.evaluate((h) => window.replay.hide(h), hidden);
+  await (tab.cover ? tab.cover.bringToFront() : hide(true));
+  tab.screen?.show(false);
   await sleep(ms);
-  await tab.page.bringToFront();
+  tab.screen?.show(true);
+  await (tab.cover ? tab.page.bringToFront() : hide(false));
 }
 
 /** Sending, or going to a search hit: a tap beside the transcript, which also stops a view that is still coasting. */

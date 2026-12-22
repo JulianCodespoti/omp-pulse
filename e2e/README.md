@@ -146,6 +146,7 @@ Machine-specific inputs are resolved in one place, the header of
 | Variable | Meaning | Default |
 |---|---|---|
 | `OMP_PULSE_CHROMIUM` | browser executable | puppeteer's, else `/usr/bin/chromium` |
+| `OMP_PULSE_HEADLESS_SHELL` | `chrome-headless-shell`, for the 120 Hz phone of `verify-reading-position.mjs` (`npx playwright install chromium-headless-shell`) | the one Playwright keeps beside `OMP_PULSE_CHROMIUM`, else that phone runs at 60 Hz |
 | `OMP_PULSE_PUPPETEER` | puppeteer module file | `web/node_modules` |
 | `OMP_PULSE_WS` | `ws` module file | `web/node_modules` |
 | `OMP_PULSE_OMP_MODULES` | an omp checkout's `node_modules` to borrow puppeteer-core and ws from | unset |

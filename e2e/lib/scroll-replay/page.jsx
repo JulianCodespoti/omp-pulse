@@ -19,6 +19,7 @@ import { ThumbNav } from "@/app/chat/ThumbNav";
 import { useBlurComposerOnScroll } from "@/app/composer/blur-on-scroll";
 import { Conversation, ConversationContent } from "@/components/ai-elements/conversation";
 import { useTranscriptViewport } from "@/components/ai-elements/transcript-viewport";
+import { takeRows } from "@/platform/telemetry";
 
 // ---- Repeatable chance -----------------------------------------------------
 
@@ -472,6 +473,8 @@ function sample(frameTime) {
     end: round(content.getBoundingClientRect().bottom - box.top), last: lastRow ? round(lastRow.getBoundingClientRect().bottom - box.top) : null,
     follow: probe.viewport.isFollowing(), near: probe.viewport.nearBottom, shown: probe.revealed === true, visit: state.visit, composer: state.composer,
     finger: fingers > 0, reader: round(since.reader), drift: round(top - known + since.clamped), writes: since.writes, smooth: since.smooth, notes: since.notes,
+    // What the app has recorded about the frame before this one: that the text was painted out of place.
+    seen: takeRows().rows.flatMap((row) => (row.k === "scroll.seen" ? [row.px] : [])),
     streaming: state.streaming, evicted: state.evictedBottom, rows: state.ready || state.sentId ? state.rows.length : 0, blocks: visible,
   });
   known = top;
@@ -524,6 +527,11 @@ function rowSpans(row, box) {
   return first.getBoundingClientRect().top < box.top && last.getBoundingClientRect().bottom > box.top;
 }
 const composerHeight = () => state.composer;
+/**
+ * What the keyboard takes, and a pixel or two of the screen's own. A phone's screen is a whole number of those, not of the
+ * page's: the transcript is 843.71 px tall and says 844, or 523.43 and says 523.
+ */
+const under = (keyboard) => `${(keyboard ? 320 : 0) + (Number.isInteger(devicePixelRatio) ? 0 : (keyboard ? 2 : 1) / devicePixelRatio)}px`;
 /** What the app keeps of a chat for painting it at once on the next visit (offline-cache.ts). */
 const KEPT_ROWS = 50;
 /** Two fifths of the way down the screen, as invariants.mjs has it. */
@@ -608,6 +616,11 @@ const ACTIONS = {
     });
     return "the reply ends";
   },
+  /** The computer answers with a page that is shorter than the copy kept from the last visit. */
+  shorten({ rows: n }) {
+    commit(() => setWindow(state.newest - n, state.newest));
+    return `the saved copy makes way for a page of ${n} rows`;
+  },
   /** What a reconnect or another device's activity does to the window, with no gesture behind it. */
   older({ rows: n, trim }) {
     if (state.from === 0) return "already at the first row";
@@ -636,7 +649,7 @@ const ACTIONS = {
     const input = document.querySelector("[data-composer-input]");
     if (open) input.focus({ preventScroll: true });
     else if (document.activeElement === input) input.blur();
-    document.documentElement.style.setProperty("--kb", open ? "320px" : "0px");
+    document.documentElement.style.setProperty("--kb", under(open));
     return `keyboard ${open ? "opens" : "closes"}${why ? `: ${why}` : ""}`;
   },
   composer({ height }) {
@@ -768,7 +781,7 @@ window.replay = {
     };
     state.messages = state.rows.map((r) => ({ id: r.id, role: r.role === "user" ? "user" : "assistant", sourceEntryId: r.id }));
     document.documentElement.style.setProperty("--composer-height", `${composer}px`);
-    document.documentElement.style.setProperty("--kb", "0px");
+    document.documentElement.style.setProperty("--kb", under(false));
     const host = document.createElement("div");
     host.style.height = "100%";
     document.getElementById("root").replaceChildren(host);
@@ -842,6 +855,12 @@ window.replay = {
     return { x: r.right - 20, y: r.bottom - 6 };
   },
   mark: note,
+  /** As the browser would say it, for one that has nothing to hide a page behind. */
+  hide(hidden) {
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (hidden ? "hidden" : "visible") });
+    document.dispatchEvent(new Event("visibilitychange"));
+  },
   get state() { return state; },
   get viewport() { return probe.viewport; },
 };

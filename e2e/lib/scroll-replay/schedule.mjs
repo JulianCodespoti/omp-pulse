@@ -12,7 +12,14 @@ export function rng(seed) {
   };
 }
 
-/** @returns a schedule for `seed`: `{ seed, open, finger: [...], app: [...] }`, times in ms */
+/**
+ * What a schedule is played on. `scale`: the screen's own pixels to a CSS pixel; at a fraction, text and the scroll position
+ * stand between whole ones. `hz`: how often it is drawn. `slower`: how many times slower than this computer it is, so that
+ * frames are dropped.
+ */
+export const PHONES = [{ scale: 1, hz: 60, slower: 1 }, { scale: 2.625, hz: 60, slower: 4 }, { scale: 3.5, hz: 120, slower: 1 }];
+
+/** @returns a schedule for `seed`: `{ seed, phone, open, finger: [...], app: [...] }`, times in ms */
 export function scheduleFor(seed) {
   const random = rng(Math.imul(seed, 0x9e3779b1) ^ 0x7f4a7c15);
   const int = (a, b) => a + Math.floor(random() * (b - a + 1));
@@ -89,12 +96,13 @@ export function scheduleFor(seed) {
     app.push({ at: int(0, length), inFrame: chance(0.25) || undefined, ...action });
   }
   app.sort((a, b) => a.at - b.at);
-  return { seed, open, finger, app };
+  return { seed, phone: seed % PHONES.length, open, finger, app };
 }
 
 /** One line per thing that happens, for a person to read. */
-export function describe({ seed, open, finger, app }) {
-  const lines = [`seed ${seed}: ${open.held} of ${open.rows} rows, pages of ${open.page} (answer in ${open.latency} ms), window of ${open.cap}, composer ${open.composer} px`
+export function describe({ seed, phone, open, finger, app }) {
+  const { scale, hz, slower } = PHONES[phone];
+  const lines = [`seed ${seed}, ${scale} pixels to a pixel, ${hz} Hz${slower > 1 ? `, ${slower} times slower` : ""}: ${open.held} of ${open.rows} rows, pages of ${open.page} (answer in ${open.latency} ms), window of ${open.cap}, composer ${open.composer} px`
     + `${open.arrive ? `, rows arrive after ${open.arrive} ms` : ""}${open.place ? `, back at a place ${Math.round(open.place * 100)}% down` : ""}${open.streaming ? `, a reply streaming for ${open.streaming.ms} ms` : ""}`];
   const all = [...finger.map((g) => ({ who: "finger", ...g })), ...app.map((a) => ({ who: "app", ...a }))].sort((a, b) => a.at - b.at);
   for (const { who, at, do: what, inFrame, ...more } of all) {

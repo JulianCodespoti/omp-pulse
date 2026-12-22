@@ -2,6 +2,7 @@
 // A chat never moves by itself under its reader. The production viewport and loaders run in Chromium around generated rows,
 // touches go through the browser's own input pipeline, and every painted frame is judged by e2e/lib/scroll-replay/invariants.mjs.
 // Pictures load, folds open, older pages arrive, replies stream, the keyboard comes and goes: at any moment, also under a finger.
+// Three phones take turns: whole pixels at 60 Hz, fractions of a pixel with frames dropped, and fractions at 120 Hz.
 //
 //   node e2e/browser/verify-reading-position.mjs                               under a minute
 //   OMP_PULSE_SCROLL_SEEDS=1500 [OMP_PULSE_SCROLL_FROM=1] node …               a longer search of new schedules
@@ -9,19 +10,17 @@
 //
 // A failure prints the rule, its seed and the shortest schedule found that still breaks it. No daemon, no network, no model.
 
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { chromium, loadPuppeteer } from "../lib/env.mjs";
+import { headlessShell, loadPuppeteer } from "../lib/env.mjs";
 import { serveReplayPage } from "../lib/scroll-replay/build.mjs";
-import { openReplayPage, play } from "../lib/scroll-replay/drive.mjs";
+import { openPhone, play } from "../lib/scroll-replay/drive.mjs";
 import { judge } from "../lib/scroll-replay/invariants.mjs";
-import { describe, scheduleFor, smaller } from "../lib/scroll-replay/schedule.mjs";
+import { describe, PHONES, scheduleFor, smaller } from "../lib/scroll-replay/schedule.mjs";
 
 const SEEDS = Number(process.env.OMP_PULSE_SCROLL_SEEDS || 0);
 const FROM = Number(process.env.OMP_PULSE_SCROLL_FROM || 1);
-/** Two pages at a time: one as fast as this computer, one with a phone's fractional pixels and a phone's dropped frames. */
-const TABS = [{ scale: 1 }, { scale: 2.625, slower: 4 }];
+/** As many phones at a time, each for this many schedules: a browser that has been through hundreds gets slower. */
+const AT_ONCE = 2;
+const BATCH = 25;
 const SHRINK_MS = SEEDS ? 120_000 : 30_000;
 
 const plain = { rows: 160, held: 40, page: 24, cap: 90, latency: 60, composer: 112, arrive: 0, place: 0, streaming: null };
@@ -32,6 +31,13 @@ const foldsTapped = (count, following) => (frames) => {
   const taps = frames.flatMap((f, i) => (f.notes.some((note) => note.includes("lands on fold")) ? [frames[Math.max(0, i - 1)].follow] : []));
   const toggles = frames.flatMap((f) => f.notes.filter((note) => note.endsWith(" toggles")));
   return taps.length === count && taps[0] === following && toggles.length === count && new Set(toggles).size === 1;
+};
+
+/** Two pages within half a second, and the text put back by more than a line at least as often as in the recording's shortest burst. */
+const twoPagesUnderAFinger = (frames) => {
+  const landed = frames.filter((f) => f.finger && f.notes.some((note) => note.startsWith("older page"))).map((f) => f.t);
+  const putBack = frames.filter((f) => !f.follow && f.writes.some(([from, to]) => Math.abs(to - from) >= 24)).length;
+  return landed.some((t, i) => i > 0 && t - landed[i - 1] <= 500) && putBack >= 6;
 };
 
 /** What readers reported, each by itself. `happened` keeps a case from passing because nothing took place. */
@@ -50,23 +56,29 @@ const REPORTED = [
     schedule: { open: { ...plain, seed: 21, streaming: { ms: 1800, every: 30, chunk: 12 } }, finger: [up(100, 420)], app: [{ at: 700, do: "older", rows: 30, trim: 0 }, { at: 1100, do: "trim", end: "top", rows: 12 }, { at: 1300, do: "resize", where: "above", by: 400 }] } },
   { name: "a finger resting on a chat that is being written holds it still", happened: has("finger: rest"),
     schedule: { open: { ...plain, seed: 21, streaming: { ms: 1500, every: 30, chunk: 30 } }, finger: [{ at: 200, do: "rest", y: 400, ms: 900 }], app: [{ at: 500, do: "keyboard", open: true }] } },
+  // As recorded on the owner's phone: the text jumped by 300 to 900 px in 14 frames of a third of a second. The computer's answer is
+  // shorter than the saved copy, so the reader is among rows that were never drawn, with a page landing every other moment.
+  { name: "older pages landing under a finger, and replies drawn for the first time, move nothing", happened: twoPagesUnderAFinger,
+    schedule: { phone: 2, open: { ...plain, seed: 10, held: 18, page: 5, latency: 50 }, finger: [300, 660, 1020, 1380, 1740, 2100, 2460].map((at) => ({ at, do: "fling", y: 230, dy: 500, ms: 320 })), app: [{ at: 70, do: "shorten", rows: 5 }] } },
   { name: "leaving a chat part-way up and coming back lands on the same line", happened: has("the chat is read again"),
     schedule: { open: { ...plain, seed: 21 }, finger: [up(100, 400), up(700, 300)], app: [{ at: 1500, do: "leave", rows: 2, away: 120, kept: false }] } },
 ];
 
 /** One schedule for each cause found so far: seeds of `scheduleFor` that broke before it was understood. */
-const FOUND = [2, 14, 22, 30, 2109, 2165, 2281, 2358, 2536, 2597, 3002, 3039, 3125, 3150, 3204, 3744, 3752, 7079];
+const FOUND = [2, 14, 22, 30, 2109, 2165, 2281, 2358, 2536, 2597, 3002, 3039, 3125, 3150, 3204, 3744, 3752, 7079, 7184, 7469, 8327];
 
 const named = (seed) => ({ name: `seed ${seed}`, seed, schedule: scheduleFor(seed) });
-const cases = SEEDS ? Array.from({ length: SEEDS }, (_, i) => named(FROM + i)) : [...REPORTED, ...FOUND.map(named)];
-
-const puppeteer = await loadPuppeteer();
-const site = await serveReplayPage();
-const browser = await puppeteer.launch({
-  headless: true,
-  executablePath: chromium(),
-  args: ["--no-sandbox", "--disable-dev-shm-usage", `--user-data-dir=${mkdtempSync(join(tmpdir(), "omp-scroll-"))}`],
+const cases = SEEDS
+  ? Array.from({ length: SEEDS }, (_, i) => named(FROM + i))
+  : [...REPORTED.map((c, i) => ({ ...c, schedule: { phone: i % PHONES.length, ...c.schedule } })), ...FOUND.map(named)];
+const batches = PHONES.flatMap((_, phone) => {
+  const own = cases.filter((c) => c.schedule.phone === phone);
+  return Array.from({ length: Math.ceil(own.length / BATCH) }, (_, i) => ({ phone, cases: own.slice(i * BATCH, (i + 1) * BATCH) }));
 });
+
+await loadPuppeteer();
+if (!headlessShell()) console.log("no chrome-headless-shell (OMP_PULSE_HEADLESS_SHELL): the 120 Hz phone runs at 60 Hz");
+const site = await serveReplayPage();
 
 async function run(tab, schedule) {
   const frames = await play(tab, schedule);
@@ -92,28 +104,29 @@ async function shortest(tab, schedule, broken) {
 }
 
 const failed = [];
-let next = 0;
 let frames = 0;
-await Promise.all(TABS.map(async (options) => {
-  const tab = await openReplayPage(browser, site.url, options);
-  while (next < cases.length) {
-    const { name, seed, schedule, happened } = cases[next++];
-    const played = await run(tab, schedule);
-    frames += played.frames.length;
-    const idle = happened && !happened(played.frames);
-    const ok = !idle && played.broken.length === 0;
-    if (ok && SEEDS) continue;
-    console.log(`${ok ? "ok  " : "FAIL"}  ${name}${idle ? " (it did not take place: the generated rows changed)" : ""}`);
-    if (ok) continue;
-    failed.push(name);
-    if (idle) continue;
-    const short = failed.length === 1 ? await shortest(tab, schedule, played.broken) : { schedule, broken: played.broken };
-    for (const { rule, t, text, notes } of short.broken.slice(0, 3)) console.log(`      ${rule} at ${Math.round(t)} ms: ${text}${notes.length ? ` (${notes.join("; ")})` : ""}`);
-    console.log(describe({ seed: name, ...short.schedule }).replace(/^/gm, "      "));
-    if (seed !== undefined) console.log(`      again: OMP_PULSE_SCROLL_SEEDS=1 OMP_PULSE_SCROLL_FROM=${seed} node e2e/browser/verify-reading-position.mjs`);
+async function check(tab, { name, seed, schedule, happened }) {
+  const played = await run(tab, schedule);
+  frames += played.frames.length;
+  const idle = happened && !happened(played.frames);
+  const ok = !idle && played.broken.length === 0;
+  if (ok && SEEDS) return;
+  console.log(`${ok ? "ok  " : "FAIL"}  ${name}${idle ? " (it did not take place: the generated rows changed)" : ""}`);
+  if (ok) return;
+  failed.push(name);
+  if (idle) return;
+  const short = failed.length === 1 ? await shortest(tab, schedule, played.broken) : { schedule, broken: played.broken };
+  for (const { rule, t, text, notes } of short.broken.slice(0, 3)) console.log(`      ${rule} at ${Math.round(t)} ms: ${text}${notes.length ? ` (${notes.join("; ")})` : ""}`);
+  console.log(describe({ seed: name, ...short.schedule }).replace(/^/gm, "      "));
+  if (seed !== undefined) console.log(`      again: OMP_PULSE_SCROLL_SEEDS=1 OMP_PULSE_SCROLL_FROM=${seed} node e2e/browser/verify-reading-position.mjs`);
+}
+await Promise.all(Array.from({ length: AT_ONCE }, async () => {
+  for (let batch; (batch = batches.shift());) {
+    const tab = await openPhone(site.url, PHONES[batch.phone]);
+    for (const one of batch.cases) await check(tab, one);
+    await tab.close();
   }
 }));
-await browser.close();
 site.stop();
 
 console.log(failed.length ? `\n${failed.length} of ${cases.length} schedules moved the reader` : `\n${cases.length} schedules, ${frames} painted frames, none moved the reader`);

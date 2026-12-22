@@ -44,7 +44,7 @@ export async function serveReplayPage({ src = join(WEB, "src") } = {}) {
   });
   writeFileSync(join(out, "index.html"), `<!doctype html><html lang="en" class="dark"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
-<link rel="stylesheet" href="/page.css"></head><body><div id="root"></div><script type="module" src="/page.js"></script></body></html>`);
+<link rel="stylesheet" href="/page.css"></head><body><div id="root"></div><script>localStorage.setItem("omp-telemetry", "1")</script><script type="module" src="/page.js"></script></body></html>`);
   const server = createServer((req, res) => {
     const path = req.url === "/" ? "/index.html" : decodeURIComponent(new URL(req.url, "http://x").pathname);
     try {
