@@ -480,6 +480,18 @@ const ACTIVITY_SILENCE_MS = 8_000;
 const SESSIONS_FALLBACK_POLL_MS = 30_000;
 /** 5-strike ejection threshold. */
 const MAX_CONSECUTIVE_FAILURES = 5;
+/**
+ * The one-second ticker asks how sent messages stand: every second only for
+ * those the computer may not have. The socket tells when there is news of the
+ * rest, and a look every this many ticks is in case that got lost. Until then
+ * each message was asked for every second until its turn ended, and on Android
+ * scheduled a job each time.
+ */
+const RECEIPT_CHECK_TICKS = 30;
+/** The computer writes an outcome down up to a second after it told of the end, so a few ticks ask again. */
+const OUTCOME_TICKS = 3;
+/** An unconfirmed message the computer still does not know after this long is no longer asked for every second. */
+const UNCONFIRMED_ASK_MS = 60_000;
 /** Give the initial bundle one cellular RTT before falling back to HTTP. */
 const BUNDLE_HISTORY_FALLBACK_MS = 1_500;
 /** A real background suspend can leave Android's OPEN socket half-alive. */
@@ -720,6 +732,7 @@ export class OmpSessionController {
   private socketLean = false;
   private offlineTicker: (() => void) | null = null;
   private reconcilingReceipts = false;
+  private outcomeTicks = 0;
   private maintainingPendingSends = false;
   private visibilityBound = false;
   private consecutiveFailures = 0;
@@ -1161,21 +1174,23 @@ export class OmpSessionController {
     }
   }
 
-  private async reconcileReceipts(sessionPath?: string): Promise<void> {
+  /** Ask the computer how unfinished sends stand; `onlyUnsure`: those it may not have. */
+  private async reconcileReceipts(sessionPath?: string, onlyUnsure = false): Promise<void> {
+    const open = pendingAll(this.queueNamespace).filter((entry) => (!sessionPath || entry.sessionPath === sessionPath)
+      && (!onlyUnsure || entry.state === "saved" || entry.state === "dispatching"
+        || entry.state === "uncertain" && Date.now() - entry.updatedAt < UNCONFIRMED_ASK_MS));
+    if (open.length === 0) return;
     if (usesNativeOutbox()) {
       await this.flushQueue();
       return;
     }
-    if (this.reconcilingReceipts) return;
-    const candidates = getOutboxSnapshot(this.queueNamespace).filter(
-      (entry) =>
-        (!sessionPath || entry.sessionPath === sessionPath) &&
-        (entry.state === "uncertain" ||
-          entry.state === "dispatching" ||
-          entry.state === "accepted" ||
-          entry.state === "received" ||
-          entry.state === "running"),
-    );
+    if (this.reconcilingReceipts) {
+      // The answer on its way can be older than the news this was called for.
+      if (!onlyUnsure) this.outcomeTicks ||= 1;
+      return;
+    }
+    // Nobody but this phone knows of one that was never sent.
+    const candidates = open.filter((entry) => entry.state !== "saved");
     if (candidates.length === 0) return;
     this.reconcilingReceipts = true;
     const namespace = this.queueNamespace;
@@ -4082,6 +4097,8 @@ export class OmpSessionController {
         this.lastCatchUpAt = 0;
         this.store.getState().apply({ type: "adrift" });
         void this.catchUp("resync");
+        // The end of a turn can be among what was dropped.
+        this.outcomeTicks = OUTCOME_TICKS;
         // Events (including the matching retry/compaction end) were dropped
         // with the rest; a stale "Retrying in 3s" must not outlive them.
         this.store.getState().setAutoRetry(null);
@@ -4427,16 +4444,17 @@ export class OmpSessionController {
         this.setWorking(false);
         this.store.getState().setAutoRetry(null);
         this.store.getState().setCompacting(null);
-        if (this.activeSession) void this.reconcileReceipts(this.activeSession);
+        // omp's own word on the prompt follows, and the computer waits for it.
+        this.outcomeTicks = OUTCOME_TICKS;
         return;
       case "prompt_result": {
-        if (event.agentInvoked === false) return;
         if (typeof event.id === "string" && (event.id.startsWith("pulse-command:") || event.id.startsWith("pulse-ext:"))) return;
+        this.askForOutcomes();
+        if (event.agentInvoked === false) return;
         this.commitStreamingMessage();
         this.setWorking(false);
         this.store.getState().setAutoRetry(null);
         this.store.getState().setCompacting(null);
-        if (this.activeSession) void this.reconcileReceipts(this.activeSession);
         if (event.status === "error") {
           const reason = extractEventError(event.error) || "The provider returned an error without details.";
           const commandId = typeof event.commandId === "string" ? event.commandId : "";
@@ -4457,8 +4475,9 @@ export class OmpSessionController {
         return;
       }
       case "prompt_response": {
+        // Also when omp dealt with it and no turn follows.
+        if (event.success === false || isJsonObject(event.data) && event.data.agentInvoked === false) this.askForOutcomes();
         if (event.success !== false) return;
-        if (this.activeSession) void this.reconcileReceipts(this.activeSession);
         const reason = extractEventError(event.error);
         if (reason) {
           const commandId = typeof event.commandId === "string" ? event.commandId : "";
@@ -4650,9 +4669,17 @@ export class OmpSessionController {
     const known = ended && this.hearing === heard;
     this.hearing = ended ? null : heard;
     const said = typeof message.timestamp === "number" ? message.timestamp : undefined;
-    if (!known) this.store.getState().apply({
+    if (known) return;
+    this.store.getState().apply({
       type: "taken", text, said, at: said === undefined ? undefined : said + this.clockShift, unconfirmed: this.unconfirmedSends(),
     });
+    // One that waited for a free agent, or behind this chat's turn, waits no more.
+    if (this.activeSession) void this.reconcileReceipts(this.activeSession);
+  }
+
+  private askForOutcomes(): void {
+    this.outcomeTicks = OUTCOME_TICKS;
+    if (this.activeSession) void this.reconcileReceipts(this.activeSession);
   }
 
   private setStreamingMessage(message: OmpMessage, phase?: "begins" | "ends"): void {
@@ -4902,15 +4929,17 @@ export class OmpSessionController {
       tick += 1;
       void this.maintainLocalPendingSends();
       const offline = this.platformOffline() && !this.socketOpen();
-      // Native reconcile is a `wake` plus a `list` bridge round trip. With
-      // nothing pending in the push/fallback-refreshed native snapshot it only woke
-      // the native sender every second for an empty outbox.
-      if (!offline && (!usesNativeOutbox() || pendingAll(this.queueNamespace).length > 0))
-        void this.reconcileReceipts();
+      if (!offline) {
+        const isDue = this.outcomeTicks > 0;
+        if (isDue) this.outcomeTicks -= 1;
+        if (tick % RECEIPT_CHECK_TICKS === 0) void this.reconcileReceipts();
+        else if (isDue && this.activeSession) void this.reconcileReceipts(this.activeSession);
+        else void this.reconcileReceipts(undefined, true);
+      }
       // A prompt whose dispatch hit a transient failure goes back to `saved`
       // and nothing retried it while the socket stayed open: it sat queued
       // until an unrelated resume or the next send. Retry on a slow cadence.
-      if (tick % 5 === 0 && this.store.getState().queuedCount > 0)
+      if (tick % 5 === 0 && pendingAll(this.queueNamespace).some((entry) => entry.state === "saved"))
         void this.flushQueue();
       if (!this.activeSession) return;
       // Continue the daemon's bounded fold even in a quiet chat; the listing

@@ -760,8 +760,9 @@ woke once per period for work nobody could see. Clocks pass `tickOnShow` so a la
 is right as soon as the page shows; polls that already refresh on
 `visibilitychange` do not, so a show costs one fetch, not two.
 
-- The conversation controller's offline ticker (1 s), stale-socket watchdog (15 s)
-  and liveness probe (30 s) run only while visible. The probe used to reopen a stale
+- The conversation controller's offline ticker (1 s; how rarely it goes to the network:
+  [delivery](delivery.md#when-the-phone-asks-how-a-message-stands)), stale-socket watchdog
+  (15 s) and liveness probe (30 s) run only while visible. The probe used to reopen a stale
   socket from the background; a hidden page now reconnects nothing, and the visible
   resume revalidates and reconnects.
 - The session-list poll is not rescheduled while hidden. While `/ws/sessions` is open

@@ -90,6 +90,17 @@ existing guarded rollback, but cannot re-arm an already expired uncertain row.
 Process death during preflight does not prove that HTTP handoff was impossible:
 durable preflight and handoff phases remain explicitly deferred.
 
+### When the phone asks how a message stands
+
+The visible one-second ticker (`startOfflineTicker`) asks every second only for messages
+the daemon may not have: `saved`, `dispatching`, and `uncertain` for its first minute. Any
+other unfinished one is asked for every 30 s, in case news of it was lost, and when there
+is news: omp took a message, a turn ended, the daemon sent `resync`, or the socket opened.
+The daemon can write an outcome down up to 750 ms after `agent_end`, so the three ticks
+after a turn ask again. On Android the same rule decides when the page wakes the native
+sender. Until this rule every unfinished message was asked for every second, so a turn of
+an hour cost 3,600 requests per message and as many scheduled Android jobs.
+
 Invalid post-handoff acknowledgements retain the original uncertain intent without
 replay or a replacement ID. Failed, absent or invalid status responses preserve the
 entire prior row; independent clock expiry may subsequently change local dispatch
