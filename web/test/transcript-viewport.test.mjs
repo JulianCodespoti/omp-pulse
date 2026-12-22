@@ -558,6 +558,36 @@ test('a tapped fold keeps its title under the thumb, and rises only as far as it
   assert.equal(await tap(440, 300, 1100), low, 'a picture that loads above it in that very frame makes no difference');
 });
 
+test('a tap is for what the finger came down on, whatever has slid under it since', async t => {
+  const f = await open(t, { rows: rows(0, 4) });
+  const done = [];
+  const button = (id, name) => {
+    const made = f.w.document.createElement('button');
+    made.addEventListener('click', () => done.push(name));
+    f.block(id).append(made);
+    return made;
+  };
+  const allow = button('e1.0', 'allow'), deny = button('e2.0', 'deny');
+  const tap = async (down, up) => f.act(async () => {
+    touch(f.w, down, 'touchstart', 300);
+    touch(f.w, down, 'touchend', 300);
+    up?.dispatchEvent(new f.w.MouseEvent('click', { bubbles: true, cancelable: true }));
+  });
+  await tap(deny, deny);
+  await tap(deny, allow);
+  await tap(deny, f.block('e3.0'));
+  assert.deepEqual(done.splice(0), ['deny', 'deny', 'deny']);
+  await tap(f.block('e3.0'), allow);
+  assert.deepEqual(done, [], 'a tap on text presses nothing');
+  // The button that goes to the end is beside the scroller. After a drag it did nothing.
+  const down = f.w.document.createElement('button');
+  down.addEventListener('click', () => done.push('down'));
+  f.scroller.parentElement.append(down);
+  await tap(f.block('e3.0'), null);
+  await tap(down, down);
+  assert.deepEqual(done, ['down']);
+});
+
 // ---- Leaving and coming back -----------------------------------------------
 
 test('a place outlives its rows: other heights, other elements, another page above', async t => {

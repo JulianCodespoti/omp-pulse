@@ -6,7 +6,7 @@
 // Ported from use-stick-to-bottom 1.1.6 (MIT, StackBlitz) and rewritten for omp-pulse. The licence text is in NOTICE in this directory.
 
 import { createContext, useContext, useMemo, useState, useSyncExternalStore } from "react";
-import type { ComponentProps, MouseEvent, RefObject } from "react";
+import type { ComponentProps, MouseEvent, TouchEvent as ReactTouchEvent, RefObject } from "react";
 
 import { prefersReducedMotion } from "@/platform/appearance";
 import { tally, telemetryOn, track } from "@/platform/telemetry";
@@ -70,6 +70,8 @@ const COAST_MS = 1_500;
 
 /** What folds in place. A popup menu does not change the transcript. */
 const DISCLOSURE = "[aria-expanded]:not([aria-haspopup]), [data-testid='show-all']";
+/** What a tap does something to. */
+const CONTROL = "a, button, input, label, summary, [role='button']";
 /** Finger travel before a drag counts as intent rather than a tap's jitter. */
 const DRAG_ESCAPE_PX = 12;
 /** Vertical travel within one drag that sets (or reverses) the reader's heading. */
@@ -309,6 +311,8 @@ class ViewportEngine {
   // The reader's input.
   private touches: AbortController | null = null;
   private drag: Drag | null = null;
+  /** What the last finger came down on, anywhere under the root: the button that goes to the end is beside the scroller. */
+  private pressed: EventTarget | null = null;
   private mouseDown = false;
   /** Until then the view may move with nobody touching it: a fling, or a wheel or key the browser smooths. */
   private coastsUntil = 0;
@@ -468,6 +472,28 @@ class ViewportEngine {
    * near the end never flings it upward. If what opens would be behind the
    * composer, `settle` glides just enough of it into view.
    */
+  /**
+   * A tap is for what the finger came down on, as it is everywhere else on a phone. The browser clicks what is there when it
+   * lifts: a step that opened by itself meanwhile had put another one under the finger, as it could Allow in place of Deny.
+   */
+  readonly redirectTap = (event: MouseEvent<HTMLElement>): boolean => {
+    const { pressed } = this;
+    this.pressed = null;
+    // A mouse or a key, after a touch that was no tap.
+    if ("pointerType" in event.nativeEvent && event.nativeEvent.pointerType !== "touch") return false;
+    if (!(pressed instanceof Element) || !pressed.isConnected || !(event.target instanceof Element)) return false;
+    const meant = pressed.closest<HTMLElement>(CONTROL);
+    if (event.target.closest(CONTROL) === meant) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    meant?.click();
+    return true;
+  };
+
+  readonly press = (event: ReactTouchEvent<HTMLElement>): void => {
+    this.pressed = event.touches.length === 1 ? event.target : null;
+  };
+
   readonly holdToggledRow = (event: MouseEvent<HTMLElement>): void => {
     if (!(event.target instanceof Element)) return;
     const trigger = event.target.closest(DISCLOSURE);
@@ -1038,7 +1064,7 @@ export type TranscriptViewportRootProps = ComponentProps<"div"> & {
 };
 
 /** The transcript's root: owns the viewport and provides it to everything inside. */
-export function TranscriptViewportRoot({ children, onClickCapture, streaming, ...props }: TranscriptViewportRootProps) {
+export function TranscriptViewportRoot({ children, onClickCapture, onTouchStartCapture, streaming, ...props }: TranscriptViewportRootProps) {
   const [engine] = useState(() => new ViewportEngine());
   engine.streaming = streaming;
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot, engine.getSnapshot);
@@ -1065,7 +1091,12 @@ export function TranscriptViewportRoot({ children, onClickCapture, streaming, ..
       <ViewportContext value={viewport}>
         <div
           {...props}
+          onTouchStartCapture={(event) => {
+            onTouchStartCapture?.(event);
+            engine.press(event);
+          }}
           onClickCapture={(event) => {
+            if (engine.redirectTap(event)) return;
             onClickCapture?.(event);
             engine.holdToggledRow(event);
           }}
