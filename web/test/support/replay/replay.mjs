@@ -340,7 +340,11 @@ class Replay {
   #accounted(uid, seen = new Map(this.phone.rows().flatMap(({ row, message }) => row ? [[row.uid, message]] : []))) {
     const command = uid.slice(6);
     const row = this.omp.rows.find((other) => other.command === command);
-    return seen.has(uid) || row && (row.gone || seen.has(row.uid) || !this.#isHeld(row.uid)) || this.phone.queued(command);
+    return seen.has(uid) || row && (row.gone || seen.has(row.uid) || !this.#isHeld(row.uid)) || this.phone.queued(command) || this.#isAway(command);
+  }
+  /** What omp has once it left for a copy is there, be it still in the queue, and need not show in the original. */
+  #isAway(command) {
+    return this.phone.path !== this.daemon.path && this.omp.progress(command) !== null;
   }
   /** Whether the window reaches a line of the file. */
   #isHeld(id) {
@@ -412,7 +416,7 @@ class Replay {
     for (const [words, commands] of sent) {
       const places = [...rows.flatMap(({ message }) => message.id.startsWith("local:") ? message.text : []), ...pending.map((entry) => entry.text), ...steering, ...followUp];
       const isPlaced = (row) => row && (row.gone || saved.has(row.uid) || !this.#isHeld(row.uid));
-      const placed = places.filter((other) => other === words).length + commands.filter((command) => isPlaced(taken.get(command))).length;
+      const placed = places.filter((other) => other === words).length + commands.filter((command) => this.#isAway(command) || isPlaced(taken.get(command))).length;
       if (placed < commands.length) this.#fail("lost-send", `${commands.join(" or ")} is nowhere ${where}: ${list(rows)}`);
     }
     for (const { commandId } of pending) {

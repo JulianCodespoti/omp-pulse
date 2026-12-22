@@ -422,7 +422,9 @@ export class SimOmp {
   progress(command) {
     const createdAt = this.#taken.get(command), row = this.rows.find((other) => other.command === command);
     if (createdAt === undefined) return null;
-    return { createdAt, state: !row ? "accepted" : this.running && row.seq >= this.#turnFrom ? "running" : "completed" };
+    // `running` is only for the one its turn began with: what omp takes on the way stays `received` until the end.
+    const isOver = row && !(this.running && row.seq >= this.#turnFrom);
+    return { createdAt, state: isOver ? "completed" : row?.seq === this.#turnFrom ? "running" : "received" };
   }
   /** `/tree`: go back to before one of the user's own messages. `noted` is the phone's "Go here", which writes a marker. */
   move(r, noted) {
