@@ -1,0 +1,18 @@
+{
+  "running": {
+    "title": "Fix build",
+    "body": "Running the tests",
+    "sessionPath": "/sessions/-project/turn.jsonl",
+    "kind": "progress",
+    "tag": "omp-progress-9f6559b3f73921d6",
+    "startedAt": 1000,
+    "at": 4000
+  },
+  "ended": {
+    "title": "",
+    "body": "",
+    "sessionPath": "/sessions/-project/turn.jsonl",
+    "kind": "progress_end",
+    "tag": "omp-progress-9f6559b3f73921d6"
+  }
+}

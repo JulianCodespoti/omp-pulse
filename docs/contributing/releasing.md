@@ -95,7 +95,8 @@ icons) are listed by hand in [THIRD_PARTY_NOTICES.md](../../THIRD_PARTY_NOTICES.
 
 The GitHub owner/repo slug appears in the README, both installers, the docs,
 the Android app, `Cargo.toml` and the changelog, and they must all agree or a
-user gets a 404 halfway through an install. Never edit it by hand:
+user gets a 404 halfway through an install. The website address and the Homebrew
+tap follow from it. Never edit any of them by hand:
 
 ```sh
 scripts/release/set-repo.sh <github-owner> [repo-name]   # repo-name defaults to omp-pulse
