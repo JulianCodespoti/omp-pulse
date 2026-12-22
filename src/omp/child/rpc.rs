@@ -512,7 +512,7 @@ mod tests {
                     &source_path,
                     "switch_session",
                     json!({"sessionPath": target_path}),
-                    Duration::from_millis(1),
+                    Duration::from_secs(5),
                 )
                 .await
                 .unwrap_err(),
