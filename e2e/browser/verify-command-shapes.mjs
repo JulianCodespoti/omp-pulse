@@ -167,14 +167,14 @@ try {
   // Setting .value via the prototype setter does not drive a controlled Base UI
   // input; the component state stays empty. Click the field and type.
   const typeCommand = async (text) => {
-    const box = await page.evaluate(() => {
+    // Focused, not clicked: omp may be offering a reply by now, a click on the
+    // empty box takes it, and the command was then typed after "Done.".
+    const focused = await page.evaluate(() => {
       const ta = document.querySelector('textarea[name="message"]');
-      if (!ta) return null;
-      const r = ta.getBoundingClientRect();
-      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      ta?.focus();
+      return !!ta && document.activeElement === ta;
     });
-    if (!box) return false;
-    await page.mouse.click(box.x, box.y);
+    if (!focused) return false;
     await page.keyboard.type(text);
     await wait(1200);
     return true;
