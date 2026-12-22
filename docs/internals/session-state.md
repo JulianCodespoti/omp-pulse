@@ -198,9 +198,16 @@ next (checked in 18.10.4 to 19.8.9), so the `sessionFile` in that answer is fina
 | omp says | nothing running | a turn or other work running |
 |---|---|---|
 | the expected file | reopen | reopen |
-| a copy of the expected chat | follow it, reopen | follow it, reopen |
-| another file | replace the child | wait for the work, then replace |
+| another file | register the child there, reopen | register the child there, reopen |
+| a file another agent or a desktop has | replace the child | wait for the work, then replace |
 | nothing for 30 s | replace the child | reopen if the file was never in doubt, else wait |
+
+Registering the child under the file it is on frees the chat it left at once. Whether
+the conversation went there too is a separate question (`ChildGate::conversation_went`):
+it did when omp moved the file or made a copy of it, and only then do phones and later
+messages follow. A fork is the case to beware of. It names its source in `parentSession`,
+as a copy by omp before 18.13.2 does, so the gate remembers that the call that got lost
+was a fork, and takes an unmarked file for a copy only when omp said that it made one.
 
 Until then an unanswered write refuses new calls at the gate, and sends wait for the
 verdict instead of failing. An unanswered read refuses nothing. While the file is
@@ -224,16 +231,38 @@ turn. `e2e/omp/verify-continued-copy.mjs` passes on all four.
 - A live child that moves says so with a `session-persistence` notice. The gate closes,
   the settler asks for the new file, checks its header and moves the child there with
   its turn, open questions and roster. The receipt watcher follows the same event.
-- A call for the original goes to the newest copy (`jsonl::newest_copy`), by omp's own
-  rule: a copy counts only if it holds the newest turn of the file it was made from.
-  An original that went on keeps its own turns, so the next message there makes a
-  new copy.
 - `ChildEvent::Continued` sends phones on the original along (`session_follow`, reason
   `continued`). It is emitted only for something a person asked for. Opening a chat, or
   a move for omp's own bookkeeping, takes nobody anywhere.
+- Receipts stay bound to the chat the phone sent the message for, and remember the file
+  it was written to. Only that file can prove a message whose answer was lost. They and
+  the withdrawn drafts follow every `Continued` event.
 - The list gives the copy `continued` and `parentSession`, and the original
   `continuedIn`. A copy with no turn of its own is left out unless something runs in
   it: omp also makes one when it exits.
+
+**Which file a call is for.** Once a chat went on in a copy, "the chat" is two files,
+and the original is still a row in the list. A `Chat` (`follow.rs`) is the only thing an
+agent can be called with, and there is no default: whoever makes one says which is meant.
+
+| | the file | when another omp holds it | phones |
+|---|---|---|---|
+| `Chat::row`: delete, rename, export, fork | the one named | refused | stay |
+| `Chat::look`: reads, `/api/prewarm` | where the conversation goes on | refused, no copy | stay |
+| `Chat::act`: messages, Stop, answers, settings, opening on the computer | where the conversation goes on | omp makes a copy | go along |
+
+A route makes it once, before it asks who may write, and stays with that file.
+`chat_for` in `http/rpc.rs` places every `/api/rpc` command. Where the conversation goes
+on is decided by omp's own rule (`jsonl::newest_copy`): a copy counts only if it holds
+the newest turn of the file it was made from. An original that went on keeps its own
+turns, so the next message there makes a new copy. The one exception is an agent of ours
+that made a copy while the other omp was still answering: it gets the next message too.
+
+**A chat that changes folder.** `/move`, `/cd` and `/wt` file the same session, with its
+name and id, under another project folder. The state read after every command finds it,
+and the child, its receipts and the phones go along. A call for the old path finds the
+file by its name in the other folders. One for a file that is nowhere is refused: told to
+open it, omp starts an empty session under that name.
 
 **Another process takes the chat during a boot.** Who may write the file (process
 scan, desktop link, handoff in progress) is asked when an open begins and again right
@@ -254,7 +283,8 @@ A held chat gets up to 3 s. If the holder exits, the chat is opened. If its term
 links, as it does within 2 s of a daemon restart, the open is refused and `/api/prompt`
 hands the message to that terminal. If neither happens the chat is opened anyway, and
 omp goes on in a copy as above: refusing would lock the chat for as long as a forgotten
-terminal has it open.
+terminal has it open. Only something a person does is worth a copy. A read or a prewarm
+is refused at once, and for 10 s without starting another agent to ask.
 
 Leases live under `$XDG_STATE_HOME/omp` if that folder exists, else under `~/.omp`. A
 terminal and a login service can disagree on it, and then neither omp sees the other's

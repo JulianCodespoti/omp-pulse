@@ -9,11 +9,13 @@ use std::path::PathBuf;
 /// exists. `moves-at-<command>` holds the path of the copy it goes on in when
 /// it runs that command; the copy's content is in `copy`. `held` lists the
 /// sessions another omp has the lease of; without it the omp is one that has no
-/// such command. Told to stop, it adds a line to its file, as omp does.
+/// such command. Told to stop, it adds a line to its file, as omp does, or
+/// takes no notice while `stubborn` exists. `/session delete` leaves it on a
+/// session nobody asked for.
 const SCRIPT: &str = r#"#!/bin/sh
 here=${0%/*}
 file=
-trap '[ -z "$file" ] || echo "{}" >> "$file"; exit' TERM
+trap 'while [ -e "$here/stubborn" ]; do sleep 0.02; done; [ -z "$file" ] || echo "{}" >> "$file"; exit' TERM
 while IFS= read -r line; do
   id=${line#*'"id":"'}; id=${id%%'"'*}
   type=${line##*'"type":"'}; type=${type%%'"'*}
@@ -22,10 +24,16 @@ while IFS= read -r line; do
     file=${line#*'"sessionPath":"'}; file=${file%%'"'*}
   fi
   while [ -e "$here/hold-$type" ]; do sleep 0.02; done
+  [ "$type" != negotiate_protocol ] || echo '{"type":"notice","level":"info","message":"Ready"}'
   if [ -e "$here/moves-at-$type" ]; then
     file=$(cat "$here/moves-at-$type")
     [ -e "$here/copy" ] && cp "$here/copy" "$file"
   fi
+  case "$line" in *'"/session delete"'*)
+    rm "$file"
+    printf '{"type":"command_output","text":"Session deleted: %s"}\n' "$file"
+    file="$here/sessions/-proj/fresh.jsonl" ;;
+  esac
   if [ "$type" = get_session_lease ] && [ -e "$here/held" ]; then
     printf '{"type":"response","id":"%s","success":true,"data":{"held":[%s],"unknown":[]}}\n' "$id" "$(cat "$here/held")"
   elif [ "$type" = get_session_lease ]; then
@@ -116,6 +124,37 @@ impl Scripted {
         std::fs::write(self.root.join(format!("moves-at-{command}")), copy).unwrap();
     }
 
+    /// The folder of another project, for a chat to be moved to.
+    pub(in crate::omp::child) fn other_project(&self) -> PathBuf {
+        let folder = self.root.join("sessions/-other");
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    /// The sessions folder by another name.
+    pub(in crate::omp::child) fn linked_sessions(&self) -> PathBuf {
+        let link = self.root.join("linked");
+        std::os::unix::fs::symlink(self.root.join("sessions"), &link).unwrap();
+        link
+    }
+
+    /// omp no longer ends when it is told to.
+    pub(in crate::omp::child) fn stubborn(&self) {
+        std::fs::write(self.root.join("stubborn"), "").unwrap();
+    }
+
+    /// Wait until no omp of ours is left, not even one that is stopping.
+    pub(in crate::omp::child) async fn gone(&self) {
+        let gone = async {
+            while self.manager.occupied.load(Ordering::SeqCst) != 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(20), gone)
+            .await
+            .expect("every agent ends");
+    }
+
     /// Another omp has the lease of this session, or of none.
     pub(in crate::omp::child) fn held_elsewhere(&self, id: Option<&str>) {
         let ids = id.map(|id| format!("\"{id}\"")).unwrap_or_default();
@@ -158,9 +197,6 @@ impl Scripted {
         session: &str,
         id: &str,
     ) -> Result<(), DispatchError> {
-        self.manager
-            .prompt(session, id, "hello", &[], PromptDelivery::Steer)
-            .await
-            .map(drop)
+        send(&self.manager, session, id).await.map(drop)
     }
 }

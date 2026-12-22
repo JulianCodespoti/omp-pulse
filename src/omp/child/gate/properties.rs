@@ -5,17 +5,53 @@
 //! before the next. Everything else is up to chance: which calls time out,
 //! whether a switch lands, when a turn runs, when callers give up, whether omp
 //! moves to another copy of the conversation by itself.
+//!
+//! The daemon knows a file only by its header, so that is all the model shows
+//! it. A fork and a copy by an older omp have the same one.
 
 use super::*;
 use proptest::prelude::*;
 use std::collections::VecDeque;
 
-/// A conversation, and which copy of it: omp continues in a sibling file when
-/// another omp holds the original.
+/// A session file: the conversation in it, which only the model knows, and what
+/// its header tells.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct File {
     chat: u8,
-    copy: u8,
+    /// The folder it is in: `/move` files the same session elsewhere.
+    place: u8,
+    id: u32,
+    made: Made,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Made {
+    New,
+    ForkOf(u32),
+    /// omp goes on in a sibling when another omp holds the original. It says so
+    /// in the header from 18.13.2 on.
+    CopyOf(u32, bool),
+}
+
+impl File {
+    fn of(chat: u8) -> Self {
+        Self {
+            chat,
+            place: 0,
+            id: chat.into(),
+            made: Made::New,
+        }
+    }
+
+    /// What `follow::kin` reads from the two files.
+    fn kin(self, bound: Self) -> Kin {
+        match self.made {
+            _ if self.id == bound.id => Kin::Moved,
+            Made::CopyOf(source, true) if source == bound.id => Kin::Continues,
+            Made::CopyOf(source, false) | Made::ForkOf(source) if source == bound.id => Kin::Names,
+            _ => Kin::Unrelated,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +90,9 @@ enum Step {
     Expire(prop::sample::Index),
     DialogAnswerFails,
     OmpMovesToACopy,
+    ChatMovesToAnotherFolder,
+    /// Another agent or a desktop opens the file omp is on, or lets go of it.
+    TakenByOthers(bool),
     PlanBegins,
     PlanEnds {
         moved: bool,
@@ -82,6 +121,8 @@ fn step() -> impl Strategy<Value = Step> {
         3 => any::<prop::sample::Index>().prop_map(Step::Expire),
         1 => Just(Step::DialogAnswerFails),
         1 => Just(Step::OmpMovesToACopy),
+        1 => Just(Step::ChatMovesToAnotherFolder),
+        1 => any::<bool>().prop_map(Step::TakenByOthers),
         1 => Just(Step::PlanBegins),
         1 => any::<bool>().prop_map(|moved| Step::PlanEnds { moved }),
         1 => Just(Step::PlanExpires),
@@ -103,6 +144,7 @@ enum Written {
         chat: u8,
     },
     Move {
+        by: Lost,
         to: u8,
         token: u64,
     },
@@ -114,18 +156,21 @@ enum Written {
 struct World {
     gate: ChildGate,
     bound: File,
-    moving: Option<u64>,
+    moving: Option<(u64, Lost)>,
     turn: bool,
     asking: bool,
     retired: bool,
     ids: u64,
+    marks_copies: bool,
+    taken: bool,
+    files: u32,
     file: File,
     queue: VecDeque<Frame>,
 }
 
 impl World {
-    fn new() -> Self {
-        let file = File { chat: 0, copy: 0 };
+    fn new(marks_copies: bool) -> Self {
+        let file = File::of(0);
         Self {
             gate: ChildGate::default(),
             bound: file,
@@ -134,6 +179,9 @@ impl World {
             asking: false,
             retired: false,
             ids: 0,
+            marks_copies,
+            taken: false,
+            files: 100,
             file,
             queue: VecDeque::new(),
         }
@@ -155,25 +203,35 @@ impl World {
         admitted
     }
 
-    fn begin_move(&mut self, command: &str, to: u8) {
+    fn made_from_this(&mut self, chat: u8, made: Made) -> File {
+        self.files += 1;
+        File {
+            chat,
+            place: 0,
+            id: self.files,
+            made,
+        }
+    }
+
+    fn begin_move(&mut self, command: &str, to: u8, by: Lost) {
         // `retarget_ready`: never a child that is working or in doubt.
         if self.moving.is_some() || self.turn || !self.gate.quiescent() {
             return;
         }
         let token = self.gate.token().unwrap();
         self.gate.phase = ChildPhase::Retargeting(token);
-        self.moving = Some(token);
+        self.moving = Some((token, by.clone()));
         let written = self.write(
             command,
             RpcAccess::Retarget(token),
-            Written::Move { to, token },
+            Written::Move { by, to, token },
         );
         assert!(written, "an exclusive move is always admitted");
     }
 
     fn drop_move(&mut self) {
-        if let Some(token) = self.moving.take() {
-            self.gate.lose_retarget(token, None);
+        if let Some((token, by)) = self.moving.take() {
+            self.gate.lose_retarget(token, by);
         }
     }
 
@@ -191,20 +249,25 @@ impl World {
                 self.gate.complete_rpc(&id);
                 // The monitor checks the file every state read names.
                 if self.gate.phase == ChildPhase::Active && self.file != self.bound {
-                    self.gate.lose_binding(None);
+                    self.gate.lose_binding(Lost::Unexplained);
                 }
             }
             Written::Stop => {
                 self.turn = false;
                 self.gate.complete_rpc(&id);
             }
-            Written::Move { to, token } => {
+            Written::Move { by, to, token } => {
                 if lands {
-                    self.file = File { chat: to, copy: 0 };
+                    self.file = match by {
+                        Lost::Fork => self.made_from_this(to, Made::ForkOf(self.file.id)),
+                        _ => File::of(to),
+                    };
                 }
                 self.gate.complete_rpc(&id);
                 // Only the caller that still holds the lease follows the move.
-                if self.moving == Some(token) && self.gate.binding_known() {
+                if matches!(self.moving, Some((moving, _)) if moving == token)
+                    && self.gate.binding_known()
+                {
                     self.moving = None;
                     self.bound = self.file;
                     self.gate.end_retarget(token);
@@ -216,8 +279,21 @@ impl World {
                 if !std::mem::take(&mut self.asking) {
                     return;
                 }
-                // The settler follows omp to a copy of the same conversation.
-                if self.file.chat == self.bound.chat {
+                // The settler files the child under the file omp is on, and
+                // takes everybody along when that is the same conversation.
+                if self.file != self.bound && !self.taken {
+                    let kin = self.file.kin(self.bound);
+                    if self.gate.conversation_went(kin) {
+                        assert_eq!(
+                            self.file.chat, self.bound.chat,
+                            "everybody was taken to another conversation"
+                        );
+                    } else {
+                        assert!(
+                            !matches!(kin, Kin::Moved | Kin::Continues),
+                            "the conversation went on without anybody"
+                        );
+                    }
                     self.bound = self.file;
                 }
                 let omp = if self.file == self.bound {
@@ -312,8 +388,10 @@ impl World {
                     "Stop is refused only by a dead child"
                 );
             }
-            Step::Switch(to) => self.begin_move("switch_session", *to),
-            Step::Fork(to) => self.begin_move("fork", *to),
+            Step::Switch(to) => {
+                self.begin_move("switch_session", *to, Lost::Switch(to.to_string()));
+            }
+            Step::Fork(to) => self.begin_move("fork", *to, Lost::Fork),
             Step::DropMove => self.drop_move(),
             Step::Run { lands } => self.run(*lands),
             Step::Expire(index) => self.expire_one(|waiting| {
@@ -326,12 +404,19 @@ impl World {
             }
             // It moves as it writes, so never while a switch is being made.
             Step::OmpMovesToACopy if self.moving.is_none() && self.plan().is_none() => {
-                self.file.copy += 1;
+                let made = Made::CopyOf(self.file.id, self.marks_copies);
+                self.file = self.made_from_this(self.file.chat, made);
                 if self.gate.phase == ChildPhase::Active {
-                    self.gate.lose_binding(None); // omp's notice
+                    self.gate.lose_binding(Lost::Copied); // omp's notice
                 }
             }
             Step::OmpMovesToACopy => {}
+            // omp says nothing about it: the next state read shows it.
+            Step::ChatMovesToAnotherFolder if self.moving.is_none() && self.plan().is_none() => {
+                self.file.place = self.file.place.wrapping_add(1);
+            }
+            Step::ChatMovesToAnotherFolder => {}
+            Step::TakenByOthers(taken) => self.taken = *taken,
             Step::PlanBegins => {
                 if !self.turn && self.gate.quiescent() {
                     let token = self.gate.token().unwrap();
@@ -341,7 +426,7 @@ impl World {
             Step::PlanEnds { moved } => {
                 if self.plan().is_some() {
                     if *moved {
-                        self.file = File { chat: 9, copy: 0 };
+                        self.file = self.made_from_this(9, Made::ForkOf(self.file.id));
                         self.bound = self.file;
                     }
                     self.gate.phase = ChildPhase::Active;
@@ -388,8 +473,8 @@ proptest! {
     /// file is unknown, no running turn is cut, Stop is always taken, and a
     /// retired child takes nothing.
     #[test]
-    fn no_history_lets_a_call_reach_the_wrong_file(steps in history()) {
-        let mut world = World::new();
+    fn no_history_lets_a_call_reach_the_wrong_file(steps in history(), marks in any::<bool>()) {
+        let mut world = World::new(marks);
         for step in &steps {
             world.apply(step);
         }
@@ -401,8 +486,10 @@ proptest! {
     /// Once omp answers, a child in any reachable state takes sends again or
     /// has been replaced. A running turn is waited for, never cut.
     #[test]
-    fn an_omp_that_answers_always_settles(steps in history(), lands in any::<bool>()) {
-        let mut world = World::new();
+    fn an_omp_that_answers_always_settles(
+        steps in history(), lands in any::<bool>(), marks in any::<bool>()
+    ) {
+        let mut world = World::new(marks);
         for step in &steps {
             world.apply(step);
         }
@@ -428,8 +515,8 @@ proptest! {
 
     /// Once the deadline passes without an answer, the same holds.
     #[test]
-    fn an_omp_that_never_answers_always_settles(steps in history()) {
-        let mut world = World::new();
+    fn an_omp_that_never_answers_always_settles(steps in history(), marks in any::<bool>()) {
+        let mut world = World::new(marks);
         for step in &steps {
             world.apply(step);
         }

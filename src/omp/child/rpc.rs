@@ -423,7 +423,11 @@ mod tests {
         ] {
             assert_eq!(
                 manager
-                    .rpc("/synthetic/source.jsonl", "switch_session", params)
+                    .rpc(
+                        &Chat::row("/synthetic/source.jsonl"),
+                        "switch_session",
+                        params
+                    )
                     .await
                     .unwrap_err(),
                 "command not allowed"
@@ -459,7 +463,10 @@ mod tests {
         let child = super::super::tests::stand_in_child();
         let path = lock_poisoned(&child.session).clone();
         lock_poisoned(&manager.children).insert(path.clone(), child.clone());
-        let send = manager.prompt(&path, "warm", "hello", &[], PromptDelivery::Steer);
+        let chat = Chat::row(&path);
+        let send = manager.prompt(&chat, "warm", "hello", &[], PromptDelivery::Steer, |_| {
+            Ok(())
+        });
         tokio::pin!(send);
         assert!(futures_util::poll!(&mut send).is_pending());
         let mut gate = lock_poisoned(&child.gate);
@@ -488,7 +495,7 @@ mod tests {
         assert_eq!(
             manager
                 .rpc(
-                    &source_path,
+                    &Chat::row(&source_path),
                     "switch_session",
                     json!({"sessionPath": target_path})
                 )
@@ -547,7 +554,8 @@ mod tests {
             .unwrap(),
         );
         let mut events = manager.tx.subscribe();
-        let stopping = manager.abort(&session, false);
+        let chat = Chat::row(&session);
+        let stopping = manager.abort(&chat, false);
         tokio::pin!(stopping);
         let event = tokio::select! {
             event = events.recv() => event.unwrap(),

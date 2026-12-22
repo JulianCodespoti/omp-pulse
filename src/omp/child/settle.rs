@@ -23,7 +23,7 @@ const PLAN_TRANSITION_MAX: Duration = Duration::from_secs(120);
 /// or fork that was under way before it.
 pub(super) const READY_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a stopped child may take to exit before it is killed.
-const EXIT_GRACE: Duration = Duration::from_secs(20);
+const EXIT_GRACE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 20 });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Readiness {
@@ -61,23 +61,12 @@ pub(super) async fn ready(child: &Child, session: &str, until: Instant) -> Readi
     }
 }
 
-/// Two names for one session file: omp reports the path it was given, which
-/// can differ from the registry's canonical one by a symlink or, on Windows,
-/// by its `\\?\` prefix.
-fn same_file(a: &str, b: &str) -> bool {
-    a == b
-        || matches!(
-            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
-            (Ok(a), Ok(b)) if a == b
-        )
-}
-
 /// The file a `get_state` answer names, when it is not `session`.
 pub(super) fn other_file<'a>(state: &'a Value, session: &str) -> Option<&'a str> {
     state
         .get("sessionFile")
         .and_then(Value::as_str)
-        .filter(|file| !same_file(file, session))
+        .filter(|file| *file != session && follow::canonical(file) != follow::canonical(session))
 }
 
 /// One per registered child, for as long as its process lives.
@@ -86,7 +75,11 @@ pub(super) async fn settler(
     children: Arc<Mutex<HashMap<String, Arc<Child>>>>,
     child: Arc<Child>,
 ) {
-    while child.alive.load(Ordering::SeqCst) {
+    // Whoever ended the child has said so, and may be gone: what is left is to
+    // see that it does end.
+    while child.alive.load(Ordering::SeqCst)
+        && lock_poisoned(&child.gate).phase != ChildPhase::Terminating
+    {
         match settle(&tx, &children, &child).await {
             // `notify_one` keeps a permit, so a doubt raised since is not lost.
             None => child.doubt.notified().await,
@@ -108,7 +101,7 @@ async fn settle(
     children: &Arc<Mutex<HashMap<String, Arc<Child>>>>,
     child: &Arc<Child>,
 ) -> Option<Duration> {
-    let (phase, session, epoch, token) = {
+    let (phase, session, mut epoch, token, copied) = {
         let mut gate = lock_poisoned(&child.gate);
         let asking = gate.phase == ChildPhase::Active
             && gate.unanswered()
@@ -122,6 +115,7 @@ async fn settle(
             lock_poisoned(&child.session).clone(),
             child.binding_epoch.load(Ordering::SeqCst),
             gate.token().ok()?,
+            gate.said_it_copied(),
         )
     };
     if let ChildPhase::PlanTransition(transition) = phase {
@@ -148,18 +142,16 @@ async fn settle(
         RpcAccess::Ask(&session, epoch),
     )
     .await;
-    let mut elsewhere = answer
-        .as_ref()
-        .ok()
-        .and_then(|state| other_file(state, &session));
-    // The same conversation in another file: everything goes along.
-    let mut epoch = epoch;
-    if let Some(copy) = elsewhere
-        && follow::is_copy(copy, &session).await
-        && follow::follow_copy(tx, children, child, epoch, copy)
+    let mut elsewhere = None;
+    if let Ok(state) = &answer
+        && let Some(file) = other_file(state, &session)
     {
-        elsewhere = None;
-        epoch += 1;
+        let kin = follow::kin(state, file, &session, copied).await;
+        if follow::refile(tx, children, child, epoch, file, kin) {
+            epoch += 1;
+        } else {
+            elsewhere = Some(file);
+        }
     }
     {
         let mut gate = lock_poisoned(&child.gate);

@@ -1325,13 +1325,15 @@ pub enum ChildEvent {
         text: String,
         source: Option<crate::authority::session_state::SourceStamp>,
     },
-    /// omp could not keep writing `session` and went on in `copy`, with work a
-    /// person asked for. Phones looking at the original go there, and a prompt
-    /// already accepted is now reported by `writer`.
+    /// The conversation of `session` goes on in `file`, with work a person asked
+    /// for: in a copy, or, when it `moved`, in the same file in another folder.
+    /// Phones that show `session` go there, and a prompt already accepted is now
+    /// reported by `writer`. Without one a desktop omp has it.
     Continued {
         session: String,
-        copy: String,
-        writer: crate::authority::session_state::SourceIdentity,
+        file: String,
+        writer: Option<crate::authority::session_state::SourceIdentity>,
+        moved: bool,
     },
     Exited {
         session: String,
