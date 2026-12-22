@@ -7,6 +7,8 @@
 // (a folded run of a hundred steps is one short row).
 const SCREEN = 720;
 const GAP = 12;
+/** transcript-viewport.tsx: the pull that leaves the end, and how near it a reader heading down is taken along again. */
+const ESCAPE_PX = 12, RELOCK_PX = 24;
 /** LoadEarlier.tsx and LoadLater.tsx: preload distances, opening fill and pages per gesture. */
 const EARLIER_PX = 1200, FILL_PX = 120, LATER_PX = 2400, PAGES = 4, FILL_PAGES = 20;
 
@@ -49,8 +51,16 @@ export class Phone {
   #laterLoading = false;
   #connected = false;
   #timeline = [];
-  /** The entries nearest the top and the bottom edge of the screen as last drawn. */
-  #onScreen = { atEnd: true };
+  /** The view goes along with what comes (`isFollowing`), whether or not the chat holds its newest rows. */
+  #follows = true;
+  /** The reader last moved up by hand (ChatScreen.tsx). */
+  #wentUp = false;
+  /** The message sent from here that stood last when the screen was drawn. */
+  #echo = null;
+  /** He has sent something from further up, and the end is on its way. */
+  #goesAlong = false;
+  /** The screen as last drawn: where it is, how much there is, and the entries nearest its top and bottom edge. */
+  #drawn = null;
 
   constructor({ app, token, path, omp, cap }) {
     this.#app = app;
@@ -76,22 +86,33 @@ export class Phone {
     this.#arrive(path);
     this.open = true;
     void this.controller.openSession(path);
-    this.controller.setViewportMetrics(() => ({
-      scrollHeight: this.#layout().total, clientHeight: SCREEN,
-      onScreen: () => this.#onScreen,
+    this.controller.setViewportMetrics(() => this.#drawn && ({
+      scrollHeight: this.#drawn.height, clientHeight: SCREEN,
+      awaitsNewest: this.#follows || !this.#wentUp && this.#drawn.height - this.#drawn.top - SCREEN <= 2,
+      onScreen: () => this.#drawn.onScreen,
     }));
   }
-  /** The app opens another chat by itself: the copy omp went on in. */
+  /** Where the app itself takes the reader: to the copy omp went on in, and to what he sends. */
   follow() {
-    const { sessionPath } = this.store.getState();
+    const { sessionPath, evictedBottom } = this.store.getState();
     if (this.open && sessionPath && sessionPath !== this.path) this.#arrive(sessionPath);
+    if (!this.open) return;
+    // SendAnchor.tsx: a message just sent takes its sender along to where it stands.
+    const tail = this.shown().messages.at(-1), echo = tail?.id.startsWith("local:") ? tail.id : null;
+    if (evictedBottom === 0 && (this.#goesAlong || echo && this.#drawn && echo !== this.#echo)) {
+      this.following = this.#follows = true;
+      this.#wentUp = this.#goesAlong = false;
+    }
+    this.#echo = echo;
   }
   /** Every chat has a screen of its own, and opens at its end. */
   #arrive(path) {
     this.path = path;
     this.visit += 1;
-    this.following = true;
+    this.following = this.#follows = true;
     this.jumping = false;
+    this.#wentUp = this.#goesAlong = false;
+    this.#drawn = null;
     this.#anchor = null;
     this.#heading = null;
     this.#earlierPages = this.#laterPages = 0;
@@ -143,7 +164,7 @@ export class Phone {
     }
     const { waiting, asked, live: replying } = state.transcript;
     const { messages, pending } = app.projectPendingIntents(state.messages, outbox, state.sessionPath, scope, this.controller, {
-      queued: state.queuedMessages, clockShift: this.controller.getClockShift(), waiting,
+      queued: state.queuedMessages, queueHeardAt: state.queueHeardAt, clockShift: this.controller.getClockShift(), waiting,
       busy: asked || replying !== null || state.evictedBottom > 0, hasEarlier: state.historyCursor !== null, hasLater: state.evictedBottom > 0, neverArrived: state.neverArrived,
       movedOn: this.#omp.original !== null && this.path === this.#origin,
     });
@@ -205,14 +226,24 @@ export class Phone {
    */
   paint() {
     if (!this.open) return;
-    const layout = this.#layout();
-    if (!this.following && this.#anchor) this.#hold(layout, this.#scroll(layout));
+    const layout = this.#layout(), top = this.#scroll(layout), was = this.#drawn;
+    if (!this.following && this.#anchor) this.#hold(layout, top);
     // Rows are named after their lines, so what is not saved yet has no name.
-    const boxes = this.#inView(layout).flatMap(({ item }) => {
+    const boxes = this.#inView(layout, top).flatMap(({ item }) => {
       const saved = this.#members(item).flatMap((message) => message.id.startsWith("live:") ? [] : message.sourceEntryId ?? []);
       return saved.length > 0 ? [saved] : [];
     });
-    this.#onScreen = { first: boxes[0]?.at(-1), last: boxes.at(-1)?.[0], atEnd: this.#scroll(layout) + SCREEN >= layout.total };
+    this.#drawn = { top, height: Math.max(SCREEN, layout.total), onScreen: { first: boxes[0]?.at(-1), last: boxes.at(-1)?.[0], atEnd: top + SCREEN >= layout.total } };
+    // The chat screen looks once as it opens, and at every scroll event after that.
+    if (top !== was?.top) this.#report(layout, top);
+  }
+  /** Nothing is below the screen. */
+  get atEnd() {
+    return this.store.getState().evictedBottom === 0 && this.#drawn !== null && this.#drawn.onScreen.atEnd;
+  }
+  /** What he looks at now, he has asked to leave. */
+  get isLeaving() {
+    return this.jumping || this.#goesAlong;
   }
   /** The rows of the box the reader is at. */
   get reading() {
@@ -223,8 +254,9 @@ export class Phone {
 
   /** Scroll by `px`, as far as the held rows go. */
   scroll(px) {
-    if (!this.open || this.#layout().total === 0) return;
+    if (!this.open || this.#layout().total === 0 || px < 0 && px > -ESCAPE_PX) return;
     this.#heading = px < 0 ? "up" : "down";
+    this.#wentUp = px < 0;
     this.#earlierPages = this.#laterPages = 0;
     this.#earlierFailed = this.#laterFailed = false;
     this.#move(px);
@@ -232,15 +264,16 @@ export class Phone {
   }
   #move(px) {
     const layout = this.#layout();
-    const end = Math.max(0, layout.total - SCREEN);
-    const top = Math.min(end, Math.max(0, this.#scroll(layout) + px));
-    const { evictedBottom } = this.store.getState();
-    // The viewport follows again once a reader heading down is at the end, unless newer rows are missing there.
-    if (end - top <= 24 && px >= 0 && evictedBottom === 0) this.following = true;
-    else this.#hold(layout, top);
+    const end = Math.max(0, layout.total - SCREEN), from = this.#scroll(layout);
+    const top = Math.min(end, Math.max(0, from + px));
+    // A pull leaves the end though there was nothing to scroll. Going along again takes having scrolled.
+    if (px < 0) this.#follows = false;
+    else if (top > from && end - top <= RELOCK_PX) this.#follows = true;
+    // Heading down with the end on the screen is waiting for what comes, unless newer rows are missing there.
+    this.following = px > 0 && end - top <= RELOCK_PX && (this.following || this.store.getState().evictedBottom === 0);
+    if (!this.following) this.#hold(layout, top);
     this.arrived = this.visible();
     this.paint();
-    this.#report(layout, top);
   }
   /** The place is held by the first message in view. A note on the model or a new day will do only where there is none. */
   #hold(layout, top) {
@@ -248,7 +281,6 @@ export class Phone {
       .map((box) => ({ box, uids: this.#members(box.item).flatMap((message) => message.id.startsWith("local:") ? [] : this.identify(message)?.uid ?? []) }));
     const place = inView.find(({ uids }) => uids.length > 0) ?? inView[0];
     if (!place) return;
-    this.following = false;
     this.#anchor = { uids: place.uids, key: place.box.item.key, offset: top - place.box.top };
   }
   /** ChatScreen.tsx's scroll listener. */
@@ -259,11 +291,10 @@ export class Phone {
       overflows ? top + SCREEN / 2 >= layout.total / 2 : false,
     );
   }
-  /** A message goes out. It stands at the end, so that is where its sender is taken. */
+  /** A message goes out. It stands at the end, so the controller reads that where it is not held. */
   send(text, delivery) {
-    const { evictedBottom } = this.store.getState(), sent = this.controller.sendPrompt(text, [], undefined, undefined, delivery);
-    if (evictedBottom > 0) this.latest();
-    return sent;
+    this.#goesAlong = this.store.getState().evictedBottom > 0;
+    return this.controller.sendPrompt(text, [], undefined, undefined, delivery);
   }
   /** The down button. */
   latest() {
@@ -274,9 +305,7 @@ export class Phone {
       if (visit !== this.visit) return;
       this.jumping = false;
       if (ok || this.store.getState().evictedBottom === 0) {
-        this.following = true;
-        const layout = this.#layout();
-        this.#report(layout, Math.max(0, layout.total - SCREEN));
+        this.following = this.#follows = true;
       }
     };
     if (this.store.getState().evictedBottom === 0) arrive(true);

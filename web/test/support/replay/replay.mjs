@@ -291,11 +291,11 @@ class Replay {
       last = { row, sent };
     }
     const { before } = this;
-    if (before && before.visit === phone.visit && document.visibilityState === "visible" && !phone.jumping && !before.jumping)
+    if (before && before.visit === phone.visit && document.visibilityState === "visible" && !phone.isLeaving && !before.isLeaving)
       this.#kept(before, seen, rows, state, during);
     phone.paint();
     this.before = {
-      visit: phone.visit, jumping: phone.jumping, top: state.historyCursor, last: state.transcript.lines.findLast((line) => line.id)?.id ?? "", seen, list: list(rows),
+      visit: phone.visit, isLeaving: phone.isLeaving, top: state.historyCursor, last: state.transcript.lines.findLast((line) => line.id)?.id ?? "", seen, list: list(rows),
       rows: new Map(rows.flatMap(({ row }) => (row ? [[row.uid, row]] : []))),
       visible: phone.visible(),
     };
@@ -325,6 +325,9 @@ class Replay {
         if (!this.#accounted(uid, seen)) this.#fail("lost-send", `${uid} disappeared during ${during} from ${list(rows)}`);
         continue;
       }
+      // A reply heard and not read yet stood right under older rows, or above newer ones, with work nobody had read between
+      // them. What is held now ends above it, or starts below it, and says so.
+      if (!was.sourceEntryId && !phone.following && (state.evictedBottom > 0 || row.seq < oldest && state.historyCursor !== null)) continue;
       const change = `${uid} during ${during}: ${before.list} became ${list(rows)}`;
       const box = before.visible.find((uids) => uids.includes(uid));
       if (box && !box.some((other) => seen.has(other))) this.#fail("gone", `left the screen, ${change}`);
@@ -369,6 +372,9 @@ class Replay {
     if (state.isOpening) this.#fail("opening", `the chat never finished opening ${where}`);
     if (state.loadingEarlier) this.#fail("loading", `an earlier page never finished ${where}`);
     const at = new Map(truth.map((row, index) => [row.uid, index]));
+    // Which rows a tree move left behind, the newest line says. A chat that stops short of it, and says so, shows the branch it was on there.
+    const { to, behind } = state.transcript;
+    const known = behind ? new Set(this.app.filterAbandoned(omp.lines.filter((line) => line.end <= to).map((line) => line.entry)).kept.map((entry) => entry.id)) : null;
     let previous = null;
     for (const shown of rows) {
       const { row, message } = shown;
@@ -377,7 +383,7 @@ class Replay {
       if (row.fleeting && !row.gone) continue;
       if (!at.has(row.uid)) {
         // What omp was saying as it left for a copy may stand here until the chat is opened again.
-        if (phone.path !== this.daemon.path && !message.sourceEntryId) continue;
+        if (phone.path !== this.daemon.path && !message.sourceEntryId || known?.has(row.uid)) continue;
         this.#fail("ghost", `${row.uid} is no longer in the conversation ${where}, in ${list(rows)}`);
         continue;
       }
@@ -462,7 +468,7 @@ class Replay {
       this.rest("on the way up");
       if (historyCursor === null) break;
     }
-    for (let n = 0; !phone.following; n++) {
+    for (let n = 0; !phone.atEnd; n++) {
       if (n === 80) return this.#fail("endless", "the end of the chat is never reached");
       this.#scroll(1e9);
       await this.settle(400);
@@ -542,8 +548,8 @@ export function calm(seed) {
   return { profile, ops };
 }
 
-/** Everything the link, the phone and its reader can do to a conversation. */
-export function schedule(seed) {
+/** Everything the link, the phone and its reader can do to a conversation. `away`: mostly, omp works on for hours without them. */
+export function schedule(seed, away = false) {
   const { roll, upTo, pick } = dice(seed);
   const profile = {
     provider: Math.floor(roll() * PROVIDERS.length),
@@ -598,11 +604,25 @@ export function schedule(seed) {
     [0.4, () => { op("finish", roll()); op("compact"); some(); }],
     [0.3, () => { op("finish", roll()); op("prune"); talk(2); }],
     [0.5, () => { if (roll() < 0.5) op("send", roll(), roll()); op("copy"); some(); if (roll() < 0.4) { talk(3); op("other"); some(); } }],
+    // More lines than one page, or than a catch-up reads.
+    [0.5, () => {
+      if (roll() < 0.3) op("send", roll(), roll());
+      op(pick("leave", "drop", "hide", "lag"));
+      op("finish", roll());
+      op("past", roll(), pick(70, 90, 350));
+      if (roll() < 0.3) talk(6);
+      op("show");
+      op("open");
+      some();
+      if (roll() < 0.5) op("scroll", (roll() < 0.6 ? -1 : 1) * upTo(1500));
+      some();
+    }],
   ];
   // Each seed leans on some scenes and leaves others out, so rare pairs meet.
   const weights = scenes.map(([weight]) => weight * (roll() < 0.35 ? 0 : 0.3 + 2 * roll()));
   weights[0] = Math.max(weights[0], 1);
   weights[1] = Math.max(weights[1], 0.5);
+  if (away) weights[weights.length - 1] = 6;
   const total = weights.reduce((sum, weight) => sum + weight, 0);
   for (let i = 4 + upTo(24); i > 0; i--) {
     let x = roll() * total, at = 0;

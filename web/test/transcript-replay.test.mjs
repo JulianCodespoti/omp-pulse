@@ -45,6 +45,13 @@ test("a link that delays, drops, repeats and overtakes shows the same conversati
   }
 });
 
+test("a phone that was away while omp wrote hundreds of lines shows the same conversation", async () => {
+  for (let seed = 1; seed <= 20; seed++) {
+    const broken = await run(schedule(seed, true));
+    assert.equal(broken, null, `long absence, seed ${seed}: ${broken?.message}`);
+  }
+});
+
 /**
  * A chat of 160 lines is read, left, and opened again after omp went on for `steps` tool calls of three lines each.
  * Its newest 20 lines draw five to seven rows, fewer than the phone saved. Then `back` happens. What the chat holds

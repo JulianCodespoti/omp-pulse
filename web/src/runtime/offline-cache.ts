@@ -5,7 +5,7 @@ import { withoutRawAssistantText } from "../domain/message-provenance";
 import { isJsonObject } from "../domain/protocol";
 import type { OmpProjectSummary, OmpSessionSummary } from "../domain/protocol";
 import { offlineQueueNamespaceForCredential } from "./offline-queue";
-import type { TranscriptLine, TranscriptPage, TranscriptRecord } from "./transcript-record";
+import { runFrom, type TranscriptLine, type TranscriptPage, type TranscriptRecord } from "./transcript-record";
 
 const DB_NAME = "omp-pulse-offline";
 const STORE_NAME = "history";
@@ -271,9 +271,9 @@ async function putSessionListRecord(record: StoredSessionList): Promise<void> {
     }
   });
 }
-/** The newest part of the record, or null while its window stops short of the newest rows. */
+/** The newest part of the record, or null while its window stops short of the newest rows or has no place in the file. */
 export function tailOf(held: TranscriptRecord): { messages: UiMessage[]; place: TailPlace } | null {
-  if (held.below > 0 || held.behind || held.saved.length === 0) return null;
+  if (held.below > 0 || held.behind || held.to === 0 || held.saved.length === 0) return null;
   let start = 0, rows = 0;
   for (let i = held.lines.length - 1; i >= 0 && rows <= MAX_TAIL_ROWS; i--) {
     const { at, row, id } = held.lines[i]!;
@@ -283,16 +283,22 @@ export function tailOf(held: TranscriptRecord): { messages: UiMessage[]; place: 
     if (rows >= MAX_TAIL) break;
   }
   const messages: UiMessage[] = [];
-  const lines = held.lines.slice(start).map(({ row, ...line }) => row ? { ...line, draws: messages.push(row) - 1 } : line);
+  const lines = runFrom(held.lines, start).map(({ row, ...line }) => row ? { ...line, draws: messages.push(row) - 1 } : line);
   return { messages, place: { from: start === 0 ? held.from : held.lines[start]!.at!, to: held.to, lines } };
 }
 
-/** A tail as the page of the session file it was saved from; null when it does not know its place. */
-export function pageOfTail({ messages, place }: CachedTail): TranscriptPage | null {
-  return place && {
+/**
+ * A tail as the page of the session file it was saved from. One that does not
+ * know its place ends at 0, and is shown until a page of the file replaces it:
+ * without that, a chat saved by an earlier release opened empty and without a
+ * word, as a new one, for as long as the computer was away.
+ */
+export function pageOfTail({ messages, place }: CachedTail): TranscriptPage {
+  if (!place) return { from: 0, to: 0, lines: messages.flatMap((row) => row.sourceEntryId ? { id: row.sourceEntryId, type: "message", row } : []) };
+  return {
     from: place.from, to: place.to,
     lines: place.lines.map(({ draws, ...line }) => ({ ...line, row: draws === undefined ? null : messages[draws] ?? null })),
-  } || null;
+  };
 }
 
 function reviveDates(messages: UiMessage[]): UiMessage[] {
@@ -497,7 +503,7 @@ function sanitizePlace(value: unknown, messages: number): TailPlace | undefined 
   if (!isJsonObject(value) || !Array.isArray(value.lines) || !(value.from === null || Number.isSafeInteger(value.from)) || !Number.isSafeInteger(value.to)) return undefined;
   const lines = value.lines as TailPlace["lines"];
   return lines.every((line) => isJsonObject(line) && (line.draws === undefined || (Number.isSafeInteger(line.draws) && line.draws! < messages)))
-    ? { from: value.from as number | null, to: value.to as number, lines: lines.map((line) => line.result ? { ...line, result: sanitizeResult(line.result) } : line) } : undefined;
+    ? { from: value.from as number | null, to: value.to as number, lines: lines.map((line) => line.results?.length ? { ...line, results: line.results.map(sanitizeResult) } : line) } : undefined;
 }
 
 async function writeTail(

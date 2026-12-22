@@ -79,7 +79,7 @@ function windowSpan(messages: readonly UiMessage[], clockShift: number): { first
 }
 
 /** How many messages of each text omp's own queue still holds. */
-function heldQueueCounts(queued: QueuedMessages): Map<string, number> {
+export function heldQueueCounts(queued: QueuedMessages): Map<string, number> {
   const counts = new Map<string, number>();
   const count = (items: readonly string[], ids: readonly string[] | undefined, start: number) => {
     for (let index = start; index < items.length; index++) {
@@ -98,6 +98,8 @@ const NONE: readonly UiMessage[] = [], NO_SENDS: ReadonlySet<string> = new Set()
 /** What else is known of the chat the intents are shown in. */
 interface ChatView {
   queued?: QueuedMessages;
+  /** When omp told of that queue, on the phone's clock. */
+  queueHeardAt?: number;
   clockShift?: number;
   waiting?: readonly UiMessage[];
   busy?: boolean;
@@ -129,7 +131,7 @@ interface ChatView {
  * not know, so neither stands behind a chip. */
 export function projectPendingIntents(
   messages: UiMessage[], entries: readonly QueuedPrompt[], sessionPath: string | null, scope: string, controller: object,
-  { queued, clockShift = 0, waiting = NONE, busy = false, hasEarlier = true, hasLater = false, neverArrived = NO_SENDS, movedOn = false }: ChatView = {},
+  { queued, queueHeardAt = Infinity, clockShift = 0, waiting = NONE, busy = false, hasEarlier = true, hasLater = false, neverArrived = NO_SENDS, movedOn = false }: ChatView = {},
 ): { messages: UiMessage[]; pending: QueuedPrompt[]; localEntries: Map<UiMessage, QueuedPrompt> } {
   const localEntries = new Map<UiMessage, QueuedPrompt>();
   const scoped = scope && sessionPath ? entries.filter(entry => entry.sessionPath === sessionPath) : [];
@@ -144,18 +146,18 @@ export function projectPendingIntents(
   // and omp's own queue, below, still holds it until then). Its row is further up: waiting to match it left
   // "Queued" and "Delivered" rows in the bar for the rest of a long turn. A chat held from its first row has
   // nothing further up, so there the message is still to come.
-  const queueKnown = queued !== undefined && queued !== NO_QUEUED_MESSAGES;
   const { first, lastSaved, last } = windowSpan(messages, clockShift);
-  // A send can take a while to get there: what counts is when the computer had it, against the queue it told of since.
+  // A send can take a while to get there: what counts is when the computer had it, and what omp told of its queue since.
+  const reachedAtOf = ({ createdAt, receipt }: QueuedPrompt) => receipt ? receipt.createdAt + clockShift : createdAt;
+  const isQueueKnown = (entry: QueuedPrompt) => queued !== undefined && queued !== NO_QUEUED_MESSAGES && queueHeardAt > reachedAtOf(entry);
   const passed = (entry: QueuedPrompt) => {
-    const { state, createdAt, receipt } = entry;
+    const { state } = entry, reachedAt = reachedAtOf(entry), queueKnown = isQueueKnown(entry);
     const reached = state === "received" || state === "running" || state === "completed";
     if (movedOn) return reached || turnOutcome(entry) !== null;
     // What omp has taken has its row, below the ones held. Of a message that it took on the way the computer says
     // no more than that omp received it, until the turn ends: it is taken once omp's queue is without it.
     if (hasLater && reached && (state !== "received" || queueKnown)) return true;
-    return (reached || state === "accepted") && queueKnown && hasEarlier && first !== Infinity
-      && (receipt ? receipt.createdAt + clockShift : createdAt) + CLOCK_SLACK_MS < first;
+    return (reached || state === "accepted") && queueKnown && hasEarlier && first !== Infinity && reachedAt + CLOCK_SLACK_MS < first;
   };
   const held = queued ? heldQueueCounts(queued) : new Map<string, number>();
   const heldIds = new Set<string>();
@@ -175,8 +177,10 @@ export function projectPendingIntents(
     if (!entry) continue;
     const sentAt = entry.createdAt + CLOCK_SLACK_MS;
     // A command can have run in other words than the ones sent (a prompt template), or leave no row. Once
-    // it is done, whatever the file gained since is what it had to show.
-    if (passed(entry) || entry.state === "completed" && sentAt < lastSaved) consumed.add(commandId);
+    // it is done, whatever the file gained since is what it had to show. Of one handed to a desktop nobody says
+    // that it is done, but it no longer waits when omp's queue is without it, or when nothing runs.
+    const isDone = entry.state === "completed" || entry.state === "forwarded" && entry.text.startsWith("/") && (!busy || isQueueKnown(entry));
+    if (passed(entry) || isDone && sentAt < lastSaved) consumed.add(commandId);
     else if ((busy || sentAt < last) && entry.state !== "forwarded" && !turnOutcome(entry)) inBar.add(commandId);
   }
   // The app restarts and forgets its echoes; what it saved of a delivered message is all there is until the row comes.

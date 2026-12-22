@@ -740,6 +740,7 @@ export const ChatScreen = memo(function ChatScreen({
   // Transcript rows are stamped by the computer's clock, retained sends by
   // this device's; the shift lets the projection compare them.
   const clockShift = outbox.length > 0 ? controller.getClockShift() : 0;
+  const queueHeardAt = useStoreValue(store, (s) => outbox.length > 0 ? s.queueHeardAt : 0);
   // Both change when omp takes a message or a turn begins or ends, never with a reply's tokens.
   const waitingSends = useStoreValue(store, (s) => s.transcript.waiting);
   const busyElsewhere = useStoreValue(store, (s) => s.transcript.asked || s.transcript.live !== null || s.evictedBottom > 0);
@@ -764,8 +765,8 @@ export const ChatScreen = memo(function ChatScreen({
   const summary = listedSummary ?? (ownRow?.path === sessionPath ? ownRow : null);
   const movedOn = summary?.continuedIn !== undefined;
   const pendingPresentation = useMemo(() => projectPendingIntents(messages, outbox, sessionPath, outboxScope, controller, {
-    queued: queuedMessages, clockShift, waiting: waitingSends, busy: busyElsewhere, hasEarlier, hasLater: bottomDropped, neverArrived, movedOn,
-  }), [messages, outbox, sessionPath, outboxScope, controller, queuedMessages, clockShift, waitingSends, busyElsewhere, hasEarlier, bottomDropped, neverArrived, movedOn]);
+    queued: queuedMessages, queueHeardAt, clockShift, waiting: waitingSends, busy: busyElsewhere, hasEarlier, hasLater: bottomDropped, neverArrived, movedOn,
+  }), [messages, outbox, sessionPath, outboxScope, controller, queuedMessages, queueHeardAt, clockShift, waitingSends, busyElsewhere, hasEarlier, bottomDropped, neverArrived, movedOn]);
   const { messages: shownMessages, pending: pendingSends } = pendingPresentation;
 
   const chromeSlice = useStoreSlice(
@@ -1267,6 +1268,10 @@ export const ChatScreen = memo(function ChatScreen({
   useEffect(() => {
     if (pushedCommands) setRawCommands(normalizeRawCommands([...pushedCommands]));
   }, [pushedCommands]);
+  // The transcript's viewport, for what is asked of it from outside the Conversation.
+  const viewportRef = useRef<TranscriptViewport | null>(null);
+  // The reader last moved up by hand. A message they send takes them back to the end (SendAnchor).
+  const wentUp = useRef(false);
   // Viewport edge for transcript windowing: eviction always drops the FAR end
   // (oldest pages at the live edge, newest while scrolled up), so the
   // controller must know which edge the reader sits at. Passive listener,
@@ -1286,9 +1291,15 @@ export const ChatScreen = memo(function ChatScreen({
     };
     report();
     el.addEventListener("scroll", report, { passive: true });
-    // Read only when the window is trimmed (controller `windowCap`).
+    wentUp.current = false;
+    const offHeading = viewportRef.current?.onHeading((heading) => { wentUp.current = heading === "up"; });
+    // Read only when the window is trimmed (controller `windowCap`) or moved.
     controller.setViewportMetrics(() => (el.isConnected ? {
       scrollHeight: el.scrollHeight, clientHeight: el.clientHeight,
+      // A message just sent is held at the top while the reply grows into the room under it, and the view follows nothing
+      // meanwhile. The end is on the screen of a reader who asks for older rows too, where the chat fits.
+      awaitsNewest: viewportRef.current !== null && (viewportRef.current.isFollowing()
+        || !wentUp.current && viewportRef.current.distanceFromBottom() <= 2),
       onScreen: () => {
         const { top, bottom } = el.getBoundingClientRect();
         const seen = [...el.querySelectorAll<HTMLElement>("[data-entry-id]")].filter((row) => {
@@ -1303,6 +1314,7 @@ export const ChatScreen = memo(function ChatScreen({
     } : null));
     return () => {
       el.removeEventListener("scroll", report);
+      offHeading?.();
       controller.setViewportMetrics(null);
     };
   }, [controller, sessionPath, openGeneration]);
@@ -1665,6 +1677,9 @@ export const ChatScreen = memo(function ChatScreen({
   // The optimistic echo of a message the reader just sent: the send scroll's trigger.
   const tailMessage = shownMessages.at(-1);
   const tailEchoId = tailMessage?.role === "user" && tailMessage.id.startsWith("local:") ? tailMessage.id : null;
+  useLayoutEffect(() => {
+    if (tailEchoId) wentUp.current = false;
+  }, [tailEchoId]);
   // The live run at the transcript tail hosts the step being written; any
   // other position (a marker or a queued prompt below it) keeps them apart.
   const tailItem = timeline.at(-1);
@@ -1673,8 +1688,6 @@ export const ChatScreen = memo(function ChatScreen({
   // follow it. Mount it there straight away, not under a separate tail host.
   const liveProse = prose ?? (liveRunKey ? null : openingThought);
 
-  // The transcript's viewport, for jumps made from outside the Conversation.
-  const viewportRef = useRef<TranscriptViewport | null>(null);
   const jumpRequest = useRef(0);
   const handleJump = useCallback((entryId: string) => {
     closePanels();
