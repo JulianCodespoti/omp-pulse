@@ -2,15 +2,16 @@
 // Proof that the desktop link makes a desktop conversation fully live on the
 // phone, with the desktop omp as the only writer.
 //
-// A real `omp` stands in for the laptop: it loads the repo's extension, owns its
-// session, and is prompted over its own stdin exactly as if someone typed at
-// the terminal. The phone side is this script talking to the test daemon. It
+// A real `omp` in a terminal of its own stands in for the laptop: it loads the
+// repo's extension, owns its session, and is prompted by typing. (It used to run
+// `--mode rpc`, which the extension does not link, so every check here failed
+// for that alone.) The phone side is this script talking to the test daemon. It
 // asserts the whole loop the link exists for:
 //
 //   laptop turn  -> phone sees it token by token, tools included, and once;
 //   listing      -> the row says "bridged", and `activity` names the running tool;
-//   phone prompt -> the LAPTOP process runs it (receipt forwarded, its own stdout
-//                   shows the turn), and the reply streams back to the phone;
+//   phone prompt -> the LAPTOP process runs it (receipt forwarded, an observer
+//                   extension inside it sees the turn), and the reply streams back to the phone;
 //   phone Stop   -> the laptop's running turn ends within seconds;
 //   laptop dies  -> the row stops claiming a link and ownership is released.
 //
@@ -18,8 +19,7 @@
 // Exit code = number of failures.
 import { spawn } from "child_process";
 import { randomUUID } from "crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "fs";
-import { createInterface } from "readline";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "fs";
 import { testModel } from "../lib/env.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -86,48 +86,68 @@ writeFileSync(
     JSON.stringify(STATE),
   ),
 );
-for (const helper of ["pulse-queue.ts", "pulse-model-speed.ts"]) {
+// Every module the extension imports: a list here missed the third one, and the
+// extension then failed to load without a word.
+for (const helper of readdirSync(new URL("../../extensions/", import.meta.url)).filter((name) => /^pulse-.*\.ts$/.test(name))) {
   writeFileSync(`${TMP}/${helper}`, readFileSync(new URL(`../../extensions/${helper}`, import.meta.url), "utf8"));
 }
 const desktopEnv = { ...process.env, OMP_PULSE_STATE_DIR: STATE };
 delete desktopEnv.OMP_PULSE_CHILD;
 const want = await testModel();
-const desktop = spawn(
-  "omp",
-  ["--mode", "rpc", "--model", `${want.provider}/${want.id}`, "--no-extensions", "-e", extension, "--cwd", cwd, "--session-dir", sessionDir, "--no-title"],
-  { env: desktopEnv, stdio: ["pipe", "pipe", "pipe"] },
-);
-const desktopEvents = [];
-createInterface({ input: desktop.stdout }).on("line", (line) => {
-  try {
-    desktopEvents.push(JSON.parse(line));
-  } catch { }
+// What happened inside the laptop's omp, as its own extension API reports it.
+const observed = `${TMP}/desktop-events.jsonl`;
+const observer = `${TMP}/observer.ts`;
+writeFileSync(observer, `import { appendFileSync } from "node:fs";
+export default function (pi) {
+  const note = (row) => appendFileSync(${JSON.stringify(observed)}, JSON.stringify(row) + "\\n");
+  pi.on("session_start", (_event, ctx) => note({ type: "session_start", pid: process.pid,
+    sessionFile: ctx.sessionManager.getSessionFile(), model: { provider: ctx.model?.provider, id: ctx.model?.id } }));
+  pi.on("message_start", (event) => note({ type: "message_start", message: event.message }));
+  pi.on("agent_end", () => note({ type: "agent_end" }));
+}
+`);
+const desktopEvents = () =>
+  existsSync(observed) ? readFileSync(observed, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+const quote = (word) => `'${word.replaceAll("'", `'\\''`)}'`;
+const omp = ["omp", "--model", `${want.provider}/${want.id}`, "--no-lsp", "--no-skills", "--no-rules", "--no-extensions",
+  "-e", extension, "-e", observer, "--cwd", cwd, "--session-dir", sessionDir, "--no-title"].map(quote).join(" ");
+// `script` is the terminal; without a size omp has no room to draw its editor.
+const desktop = spawn("script", ["-qefc", `stty rows 40 cols 120; exec ${omp}`, "/dev/null"], {
+  env: { ...desktopEnv, TERM: "xterm-256color" },
+  stdio: ["pipe", "pipe", "inherit"],
 });
-desktop.stderr.on("data", () => { });
-const typeAtDesktop = (message) =>
-  desktop.stdin.write(`${JSON.stringify({ type: "prompt", message })}\n`);
-const desktopEnds = () => desktopEvents.filter((e) => e.type === "agent_end").length;
+let screen = "";
+desktop.stdout.on("data", (chunk) => { screen = (screen + chunk).slice(-4000); });
+const typeAtDesktop = async (message) => {
+  desktop.stdin.write(message);
+  // Return in the same burst is part of a paste, not the end of a line.
+  await sleep(300);
+  desktop.stdin.write("\r");
+};
+const desktopEnds = () => desktopEvents().filter((e) => e.type === "agent_end").length;
 const text = (m) =>
   (Array.isArray(m?.content) ? m.content : [])
     .map((c) => (typeof c?.text === "string" ? c.text : ""))
     .join("");
 
 let exitCode = 1;
+let laptopPid = 0;
 try {
-  // The laptop says which conversation it has open; the daemon learns the
-  // same from the link's hello, and the listing check below proves it did.
-  desktop.stdin.write(JSON.stringify({ type: "get_state", id: "verify-test-model" }) + "\n");
-  const modelState = await until(() => desktopEvents.find(e => e.id === "verify-test-model"), 30_000);
-  if (modelState?.data?.model?.provider !== want.provider || modelState?.data?.model?.id !== want.id) throw new Error(`Refusing model-backed test without ${want.provider}/${want.id}`);
-  const sessionPath = modelState.data.sessionFile;
+  const started = await until(() => desktopEvents().find((e) => e.type === "session_start"), 30_000);
+  if (!started) throw new Error(`the laptop's omp did not start: ${screen}`);
+  if (started.model.provider !== want.provider || started.model.id !== want.id) throw new Error(`Refusing model-backed test without ${want.provider}/${want.id}`);
+  laptopPid = started.pid;
+  const sessionPath = started.sessionFile;
   if (typeof sessionPath !== "string" || !sessionPath) throw new Error("the laptop reports no session file");
+  await sleep(1500); // the editor takes keys once the first screen is drawn
 
   // First laptop turn materialises the session file.
-  typeAtDesktop("Reply with exactly: desk-one");
+  await typeAtDesktop("Reply with exactly: desk-one");
   await until(() => desktopEnds() >= 1, 120_000);
 
   const row = await until(async () => (await listing()).find((s) => s.path === sessionPath && s.bridge), 20_000);
-  check("the listing marks the laptop conversation as bridged", Boolean(row), sessionPath);
+  check("the listing marks the laptop conversation as bridged", Boolean(row), `${sessionPath} ${screen}`);
+  if (!row) throw new Error("nothing else here can work without the link");
   check("a bridged row advertises stream and control", row?.capabilities?.stream && row?.capabilities?.control);
 
   // ── Phone sockets ────────────────────────────────────────────────────────
@@ -176,7 +196,7 @@ try {
 
   // ── Laptop turn with a tool, observed from the phone ─────────────────────
   frames.length = 0;
-  typeAtDesktop("Use the bash tool to run `sleep 2; echo desk-two-ok`. Then reply with exactly: desk-two");
+  await typeAtDesktop("Use the bash tool to run `sleep 2; echo desk-two-ok`. Then reply with exactly: desk-two");
   await until(() => desktopEnds() >= 2, 150_000);
   await sleep(800);
   const lifecycle = () =>
@@ -215,7 +235,7 @@ try {
     sent.text.slice(0, 300),
   );
   await until(() => desktopEnds() > before, 120_000);
-  const ranOnDesktop = desktopEvents.some(
+  const ranOnDesktop = desktopEvents().some(
     (e) => e.type === "message_start" && e.message?.role === "user" && text(e.message).includes("phone-three"),
   );
   check("the laptop's own omp ran the phone's prompt", ranOnDesktop);
@@ -228,7 +248,7 @@ try {
   // ── Phone Stop ────────────────────────────────────────────────────────────
   frames.length = 0;
   const beforeStop = desktopEnds();
-  typeAtDesktop("Use the bash tool to run `sleep 90`, then reply with exactly: too-late");
+  await typeAtDesktop("Use the bash tool to run `sleep 90`, then reply with exactly: too-late");
   const toolRunning = await until(() => eventsOf("tool_execution_start").length > 0, 90_000);
   check("a long laptop tool run is visible before stopping", Boolean(toolRunning));
   const t0 = Date.now();
@@ -251,7 +271,7 @@ try {
   // The phone misses agent_end (a daemon restart drops every socket); its
   // reconnect bundle must say the turn is over, or it shows Running forever.
   const afterMissed = desktopEnds();
-  typeAtDesktop("Reply with exactly: while-away");
+  await typeAtDesktop("Reply with exactly: while-away");
   await until(() => eventsOf("agent_start").length > 1 || frames.some((f) => f.type === "event" && f.event?.type === "message_update"), 60_000);
   sock.close();
   await until(() => desktopEnds() > afterMissed, 120_000);
@@ -291,7 +311,7 @@ try {
   sock.close();
   sseAbort.abort();
   await sseReader;
-  desktop.kill("SIGKILL");
+  process.kill(laptopPid, "SIGKILL");
   const gone = await until(async () => {
     const r = (await listing()).find((s) => s.path === sessionPath);
     return r && !r.bridge ? r : null;
@@ -318,6 +338,8 @@ try {
   failures += 1;
   exitCode = failures;
 } finally {
+  // `script` gives omp a session of its own, so killing the terminal is not enough.
+  try { if (laptopPid) process.kill(laptopPid, "SIGKILL"); } catch { }
   if (desktop.exitCode === null) desktop.kill("SIGKILL");
 }
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);

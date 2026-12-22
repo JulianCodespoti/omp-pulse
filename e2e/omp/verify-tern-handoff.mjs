@@ -186,7 +186,9 @@ const C = fixture("c", 3);
 
 const extension = `${TMP}/tern-handoff-control.ts`;
 writeFileSync(extension, readFileSync(new URL("../../extensions/omp-pulse-control.ts", import.meta.url), "utf8").replace("__OMP_PULSE_STATE_DIR_JSON__", JSON.stringify(STATE)));
-for (const helper of ["pulse-queue.ts", "pulse-model-speed.ts"]) {
+// Every module the extension imports: a list here missed the third one, and the
+// extension then failed to load without a word.
+for (const helper of readdirSync(new URL("../../extensions/", import.meta.url)).filter((name) => /^pulse-.*\.ts$/.test(name))) {
   writeFileSync(`${TMP}/${helper}`, readFileSync(new URL(`../../extensions/${helper}`, import.meta.url), "utf8"));
 }
 const ompBin = execFileSync("which", ["omp"], { encoding: "utf8" }).trim();

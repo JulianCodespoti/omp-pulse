@@ -60,6 +60,9 @@ export function answer(messages, tools = []) {
     return results === 0 ? call(tool("bash"), { command: background[1], async: true }) : say("started");
   }
 
+  const first = /use the bash tool to run `([^`]+)`/i.exec(prompt);
+  if (first && tool("bash") && results === 0) return call(tool("bash"), { command: first[1] });
+
   const delegated = /spawn exactly one subagent\. Tell it: ([^.]+)\./i.exec(prompt);
   if (delegated && tool("task")) {
     if (results > 0) return say("DONE");
