@@ -121,6 +121,24 @@ test("an older page says nothing of where a rewritten file ends now", async () =
   assert.deepEqual(ids(f.store), rows(6, 9));
 });
 
+for (const starts of [false, true])
+  test(`frames lost far back: a reader at the end gets the newest page${starts ? ", unless he starts to scroll while it is on its way" : ""}`, async (t) => {
+    globalThis.document = { visibilityState: "visible" };
+    t.after(() => { delete globalThis.document; });
+    const f = fixture({ cap: 60 });
+    f.controller.seedQueuedMessages = async () => {};
+    f.last = 49;
+    f.answer = (options, page) => {
+      if (options.after === undefined && starts) f.controller.atBottom = false;
+      return page;
+    };
+    await f.controller.catchUp("resync");
+    // Five pages of two lines each are read on the way.
+    assert.deepEqual(ids(f.store), starts ? rows(8, 19) : rows(48, 49));
+    assert.equal(f.store.getState().evictedBottom > 0, starts);
+    assert.equal(f.reads.length, 6, "and none of them twice");
+  });
+
 test("a page that starts where the chat ends, but shares no line with it, is not what follows", () => {
   const f = fixture();
   assert.equal(f.controller.takeTail({ entries: [entry(20), entry(21)], nextBefore: 100, endOffset: 120 }), false);

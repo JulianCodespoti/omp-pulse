@@ -190,8 +190,10 @@ file yet, then the reply being written, then the messages omp has not taken.
 - **A page speaks only for its own range.** It is laid over the lines it shares with the
   run, or joined to the end it touches. Rows outside it stay.
 - **A page that touches nothing is not shown.** The record notes how far the file goes, and
-  a catch-up reads what lies between. When that is too far while the reader is elsewhere in
-  the chat, the jump button leads there instead.
+  a catch-up reads what lies between. When that is too far (more than one page of 200 lines
+  if the newest page is there already, otherwise five), a reader at the end gets the newest
+  page alone. One who is elsewhere, or starts to scroll while it is on its way, keeps his
+  rows, and the jump button leads to the end.
 - **A byte offset is a hint.** omp can rewrite the file, for example to drop a failed turn.
   The phone names the line its offset belongs to (`/api/history?before=…&id=…`, or
   `after`). The daemon answers from where that line is now (`from`), or says that it is gone

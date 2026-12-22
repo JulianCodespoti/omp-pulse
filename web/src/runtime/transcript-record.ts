@@ -252,9 +252,9 @@ function takePage(held: TranscriptRecord, { page, alone, clockShift = 0, unconfi
   // Lines the file has just gained can come before its first page. Held as the whole chat, they showed an empty one.
   const joined = alone || (held.lines.length === 0 && held.to === 0 && !page.isNews) ? hold(held, page) : join(held, page);
   if (!joined) {
-    // The newest lines of the file as it is now touch none of these. Where these end says nothing then either.
-    const adrift = held.adrift || !page.isNews && page.after === undefined && page.before === undefined;
-    return heard === held.heard && adrift === held.adrift ? held : { ...held, heard, adrift };
+    // The newest lines of the file as it is now touch none of these. It goes on past these then, and where they end says nothing.
+    if (!page.isNews && page.after === undefined && page.before === undefined) return { ...held, heard: Math.max(heard, page.to), adrift: true };
+    return heard === held.heard ? held : { ...held, heard };
   }
   const next = settleCalls(settleCopies({
     ...held, lines: joined.lines, from: joined.from, to: joined.to, heard, adrift: held.adrift && !joined.isCurrent,

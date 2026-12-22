@@ -2115,11 +2115,7 @@ export class OmpSessionController {
       if (!this.isCurrent(opening.generation, opening.path)) return;
       const owed = this.catchUpOwed;
       this.catchUpOwed = null;
-      // The painted rows end before this page starts. What lies between is read
-      // from where they end; only when that fails does the page stand alone.
-      if (!joined) void this.catchUpWithResult("gap").then((closed) => {
-        if (!closed && this.isCurrent(opening.generation, opening.path) && this.transcript.heard > this.transcript.to) this.takeTail(page, true);
-      });
+      if (!joined) void this.closeGap(page);
       else if (owed) void this.catchUp(owed);
     });
     return true;
@@ -3212,7 +3208,9 @@ export class OmpSessionController {
    * Read the tail again after an in-place tree move. Which rows the move left
    * behind follows from the file's newest line, so the page brings that line;
    * what the abandoned turns said of the model, plan and context is forgotten
-   * and taken from the tail as well.
+   * and taken from the tail as well. False when the rows held are not the
+   * newest: the read failed or, with `keepsPlace`, the reader is among rows
+   * too far up for the new ones to join.
    */
   async reloadBranch(keepsPlace = false): Promise<boolean> {
     const sessionPath = this.activeSession;
@@ -3243,18 +3241,15 @@ export class OmpSessionController {
       // the new tail says what holds now.
       this.store.getState().setPlanMode(null);
       clearTimelineMarkers();
-      if (!this.takeTail(page)) {
-        // A reader further up keeps the rows he is among, and what follows them is read.
-        if (keepsPlace && !this.atBottom) void this.catchUp("gap");
-        else this.takeTail(page, true);
-      }
+      // Where the reader is now: he can have started to scroll while the page was on its way.
+      const isNewest = this.takeTail(page) || (!keepsPlace || this.atBottom) && this.takeTail(page, true);
       this.store.getState().setError(null);
       this.store.getState().setStaleHistory(null);
-      if (resyncVersion === this.resyncVersion) this.resyncPending = false;
+      if (isNewest && resyncVersion === this.resyncVersion) this.resyncPending = false;
       this.recordSuccess();
       this.persistCurrentTail(sessionPath);
       void this.seedQueuedMessages(gen, sessionPath, false);
-      return true;
+      return isNewest;
     } catch (error) {
       if (this.isCurrent(gen, sessionPath))
         this.store.getState().setError(this.errorMessage(error, "Could not refresh conversation"));
@@ -3273,7 +3268,21 @@ export class OmpSessionController {
     await this.catchUpWithResult(reason);
   }
 
-  private async catchUpWithResult(reason: string): Promise<boolean> {
+  /**
+   * The newest page starts past the rows held. What lies between is read when
+   * that takes one page. Otherwise a reader at the end gets the newest page at
+   * once, and one who scrolls among the rows above keeps them.
+   */
+  private async closeGap(newest: OmpHistoryPage): Promise<void> {
+    const { generation, activeSession } = this;
+    const isClosed = await this.catchUpWithResult("gap", 1);
+    if (isClosed || !activeSession || !this.isCurrent(generation, activeSession) || this.catchUpInFlight || this.transcript.heard <= this.transcript.to) return;
+    if (!this.atBottom) return this.store.getState().apply({ type: "behind" });
+    this.takeTail(newest, true);
+    this.persistCurrentTail(activeSession);
+  }
+
+  private async catchUpWithResult(reason: string, maxPages = CATCH_UP_PAGES): Promise<boolean> {
     const sessionPath = this.activeSession;
     if (!sessionPath) return false;
     const owes = reason === "resync" ? "resync" : reason === "poll" || reason === "gap" ? "poll" : null;
@@ -3332,9 +3341,10 @@ export class OmpSessionController {
     this.catchUpInFlight = true;
     const began = performance.now();
     const note: Fields = { why: reason, result: "superseded" };
-    const reread = () => {
-      note.result = "reloaded";
-      return this.reloadBranch();
+    const reread = async (keepsPlace = false) => {
+      const isNewest = await this.reloadBranch(keepsPlace);
+      if (isNewest || !keepsPlace) note.result = "reloaded";
+      return isNewest;
     };
     try {
       const { to: offset, lines } = this.transcript;
@@ -3358,7 +3368,7 @@ export class OmpSessionController {
       const entries = [...(page.entries ?? [])];
       let reached = normalizeOffset(page.endOffset) ?? offset;
       let more = page.more === true;
-      for (let pages = 1; newest && pages < CATCH_UP_PAGES && (more || this.transcript.heard > reached); pages++) {
+      for (let pages = 1; newest && pages < maxPages && (more || this.transcript.heard > reached); pages++) {
         note.pages = pages + 1;
         page = await this.fetchHistory(sessionPath, { after: reached, id: entries.at(-1)?.id ?? newest.id, feedback: true });
         if (!this.isCurrent(gen, sessionPath)) return false;
@@ -3371,7 +3381,12 @@ export class OmpSessionController {
       }
       // Too far to read it all. A reader at the end wants the end; one who is
       // elsewhere keeps his rows, and reads on from them when he gets there.
-      if (more && this.atBottom) return await reread();
+      if (more && this.atBottom) {
+        // `closeGap` holds the newest page already.
+        if (maxPages < CATCH_UP_PAGES) return false;
+        if (await reread(true)) return true;
+        if (!this.isCurrent(gen, sessionPath)) return false;
+      }
       const authority = parseSessionAuthority(page.sessionState);
       const current = this.store.getState().sessionAuthorities[sessionPath];
       const feedback = page.extensionFeedback;
@@ -3638,7 +3653,13 @@ export class OmpSessionController {
     // The conversation went on from an earlier point (TUI `/tree`, phone "Go
     // here"). The rows it left are gone already; what they said of the model,
     // plan and context has to be read again.
-    if (joined && leaf !== null && held.abandoned.has(leaf)) void this.reloadBranch(true);
+    if (joined && leaf !== null && held.abandoned.has(leaf)) {
+      const { generation, activeSession } = this;
+      void this.reloadBranch(true).then((isNewest) => {
+        // What follows the reader's rows is read from their end.
+        if (!isNewest && activeSession && this.isCurrent(generation, activeSession)) void this.catchUp("gap");
+      });
+    }
     return joined;
   }
 
@@ -4850,7 +4871,7 @@ export class OmpSessionController {
     if (this.takeTail(frame.history)) {
       this.persistCurrentTail(path);
       this.store.getState().setStaleHistory(null);
-    } else if (!this.transcript.behind) void this.catchUp("gap");
+    } else if (!this.transcript.behind) void this.closeGap(frame.history);
     this.store.getState().setOpening(false);
     this.recordSuccess();
   }
