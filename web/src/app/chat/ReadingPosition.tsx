@@ -56,6 +56,11 @@ export function ReadingPosition({ children, target, sessionPath, controller, dra
     const timer = window.setTimeout(giveUp, RESTORE_TIMEOUT_MS);
     return () => window.clearTimeout(timer);
   }, [restoring, giveUp]);
+  const { hasEarlier } = reveal;
+  const earlier = useRef(hasEarlier);
+  useLayoutEffect(() => {
+    earlier.current = hasEarlier;
+  }, [hasEarlier]);
   const canSave = useRef(false);
   useLayoutEffect(() => {
     target.current = viewport;
@@ -84,10 +89,11 @@ export function ReadingPosition({ children, target, sessionPath, controller, dra
   // Asked for once, and the viewport does the rest: rows kept from the last visit show the place at once, a page still being
   // read brings it later. Asking again after that read had answered took back readers who had scrolled on meanwhile. Until
   // the chat shows, the place stands whatever is still loading in it; from then on it is the reader's.
-  const there = useRef(false);
-  useLayoutEffect(() => saved && !reveal.revealed ? resume(saved, () => {
-    there.current = true;
-    setRestoring(false);
+  const found = useRef(false);
+  const looked = useRef(false);
+  useLayoutEffect(() => saved && !reveal.revealed ? resume(saved, (there) => {
+    found.current = true;
+    if (there || (looked.current && !earlier.current)) setRestoring(false);
   }) : undefined, [resume, reveal.revealed, saved]);
 
   useLayoutEffect(() => {
@@ -109,8 +115,11 @@ export function ReadingPosition({ children, target, sessionPath, controller, dra
     };
     setActive(true);
     void read().catch(() => { }).then(() => {
-      // On a removed branch or a failed history read, keep the available tail.
-      if (alive && !there.current) giveUp();
+      // On a removed branch or a failed history read, keep the available tail. A row at the very top of what is loaded comes
+      // down to where it was with the next older page (LoadEarlier): shown before that, it was up to half a screen too high.
+      if (!alive) return;
+      looked.current = true;
+      if (!(found.current && earlier.current)) giveUp();
       done();
     });
     return done;

@@ -845,9 +845,10 @@ What a page does to the position is nobody's business but `settle`'s.
 - **`hold(target, offset)`** rests an element at an offset until the reader
   scrolls. `SendAnchor` uses it with `room` (blank space below a message whose
   reply is still short) and `thenFollow` (follow once the reply has outgrown it).
-- **`resume(place, onThere)`** is a standing request to return to a saved place.
+- **`resume(place, onFound)`** is a standing request to return to a saved place.
   It is fulfilled when the row is on the page and there is enough above it, and
-  dropped as soon as the reader moves.
+  dropped as soon as the reader moves. A row found at the very top of the page waits
+  behind the opening curtain for the older one that brings it down to where it was.
 - **`content-visibility`.** A row that was never drawn has a guessed height, and
   asking where something inside it is lays it out. The anchor is therefore always
   a drawn row, and a row the view is about to jump to is drawn before the jump.

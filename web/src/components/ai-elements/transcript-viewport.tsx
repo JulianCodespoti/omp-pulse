@@ -106,9 +106,10 @@ export interface TranscriptViewport {
   readingPlace(): ReadingPlace | null;
   /**
    * Take the reader back to a saved place: now, or as soon as its row is on the page. It stands until they move or ask for
-   * something else. `onThere` is called when the view is at the place. Returns the way to call it off.
+   * something else. `onFound` is told whether the view is at the place, or has too little above it for now. Returns the way to
+   * call it off.
    */
-  resume(place: ReadingPlace, onThere: () => void): () => void;
+  resume(place: ReadingPlace, onFound: (there: boolean) => void): () => void;
   /** React state: following the newest message. */
   following: boolean;
   /** React state: within NEAR_BOTTOM_PX (70) of the end. For UI only (Down button, unread reset). */
@@ -172,7 +173,7 @@ interface Asked extends HoldOptions {
 /** The way back to a saved place. */
 interface Return {
   readonly place: ReadingPlace;
-  readonly onThere: () => void;
+  readonly onFound: (there: boolean) => void;
   there: boolean;
 }
 
@@ -405,8 +406,8 @@ class ViewportEngine {
     return { ...address, offset, height: block.getBoundingClientRect().height, view: this.height };
   };
 
-  readonly resume = (place: ReadingPlace, onThere: () => void): (() => void) => {
-    const back = { place, onThere, there: false };
+  readonly resume = (place: ReadingPlace, onFound: (there: boolean) => void): (() => void) => {
+    const back = { place, onFound, there: false };
     this.back = back;
     this.goBack();
     return () => {
@@ -434,9 +435,8 @@ class ViewportEngine {
     this.arm();
     // Near the top of what is loaded there may be too little above it to bring it down to where it was. An older page is on
     // its way, and this is called again once that is there.
-    if (top - content.getBoundingClientRect().top < offset - 1) return;
-    back.there = true;
-    back.onThere();
+    back.there = top - content.getBoundingClientRect().top >= offset - 1;
+    back.onFound(back.there);
   }
 
   readonly release = (): void => {
