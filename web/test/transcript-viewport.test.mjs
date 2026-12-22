@@ -652,6 +652,12 @@ test('the recording tells a correction nobody saw from text that was painted out
   late = 200;
   await f.layout.frame();
   assert.deepEqual(seen(), ['scroll.fix 40', 'scroll.seen 200'], 'the reader saw the second one, for a frame');
+  await f.layout.frame();
+  seen();
+  f.grow('e1.0', 60);
+  await f.layout.hitTest();
+  await f.layout.scrollTo(f.layout.top + 120);
+  assert.deepEqual(seen(), ['scroll.fix 60'], 'what was only laid out was not seen, and the finger moved the text since');
 });
 
 test('an idle chat runs nothing, and an unmounted one leaves nothing behind', async t => {

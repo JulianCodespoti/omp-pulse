@@ -82,6 +82,7 @@ export function layOut(w, { view = 600, pixels = 1 } = {}) {
     observe(target) { this.targets.add(target) }
     unobserve(target) { this.targets.delete(target) }
     disconnect() { this.targets.clear() }
+    takeRecords() { return [] }
     look() {
       const entries = [...this.targets].map(target => ({ target, boundingClientRect: rect(target), rootBounds: rect(this.root ?? scroller()) }));
       this.targets.clear();
@@ -110,6 +111,8 @@ export function layOut(w, { view = 600, pixels = 1 } = {}) {
       });
     },
     async frames(ms) { for (let passed = 0; passed < ms; passed += 1000 / 60) await layout.frame() },
+    /** Between two frames the browser lays the page out to find what a finger has touched. Nothing is drawn. */
+    async hitTest() { await w.fixture.act(async () => { for (const observer of observers) observer.deliver() }) },
     /** The reader's finger, wheel or key moved the page: the browser reports it in the next frame. */
     async scrollTo(value) { scroller().scrollTop = value; await layout.frame() },
     async resize(size) { ({ view = view, width = width } = size); await layout.frame() },

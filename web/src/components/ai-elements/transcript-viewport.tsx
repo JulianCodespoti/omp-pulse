@@ -316,6 +316,9 @@ class ViewportEngine {
   private headingNews = false;
   private readonly headingListeners = new Set<(heading: ReaderHeading) => void>();
 
+  /** Asks for what is known of the last frame, and stops looking (`witness`). */
+  private seen: (() => void) | null = null;
+
   // React.
   private settling = false;
   private snapshot: Snapshot = { following: true, nearBottom: true };
@@ -561,6 +564,9 @@ class ViewportEngine {
     // Not on screen, or stretched past an end by iOS, which brings the page back by itself. A write would cut that short.
     if (height === 0 || scrolled < -1 || scrolled > most + 1) return;
     this.settling = true;
+    // The browser also lays the page out between frames, to find what a finger has touched, and nobody sees that. The next frame
+    // then said how far it had moved the text itself: 15,000 px once, on the way to a search hit.
+    this.unwatch();
     const now = performance.now();
     const width = el.clientWidth;
     const box = el.getBoundingClientRect();
@@ -678,12 +684,20 @@ class ViewportEngine {
    */
   private witness(el: HTMLElement, { node, offset }: Anchor, scale: number): void {
     const { finger } = this;
-    const observer = new IntersectionObserver(([{ boundingClientRect: is, rootBounds }]) => {
+    const report = ([seen]: IntersectionObserverEntry[]): void => {
       observer.disconnect();
-      const px = rootBounds ? (is.top - rootBounds.top) / scale - offset : 0;
+      if (!seen?.rootBounds) return;
+      const px = (seen.boundingClientRect.top - seen.rootBounds.top) / scale - offset;
       if (Math.abs(px) >= 2) track("scroll.seen", { px: Math.round(px), finger });
-    }, { root: el });
+    };
+    const observer = new IntersectionObserver(report, { root: el });
     observer.observe(node);
+    this.seen = () => report(observer.takeRecords());
+  }
+
+  private unwatch(): void {
+    this.seen?.();
+    this.seen = null;
   }
 
   /** `by` pixels of scrolling, all of it the reader's: a drag, a fling, the wheel, a key, find-in-page. */
@@ -991,6 +1005,7 @@ class ViewportEngine {
     this.mutations = null;
     if (this.frame !== null) cancelAnimationFrame(this.frame);
     this.frame = null;
+    this.unwatch();
     this.halt();
     this.anchor = null;
     this.back = null;
