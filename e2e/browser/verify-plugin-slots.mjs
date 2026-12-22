@@ -47,6 +47,7 @@ import { loadPuppeteer, chromium, startWebApp } from "../lib/env.mjs";
 const puppeteer = await loadPuppeteer();
 import { openPairedPage } from "../lib/browser-pairing.mjs";
 import { showSessionsList } from "../lib/chat-nav.mjs";
+import { currentFormat } from "../lib/session-file.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
 const TOKEN = process.env.OMP_PULSE_TEST_TOKEN;
@@ -124,15 +125,10 @@ const FILE = `${DIR}/2026-08-20T12-30-00-000Z_${SESSION_ID}.jsonl`;
       details: { marker: "quokka-42" },
     },
   ];
-  // Chain ids the way the other fixtures do (the branch tree reads them).
-  let prev = null;
-  const chained = entries.map((entry, i) => {
-    const id = `probe-e${i}`;
-    const out = prev ? { ...entry, id, parentId: prev } : { ...entry, id };
-    prev = id;
-    return out;
-  });
-  writeFileSync(FILE, chained.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  // The suite taps while the agent starts: a file omp rewrites then takes the
+  // rows under the tap away.
+  const lines = currentFormat(entries.map((entry, i) => ({ ...entry, id: entry.id ?? `probe-e${i}` })));
+  writeFileSync(FILE, lines.map((e) => JSON.stringify(e)).join("\n") + "\n");
   const when = new Date(Date.now() - 2 * 60 * 1000);
   utimesSync(FILE, when, when);
   utimesSync(DIR, when, when);
