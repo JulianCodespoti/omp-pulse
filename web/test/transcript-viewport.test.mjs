@@ -15,6 +15,7 @@ const code = await bundleDomFixture(`
  import {createElement as h,act,useState} from ${reactPath};
  import {createRoot} from ${domPath};
  import {TranscriptViewportRoot,TranscriptViewportContent,useTranscriptViewport} from ${JSON.stringify(resolve(root, 'web/src/components/ai-elements/transcript-viewport.tsx'))};
+ import {takeRows} from ${JSON.stringify(resolve(root, 'web/src/platform/telemetry.ts'))};
  let viewport,change;
  function Probe(){viewport=useTranscriptViewport();return null}
  // A row is its id and the heights of its paragraphs. The live reply has no id yet.
@@ -29,14 +30,15 @@ const code = await bundleDomFixture(`
    state.hint?h(Hint,{key:'hint'}):null,
    state.rows.map(row=>[state.date===row.id?h('div',{key:'date','data-h':40}):null,h('div',{key:row.key??row.id},h(Row,{row}))]),
    state.working?h('div',{key:'working','data-h':30}):null,h(Probe)))}
- window.fixture={act,viewport:()=>viewport,change:f=>act(async()=>change(f)),mount:first=>{const r=createRoot(document.getElementById('root'));r.render(h(Chat,{first}));return r}};
+ window.fixture={act,takeRows,viewport:()=>viewport,change:f=>act(async()=>change(f)),mount:first=>{const r=createRoot(document.getElementById('root'));r.render(h(Chat,{first}));return r}};
 `);
 
 const rows = (from, to, parts = [100, 100]) => Array.from({ length: to - from }, (_, i) => ({ id: `e${from + i}`, parts: [...parts] }));
 
 /** Ten messages of two paragraphs each, 2000 px of chat on a 600 px screen, opened at the end. */
-async function open(t, { rows: held = rows(0, 10), view, pixels, ...state } = {}) {
-  const dom = createDomFixture(code), w = dom.window;
+async function open(t, { rows: held = rows(0, 10), view, pixels, recording = false, ...state } = {}) {
+  // Whether Pulse records how it behaves is read as the module loads.
+  const dom = createDomFixture(recording ? `localStorage.setItem('omp-telemetry','1');${code}` : code), w = dom.window;
   const listeners = [];
   const add = w.EventTarget.prototype.addEventListener;
   w.EventTarget.prototype.addEventListener = function(type, listener, options) {
@@ -631,6 +633,25 @@ test('a reader who has scrolled on is not taken back to their place', async t =>
   again.grow('e4.0', 50);
   await again.layout.frames(60);
   assert.equal(again.at('e3.1'), before);
+});
+
+test('the recording tells a correction nobody saw from text that was painted out of place', async t => {
+  const f = await open(t, { recording: true });
+  const seen = () => [...f.w.fixture.takeRows().rows].filter(row => row.k === 'scroll.fix' || row.k === 'scroll.seen').map(row => `${row.k} ${row.px}`);
+  // What the browser draws after the last chance to put the text right.
+  let late = 0;
+  new f.w.ResizeObserver(() => { f.grow('e2.0', late); late = 0 }).observe(f.content);
+  await f.layout.scrollTo(1000);
+  await f.layout.frame();
+  seen();
+  f.grow('e1.0', 300);
+  await f.layout.frame();
+  assert.deepEqual(seen(), ['scroll.fix 300'], 'put right before the paint');
+  await f.layout.frame();
+  f.grow('e1.0', 40);
+  late = 200;
+  await f.layout.frame();
+  assert.deepEqual(seen(), ['scroll.fix 40', 'scroll.seen 200'], 'the reader saw the second one, for a frame');
 });
 
 test('an idle chat runs nothing, and an unmounted one leaves nothing behind', async t => {

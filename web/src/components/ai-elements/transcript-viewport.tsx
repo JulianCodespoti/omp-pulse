@@ -9,7 +9,7 @@ import { createContext, useContext, useMemo, useState, useSyncExternalStore } fr
 import type { ComponentProps, MouseEvent, RefObject } from "react";
 
 import { prefersReducedMotion } from "@/platform/appearance";
-import { tally, track } from "@/platform/telemetry";
+import { tally, telemetryOn, track } from "@/platform/telemetry";
 
 import {
   addressOf, blockAt, blockAtAddress, draw, findAgain, layoutScale, offsetOf, ROW, scrollsItself, takeBearings, type Address, type Bearings,
@@ -668,7 +668,23 @@ class ViewportEngine {
     }
     this.tell();
     this.settling = false;
+    if (this.anchor && telemetryOn()) this.witness(el, this.anchor, scale);
   };
+
+  /**
+   * For the recording: is the text painted where `settle` left it? The browser's own layout-shift report cannot say. It counts
+   * what was put right before the paint as well, and older pages that landed without moving anything read like 14 jumps in a
+   * third of a second. This asks where the text is once nothing more can change in this frame, and lays nothing out for it.
+   */
+  private witness(el: HTMLElement, { node, offset }: Anchor, scale: number): void {
+    const { finger } = this;
+    const observer = new IntersectionObserver(([{ boundingClientRect: is, rootBounds }]) => {
+      observer.disconnect();
+      const px = rootBounds ? (is.top - rootBounds.top) / scale - offset : 0;
+      if (Math.abs(px) >= 2) track("scroll.seen", { px: Math.round(px), finger });
+    }, { root: el });
+    observer.observe(node);
+  }
 
   /** `by` pixels of scrolling, all of it the reader's: a drag, a fling, the wheel, a key, find-in-page. */
   private readerMoved(by: number): void {

@@ -14,6 +14,7 @@ export function layOut(w, { view = 600, pixels = 1 } = {}) {
   let now = 1000, top = 0, width = 390, scale = 1, moved = false;
   let frames = [], ids = 0;
   const observers = new Set();
+  const sights = new Set();
   const others = new WeakMap();
 
   const scroller = () => doc.querySelector('.chat-scroll');
@@ -75,6 +76,19 @@ export function layOut(w, { view = 600, pixels = 1 } = {}) {
     }
   };
 
+  /** Its first look, which comes at the end of the frame it was asked in. Tests of paging bring their own. */
+  w.IntersectionObserver = class {
+    constructor(callback, { root } = {}) { this.callback = callback; this.root = root; this.targets = new Set(); sights.add(this) }
+    observe(target) { this.targets.add(target) }
+    unobserve(target) { this.targets.delete(target) }
+    disconnect() { this.targets.clear() }
+    look() {
+      const entries = [...this.targets].map(target => ({ target, boundingClientRect: rect(target), rootBounds: rect(this.root ?? scroller()) }));
+      this.targets.clear();
+      if (entries.length) this.callback(entries, this);
+    }
+  };
+
   const layout = {
     /**
      * One frame: scroll events, animation frames, what React draws because of them, layout, resize observers. What the reader sees
@@ -91,6 +105,8 @@ export function layOut(w, { view = 600, pixels = 1 } = {}) {
       await w.fixture.act(async () => {
         if (top !== clamp(top)) { top = clamp(top); moved = true }
         for (const observer of observers) observer.deliver();
+        for (const sight of sights) sight.look();
+        sights.clear();
       });
     },
     async frames(ms) { for (let passed = 0; passed < ms; passed += 1000 / 60) await layout.frame() },
