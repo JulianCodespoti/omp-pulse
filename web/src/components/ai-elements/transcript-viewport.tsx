@@ -118,7 +118,7 @@ export interface TranscriptViewport {
   nearBottom: boolean;
   /** Always-current reads for effects and event handlers. */
   isFollowing(): boolean;
-  /** In the middle of the chat, or on the way back to a place there that is not on the page yet. */
+  /** In the middle of the chat, on the way back to a place there that is not on the page yet, or with a finger on what is shown. */
   isReading(): boolean;
   distanceFromBottom(): number;
   /** The reader's heading (see ReaderHeading). An always-current read; never React state, so a flip re-renders nothing. */
@@ -373,7 +373,7 @@ class ViewportEngine {
 
   readonly isFollowing = (): boolean => this.following;
 
-  readonly isReading = (): boolean => !this.following || (this.back !== null && !this.back.there);
+  readonly isReading = (): boolean => !this.following || this.finger || (this.back !== null && !this.back.there);
 
   /**
    * To the end of the content, not of the scroll area: blank room under a sent
@@ -475,11 +475,6 @@ class ViewportEngine {
   };
 
   /**
-   * Any tapped fold stops following and stays under the thumb, so opening one
-   * near the end never flings it upward. If what opens would be behind the
-   * composer, `settle` glides just enough of it into view.
-   */
-  /**
    * A tap is for what the finger came down on, as it is everywhere else on a phone. The browser clicks what is there when it
    * lifts: a step that opened by itself meanwhile had put another one under the finger, as it could Allow in place of Deny.
    */
@@ -501,6 +496,11 @@ class ViewportEngine {
     this.pressed = event.touches.length === 1 ? event.target : null;
   };
 
+  /**
+   * Any tapped fold stops following and stays under the thumb, so opening one
+   * near the end never flings it upward. If what opens would be behind the
+   * composer, `settle` glides just enough of it into view.
+   */
   readonly holdToggledRow = (event: MouseEvent<HTMLElement>): void => {
     if (!(event.target instanceof Element)) return;
     const trigger = event.target.closest(DISCLOSURE);

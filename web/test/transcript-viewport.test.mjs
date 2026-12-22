@@ -346,6 +346,16 @@ test('nothing moves under a finger: not the end, not the keyboard, not a jump', 
   await still('something jumps');
 });
 
+test('a finger on a chat that follows counts as reading: no step is folded away under it', async t => {
+  const f = await open(t, { streaming: true });
+  assert.equal(f.viewport().isReading(), false);
+  await f.touch('touchstart', 300);
+  assert.equal(f.viewport().isReading(), true);
+  assert.equal(f.viewport().isFollowing(), true);
+  await f.touch('touchend');
+  assert.equal(f.viewport().isReading(), false);
+});
+
 test('a finger that lifts without having scrolled is caught up with', async t => {
   const f = await open(t, { streaming: true });
   await f.touch('touchstart', 300);
