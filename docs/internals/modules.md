@@ -17,7 +17,7 @@ Last verified: 2026-12-23
 | `authority/owner.rs` | 331 | Session ownership sidecar. |
 | `authority/receipt_proof.rs` | 494 | Settle `uncertain` command receipts from the session transcript. |
 | `authority/session_state.rs` | 1673 | Canonical session owner, turn, approval and activity state with revisioned projections. |
-| `bin/omp-pulse/main.rs` | 1560 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
+| `bin/omp-pulse/main.rs` | 1563 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
 | `bin/omp-pulse/native_publish.rs` | 450 | Private, synchronous publication protocol for the Android archive importer. |
 | `bin/omp-pulse/plugin.rs` | 310 | `omp-pulse plugin <verb>`: manage plugin folders from the terminal. |
 | `bin/omp-pulse/setup.rs` | 596 | `omp-pulse setup`, `pair` and `service`: the commands that get Pulse running on this computer and a phone connected to it. |
@@ -47,9 +47,9 @@ Last verified: 2026-12-23
 | `omp/child/extension.rs` | 413 | The helper extension every phone-driven omp child loads with `-e`. |
 | `omp/child/follow.rs` | 420 | Keeping each child registered under the file omp really writes, and each call on the file it is meant for. |
 | `omp/child/fresh.rs` | 44 | Chats made here that have no file yet. |
-| `omp/child/gate.rs` | 1023 | Per-child admission state: the prompt lifecycle, the phase gate that linearises RPCs against retirement, and the RAII leases and waiters around it. |
+| `omp/child/gate.rs` | 1025 | Per-child admission state: the prompt lifecycle, the phase gate that linearises RPCs against retirement, and the RAII leases and waiters around it. |
 | `omp/child/gate/properties.rs` | 540 | The gate against a model of omp, over random histories. |
-| `omp/child/monitor.rs` | 2423 | Read child stdout and bounded stderr diagnostics, relay RPC events and keep phone dialogs in sync with their omp requests. |
+| `omp/child/monitor.rs` | 2490 | Read child stdout and bounded stderr diagnostics, relay RPC events and keep phone dialogs in sync with their omp requests. |
 | `omp/child/plan_transition.rs` | 287 | Private extension handshake around native fresh-plan session creation. |
 | `omp/child/reap.rs` | 882 | Maintenance: the ticker that reaps idle, unwatched or oversized children and recycles them under memory pressure, and the policy that decides which. |
 | `omp/child/registered.rs` | 181 | Durable physical ownership for registered child admission, separate from routing. |
@@ -110,7 +110,7 @@ Last verified: 2026-12-23
 | `server/http/prompt.rs` | 707 | The send path: opening and pre-warming sessions, then admitting a prompt and dispatching it to the writer that owns the session. |
 | `server/http/providers.rs` | 864 | Model-provider management for paired devices: list providers and sign in through `omp login`. |
 | `server/http/queue_recovery.rs` | 402 | Durable withdrawn drafts, replayed until the phone explicitly acknowledges them. |
-| `server/http/receipts.rs` | 750 | Command receipts: the receipt endpoints, prompt admission responses and the watcher that settles a prompt's receipt from its child's events. |
+| `server/http/receipts.rs` | 751 | Command receipts: the receipt endpoints, prompt admission responses and the watcher that settles a prompt's receipt from its child's events. |
 | `server/http/rpc.rs` | 1607 | Phone-callable omp RPCs: command/ownership gates, live settings and run controls, and file/managed-child branch and fork. |
 | `server/http/saved_image.rs` | 215 | `GET`/`POST /api/saved-image`: durable copies of remote images a conversation embeds. |
 | `server/http/search.rs` | 719 | `/api/search`: bounded, byte-addressable full-text search over session files. |
@@ -166,7 +166,7 @@ Last verified: 2026-12-23
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1477 | Shared types for the omp-pulse daemon. |
 
-Totals: 157 module files, 93095 lines (test-only files excluded).
+Totals: 157 module files, 93168 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive
