@@ -203,7 +203,11 @@ export function judge(frames) {
     }
     if (!p.shown) continue;
 
-    if (c.seen.length) report("seen", c, c.seen[0], `the app recorded text painted ${c.seen.join(" and ")} px out of place`, i);
+    for (const { px, gone } of c.seen) {
+      const was = frames[i - 2];
+      const moved = was?.visit === p.visit ? was.blocks.flatMap(([id, top]) => { const is = byId(p.blocks, id); return is ? [is[1] - top + p.reader] : []; }) : [];
+      if (gone ? moved.length : !moved.some((by) => Math.abs(by - px) <= STILL_PX + 1)) report("seen", c, px, `the app recorded ${gone ? "that everything on the screen had gone" : `text painted ${px} px out of place`}, and it was not`, i);
+    }
 
     // ---- Who wrote -----------------------------------------------------------
     // Less than half a pixel is the browser rounding what it was given.

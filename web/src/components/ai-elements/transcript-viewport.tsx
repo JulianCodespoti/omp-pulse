@@ -323,8 +323,10 @@ class ViewportEngine {
   private headingNews = false;
   private readonly headingListeners = new Set<(heading: ReaderHeading) => void>();
 
-  /** Asks for what is known of the last frame, and stops looking (`witness`). */
-  private seen: (() => void) | null = null;
+  /** For the recording: what was being read when the last frame was painted, and where the reader has scrolled that to since. */
+  private sight: Pick<Anchor, "node" | "offset" | "bearings"> | null = null;
+  /** Asks what is known of the last frame, and stops looking (`witness`). */
+  private unwatch: (() => void) | null = null;
 
   // React.
   private settling = false;
@@ -550,6 +552,10 @@ class ViewportEngine {
 
   private anchorTo(node: Element, offset: number, asked: Asked | null, goal = offset, height = node.getBoundingClientRect().height): void {
     if (this.content) this.anchor = { node, offset, goal, height, asked, bearings: takeBearings(node, this.content) };
+    if (!asked) return;
+    // They are looking at this now. What they were reading may go: a fold pushes away what was under it.
+    this.unwatch?.();
+    this.sight = null;
   }
 
   /** Where an element was in the last frame: as far from the anchor as it is now, though layout or the reader has moved both since. */
@@ -594,9 +600,7 @@ class ViewportEngine {
     // Not on screen, or stretched past an end by iOS, which brings the page back by itself. A write would cut that short.
     if (height === 0 || scrolled < -1 || scrolled > most + 1) return;
     this.settling = true;
-    // The browser also lays the page out between frames, to find what a finger has touched, and nobody sees that. The next frame
-    // then said how far it had moved the text itself: 15,000 px once, on the way to a search hit.
-    this.unwatch();
+    this.unwatch?.();
     const now = performance.now();
     const width = el.clientWidth;
     const box = el.getBoundingClientRect();
@@ -620,6 +624,8 @@ class ViewportEngine {
       from = Math.max(Math.min(from, ends[0]), Math.min(from, ends[1], scrolled));
     }
     const by = scrolled - from;
+    /** The view goes where it was asked to, or the screen itself has changed: the text is meant to move. */
+    let meant = first || turned || taller !== 0;
     // Nobody's finger, wheel or key: whoever was reading saw this as a jump.
     if (Math.abs(by) > 200 && !this.finger && !this.mouseDown && now > this.coastsUntil) {
       track("scroll.jump", { px: Math.round(by), shrank: Math.max(0, this.end - end), following: this.following });
@@ -650,7 +656,10 @@ class ViewportEngine {
       // A long block that is now so short that it would be above the screen, or a picture drawn afresh that has yet to load. Its
       // end is what is left of what they read. It stays where it was if they could see it, and so does the text after it.
       const ended = anchor.offset + anchor.height;
-      if (ended > 0 && anchor.offset + tall <= 0) anchor.goal = anchor.offset = (ended <= height ? ended : height * READING_LINE) - tall;
+      if (ended > 0 && anchor.offset + tall <= 0) {
+        anchor.goal = anchor.offset = (ended <= height ? ended : height * READING_LINE) - tall;
+        meant = true;
+      }
       still = scrolled + at - anchor.offset;
       if (still < 0) {
         // Too near the top for that much. What is missing is not made up for later: a tapped fold went on sinking.
@@ -675,6 +684,8 @@ class ViewportEngine {
       this.left = end - height - still;
     }
 
+    // At rest where the reader had asked for it, it is as still as any other.
+    if (anchor?.asked && Math.abs(anchor.offset - anchor.goal) >= 1) meant = true;
     const target = this.destination(still, end, height);
     const distance = target - still;
     const next = first || turned || !this.glides(distance, now) ? target : this.due ? still + this.step(distance, height) : still;
@@ -712,30 +723,47 @@ class ViewportEngine {
     }
     this.tell();
     this.settling = false;
-    if (this.anchor && telemetryOn()) this.witness(el, this.anchor, scale);
+    if (telemetryOn()) this.witness(el, content, by, meant || this.following, scale);
   };
 
   /**
-   * For the recording: is the text painted where `settle` left it? The browser's own layout-shift report cannot say. It counts
-   * what was put right before the paint as well, and older pages that landed without moving anything read like 14 jumps in a
-   * third of a second. This asks where the text is once nothing more can change in this frame, and lays nothing out for it.
+   * For the recording: is the text that was being read in the last frame painted where the reader has scrolled it to? The
+   * browser's own layout-shift report cannot say. It counts what was put right before the paint as well, and older pages that
+   * landed without moving anything read like 14 jumps in a third of a second. This asks where the text is once nothing more can
+   * change in this frame, and lays nothing out for it. It does not go by where `settle` has put the text: that can be the
+   * mistake, and a reader thrown to the top of a chat left no trace.
    */
-  private witness(el: HTMLElement, { node, offset }: Anchor, scale: number): void {
-    const { finger } = this;
+  private witness(el: HTMLElement, content: HTMLElement, by: number, meant: boolean, scale: number): void {
+    const { anchor, finger, sight } = this;
+    const now = anchor && { node: anchor.node, offset: anchor.offset, bearings: anchor.bearings };
+    this.sight = now;
+    // Behind the opening curtain nobody sees the chat find its place.
+    if (!sight || meant || getComputedStyle(el).opacity === "0") return;
+    const found = sight.node.isConnected ? { node: sight.node, below: 0 } : findAgain(sight.bearings, content);
+    if (!found) {
+      track("scroll.seen", { px: this.height, gone: true, finger });
+      return;
+    }
+    // The browser also lays the page out between frames, to find what a finger has touched. Nobody sees that: unless this is
+    // painted, the next layout is still held against what was.
+    const waiting = { ...sight, offset: sight.offset - by };
+    this.sight = waiting;
     const report = ([seen]: IntersectionObserverEntry[]): void => {
+      if (!seen) return;
       observer.disconnect();
-      if (!seen?.rootBounds) return;
-      const px = (seen.boundingClientRect.top - seen.rootBounds.top) / scale - offset;
+      // Taken off the page since `settle`: the next one looks for what is left of it.
+      if (!seen.rootBounds || seen.boundingClientRect.height === 0) return;
+      this.sight = now;
+      const px = (seen.boundingClientRect.top - seen.rootBounds.top) / scale - waiting.offset - found.below;
       if (Math.abs(px) >= 2) track("scroll.seen", { px: Math.round(px), finger });
     };
     const observer = new IntersectionObserver(report, { root: el });
-    observer.observe(node);
-    this.seen = () => report(observer.takeRecords());
-  }
-
-  private unwatch(): void {
-    this.seen?.();
-    this.seen = null;
+    observer.observe(found.node);
+    this.unwatch = () => {
+      this.unwatch = null;
+      report(observer.takeRecords());
+      observer.disconnect();
+    };
   }
 
   /** `by` pixels of scrolling, all of it the reader's: a drag, a fling, the wheel, a key, find-in-page. */
@@ -1044,7 +1072,8 @@ class ViewportEngine {
     this.mutations = null;
     if (this.frame !== null) cancelAnimationFrame(this.frame);
     this.frame = null;
-    this.unwatch();
+    this.unwatch?.();
+    this.sight = null;
     this.halt();
     this.anchor = null;
     this.back = null;

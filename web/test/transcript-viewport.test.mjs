@@ -701,6 +701,41 @@ test('the recording tells a correction nobody saw from text that was painted out
   assert.deepEqual(seen(), ['scroll.fix 60'], 'what was only laid out was not seen, and the finger moved the text since');
 });
 
+test('the recording says so when it is the view that goes somewhere else, or everything on the screen has gone', async t => {
+  const f = await open(t, { recording: true, rows: rows(0, 40) });
+  const seen = () => [...f.w.fixture.takeRows().rows].filter(row => row.k === 'scroll.seen').map(row => `${row.px}${row.gone ? ' gone' : ''}`);
+  await f.layout.scrollTo(1200);
+  await f.layout.frame();
+  const place = f.viewport().readingPlace();
+  await f.layout.scrollTo(3000);
+  await f.layout.frame();
+  assert.deepEqual(seen(), [], 'the finger did that');
+  // Not something the app does to a chat that is shown. The last time it did, the recording was as clean as before.
+  await f.act(async () => { f.viewport().resume(place, () => {})() });
+  await f.layout.frame();
+  assert.deepEqual(seen(), ['1800']);
+  await f.act(async () => { f.viewport().hold(f.block('e2.0'), 0) });
+  await f.layout.frame();
+  await f.layout.frame();
+  assert.deepEqual(seen(), [], 'they had asked for that');
+  const title = f.w.document.createElement('button');
+  title.setAttribute('aria-expanded', 'false');
+  title.dataset.h = 40;
+  f.block('e2.0').after(title);
+  await f.layout.frame();
+  title.addEventListener('click', () => { title.dataset.h = 2040 });
+  await f.act(async () => title.click());
+  await f.layout.frame();
+  assert.deepEqual(seen(), [], 'nor did a fold that pushed it away, for they had opened that');
+  await f.change({ rows: rows(100, 120) });
+  await f.layout.frame();
+  assert.deepEqual(seen(), ['600 gone']);
+  f.scroller.style.opacity = '0';
+  await f.change({ rows: rows(200, 220) });
+  await f.layout.frame();
+  assert.deepEqual(seen(), [], 'behind the opening curtain nobody sees it');
+});
+
 test('an idle chat runs nothing, and an unmounted one leaves nothing behind', async t => {
   const f = await open(t);
   await f.layout.scrollTo(700);

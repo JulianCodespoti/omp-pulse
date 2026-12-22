@@ -867,8 +867,10 @@ What a page does to the position is nobody's business but `settle`'s.
   steps were in view is saved with the reading place.
 
 With recording on ([telemetry.md](telemetry.md)), a `scroll.seen` row says that the
-text being read was painted somewhere other than where `settle` had left it. There
-should be none. `scroll.fix` counts corrections, which nobody sees, and the browser's
+text being read was painted somewhere other than where the reader had scrolled it to
+since the last frame, or that everything on the screen had gone (`gone`). It does not
+go by where `settle` put the text, because that can be the mistake. There should be
+none. `scroll.fix` counts corrections, which nobody sees, and the browser's
 own layout-shift entries count those as well. To measure it from outside, look in the
 frame, after the app's own observers. A message posted from an animation frame can
 find a page that React has changed since and nobody has seen.

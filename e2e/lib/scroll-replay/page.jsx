@@ -507,7 +507,7 @@ function sample(frameTime) {
     follow: probe.viewport.isFollowing(), near: probe.viewport.nearBottom, shown: probe.revealed === true, visit: state.visit, composer: state.composer,
     finger: fingers > 0, reader: round(since.reader), drift: round(top - known + since.clamped), writes: since.writes, smooth: since.smooth, notes: since.notes,
     // What the app has recorded about the frame before this one: that the text was painted out of place.
-    seen: takeRows().rows.flatMap((row) => (row.k === "scroll.seen" ? [row.px] : [])),
+    seen: takeRows().rows.flatMap(({ k, px, gone }) => (k === "scroll.seen" ? [{ px, gone }] : [])),
     streaming: state.streaming, evicted: state.evictedBottom, rows: state.ready || state.sentId ? state.rows.length : 0, blocks: visible,
   });
   known = top;
