@@ -44,4 +44,6 @@
 #     for the Android steps the Android SDK, JDK 21 (OMP_PULSE_JDK), an
 #     aarch64 musl toolchain for the phone-mode daemon and an AVD (see the
 #     header of e2e/with-emulator.sh).
-exec node "$(dirname "${BASH_SOURCE[0]}")/test/gate.mjs" "$@"
+here="$(dirname "${BASH_SOURCE[0]}")"
+"$here/test/packages.sh" || exit
+exec node "$here/test/gate.mjs" "$@"

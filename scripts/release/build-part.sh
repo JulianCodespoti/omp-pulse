@@ -53,7 +53,7 @@ build_client() {
     # The binary itself: `mise exec` and npx each cost a start-up of their own.
     node="$(mise where node@22.23.2)/bin/node"
   fi
-  [ web/node_modules/.package-lock.json -nt web/package-lock.json ] || (cd web && queued npm ci --no-audit --no-fund)
+  scripts/test/packages.sh
   (cd web && VITE_RELEASE_ID="$ID" "$node" node_modules/vite/bin/vite.js build \
     --base=./ --outDir "../$new" --emptyOutDir --sourcemap hidden)
   mkdir -p "$new.maps"

@@ -52,8 +52,6 @@ const sh = (script) => ["bash", "-c", `set -euo pipefail; ${script}`];
 const cargo = (args, before = "") => sh(`${before} code=75; while [ $code = 75 ]; do code=0; nice -n 10 cargo ${args} || code=$?; [ $code != 75 ] || sleep 1; done; exit $code`);
 
 const STEPS = [
-  // Before anything else: most steps use a package of the web client.
-  { name: "web packages", groups: ["web", "rust", "browser"], first: true, run: sh("[ web/node_modules/.package-lock.json -nt web/package-lock.json ] || npm ci --prefix web --no-audit --no-fund") },
   // build.rs refuses to compile a release without public/app, the web client it
   // embeds. That is generated (ignored by git), so a fresh clone has none: build
   // it once. An existing build is left alone.
@@ -180,11 +178,7 @@ function finish(step, result, note) {
   passed.save();
 }
 
-for (const step of steps.filter(({ first }) => first)) {
-  finish(step, await attempt(step));
-  if (failed.length) process.exit(1);
-}
-const waiting = new Set(steps.filter(({ first }) => !first)), active = new Set(), again = [];
+const waiting = new Set(steps), active = new Set(), again = [];
 await new Promise((resolve) => {
   const next = () => {
     if (!waiting.size && !active.size) return resolve();

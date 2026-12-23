@@ -49,8 +49,7 @@ which is the check on `--changed` itself: a pull request that fails there after
 
 | Step (as `scripts/ci.sh` prints it) | Runs | Tier |
 |---|---|---|
-| web packages | `npm ci` in `web/` if needed, before everything else | every group |
-| web client (public/app) | the embedded client build if `public/app` is missing | default |
+| web client (public/app) | the embedded client build if `public/app` is missing (`npm ci` in `web/` came first, if it was needed) | default |
 | docs match the code | `scripts/docs/check-docs.sh` | default |
 | web typecheck | `npm --prefix web run typecheck` | default |
 | web unit tests | `web/test/run.mjs`: every `web/test/**/*.test.mjs`, as many at a time as there are cores and memory | default |

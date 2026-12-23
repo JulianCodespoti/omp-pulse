@@ -7,4 +7,6 @@
 #   e2e/run.sh e2e/browser/verify-send.mjs    # one suite
 #   e2e/run.sh --shard 2/4 browser            # the second of four equal parts
 #   e2e/run.sh --jobs 1 browser               # one after the other
-exec node "$(dirname "${BASH_SOURCE[0]}")/lib/run.mjs" "$@"
+here="$(dirname "${BASH_SOURCE[0]}")"
+"$here/../scripts/test/packages.sh" || exit
+exec node "$here/lib/run.mjs" "$@"
