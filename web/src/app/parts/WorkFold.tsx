@@ -935,7 +935,7 @@ export const WorkFold = memo(function WorkFold({
       {shownPhotos.map((photo) => (
         <figure
           key={photo.key}
-          className="m-0 h-20 w-24 overflow-hidden rounded-lg bg-surface-1 ring-1 ring-hairline [&_img]:h-20 [&_img]:w-24 [&_img]:object-cover"
+          className="m-0 h-20 w-24 overflow-hidden rounded-lg bg-surface-1 ring-1 ring-hairline [&_button]:my-0 [&_img]:h-20 [&_img]:w-24 [&_img]:object-cover"
           data-testid="run-photo"
           title={photo.caption || undefined}
         >

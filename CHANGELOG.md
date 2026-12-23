@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Plan limits open at once and work while agents are busy. They needed a free agent slot, so with every slot in use they failed, and otherwise took up to 17 seconds. They also show a limit reset you have saved.
 - A chat running in a terminal shows as finished as soon as its reply is written, instead of up to 45 seconds later.
+- The pictures an agent looked at no longer push the reply down as they load.
 - The list of files under a reply no longer moves the text you are reading when it appears.
 - Send stays in its place for a moment after a message goes out. The call button took its place at once, so tapping twice started a voice call.
 - A chat no longer moves by itself while you read. Pictures that load, older messages arriving above, old ones being dropped, folds opening, the keyboard and turning the phone all leave the line you are on where it is.
