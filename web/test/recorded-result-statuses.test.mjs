@@ -25,17 +25,17 @@ const code = await bundleDomFixture(`
  const path='/synthetic/results';
  function startController(entries){
   const store=createOmpStore();store.getState().beginSession(path);tellChat(store).save(entriesToTranscript(entries).messages);
-  const c=new OmpSessionController(store,'synthetic-result-token','http://synthetic.invalid');c.stopOfflineTicker();c.activeSession=path;controllers.push(c);
+  const c=new OmpSessionController(store,'synthetic-result-token','http://synthetic.invalid');c.upkeep.stopOfflineTicker();c.chat.path=path;controllers.push(c);
   return c;
  }
  window.fixture={act,entriesToTranscript,applyToolResults,mergeToolParts,parseToolImages,parseShellOutcome,summarizeRun,
   live(entries,events){const c=startController(entries),store=c.getStore();
-   for(const event of events)c.reduceToolExecution(event);return [...store.getState().messages,...(store.getState().streamingMessage?[store.getState().streamingMessage]:[])];},
+   for(const event of events)c.live.reduceToolExecution(event);return [...store.getState().messages,...(store.getState().streamingMessage?[store.getState().streamingMessage]:[])];},
   workspace(entries){
    const c=startController(entries),host={controller:c,jumpTo(){},onBranched(){}};
    function HostedPlan(){useProvideWorkspaceHost(host);return h(Fragment,null,h(Notices),h(TasksTab,{sessionPath:path,active:false,focused:false}));}
    const r=createRoot(document.getElementById('root'));r.render(h(HostedPlan));
-   return { seed:()=>c.seedQueuedMessages(c.generation,path), frame:(event,sessionState)=>c.handleFrame({type:'event',event,sessionState},c.generation,path), unmount:()=>r.unmount() };
+   return { seed:()=>c.owner.seedQueuedMessages(c.chat.generation,path), frame:(event,sessionState)=>c.frames.handleFrame({type:'event',event,sessionState},c.chat.generation,path), unmount:()=>r.unmount() };
   },
   mount(messages,mode){const r=createRoot(document.getElementById('root'));const part=messages[0].parts.find(p=>p.kind==='tool');
    if(mode==='current'){const store=createOmpStore();store.getState().beginSession('/synthetic/results');tellChat(store).save(messages);

@@ -12,7 +12,7 @@ import {createOmpStore} from ${src('runtime/omp-store.ts')};
 import {OmpSessionController} from ${src('runtime/omp-session-controller.ts')};
 window.fixture = () => {
  const store = createOmpStore(), controller = new OmpSessionController(store, 'synthetic-token');
- controller.hydrateSessionListFromCache = async () => {};
+ controller.listing.hydrateSessionListFromCache = async () => {};
  return {store, controller};
 };
 `);
@@ -38,7 +38,7 @@ async function fixture(t, sessions = [row('/a'), row('/b')], nextCursor = 'older
     tell(frame) { this.onmessage?.({ data: JSON.stringify(frame) }); }
   };
   const { store, controller } = w.fixture();
-  controller.fetchAuthed = (url, init) => new Promise((done, fail) => reads.push({
+  controller.http.fetchAuthed = (url, init) => new Promise((done, fail) => reads.push({
     query: new URL(url, 'http://x').searchParams, etag: init.headers.get('If-None-Match'), fail,
     answer: async (body, etag, status = 200) => { done(new Response(status === 304 ? null : JSON.stringify(body), { status, headers: { ETag: etag } })); for (let i = 0; i < 4; i++) await settle(); },
   }));
@@ -55,7 +55,7 @@ async function fixture(t, sessions = [row('/a'), row('/b')], nextCursor = 'older
   return {
     w, store, controller, sockets, reads, timeouts, show, socket: sockets[0],
     paths: () => store.getState().sessions.map(({ path }) => path).join(),
-    pollIn: () => timeouts.get(controller.sessionsTimer)?.ms,
+    pollIn: () => timeouts.get(controller.feed.sessionsTimer)?.ms,
   };
 }
 
@@ -122,14 +122,14 @@ test('a page whose name the daemon never accepts is polled for, not asked for wi
 
 test('a failed read is tried again soon although the socket is well', async (t) => {
   const f = await fixture(t);
-  f.controller.scheduleSessionsPoll();
+  f.controller.feed.scheduleSessionsPoll();
   assert.ok(f.pollIn() > 40_000);
   f.socket.tell({ type: 'sessions', etag: '"two"' });
   await settle();
   f.reads[1].fail(new Error('Synthetic failure'));
   for (let i = 0; i < 4; i++) await settle();
   assert.equal(f.pollIn(), 9000);
-  const [, poll] = [...f.timeouts].find(([key]) => key === f.controller.sessionsTimer);
+  const [, poll] = [...f.timeouts].find(([key]) => key === f.controller.feed.sessionsTimer);
   poll.fn();
   await settle();
   assert.equal(f.reads.length, 3);
@@ -137,7 +137,7 @@ test('a failed read is tried again soon although the socket is well', async (t) 
 
 test('an old chat on screen is asked for by name once, without losing the pages below', async (t) => {
   const f = await fixture(t);
-  void f.controller.loadMoreSessions();
+  void f.controller.listing.loadMoreSessions();
   await settle();
   await f.reads[1].answer({ sessions: [row('/c')], nextCursor: 'oldest', projects: [] }, '"older"');
   assert.equal(f.paths(), '/a,/b,/c');
@@ -163,7 +163,7 @@ test('a hidden page holds no socket; showing it reads once and names the page ag
   const f = await fixture(t);
   f.show('hidden');
   assert.equal(f.socket.readyState, 3);
-  assert.equal(f.controller.sessionsTimer, null);
+  assert.equal(f.controller.feed.sessionsTimer, null);
   f.show('visible');
   await settle();
   assert.equal(f.sockets.length, 2);

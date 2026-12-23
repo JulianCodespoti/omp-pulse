@@ -1,10 +1,43 @@
 # Web client internals
 
 This page covers behaviour of the React client in `web/` (and the daemon endpoints
-that exist for it): read state and session status, the session listing, usage
-meters, workspace tabs, images, file saves, drafts handed between views, the offline
-history cache and why HTTPS matters. Command delivery and outboxes are in
-[delivery.md](delivery.md). The overview is in [architecture.md](architecture.md).
+that exist for it): which module owns what, read state and session status, the session
+listing, usage meters, workspace tabs, images, file saves, drafts handed between
+views, the offline history cache and why HTTPS matters. Command delivery and outboxes
+are in [delivery.md](delivery.md). The overview is in
+[architecture.md](architecture.md).
+
+## The session controller and its units
+
+`OmpSessionController` (`web/src/runtime/omp-session-controller.ts`) is the one object
+the screens call. It opens and closes a chat and runs the commands a person gives. The
+rest is kept by one unit per module in `web/src/runtime/`, each with its own state. The
+constructor builds them and hands each unit the others it needs.
+
+| Module | What it owns |
+| --- | --- |
+| `open-chat.ts` | which chat is open, and which opening of it; the check every late answer has to pass |
+| `daemon-requests.ts` | HTTP with this pairing's credential, and what a refusal of it means |
+| `server-version.ts` | the computer's release and protocol, and the update banner |
+| `state-ingress.ts` | owner, turn and activity of every chat in the order they happened, and the computer's clock |
+| `owner-state.ts` | model, plan mode, queue, goal, loop and to-do list of the open chat |
+| `durable-sends.ts` | messages sent from here: the outbox, receipts, and text that omp gives back |
+| `live-reply.ts` | the reply being written, and its tools |
+| `history-window.ts` | the stretch of the session file held here: pages, jumps, and what is let go |
+| `history-opening.ts` | the first page of a chat: saved copy, socket or HTTP, whichever is first |
+| `history-recovery.ts` | reading what the socket missed, and moves to another branch |
+| `session-markers.ts` | the lines between messages, such as a change of model |
+| `extension-surfaces.ts` | questions, notices and prepared text from omp's extensions |
+| `chat-socket.ts` | `/ws`: dialling, backoff, noticing a dead socket, the order of frames |
+| `chat-frames.ts`, `chat-events.ts` | what each frame, and each omp event inside one, does |
+| `session-listing.ts` | the list of chats: pages, scope, cache, the drawer's searches |
+| `listing-socket.ts` | `/ws/sessions`, and the poll that stands in for it |
+| `connection-upkeep.ts` | hidden and shown, offline and online, and the one-second ticker |
+
+**INVARIANT: an answer about the open chat changes nothing until `OpenChat.isCurrent`
+has passed for the generation and path it was asked for in.** A chat can be left, or
+left and opened again, while a request is on its way. A unit that awaits checks again
+after the await.
 
 ## Prompt keywords and model mentions
 

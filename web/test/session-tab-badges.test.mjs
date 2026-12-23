@@ -23,18 +23,13 @@ import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runti
 DaemonApi.prototype.getChangesSummary = async () => ({notRepo: true, files: [], totals: {files: 0, additions: 0, deletions: 0}});
 const store = createOmpStore();
 store.getState().beginSession('/synthetic');
-const controller = Object.create(OmpSessionController.prototype);
-Object.assign(controller, {
- store, activeSession: '/synthetic', generation: 1, disposed: false,
- clockShift: 0, windowMessages: 400, flushHandle: null, flushKind: null,
- pendingDeltas: [], responseChain: null, atBottom: true,
- modelEntryAt: 0, thinkingEntryAt: 0, openingHistory: null,
- historyAbort: new AbortController(), reconnectTimer: null, socket: null,
- watchdogTimer: null, livenessProbe: null, catchUpTimer: null,
- recordSuccess() {}, reconcileReceipts: async () => {}, reloadHistory: async () => {},
- syncOffline() {}, syncQueuedCount() {}, startOfflineTicker() {},
- startLivenessProbe() {}, platformOffline: () => false,
-});
+const controller = new OmpSessionController(store, '', 'http://synthetic.invalid');
+controller.upkeep.stopOfflineTicker();
+Object.assign(controller.chat, {path: '/synthetic', generation: 1});
+// Reads are forbidden here: no desktop authority, no socket, no timers.
+controller.http.fetchAuthed = async () => { throw new Error('No reads in this fixture') };
+controller.sends.reconcileReceipts = async () => {};
+controller.upkeep.startOfflineTicker = controller.socket.startLivenessProbe = () => {};
 window.fixture = {act, store, controller, grown: tellChat(store).grown,
  mount() { const r = createRoot(document.getElementById('root')); r.render(h('main', {}, h(SessionPager, {sessionPath: '/synthetic', controller, header: () => null}, h('p', {}, 'chat')))); return r },
 };
@@ -79,7 +74,7 @@ async function fixture(t) {
  const tab = name => w.document.querySelector(`[data-testid="workspace-tabs"] [data-value="${name}"]`);
  return {
   w, store, change,
-  history: entries => change(() => controller.handleFrame(w.fixture.grown(entries), controller.generation, controller.activeSession)),
+  history: entries => change(() => controller.frames.handleFrame(w.fixture.grown(entries), controller.chat.generation, controller.chat.path)),
   // `activity` drives the turn selector; null is a known idle turn.
   turn: (running, turnStartedAt = Date.now() - MINUTE) => change(() => store.setState({activity: running ? {state: 'tool', since: Date.now(), turnStartedAt, tools: 1} : null})),
   roster: agents => change(() => store.setState({liveAgents: agents})),

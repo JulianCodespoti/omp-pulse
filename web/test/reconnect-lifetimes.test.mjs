@@ -10,11 +10,11 @@ import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runti
 window.fixture = () => {
  const requests = [], store = createOmpStore();
  const controller = new OmpSessionController(store, 'synthetic-token');
- controller.fetchAuthed = (url, init) => {
+ controller.http.fetchAuthed = (url, init) => {
   if (!url.startsWith('/api/sessions?')) throw Error('Unexpected request ' + url);
   return new Promise((resolve, reject) => requests.push({url, init, resolve, reject}));
  };
- controller.connectSessionsSocket = () => {};
+ controller.feed.connectSessionsSocket = () => {};
  return {requests, store, controller};
 };
 `);

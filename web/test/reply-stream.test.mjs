@@ -17,29 +17,20 @@ import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcri
 import {getRawAssistantText, getAssistantDisplayBoundaries} from ${JSON.stringify(resolve(root, 'web/src/domain/message-provenance.ts'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
-import {getOfflineQueueNamespace} from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-queue.ts'))};
 const store = createOmpStore();
 store.getState().beginSession('/synthetic');
-const controller = Object.create(OmpSessionController.prototype);
-Object.assign(controller, {
- store, activeSession: '/synthetic', generation: 1, disposed: false,
- queueNamespace: getOfflineQueueNamespace(),
- // This prototype fixture bypasses the controller constructor; keep its real
- // count lifecycle present while forbidding reads without desktop authority.
- clockShift: 0, flushHandle: null, flushKind: null,
- pendingDeltas: [], responseChain: null, atBottom: true,
- modelEntryAt: 0, thinkingEntryAt: 0, openingHistory: null,
- historyAbort: new AbortController(), reconnectTimer: null, socket: null,
- watchdogTimer: null, livenessProbe: null, catchUpTimer: null,
- recordSuccess() {}, reconcileReceipts: async () => {}, reloads: 0,
- reasons: [], catchUp: async function(reason) { this.reloads++; this.reasons.push(reason) },
- syncOffline() {}, syncQueuedCount() {}, startOfflineTicker() {},
- startLivenessProbe() {}, platformOffline: () => false,
- // Exercise openSession's real reset and first-bundle lifecycle without a socket.
- connectSocket(generation, path) {
-  this.handleFrame({type: 'bundle', history: {entries: [], nextBefore: null, endOffset: 0}, running: false}, generation, path);
- },
-});
+const controller = new OmpSessionController(store, '', 'http://synthetic.invalid');
+controller.upkeep.stopOfflineTicker();
+Object.assign(controller.chat, {path: '/synthetic', generation: 1});
+// Reads are forbidden here: no desktop authority, no socket, no timers.
+controller.http.fetchAuthed = async () => { throw new Error('No reads in this fixture') };
+controller.sends.reconcileReceipts = async () => {};
+controller.upkeep.startOfflineTicker = controller.socket.startLivenessProbe = () => {};
+const reasons = [];
+controller.recovery.catchUp = async reason => { reasons.push(reason) };
+// Exercise openSession's real reset and first-bundle lifecycle without a socket.
+controller.socket.connectSocket = (generation, path) =>
+ controller.frames.handleFrame({type: 'bundle', history: {entries: [], nextBefore: null, endOffset: 0}, running: false}, generation, path);
 const writes = [];
 Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { writes.push(text) }}});
 function Transcript() {
@@ -53,7 +44,7 @@ function Live() {
  return shown ? h('section', {'data-live': true}, h(MessageParts, {message: shown, isStreaming: true}),
   h(CopyButton, {text: shown.text, label: 'Copy live reply'})) : null;
 }
-window.fixture = {act, store, grown: tellChat(store).grown, controller, writes, getRawAssistantText, getAssistantDisplayBoundaries,
+window.fixture = {act, store, grown: tellChat(store).grown, controller, reasons, writes, getRawAssistantText, getAssistantDisplayBoundaries,
  mount() { const r = createRoot(document.getElementById('root')); r.render(h('main', {}, h(Transcript), h(Live))); return r },
 };
 `, [{name: 'test-import-meta', options(options) {
@@ -79,7 +70,7 @@ const resultEntry = {type: 'message', id: 'result1', message: {
 
 async function fixture(t) {
  const dom = createDomFixture(code), w = dom.window;
- const {act, store, controller, writes} = w.fixture;
+ const {act, store, controller, reasons, writes} = w.fixture;
  w.HTMLElement.prototype.scrollTo = () => {};
  const frames = new Map(); let next = 0;
  w.requestAnimationFrame = callback => { const id = ++next; frames.set(id, callback); return id };
@@ -95,9 +86,9 @@ async function fixture(t) {
    assert.deepEqual(dom.blocked, [], 'no fixture attempted network access');
   } finally { dom.close() }
  });
- const frame = value => change(() => controller.handleFrame(value, controller.generation, controller.activeSession));
+ const frame = value => change(() => controller.frames.handleFrame(value, controller.chat.generation, controller.chat.path));
  return {
-  w, d: w.document, store, controller, frames, writes, change, frame,
+  w, d: w.document, store, controller, reasons, frames, writes, change, frame,
   event: event => frame({type: 'event', event}), history: entries => frame(w.fixture.grown(entries)),
   live: () => store.getState().streamingMessage,
   count: (value = prose) => w.document.querySelector('main').textContent.split(value).length - 1,
@@ -226,11 +217,11 @@ test('full update replaces queued deltas and reseeds raw comparison before subse
  const f = await fixture(t), oldFence = '```text\nOLD\n```', replacementFence = '```text\nSNAPSHOT\n```';
  await f.event({type: 'message_start', message: multipart('r1', prose, oldFence)});
  await f.frame({type: 'md', id: 'r1', a: 'MUST_NOT_SURVIVE'});
- assert.equal(f.controller.pendingDeltas.length, 1);
+ assert.equal(f.controller.live.pendingDeltas.length, 1);
  await f.event({type: 'message_update', message: multipart('r1', prose, replacementFence)});
- assert.equal(f.controller.pendingDeltas.length, 0);
+ assert.equal(f.controller.live.pendingDeltas.length, 0);
  const raw = prose + replacementFence, k = raw.indexOf('SNAPSHOT');
- assert.equal(f.controller.streamRawText, raw);
+ assert.equal(f.controller.live.streamRawText, raw);
  await f.frame({type: 'md', id: 'r1', k, a: 'RESEEDED\n```'}); await f.flush();
  const expectedDisplay = prose + '\n```text\nRESEEDED\n```';
  assert.equal(f.live().text, expectedDisplay); assert.ok(!f.live().text.includes('MUST_NOT_SURVIVE'));
@@ -243,8 +234,8 @@ test('message_end full snapshot wins over unflushed delta data', async t => {
  await f.event({type: 'message_start', message: wire('r1', 'obsolete')});
  await f.frame({type: 'md', id: 'r1', a: 'MUST_NOT_SURVIVE'});
  await f.event({type: 'message_end', message: multipart('r1', prose, fence)});
- assert.equal(f.frames.size, 0); assert.equal(f.controller.pendingDeltas.length, 0);
- assert.equal(f.controller.streamRawText === null, true);
+ assert.equal(f.frames.size, 0); assert.equal(f.controller.live.pendingDeltas.length, 0);
+ assert.equal(f.controller.live.streamRawText === null, true);
  assert.equal(f.store.getState().messages[0].text, prose + '\n' + fence);
  await f.history([entry(multipart('r1', prose, fence))]);
  await f.event({type: 'message_start', message: multipart('r1', prose, fence)});
@@ -255,9 +246,9 @@ test('same-display full update replaces the raw origin before a following delta'
  const f=await fixture(t), fence='```text\nSAME_DISPLAY\n```';
  await f.event({type:'message_start',message:multipart('r1',prose,fence)});
  const display=prose+'\n'+fence;
- assert.equal(f.live().text,display);assert.equal(f.controller.streamRawText,prose+fence);
+ assert.equal(f.live().text,display);assert.equal(f.controller.live.streamRawText,prose+fence);
  await f.event({type:'message_update',message:wire('r1',display)});
- assert.equal(f.live().text,display);assert.equal(f.controller.streamRawText,display);
+ assert.equal(f.live().text,display);assert.equal(f.controller.live.streamRawText,display);
  await f.frame({type:'md',id:'r1',a:'\ncontinued'});await f.flush();
  assert.equal(await f.copy('[data-live] button[aria-label="Copy live reply"]'),display+'\ncontinued');
  await f.history([entry(wire('r1',display+'\ncontinued'))]);
@@ -276,7 +267,7 @@ test('UTF-16 replacement coordinates fold raw source separately from repaired di
   await f.frame({type: 'md', id: 'r1', ...delta});
  }
  await f.flush(); assert.equal(f.live().text, expectedDisplay);
- assert.equal(f.controller.streamRawText, prefix + '```text\nNEW🚀\n```');
+ assert.equal(f.controller.live.streamRawText, prefix + '```text\nNEW🚀\n```');
  assert.equal(await f.copy('[data-live] button[aria-label="Copy live reply"]'), expectedDisplay);
  await f.history([entry(multipart('r1', prefix, '```text\nNEW🚀\n```'))]);
  assertSaved(f, expectedDisplay);
@@ -290,12 +281,12 @@ for (const reset of ['close-and-reopen', 'switch-directly']) {
   const stale = [...f.frames.values()];
   if (reset === 'close-and-reopen') {
    await f.change(() => f.controller.closeSession());
-   assert.equal(f.controller.streamRawText === null, true);
+   assert.equal(f.controller.live.streamRawText === null, true);
   }
   await f.change(() => f.controller.openSession('/synthetic-next'));
-  assert.equal(f.controller.responseChain === null, true);
-  assert.equal(f.controller.streamRawText === null, true);
-  assert.equal(f.controller.pendingDeltas.length, 0); assert.equal(f.live() === null, true);
+  assert.equal(f.controller.live.responseChain === null, true);
+  assert.equal(f.controller.live.streamRawText === null, true);
+  assert.equal(f.controller.live.pendingDeltas.length, 0); assert.equal(f.live() === null, true);
   const suffix = '```text\nNEW SESSION\n```';
   await f.event({type: 'message_start', message: wire()});
   await f.change(() => { for (const callback of stale) callback(0) });
@@ -311,10 +302,10 @@ test('late md after commit triggers bounded reload without restoring obsolete li
  await f.event({type: 'message_start', message: final});
  await f.event({type: 'message_end', message: final});
  await f.frame({type: 'md', id: 'r1', a: 'LATE'}); await f.flush();
- assert.equal(f.controller.reloads, 1); assert.equal(f.live() === null, true); assert.equal(f.count(), 1);
+ assert.equal(f.reasons.length, 1); assert.equal(f.live() === null, true); assert.equal(f.count(), 1);
  // Nor may each later token of that response skip the reload's cooldown.
- assert.equal(f.controller.reasons.join(), 'resync');
- assert.equal(f.controller.pendingDeltas.length, 0); assert.equal(f.controller.streamRawText === null, true);
+ assert.equal(f.reasons.join(), 'resync');
+ assert.equal(f.controller.live.pendingDeltas.length, 0); assert.equal(f.controller.live.streamRawText === null, true);
  const suffix = '```text\nNEXT\n```';
  await f.event({type: 'message_start', message: wire('r2', 'Next response.')});
  await f.frame({type: 'md', id: 'r2', a: suffix}); await f.flush();
@@ -335,7 +326,7 @@ test('at-cut opener deactivates and append reactivates the existing boundary wit
  await f.frame({type:'md',id:'r1',a:'`'});await f.flush();assert.equal(f.live().text,prose+'``');
  await f.frame({type:'md',id:'r1',a:'`text\nNEW\n```'});await f.flush();
  const expected=prose+'\n```text\nNEW\n```';
- assert.equal(f.live().text,expected);assert.equal(f.controller.streamRawText,prose+'```text\nNEW\n```');
+ assert.equal(f.live().text,expected);assert.equal(f.controller.live.streamRawText,prose+'```text\nNEW\n```');
  assert.equal(await f.copy('[data-live] button[aria-label="Copy live reply"]'),expected);
  await f.history([entry(multipart('r1',prose,'```text\nNEW\n```'))]);assertSaved(f,expected);
  await f.event({type:'message_end',message:multipart('r1',prose,'```text\nNEW\n```')});
@@ -346,10 +337,10 @@ test('identical raw and display full snapshot removes an inactive last-known bou
  const f=await fixture(t);await f.event({type:'message_start',message:multipart('r1',prose,'```text')});
  await f.frame({type:'md',id:'r1',k:prose.length,a:'ordinary'});await f.flush();
  const identical=f.live().text;assert.equal(identical,prose+'ordinary');
- assert.deepEqual(Array.from(f.controller.streamDisplay.anchors),[prose.length]);
+ assert.deepEqual(Array.from(f.controller.live.streamDisplay.anchors),[prose.length]);
  await f.event({type:'message_update',message:wire('r1',identical)});
- assert.equal(f.live().text,identical);assert.equal(f.controller.streamRawText,identical);
- assert.deepEqual(Array.from(f.controller.streamDisplay.anchors),[]);
+ assert.equal(f.live().text,identical);assert.equal(f.controller.live.streamRawText,identical);
+ assert.deepEqual(Array.from(f.controller.live.streamDisplay.anchors),[]);
  await f.frame({type:'md',id:'r1',k:prose.length,a:'```text\nNEW\n```'});await f.flush();
  const expected=prose+'```text\nNEW\n```';
  assert.equal(f.live().text,expected,'md cannot rediscover the discarded producer boundary');
@@ -360,13 +351,13 @@ test('same-raw full snapshots move and remove multiple boundaries before another
  const f=await fixture(t),a='A',b='```oneB',c='~~~two',aggregate=a+b+c;
  const message=content=>wire('r1',aggregate,{content:content.map(value=>({type:'text',text:value}))});
  await f.event({type:'message_start',message:message([a,b,c])});
- assert.deepEqual(Array.from(f.controller.streamDisplay.anchors),[1,8]);
+ assert.deepEqual(Array.from(f.controller.live.streamDisplay.anchors),[1,8]);
  await f.event({type:'message_update',message:message([a+b,c])});
- assert.equal(f.controller.streamRawText,aggregate);assert.deepEqual(Array.from(f.controller.streamDisplay.anchors),[8]);
+ assert.equal(f.controller.live.streamRawText,aggregate);assert.deepEqual(Array.from(f.controller.live.streamDisplay.anchors),[8]);
  await f.frame({type:'md',id:'r1',k:8,a:'~~~changed'});await f.flush();
  assert.equal(f.live().text,a+b+'\n~~~changed');
  await f.event({type:'message_update',message:message([aggregate])});
- assert.deepEqual(Array.from(f.controller.streamDisplay.anchors),[]);
+ assert.deepEqual(Array.from(f.controller.live.streamDisplay.anchors),[]);
  await f.frame({type:'md',id:'r1',k:8,a:'~~~final'});await f.flush();
  assert.equal(await f.copy('[data-live] button[aria-label="Copy live reply"]'),a+b+'~~~final');
 });
@@ -376,7 +367,7 @@ test('raw replacement preserves retained part order and repaired suffix across f
  const message=value=>wire('r1',prose,{content:[{type:'text',text:prose},reason,tool,image,
   {type:'text',text:'Following.'},{type:'unknown'},{type:'text',text:'```text\n'+value+'\n```'}]});
  await f.event({type:'message_start',message:message('OLD')});
- const before=Array.from(f.live().parts),k=f.controller.streamRawText.indexOf('OLD');
+ const before=Array.from(f.live().parts),k=f.controller.live.streamRawText.indexOf('OLD');
  await f.frame({type:'md',id:'r1',k,a:'NEW\n```'});await f.flush();
  const expected=prose+'Following.\n```text\nNEW\n```';
  assert.equal(f.live().text,expected);assert.equal(f.w.fixture.getRawAssistantText(f.live()),prose+'Following.```text\nNEW\n```');
@@ -394,7 +385,7 @@ test('terminal agent_end retains queued output before the next animation frame',
  const f = await fixture(t);
  await f.event({type: 'message_start', message: wire('r1', 'Initial')});
  await f.frame({type: 'md', id: 'r1', a: ' final output', g: 9});
- assert.equal(f.controller.pendingDeltas.length, 1);
+ assert.equal(f.controller.live.pendingDeltas.length, 1);
  await f.event({type: 'agent_end'});
  assert.equal(f.store.getState().messages[0].text, 'Initial final output');
  assert.equal(f.store.getState().messages[0].generated, 9);
@@ -415,7 +406,7 @@ for (const terminal of ['agent_end', 'legacy idle', 'authoritative idle']) {
   await f.frame({type: 'md', id: 'r1', a: '\n```', g: 12});
   const callbacks = [...f.frames.values()];
   if (terminal === 'agent_end') await f.event({type: 'agent_end'});
-  else await f.change(() => f.controller.reconcileSessionState('/synthetic', terminal === 'legacy idle'
+  else await f.change(() => f.controller.state.reconcileSessionState('/synthetic', terminal === 'legacy idle'
    ? {running: false}
    : {sessionState: {
     daemonInstanceId: 'synthetic-daemon', revision: 1, bindingEpoch: 1,
@@ -453,11 +444,11 @@ test('hidden-page terminal completion drains and cancels the queued timer', asyn
  t.after(() => { for (const id of timers.keys()) originalClear(id) });
  await f.event({type: 'message_start', message: wire('r1', 'Hidden')});
  await f.frame({type: 'md', id: 'r1', a: ' final', g: 6});
- assert.equal(timers.size, 1); assert.equal(f.controller.flushKind, 'timer');
+ assert.equal(timers.size, 1); assert.equal(f.controller.live.flushKind, 'timer');
  await f.event({type: 'agent_end', isTerminal: false});
- assert.equal(f.controller.pendingDeltas.length, 1, 'non-terminal events do not commit');
+ assert.equal(f.controller.live.pendingDeltas.length, 1, 'non-terminal events do not commit');
  await f.event({type: 'agent_end', bridgeLost: true});
- assert.equal(f.controller.pendingDeltas.length, 1, 'bridge loss does not commit');
+ assert.equal(f.controller.live.pendingDeltas.length, 1, 'bridge loss does not commit');
  await f.event({type: 'agent_end'});
  assert.equal(f.store.getState().messages[0].text, 'Hidden final');
  assert.equal(f.store.getState().messages[0].generated, 6);
@@ -474,7 +465,7 @@ test('terminal drain preserves the existing persisted-response authority', async
  assert.equal(f.store.getState().messages.length, 1);
  assert.equal(f.store.getState().messages[0].id, 'canonical');
  assert.equal(f.store.getState().messages[0].text, 'Persisted final');
- assert.equal(f.controller.pendingDeltas.length, 0); assert.equal(f.frames.size, 0);
+ assert.equal(f.controller.live.pendingDeltas.length, 0); assert.equal(f.frames.size, 0);
  assert.equal(f.live() === null, true);
 });
 

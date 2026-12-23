@@ -13,8 +13,8 @@ import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runti
 window.fixture = () => {
  const store = createOmpStore(), controller = new OmpSessionController(store, 'synthetic-token');
  let payload = null;
- controller.fetchAuthed = async () => ({status:200, ok:true, headers:new Headers({ETag:'"fixture"'}), json:async()=>payload});
- controller.hydrateSessionListFromCache = async () => {};
+ controller.http.fetchAuthed = async () => ({status:200, ok:true, headers:new Headers({ETag:'"fixture"'}), json:async()=>payload});
+ controller.listing.hydrateSessionListFromCache = async () => {};
  return {store,controller,payload(value){payload=JSON.parse(JSON.stringify(value));}};
 };
 `);
@@ -31,7 +31,7 @@ test('older paged-in rows survive repeated first-page changes', async t => {
  f.payload({sessions:[row('/a'),row('/b')],nextCursor:'c1'});
  await f.controller.loadSessions({query:'synthetic'});
  f.payload({sessions:[row('/c'),row('/d')],nextCursor:null});
- await f.controller.loadMoreSessions();
+ await f.controller.listing.loadMoreSessions();
  assert.equal(paths(f.store),'/a,/b,/c,/d');
 
  f.payload({sessions:[row('/new'),row('/b')],nextCursor:'c1'});

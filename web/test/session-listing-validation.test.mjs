@@ -10,11 +10,11 @@ import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runti
 window.fixture = () => {
  const requests = [], store = createOmpStore();
  const controller = new OmpSessionController(store, 'synthetic-token');
- controller.fetchAuthed = (url, init) => {
+ controller.http.fetchAuthed = (url, init) => {
   if (!url.startsWith('/api/sessions?')) throw Error('Unexpected request ' + url);
   return new Promise((resolve, reject) => requests.push({url, init, resolve, reject}));
  };
- controller.connectSessionsSocket = () => {};
+ controller.feed.connectSessionsSocket = () => {};
  return {requests, store, controller};
 };
 `);
@@ -69,7 +69,7 @@ for(const page of ['first','next'])for(const [name,raw] of malformed){
  test(`malformed ${page} page (${name}) rejects without losing the current listing`,async t=>{
   const f=await fixture(t),before=snapshot(f.store.getState());
   f.store.getState().setError('Existing notice');
-  const operation=()=>page==='first'?f.controller.loadSessions():f.controller.loadMoreSessions();
+  const operation=()=>page==='first'?f.controller.loadSessions():f.controller.listing.loadMoreSessions();
   const outcome=await f.request(operation,raw,{etag:'"invalid"'});
   assert.ok(outcome.error,'malformed HTTP 200 must reject');
   if(name==='explicit failure')assert.equal(outcome.error.message,'Listing unavailable');
@@ -123,11 +123,11 @@ test('concurrent observers share one malformed read and both reject',async t=>{
 
 test('background malformed response reports failure and preserves rows until a later valid poll',async t=>{
  const f=await fixture(t),before=snapshot(f.store.getState());
- const result=await f.request(()=>f.controller.refreshSessions(),'null');
+ const result=await f.request(()=>f.controller.listing.refreshSessions(),'null');
  assert.equal(result.error,undefined,'background owner consumes rejection');
  assert.equal(snapshot(f.store.getState()),before);
  assert.match(f.store.getState().error,/Invalid session listing response/);
- const recovered=await f.request(()=>f.controller.refreshSessions(),JSON.stringify({sessions:rows,nextCursor:'older',projects}));
+ const recovered=await f.request(()=>f.controller.listing.refreshSessions(),JSON.stringify({sessions:rows,nextCursor:'older',projects}));
  assert.equal(recovered.error,undefined);assert.equal(f.store.getState().error === null, true);
 });
 

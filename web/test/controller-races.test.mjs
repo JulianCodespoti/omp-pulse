@@ -888,7 +888,7 @@ try {
     check("nonterminal legacy end preserves running state", chat.state().agentWorking);
     chat.ws.text({ type: "event", event: { type: "message_update", message: { role: "assistant", responseId: "live-current", content: [{ type: "text", text: "Current live response" }] } } });
     await sleep(40);
-    chat.controller.reconcileSessionState("/sessions/another-chat.jsonl", { running: false, now: null });
+    chat.controller.state.reconcileSessionState("/sessions/another-chat.jsonl", { running: false, now: null });
     check("idle listing row cannot commit another chat response", chat.state().streamingMessage?.text === "Current live response");
     chat.controller.dispose();
   }
@@ -969,10 +969,10 @@ try {
     // Pairing again gives the same store a new controller, and here a restarted daemon.
     const store = createOmpStore();
     const first = new OmpSessionController(store, "first-token", "http://daemon.test");
-    for (let i = 0; i < 20; i++) first.reconcileSessionState("/a.jsonl", { sessionState: authority(i + 1, "idle", "before-pairing") });
+    for (let i = 0; i < 20; i++) first.state.reconcileSessionState("/a.jsonl", { sessionState: authority(i + 1, "idle", "before-pairing") });
     first.dispose();
     const second = new OmpSessionController(store, "second-token", "http://daemon.test");
-    second.reconcileSessionState("/a.jsonl", { sessionState: authority(1, "running", "after-pairing") });
+    second.state.reconcileSessionState("/a.jsonl", { sessionState: authority(1, "running", "after-pairing") });
     check("the first state after pairing again is accepted", store.getState().sessionAuthorities["/a.jsonl"]?.daemonInstanceId === "after-pairing");
     second.dispose();
   }

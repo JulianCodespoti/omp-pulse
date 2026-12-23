@@ -13,11 +13,11 @@ window.fixture = () => {
  const requests = [], controllers = [], store = createOmpStore();
  function controller(token, base='http://synthetic.invalid') {
   const c = new OmpSessionController(store, token, base);
-  c.fetchAuthed = (url,init) => {
+  c.http.fetchAuthed = (url,init) => {
    if (!url.startsWith('/api/sessions?')) throw Error('Unexpected request '+url);
    return new Promise((resolve,reject)=>requests.push({controller:c,url,init,resolve,reject}));
   };
-  c.connectSessionsSocket=()=>{};
+  c.feed.connectSessionsSocket=()=>{};
   controllers.push(c);return c;
  }
  return {requests,controllers,store,controller};
@@ -25,10 +25,10 @@ window.fixture = () => {
 `, [{
  name:'session-listing-lifetime-cache-boundary',
  transform(code,id){
-  if(id.endsWith('/omp-session-controller.ts'))return code.replaceAll('import.meta',JSON.stringify({env:{VITE_PROTOCOL_VERSION:1,VITE_RELEASE_ID:'unit'}}));
+  if(id.endsWith('/server-version.ts'))return code.replaceAll('import.meta',JSON.stringify({env:{VITE_PROTOCOL_VERSION:1,VITE_RELEASE_ID:'unit'}}));
  },
  resolveId(id,importer){
-  if(importer?.endsWith('/omp-session-controller.ts')&&id==='./offline-cache')return '\0listing-cache';
+  if(importer?.endsWith('/session-listing.ts')&&id==='./offline-cache')return '\0listing-cache';
  },
  load(id){
   if(id==='\0listing-cache')return `
@@ -81,7 +81,7 @@ test('disposed first-page request cannot replace a newer controller listing',asy
  await pending;
  const after=snapshot(f.store);
  assert.deepEqual(after,before,'old controller completion must leave current store untouched');
- assert.equal(old.sessionsPageCache.size,0,'retired response cannot warm page cache');
+ assert.equal(old.listing.sessionsPageCache.size,0,'retired response cannot warm page cache');
  assert.equal(f.w.cacheWrites.length,1,'only current response persists its credential-scoped snapshot');
 });
 
@@ -89,7 +89,7 @@ test('disposed older-page request cannot append into a newer controller listing'
  const f=await fixture(t),old=f.controller('synthetic-old');
  const initial=old.loadSessions();await settle();
  await f.reply(0,{sessions:[row('/synthetic/old-first','old-daemon')],nextCursor:'shared-cursor'});await initial;
- const pending=old.loadMoreSessions();await settle();
+ const pending=old.listing.loadMoreSessions();await settle();
  old.dispose();const current=f.controller('synthetic-current');
  const fresh=current.loadSessions();await settle();
  await f.reply(2,{sessions:[row('/synthetic/current','current-daemon')],nextCursor:'shared-cursor'});await fresh;
@@ -109,7 +109,7 @@ test('delayed response body is fenced after controller replacement',async t=>{
  await f.reply(1,{sessions:[row('/synthetic/current','current-daemon')],nextCursor:null});await fresh;
  f.store.getState().setError('Current notice');const before=snapshot(f.store);
  finishBody({sessions:[row('/synthetic/obsolete','old-daemon')],nextCursor:'old'});await pending;
- assert.deepEqual(snapshot(f.store),before);assert.equal(old.sessionsPageCache.size,0);
+ assert.deepEqual(snapshot(f.store),before);assert.equal(old.listing.sessionsPageCache.size,0);
 });
 
 test('same controller resume starts fresh and old 304 cannot replace the new cache',async t=>{
@@ -124,7 +124,7 @@ test('same controller resume starts fresh and old 304 cannot replace the new cac
  f.store.getState().setError('Current notice');const before=snapshot(f.store);
  await f.reply(1,null,304);await retired;
  assert.deepEqual(snapshot(f.store),before);
- assert.deepEqual([...c.sessionsPageCache.values()].map(p=>p.etag),['"page-2"']);
+ assert.deepEqual([...c.listing.sessionsPageCache.values()].map(p=>p.etag),['"page-2"']);
  const unchanged=c.loadSessions();await settle();
  assert.equal(f.requests[3].init.headers.get('If-None-Match'),'"page-2"');
  await f.reply(3,null,304);await unchanged;
@@ -136,7 +136,7 @@ test('disposed controller entry points neither fetch nor mutate the shared store
  const f=await fixture(t),c=f.controller('synthetic-token');c.dispose();
  f.store.getState().setSessionPage([{path:'/synthetic/current'}],'older','current-scope');
  f.store.getState().setError('Current notice');const before=snapshot(f.store);
- const pending=[c.loadSessions({query:'obsolete'}),c.loadMoreSessions(),c.refreshSessions()];await settle();
+ const pending=[c.loadSessions({query:'obsolete'}),c.listing.loadMoreSessions(),c.listing.refreshSessions()];await settle();
  assert.equal(f.requests.length,0);assert.deepEqual(snapshot(f.store),before);await Promise.all(pending);
 });
 
@@ -173,10 +173,10 @@ for(const outcome of ['success','failure'])test(`retired older-page ${outcome} c
  const f=await fixture(t),old=f.controller('synthetic-old');
  const initial=old.loadSessions();await settle();
  await f.reply(0,{sessions:[{path:'/synthetic/old'}],nextCursor:'shared'});await initial;
- const retired=old.loadMoreSessions().then(()=>null,error=>error);await settle();old.dispose();
+ const retired=old.listing.loadMoreSessions().then(()=>null,error=>error);await settle();old.dispose();
  const c=f.controller('synthetic-current'),fresh=c.loadSessions();await settle();
  await f.reply(2,{sessions:[{path:'/synthetic/current'}],nextCursor:'shared'});await fresh;
- const paging=c.loadMoreSessions();await settle();
+ const paging=c.listing.loadMoreSessions();await settle();
  assert.equal(f.store.getState().sessionsLoadingMore,true);const before=snapshot(f.store);
  if(outcome==='failure')f.requests[1].reject(new Error('Retired page failed'));
  else await f.reply(1,{sessions:[{path:'/synthetic/old-older'}],nextCursor:null});
@@ -191,12 +191,12 @@ test('current first-page and pagination deduplication and errors are unchanged',
  const f=await fixture(t),c=f.controller('synthetic-token');
  const first=c.loadSessions(),shared=c.loadSessions();await settle();assert.equal(f.requests.length,1);
  await f.reply(0,{sessions:[{path:'/synthetic/first'}],nextCursor:'older'});await Promise.all([first,shared]);
- const page=c.loadMoreSessions().then(()=>null,error=>error),observer=c.loadSessions().then(()=>null,error=>error);
- await c.loadMoreSessions();await settle();assert.equal(f.requests.length,2);
+ const page=c.listing.loadMoreSessions().then(()=>null,error=>error),observer=c.loadSessions().then(()=>null,error=>error);
+ await c.listing.loadMoreSessions();await settle();assert.equal(f.requests.length,2);
  f.requests[1].reject(new Error('Current page failed'));const [pageError,observerError]=await Promise.all([page,observer]);
  assert.equal(pageError,observerError);assert.equal(pageError.message,'Current page failed');
  assert.equal(f.store.getState().sessionsLoadingMore,false);assert.equal(f.store.getState().sessionsNextCursor,'older');
- const retry=c.loadMoreSessions();await settle();await f.reply(2,{sessions:[{path:'/synthetic/older'}],nextCursor:null});await retry;
+ const retry=c.listing.loadMoreSessions();await settle();await f.reply(2,{sessions:[{path:'/synthetic/older'}],nextCursor:null});await retry;
  assert.equal(f.requests.length,3);assert.equal(f.store.getState().sessions.length,2);
 });
 

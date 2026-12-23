@@ -70,7 +70,7 @@ import {
 // The daemon protocol this client speaks. It comes from the repository-root
 // protocol-version.json via the web/vite.config.ts define, so there is no
 // literal here to drift out of step with the daemon, Gradle or the deploy
-// manifest. `omp-session-controller.ts` reads the same define.
+// manifest. `server-version.ts` reads the same define.
 const CLIENT_PROTOCOL_VERSION: number = import.meta.env.VITE_PROTOCOL_VERSION;
 
 const LAPTOP_OPEN_POLL_MS = 2_000;

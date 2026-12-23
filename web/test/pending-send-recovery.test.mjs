@@ -12,9 +12,9 @@ import * as queue from ${JSON.stringify(resolve(root,'web/src/runtime/offline-qu
 const store=createOmpStore(), controller=new OmpSessionController(store,'synthetic-recovery');
 const namespace=queue.offlineQueueNamespaceForCredential('synthetic-recovery');
 const calls=[];
-controller.request=async(path,init)=>{calls.push({path,method:init?.method??'GET'});throw Error('Synthetic network unavailable')};
-controller.fetchAuthed=async(path,init)=>{calls.push({path,method:init?.method??'GET'});return {status:404,ok:false}};
-controller.refreshSessions=async()=>{};controller.reviveSocket=()=>{};controller.catchUpWithResult=async()=>false;
+controller.http.request=async(path,init)=>{calls.push({path,method:init?.method??'GET'});throw Error('Synthetic network unavailable')};
+controller.http.fetchAuthed=async(path,init)=>{calls.push({path,method:init?.method??'GET'});return {status:404,ok:false}};
+controller.listing.refreshSessions=async()=>{};controller.socket.reviveSocket=()=>{};controller.recovery.catchUpWithResult=async()=>false;
 window.fixture={controller,store,queue,namespace,calls,
  seed:(id='recover',images=[])=>queue.enqueue({commandId:id,sessionPath:'/synthetic/raw-alias',text:'Exact \\n  retained 🔒',images,namespace}),
  get:()=>queue.getQueued('recover',namespace),
@@ -112,9 +112,9 @@ for(const [label,change] of [
 
 test('404 observation before deadline is unchanged; independent local expiry does not resend',async t=>{
  const {w,f,tick}=await fixture(t);await f.seed();await f.dispatch();const before=plain(await f.get());
- await f.controller.reconcileReceipts();assert.deepEqual(plain(await f.get()),before);
+ await f.controller.sends.reconcileReceipts();assert.deepEqual(plain(await f.get()),before);
  w.now=deadline(before)+1;await tick();assert.equal((await f.get()).state,'uncertain');
- await f.controller.reconcileReceipts();await f.controller.flushQueue();assert.equal(f.calls.filter(c=>c.method==='POST').length,0);
+ await f.controller.sends.reconcileReceipts();await f.controller.sends.flushQueue();assert.equal(f.calls.filter(c=>c.method==='POST').length,0);
  assert.ok(f.calls.every(c=>c.path==='/api/receipts/recover?session=%2Fsynthetic%2Fraw-alias'&&c.method==='GET'));
 });
 
@@ -138,10 +138,10 @@ for(const retirement of ['namespace','controller','session-generation'])test('qu
  const {w,f,settle}=await fixture(t,{indexedDB:true});await f.seed();await f.dispatch();const before=plain(f.raw()[0]);w.now=deadline(before)+1;
  let release;let first=true;
  Object.defineProperty(w.navigator,'locks',{value:{request(_name,_options,run){if(first){first=false;return new Promise((resolve,reject)=>{release=()=>Promise.resolve().then(run).then(resolve,reject)})}return run()}},configurable:true});
- const pending=f.controller.maintainLocalPendingSends();await settle();assert.equal(typeof release,'function');
+ const pending=f.controller.sends.maintainLocalPendingSends();await settle();assert.equal(typeof release,'function');
  if(retirement==='namespace')f.queue.setOfflineQueueNamespace('replacement-credential');
- else if(retirement==='controller')f.controller.disposed=true;
- else f.controller.generation++;
+ else if(retirement==='controller')f.controller.chat.disposed=true;
+ else f.controller.chat.generation++;
  release();await pending;await settle();assert.deepEqual(plain(f.raw()[0]),before);assert.equal(f.calls.length,0);
 });
 
@@ -172,7 +172,7 @@ test('late preflight failure cannot roll expired uncertainty back to saved',asyn
  const {w,f,tick,settle}=await fixture(t);await f.seed();let reject;let sends=0;
  const drain=f.queue.flush(async()=>{sends++;return new Promise((_resolve,fail)=>{reject=fail})},{namespace:f.namespace,isTransient:()=>false});
  await settle();const claimed=plain(await f.get());assert.equal(claimed.state,'dispatching');w.now=deadline(claimed)+1;await tick();assert.equal((await f.get()).state,'uncertain');
- reject(new f.queue.UndispatchedError('unsupported preflight'));await drain;await f.controller.flushQueue();assert.equal((await f.get()).state,'uncertain');assert.equal(sends,1);assert.equal(f.calls.length,0);
+ reject(new f.queue.UndispatchedError('unsupported preflight'));await drain;await f.controller.sends.flushQueue();assert.equal((await f.get()).state,'uncertain');assert.equal(sends,1);assert.equal(f.calls.length,0);
 });
 
 test('late handoff is fenced after expiry; a valid original POST receipt may still reconcile',async t=>{
@@ -188,7 +188,7 @@ test('late handoff is fenced after expiry; a valid original POST receipt may sti
 test('native local maintenance is a strict no-op without native wake or storage write',async t=>{
  const {w,f}=await fixture(t,{indexedDB:true});await f.seed();await f.dispatch();const before=plain(f.raw()[0]);w.now=deadline(before)+1;
  const nativeCalls=[];w.OmpNative={senderRequired:()=>true};w.OmpOutbox={postMessage:value=>{nativeCalls.push(value);throw Error('Native bridge prohibited')}};
- const calls=w.idb.calls.length;await f.queue.maintainPendingSends(f.namespace);await f.controller.maintainLocalPendingSends();
+ const calls=w.idb.calls.length;await f.queue.maintainPendingSends(f.namespace);await f.controller.sends.maintainLocalPendingSends();
  assert.equal(w.idb.calls.length,calls);assert.deepEqual(nativeCalls,[]);assert.deepEqual(plain(f.raw()[0]),before);
 });
 

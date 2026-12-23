@@ -96,7 +96,7 @@ try {
       && store.getState().sessions.length === 2
       && store.getState().sessionsNextCursor === "cursor-1");
 
-  await controller.loadMoreSessions();
+  await controller.listing.loadMoreSessions();
   const secondCall = listingCalls.at(-1);
   const rowsAfterOlder = store.getState().sessions;
   check("older page appends once and deduplicates a repeated pinned/live row",

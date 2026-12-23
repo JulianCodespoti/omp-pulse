@@ -21,8 +21,8 @@ const code = await bundleDomFixture(`
    if(mode==='live'){
      const store=createOmpStore();store.getState().beginSession('/synthetic/search');tellChat(store).save(pending);
      controller=new OmpSessionController(store,'synthetic-search-token','http://synthetic.invalid');
-     controller.stopOfflineTicker();controller.activeSession='/synthetic/search';
-     controller.reduceToolExecution({type:'tool_execution_end',toolCallId:'search',toolName:result.message.toolName,result:{content:result.message.content,details:result.message.details}});
+     controller.upkeep.stopOfflineTicker();controller.chat.path='/synthetic/search';
+     controller.live.reduceToolExecution({type:'tool_execution_end',toolCallId:'search',toolName:result.message.toolName,result:{content:result.message.content,details:result.message.details}});
      return [...store.getState().messages,...(store.getState().streamingMessage?[store.getState().streamingMessage]:[])];
    }
    if(mode==='paged')return applyToolResults(pending,entriesToTranscript([result]).orphanResults).messages;

@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { bundleDomFixture, createDomFixture, root } from './support/react-dom.mjs';
 
-// Real API/controller/outbox code; only transport is synthetic. No browser evidence.
+// Real API/sends/outbox code; only transport is synthetic. No browser evidence.
 const code = await bundleDomFixture(`
 import { DaemonApi, sendPromptDurably } from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
-import { OmpSessionController } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
+import { DurableSends } from ${JSON.stringify(resolve(root, 'web/src/runtime/durable-sends.ts'))};
+import { OpenChat } from ${JSON.stringify(resolve(root, 'web/src/runtime/open-chat.ts'))};
+import { PromptTiming } from ${JSON.stringify(resolve(root, 'web/src/runtime/prompt-timing.ts'))};
 import * as queue from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-queue.ts'))};
 const calls = [], namespace = queue.offlineQueueNamespaceForCredential('synthetic-token');
 queue.setOfflineQueueNamespace(namespace);
@@ -19,14 +21,14 @@ DaemonApi.prototype.fetchJson = async function(path, init) {
  return envelope(path,init);
 };
 DaemonApi.prototype.dedupedFetch = DaemonApi.prototype.fetchJson;
-const controller = Object.create(OmpSessionController.prototype);
-Object.assign(controller, { queueNamespace: namespace, activeSession: null, reconcilingReceipts: false,
- store: { getState: () => ({ setQueuedCount() {}, setError() {} }) },
- ensureReceiptProtocol: async () => {},
+const store = { getState: () => ({ setQueuedCount() {}, setError() {} }) };
+const http = { baseUrl: '',
  request: async (path, init) => { calls.push({path,init}); return envelope(path,init); },
  fetchAuthed: async path => { calls.push({path}); if(receiptResponse)return receiptResponse; return { status, ok: status === 200, json: async () => envelope(path) }; }
-});
-window.fixture = { Error, queue, namespace, calls, controller, api: new DaemonApi('synthetic-token'),
+};
+const sends = new DurableSends({ store, chat: new OpenChat(), http, version: { ensureReceiptProtocol: async () => {} }, state: { clockShift: 0 },
+ timing: new PromptTiming(), namespace, sender: {}, showNewest() {}, onDelivered() {} });
+window.fixture = { Error, queue, namespace, calls, sends, api: new DaemonApi('synthetic-token'),
  configure(value, version = 1, httpStatus = 200, response = null) { receipt = value; protocol = version; status = httpStatus; receiptResponse = response; },
  seed: (commandId, sessionPath = '/synthetic/intended') => queue.enqueue({commandId, sessionPath, text:'Retained '+commandId, namespace}),
  get: id => queue.getQueued(id, namespace),
@@ -60,13 +62,13 @@ for (const [name, value] of invalid) {
   assert.equal(sends,2); assert.equal((await f.get('intended-command')).state,'uncertain');
  });
  test(`controller submit rejects ${name} as uncertain`, async t => {
-  const f=fixture(t); await f.seed('intended-command'); f.configure(value); await f.controller.flushQueue();
+  const f=fixture(t); await f.seed('intended-command'); f.configure(value); await f.sends.flushQueue();
   assert.equal((await f.get('intended-command')).state,'uncertain');
-  await f.controller.flushQueue(); assert.equal(f.calls.filter(c=>c.path==='/api/prompt').length,1);
+  await f.sends.flushQueue(); assert.equal(f.calls.filter(c=>c.path==='/api/prompt').length,1);
  });
  test(`controller status preserves uncertainty for ${name}`, async t => {
   const f=fixture(t); await f.seed('intended-command'); await f.queue.update('intended-command',{state:'uncertain'},f.namespace);
-  f.configure(value); await f.controller.reconcileReceipts(); assert.equal((await f.get('intended-command')).state,'uncertain');
+  f.configure(value); await f.sends.reconcileReceipts(); assert.equal((await f.get('intended-command')).state,'uncertain');
   assert.equal(f.calls.length,1); assert.equal(f.calls[0].path,'/api/receipts/intended-command?session=%2Fsynthetic%2Fintended');
  });
  test(`durable Check status cannot confirm ${name}`, async t => {
@@ -92,17 +94,17 @@ test('incompatible protocol retains saved command without POST',async t=>{
 });
 test('controller 404 retains same-ID uncertainty without POST',async t=>{
  const f=fixture(t); await f.seed('intended-command'); await f.queue.update('intended-command',{state:'accepted'},f.namespace); f.configure(null,1,404);
- await f.controller.reconcileReceipts(); assert.equal((await f.get('intended-command')).state,'accepted'); assert.equal(f.calls.length,1);
+ await f.sends.reconcileReceipts(); assert.equal((await f.get('intended-command')).state,'accepted'); assert.equal(f.calls.length,1);
 });
 
 test('ordinary alias input accepts a canonical receipt without changing queue identity',async t=>{
  const f=fixture(t), alias='/synthetic/alias/session.jsonl', canonical='/synthetic/real/session.jsonl';
  const value=receipt({sessionPath:canonical}); f.configure(value);
  assert.equal((await f.api.prompt(alias,'text',[],'intended-command')).receipt,value);
- await f.seed('intended-command',alias); await f.controller.flushQueue();
+ await f.seed('intended-command',alias); await f.sends.flushQueue();
  const saved=await f.get('intended-command'); assert.equal(saved.state,'completed'); assert.equal(saved.sessionPath,alias); assert.equal(saved.receipt.sessionPath,canonical);
  await f.queue.update('intended-command',{state:'uncertain'},f.namespace);
- await f.controller.reconcileReceipts(); assert.equal((await f.get('intended-command')).state,'completed');
+ await f.sends.reconcileReceipts(); assert.equal((await f.get('intended-command')).state,'completed');
  await f.queue.update('intended-command',{state:'uncertain'},f.namespace);
  assert.equal((await f.status('intended-command')).sessionPath,canonical);
  assert.equal((await f.get('intended-command')).sessionPath,alias);
@@ -125,7 +127,7 @@ test('DaemonApi 404 remains absence rather than a replay instruction',async t=>{
 });
 test('ingress-trimmed caller ID cannot confirm another record or authorize resend',async t=>{
  const f=fixture(t); await f.seed(' padded-id '); await f.seed('padded-id');
- f.configure(receipt({commandId:'padded-id'})); await f.controller.flushQueue();
+ f.configure(receipt({commandId:'padded-id'})); await f.sends.flushQueue();
  assert.equal((await f.get(' padded-id ')).state,'uncertain'); assert.equal((await f.get('padded-id')).state,'saved');
  assert.equal(f.calls.filter(c=>c.path==='/api/prompt').length,1);
  try { await f.status(' padded-id '); } catch {}
