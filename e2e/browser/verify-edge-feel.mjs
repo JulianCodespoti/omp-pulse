@@ -104,7 +104,8 @@ try {
     const tick = () => setTimeout(() => { if (!window.__historyRun) return; window.__historyFrames.push(el.scrollHeight - el.scrollTop - el.clientHeight); requestAnimationFrame(tick); }, 0); requestAnimationFrame(tick);
   });
   // Finger moves down: read upwards into older history, as in the audit driver.
-  for (let swipe = 0; swipe < 30 && landed === 0; swipe++) {
+  // The page read ahead comes first, 25,000 px of it, and a swipe on a busy machine carries a few hundred.
+  for (let swipe = 0; swipe < 100 && landed === 0; swipe++) {
     let y = 190;
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y, id: 1 }] });
     for (let moved = 0; moved < 520; moved += 22) {
