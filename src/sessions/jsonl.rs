@@ -158,6 +158,9 @@ pub struct SessionMetadata {
     /// Epoch ms of the newest visible entry: real conversational activity,
     /// unlike the file mtime that exit bookkeeping bumps.
     pub active_at: Option<f64>,
+    /// The newest conversation message is a reply that calls no tool, so
+    /// nothing in the file says the agent goes on.
+    pub is_answered: bool,
 }
 
 /// The pending approval a session file records, without its command or reason.

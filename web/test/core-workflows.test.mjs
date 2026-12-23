@@ -20,9 +20,7 @@ import {DaemonApi} from ${src('runtime/rpc-client.ts')};
 import {setPanelsSession} from ${src('app/nav/panels.ts')};
 import {seedDraft,readDraft,flushAllDraftWrites} from ${src('app/composer/use-draft.ts')};
 const runCalls=[];
-let ownerState={};
 DaemonApi.prototype.rpc=async(sessionPath,command,params)=>{
- if(command==='get_state')return ownerState;
  if(command==='resume'||command==='abort_and_deliver_queue'||command==='fork'){
   runCalls.push({sessionPath,command,params});
   if(command==='abort_and_deliver_queue')return {aborted:true};
@@ -48,7 +46,7 @@ controller.prewarm=()=>{};
 store.getState().beginSession(path);store.setState({connection:'open',isOpening:false});
 setPanelsSession(path);
 window.fixture={grown:tellChat(store).grown,act,path,store,controller,selectBackgroundWork,seedDraft,readDraft,flushAllDraftWrites,closePalette,
- runCalls,setOwnerState(state){ownerState=state;},
+ runCalls,setOwnerState(state){controller.peekSessionState=async()=>state;},
  mount(){const r=createRoot(document.getElementById('root'));r.render(h(Fragment,null,h(ChatScreen,{controller,onBack(){}}),h(GlobalPalette,{store,inChat:true,onOpenSession(){}})));return r;},
  status(props){const r=createRoot(document.getElementById('root'));const render=p=>r.render(h(QueuedMessage,p));render(props);return{render,unmount:()=>r.unmount()};}};
 `);

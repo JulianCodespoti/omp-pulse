@@ -39,7 +39,8 @@ pub(super) fn scan(children: &ChildManager, cfg: &Config) -> Vec<SessionInfo> {
         // closed. Both lookups are memoized by (mtime, length).
         // One stat per row for every memo below (see `stamp`).
         let file_stamp = stamp(&s.path);
-        s.active_at = metadata_at(&s.path, file_stamp)
+        let metadata = metadata_at(&s.path, file_stamp);
+        s.active_at = metadata
             .active_at
             .or_else(|| snippet_at(&s.path, file_stamp).and_then(|sn| sn.at))
             .unwrap_or(s.mtime);
@@ -65,7 +66,9 @@ pub(super) fn scan(children: &ChildManager, cfg: &Config) -> Vec<SessionInfo> {
         // session-lifetime servers, which the age gate excludes). A finished
         // `assistant` with a quiet file stays `Live`/`Open`, not `Running`;
         // an open editor under an open TUI reads running too — cosmetic,
-        // documented, and preferable to hiding real turns.
+        // documented, and preferable to hiding real turns. That holds from the
+        // moment the reply is written: counted as recent, it kept a finished
+        // terminal chat "working" for 45 s, and an open one now hears of it.
         let is_recent = {
             let now_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -107,7 +110,7 @@ pub(super) fn scan(children: &ChildManager, cfg: &Config) -> Vec<SessionInfo> {
             child_streaming: children.is_streaming(&s.path),
             owned: s.owner_pid.is_some(),
             partial: has_partial,
-            recent: is_recent,
+            recent: is_recent && !metadata.is_answered,
             user_last,
             owner_is_omp,
             young_workers,
@@ -459,6 +462,34 @@ mod tests {
             Some(&listed_b)
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn only_a_reply_without_a_tool_call_answers() {
+        let path =
+            std::env::temp_dir().join(format!("pulse-answered-{}.jsonl", std::process::id()));
+        let line = |role: &str, kind: &str| {
+            format!(
+                "{{\"type\":\"message\",\"message\":{{\"role\":\"{role}\",\"content\":[{{\"type\":\"text\",\"text\":\"x\"}},{{\"type\":\"{kind}\"}}]}}}}\n"
+            )
+        };
+        let mut file = String::new();
+        for (role, kind, answered) in [
+            ("user", "text", false),
+            ("assistant", "toolCall", false),
+            ("toolResult", "text", false),
+            ("assistant", "text", true),
+            ("user", "text", false),
+        ] {
+            file.push_str(&line(role, kind));
+            std::fs::write(&path, &file).unwrap();
+            assert_eq!(
+                jsonl::session_metadata(&path).is_answered,
+                answered,
+                "{role} {kind}"
+            );
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -167,7 +167,7 @@ export class OmpSessionController {
         opened: (generation, path) => {
           void this.sends.reconcileReceipts(path);
           void this.sends.flushQueue();
-          this.owner.seedOwed = true;
+          this.owner.oweSeed();
           void this.sends.recoverWithdrawnQueue(path);
           if (!this.opening.isAwaited(generation, path)) void this.recovery.catchUp("ws-open");
         },
@@ -309,6 +309,11 @@ export class OmpSessionController {
 
   getStore(): OmpStoreApi {
     return this.store;
+  }
+
+  /** The owner's own account of a chat. Asked while the chat is opening, it is the reading the opening takes anyway. */
+  peekSessionState(path: string) {
+    return this.owner.peekSessionState(path);
   }
 
   /** See `ChatFrames.onBashOutput`. */

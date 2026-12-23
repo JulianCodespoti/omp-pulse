@@ -101,8 +101,7 @@ export class ChatFrames {
       }
     }
     if (frame.type === "bundle" && this.owner.seedOwed) {
-      this.owner.seedOwed = false;
-      void this.owner.seedQueuedMessages(generation, path, false);
+      this.owner.seedFromBundle(generation, path);
     }
     switch (frame.type) {
       case "bundle": {

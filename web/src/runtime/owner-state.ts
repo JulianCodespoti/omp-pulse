@@ -1,6 +1,6 @@
 import { newestCompactionBoundary, parseTodoBoard } from "../domain/messages";
 import { modelFallbackMarker, parseModelFallback, type ModelFallback } from "../domain/model-fallback";
-import { isJsonObject, type JsonObject, type OmpEntry, type OmpHistoryPage } from "../domain/protocol";
+import { isJsonObject, type JsonObject, type OmpEntry, type OmpHistoryPage, type OmpSessionAuthority } from "../domain/protocol";
 import { predictedReplies } from "../domain/reply-offer";
 import type { DaemonRequests } from "./daemon-requests";
 import { goalFromState } from "./goal-state";
@@ -265,7 +265,25 @@ export class OwnerState {
     }
   }
 
-  private peekFlight?: { path: string; generation: number; auth: number; askedAt: number; promise: Promise<JsonObject> };
+  private peekFlight?: {
+    path: string; generation: number; auth: number; askedAt: number; promise: Promise<JsonObject>;
+    writer: OmpSessionAuthority | null; isAnswered: boolean;
+  };
+
+  /** A socket that just opened owes one reading of the owner, taken with its first bundle. */
+  oweSeed(): void {
+    this.seedOwed = true;
+    this.peekFlight = undefined;
+  }
+
+  /** What was read since the socket opened serves its bundle too, unless the
+   * bundle names another writer than the one that was asked. */
+  seedFromBundle(generation: number, path: string): void {
+    this.seedOwed = false;
+    const hasNewWriter = !sameSessionBinding(this.peekFlight?.writer ?? null, selectSessionAuthority(this.store.getState(), path));
+    void this.seedQueuedMessages(generation, path, hasNewWriter);
+    if (this.peekFlight?.isAnswered) this.peekFlight = undefined;
+  }
 
   /** Overlapping passive reads are shared, never a cached reply. An explicit
    * owner update must take a fresh measurement. */
@@ -279,9 +297,14 @@ export class OwnerState {
       body: JSON.stringify({ sessionPath: path, command: "get_state", params: {}, peek: true }),
       signal: readRequestSignal(),
     }).then(data => isJsonObject(data.data) ? data.data : data).finally(() => {
-      if (this.peekFlight?.promise === promise) this.peekFlight = undefined;
+      if (this.peekFlight?.promise !== promise) return;
+      if (this.seedOwed) this.peekFlight.isAnswered = true;
+      else this.peekFlight = undefined;
     });
-    this.peekFlight = { path, generation, auth, askedAt: Date.now(), promise };
+    this.peekFlight = {
+      path, generation, auth, askedAt: Date.now(), promise,
+      writer: selectSessionAuthority(this.store.getState(), path), isAnswered: false,
+    };
     return promise;
   }
 

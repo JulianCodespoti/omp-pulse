@@ -185,7 +185,10 @@ try {
 
   // One chat is opened over another without a second read of anything.
   own.take();
-  await own.page.evaluate((hash) => { location.hash = hash; }, `#s=${encodeURIComponent(desktop.sessionPath)}`);
+  await own.page.evaluate((hash) => {
+    history.replaceState(null, "", hash);
+    dispatchEvent(new HashChangeEvent("hashchange"));
+  }, `#s=${encodeURIComponent(desktop.sessionPath)}`);
   await wait(4000);
   const opened = own.take();
   check("opening a chat reads its state once", opened.counts["/api/rpc get_state"] === 1, opened.text);
@@ -204,15 +207,20 @@ try {
     check(`another chat's reply is announced within 2 s in ${p.name}`, ms !== null && ms <= 2000, `${ms} ms after the turn ended`);
   }
 
-  // The socket goes, and a turn starts and ends without it.
+  // The socket goes in the middle of a turn, which ends without it.
+  await until("the last toast to go", () => own.page.evaluate(() => !document.querySelector("[data-slot='toast-stack']")?.textContent));
+  const before = ends.length;
+  await prompt(working, "Count from 1 to 100, one number per line.");
+  await until("the turn to start", () => turning);
+  await wait(1500);
   await own.page.evaluate(() => { sessionStorage.setItem("no-listing", "1"); window.dispatchEvent(new Event("test:drop-listing")); });
-  const missed = own.toast("heard-later", 45_000);
-  await prompt(working, "Reply with exactly: heard-later");
-  await until("the missed turn's end", () => ends.at(-1) > reply.at);
+  const missed = own.toast("1 2 3 4", 45_000);
+  await until("the missed turn's end", () => ends.length > before);
+  await wait(1000);
   const back = Date.now();
   await own.page.evaluate(() => sessionStorage.removeItem("no-listing"));
   const heard = await missed;
-  check("a reply that came while the listing socket was down is announced", heard !== null, `${heard === null ? "never" : `${Math.max(0, heard - back)} ms after it could come back`}`);
+  check("a reply that came while the listing socket was down is announced", heard !== null && heard - back <= 10_000, heard === null ? "never" : `${Math.max(0, heard - back)} ms after there could be one again`);
   await wait(12_000);
   own.take();
   await wait(MINUTE / 3);

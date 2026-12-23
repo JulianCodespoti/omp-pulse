@@ -36,7 +36,7 @@ const sends=new DurableSends({store,chat:new OpenChat(),http,version:{},state:{c
 const controller={noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},
 getReceiptScope:()=>sends.getReceiptScope(),getSavedPrompts:()=>sends.getSavedPrompts(),getClockShift:()=>0,
 querySwitcherSessions:async()=>store.getState().sessions,
-getStore:()=>store,loadSessions:async()=>{},loadCommands:async()=>[],startSessionsPolling(){},stopSessionsPolling(){},setAtBottom(){},setViewportMetrics(){},prewarm:async()=>{},sendPrompt:async(text,images,path,onSaved)=>{const entry=await queue.enqueue({text,images,sessionPath:path,namespace});sent.push({text,images,path,commandId:entry.commandId});if(window.holdSend)await new Promise(resolve=>window.finishSend=async()=>{await onSaved();resolve()});else await onSaved();}};
+getStore:()=>store,loadSessions:async()=>{},loadCommands:async()=>[],peekSessionState:async()=>({}),setAtBottom(){},setViewportMetrics(){},prewarm:async()=>{},sendPrompt:async(text,images,path,onSaved)=>{const entry=await queue.enqueue({text,images,sessionPath:path,namespace});sent.push({text,images,path,commandId:entry.commandId});if(window.holdSend)await new Promise(resolve=>window.finishSend=async()=>{await onSaved();resolve()});else await onSaved();}};
 // The chat, mounted the way App.tsx mounts it: its workspace pages live in
 // the chat's own tab row (SessionPager), keyed by session.
 function App(){const [chat,setChat]=useState(false);const openPath=useSyncExternalStore(store.subscribe,()=>store.getState().sessionPath);

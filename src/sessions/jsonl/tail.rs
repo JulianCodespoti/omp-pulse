@@ -105,6 +105,7 @@ pub fn session_metadata(path: &Path) -> SessionMetadata {
     let segments: Vec<&[u8]> = buf.split(|&b| b == b'\n').collect();
     let lo = if start > 0 { 1 } else { 0 };
     let mut out = SessionMetadata::default();
+    let mut has_message = false;
     for line in segments[lo..].iter().rev() {
         if line.is_empty() {
             continue;
@@ -116,6 +117,13 @@ pub fn session_metadata(path: &Path) -> SessionMetadata {
             out.revision = Some(stable_revision(line));
             out.latest_entry_id = visible_entry_id(&v);
             out.active_at = entry_time_ms(&v);
+        }
+        if !has_message
+            && let Some(role) = v.as_object().and_then(role)
+            && matches!(role, "user" | "assistant" | "toolResult")
+        {
+            has_message = true;
+            out.is_answered = role == "assistant" && !calls_tool(&v);
         }
         if out.last_turn_outcome.is_none() {
             out.last_turn_outcome = turn_outcome(&v);
@@ -267,6 +275,13 @@ pub(super) fn newest_request(path: &Path) -> Option<String> {
 
 fn role(entry: &serde_json::Map<String, Value>) -> Option<&str> {
     entry.get("message")?.get("role")?.as_str()
+}
+
+fn calls_tool(entry: &Value) -> bool {
+    entry
+        .pointer("/message/content")
+        .and_then(Value::as_array)
+        .is_some_and(|parts| parts.iter().any(|part| part["type"] == "toolCall"))
 }
 
 fn is_visible_entry(entry: &serde_json::Map<String, Value>) -> bool {
