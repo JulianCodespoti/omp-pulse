@@ -377,6 +377,32 @@ pub(super) async fn turns(
     ok(json!({ "ok": true, "turns": turns, "more": ut.more }))
 }
 
+/// The tool calls of the turn that ends with one reply, and how they ended,
+/// without their output. The phone asks when the page it holds starts in the
+/// middle of that turn: see `sessions/jsonl/turn_work.rs`.
+pub(super) async fn turn_work(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<TurnWorkQuery>,
+) -> Response {
+    let Some(path) = q
+        .session
+        .as_deref()
+        .and_then(|raw| resolve_session_path(&state.cfg, raw))
+    else {
+        return err("invalid session path");
+    };
+    let Some(reply) = q.reply.filter(|id| !id.is_empty() && id.len() <= 256) else {
+        return err("invalid reply");
+    };
+    let Some(found) = off_runtime(move || jsonl::read_turn_work(&path, &reply)).await else {
+        return err_status(StatusCode::INTERNAL_SERVER_ERROR, "turn read failed");
+    };
+    match found {
+        Some(turn) => ok(json!({ "ok": true, "entries": turn.entries, "whole": turn.whole })),
+        None => err_status(StatusCode::NOT_FOUND, "reply not found"),
+    }
+}
+
 /// On-demand hydration for a single settled `toolResult` whose output was
 /// truncated to a preview in `/api/history`. Called only when the user taps a
 /// tool chip to open `ToolSheet`.

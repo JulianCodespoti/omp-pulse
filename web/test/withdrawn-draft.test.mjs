@@ -33,12 +33,12 @@ import {bindUserRowStatus} from ${JSON.stringify(resolve(root,'web/src/runtime/u
 DaemonApi.prototype.getPromptConfig=async()=>({magicKeywords:[]});
 DaemonApi.prototype.transcribe=()=>new Promise(resolve=>window.fixture.finishTranscription=resolve);
 DaemonApi.prototype.warmTranscriber=async()=>{};
-const store=createOmpStore(), controller=Object.create(OmpSessionController.prototype);
-Object.assign(controller,{store,activeSession:'/a',queueNamespace:getDraftNamespace(),generation:1,disposed:false,baseUrl:'http://synthetic.invalid',queueSeedTicket:null,queueRecoveryInFlight:new Set()});
+const store=createOmpStore(), controller=new OmpSessionController(store,'','http://synthetic.invalid');controller.upkeep.stopOfflineTicker();
+Object.assign(controller.chat,{path:'/a',generation:1});controller.sends.namespace=getDraftNamespace();
 queue.setOfflineQueueNamespace(getDraftNamespace());store.getState().beginSession('/a');
 const requests=[],sends=[],commands=[],pickers=[];let setView;
-controller.request=(path,init)=>new Promise((resolve,reject)=>requests.push({path,body:JSON.parse(init.body),resolve,reject}));
-function App(){const [view,update]=useState({path:controller.activeSession,namespace:controller.queueNamespace});setView=update;
+controller.http.request=(path,init)=>new Promise((resolve,reject)=>requests.push({path,body:JSON.parse(init.body),resolve,reject}));
+function App(){const [view,update]=useState({path:controller.chat.path,namespace:controller.sends.namespace});setView=update;
 const entries=useSyncExternalStore(queue.subscribe,queue.getSnapshot,queue.getServerSnapshot);
 const state=useSyncExternalStore(store.subscribe,store.getState,store.getState);
 const projection=projectPendingIntents(state.messages,entries,view.path,view.namespace,controller,{queued:state.queuedMessages,waiting:state.transcript.waiting,busy:state.transcript.asked||state.transcript.live!==null});
@@ -52,8 +52,8 @@ window.fixture={act,queue,controller,store,requests,sends,commands,pickers,getDr
 durable:(path='/a',options={})=>sendPromptDurably(path,'recovered',[],{token:localStorage.getItem('omp-remote-token'),...options}),
 owner:(path='/a',namespace=getDraftNamespace())=>getAttachmentDraft(namespace,path),
 restore:(path,withdrawn,namespace=getDraftNamespace(),id)=>restoreWithdrawnDraft(path,withdrawn,namespace,id),
-stop:()=>controller.abortTurn(controller.activeSession,(withdrawn,destination)=>restoreWithdrawnDraft(destination.sessionPath,withdrawn,destination.namespace)),
-switch(path,token){flushAllDraftWrites();if(token!==undefined)localStorage.setItem('omp-remote-token',token);controller.activeSession=path;controller.queueNamespace=getDraftNamespace();controller.generation++;queue.setOfflineQueueNamespace(controller.queueNamespace);store.getState().beginSession(path);setView({path,namespace:controller.queueNamespace});},
+stop:()=>controller.abortTurn(controller.chat.path,(withdrawn,destination)=>restoreWithdrawnDraft(destination.sessionPath,withdrawn,destination.namespace)),
+switch(path,token){flushAllDraftWrites();if(token!==undefined)localStorage.setItem('omp-remote-token',token);controller.chat.path=path;controller.sends.namespace=getDraftNamespace();controller.chat.generation++;queue.setOfflineQueueNamespace(controller.sends.namespace);store.getState().beginSession(path);setView({path,namespace:controller.sends.namespace});},
 mount(){const r=createRoot(document.getElementById('root'));r.render(h(App));return r;}};
 `);
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -74,7 +74,7 @@ async function fixture(t,{text='',images=[],native=false,storage=[],drafts=[],re
   await f.queue.loadDraftAttachments('/fixture-schema',namespace);
   for(const row of drafts)db.inject(row,'draft-attachments-v3');
   for(const row of records)db.inject(row);
-  f.controller.queueNamespace=namespace;f.queue.setOfflineQueueNamespace(namespace);
+  f.controller.sends.namespace=namespace;f.queue.setOfflineQueueNamespace(namespace);
   if(text)f.seedDraft('/a',text,namespace);
   await f.queue.getQueued('absent',namespace);
   if(records.length)await f.queue.flush(()=>{throw Error('Reserved records must not dispatch')},{namespace,isTransient:()=>false});
@@ -142,7 +142,7 @@ test('withdrawn contract keeps whitespace, photo-only entries and only actual lo
 test('owner recovery is acknowledged after durable photos and duplicate replay does not duplicate a draft',async t=>{
   const c=await fixture(t,{text:'Saved'});
   const record={id:'1'.repeat(32),kind:'message',sessionPath:'/a',itemId:'item-1',data:{removed:true,text:'Withdrawn [Image 1]',images:[PHOTO]}};
-  let replay;await c.act(()=>{replay=c.f.controller.recoverWithdrawnQueue('/a')});
+  let replay;await c.act(()=>{replay=c.f.controller.sends.recoverWithdrawnQueue('/a')});
   assert.equal(c.f.requests[0].body.command,'get_queue_recovery');
   await c.act(()=>c.f.requests[0].resolve({ok:true,data:{recoveries:[record],hasMore:false}}));
   assert.equal(c.input().value,'Withdrawn [Image 1]\n\nSaved');
@@ -150,7 +150,7 @@ test('owner recovery is acknowledged after durable photos and duplicate replay d
   assert.equal(c.f.requests[1].body.command,'acknowledge_queue_recovery');
   assert.equal(c.f.requests[1].body.params.recoveryId,record.id);
   await c.act(async()=>{c.f.requests[1].reject(Error('Lost acknowledgement'));await replay});
-  await c.act(()=>{replay=c.f.controller.recoverWithdrawnQueue('/a')});
+  await c.act(()=>{replay=c.f.controller.sends.recoverWithdrawnQueue('/a')});
   await c.act(()=>c.f.requests[2].resolve({ok:true,data:{recoveries:[record],hasMore:false}}));
   await c.act(async()=>{c.f.requests[3].resolve({ok:true,data:{acknowledged:true}});await replay});
   await c.remount();
@@ -163,11 +163,11 @@ test('failed photo persistence keeps the owner recovery unacknowledged until a s
   const c=await fixture(t);
   const record={id:'2'.repeat(32),kind:'message',sessionPath:'/a',itemId:'item-2',data:{removed:true,text:'Keep [Image 1]',images:[PHOTO]}};
   c.db.control.beforeTransaction=(name,mode)=>{if(name==='draft-attachments-v3'&&mode==='readwrite')throw Error('Storage unavailable')};
-  let replay;await c.act(()=>{replay=c.f.controller.recoverWithdrawnQueue('/a')});
+  let replay;await c.act(()=>{replay=c.f.controller.sends.recoverWithdrawnQueue('/a')});
   await c.act(async()=>{c.f.requests[0].resolve({ok:true,data:{recoveries:[record],hasMore:false}});await replay});
   assert.equal(c.f.requests.some(request=>request.body.command==='acknowledge_queue_recovery'),false);
   c.db.control.beforeTransaction=undefined;
-  await c.act(()=>{replay=c.f.controller.recoverWithdrawnQueue('/a')});
+  await c.act(()=>{replay=c.f.controller.sends.recoverWithdrawnQueue('/a')});
   await c.act(()=>c.f.requests[1].resolve({ok:true,data:{recoveries:[record],hasMore:false}}));
   assert.equal((await c.savedImages())[0].data,PHOTO.data);
   assert.equal(c.f.requests[2].body.command,'acknowledge_queue_recovery');

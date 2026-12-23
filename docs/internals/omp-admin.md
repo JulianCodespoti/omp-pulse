@@ -18,6 +18,7 @@ agent definitions, `mcp.json` or plugin manifests itself.
 | Skills | `omp skill list --json` (enabled rows) joined with the skill files omp discovers, so disabled skills stay actionable | `skills.*` settings |
 | Jobs and services | `omp ps --json [--dir <cwd>]`, `omp ps logs` (bounded, escape-stripped) | `omp ps stop/kill/restart` |
 | MCP servers | `/mcp list` through the session's sole owner (daemon child or linked desktop owner) | `/mcp enable/disable/test/reload/reauth`, both through the same dispatcher `/api/command` uses (`run_slash_command` in `src/server/http/control.rs`) |
+| Plan limits | `omp usage --json`, cut down to what a meter needs (`src/omp/admin/usage.rs`). It takes no agent slot: limits matter most when every slot is in use | — |
 | Models for pickers | `/api/omp/models?cwd=`: the session-less catalogue child, so a fresh install needs no open conversation | — |
 
 The runner (`src/omp/admin/runner.rs`) runs omp with an argument vector (no shell), a

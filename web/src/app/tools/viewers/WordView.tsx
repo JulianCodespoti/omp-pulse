@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 
+import { PassageComments } from "@/app/comments/PassageComments";
 import { cn } from "@/lib/utils";
 import type { DocBlock, DocImage, DocInline, DocParagraph, WordDocument } from "./docx";
 import { PictureView } from "./PictureView";
@@ -11,7 +12,7 @@ const HEADING = ["", "text-[1.25rem] leading-7 font-semibold", "text-[1.125rem] 
 export function WordView({ document }: { document: WordDocument }) {
   return (
     <div className="space-y-3 text-body [overflow-wrap:anywhere] select-text" data-testid="file-word">
-      <Blocks blocks={document.blocks} document={document} />
+      <PassageComments><div className="space-y-3"><Blocks blocks={document.blocks} document={document} /></div></PassageComments>
       {document.blocks.length === 0 ? <p className="py-6 text-center text-ui text-muted-foreground">This document is empty.</p> : null}
       {document.cut ? <p className="text-meta text-muted-foreground">The document goes on. Open it in another app to read the rest.</p> : null}
     </div>
@@ -87,5 +88,5 @@ function DocumentImage({ image, document }: { image: DocImage; document: WordDoc
   }, [document, image.part]);
   // Windows metafiles and the like: no browser draws them.
   if (!found) return <span className="text-meta text-muted-foreground">[Picture in a format this device can’t show]</span>;
-  return blob ? <PictureView blob={blob} name={image.alt || "Picture"} width={image.width} /> : null;
+  return blob ? <PictureView blob={blob} name={image.alt || "Picture"} width={image.width} part={image.part} /> : null;
 }

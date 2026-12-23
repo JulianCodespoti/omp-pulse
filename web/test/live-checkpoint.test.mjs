@@ -17,32 +17,21 @@ import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcri
 import {getRawAssistantText, getAssistantDisplayBoundaries} from ${JSON.stringify(resolve(root, 'web/src/domain/message-provenance.ts'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
-import {getOfflineQueueNamespace} from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-queue.ts'))};
 import {saveTail, loadTail} from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-cache.ts'))};
 import {entryToUiMessage} from ${JSON.stringify(resolve(root, 'web/src/domain/messages.ts'))};
 
 const store = createOmpStore();
 store.getState().beginSession('/synthetic');
-const controller = Object.create(OmpSessionController.prototype);
-Object.assign(controller, {
- store, activeSession: '/synthetic', generation: 1, disposed: false,
- queueNamespace: getOfflineQueueNamespace(),
- // This prototype fixture bypasses the controller constructor; keep its real
- // count lifecycle present while forbidding reads without desktop authority.
- clockShift: 0, flushHandle: null, flushKind: null,
- pendingDeltas: [], responseChain: null, atBottom: true,
- modelEntryAt: 0, thinkingEntryAt: 0, openingHistory: null,
- historyAbort: new AbortController(), reconnectTimer: null, socket: null,
- watchdogTimer: null, livenessProbe: null, catchUpTimer: null,
- recordSuccess() {}, reconcileReceipts: async () => {}, reloads: 0,
- reloadHistory: async function() { this.reloads++ },
- syncOffline() {}, syncQueuedCount() {}, startOfflineTicker() {},
- startLivenessProbe() {}, platformOffline: () => false,
- // Exercise openSession's real reset and first-bundle lifecycle without a socket.
- connectSocket(generation, path) {
-  this.handleFrame({type: 'bundle', history: {entries: [], nextBefore: null, endOffset: 0}, running: false}, generation, path);
- },
-});
+const controller = new OmpSessionController(store, '', 'http://synthetic.invalid');
+controller.upkeep.stopOfflineTicker();
+Object.assign(controller.chat, {path: '/synthetic', generation: 1});
+// Reads are forbidden here: no desktop authority, no socket, no timers.
+controller.http.fetchAuthed = async () => { throw new Error('No reads in this fixture') };
+controller.sends.reconcileReceipts = async () => {};
+controller.upkeep.startOfflineTicker = controller.socket.startLivenessProbe = () => {};
+// Exercise openSession's real reset and first-bundle lifecycle without a socket.
+controller.socket.connectSocket = (generation, path) =>
+ controller.frames.handleFrame({type: 'bundle', history: {entries: [], nextBefore: null, endOffset: 0}, running: false}, generation, path);
 const writes = [];
 Object.defineProperty(navigator, 'clipboard', {value: {writeText: async text => { writes.push(text) }}});
 function Transcript() {
@@ -98,7 +87,7 @@ async function fixture(t) {
    assert.deepEqual(dom.blocked, [], 'no fixture attempted network access');
   } finally { dom.close() }
  });
- const frame = value => change(() => controller.handleFrame(value, controller.generation, controller.activeSession));
+ const frame = value => change(() => controller.frames.handleFrame(value, controller.chat.generation, controller.chat.path));
  return {
   w, d: w.document, store, controller, frames, writes, change, frame,
   event: event => frame({type: 'event', event}), history: entries => frame(w.fixture.grown(entries)),
@@ -149,10 +138,10 @@ for (const invalid of ['owner','daemon','idle','non-assistant','invalid sequence
 
 test('a first bundle overtaken by newer word of the agent still brings its page',async t=>{
  const f=await fixture(t),path='/synthetic-late';
- f.controller.connectSocket=()=>{};
+ f.controller.socket.connectSocket=()=>{};
  await f.change(()=>f.controller.openSession(path));
  // An HTTP answer says the turn went on before the socket's bundle got through.
- await f.change(()=>f.controller.reconcileSessionState(path,{sessionState:authority('running',5)}));
+ await f.change(()=>f.controller.state.reconcileSessionState(path,{sessionState:authority('running',5)}));
  await f.frame({type:'bundle',sessionState:authority('idle',4),history:{entries:[entry(wire())],nextBefore:null,endOffset:100},running:false});
  assert.equal(f.count(),1);
  assert.equal(f.store.getState().isOpening,false);

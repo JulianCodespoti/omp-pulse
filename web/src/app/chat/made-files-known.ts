@@ -24,8 +24,7 @@ function known(): Map<string, MadeFile[]> {
   return replies;
 }
 
-/** A turn that is cut in two by a page names more files once the rest of it is here. */
-export const madeKey = (session: string, reply: string, candidates: number): string => `${session}\n${reply}\n${candidates}`;
+export const madeKey = (session: string, reply: string): string => `${session}\n${reply}`;
 
 export const madeBefore = (key: string): MadeFile[] | undefined => known().get(key);
 export const isFresh = (key: string): boolean => fresh.has(key);

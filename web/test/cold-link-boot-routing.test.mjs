@@ -19,6 +19,7 @@ import {createElement as h, act, StrictMode} from ${JSON.stringify(require.resol
 import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {App} from ${JSON.stringify(resolve(root, 'web/src/app/App.tsx'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
+import {DurableSends} from ${JSON.stringify(resolve(root, 'web/src/runtime/durable-sends.ts'))};
 import * as queue from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-queue.ts'))};
 import {recoverDraft} from ${JSON.stringify(resolve(root, 'web/src/app/composer/use-draft.ts'))};
 import {handleNativeBack} from ${JSON.stringify(resolve(root, 'web/src/platform/native-back.ts'))};
@@ -26,7 +27,14 @@ import {registerServiceWorker} from ${JSON.stringify(resolve(root, 'web/src/plat
 import {openSettingsPage,closeSettings,openSwitcher,openNewSession} from ${JSON.stringify(resolve(root,'web/src/app/nav/panels.ts'))};
 import {clearPairingToken} from ${JSON.stringify(resolve(root,'web/src/platform/browser-storage.ts'))};
 const controllers=[], calls=[];
-for (const method of ['bindVisibility','loadSessions','startSessionsPolling','stopSessionsPolling','openSession','dispose']) {
+// StrictMode builds a controller and throws it away before any method below runs,
+// yet it holds timers the sweep has to end. Its constructor counts its outbox.
+const syncQueuedCount=DurableSends.prototype.syncQueuedCount;
+DurableSends.prototype.syncQueuedCount=function() {
+  if(!controllers.includes(this.sender))controllers.push(this.sender);
+  return syncQueuedCount.call(this);
+};
+for (const method of ['resume','loadSessions','startSessionsPolling','stopSessionsPolling','openSession','dispose']) {
   const original=OmpSessionController.prototype[method];
   OmpSessionController.prototype[method]=function(...args) {
     if(!controllers.includes(this))controllers.push(this);
@@ -54,7 +62,7 @@ window.fixture={act,controllers,calls,queue,recoverDraft,openSettingsPage,closeS
       }`;
   },
   transform(source, id) {
-    if (id.endsWith('/omp-session-controller.ts') || id.endsWith('/service-worker.ts') || id.endsWith('/SettingsScreen.tsx')) {
+    if (id.endsWith('/server-version.ts') || id.endsWith('/service-worker.ts') || id.endsWith('/SettingsScreen.tsx')) {
       return source.replaceAll('import.meta', JSON.stringify({env:{VITE_PROTOCOL_VERSION:3,VITE_RELEASE_ID:'synthetic-cold-link'}}));
     }
   },
@@ -218,7 +226,7 @@ async function runColdBoot(strict, options={}) {
       const batch=[...frames.entries()];
       await act(()=>{for(const [id,callback] of batch)if(frames.delete(id))callback(w.performance.now())});
     },
-    controller(){return f.controllers.find(c=>!c.disposed)??f.controllers[0]},
+    controller(){return f.controllers.find(c=>!c.chat.disposed)??f.controllers[0]},
     hash(path){w.history.replaceState(null,'','#s='+encodeURIComponent(path));w.dispatchEvent(new w.HashChangeEvent('hashchange'))},
     notify(path){for(const fn of swHandlers)fn({data:{type:'omp-open',sessionPath:path,kind:'message'}})},
     pop(){w.dispatchEvent(new w.PopStateEvent('popstate',{state:null}))},
@@ -482,7 +490,7 @@ test('Back while handoff waits cancels a newly received notification', {timeout:
 
 test('readiness withdrawal and rejected credential cannot let the old token open', {timeout:10_000},async()=>{
   const result=await runColdBoot(false,{native:true,holdPaths:['/api/sessions'],scenario:async c=>{
-    await c.act(()=>{void c.controller().request('/api/sessions').catch(()=>undefined)});
+    await c.act(()=>{void c.controller().http.request('/api/sessions').catch(()=>undefined)});
     await c.act(()=>c.deferredFetches.find(row=>row.path==='/api/sessions').resolve(401));
     await c.act(()=>c.tokenAttempts[0].resolve({ok:true}));
   }});safety(result);assert.equal(result.storedToken === null, true);assert.match(result.text,/Connect to your computer/);assert.equal(result.chatConstructors,0);assert.equal(result.openSessionInvocations,0);
@@ -597,10 +605,10 @@ for(const strict of [false,true])test(`eligible queued boot is retired by explic
     c.f.clearPairingToken();
     retired.getStore().getState().setAuthRejected(true);
   },scenario:c=>{
-    assert.equal(retired.disposed,true,'real replacement effect disposed old controller');
+    assert.equal(retired.chat.disposed,true,'real replacement effect disposed old controller');
     assert.ok(c.f.calls.filter(x=>x.method==='dispose'&&x.controller===retiredIndex).length>disposeCount,'replacement cleanup ran after injection');
-    assert.ok(c.f.controllers.some(x=>x!==retired&&x.token===''),'real tokenless replacement constructed');
-    return {queuedBeforeRejection,retiredIndex,retiredDisposed:retired.disposed,replacementTokenlessControllers:c.f.controllers.filter(x=>x!==retired&&x.token==='').length,invokedAfterRejection:c.events.filter(e=>e.kind==='eligible-boot-callback-invoked').length};
+    assert.ok(c.f.controllers.some(x=>x!==retired&&x.http.token===''),'real tokenless replacement constructed');
+    return {queuedBeforeRejection,retiredIndex,retiredDisposed:retired.chat.disposed,replacementTokenlessControllers:c.f.controllers.filter(x=>x!==retired&&x.http.token==='').length,invokedAfterRejection:c.events.filter(e=>e.kind==='eligible-boot-callback-invoked').length};
   }});
   t.diagnostic('COLD_LINK_QUEUED_RETIREMENT '+JSON.stringify(result));
   assert.deepEqual(result.unexpectedAfterCleanup,[]);

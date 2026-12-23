@@ -102,11 +102,25 @@ kitty and herdr (Mac and Linux only), and in Tern once the session is shared.
 Anywhere else, type `/collab` in the session once. The details are in
 [Live sharing with the desktop terminal](configuration.md#live-sharing-with-the-desktop-terminal).
 
+### What it checked
+
+Under a finished reply Pulse says which tests, builds and other checks the agent really ran: "3 checks
+passed", "1 of 3 checks failed", or "No checks ran" when it changed code without testing it. This comes
+from the commands themselves and not from what the agent wrote. Tap the line to see each command, how it
+ended and what it printed. A check from before the last change to a file is shown as out of date.
+
 ### Files it makes
 
-When a reply is finished, the files it made are listed under it. Tap one to read it: pictures, PDFs,
+When a reply is finished, the files it made are listed under it, also the ones a script made without the
+reply naming them ("Changed while a command ran"). Tap one to read it: pictures, PDFs,
 Word and Excel files, CSV tables, STL models, videos and Markdown open in Pulse, and anything else can be
 shared to another app. A file outside the chat's folder opens when the chat names it, but only to read.
+
+To say what is wrong with one spot, choose **Comment**. On a picture or a PDF page, tap the spot or drag
+a box around it; in a spreadsheet, tap the cell first; in a Word or Markdown document, tap the paragraph.
+Then write what should change. You can collect comments on several files. They wait above the message box,
+where a tap opens one to change it, and go to omp as one message when you press Send. Pictures and pages
+arrive with the spots marked.
 
 To follow one chat while you read another, open its **⋯** menu and choose **Watch**. It stays in a corner
 of your other chats and shows when it is done or needs you.

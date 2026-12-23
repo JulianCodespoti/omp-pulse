@@ -79,7 +79,7 @@ export class Phone {
   start() {
     this.store = this.#app.createOmpStore();
     this.controller = new this.#app.OmpSessionController(this.store, this.#token, "http://daemon.test");
-    this.controller.windowMessages = this.#cap;
+    this.controller.pages.windowMessages = this.#cap;
   }
   kill() {
     this.controller.dispose();

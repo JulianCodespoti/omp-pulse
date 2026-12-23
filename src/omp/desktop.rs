@@ -61,10 +61,10 @@ mod stream;
 
 pub use agents::{Chunk, MAX_SAFE_CURSOR, TranscriptError, read_chunk, valid_request};
 pub use endpoint::{clear_endpoint, serve};
-pub(crate) use install::{CONTROL_HELPERS, read_file_bounded, write_private_atomic};
 pub use install::{
     EXTENSION_SOURCE, MANAGED_MARKER, extension_status, install_extension, refresh_extension,
 };
+pub(crate) use install::{SHARED_MODULES, read_file_bounded, write_private_atomic};
 pub use rpc::call;
 #[cfg(test)]
 pub(crate) use rpc::method_capability;

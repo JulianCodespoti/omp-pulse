@@ -73,6 +73,8 @@ if [[ ${1:-} == --isolated-agent || ${1:-} == --scripted-model ]]; then
       *_API_KEY | *_API_TOKEN | *_AUTH_TOKEN | *_OAUTH_TOKEN | GH_TOKEN | GITHUB_TOKEN | COPILOT_GITHUB_TOKEN | HF_TOKEN | AWS_* | AZURE_* | GOOGLE_*) unset "$name" ;;
     esac
   done < <(compgen -e)
+  # The smoke suite's websockets may be installed for the user, under the real home.
+  export PYTHONUSERBASE="${PYTHONUSERBASE:-$HOME/.local}"
   export HOME="$TMP/home" XDG_CONFIG_HOME="$TMP/config" XDG_CACHE_HOME="$TMP/cache" XDG_STATE_HOME="$TMP/state"
   export PI_CODING_AGENT_DIR="$TMP/agent"
   mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$PI_CODING_AGENT_DIR"
@@ -84,6 +86,10 @@ TOKEN="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n')"
 mkdir -p "$TMP/data/omp/sessions" "$TMP/state" "$TMP/handoff-bin"
 export HERDR_CONFIG_PATH="$TMP/herdr.toml"
 export OMP_PULSE_STATE_DIR="$TMP/state"
+# A daemon without push subscriptions takes over the ones an old release left in
+# the home it sees. For a suite that needs the real home those are the owner's
+# phones, which would have been told of every fixture.
+echo '{}' >"$TMP/state/push.json"
 # Sandbox attachments in test conversations must never read a real /mnt/data.
 export OMP_PULSE_SANDBOX_IMAGE_ROOT="$TMP/sandbox-images"
 # Plugins live under the CONFIG directory, which this harness leaves real. Point

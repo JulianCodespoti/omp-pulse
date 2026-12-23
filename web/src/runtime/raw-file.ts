@@ -31,3 +31,8 @@ export async function fetchRawFile(session: string, path: string, signal?: Abort
   if (!response.ok) throw new RawFileError(response.status);
   return response.blob();
 }
+
+/** The bytes behind a picture already on this page (a `blob:` or `data:` address): what is marked and sent is what was looked at. */
+export async function readPictureBlob(src: string): Promise<Blob> {
+  return (await fetch(src)).blob();
+}

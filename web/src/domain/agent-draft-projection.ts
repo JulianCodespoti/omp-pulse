@@ -1,8 +1,10 @@
 import type { AgentDiscussionReference } from "./agent-discussion";
+import type { ResultComment } from "./result-comment";
 
 export type DraftReference = AgentDiscussionReference & (
   | { excerpt?: undefined; selection?: undefined }
   | { excerpt: "reply" | "change" | "file"; selection: string }
+  | { excerpt: "comment"; selection: string; comment: ResultComment }
 );
 
 // The stored draft is also the wire format. Even after a remount without
@@ -57,6 +59,12 @@ export function appendAgentDraftReference(
   const prefix = current ? current.prefix : text;
   const references = [...(current?.references ?? []), { ...reference }];
   return { namespace, path, prefix, references, text: canonicalText(prefix, references) };
+}
+
+/** Call only after validating against the current canonical draft and scope. */
+export function replaceAgentDraftReference(projection: AgentDraftProjection, reference: DraftReference): AgentDraftProjection {
+  const references = projection.references.map((item) => (item.identity === reference.identity ? { ...reference } : item));
+  return { ...projection, references, text: canonicalText(projection.prefix, references) };
 }
 
 /** Call only after validating against the current canonical draft and scope. */

@@ -1,6 +1,5 @@
 import {
   Fragment,
-  createContext,
   useContext,
   memo,
   useCallback,
@@ -97,7 +96,8 @@ import { modelFallbackMarker } from "../domain/model-fallback";
 import { TurnError } from "./parts/MessageParts";
 import { RefusalNote, RetryNotice, TranscriptActionsContext, type TranscriptActions } from "./parts/TurnNotices";
 import { TurnWorkFold, WorkFold } from "./parts/WorkFold";
-import { MadeFiles } from "./chat/MadeFiles";
+import { Opening } from "./chat/OpenReveal";
+import { UnderReply } from "./chat/UnderReply";
 import { EditSummary } from "./parts/EditSummary";
 import { SessionResources } from "./parts/SessionResources";
 import { TurnFooter } from "./parts/TurnFooter";
@@ -127,7 +127,6 @@ import {
 import { openPalette, usePaletteOpen, useProvideSlashCommands, type CommandSelection } from "./commands/palette";
 import { projectName } from "../domain/recent-projects";
 import type { CommandResult } from "./commands/CommandResultSheet";
-import { parseUsageReport } from "./commands/usage-report";
 import { closePanels, openNewSession, openSwitcher, openWorkspace } from "./nav/panels";
 import { SessionPager } from "./nav/SessionPager";
 import { modelChipLabel } from "./sessions/thinking-levels";
@@ -395,11 +394,6 @@ function ReaderAway({ onChange }: { onChange: (away: boolean) => void }) {
   }, [away, onChange]);
   return null;
 }
-
-// The opening curtain changes once per visit. Lifting it used to synchronously
-// render the composer, header, all the timeline wrappers and the drawers again
-// before the browser could paint. Only consumers of the reveal state need to update.
-const Opening = createContext({ revealed: false, fade: false, onReveal: (_options?: { fade: boolean }) => { } });
 
 function ChatOpening({ visit, children }: { visit: string; children: ReactNode }) {
   // Do not key this provider: switching sessions must not remount the pager
@@ -1059,6 +1053,9 @@ export const ChatScreen = memo(function ChatScreen({
   useEffect(() => setStopping(false), [sessionPath]);
   const ownerKind = useStoreValue(store, (s) => selectSessionAuthority(s, s.sessionPath ?? "")?.owner.kind);
   const sendBlockedMessage = sendBlockedReason(sendAllowed, ownerKind);
+  const readOnlyDevice = useSyncExternalStore(
+    controller.notificationInbox.subscribe, () => controller.notificationInbox.getSnapshot().canMutate === false,
+  );
   // Screen-reader turn announcement. The store has no aborted flag, so Stop (this
   // callback) is the source for "stopped". Only a running->idle edge on the SAME
   // session announces, so opening or switching a chat stays silent.
@@ -1186,9 +1183,8 @@ export const ChatScreen = memo(function ChatScreen({
     },
     [sessionPath, captureVisit],
   );
-  // /usage: the session's own figures open instantly; omp's provider quota
-  // (account-wide, so it works even while the desktop owns this session) fills
-  // in under them.
+  // /usage: the session's own figures open instantly; the plan limits, which
+  // belong to the accounts and not to this chat, fill in under them.
   const showUsageResult = useCallback(async (result: CommandResult): Promise<void> => {
     if (!sessionPath) return;
     // The pending result owns this request. Closing or replacing the sheet must
@@ -1198,8 +1194,7 @@ export const ChatScreen = memo(function ChatScreen({
     const patch = (limits: NonNullable<CommandResult["limits"]>): void =>
       setCommandResult((previous) => (previous === pending ? { ...previous, limits } : previous));
     try {
-      const run = await new DaemonApi(readPairingToken() ?? "").runCommand(sessionPath, "/usage");
-      patch({ providers: parseUsageReport(run.output), raw: run.output });
+      patch({ plans: await new DaemonApi(readPairingToken() ?? "").planLimits() });
     } catch (e) {
       patch({ error: humanizeDaemonError(e), recoveryError: e });
     }
@@ -2386,14 +2381,10 @@ export const ChatScreen = memo(function ChatScreen({
       const settled = !(index === tailTurnIndex && tailUnsettled);
       const footer = summaryForTurn && !(tailLive && index === tailTurnIndex) ? (
         <div key="footer" style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}>
-          {/* Asked once the turn is over: until then its files are still being written. */}
-          {settled && sessionPath && summaryForTurn.reply ? (
-            <div className={cn("mt-1 mb-2 empty:hidden", bubbles && AGENT_THREAD)}>
-              <MadeFiles key={slotOf(summaryForTurn.reply)} session={sessionPath} reply={summaryForTurn.reply} writes={summaryForTurn.writes}
-                startedAt={summaryForTurn.startedAt} onOpen={handleOpenTranscriptPath} />
-            </div>
-          ) : null}
-          {renderFooter(summaryForTurn, settled, workedTurns.has(index))}
+          <UnderReply session={sessionPath} summary={summaryForTurn} settled={settled} hasEarlier={historyCursor !== null}
+            className={bubbles ? AGENT_THREAD : undefined} onOpen={handleOpenTranscriptPath}>
+            {renderFooter(summaryForTurn, settled, workedTurns.has(index))}
+          </UnderReply>
         </div>
       ) : null;
       const turnModel = turnModels.get(index);
@@ -3324,6 +3315,7 @@ export const ChatScreen = memo(function ChatScreen({
                 sendMode={sendMode}
                 stopping={stopping || (agentWorking && runPending === runVisit)}
                 sendBlockedReason={sendBlockedMessage}
+                readOnlyDevice={readOnlyDevice}
                 onSendModeChange={(mode) => store.getState().setSendMode(mode)}
                 onSlashOpenChange={setSlashOpen}
               />

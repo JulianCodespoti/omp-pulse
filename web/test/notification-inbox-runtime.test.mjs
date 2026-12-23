@@ -280,3 +280,22 @@ test('opening the app takes down what was settled while it was closed', async (t
   assert.ok(settled.every((n) => n.closed), 'read, answered or forgotten');
   assert.ok(waiting.every((n) => !n.closed), 'unread, newer, from another computer, or not ours');
 });
+
+test('approving goes to the daemon as its own state, over a read still owed, and survives a reload', async () => {
+  const storage = memoryStorage();
+  const h = harness({ storage, list: snapshot([wire(1, { toCheck: true }), wire(2)]) });
+  await h.inbox.refresh();
+  h.state.ackError = failure('NetworkError');
+  h.inbox.markRead(['d1-1']);
+  h.inbox.check(['d1-1', 'd1-2']);
+  // Read it already was: no step back.
+  h.inbox.markRead(['d1-1']);
+  await h.inbox.flush();
+  assert.deepEqual(storage.saved.pending, [['d1-1', 'checked']], 'nothing to approve in the second');
+
+  const again = harness({ storage, list: snapshot([wire(1, { toCheck: true }), wire(2)]) });
+  await again.inbox.refresh();
+  await again.inbox.flush();
+  assert.deepEqual(again.calls.ack, [{ daemonId: 'd1', ids: ['d1-1'], state: 'checked' }]);
+  assert.equal(again.inbox.getSnapshot().items[0].toCheck, false);
+});

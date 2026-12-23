@@ -1745,33 +1745,6 @@ impl ChildManager {
         }
     }
 
-    /// Run ONE slash command on a short-lived, never-registered child and return
-    /// what it printed. For commands whose answer belongs to the account or the
-    /// build, not to a conversation (`/usage` reports provider quota): no
-    /// session is bound, nothing is written, and it works while the desktop owns
-    /// every session file. The phone gets a sheet, never a chat message.
-    pub async fn run_command_detached(&self, cwd: &str, text: &str) -> Result<CommandRun, String> {
-        let reserved = self.try_reserve().await.ok_or_else(|| self.busy_error())?;
-        let (child, scope) = self.spawn_ephemeral(cwd, reserved)?;
-        let mut events = self.tx.subscribe();
-        let identity = child_identity(&child);
-        let outcome = async {
-            self.rpc_on(
-                &child,
-                "negotiate_protocol",
-                json!({ "protocolVersion": 2 }),
-                NEGOTIATE_TIMEOUT,
-            )
-            .await?;
-            self.rpc_on(&child, "prompt", json!({ "message": text }), PROMPT_TIMEOUT)
-                .await
-        }
-        .await;
-        let run = outcome.map(|data| command_run(&mut events, &identity, &data));
-        drop(scope);
-        run
-    }
-
     /// Run a slash command on the session's own child and return what it
     /// printed. The command goes straight to omp's prompt handler, which runs
     /// builtins locally: nothing is queued, no user message is written, and the

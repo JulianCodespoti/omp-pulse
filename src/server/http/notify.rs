@@ -301,7 +301,7 @@ pub(super) async fn notifications_snapshot(State(state): State<Arc<AppState>>) -
     ok(state.push.inbox().snapshot())
 }
 
-/// `POST /api/notifications/ack` `{daemonId, ids, state: "read"|"dismissed"}`.
+/// `POST /api/notifications/ack` `{daemonId, ids, state: "read"|"dismissed"|"checked"}`.
 /// Moves the shared flags of exactly those ids; unknown ids and repeats are
 /// no-ops. It never resolves a question: a dismissed `needs_input` notification
 /// leaves the dialog waiting. Control role (see `required_role`).
@@ -323,7 +323,10 @@ pub(super) async fn notifications_ack(
         .and_then(Value::as_str)
         .and_then(AckState::parse)
     else {
-        return err_status(StatusCode::BAD_REQUEST, "state must be read or dismissed");
+        return err_status(
+            StatusCode::BAD_REQUEST,
+            "state must be read, dismissed or checked",
+        );
     };
     let Some(raw_ids) = body.get("ids").and_then(Value::as_array) else {
         return err_status(StatusCode::BAD_REQUEST, "ids required");
@@ -340,6 +343,9 @@ pub(super) async fn notifications_ack(
             Some(id) => ids.push(id.to_string()),
             None => return err_status(StatusCode::BAD_REQUEST, "invalid notification id"),
         }
+    }
+    if to == AckState::Read {
+        state.push.read_through(&ids).await;
     }
     match state.push.inbox().acknowledge(daemon_id, &ids, to).await {
         Ok(ack) => {

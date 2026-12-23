@@ -41,7 +41,7 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long an alert that a daemon did not get to is still told by the next one.
 /// A computer that loses power on a Friday must not ring on Monday. For the
 /// turns that an omp in a terminal finished meanwhile, `UNHEARD_END_MS` in
-/// extensions/omp-pulse-control.ts is the same limit.
+/// extensions/pulse-control-stream.ts is the same limit.
 const STILL_NEWS: Duration = Duration::from_secs(600);
 
 /// The policy, the one timer that wakes it, and what carrying out its decisions
@@ -74,6 +74,11 @@ impl Push {
         let event = reading(event);
         if still_open.is_none() && event.is_none() {
             return;
+        }
+        if matches!(event, Some(Event::Started)) {
+            // Whoever sent the agent on has seen what it did, and the end of
+            // this turn is what there is to check next.
+            self.checked(session, false);
         }
         self.decide(|policy, now| {
             let events = still_open.into_iter().chain(event);
@@ -222,6 +227,39 @@ impl Push {
         sends.spawn(push);
     }
 
+    /// Nothing the agent has finished in `session` so far needs checking.
+    fn checked(self: &Arc<Self>, session: &str, tell: bool) {
+        let push = Arc::clone(self);
+        let session = session.to_owned();
+        // After what was decided before: the record may still be on its way.
+        self.alerts()
+            .then(async move { push.settle(&session, tell).await });
+    }
+
+    async fn settle(&self, session: &str, tell: bool) {
+        if let Err(error) = self.inbox.settle(session, tell).await {
+            warn!(?error, "a finished turn stays on the list to check");
+        }
+    }
+
+    /// `ids` are about to be marked read. A finished turn among them that only
+    /// answered needs no checking then: the reply was all of it.
+    pub async fn read_through(self: &Arc<Self>, ids: &[String]) {
+        let sessions = self.inbox.to_check(ids);
+        if sessions.is_empty() {
+            return;
+        }
+        let answers = tokio::task::spawn_blocking(move || {
+            let mut answers = sessions;
+            answers.retain(|session| !jsonl::newest_turn_made_something(Path::new(session)));
+            answers
+        });
+        for session in answers.await.unwrap_or_default() {
+            // The read that follows is the change clients hear of.
+            self.settle(&session, false).await;
+        }
+    }
+
     fn send_alert(self: &Arc<Self>, notification: Value) {
         let push = Arc::clone(self);
         self.send(async move { push.deliver_alert(&notification).await });
@@ -265,6 +303,9 @@ impl Push {
                 reason,
             } => {
                 silent(ticket, &session, reason);
+                if reason == Reason::AtComputer {
+                    self.checked(&session, true);
+                }
                 let listed = self.alerts().records.remove(&ticket);
                 if let Some(listed) = listed
                     && let Err(error) = self.inbox.keep_quiet(&listed).await

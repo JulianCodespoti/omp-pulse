@@ -663,7 +663,8 @@ the three frames each tool result travels in (`message_start`, `message_end`,
 Both are now dropped on the daemon for every client (`src/sessions/jsonl/slim.rs`:
 live events through `trim_for_wire`, history and `entries` through `read_forward` /
 `read_backward`, `get_state` replies in `src/server/http/rpc.rs`). A `get_state`
-reply is now 1.6 KB, and a 60-entry history page carries no trace.
+reply is now 1.6 KB, and a 60-entry history page carries no trace. Of a trace the
+phone gets only how each command of a script ended (`details.commands`).
 
 **The lean stream** (`lean` socket capability, sent by the app in Data saver) skips
 what a phone cannot show yet, at the frame level in `src/server/ws.rs`:

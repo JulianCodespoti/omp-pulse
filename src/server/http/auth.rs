@@ -155,6 +155,7 @@ fn required_role(path: &str, method: &axum::http::Method) -> RequiredRole {
         || path == "/api/commands"
         || path == "/api/file"
         || path == "/api/file-info"
+        || path == "/api/changed-files"
         || path == "/api/files"
         || path == "/api/changes"
         || path == "/api/browse"
@@ -615,6 +616,7 @@ mod tests {
         for path in [
             "/api/omp/jobs",
             "/api/omp/jobs/logs",
+            "/api/omp/usage",
             "/api/omp/mcp",
             "/api/omp/models",
         ] {

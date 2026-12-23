@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tracing::warn;
 
-use crate::omp::desktop::CONTROL_HELPERS;
+use crate::omp::desktop::SHARED_MODULES;
 
 const SOURCE: &str = include_str!("../../../extensions/omp-pulse-child.ts");
 const DIRECTOR_SOURCE: &str = include_str!("../../../extensions/omp-pulse-director.ts");
@@ -44,7 +44,7 @@ struct Helper {
 }
 
 static HELPERS: LazyLock<Vec<Helper>> = LazyLock::new(|| {
-    CONTROL_HELPERS
+    SHARED_MODULES
         .iter()
         .map(|&(name, source)| {
             let prefix = format!("omp-{name}-");

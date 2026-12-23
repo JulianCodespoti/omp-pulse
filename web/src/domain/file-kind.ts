@@ -35,7 +35,8 @@ const KINDS: Readonly<Record<string, FileKind>> = {
   html: "page", htm: "page",
   doc: "document", xls: "document", ppt: "document", pptx: "document", odt: "document", ods: "document",
   rtf: "document", epub: "document", zip: "document", "3mf": "document", step: "document", stp: "document",
-  mp3: "document", wav: "document", m4a: "document", ics: "document", apk: "document",
+  mp3: "document", wav: "document", m4a: "document", ogg: "document", flac: "document", ics: "document", apk: "document",
+  tar: "document", gz: "document", tgz: "document", "7z": "document",
 };
 
 /** The lower-case extension, or "" when the name has none. */

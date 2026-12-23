@@ -190,6 +190,89 @@ async fn a_turn_in_a_terminal_is_told_unless_its_owner_is_still_there() {
     assert!(push.alerts().records.is_empty(), "nothing is kept for good");
 }
 
+/// A finished turn is there to check until somebody says it is right, sends the
+/// agent on, or was at the computer to see it. Reading the reply is not enough,
+/// unless the reply is all there is.
+#[tokio::test(start_paused = true)]
+async fn a_finished_turn_stays_to_check_until_it_is_checked() {
+    let (push, touch) = at_the_computer();
+    let inbox = push.inbox();
+    let daemon = inbox.daemon_id();
+    let folder = std::env::temp_dir().join(format!("omp-pulse-to-check-{}", rand::random::<u64>()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let chat = |name: &str, tool: &str| {
+        let path = folder.join(name);
+        let call = json!([{"type": "toolCall", "id": "1", "name": tool, "arguments": {}}]);
+        let lines = [
+            json!({"type": "message", "message": {"role": "user", "content": "go"}}),
+            json!({"type": "message", "message": {"role": "assistant", "content": call}}),
+        ];
+        std::fs::write(&path, lines.map(|line| format!("{line}\n")).concat()).unwrap();
+        path.to_string_lossy().into_owned()
+    };
+    let (edited, answered) = (chat("edited", "edit"), chat("answered", "read"));
+    let turn = |session: &str, kind| {
+        for event in [
+            json!({"type": "agent_start"}),
+            message("stop", "Done."),
+            json!({"type": "agent_end", "isTerminal": true}),
+        ] {
+            push.observe(session, &owner(kind), &event, Vec::new);
+        }
+    };
+    let settle = || tokio::time::sleep(SECOND);
+    let left = || {
+        let listed = inbox.snapshot();
+        let listed = listed["notifications"].as_array().unwrap().iter();
+        let open = listed.filter(|n| n["toCheck"] == true);
+        open.map(|n| {
+            if n["sessionPath"] == edited {
+                "edited"
+            } else {
+                "answered"
+            }
+        })
+        .collect::<Vec<_>>()
+    };
+
+    turn(&edited, SourceKind::Child);
+    turn(&answered, SourceKind::Child);
+    settle().await;
+    assert_eq!(left(), ["edited", "answered"]);
+
+    let unread = inbox.unread(KIND_AGENT_END);
+    push.read_through(&unread).await;
+    let read = inbox.acknowledge(&daemon, &unread, AckState::Read);
+    assert_eq!(read.await.unwrap().updated.len(), 2);
+    assert_eq!(left(), ["edited"], "an answer that was read is done");
+
+    // Sent on, so it has been seen. The phones hear of that with the turn's end:
+    // each change makes every one of them ask.
+    let told = inbox.cursor();
+    push.observe(&edited, &child(), &json!({"type": "agent_start"}), Vec::new);
+    settle().await;
+    assert!(left().is_empty() && inbox.cursor() == told);
+
+    touch();
+    turn(&edited, SourceKind::Desktop);
+    settle().await;
+    touch();
+    tokio::time::sleep(3600 * SECOND).await;
+    assert!(left().is_empty(), "seen at the computer");
+
+    turn(&edited, SourceKind::Child);
+    settle().await;
+    assert_eq!(left(), ["edited"]);
+    let ids = inbox.unread(KIND_AGENT_END);
+    let done = inbox.acknowledge(&daemon, &ids, AckState::Checked);
+    assert_eq!(
+        done.await.unwrap().updated.last().unwrap()["toCheck"],
+        false
+    );
+    assert!(left().is_empty());
+    let _ = std::fs::remove_dir_all(folder);
+}
+
 /// A display server that hangs must not keep an alert waiting for its answer.
 /// Nor may it be asked again meanwhile: each look left a thread and a process
 /// behind, until the daemon could neither save nor send anything.

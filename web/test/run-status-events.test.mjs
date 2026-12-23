@@ -19,23 +19,25 @@ import { retryCaption } from ${JSON.stringify(resolve(root, 'web/src/domain/turn
 import { createOmpStore } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {tellChat} from ${JSON.stringify(resolve(root, 'web/test/support/transcript.mjs'))};
 import { OmpSessionController } from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
-import { getOfflineQueueNamespace } from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-queue.ts'))};
 import { canCancelRetry, parseRetryStart, retryCountdown, retryLabel, humanizeProviderError, parseThinkingLevelChanged } from ${JSON.stringify(resolve(root, 'web/src/domain/run-status.ts'))};
 import { buildTimeline, addTimelineMarkers, clearTimelineMarkers } from ${JSON.stringify(resolve(root, 'web/src/domain/timeline.ts'))};
 import { shortModel } from ${JSON.stringify(resolve(root, 'web/src/app/session-format.ts'))};
 import { thinkingLabel } from ${JSON.stringify(resolve(root, 'web/src/app/chat/ModelPill.tsx'))};
 function controller(store) {
-  const c = Object.create(OmpSessionController.prototype);
+  const c = new OmpSessionController(store, '', 'http://synthetic.invalid');
+  c.upkeep.stopOfflineTicker();
   const seeds = [], rpcs = [];
-  Object.assign(c, { store, generation: 0, activeSession: '/synthetic/a', disposed: false,
-    queueNamespace: getOfflineQueueNamespace(),
-    noteLocalActivity() {}, catchUp: async () => {},
-    reconcileSessionState() {}, commitStreamingMessage() {}, setWorking() {}, reconcileReceipts: async () => {},
-    seedQueuedMessages: async (generation, path) => { seeds.push(path + '@' + generation); },
-    execRpc: async (command) => { rpcs.push(command); return c.rpcResult; }, rpcResult: { ok: true } });
+  c.chat.path = '/synthetic/a';
+  c.events.noteLocalActivity = () => {};
+  c.recovery.catchUp = async () => {};
+  Object.assign(c.state, { reconcileSessionState() {}, setWorking() {} });
+  c.live.commitStreamingMessage = () => {};
+  c.sends.reconcileReceipts = async () => {};
+  c.owner.seedQueuedMessages = async (generation, path) => { seeds.push(path + '@' + generation); };
+  Object.assign(c, { execRpc: async (command) => { rpcs.push(command); return c.rpcResult; }, rpcResult: { ok: true } });
   return { c, seeds, rpcs,
-    event(type, fields = {}, generation = 0, path = '/synthetic/a') { c.handleFrame({ type: 'event', event: { type, ...fields } }, generation, path); },
-    resync() { c.handleFrame({ type: 'resync' }, 0, '/synthetic/a'); } };
+    event(type, fields = {}, generation = 0, path = '/synthetic/a') { c.frames.handleFrame({ type: 'event', event: { type, ...fields } }, generation, path); },
+    resync() { c.frames.handleFrame({ type: 'resync' }, 0, '/synthetic/a'); } };
 }
 // What the newest turn's footer is fed, rendered plainly so the hook is the
 // unit under test; the footer's presentation belongs to parts/TurnFooter.
@@ -60,7 +62,7 @@ window.fixture = { tellChat, act, createOmpStore, controller, canCancelRetry, pa
     render(props);
     return { render, unmount: () => r.unmount() };
   } };
-`, [{ name: 'controller-fixture-meta', transform(code, id) { if (id.endsWith('/omp-session-controller.ts')) return code.replaceAll('import.meta', JSON.stringify({ env: { VITE_PROTOCOL_VERSION: 1, VITE_RELEASE_ID: 'unit' } })); } }]);
+`, [{ name: 'controller-fixture-meta', transform(code, id) { if (id.endsWith('/server-version.ts')) return code.replaceAll('import.meta', JSON.stringify({ env: { VITE_PROTOCOL_VERSION: 1, VITE_RELEASE_ID: 'unit' } })); } }]);
 
 function domFixture(t, teardown = true) {
   const dom = createDomFixture(code);
@@ -431,8 +433,8 @@ test('prompt_result error and prompt_response failure surface the provider reaso
   store.setState({ sessionPath: '/synthetic/a', agentWorking: true });
   const ctl = f.controller(store);
   const working = [];
-  ctl.c.setWorking = v => working.push(v);
-  ctl.c.catchUp = async () => true;
+  ctl.c.state.setWorking = v => working.push(v);
+  ctl.c.recovery.catchUp = async () => true;
   ctl.event('prompt_result', { id: 'pulse-command:c1', agentInvoked: false, status: 'error', error: { message: 'ignored' } });
   assert.equal(store.getState().error, null, 'non-agent command results do not clobber chat errors');
   ctl.event('prompt_result', { commandId: 'remote-1', agentInvoked: true, status: 'error', error: { message: 'Quota exhausted' } });

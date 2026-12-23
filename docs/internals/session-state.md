@@ -182,7 +182,7 @@ could smuggle in an unchecked destination and leave the registry bound to the wr
 session. New/open and branch/fork navigation use their existing managed routes;
 branch/fork return the destination path for the client to open normally.
 
-**Lifecycle ownership.** Never-registered catalogue-spawn and detached-command
+**Lifecycle ownership.** Never-registered catalogue-spawn
 children own cancellation cleanup in the monitor and retain admission until
 successful observed reap. Reused registered catalogue children instead use bound RPC
 ownership. A shared per-child gate covers registered admission, raw UI writes,

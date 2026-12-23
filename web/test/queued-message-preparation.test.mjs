@@ -23,7 +23,7 @@ import { readDraft } from ${JSON.stringify(resolve(root,'web/src/app/composer/us
 window.fixture={act,createOmpStore,parseQueuedMessages,NO_QUEUED_MESSAGES,OmpSessionController,readDraft,
  mount(controller){const root=createRoot(document.getElementById('root'));root.render(h('div',null,h(QueuedMessagesBar,{controller,pending:[]}),h(Notices)));return root}};
 `, [{name:'synthetic-import-meta',transform(source,id){
-  if(id.endsWith('/omp-session-controller.ts'))return source.replaceAll('import.meta',JSON.stringify({env:{VITE_PROTOCOL_VERSION:3,VITE_RELEASE_ID:'synthetic-queue-preparation'}}));
+  if(id.endsWith('/server-version.ts'))return source.replaceAll('import.meta',JSON.stringify({env:{VITE_PROTOCOL_VERSION:3,VITE_RELEASE_ID:'synthetic-queue-preparation'}}));
 }}]);
 
 const queueValue = (liveSteered) => ({steering:['same','same',''],followUp:['later'],liveSteered});
@@ -90,9 +90,9 @@ async function withQueue(t,run,options={}){
     const store=controller.getStore();
     await act(()=>store.setState({sessionAuthorities:{[TARGET]:authority('child')}}));
     const update=async(value)=>act(()=>socket.message({type:'event',event:{type:'queue_update',...value}}));
-    const issue=async(generation=controller.generation,path=controller.activeSession)=>{
+    const issue=async(generation=controller.chat.generation,path=controller.chat.path)=>{
       holdSeeds=true;const n=seeds.length;let promise;
-      await act(()=>{promise=controller.seedQueuedMessages(generation,path)});
+      await act(()=>{promise=controller.owner.seedQueuedMessages(generation,path)});
       assert.equal(seeds.length,n+1);seeds[n].promise=promise;return seeds[n];
     };
     const settle=async(entry,data,error=false)=>act(async()=>{error?entry.reject(new w.Error('synthetic seed failure')):entry.resolve(data);await entry.promise});

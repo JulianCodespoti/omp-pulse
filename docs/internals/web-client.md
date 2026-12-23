@@ -1,10 +1,43 @@
 # Web client internals
 
 This page covers behaviour of the React client in `web/` (and the daemon endpoints
-that exist for it): read state and session status, the session listing, usage
-meters, workspace tabs, images, file saves, drafts handed between views, the offline
-history cache and why HTTPS matters. Command delivery and outboxes are in
-[delivery.md](delivery.md). The overview is in [architecture.md](architecture.md).
+that exist for it): which module owns what, read state and session status, the session
+listing, usage meters, workspace tabs, images, file saves, drafts handed between
+views, the offline history cache and why HTTPS matters. Command delivery and outboxes
+are in [delivery.md](delivery.md). The overview is in
+[architecture.md](architecture.md).
+
+## The session controller and its units
+
+`OmpSessionController` (`web/src/runtime/omp-session-controller.ts`) is the one object
+the screens call. It opens and closes a chat and runs the commands a person gives. The
+rest is kept by one unit per module in `web/src/runtime/`, each with its own state. The
+constructor builds them and hands each unit the others it needs.
+
+| Module | What it owns |
+| --- | --- |
+| `open-chat.ts` | which chat is open, and which opening of it; the check every late answer has to pass |
+| `daemon-requests.ts` | HTTP with this pairing's credential, and what a refusal of it means |
+| `server-version.ts` | the computer's release and protocol, and the update banner |
+| `state-ingress.ts` | owner, turn and activity of every chat in the order they happened, and the computer's clock |
+| `owner-state.ts` | model, plan mode, queue, goal, loop and to-do list of the open chat |
+| `durable-sends.ts` | messages sent from here: the outbox, receipts, and text that omp gives back |
+| `live-reply.ts` | the reply being written, and its tools |
+| `history-window.ts` | the stretch of the session file held here: pages, jumps, and what is let go |
+| `history-opening.ts` | the first page of a chat: saved copy, socket or HTTP, whichever is first |
+| `history-recovery.ts` | reading what the socket missed, and moves to another branch |
+| `session-markers.ts` | the lines between messages, such as a change of model |
+| `extension-surfaces.ts` | questions, notices and prepared text from omp's extensions |
+| `chat-socket.ts` | `/ws`: dialling, backoff, noticing a dead socket, the order of frames |
+| `chat-frames.ts`, `chat-events.ts` | what each frame, and each omp event inside one, does |
+| `session-listing.ts` | the list of chats: pages, scope, cache, the drawer's searches |
+| `listing-socket.ts` | `/ws/sessions`, and the poll that stands in for it |
+| `connection-upkeep.ts` | hidden and shown, offline and online, and the one-second ticker |
+
+**INVARIANT: an answer about the open chat changes nothing until `OpenChat.isCurrent`
+has passed for the generation and path it was asked for in.** A chat can be left, or
+left and opened again, while a request is on its way. A unit that awaits checks again
+after the await.
 
 ## Prompt keywords and model mentions
 
@@ -672,9 +705,89 @@ always confined to the project folder.
 turn produced. The reply's named result files are candidates, and
 `POST /api/file-info` says which exist and when they changed: only a file
 changed since the turn began is offered, so a mention is not mistaken for a
-result. Files the agent created with `write` count without being named. A file
-made by a script and never named is not found. Source code stays in "Edited N
-files".
+result. Files the agent created with `write` count without being named. Source
+code stays in "Edited N files".
+
+A file that a script made is found by its time. `POST /api/changed-files` names
+the result files in the chat's folder that changed while one of the turn's own
+commands ran, by the transcript's times and not the phone's. That is a guess
+unless a command names the file, so its row says "Changed while a command ran",
+and when another chat of the same folder was at work in those minutes only named
+files are reported. The phone asks once for each reply, when it has been near the
+screen for a moment, and only when a command could have made something
+(`mayMakeFiles` in `web/src/domain/checks.ts`). The answer is kept, so later
+visits only ask whether those files are still there.
+
+## What a turn checked
+
+The line above a finished reply's footer (`web/src/app/chat/TurnProof.tsx`) says
+which checks the turn ran and how they ended. `web/src/domain/checks.ts` reads
+them from the turn's tool calls and never from the reply: an agent's "all tests
+pass" is the claim, not the proof. It takes each command apart as a shell does
+(`web/src/domain/shell.ts`), so a check is found behind `cd web &&`, variables
+and pipes.
+
+- **How it ended** is omp's own record: the exit status of the call, and for a
+  script the status of each command in it, which the daemon keeps from omp's
+  trace as `details.commands`. Without that, `cargo test | tail` ends like
+  `tail`, and its result is unknown rather than passed.
+- **The last run counts.** The same command in the same folder is the same
+  check, so a failure that a later run put right is gone.
+- **Out of date** is a check from before the turn's last change to a source file.
+  It is not counted as passed. After a command that changes files in ways it does
+  not show (`cargo fmt`, `git checkout`), files "may have changed".
+- **In the background** a check runs until omp's `job_result` entry, whose status
+  and output replace the "now in the background" the call returned with.
+- **Agents it started** keep their own transcripts, and their checks are not
+  counted. A turn that edited code and only started agents says "No checks ran in
+  this chat".
+- **A turn cut by a page** proves nothing by the part on the phone. The rest
+  comes from `GET /api/turn-work`: the turn's calls and results without what they
+  printed. A turn too long for that shows no line.
+
+**Nothing moves when these arrive.** `UnderReply.tsx` keeps room for an answer
+from the moment it is awaited, and an answer never changes the height of what is
+on screen (`useHeld` in `under-reply.ts`). Too many files for the room become
+"Show 5 files", too few leave it blank. The list takes its own height once it is
+out of sight, where the transcript viewport holds what is read, or when the reader
+opens it. The files stand below the footer so that a room left blank reads as the
+space before the next message.
+
+## Commenting on a result
+
+A viewer can point at one place in what it shows and put a line about it in the
+message being written: a spot or a box on a picture or a PDF page, a cell, or a
+paragraph or table row of a Word or Markdown document. There is no second way to send. The
+composer publishes its draft to the viewers (`web/src/app/comments/comment-host.ts`)
+while a message can be sent from that chat by that device, and a viewer asks for
+the draft of the conversation its file was opened from. A chat that is held by a
+terminal, a read-only device or an agent's own transcript therefore shows no
+Comment action. Neither does a picture shown straight from another website, whose
+pixels cannot be read back.
+
+**In the draft** a comment is a reference like a quote: ordinary text, held as a row
+while the page lives (`use-result-comments.ts`, `CommentRows.tsx`). `commentText` in
+`web/src/domain/result-comment.ts` writes it: a number, the path as the agent knows
+it, the page, cell or paragraph, and where the spot is. The number is unique in the
+draft and is also what the mark on the picture says, so the text never depends on
+the order of the attachments. It is read from the draft's own text, which still
+counts after a reload has turned the rows into paragraphs. The rows themselves
+survive opening another chat and coming back.
+
+**The marked picture** goes through the ordinary photo intake: the same size limit,
+eight-photo limit, tray and outbox. Comments on one picture share one copy, drawn
+again from the unmarked original whenever one is added, moved or removed
+(`AttachmentDraft.redrawImage`); Send waits for that, or the message would carry a
+mark whose comment is gone. A spot is kept as fractions of the picture, so a mark is
+in the same place whatever the zoom, and whatever size a PDF page is drawn at.
+
+**Gestures.** `ImageViewer` keeps tap, double-tap, pan and swipe for looking. While
+commenting, one finger only ever means a place (a tap is a spot, a drag is a box) and
+two fingers zoom and move. A tap is taken from the click, not from the finger's
+release: the words open where the finger was, and the click that follows a release
+pressed whatever of theirs was then under it. Back closes the words, then
+commenting, then the picture. A viewer opened from a file's own Comment button
+closes with Done, since it was never opened to look.
 
 ## Watching a chat
 
@@ -860,8 +973,9 @@ revision-aware setter, retaining text bytes, attachments and selection. Newly
 generated reference suffixes appear as compact named rows while the exact
 ordinary-text draft remains authoritative. Empty drafts show a reference row and an
 empty editable field at caret zero. Details exposes the exact block; Edit full draft
-and restored or remounted drafts reveal full text. No prompt or agent command is
-emitted. Send remains the deliberate delivery boundary.
+and restored or remounted drafts reveal full text; comments on a result keep their
+rows until the page is reloaded. No prompt or agent command is emitted. Send remains
+the deliberate delivery boundary.
 
 The tap rechecks current session, roster identity and ownership/source facts before
 changing any draft. Desktop references require the roster connection binding,

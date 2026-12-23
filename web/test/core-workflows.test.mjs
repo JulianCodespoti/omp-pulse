@@ -36,10 +36,10 @@ DaemonApi.prototype.sendDesktopAgentFollowUp=async(path,target,text)=>{window.de
 DaemonApi.prototype.getSubagents=async()=>({subagents:window.agentRoster ?? []});
 const path='/synthetic/core-workflow',store=createOmpStore();
 const controller=new OmpSessionController(store,'synthetic-token');
-controller.activeSession=path;
-controller.getReceiptScope=()=>'';
+controller.chat.path=path;
+controller.sends.getReceiptScope=()=>'';
 controller.loadCommands=async()=>[{name:'usage',source:'builtin',description:'Usage'}];
-controller.loadSessions=async()=>{};
+controller.listing.loadSessions=async()=>{};
 controller.startSessionsPolling=()=>{};
 controller.stopSessionsPolling=()=>{};
 controller.prewarm=()=>{};
@@ -60,7 +60,7 @@ async function fixture(t, { draft = '', status } = {}) {
  t.after(async () => { try { await f.act(async () => mounted.unmount()); f.controller.dispose(); assert.deepEqual(dom.blocked, []) } finally { dom.close() } });
  return {
   w, f, mounted, act: f.act,
-  saved: entries => f.controller.handleFrame(f.grown(entries), f.controller.generation, f.path), q: id => w.document.querySelector('[data-testid="' + id + '"]'),
+  saved: entries => f.controller.frames.handleFrame(f.grown(entries), f.controller.chat.generation, f.path), q: id => w.document.querySelector('[data-testid="' + id + '"]'),
   click: el => f.act(async () => { assert.equal(!!el, true); el.click() })
  };
 }
@@ -296,32 +296,32 @@ test('removing an unconfirmed bubble requires consent and stale consent cannot t
 test('pending abandoned-tail receipts defer to completed active metadata without repinning a later live choice', async t => {
  const c = await fixture(t), at = Date.now();
  const abandoned = { from: 'provider/old', to: 'provider/abandoned', role: 'default', reason: 'Abandoned fallback' };
- c.f.controller.request = async () => ({ data: { source: 'file', sessionModelPending: true, thinkingLevel: 'high', modelFallback: abandoned } });
- await c.act(async () => c.f.controller.seedQueuedMessages(c.f.controller.generation, c.f.path));
+ c.f.controller.http.request = async () => ({ data: { source: 'file', sessionModelPending: true, thinkingLevel: 'high', modelFallback: abandoned } });
+ await c.act(async () => c.f.controller.owner.seedQueuedMessages(c.f.controller.chat.generation, c.f.path));
  const entries = [
   { id: 'abandoned-config', parentId: 'unloaded-parent', timestamp: at - 2, type: 'thinking_level_change', configured: 'high', thinkingLevel: 'high' },
   { id: 'abandoned-fallback', parentId: 'abandoned-config', timestamp: at - 1, type: 'custom', customType: 'omp-pulse-model-fallback', data: abandoned },
   message('recent', 'abandoned-fallback', at, 'Abandoned branch reply'),
   { id: 'late-usage', parentId: 'recent', timestamp: at + 1, type: 'model_usage', activeLeafId: 'active-outside-page' },
  ];
- await c.act(async () => c.f.controller.takeTail({ entries, sessionModelPending: true, nextBefore: 123 }));
+ await c.act(async () => c.f.controller.pages.takeTail({ entries, sessionModelPending: true, nextBefore: 123 }));
  assert.equal(c.f.store.getState().sessionModel?.thinkingLevel, undefined);
  assert.equal(c.f.store.getState().sessionModel?.effectiveThinkingLevel, undefined);
  assert.equal(c.f.store.getState().sessionModel?.modelFallback, undefined);
- await c.act(async () => c.f.controller.takeTail({ entries, sessionModelPending: false, sessionModel: { configuredThinkingLevel: 'auto', thinkingLevel: 'high', thinkingAt: at - 10000, modelFallback: null }, nextBefore: 123 }));
+ await c.act(async () => c.f.controller.pages.takeTail({ entries, sessionModelPending: false, sessionModel: { configuredThinkingLevel: 'auto', thinkingLevel: 'high', thinkingAt: at - 10000, modelFallback: null }, nextBefore: 123 }));
  assert.equal(c.f.store.getState().sessionModel.thinkingLevel, 'auto');
  assert.equal(c.f.store.getState().sessionModel.effectiveThinkingLevel, 'high');
  assert.equal(c.f.store.getState().sessionModel.modelFallback, null);
- await c.act(async () => c.f.controller.handleEventFrame({ type: 'event', event: { type: 'config_update', thinkingLevel: 'low' } }, c.f.controller.generation, c.f.path));
+ await c.act(async () => c.f.controller.events.handleEventFrame({ type: 'event', event: { type: 'config_update', thinkingLevel: 'low' } }, c.f.controller.chat.generation, c.f.path));
  assert.equal(c.f.store.getState().sessionModel.thinkingLevel, 'auto');
  assert.equal(c.f.store.getState().sessionModel.effectiveThinkingLevel, 'low');
  const liveFallback = { from: 'provider/current', to: 'provider/live', role: 'default', entryId: 'live-fallback', at: at + 10 };
- c.f.controller.request = async () => ({});
+ c.f.controller.http.request = async () => ({});
  await c.act(async () => {
-  c.f.controller.handleEventFrame({ type: 'event', event: { type: 'thinking_level_changed', thinkingLevel: 'low' } }, c.f.controller.generation, c.f.path);
-  c.f.controller.handleEventFrame({ type: 'event', event: { type: 'retry_fallback_applied', ...liveFallback } }, c.f.controller.generation, c.f.path);
+  c.f.controller.events.handleEventFrame({ type: 'event', event: { type: 'thinking_level_changed', thinkingLevel: 'low' } }, c.f.controller.chat.generation, c.f.path);
+  c.f.controller.events.handleEventFrame({ type: 'event', event: { type: 'retry_fallback_applied', ...liveFallback } }, c.f.controller.chat.generation, c.f.path);
  });
- await c.act(async () => c.f.controller.adoptSessionConfiguration({ configuredThinkingLevel: 'auto', thinkingLevel: 'high', thinkingAt: at - 10000, modelFallback: null }));
+ await c.act(async () => c.f.controller.owner.adoptSessionConfiguration({ configuredThinkingLevel: 'auto', thinkingLevel: 'high', thinkingAt: at - 10000, modelFallback: null }));
  assert.equal(c.f.store.getState().sessionModel.thinkingLevel, 'low');
  assert.equal(c.f.store.getState().sessionModel.effectiveThinkingLevel, 'low');
  assert.equal(c.f.store.getState().sessionModel.modelFallback.entryId, 'live-fallback');
@@ -329,14 +329,14 @@ test('pending abandoned-tail receipts defer to completed active metadata without
 
 test('offline file-only Auto catches up to desktop High and fallback after the owner exits', async t => {
  const c = await fixture(t), at = Date.now();
- c.f.controller.request = async () => ({ data: { source: 'file', sessionModelPending: false, configuredThinkingLevel: 'auto', thinkingLevel: 'low', modelFallback: null } });
- await c.act(async () => c.f.controller.seedQueuedMessages(c.f.controller.generation, c.f.path));
+ c.f.controller.http.request = async () => ({ data: { source: 'file', sessionModelPending: false, configuredThinkingLevel: 'auto', thinkingLevel: 'low', modelFallback: null } });
+ await c.act(async () => c.f.controller.owner.seedQueuedMessages(c.f.controller.chat.generation, c.f.path));
  assert.equal(c.f.store.getState().sessionModel.thinkingLevel, 'auto');
  assert.equal(c.f.store.getState().sessionModel.modelFallback, null);
  const fallback = { from: 'provider/primary', to: 'provider/recovery', role: 'default', reason: 'Desktop provider failed', entryId: 'desktop-fallback', at };
  await c.act(async () => c.f.store.setState({ connection: 'reconnecting' }));
- c.f.controller.takeTail({ entries: [message('held', null, at - 10, 'Held')], nextBefore: null, endOffset: 123 });
- c.f.controller.fetchHistory = async (_path, options) => {
+ c.f.controller.pages.takeTail({ entries: [message('held', null, at - 10, 'Held')], nextBefore: null, endOffset: 123 });
+ c.f.controller.pages.fetchHistory = async (_path, options) => {
   assert.equal(options.after, 123);
   return {
    entries: [
@@ -345,14 +345,14 @@ test('offline file-only Auto catches up to desktop High and fallback after the o
    ], sessionModelPending: false, sessionModel: { configuredThinkingLevel: 'high', thinkingLevel: 'high', thinkingAt: at - 1, modelFallback: fallback }, endOffset: 456
   };
  };
- await c.act(async () => c.f.controller.catchUp('poll'));
+ await c.act(async () => c.f.controller.recovery.catchUp('poll'));
  assert.equal(c.f.store.getState().sessionModel.thinkingLevel, 'high');
  assert.equal(c.f.store.getState().sessionModel.effectiveThinkingLevel, 'high');
  assert.equal(c.f.store.getState().sessionModel.modelFallback.entryId, 'desktop-fallback');
  assert.equal(c.f.store.getState().sessionModel.modelFallback.reason, fallback.reason);
  // File-only peeks use the same provenance contract, including known null.
- c.f.controller.request = async () => ({ data: { source: 'file', sessionModelPending: false, configuredThinkingLevel: 'high', thinkingLevel: 'high', modelFallback: null } });
- await c.act(async () => c.f.controller.seedQueuedMessages(c.f.controller.generation, c.f.path));
+ c.f.controller.http.request = async () => ({ data: { source: 'file', sessionModelPending: false, configuredThinkingLevel: 'high', thinkingLevel: 'high', modelFallback: null } });
+ await c.act(async () => c.f.controller.owner.seedQueuedMessages(c.f.controller.chat.generation, c.f.path));
  assert.equal(c.f.store.getState().sessionModel.thinkingLevel, 'high');
  assert.equal(c.f.store.getState().sessionModel.modelFallback, null);
  assert.equal(c.f.store.getState().sessionModelProvenance.thinkingLevel, 'file');
@@ -364,24 +364,24 @@ for (const releaseViaListing of [false, true]) test(`authoritative owner-scan re
  const owner = authority(10, false);
  await c.act(async () => c.f.store.getState().reconcileSessionState(c.f.path, { sessionState: owner }, 10));
  const oldFallback = { from: 'provider/old', to: 'provider/old-recovery', role: 'default', entryId: 'old-fallback', at: at - 100 };
- c.f.controller.request = async () => ({ data: { configuredThinkingLevel: 'auto', thinkingLevel: 'low', modelFallback: oldFallback } });
- await c.act(async () => c.f.controller.seedQueuedMessages(c.f.controller.generation, c.f.path));
+ c.f.controller.http.request = async () => ({ data: { configuredThinkingLevel: 'auto', thinkingLevel: 'low', modelFallback: oldFallback } });
+ await c.act(async () => c.f.controller.owner.seedQueuedMessages(c.f.controller.chat.generation, c.f.path));
  assert.equal(c.f.store.getState().sessionModelProvenance.thinkingLevel, 'live');
  assert.equal(c.f.store.getState().sessionModelProvenance.modelFallback, 'live');
  await c.act(async () => c.f.store.setState({ connection: 'reconnecting' }));
  const released = { ...owner, revision: 12, bindingEpoch: 3, owner: { kind: 'none' }, confidence: 'inferred', connection: 'connected', capabilities: { read: true } };
  const fallback = { from: 'provider/desktop', to: 'provider/desktop-recovery', role: 'default', entryId: 'desktop-receipt', at };
  if (releaseViaListing) {
-  await c.act(async () => c.f.controller.reconcileSessionState(c.f.path, { sessionState: released }, 11));
-  assert.equal(c.f.controller.configurationPending, true, 'a release without a fold rearms metadata catchup');
+  await c.act(async () => c.f.controller.state.reconcileSessionState(c.f.path, { sessionState: released }, 11));
+  assert.equal(c.f.controller.owner.configurationPending, true, 'a release without a fold rearms metadata catchup');
  }
- c.f.controller.request = async url => {
+ c.f.controller.http.request = async url => {
   assert.equal(url.startsWith('/api/history?'), true);
   return { entries: [], sessionState: released, sessionModelPending: false, sessionModel: { configuredThinkingLevel: 'high', thinkingLevel: 'high', modelFallback: fallback }, endOffset: 456 };
  };
- await c.act(async () => c.f.controller.catchUp('poll'));
+ await c.act(async () => c.f.controller.recovery.catchUp('poll'));
  assert.equal(c.f.store.getState().sessionAuthorities[c.f.path].owner.kind, 'none');
- assert.equal(c.f.controller.configurationPending, false);
+ assert.equal(c.f.controller.owner.configurationPending, false);
  assert.equal(c.f.store.getState().sessionModel.thinkingLevel, 'high');
  assert.equal(c.f.store.getState().sessionModel.effectiveThinkingLevel, 'high');
  assert.equal(c.f.store.getState().sessionModel.modelFallback.entryId, 'desktop-receipt');
@@ -392,8 +392,8 @@ for (const releaseViaListing of [false, true]) test(`authoritative owner-scan re
 test('native fallback handoff becomes one durable explanation and survives cold reopen', async t => {
  const c = await fixture(t), at = Date.now();
  const fallback = { from: 'provider/original', to: 'provider/recovery', role: 'default', reason: 'Provider refused this request.' };
- c.f.controller.request = async () => ({ data: { modelFallback: { ...fallback, entryId: 'fallback', at } } });
- await c.act(async () => c.f.controller.handleEventFrame({ type: 'event', event: { type: 'retry_fallback_applied', ...fallback } }, c.f.controller.generation, c.f.path));
+ c.f.controller.http.request = async () => ({ data: { modelFallback: { ...fallback, entryId: 'fallback', at } } });
+ await c.act(async () => c.f.controller.events.handleEventFrame({ type: 'event', event: { type: 'retry_fallback_applied', ...fallback } }, c.f.controller.chat.generation, c.f.path));
  assert.equal(c.w.document.querySelectorAll('[data-testid="transcript-marker"]').length, 1);
  await c.click(c.q('marker-detail-toggle'));
  assert.equal(c.q('marker-detail').textContent.includes(fallback.reason), true);
@@ -401,7 +401,7 @@ test('native fallback handoff becomes one durable explanation and survives cold 
  await c.act(async () => c.saved([durable, message('next', 'fallback', at + 1, 'Recovered response')]));
  assert.equal(c.w.document.querySelectorAll('[data-testid="transcript-marker"]').length, 1);
  const reopened = await fixture(t);
- await reopened.act(async () => reopened.f.controller.takeTail({ entries: [message('later', null, at + 60000, 'A much later message')], sessionModel: { modelFallback: { ...fallback, entryId: 'fallback', at } }, nextBefore: 123 }));
+ await reopened.act(async () => reopened.f.controller.pages.takeTail({ entries: [message('later', null, at + 60000, 'A much later message')], sessionModel: { modelFallback: { ...fallback, entryId: 'fallback', at } }, nextBefore: 123 }));
  assert.equal(reopened.w.document.querySelectorAll('[data-testid="transcript-marker"]').length, 1);
  assert.equal(reopened.f.store.getState().sessionModel.modelFallback.reason, fallback.reason);
 });
@@ -488,16 +488,16 @@ test('Activity keeps routine updates out of a busy dock without disturbing the d
 test('overlapping passive peeks share one POST; forced and later reads do not reuse it', async t => {
  const { f: { controller, path } } = await fixture(t);
  const requests = [];
- controller.request = async (url, init) => {
+ controller.http.request = async (url, init) => {
   requests.push(JSON.parse(init.body));
   return { data: { n: requests.length } };
  };
- const reads = Array.from({ length: 10 }, () => controller.peekSessionState(path));
+ const reads = Array.from({ length: 10 }, () => controller.owner.peekSessionState(path));
  assert.equal(requests.length, 1);
- const forced = controller.peekSessionState(path, true);
+ const forced = controller.owner.peekSessionState(path, true);
  assert.equal(requests.length, 2);
  for (const value of await Promise.all(reads)) assert.equal(value.n, 1);
  assert.equal((await forced).n, 2);
- assert.equal((await controller.peekSessionState(path)).n, 3);
+ assert.equal((await controller.owner.peekSessionState(path)).n, 3);
  assert.ok(requests.every(r => r.peek && r.sessionPath === path && r.command === 'get_state'));
 });

@@ -18,6 +18,7 @@ const calls = [], stats = [];
 let owned = false;
 DaemonApi.prototype.rpc = async (...args) => {stats.push(args); if (owned && args[1] === "get_session_stats") throw Object.assign(new Error("Synthetic ownership"),{code:"session_owned_by_terminal"}); return {totalTokens:123};};
 DaemonApi.prototype.runCommand = (...args) => new Promise((resolve,reject) => calls.push({args,resolve,reject}));
+DaemonApi.prototype.planLimits = () => new Promise((resolve,reject) => calls.push({args:['plan limits'],resolve,reject}));
 // The track strip reads the working tree; this chat is not in a repository.
 DaemonApi.prototype.getChangesSummary = async () => ({cwd:'/synthetic',repoRoot:null,branch:null,notRepo:true,files:[],totals:{files:0,additions:0,deletions:0},truncated:false});
 // ChatScreen fetches its own listing row when the controller's list lacks it.
@@ -47,6 +48,8 @@ async function fixture(t) {
     // The palette can still be in its exit transition; close the sheet that is open.
     close:()=>click('[role="dialog"][data-open] button[aria-label="Close"]'),
     finish:(i,output)=>act(async()=>calls[i].resolve({output,agentInvoked:false})),
+    // A plan whose one note is `text`, so a test can tell whose answer is on screen.
+    limits:(i,text,limits=[])=>act(async()=>calls[i].resolve([{provider:'synthetic-provider',notes:[text],limits}])),
     fail:(i,message)=>act(async()=>calls[i].reject(new Error(message))),
   };
 }
@@ -58,48 +61,48 @@ test('the header gauge still shows the active context when stats only report tot
   const meter=f.w.document.querySelector('[data-testid="usage-context"]');
   assert.equal(meter?.getAttribute('aria-label'),'Context 34% used');
   assert.match(meter.textContent,/68K \/ 200K/);
-  await f.finish(0,'');
+  await f.limits(0,'');
 });
 
 test('old provider limits cannot replace a reopened Usage result',async t=>{
   const f=await fixture(t);await f.open();assert.equal(f.calls.length,1);
   await f.close();await f.open();assert.equal(f.calls.length,2);
-  await f.finish(1,'Fresh provider limits');assert.ok(f.text().includes('Fresh provider limits'));
-  await f.finish(0,'Old provider limits');assert.ok(f.text().includes('Fresh provider limits'));assert.ok(!f.text().includes('Old provider limits'));
+  await f.limits(1,'Fresh provider limits');assert.ok(f.text().includes('Fresh provider limits'));
+  await f.limits(0,'Old provider limits');assert.ok(f.text().includes('Fresh provider limits'));assert.ok(!f.text().includes('Old provider limits'));
 });
 test('old provider error cannot replace a reopened Usage result',async t=>{
   const f=await fixture(t);await f.open();await f.close();await f.open();
-  await f.finish(1,'Fresh provider limits');await f.fail(0,'Old provider failure');
+  await f.limits(1,'Fresh provider limits');await f.fail(0,'Old provider failure');
   assert.ok(f.text().includes('Fresh provider limits'));assert.ok(!f.text().includes('Old provider failure'));
 });
 
 test('an older completion leaves the new visit loading until its own result arrives',async t=>{
   const f=await fixture(t);await f.open();await f.close();await f.open();
-  await f.finish(0,'Old provider limits');assert.ok(f.text().includes('Checking provider limits'));
+  await f.limits(0,'Old provider limits');assert.ok(f.text().includes('Checking provider limits'));
   assert.ok(!f.text().includes('Old provider limits'));
   await f.fail(1,'Current provider failure');assert.ok(f.text().includes('Current provider failure'));
   assert.ok(!f.text().includes('Checking provider limits'));assert.equal(f.calls.length,2);
 });
-test('a current provider report still renders parsed quotas and dispatches once',async t=>{
+test('the limits draw as meters and are asked for once',async t=>{
   const f=await fixture(t);await f.open();
   assert.ok(f.text().includes('Checking provider limits'));
-  await f.finish(0,'Synthetic Provider\n- Five hour\n  fixture: 24% used (76% left)\n  [bar] 24%\n  resets in 2h');
+  await f.limits(0,'',[{label:'Five hour',percent:24,endsAt:Date.now()+7_230_000,expires:false,notes:[]}]);
   const bar=f.w.document.querySelector('[data-testid="usage-limit"]');assert.equal(bar?.getAttribute('aria-label'),'Synthetic Provider Five hour: 24% used');
   assert.equal(bar?.getAttribute('aria-valuenow'),'24');assert.ok(f.text().includes('Resets in 2h'));
-  assert.deepEqual(Array.from(f.calls[0].args),['/synthetic/usage','/usage']);
+  assert.deepEqual(Array.from(f.calls[0].args),['plan limits']);
   assert.equal(f.stats.length,1);assert.equal(f.stats[0][1],'get_session_stats');assert.equal(f.calls.length,1);
 });
 test('a dismissed Usage sheet stays closed after the provider request completes',async t=>{
-  const f=await fixture(t);await f.open();await f.close();await f.finish(0,'Dismissed limits');
+  const f=await fixture(t);await f.open();await f.close();await f.limits(0,'Dismissed limits');
   assert.ok(!f.text().includes('Dismissed limits'));
   // Exit-animation DOM can remain after dismissal; a late result must not reopen it.
   assert.equal(f.w.document.querySelector('[role="dialog"][data-open]') === null, true);
 });
 test('a different command result cannot receive old Usage limits',async t=>{
   const f=await fixture(t);await f.open();await f.close();await f.open('context');
-  // /context prints omp's own breakdown (calls[1]); the old /usage reply must not land on it.
+  // /context prints omp's own breakdown (calls[1]); the old limits must not land on it.
   assert.equal(f.calls.length,2);assert.deepEqual(Array.from(f.calls[1].args),['/synthetic/usage','/context']);
-  await f.finish(0,'Old usage limits');assert.ok(!f.text().includes('Old usage limits'));
+  await f.limits(0,'Old usage limits');assert.ok(!f.text().includes('Old usage limits'));
   await f.finish(1,'Context window: 200000 tokens (7% used)\n  Messages         [░░░░] 1%  1473 tokens\n  Free             [███░] 78%  156174 tokens');
   assert.ok(f.text().includes('Context'));assert.ok(f.text().includes('156,174'));assert.ok(!f.text().includes('Old usage limits'));
   assert.equal(f.w.document.querySelector('[aria-label="Context usage 7 percent"]')?.getAttribute('aria-valuenow'),'7');
@@ -107,7 +110,7 @@ test('a different command result cannot receive old Usage limits',async t=>{
 
 test('derived Usage fallback has the same request ownership after reopen',async t=>{
   const f=await fixture(t);f.w.fixture.setOwned();await f.open();await f.close();await f.open();
-  await f.finish(1,'Fresh derived limits');await f.fail(0,'Old derived failure');
+  await f.limits(1,'Fresh derived limits');await f.fail(0,'Old derived failure');
   assert.ok(f.text().includes('Fresh derived limits'));assert.ok(!f.text().includes('Old derived failure'));
   assert.equal(f.calls.length,2);
 });

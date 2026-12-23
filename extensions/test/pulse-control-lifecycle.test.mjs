@@ -7,18 +7,21 @@ import { createHash } from 'node:crypto';
 
 // The launcher normally replaces this expression before loading the extension.
 globalThis.__OMP_PULSE_STATE_DIR_JSON__ = '';
-const { default: install, validConversationSlash } = await import('../omp-pulse-control.ts');
+const { default: install } = await import('../omp-pulse-control.ts');
 delete globalThis.__OMP_PULSE_STATE_DIR_JSON__;
+const { validConversationSlash } = await import('../pulse-control-commands.ts');
 
 test('the desktop extension never imports removed @oh-my-pi/pi-tui subpaths that omp 19+ rejects at load time', async () => {
   // Node strips `import type` at runtime, whereas omp's extension loader statically
   // rejects any import from removed subpaths such as `@oh-my-pi/pi-tui/tools/todo`.
-  const source = await readFile(new URL('../omp-pulse-control.ts', import.meta.url), 'utf8');
-  assert.doesNotMatch(
-    source,
-    /from\s+["']@oh-my-pi\/pi-tui\/[^"']+["']/,
-    'extensions/omp-pulse-control.ts must not import removed @oh-my-pi/pi-tui/* subpaths',
-  );
+  const modules = (await readdir(new URL('../', import.meta.url))).filter((name) => /^pulse-.*\.ts$/.test(name));
+  for (const name of ['omp-pulse-control.ts', ...modules]) {
+    assert.doesNotMatch(
+      await readFile(new URL(`../${name}`, import.meta.url), 'utf8'),
+      /from\s+["']@oh-my-pi\/pi-tui\/[^"']+["']/,
+      `extensions/${name} must not import removed @oh-my-pi/pi-tui/* subpaths`,
+    );
+  }
 });
 
 test('the desktop bridge accepts safe slash commands and rejects internal or session-hijacking ones', () => {

@@ -123,6 +123,12 @@ bypass the wait with `--force`/`--force-restart` or a bare `systemctl restart`
 unless the person running the daemon asks: a restart kills every turn the
 daemon hosts. Details: [docs/contributing/deploying.md](docs/contributing/deploying.md).
 
+**One `main`.** Local `main` and GitHub's drift apart when work lands on only one
+of them: 209 commits once waited here while 12 others waited there, touching the
+same files. Merge `origin/main` before you start and before you land, and open a
+pull request the day work lands, so hosted CI tests it on macOS and Windows.
+`pulse-deploy.sh` refuses to ship a branch that lacks merged work.
+
 ## Phone mode
 
 Building the APK, runtime pins and bumping omp:

@@ -67,6 +67,23 @@ for arg in "$@"; do
   esac
 done
 
+# Work merged on GitHub must be in what is shipped. Deploys from a branch that had
+# fallen behind left a dozen merged commits out for days, and nothing said so.
+# Without a network, or a GitHub remote, the deploy goes on with what is here.
+if GIT_TERMINAL_PROMPT=0 timeout 20 git fetch --quiet origin main 2>/dev/null; then
+  BEHIND="$(git rev-list --count HEAD..FETCH_HEAD)"
+  AHEAD="$(git rev-list --count FETCH_HEAD..HEAD)"
+  if [ "$BEHIND" -gt 0 ]; then
+    echo "$BEHIND commits on GitHub's main are not in this branch. Merge them first: git merge origin/main" >&2
+    exit 1
+  fi
+  if [ "$AHEAD" -gt 0 ]; then
+    echo "→ $AHEAD commits are not on GitHub yet; open a pull request to test them on macOS and Windows"
+  fi
+else
+  echo "→ GitHub not reachable; not checked for merged work"
+fi
+
 # Phone mode has no systemd service or laptop HTTPS endpoint. Its WebView
 # consumes the local daemon's embedded UI; the existing APK stays installed.
 if [ "$PHONE" -eq 1 ]; then

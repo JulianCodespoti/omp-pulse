@@ -265,7 +265,7 @@ function slide(from, to) {
   setWindow(Math.min(from, first), Math.max(to, last + 1));
 }
 
-/** How the app keeps its window bounded: the end the reader is not at goes (omp-session-controller.ts, enforceWindow). */
+/** How the app keeps its window bounded: the end the reader is not at goes (history-window.ts, enforceWindow). */
 function trimmed(from, to, keepOldest) {
   const over = to - from - config.cap;
   if (over <= 0) return [from, to];

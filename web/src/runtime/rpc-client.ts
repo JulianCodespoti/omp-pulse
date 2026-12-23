@@ -1,4 +1,5 @@
 import type { CallStatusReply } from "./voice-call";
+import type { Plan } from "../domain/plan-limits";
 import {
   parsePluginInfo,
   parsePluginSourceReading,
@@ -13,8 +14,9 @@ import { deliveryFailed } from "./receipt-outcome";
 import { CATALOGUE_READ_TIMEOUT_MS, fetchWithDeadline, readJsonResponse, readRequestSignal } from "./request";
 import { startVisibleInterval } from "./visible-interval";
 import { parsePlanModeReply, type PlanModeState } from "./plan-state";
-import type { FileInfo } from "../domain/made-files";
-import { isJsonObject } from "../domain/protocol";
+import type { ChangedFile, FileInfo } from "../domain/made-files";
+import type { InboxAckState } from "../domain/notification-inbox";
+import { isJsonObject, type OmpEntry } from "../domain/protocol";
 import { isModelSpeed, readModelSpeedChoices } from "./api-types";
 /**
  * Typed daemon API client — dependency-free, framework-free.
@@ -68,7 +70,7 @@ import {
 // The daemon protocol this client speaks. It comes from the repository-root
 // protocol-version.json via the web/vite.config.ts define, so there is no
 // literal here to drift out of step with the daemon, Gradle or the deploy
-// manifest. `omp-session-controller.ts` reads the same define.
+// manifest. `server-version.ts` reads the same define.
 const CLIENT_PROTOCOL_VERSION: number = import.meta.env.VITE_PROTOCOL_VERSION;
 
 const LAPTOP_OPEN_POLL_MS = 2_000;
@@ -580,6 +582,14 @@ export class DaemonApi {
     const params = new URLSearchParams({ q, limit: String(limit), live: "false" });
     const data = await this.fetchJson<{ sessions?: unknown }>(`/api/sessions?${params}`, { signal });
     return Array.isArray(data.sessions) ? data.sessions as OmpSessionSummary[] : [];
+  }
+
+  /** One page of a chat's entries, the newest or the ones before `before` (GET /api/history). `before` in the answer: null at the start of the chat. */
+  async historyPage(sessionPath: string, before?: number, signal?: AbortSignal): Promise<{ entries: OmpEntry[]; before: number | null }> {
+    const params = new URLSearchParams({ session: sessionPath, limit: "200" });
+    if (before !== undefined) params.set("before", String(before));
+    const page = await this.fetchJson<{ entries?: OmpEntry[]; nextBefore?: unknown }>(`/api/history?${params}`, { signal });
+    return { entries: page.entries ?? [], before: typeof page.nextBefore === "number" ? page.nextBefore : null };
   }
 
   /**
@@ -1504,6 +1514,22 @@ export class DaemonApi {
       "size" in file && typeof file.size === "number" && "mtime" in file && typeof file.mtime === "number");
   }
 
+  // POST /api/changed-files  src/server/http/files.rs changed_files
+  /** The result files in the chat's folder that changed while one of `calls` ran: tool calls of the turn that the entry `reply` ends. */
+  async changedFiles(sessionPath: string, reply: string, calls: readonly string[]): Promise<ChangedFile[]> {
+    const { files } = await this.fetchJson<{ files: ChangedFile[] }>("/api/changed-files", {
+      method: "POST",
+      body: JSON.stringify({ sessionPath, reply, calls }),
+    });
+    return files;
+  }
+
+  // GET /api/turn-work  src/server/http/history.rs turn_work
+  /** The turn that the entry `reply` ends, back to the user's message, with little of each call's output. `whole` is false when it is too long to read. */
+  turnWork(session: string, reply: string): Promise<{ entries: OmpEntry[]; whole: boolean }> {
+    return this.fetchJson(`/api/turn-work?${new URLSearchParams({ session, reply })}`);
+  }
+
   /** Optional early feedback only: writeFile's server precondition is authoritative. */
   async verifyFileBaseline(sessionPath: string, path: string, expectedContent: string): Promise<void> {
     const qs = new URLSearchParams({ session: sessionPath, path });
@@ -1624,6 +1650,11 @@ export class DaemonApi {
       return { result: inner as never, ok: true };
     }
     return { result: rec as never, ok: true };
+  }
+
+  /** Plan limits of every signed-in account (GET /api/omp/usage). */
+  async planLimits(): Promise<Plan[]> {
+    return (await this.fetchJson<{ plans: Plan[] }>("/api/omp/usage")).plans;
   }
 
   // ── Slash command (prints text; never a chat message) ─────────────────
@@ -1905,7 +1936,7 @@ export class DaemonApi {
   }
 
   // POST /api/notifications/ack: exact ids, idempotent; control or admin only.
-  async ackNotifications(body: { daemonId: string; ids: string[]; state: "read" | "dismissed" }): Promise<void> {
+  async ackNotifications(body: { daemonId: string; ids: string[]; state: InboxAckState }): Promise<void> {
     await this.fetchJson("/api/notifications/ack", { method: "POST", body: JSON.stringify(body) });
   }
 

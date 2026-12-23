@@ -12,7 +12,9 @@ import {SessionSwitcher} from ${JSON.stringify(resolve(root,'web/src/app/nav/Ses
 import {setPanelsSession} from ${JSON.stringify(resolve(root,'web/src/app/nav/panels.ts'))};
 import {createOmpStore} from ${JSON.stringify(resolve(root,'web/src/runtime/omp-store.ts'))};
 import {DaemonApi} from ${JSON.stringify(resolve(root,'web/src/runtime/rpc-client.ts'))};
-import {OmpSessionController} from ${JSON.stringify(resolve(root,'web/src/runtime/omp-session-controller.ts'))};
+import {DurableSends} from ${JSON.stringify(resolve(root,'web/src/runtime/durable-sends.ts'))};
+import {OpenChat} from ${JSON.stringify(resolve(root,'web/src/runtime/open-chat.ts'))};
+import {PromptTiming} from ${JSON.stringify(resolve(root,'web/src/runtime/prompt-timing.ts'))};
 import * as queue from ${JSON.stringify(resolve(root,'web/src/runtime/offline-queue.ts'))};
 const store=createOmpStore(),sent=[],reads=[],receiptReads=[];window.drafts=new Map();
 const namespace=queue.offlineQueueNamespaceForCredential('');queue.setOfflineQueueNamespace(namespace);
@@ -28,10 +30,11 @@ for(const name of ['getSubagents','getAgentFileTranscript','steerSubagent','canc
 DaemonApi.prototype.getSubagents=async()=>{if(!window.rpc)throw Error('Unexpected RPC roster');return{agents:[{id:'rpc-a',name:'Child researcher',status:'done',createdAt:9}]}};
 DaemonApi.prototype.getAgentFileTranscript=async(session,agentId,fromByte)=>{if(!window.rpc)throw Error('Unexpected file transcript');reads.push({session,id:agentId});const text=fromByte?'':JSON.stringify({type:'message',id:'rpc-entry',message:{role:'assistant',content:[{type:'text',text:'Actual child agent answer'}]}})+'\\n';return{ok:true,agentId,fromByte,nextByte:fromByte+text.length,text,reset:false}};
 const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};
-const controller={noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},queueNamespace:namespace,baseUrl:'http://synthetic.invalid',
-getReceiptScope:OmpSessionController.prototype.getReceiptScope,getSavedPrompts:OmpSessionController.prototype.getSavedPrompts,getClockShift:OmpSessionController.prototype.getClockShift,
-inspectCommandReceipt:OmpSessionController.prototype.inspectCommandReceipt,getReceipt:OmpSessionController.prototype.getReceipt,
-fetchAuthed:async(url,init)=>{receiptReads.push({url,method:init?.method??'GET'});const entry=queue.getSnapshot().find(e=>url.split("?")[0].endsWith(encodeURIComponent(e.commandId)));return{ok:true,status:200,json:async()=>({ok:true,receiptBinding:{version:1,requestedSessionPath:entry.sessionPath,canonicalSessionPath:'/canonical/a'},receipt:{commandId:entry.commandId,sessionPath:'/canonical/a',state:window.receiptState??'forwarded',createdAt:entry.createdAt,updatedAt:Date.now()}})}},
+const http={baseUrl:'http://synthetic.invalid',
+fetchAuthed:async(url,init)=>{receiptReads.push({url,method:init?.method??'GET'});const entry=queue.getSnapshot().find(e=>url.split("?")[0].endsWith(encodeURIComponent(e.commandId)));return{ok:true,status:200,json:async()=>({ok:true,receiptBinding:{version:1,requestedSessionPath:entry.sessionPath,canonicalSessionPath:'/canonical/a'},receipt:{commandId:entry.commandId,sessionPath:'/canonical/a',state:window.receiptState??'forwarded',createdAt:entry.createdAt,updatedAt:Date.now()}})}}};
+const sends=new DurableSends({store,chat:new OpenChat(),http,version:{},state:{clockShift:0},timing:new PromptTiming(),namespace,sender:{},showNewest(){},onDelivered(){}});
+const controller={noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},
+getReceiptScope:()=>sends.getReceiptScope(),getSavedPrompts:()=>sends.getSavedPrompts(),getClockShift:()=>0,
 querySwitcherSessions:async()=>store.getState().sessions,
 getStore:()=>store,loadSessions:async()=>{},loadCommands:async()=>[],peekSessionState:async()=>({}),setAtBottom(){},setViewportMetrics(){},prewarm:async()=>{},sendPrompt:async(text,images,path,onSaved)=>{const entry=await queue.enqueue({text,images,sessionPath:path,namespace});sent.push({text,images,path,commandId:entry.commandId});if(window.holdSend)await new Promise(resolve=>window.finishSend=async()=>{await onSaved();resolve()});else await onSaved();}};
 // The chat, mounted the way App.tsx mounts it: its workspace pages live in
