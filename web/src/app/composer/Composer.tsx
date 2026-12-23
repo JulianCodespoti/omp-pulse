@@ -148,6 +148,9 @@ export interface AgentComposerMode {
   placeholder: string;
 }
 
+/** How long Send keeps its place after a message went out. */
+const SENT_REST_MS = 1_500;
+
 export interface ComposerProps {
   draftActionsRef?: Ref<ComposerDraftActions>;
   sessionPath: string | null;
@@ -320,6 +323,9 @@ export function Composer({
   // seconds with nothing on screen but a spinner on Send.
   const [pendingFiles, setPendingFiles] = useState<PendingFile[]>([]);
   const uploading = pendingFiles.some((file) => file.upload);
+  // Sending empties the box, and the call button came up under the thumb that had
+  // just tapped Send: a second tap began a call, which is billed by the minute.
+  const [justSent, setJustSent] = useState(false);
   const intakePending = attachmentState.pending > 0 || uploading;
   const credentialNamespace = getDraftNamespace();
   const device = useDeviceContext(credentialNamespace, sessionPath, visibleText, !!agent || sendPending || cleanupPending);
@@ -1118,6 +1124,7 @@ export function Composer({
       if (!saved) {
         saved = true;
         haptic("light");
+        setJustSent(true);
         // Accepted, so it is history; a refused send is not.
         device.clear();
         recordPromptHistory(payloadText, namespace);
@@ -1464,8 +1471,13 @@ export function Composer({
   const sendRef = useRef<HTMLButtonElement | null>(null);
   const sendDisabled = !sendAllowed || !sendable || attachmentsLoading || intakePending
     || (!cleanupPending && (blockedCommand || device.conflict)) || sendPending;
+  useEffect(() => {
+    if (!justSent) return;
+    const timer = window.setTimeout(() => setJustSent(false), SENT_REST_MS);
+    return () => window.clearTimeout(timer);
+  }, [justSent]);
   // An empty message box has nothing to send, so its button starts a call. One call at a time.
-  const canCall = !agent && call.status === "idle" && !sendable && !sendPending && !attachmentsLoading && !device.snapshot
+  const canCall = !agent && call.status === "idle" && !sendable && !sendPending && !justSent && !attachmentsLoading && !device.snapshot
     && !!sessionPath?.endsWith(".jsonl") && !linkDown && !sendBlockedReason && callSupported();
   const formRef = useRef<HTMLFormElement | null>(null);
   const compactHeight = useRef(0);
