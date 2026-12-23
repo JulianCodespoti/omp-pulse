@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On an iPhone, the pairing page says to add Pulse to the Home Screen before you use the code. Pairing in the Safari tab used up the code and left the Home Screen app unpaired.
 - A reply lists the files its turn made, ready to open. Pictures, PDFs, Word and Excel files, CSV tables, STL models, videos and formatted Markdown now show on the phone. They used to say "Binary file, not shown", or appear as raw text.
 - **To check**, beside Chats, lists the chats whose agent has finished: what it says it did and the files it made. Approve it, or send it back with what is wrong, without opening the chat. The list is the same on every device paired with your computer.
+- Finished replies show which tests, builds and other checks the agent really ran, and how they ended. Tap to see each command and its output. Checks from before the last file change are marked out of date.
+- Files made by a script are listed under the reply even when the reply doesn't name them.
+- Comment on a spot in what an agent made: tap or draw a box on a picture or PDF page, pick a cell in a spreadsheet, or tap a paragraph in a Word or Markdown file, and write what should change. Comments collect above the message box and go as one message. Pictures and pages arrive with the spots marked.
 - **Watch**, in a chat's menu, keeps that chat live in a corner while you read another: what its agent is doing, its last words, and when it is done or needs you. Drag it to another corner, or tap it to open the chat.
 - Talk with omp: with an empty message box, tap the call button, or send `/live`. omp works in the same chat and answers aloud. You can mute, look at other chats and come back. A call ends itself after 3 quiet minutes, and reconnects when the phone changes network. Needs a Codex (ChatGPT) or Stencil sign-in on the computer, and bills by the minute.
 - On Android 14 and later, a call with omp is a call to the phone too: a car or headset shows it, carries its sound and can hang it up, and it goes on with the screen locked. **Call omp** in the widget or the app icon's menu starts one with Director.
@@ -36,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - File paths in backticks and Markdown links to files on your computer open in Pulse. A file outside the chat's folder opens too, read-only, when the chat names it.
 - Director now fetches one compact chat overview per prompt, outside the system prompt, and skips repeating unchanged snapshots in recent context.
 - Open **Activity** from the chat menu for notifications, extension updates and context suggestions. The composer prioritizes one action at a time, and a lost connection shows Retry in the header instead of covering the conversation.
+- Your computer sends the phone what changed in the chat list, instead of the phone asking every two seconds while another chat works. That saves battery and data, and news from other chats arrives sooner.
 - Pulse skips redundant state requests and connection checks. It distinguishes rejected messages from missing acknowledgements and keeps recovery actions and Undo ahead of routine confirmations.
 - Director shows running and waiting chats instead of describing a page of recent results as watched chats.
 - The agent of the chat you left last stays ready for 15 minutes instead of 3 when memory permits, so coming back to it needs no start-up.
@@ -49,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Plan limits open at once and work while agents are busy. They needed a free agent slot, so with every slot in use they failed, and otherwise took up to 17 seconds. They also show a limit reset you have saved.
+- The list of files under a reply no longer moves the text you are reading when it appears.
 - Send stays in its place for a moment after a message goes out. The call button took its place at once, so tapping twice started a voice call.
 - A chat no longer moves by itself while you read. Pictures that load, older messages arriving above, old ones being dropped, folds opening, the keyboard and turning the phone all leave the line you are on where it is.
 - Nothing moves under your finger. A reply being written, or a jump you had just asked for, waits until you lift it.

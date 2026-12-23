@@ -143,7 +143,7 @@ such as the user's own prompt. The phone knows a saved line it has already heard
 - There is no runtime read of `public/` outside `src/server/assets.rs`: the web app
   is compiled in. `--public-dir` overrides it for development only, and `assets.rs`
   is the single place that consults the override.
-- Process-wide mutable state is NOT absent: there are 105 statics across 24 modules
+- Process-wide mutable state is NOT absent: there are 107 statics across 24 modules
   (counted over every file of a module, tests included), and pretending otherwise
   would mislead. They fall into six categories, and a new one should fit an existing
   category or justify itself:
