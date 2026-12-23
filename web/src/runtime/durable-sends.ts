@@ -1,0 +1,523 @@
+import type { PromptDelivery } from "../domain/send-mode";
+import { withLocalSendOwner } from "../domain/local-send-provenance";
+import { createUserMessage, entryToUiMessage, typedText } from "../domain/messages";
+import { isJsonObject, type JsonObject, type OmpMessage } from "../domain/protocol";
+import { track } from "../platform/telemetry";
+import { restoreWithdrawnDraft } from "../app/composer/withdrawn-draft";
+import { showToast } from "../app/Notices";
+import { UNCERTAIN_SEND_TOAST } from "../app/send-copy";
+import type { CommandReceipt, ReceiptResponse } from "./api-types";
+import { isPendingIntent, madeBetween } from "./browser-pending-presentation";
+import { retainedReceiptBinding, validateBoundReceiptResponse } from "./command-receipt";
+import { errorMessage, type DaemonRequests } from "./daemon-requests";
+import { acknowledgeNativeSave, usesNativeOutbox } from "./native-outbox";
+import {
+  UndispatchedError,
+  applyReceipt,
+  assertDispatchCurrent,
+  captureQueueScope,
+  enqueue,
+  flush,
+  getImages,
+  getOfflineQueueNamespace,
+  getQueued,
+  getSnapshot as getOutboxSnapshot,
+  maintainPendingSends,
+  pending,
+  pendingAll,
+  queuedCount,
+  sameQueuedIntent,
+  type QueuedPrompt,
+} from "./offline-queue";
+import { selectSessionCapability, type OmpStoreApi } from "./omp-store";
+import type { OpenChat } from "./open-chat";
+import type { PromptTiming } from "./prompt-timing";
+import { consumeReceiptAbsenceBody } from "./receipt-absence-body";
+import { deliveryFailed } from "./receipt-outcome";
+import type { ServerVersion } from "./server-version";
+import type { StateIngress } from "./state-ingress";
+import type { WaitingSends } from "./transcript-record";
+import { parseWithdrawnQueue } from "./withdrawn-queue";
+
+/**
+ * The one-second ticker asks how sent messages stand: every second only for
+ * those the computer may not have. The socket tells when there is news of the
+ * rest, and a look every this many ticks is in case that got lost. Until then
+ * each message was asked for every second until its turn ended, and on Android
+ * scheduled a job each time.
+ */
+const RECEIPT_CHECK_TICKS = 30;
+/** The computer writes an outcome down up to a second after it told of the end, so a few ticks ask again. */
+const OUTCOME_TICKS = 3;
+/** An unconfirmed message the computer still does not know after this long is no longer asked for every second. */
+const UNCONFIRMED_ASK_MS = 60_000;
+
+function isNetworkError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error ?? "");
+  const lower = msg.toLowerCase();
+  return (
+    lower.includes("network") ||
+    lower.includes("failed to fetch") ||
+    lower.includes("load failed") ||
+    lower.includes("fetch failed") ||
+    msg.includes("TypeError") ||
+    lower.includes("timed out") ||
+    lower.includes("timeout")
+  );
+}
+
+export interface DurableSendsOptions {
+  store: OmpStoreApi;
+  chat: OpenChat;
+  http: DaemonRequests;
+  version: Pick<ServerVersion, "ensureReceiptProtocol">;
+  state: StateIngress;
+  timing: PromptTiming;
+  /** The outbox of this pairing's credential. */
+  namespace: string;
+  /** Whose the bubbles painted here are: what the transcript later proves a local send with. */
+  sender: object;
+  /** Bring the window to the end of the chat, where a message was just added. */
+  showNewest: () => void;
+  /** The computer took a message, so it is there. */
+  onDelivered: () => void;
+}
+
+/**
+ * The messages sent from this phone: saved before anything is painted, handed
+ * to the computer from the outbox, asked after until their outcome is known,
+ * and taken back into the draft when omp gave them up.
+ *
+ * Everything here is fenced by the credential's outbox (`namespace`) as well as
+ * by the open chat: a pairing can be replaced while a request is on its way.
+ */
+export class DurableSends {
+  private readonly store: OmpStoreApi;
+  private readonly chat: OpenChat;
+  private readonly http: DaemonRequests;
+  private readonly version: Pick<ServerVersion, "ensureReceiptProtocol">;
+  private readonly state: StateIngress;
+  private readonly timing: PromptTiming;
+  readonly namespace: string;
+  private readonly sender: object;
+  private readonly showNewest: () => void;
+  private readonly onDelivered: () => void;
+  /** Sessions whose journal replay is running; one loop per namespace and session. */
+  private readonly queueRecoveryInFlight = new Set<string>();
+  /** The user message omp has begun to take, until its end is heard too. */
+  private hearing: string | null = null;
+  private reconcilingReceipts = false;
+  private outcomeTicks = 0;
+  private maintainingPendingSends = false;
+
+  constructor(options: DurableSendsOptions) {
+    this.store = options.store;
+    this.chat = options.chat;
+    this.http = options.http;
+    this.version = options.version;
+    this.state = options.state;
+    this.timing = options.timing;
+    this.namespace = options.namespace;
+    this.sender = options.sender;
+    this.showNewest = options.showNewest;
+    this.onDelivered = options.onDelivered;
+  }
+
+  /** Another chat is opened: what omp was hearing there is not said to an end here. */
+  reset(): void {
+    this.hearing = null;
+  }
+
+  syncQueuedCount(): void {
+    const path = this.chat.path;
+    const count = path
+      ? pending(path, this.namespace).length
+      : queuedCount(undefined, this.namespace);
+    this.store.getState().setQueuedCount(count);
+  }
+
+  async flushQueue(): Promise<void> {
+    const namespace = this.namespace;
+    const scope = this.getReceiptScope();
+    const queueCurrent = captureQueueScope(namespace);
+    const isCurrent = () => Boolean(scope) && queueCurrent() && scope === this.getReceiptScope();
+    await flush(
+      async (entry: QueuedPrompt, signal: AbortSignal) => {
+        try {
+          await this.version.ensureReceiptProtocol();
+        } catch (error) {
+          throw new UndispatchedError(error);
+        }
+        const images = await getImages(entry.commandId, namespace);
+        await assertDispatchCurrent(entry, namespace, isCurrent);
+        const data = await this.http.request<JsonObject>("/api/prompt", {
+          method: "POST",
+          signal,
+          body: JSON.stringify({
+            commandId: entry.commandId,
+            sessionPath: entry.sessionPath,
+            text: entry.text,
+            ...(images.length > 0 ? { images } : {}),
+            ...(entry.delivery ? { delivery: entry.delivery } : {}),
+          }),
+        });
+        const response = validateBoundReceiptResponse(data, entry);
+        this.timing.receipt(entry.commandId, !["failed", "uncertain"].includes(response.receipt.state));
+        return response;
+      },
+      {
+        namespace,
+        isCurrent,
+        isTransient: (error) => isNetworkError(error),
+        onDropped: (entry) => {
+          // A failed send is shown once, by its "Not sent" bubble; only an
+          // unconfirmed delivery (no failure to retry) needs the banner too.
+          if (entry.state === "uncertain") {
+            this.store.getState().setError(UNCERTAIN_SEND_TOAST);
+          }
+          this.syncQueuedCount();
+        },
+      },
+    );
+    this.syncQueuedCount();
+  }
+
+  async maintainLocalPendingSends(): Promise<void> {
+    if (this.maintainingPendingSends || usesNativeOutbox()) return;
+    const namespace = this.namespace;
+    const scope = this.getReceiptScope();
+    const generation = this.chat.generation;
+    const queueCurrent = captureQueueScope(namespace);
+    const isCurrent = () => Boolean(scope) && queueCurrent() && scope === this.getReceiptScope() && generation === this.chat.generation;
+    if (!isCurrent()) return;
+    this.maintainingPendingSends = true;
+    try {
+      await maintainPendingSends(namespace, isCurrent);
+      if (isCurrent()) this.syncQueuedCount();
+    } catch {
+      if (isCurrent()) this.store.getState().setError("Local send status couldn't be updated. Your saved prompt was kept.");
+    } finally {
+      this.maintainingPendingSends = false;
+    }
+  }
+
+  /** Ask the computer how unfinished sends stand; `onlyUnsure`: those it may not have. */
+  async reconcileReceipts(sessionPath?: string, onlyUnsure = false): Promise<void> {
+    const open = pendingAll(this.namespace).filter((entry) => (!sessionPath || entry.sessionPath === sessionPath)
+      && (!onlyUnsure || entry.state === "saved" || entry.state === "dispatching"
+        || entry.state === "uncertain" && Date.now() - entry.updatedAt < UNCONFIRMED_ASK_MS));
+    if (open.length === 0) return;
+    if (usesNativeOutbox()) {
+      await this.flushQueue();
+      return;
+    }
+    if (this.reconcilingReceipts) {
+      // The answer on its way can be older than the news this was called for.
+      if (!onlyUnsure) this.outcomeTicks ||= 1;
+      return;
+    }
+    // Nobody but this phone knows of one that was never sent.
+    const candidates = open.filter((entry) => entry.state !== "saved");
+    if (candidates.length === 0) return;
+    this.reconcilingReceipts = true;
+    const namespace = this.namespace;
+    const scope = this.getReceiptScope();
+    const generation = this.chat.generation;
+    const queueCurrent = captureQueueScope(namespace);
+    const isCurrent = () => Boolean(scope) && queueCurrent() && scope === this.getReceiptScope() && generation === this.chat.generation;
+    try {
+      for (const entry of candidates) {
+        try {
+          if (!isCurrent()) break;
+          const response = await this.getReceipt(entry);
+          if (response) await applyReceipt(entry, response, namespace, isCurrent);
+          else if (entry.state === "uncertain" && isCurrent()) this.store.getState().noteNeverArrived(entry.commandId);
+        } catch {
+          // Keep the existing state. An unavailable reconciliation route is not
+          // evidence that the command failed or should be replayed.
+        }
+      }
+      this.syncQueuedCount();
+    } finally {
+      this.reconcilingReceipts = false;
+    }
+  }
+
+  /** Stable local intent snapshot; presentation must not infer IDs from transcript text. */
+  getSavedPrompts(): readonly QueuedPrompt[] {
+    return getOutboxSnapshot(this.namespace);
+  }
+
+  getReceiptScope(): string {
+    return !this.chat.disposed && this.namespace === getOfflineQueueNamespace()
+      ? JSON.stringify([this.http.baseUrl, this.namespace]) : "";
+  }
+
+  /** On-demand observation only, including native mode: never wake or mutate delivery. */
+  async inspectCommandReceipt(intent: QueuedPrompt, previous?: ReceiptResponse): Promise<ReceiptResponse | null> {
+    const scope = this.getReceiptScope();
+    const generation = this.chat.generation;
+    const isCurrent = captureQueueScope(this.namespace);
+    const retained = () => this.getSavedPrompts().find(entry => sameQueuedIntent(entry, intent));
+    if (!scope || !retained()) throw new Error("Send details are no longer in the current scope");
+    const response = await this.getReceipt(intent);
+    const current = retained();
+    if (!isCurrent() || scope !== this.getReceiptScope() || generation !== this.chat.generation || !current)
+      throw new Error("Send details scope changed");
+    if (!response) return null;
+    // Observation is read-only, but must respect evidence established during its GET.
+    validateBoundReceiptResponse(response, current);
+    if (previous) validateBoundReceiptResponse(response, {
+      ...current, receipt: previous.receipt, receiptBinding: previous.receiptBinding,
+    });
+    return response;
+  }
+
+  private async getReceipt(intent: QueuedPrompt): Promise<ReceiptResponse | null> {
+    retainedReceiptBinding(intent);
+    const response = await this.http.fetchAuthed(
+      `/api/receipts/${encodeURIComponent(intent.commandId)}?session=${encodeURIComponent(intent.sessionPath)}`,
+      { method: "GET", cache: "no-store" },
+    );
+    if (response.status === 404) {
+      await consumeReceiptAbsenceBody(response);
+      return null;
+    }
+    if (!response.ok) throw new Error(await this.http.failureDetail(response));
+    return validateBoundReceiptResponse(await response.json(), intent);
+  }
+
+  /** One tick of the one-second ticker, with the computer in reach as far as anyone knows. */
+  checkReceipts(tick: number): void {
+    const isDue = this.outcomeTicks > 0;
+    if (isDue) this.outcomeTicks -= 1;
+    if (tick % RECEIPT_CHECK_TICKS === 0) void this.reconcileReceipts();
+    else if (isDue && this.chat.path) void this.reconcileReceipts(this.chat.path);
+    else void this.reconcileReceipts(undefined, true);
+  }
+
+  /** Send again what was saved and not sent. */
+  flushSaved(): void {
+    if (pendingAll(this.namespace).some((entry) => entry.state === "saved"))
+      void this.flushQueue();
+  }
+
+  /**
+   * Send a prompt to `target` (default: the active session).
+   *
+   * WHY the explicit target: the composer used to call this with no session
+   * at all, so the POST went to whatever `activeSession` happened to be when
+   * the async body ran. A fast session switch between tap and send retargeted
+   * the message into the newly-opened session — and with two identically
+   * named rows nothing on screen revealed the switch. The tap-time path wins;
+   * `activeSession` is only the fallback.
+   *
+   * `onSaved` fires the moment the outbox durably owns the prompt, BEFORE any
+   * network work. The composer clears on it: waiting for the delivery receipt
+   * left the text sitting in the input for a full round trip after its bubble
+   * had already appeared, which is the opposite of how sending should feel.
+   *
+   * `delivery` is how the message joins a turn already running (steer, queue
+   * or stop-and-send). It is stored with the durable intent, so a replay
+   * keeps it; idle sends pass none.
+   */
+  async sendPrompt(
+    text: string,
+    images: readonly { data: string; mimeType: string }[] = [],
+    target?: string | null,
+    onSaved?: () => Promise<boolean> | void,
+    delivery?: PromptDelivery,
+  ): Promise<CommandReceipt | null> {
+    const started = performance.now();
+    const sessionPath = target ?? this.chat.path;
+    const gen = this.chat.generation;
+    const trimmed = text.trim();
+    if (!sessionPath || (!trimmed && images.length === 0)) return null;
+    if (getOfflineQueueNamespace() !== this.namespace)
+      throw new Error("Pairing changed. This message wasn't sent and your draft was kept.");
+    if (selectSessionCapability(this.store.getState(), sessionPath, "send") === false)
+      throw new Error("This session does not currently allow sending.");
+
+    // Always attempt delivery. The outbox already owns the prompt durably, and
+    // a transient failure keeps it queued; short-circuiting on the platform's
+    // offline hint parked every message as "Saved offline" on a phone whose
+    // WebView misreported connectivity while the daemon answered fine.
+    // Persist the complete intent, including image bytes, before painting an
+    // optimistic message or allowing Composer to clear its draft. Capacity or
+    // storage failures therefore leave both text and attachments recoverable.
+    const namespace = this.namespace;
+    const echoScope = this.getReceiptScope();
+    const echoQueueCurrent = captureQueueScope(namespace);
+    const echoCurrent = () => echoQueueCurrent() && this.chat.isCurrent(gen, sessionPath) && echoScope === this.getReceiptScope();
+    const entry = await enqueue({
+      sessionPath,
+      text: trimmed,
+      images,
+      namespace,
+      ...(delivery ? { delivery } : {}),
+    });
+    // A steer, concurrent send or queued retry has no unambiguous first reply.
+    if (echoCurrent()) {
+      this.timing.reset();
+      const state = this.store.getState();
+      if (!delivery && !state.agentWorking && !state.streamingMessage && entry.state === "saved" &&
+        document.visibilityState === "visible" && !trimmed.startsWith("/")) {
+        this.timing.start(entry.commandId, started);
+      }
+    }
+    track("send", {
+      cmd: entry.commandId, stage: "saved", ms: Math.round(performance.now() - started),
+      chars: trimmed.length, images: images.length, delivery, working: this.store.getState().agentWorking,
+    });
+    const savedAt = entry.createdAt;
+    const savedReceipt: CommandReceipt = {
+      commandId: entry.commandId,
+      sessionPath,
+      state: "saved",
+      createdAt: savedAt,
+      updatedAt: savedAt,
+      error: "Saved locally; delivery has not started.",
+    };
+    const current = this.store.getState();
+    // A recovered draft can acknowledge a command already in the transcript.
+    // Only locally saved work needs an echo, keyed by the durable command ID
+    // so an offline retry cannot append the same optimistic bubble twice.
+    if (current.sessionPath === sessionPath && entry.state === "saved") {
+      const echo = createUserMessage(trimmed, entry.commandId, savedAt, entry.imageCount);
+      current.apply({
+        type: "sent", waits: current.agentWorking || current.transcript.live !== null,
+        message: echoCurrent() ? withLocalSendOwner(echo, entry, echoScope, this.sender, echoCurrent) : echo,
+      });
+      // The message stands at the live edge, so the window has to reach it.
+      if (current.evictedBottom > 0) this.showNewest();
+    }
+    const draftCommit = onSaved?.();
+    if (draftCommit) {
+      // Keep retry identity until photo-draft clearing also commits. A process
+      // death between native save and that IDB write must not resend a photo.
+      void draftCommit.then((cleared) => {
+        if (cleared) acknowledgeNativeSave(entry, namespace);
+      }).catch(() => undefined);
+    } else acknowledgeNativeSave(entry, namespace);
+    await this.flushQueue();
+    const delivered = await getQueued(entry.commandId, namespace);
+    track("send", {
+      cmd: entry.commandId, stage: delivered?.receipt?.state ?? "waiting", code: delivered?.receipt?.code,
+      ms: Math.round(performance.now() - started),
+    });
+    if (!delivered?.receipt) {
+      this.timing.receipt(entry.commandId, false);
+      return savedReceipt;
+    }
+    // Native delivery can return its bound receipt without our HTTP callback.
+    this.timing.receipt(entry.commandId, !["saved", "failed", "uncertain"].includes(delivered.receipt.state));
+    if (this.chat.isCurrent(gen, sessionPath)) {
+      if (delivered.state === "uncertain") {
+        this.store.getState().setError(UNCERTAIN_SEND_TOAST);
+      } else if (deliveryFailed(delivered)) {
+        // The failed bubble already carries the reason, Retry and Remove.
+        this.store.getState().setError(null);
+      } else {
+        this.store.getState().setError(null);
+        this.onDelivered();
+      }
+    }
+    return delivered.receipt;
+  }
+
+  /** Restore one journal record at a time; acknowledge only durable local drafts. */
+  async recoverWithdrawnQueue(path: string, namespace = this.namespace): Promise<void> {
+    const key = `${namespace}\0${path}`;
+    if (this.queueRecoveryInFlight.has(key)) return;
+    this.queueRecoveryInFlight.add(key);
+    try {
+      while (this.chat.path === path && this.namespace === namespace) {
+        const reply = await this.http.request<JsonObject>("/api/rpc", {
+          method: "POST", body: JSON.stringify({ sessionPath: path, command: "get_queue_recovery", params: {} }),
+        });
+        const data = reply.data as JsonObject | undefined;
+        if (!Array.isArray(data?.recoveries) || !data.recoveries.length) return;
+        for (const record of data.recoveries) {
+          if (this.namespace !== namespace || getOfflineQueueNamespace() !== namespace) return;
+          if (!isJsonObject(record) || record.sessionPath !== path || typeof record.id !== "string") throw new Error("Invalid queued-content recovery record");
+          const withdrawn = parseWithdrawnQueue(record.data);
+          if (!withdrawn || withdrawn.recoveryPending) throw new Error("Queued content is not ready to recover");
+          const notice = await restoreWithdrawnDraft(path, withdrawn, namespace, record.id);
+          await this.acknowledgeQueueRecovery(path, record.id, namespace);
+          if (notice && this.chat.path === path && this.namespace === namespace) showToast(notice);
+        }
+        if (data.hasMore !== true) return;
+      }
+    } catch (error) {
+      // A read-only device cannot withdraw anything, and /api/rpc refuses it (403).
+      const refused = error instanceof Error && "status" in error && error.status === 403;
+      if (!refused && this.chat.path === path && this.namespace === namespace)
+        this.store.getState().setError(errorMessage(error, "Queued content remains saved on its owner; reconnect to retry recovery"));
+    } finally {
+      this.queueRecoveryInFlight.delete(key);
+    }
+  }
+
+  /** Idempotent: the daemon treats an already-acknowledged record as done. */
+  async acknowledgeQueueRecovery(sessionPath: string, recoveryId?: string, namespace = this.namespace): Promise<void> {
+    if (!recoveryId) return;
+    if (this.namespace !== namespace || getOfflineQueueNamespace() !== namespace)
+      throw new Error("Connection changed; recovered content is saved and its owner retains the recovery record");
+    await this.http.request("/api/rpc", {
+      method: "POST", body: JSON.stringify({ sessionPath, command: "acknowledge_queue_recovery", params: { recoveryId } }),
+    });
+  }
+
+  /** Whether something sent to this chat may still wait there. */
+  hasOpenSends(path: string): boolean {
+    return this.getSavedPrompts().some(({ sessionPath, state }) => sessionPath === path && state !== "completed" && state !== "failed");
+  }
+
+  /** Whether a command that waits here was handed to a desktop, and nothing has been heard of omp's queue since. */
+  hasUntoldCommand(): boolean {
+    const waiting = new Set(this.store.getState().transcript.waiting.map(({ id }) => id)), { queueHeardAt } = this.store.getState();
+    return this.getSavedPrompts().some(({ commandId, text, state, receipt }) => state === "forwarded" && text.startsWith("/") && waiting.has(`local:${commandId}`)
+      && receipt !== undefined && receipt.createdAt + this.state.clockShift >= queueHeardAt);
+  }
+
+  /** What the outbox says of the messages shown as sent that omp has not taken yet. */
+  waitingSends(): WaitingSends {
+    const { waiting } = this.store.getState().transcript;
+    if (waiting.length === 0) return {};
+    const sends = new Map<string, QueuedPrompt>(this.getSavedPrompts().map((entry) => [`local:${entry.commandId}`, entry]));
+    return {
+      unconfirmed: new Set([...sends].filter(([, entry]) => isPendingIntent(entry) || entry.state === "failed").map(([id]) => id)),
+      words: new Set([...sends.values()].map((entry) => entry.text.trim())),
+      made: new Map(waiting.flatMap(({ id }) => {
+        const entry = sends.get(id), span = entry && madeBetween(entry);
+        return span ? [[id, [span[0] + this.state.clockShift, span[1] + this.state.clockShift]] as const] : [];
+      })),
+    };
+  }
+
+  /** omp took a message. Its start and its end both say so, and a socket can miss either. */
+  hearMessage(message: OmpMessage, ended: boolean, toldAt = Date.now()): void {
+    const row = entryToUiMessage({ type: "message", message }, 0), text = message.role === "user" ? row?.text ?? "" : row && typedText(row);
+    const heard = JSON.stringify([message.timestamp, text]);
+    const known = ended && this.hearing === heard;
+    this.hearing = ended ? null : heard;
+    if (known) return;
+    this.store.getState().apply({
+      type: "taken", text, startKey: row?.startKey, at: typeof message.timestamp === "number" ? message.timestamp + this.state.clockShift : undefined, toldAt,
+      ...(message.attribution === "agent" ? {} : this.waitingSends()),
+    });
+    if (text === null) return;
+    // One that waited for a free agent, or behind this chat's turn, waits no more.
+    if (this.chat.path) void this.reconcileReceipts(this.chat.path);
+  }
+
+  askForOutcomes(): void {
+    this.expectOutcomes();
+    if (this.chat.path) void this.reconcileReceipts(this.chat.path);
+  }
+
+  /** Something ended that the computer writes down in a moment: the next ticks ask for it. */
+  expectOutcomes(): void {
+    this.outcomeTicks = OUTCOME_TICKS;
+  }
+}

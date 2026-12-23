@@ -23,37 +23,37 @@ function open(t) {
 
 test('a tail that stops short of the start leaves plan mode unknown', (t) => {
   const { store, controller } = open(t);
-  controller.takeTail({ entries: [], nextBefore: 4096, endOffset: 8192 });
+  controller.pages.takeTail({ entries: [], nextBefore: 4096, endOffset: 8192 });
   assert.equal(store.getState().planMode, null);
 });
 
 test('a tail that reaches the start with no mode_change is known off', (t) => {
   const { store, controller } = open(t);
-  controller.takeTail({ entries: [], nextBefore: null, endOffset: 10 });
+  controller.pages.takeTail({ entries: [], nextBefore: null, endOffset: 10 });
   assert.equal(JSON.stringify(store.getState().planMode), '{"enabled":false}');
 });
 
 test('an older page reaching the start settles unknown to off, and a found entry wins', (t) => {
   const { store, controller } = open(t);
-  controller.takeTail({ entries: [], nextBefore: 4096, endOffset: 8192 });
-  controller.adoptPlanEntries([], true, false);
+  controller.pages.takeTail({ entries: [], nextBefore: 4096, endOffset: 8192 });
+  controller.owner.adoptPlanEntries([], true, false);
   assert.equal(store.getState().planMode, null);
-  controller.adoptPlanEntries([], true, true);
+  controller.owner.adoptPlanEntries([], true, true);
   assert.equal(JSON.stringify(store.getState().planMode), '{"enabled":false}');
 
   const second = open(t);
-  second.controller.takeTail({ entries: [], nextBefore: 4096, endOffset: 8192 });
-  second.controller.adoptPlanEntries([planEntry], true, true);
+  second.controller.pages.takeTail({ entries: [], nextBefore: 4096, endOffset: 8192 });
+  second.controller.owner.adoptPlanEntries([planEntry], true, true);
   assert.equal(second.store.getState().planMode.enabled, true);
 });
 
 test('a live append never resets a known state', (t) => {
   const { store, controller } = open(t);
-  controller.takeTail({ entries: [], nextBefore: null, endOffset: 10 });
-  controller.adoptPlanEntries([]);
+  controller.pages.takeTail({ entries: [], nextBefore: null, endOffset: 10 });
+  controller.owner.adoptPlanEntries([]);
   assert.equal(JSON.stringify(store.getState().planMode), '{"enabled":false}');
   // A later tail reseed that skips a gap makes it unknown again.
-  controller.takeTail({ entries: [], nextBefore: 4096, endOffset: 9000 });
+  controller.pages.takeTail({ entries: [], nextBefore: 4096, endOffset: 9000 });
   assert.equal(store.getState().planMode, null);
 });
 
@@ -61,15 +61,15 @@ test('the live agent settles an unknown plan mode and never overrides a known on
   const { store, controller } = open(t);
   const path = '/s.jsonl';
   store.getState().beginSession(path);
-  controller.activeSession = path;
+  controller.chat.path = path;
   let state = { planModeEnabled: true, loop: { state: 'running' } };
-  controller.peekSessionState = async () => state;
+  controller.owner.peekSessionState = async () => state;
   assert.equal(store.getState().planMode, null);
-  await controller.seedQueuedMessages(controller.generation, path);
+  await controller.owner.seedQueuedMessages(controller.chat.generation, path);
   assert.equal(store.getState().planMode.enabled, true);
   assert.equal(store.getState().loop.state, 'running');
   state = { planModeEnabled: false, loop: null };
-  await controller.seedQueuedMessages(controller.generation, path);
+  await controller.owner.seedQueuedMessages(controller.chat.generation, path);
   assert.equal(store.getState().planMode.enabled, true, 'its entry or reply is newer evidence');
   assert.equal(store.getState().loop, null);
 });
@@ -78,16 +78,16 @@ test('a loop never outlives the worker that ran it', async (t) => {
   const { store, controller } = open(t);
   const path = '/s.jsonl';
   store.getState().beginSession(path);
-  controller.activeSession = path;
+  controller.chat.path = path;
   const loop = { state: 'running' };
   store.setState({ loop });
   // The passive answer once no worker is live: the file says nothing of loops.
-  controller.peekSessionState = async () => ({ source: 'file', model: 'x' });
-  await controller.seedQueuedMessages(controller.generation, path);
+  controller.owner.peekSessionState = async () => ({ source: 'file', model: 'x' });
+  await controller.owner.seedQueuedMessages(controller.chat.generation, path);
   assert.equal(store.getState().loop, null);
   // A desktop or older omp does not report loops at all.
   store.setState({ loop });
-  controller.peekSessionState = async () => ({ model: 'x' });
-  await controller.seedQueuedMessages(controller.generation, path);
+  controller.owner.peekSessionState = async () => ({ model: 'x' });
+  await controller.owner.seedQueuedMessages(controller.chat.generation, path);
   assert.equal(store.getState().loop, loop);
 });

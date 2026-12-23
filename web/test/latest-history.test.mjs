@@ -22,7 +22,7 @@ const bundle = await rolldown({
       export { createOmpStore, selectIsStale } from ${JSON.stringify(resolve(root, "web/src/runtime/omp-store.ts"))};
       export { pageOfTail, peekHotTail, tailOf } from ${JSON.stringify(resolve(root, "web/src/runtime/offline-cache.ts"))};
       export { clearTimelineMarkers, timelineMarkers } from ${JSON.stringify(resolve(root, "web/src/domain/timeline.ts"))};
-      export { getOfflineQueueNamespace } from ${JSON.stringify(resolve(root, "web/src/runtime/offline-queue.ts"))};
+      export { addMarkers } from ${JSON.stringify(resolve(root, "web/src/runtime/session-markers.ts"))};
     ` : null,
   }],
   platform: "node",
@@ -31,12 +31,25 @@ const bundle = await rolldown({
 });
 await bundle.write({ file: resolve(directory, "controller.mjs"), format: "esm", codeSplitting: false });
 await bundle.close();
-const { OmpSessionController, clearTimelineMarkers, createOmpStore, getOfflineQueueNamespace, pageOfTail, peekHotTail, selectIsStale, tailOf, timelineMarkers } = await import(pathToFileURL(resolve(directory, "controller.mjs")).href);
+const { OmpSessionController, addMarkers, clearTimelineMarkers, createOmpStore, pageOfTail, peekHotTail, selectIsStale, tailOf, timelineMarkers } = await import(pathToFileURL(resolve(directory, "controller.mjs")).href);
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
 const path = "/tmp/synthetic.jsonl";
 const entry = (n) => ({ type: "message", id: `u${n}`, parentId: n ? `u${n - 1}` : null, message: { role: "user", content: [{ type: "text", text: `u${n}` }] } });
 const ids = (store) => store.getState().messages.map((message) => message.sourceEntryId);
 const rows = (from, to) => Array.from({ length: to - from + 1 }, (_, i) => `u${from + i}`);
+
+/** The whole controller. Building it asks for a page, which this process has none of; nothing here needs one afterwards. */
+function build(store) {
+  const { window, document } = globalThis;
+  globalThis.window = globalThis.document = { visibilityState: "visible", addEventListener() {}, removeEventListener() {}, setInterval: () => 0, clearInterval() {} };
+  try {
+    const controller = new OmpSessionController(store, "", "http://synthetic.invalid");
+    controller.upkeep.stopOfflineTicker();
+    return controller;
+  } finally {
+    Object.assign(globalThis, { window, document });
+  }
+}
 
 /**
  * A session file of the turns `u0` to `u<last>`, ten bytes a line, and a chat
@@ -47,7 +60,7 @@ function fixture({ cap = 4, atBottom = true, held = [8, 9], last = 9 } = {}) {
   const reads = [];
   const store = createOmpStore();
   store.getState().beginSession(path);
-  const controller = Object.create(OmpSessionController.prototype);
+  const controller = build(store);
   const f = {
     controller, store, reads, last, perPage: 2, gate: null,
     span: (from, to) => ({ entries: Array.from({ length: to - from + 1 }, (_, i) => entry(from + i)), nextBefore: from ? from * 10 : null, endOffset: (to + 1) * 10 }),
@@ -55,12 +68,13 @@ function fixture({ cap = 4, atBottom = true, held = [8, 9], last = 9 } = {}) {
     grow(turns) {
       const from = (f.last + 1) * 10, { entries } = f.span(f.last + 1, f.last + turns);
       f.last += turns;
-      controller.takePage(entries, { from, to: from + turns * 10, isNews: true });
+      controller.pages.takePage(entries, { from, to: from + turns * 10, isNews: true });
     },
   };
-  Object.assign(controller, {
-    activeSession: path, generation: 1, disposed: false, earlierInFlight: false, laterInFlight: false, earlierLimit: 50,
-    windowMessages: cap, atBottom, clockShift: 0, store, catchUpTimer: null,
+  Object.assign(controller.chat, { path, generation: 1 });
+  Object.assign(controller.owner, { adoptSessionModelEntries: () => {}, adoptPlanEntries: () => {} });
+  Object.assign(controller.pages, {
+    windowMessages: cap, atBottom, lowerHalf: atBottom, persistCurrentTail: () => {},
     fetchHistory: async (_path, options) => {
       reads.push(options);
       const { before, after } = options, { perPage } = f;
@@ -71,11 +85,10 @@ function fixture({ cap = 4, atBottom = true, held = [8, 9], last = 9 } = {}) {
       if (gate) await gate.promise;
       return f.answer ? f.answer(options, page) : page;
     },
-    recordSuccess: () => {}, adoptSessionModelEntries: () => {}, adoptPlanEntries: () => {}, handleToolExecutionStarts: () => {}, persistCurrentTail: () => {},
   });
-  controller.takeTail(f.span(...held), true);
+  controller.pages.takeTail(f.span(...held), true);
   // The daemon has said the file goes on, too far to read while the reader is up here.
-  if (last > held[1]) controller.takePage([entry(last)], { from: last * 10, to: (last + 1) * 10, isNews: true });
+  if (last > held[1]) controller.pages.takePage([entry(last)], { from: last * 10, to: (last + 1) * 10, isNews: true });
   if (last > held[1]) store.getState().apply({ type: "behind" });
   return f;
 }
@@ -92,7 +105,7 @@ test("an earlier page still on its way cannot join the rows a jump to the newest
   await old;
   assert.deepEqual(ids(f.store), rows(28, 29));
   assert.equal(f.store.getState().historyCursor, 280);
-  assert.equal(f.controller.earlierInFlight, false);
+  assert.equal(f.controller.pages.earlierInFlight, false);
   assert.equal(f.store.getState().loadingEarlier, false);
 });
 
@@ -106,10 +119,10 @@ test("however the file was paged, the chat holds no more than its window", async
 test("lines the file gains before its first page is read are not the chat", () => {
   const f = fixture();
   f.store.getState().beginSession("/tmp/opening.jsonl");
-  assert.equal(f.controller.takePage([entry(9)], { from: 90, to: 100, isNews: true }), false);
+  assert.equal(f.controller.pages.takePage([entry(9)], { from: 90, to: 100, isNews: true }), false);
   assert.deepEqual(ids(f.store), []);
   assert.equal(f.store.getState().historyCursor, null, "nothing invites the reader to page up from there");
-  f.controller.takeTail(f.span(6, 8));
+  f.controller.pages.takeTail(f.span(6, 8));
   assert.deepEqual(ids(f.store), rows(6, 8));
   assert.equal(f.store.getState().transcript.heard, 100, "the chat knows that the file goes on");
 });
@@ -138,7 +151,7 @@ test("an older page says nothing of where a rewritten file ends now", async () =
   f.store.getState().apply({ type: "adrift" });
   await f.controller.loadEarlier();
   // Lines after the held ones moved: these are not what follows, though the offset reads as if they were.
-  assert.equal(f.controller.takePage([entry(12)], { from: 100, to: 110, isNews: true }), false);
+  assert.equal(f.controller.pages.takePage([entry(12)], { from: 100, to: 110, isNews: true }), false);
   assert.deepEqual(ids(f.store), rows(6, 9));
 });
 
@@ -147,13 +160,13 @@ for (const starts of [false, true])
     globalThis.document = { visibilityState: "visible" };
     t.after(() => { delete globalThis.document; });
     const f = fixture({ cap: 60 });
-    f.controller.seedQueuedMessages = async () => {};
+    f.controller.owner.seedQueuedMessages = async () => {};
     f.last = 49;
     f.answer = (options, page) => {
-      if (options.after === undefined && starts) f.controller.atBottom = false;
+      if (options.after === undefined && starts) f.controller.pages.atBottom = false;
       return page;
     };
-    await f.controller.catchUp("resync");
+    await f.controller.recovery.catchUp("resync");
     // Five pages of two lines each are read on the way.
     assert.deepEqual(ids(f.store), starts ? rows(8, 19) : rows(48, 49));
     assert.equal(f.store.getState().evictedBottom > 0, starts);
@@ -162,10 +175,10 @@ for (const starts of [false, true])
 
 test("a page that starts where the chat ends, but shares no line with it, is not what follows", () => {
   const f = fixture();
-  assert.equal(f.controller.takeTail({ entries: [entry(20), entry(21)], nextBefore: 100, endOffset: 120 }), false);
+  assert.equal(f.controller.pages.takeTail({ entries: [entry(20), entry(21)], nextBefore: 100, endOffset: 120 }), false);
   assert.deepEqual(ids(f.store), rows(8, 9));
   // The file was rewritten, so the next frame's offsets are not those of the held lines either.
-  assert.equal(f.controller.takePage([entry(22)], { from: 100, to: 110, isNews: true }), false);
+  assert.equal(f.controller.pages.takePage([entry(22)], { from: 100, to: 110, isNews: true }), false);
   assert.deepEqual(ids(f.store), rows(8, 9));
 });
 
@@ -173,11 +186,11 @@ test("a reader further up keeps his rows when the conversation goes on far from 
   globalThis.document = { visibilityState: "visible" };
   t.after(() => { delete globalThis.document; });
   const f = fixture({ cap: 30, atBottom: false });
-  f.controller.seedQueuedMessages = async () => {};
+  f.controller.owner.seedQueuedMessages = async () => {};
   const onward = (line) => line.id === "u10" ? { ...line, parentId: "u8" } : line;
   f.answer = (_options, page) => ({ ...page, entries: page.entries.map(onward) });
   f.last = 19;
-  f.controller.takePage([onward(entry(10))], { from: 100, to: 110, isNews: true });
+  f.controller.pages.takePage([onward(entry(10))], { from: 100, to: 110, isNews: true });
   await new Promise(setImmediate);
   assert.deepEqual(ids(f.store), ["u8", ...rows(10, 19)], "without the turn omp left, and without a gap");
 });
@@ -185,7 +198,7 @@ test("a reader further up keeps his rows when the conversation goes on far from 
 test("an empty failure heard after the next message was saved does not come back under it", () => {
   const f = fixture(), at = Date.now(), next = entry(10);
   next.message.timestamp = at;
-  f.controller.takePage([next], { from: 100, to: 110, isNews: true });
+  f.controller.pages.takePage([next], { from: 100, to: 110, isNews: true });
   const fail = (startedAt) => f.store.getState().apply({
     type: "reply-end", reply: { id: `live:${startedAt}`, role: "assistant", text: "", parts: [], errorMessage: "context overflow", stopReason: "error", startedAt },
   });
@@ -224,9 +237,9 @@ test("a changed session rejects the old tail", async () => {
   const f = fixture({ atBottom: false, last: 29 });
   const gate = f.gate = deferred();
   const latest = f.controller.jumpToLatest();
-  f.controller.activeSession = "/tmp/new.jsonl";
-  f.controller.generation++;
-  f.store.getState().beginSession(f.controller.activeSession);
+  f.controller.chat.path = "/tmp/new.jsonl";
+  f.controller.chat.generation++;
+  f.store.getState().beginSession(f.controller.chat.path);
   const fresh = f.store.getState();
   gate.resolve();
   assert.equal(await latest, false);
@@ -238,7 +251,7 @@ test("scrolling up reads the page above and moves the cursor", async () => {
   assert.equal(await f.controller.loadEarlier(), true);
   assert.deepEqual(ids(f.store), rows(6, 9));
   assert.equal(f.store.getState().historyCursor, 60);
-  assert.equal(f.controller.earlierInFlight, false);
+  assert.equal(f.controller.pages.earlierInFlight, false);
   assert.equal(f.store.getState().loadingEarlier, false);
 });
 
@@ -268,7 +281,7 @@ test("a reveal beyond the cap retains its target through paint, live growth and 
   assert.equal(await f.controller.revealEntry("u4", current), "revealed");
   assert.deepEqual(f.reads.map((read) => read.before), [80, 60]);
   assert.deepEqual(ids(f.store), rows(4, 7));
-  assert.equal(f.controller.atBottom, true, "reveal does not change the reported viewport edge");
+  assert.equal(f.controller.pages.atBottom, true, "reveal does not change the reported viewport edge");
   assert.equal(f.store.getState().evictedBottom, 2);
   assert.equal(await f.controller.loadEarlier(), true);
   assert.equal(f.reads.length, 2, "auto-prefetch must not push the target out before landing");
@@ -281,7 +294,7 @@ test("a reveal beyond the cap retains its target through paint, live growth and 
   assert.equal(f.reads.length, 2, "pre-landing edge reports must not trigger a tail replacement");
   f.controller.setAtBottom(false);
   f.controller.releaseRevealedEntry("u4", current);
-  assert.equal(f.controller.revealWindow, null);
+  assert.equal(f.controller.pages.revealWindow, null);
   f.grow(1);
   assert.deepEqual(ids(f.store), rows(4, 7), "a new turn cannot join a window that stops short of it");
   assert.equal(f.store.getState().evictedBottom, 23);
@@ -313,7 +326,7 @@ test("overlapping reveals share in-flight history and only the latest may retain
   f.grow(1);
   assert.ok(ids(f.store).includes("u4"), "a stale same-entry release cannot release the newer landing");
   f.controller.releaseRevealedEntry("u4", newCurrent);
-  assert.equal(f.controller.revealWindow, null);
+  assert.equal(f.controller.pages.revealWindow, null);
 });
 
 test("a jump to the newest rows cancels the whole reveal instead of continuing from its new cursor", async () => {
@@ -326,7 +339,7 @@ test("a jump to the newest rows cancels the whole reveal instead of continuing f
   gate.resolve();
   assert.equal(await reveal, "unreachable");
   assert.deepEqual(ids(f.store), rows(28, 29));
-  assert.equal(f.controller.revealWindow, null);
+  assert.equal(f.controller.pages.revealWindow, null);
 });
 
 for (const method of ["loadEarlier", "loadLater", "revealEntry"]) {
@@ -334,17 +347,17 @@ for (const method of ["loadEarlier", "loadLater", "revealEntry"]) {
     const f = fixture({ atBottom: false, last: 29 });
     const gate = f.gate = deferred();
     const pending = f.controller[method]("u4");
-    f.controller.generation += 2;
-    f.controller.earlierInFlight = f.controller.laterInFlight = false;
+    f.controller.chat.generation += 2;
+    f.controller.pages.earlierInFlight = f.controller.pages.laterInFlight = false;
     f.store.getState().beginSession(path);
-    f.controller.takeTail(f.span(20, 21), true);
+    f.controller.pages.takeTail(f.span(20, 21), true);
     f.store.getState().setLoadingEarlier(true);
     const fresh = f.store.getState();
     gate.resolve();
     const result = await pending;
     if (method === "revealEntry") assert.equal(result, "unreachable");
     assert.equal(f.store.getState(), fresh, "including loading and error state, not just message rows");
-    assert.equal(f.controller.earlierInFlight, false);
+    assert.equal(f.controller.pages.earlierInFlight, false);
   });
 }
 
@@ -357,16 +370,16 @@ test("cancelled reveals restore viewport policy and cannot continue paging", asy
   gate.resolve();
   assert.equal(await pending, "unreachable");
   assert.equal(f.reads.length, 1);
-  assert.equal(f.controller.revealWindow, null);
-  assert.equal(f.controller.atBottom, true);
+  assert.equal(f.controller.pages.revealWindow, null);
+  assert.equal(f.controller.pages.atBottom, true);
 });
 
 test("an unreachable reveal has a request bound and leaves no viewport override", async () => {
   const f = fixture({ held: [998, 999], last: 999 });
   assert.equal(await f.controller.revealEntry("missing"), "unreachable");
   assert.equal(f.reads.length, 20);
-  assert.equal(f.controller.revealWindow, null);
-  assert.equal(f.controller.atBottom, true);
+  assert.equal(f.controller.pages.revealWindow, null);
+  assert.equal(f.controller.pages.atBottom, true);
 });
 
 test("scrolling back down reads the dropped span by cursor and slides the window, and up again the same", async () => {
@@ -423,7 +436,7 @@ for (const method of ["loadLater", "loadEarlier"]) {
 
 test("the tail read on opening joins the longer window painted from the cache, and reading up goes on above it", async () => {
   const f = fixture({ cap: 50, held: [4, 9] });
-  f.controller.takeTail(f.span(8, 9));
+  f.controller.pages.takeTail(f.span(8, 9));
   assert.deepEqual(ids(f.store), rows(4, 9), "the painted rows are not shrunk to the page and read again");
   assert.equal(f.store.getState().historyCursor, 40);
   f.perPage = 4;
@@ -466,7 +479,7 @@ for (const change of ["visit", "failure"]) {
     f.controller.prefetchEarlier();
     await new Promise(resolve => setImmediate(resolve));
     f.answer = null;
-    if (change === "visit") f.controller.generation++;
+    if (change === "visit") f.controller.chat.generation++;
     assert.equal(await f.controller.loadEarlier(), true);
     assert.equal(f.reads.length, 2);
     assert.deepEqual(ids(f.store), rows(6, 9));
@@ -508,7 +521,7 @@ test('a stale cursor or another visit can never select a different prompt for ed
   assert.equal(f.reads.length, 0);
   const gate = f.gate = deferred();
   const read = f.controller.readEditablePrompt(path, 'u2', 30);
-  f.controller.generation++;
+  f.controller.chat.generation++;
   gate.resolve();
   assert.equal(await read, null);
   f.gate = null;
@@ -525,7 +538,7 @@ for (const [what, page, kept] of [["one that shares rows with it", [4, 6], rows(
     f.store.getState().apply({ type: "page", page: pageOfTail({ messages: [saved(3), saved(4)], savedAt: 1, stale: true }) });
     assert.deepEqual(ids(f.store), rows(3, 4));
     assert.equal(tailOf(f.store.getState().transcript), null, "nor is it saved as one that knows");
-    f.controller.takeTail(f.span(...page));
+    f.controller.pages.takeTail(f.span(...page));
     assert.deepEqual(ids(f.store), kept);
     assert.equal(f.store.getState().historyCursor, page[0] * 10, "reading up goes on from the page");
   });
@@ -534,18 +547,19 @@ for (const [what, messages, shown] of [["with rows shows them, and that they are
   test(`the computer cannot be reached: a copy of an earlier release ${what}`, async () => {
     const f = fixture(), { controller, store } = f, settled = deferred();
     store.getState().beginSession(path);
-    Object.assign(controller, { fetchHistory: async () => { throw new Error("no route"); }, reviveSocket: () => {}, platformOffline: () => false });
+    controller.pages.fetchHistory = async () => { throw new Error("no route"); };
+    Object.assign(controller.socket, { reviveSocket: () => {}, platformOffline: () => false });
     const opening = {
       generation: 1, path, cachedTail: Promise.resolve({ messages, savedAt: 7, stale: true }), startedAt: 0,
       painted: false, pageApplied: false, fallbackStarted: false, settled: false, warmTimer: null, fallbackTimer: null, resolve: settled.resolve,
     };
-    controller.startInitialHistoryFallback(opening);
+    controller.opening.startInitialHistoryFallback(opening);
     await settled.promise;
     assert.deepEqual(ids(store), shown);
     assert.equal(store.getState().staleHistory?.savedAt, shown.length > 0 ? 7 : undefined);
     assert.equal(store.getState().error === null, shown.length > 0, "a chat that shows nothing gives a reason");
     assert.equal(selectIsStale(store.getState()), true, "and nothing is known of where it ends");
-    controller.takeTail({ entries: [], nextBefore: null, endOffset: 0 });
+    controller.pages.takeTail({ entries: [], nextBefore: null, endOffset: 0 });
     assert.equal(selectIsStale(store.getState()), false);
   });
 
@@ -553,11 +567,11 @@ const sent = (id, text) => ({ id: `local:${id}`, role: "user", text, parts: [{ k
 const written = (text) => ({ type: "message", id: "asked", parentId: "u9", timestamp: 6_000, message: { role: "user", timestamp: 5_000, content: [{ type: "text", text }] } });
 test("a command omp writes out stands above its answer, and its line takes its place", () => {
   const { store, controller } = fixture({ cap: 60 }), { apply } = store.getState();
-  controller.getSavedPrompts = () => [{ commandId: "a", text: "/review it", state: "forwarded", receipt: { createdAt: 4_900, updatedAt: 5_000 } }];
+  controller.sends.getSavedPrompts = () => [{ commandId: "a", text: "/review it", state: "forwarded", receipt: { createdAt: 4_900, updatedAt: 5_000 } }];
   apply({ type: "sent", message: sent("a", "/review it"), waits: false });
-  controller.hearMessage(written("Look over it with care").message, false);
+  controller.sends.hearMessage(written("Look over it with care").message, false);
   assert.deepEqual(store.getState().transcript.waiting, []);
-  controller.takePage([written("Look over it with care")], { from: 100, to: 110, isNews: true });
+  controller.pages.takePage([written("Look over it with care")], { from: 100, to: 110, isNews: true });
   const last = store.getState().messages.at(-1);
   assert.equal(last.slotKey, "local:a");
   assert.equal(last.text, "Look over it with care");
@@ -566,41 +580,41 @@ test("a command omp writes out stands above its answer, and its line takes its p
 for (const [when, state, receipt] of [["is still on its way", "dispatching"], ["omp got at another time", "forwarded", { createdAt: 1_000, updatedAt: 1_100 }]])
   test(`a command that ${when} is not taken for what somebody typed at the computer`, () => {
     const { store, controller } = fixture({ cap: 60 });
-    controller.getSavedPrompts = () => [{ commandId: "a", text: "/review it", state, receipt }];
+    controller.sends.getSavedPrompts = () => [{ commandId: "a", text: "/review it", state, receipt }];
     store.getState().apply({ type: "sent", message: sent("a", "/review it"), waits: false });
-    controller.hearMessage(written("something else").message, false);
-    controller.takePage([written("something else")], { from: 100, to: 110, isNews: true });
+    controller.sends.hearMessage(written("something else").message, false);
+    controller.pages.takePage([written("something else")], { from: 100, to: 110, isNews: true });
     assert.deepEqual(store.getState().transcript.waiting.map((message) => message.id), ["local:a"]);
   });
 test("of two messages with the same words omp takes the one it got as it made its own", () => {
   const { store, controller } = fixture({ cap: 60 });
   const receipt = (createdAt) => ({ state: "received", receipt: { createdAt, updatedAt: createdAt } });
-  controller.getSavedPrompts = () => [{ commandId: "a", text: "Go on", ...receipt(1_000) }, { commandId: "b", text: "Go on", ...receipt(5_000) }];
+  controller.sends.getSavedPrompts = () => [{ commandId: "a", text: "Go on", ...receipt(1_000) }, { commandId: "b", text: "Go on", ...receipt(5_000) }];
   for (const id of ["a", "b"]) store.getState().apply({ type: "sent", message: sent(id, "Go on"), waits: true });
-  controller.hearMessage(written("Go on").message, false);
+  controller.sends.hearMessage(written("Go on").message, false);
   assert.deepEqual(store.getState().transcript.unsaved.map((message) => message.id), ["local:b"]);
   // Somebody at the computer had typed the same before either was there.
-  controller.hearMessage({ ...written("Go on").message, timestamp: 900 }, false);
+  controller.sends.hearMessage({ ...written("Go on").message, timestamp: 900 }, false);
   assert.deepEqual(store.getState().transcript.waiting.map((message) => message.id), ["local:a"]);
 });
 test("messages omp got in the same moment each keep their place", () => {
   const { store, controller } = fixture({ cap: 60 });
-  controller.getSavedPrompts = () => [];
+  controller.sends.getSavedPrompts = () => [];
   for (const id of ["One", "Two"]) {
     store.getState().apply({ type: "sent", message: sent(id, id), waits: true });
-    controller.hearMessage(written(id).message, false);
+    controller.sends.hearMessage(written(id).message, false);
   }
-  controller.takePage([written("One")], { from: 100, to: 110, isNews: true });
+  controller.pages.takePage([written("One")], { from: 100, to: 110, isNews: true });
   assert.deepEqual(store.getState().transcript.unsaved.map((message) => message.id), ["local:Two"]);
 });
 test("a skill is known by how it was asked for", () => {
   const { store, controller } = fixture({ cap: 60 });
-  controller.getSavedPrompts = () => [];
+  controller.sends.getSavedPrompts = () => [];
   for (const [id, text] of [["a", "/skill:one it"], ["b", "/skill:two it"]]) store.getState().apply({ type: "sent", message: sent(id, text), waits: false });
   const skill = { customType: "skill-prompt", content: "A long skill", display: true, details: { name: "two", args: "it" } };
-  controller.hearMessage({ role: "custom", timestamp: 5_000, ...skill }, false);
+  controller.sends.hearMessage({ role: "custom", timestamp: 5_000, ...skill }, false);
   assert.deepEqual(store.getState().transcript.unsaved.map((message) => message.id), ["local:b"]);
-  controller.takePage([{ type: "custom_message", id: "asked", parentId: "u9", timestamp: 6_000, ...skill }], { from: 100, to: 110, isNews: true });
+  controller.pages.takePage([{ type: "custom_message", id: "asked", parentId: "u9", timestamp: 6_000, ...skill }], { from: 100, to: 110, isNews: true });
   assert.equal(store.getState().transcript.unsaved.length, 0);
 });
 
@@ -620,11 +634,11 @@ for (const [which, prompts, chips, itemId, left] of [
 ])
   test(`Remove on ${which} of equal messages in omp's queue takes that one out of the chat`, async () => {
     const { store, controller } = fixture();
-    Object.assign(controller, {
-      queueNamespace: getOfflineQueueNamespace(), noteLocalActivity: () => {}, getSavedPrompts: () => prompts, execRpc: async () => ({ data: { removed: true, text: "Go on" } }),
-    });
+    controller.events.noteLocalActivity = () => {};
+    controller.sends.getSavedPrompts = () => prompts;
+    controller.execRpc = async () => ({ data: { removed: true, text: "Go on" } });
     for (const id of ["a", "b"]) store.getState().apply({ type: "sent", message: sent(id, "Go on"), waits: true });
-    controller.handleFrame({ type: "event", at: 2_000, event: { type: "queue_update", steering: [], followUp: chips.map(() => "Go on"), followUpIds: chips } }, 1, path);
+    controller.frames.handleFrame({ type: "event", at: 2_000, event: { type: "queue_update", steering: [], followUp: chips.map(() => "Go on"), followUpIds: chips } }, 1, path);
     await controller.removeQueuedMessage("followUp", "Go on", itemId);
     assert.deepEqual(store.getState().transcript.waiting.map((message) => message.id), [left]);
   });
@@ -634,14 +648,13 @@ test("Remove on a command omp has written out takes that one out of the chat, no
   // An event says when omp told of its queue. An answer can hold what got there after the question.
   for (const [isAnswer, had, left] of [[false, { a: 1_000, b: 3_000 }, ["local:b"]], [true, { a: 1_000 }, []]]) {
     const { store, controller } = fixture();
-    Object.assign(controller, {
-      queueNamespace: getOfflineQueueNamespace(), noteLocalActivity: () => {}, peekSessionState: async () => ({ queuedMessages }), peekFlight: { askedAt: 500 },
-      getSavedPrompts: () => Object.entries(had).map(([id, createdAt]) => ({ commandId: id, text: `/review ${id}`, state: "received", receipt: { createdAt, updatedAt: createdAt } })),
-      execRpc: async () => ({ data: { removed: true, text: queuedMessages.followUp[0] } }),
-    });
+    controller.events.noteLocalActivity = () => {};
+    Object.assign(controller.owner, { peekSessionState: async () => ({ queuedMessages }), peekFlight: { askedAt: 500 } });
+    controller.sends.getSavedPrompts = () => Object.entries(had).map(([id, createdAt]) => ({ commandId: id, text: `/review ${id}`, state: "received", receipt: { createdAt, updatedAt: createdAt } }));
+    controller.execRpc = async () => ({ data: { removed: true, text: queuedMessages.followUp[0] } });
     for (const id of Object.keys(had)) store.getState().apply({ type: "sent", message: sent(id, `/review ${id}`), waits: true });
-    if (isAnswer) await controller.seedQueuedMessages(1, path);
-    else controller.handleFrame({ type: "event", at: 2_000, event: { type: "queue_update", ...queuedMessages } }, 1, path);
+    if (isAnswer) await controller.owner.seedQueuedMessages(1, path);
+    else controller.frames.handleFrame({ type: "event", at: 2_000, event: { type: "queue_update", ...queuedMessages } }, 1, path);
     assert.deepEqual(store.getState().queuedMessages.followUp, queuedMessages.followUp);
     await controller.removeQueuedMessage("followUp", queuedMessages.followUp[0], "item");
     assert.deepEqual(store.getState().transcript.waiting.map((message) => message.id), left);
@@ -652,14 +665,16 @@ for (const [what, owner, isGone] of [["ends", { kind: "none" }, true], ["is foll
   test(`omp's queue is ${isGone ? "gone" : "still there"} when its process ${what}`, () => {
     const { store, controller } = fixture(), queued = { steering: ["Wait"], followUp: [], liveSteered: 0 };
     let asked = 0;
-    Object.assign(controller, { askForOutcomes: () => { asked += 1; }, commitStreamingMessage: () => {}, sessionStateEvidence: (source) => source });
+    controller.sends.askForOutcomes = () => { asked += 1; };
+    controller.live.commitStreamingMessage = () => {};
+    controller.state.sessionStateEvidence = (source) => source;
     const state = (revision, owner) => ({ sessionState: {
       daemonInstanceId: "one", revision, bindingEpoch: 1, observedAt: revision, owner, turn: "running", confidence: "confirmed", connection: "connected",
       activity: null, capabilities: { read: true, send: true, queue: true },
     } });
-    assert.ok(controller.reconcileSessionState(path, state(1, { kind: "child", pid: 5 })));
+    assert.ok(controller.state.reconcileSessionState(path, state(1, { kind: "child", pid: 5 })));
     store.getState().setQueuedMessages(queued);
-    assert.ok(controller.reconcileSessionState(path, state(2, owner)));
+    assert.ok(controller.state.reconcileSessionState(path, state(2, owner)));
     assert.deepEqual(store.getState().queuedMessages.steering, isGone ? [] : ["Wait"]);
     assert.equal(asked, isGone ? 1 : 0, "the daemon knows what became of the messages in it");
   });
@@ -670,11 +685,10 @@ for (const [state, asks] of [["forwarded", 1], ["completed", 0]])
     t.after(() => { delete globalThis.document; });
     const { controller } = fixture();
     let asked = 0;
-    Object.assign(controller, {
-      catchUp: async () => {}, seedQueuedMessages: async () => { asked += 1; },
-      getSavedPrompts: () => [{ commandId: "a", sessionPath: path, text: "Wait", state }],
-    });
-    controller.handleFrame({ type: "resync", reason: "overflow" }, 1, path);
+    controller.recovery.catchUp = async () => {};
+    controller.owner.seedQueuedMessages = async () => { asked += 1; };
+    controller.sends.getSavedPrompts = () => [{ commandId: "a", sessionPath: path, text: "Wait", state }];
+    controller.frames.handleFrame({ type: "resync", reason: "overflow" }, 1, path);
     assert.equal(asked, asks);
   });
 
@@ -682,7 +696,7 @@ test("what a dead process had begun to say does not stand under the message sent
   const { store, controller } = fixture({ cap: 60 });
   store.getState().apply({ type: "reply", reply: { id: "live", role: "assistant", text: "Half a", parts: [{ kind: "text", text: "Half a" }], startKey: "start:3000", startedAt: 3_000 }, begins: true });
   assert.ok(store.getState().transcript.live);
-  controller.takePage([written("Again")], { from: 100, to: 110, isNews: true });
+  controller.pages.takePage([written("Again")], { from: 100, to: 110, isNews: true });
   assert.equal(store.getState().transcript.live, null);
 });
 
@@ -693,11 +707,12 @@ for (const [who, view, rowsHeld] of [
   test(`a chat shorter than the screen went on far while the phone was away: a reader ${who}`, async () => {
     // No scroll event ever said that he is at the end.
     const f = fixture({ cap: 60, atBottom: false });
-    Object.assign(f.controller, { viewportMetrics: () => view, catchUpWithResult: async () => { f.controller.takePage(f.span(10, 11).entries, { from: 100, to: 120, after: "u9" }); return false; } });
+    f.controller.pages.viewportMetrics = () => view;
+    Object.assign(f.controller.recovery, { catchUpWithResult: async () => { f.controller.pages.takePage(f.span(10, 11).entries, { from: 100, to: 120, after: "u9" }); return false; } });
     f.last = 49;
     const newest = f.span(48, 49);
-    f.controller.takeTail(newest);
-    await f.controller.closeGap(newest);
+    f.controller.pages.takeTail(newest);
+    await f.controller.recovery.closeGap(newest);
     assert.deepEqual(ids(f.store), rowsHeld);
   });
 
@@ -705,26 +720,26 @@ for (const [what, from, known] of [["lines nobody has read", 48, false], ["nothi
   test(`plan mode is ${known ? "still known" : "asked for again"} after a jump over ${what}`, () => {
     const { store, controller, span } = fixture({ cap: 60 });
     let asked = 0;
-    delete controller.adoptPlanEntries;
-    Object.assign(controller, { planEntryAt: 5, planFromReply: false, seedQueuedMessages: async () => { asked += 1; } });
+    delete controller.owner.adoptPlanEntries;
+    Object.assign(controller.owner, { planEntryAt: 5, planFromReply: false, seedQueuedMessages: async () => { asked += 1; } });
     store.getState().setPlanMode({ enabled: true });
-    controller.takeTail(span(from, from + 1), true);
+    controller.pages.takeTail(span(from, from + 1), true);
     assert.deepEqual(store.getState().planMode, known ? { enabled: true } : null);
     assert.equal(asked, known ? 0 : 1);
   });
 
 test("a chat opened on its saved copy has the lines between its messages", (t) => {
   t.after(clearTimelineMarkers);
-  const { controller } = fixture(), marker = { key: "marker:model:e1", label: "Switched to Opus", at: 5, icon: "model" };
-  delete controller.persistCurrentTail;
-  controller.addMarkers([marker]);
-  controller.persistCurrentTail(path);
+  const { controller, store } = fixture(), marker = { key: "marker:model:e1", label: "Switched to Opus", at: 5, icon: "model" };
+  delete controller.pages.persistCurrentTail;
+  addMarkers(store, [marker]);
+  controller.pages.persistCurrentTail(path);
   clearTimelineMarkers();
   const copy = peekHotTail(path);
   assert.deepEqual(copy.messages.map((message) => message.id), rows(8, 9));
   const again = fixture();
   again.store.getState().beginSession(path);
-  again.controller.paintCachedTail({ startedAt: 0, painted: false }, copy);
+  again.controller.opening.paintCachedTail({ startedAt: 0, painted: false }, copy);
   assert.deepEqual(timelineMarkers(0), [marker]);
 });
 
@@ -734,11 +749,11 @@ test("a chat read again from its end keeps the notes that stand between the rows
   const note = (id, parentId) => ({ type: "title_change", id, parentId, title: id, timestamp: 1 });
   const follow = (id, parentId) => ({ ...entry(9), id, parentId });
   const lines = [entry(2), note("kept", "u2"), follow("u3", "kept"), entry(4), note("left", "u4"), follow("u5", "left")];
-  f.controller.takeTail({ entries: lines, nextBefore: 20, endOffset: 80 }, true);
+  f.controller.pages.takeTail({ entries: lines, nextBefore: 20, endOffset: 80 }, true);
   assert.deepEqual(timelineMarkers(0).map(({ entryId }) => entryId), ["kept", "left"]);
   // The conversation went on from an earlier turn, and the page of its end starts below the first note.
   f.answer = () => ({ entries: [...lines.slice(3), follow("u6", "u4")], nextBefore: 50, endOffset: 90 });
-  f.controller.seedQueuedMessages = async () => {};
+  f.controller.owner.seedQueuedMessages = async () => {};
   assert.equal(await f.controller.reloadBranch(), true);
   assert.deepEqual(timelineMarkers(0).map(({ entryId }) => entryId), ["kept"]);
 });
@@ -747,8 +762,8 @@ test("a message that waited long for its turn stays when the newest page comes w
   const { store, controller } = fixture({ cap: 60 });
   store.getState().apply({ type: "sent", message: sent("a", "Wait"), waits: true });
   const now = 1_700_000_000_000;
-  controller.hearMessage({ role: "user", timestamp: now, content: [{ type: "text", text: "Wait" }] }, false);
+  controller.sends.hearMessage({ role: "user", timestamp: now, content: [{ type: "text", text: "Wait" }] }, false);
   const page = { entries: [{ ...entry(48), timestamp: now - 9_000 }, { ...entry(49), timestamp: now - 5_000 }], nextBefore: 480, endOffset: 500 };
-  controller.takeTail(page, true);
+  controller.pages.takeTail(page, true);
   assert.deepEqual(store.getState().messages.map((message) => message.id), ["u48", "u49", "local:a"]);
 });

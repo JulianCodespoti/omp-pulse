@@ -69,7 +69,7 @@ const LazyAnswerSheet = lazy(async () => {
 const RECENT_LIMIT = 12;
 const NO_SESSIONS: OmpSessionSummary[] = [];
 const NO_AWAITING: ReadonlySet<string> = new Set();
-// Matches normalizeSessionListingScope({}) in omp-session-controller.ts; empty
+// Matches normalizeSessionListingScope({}) in session-listing.ts; empty
 // string is the IndexedDB cache hydration scope (omp-store.ts setSessions).
 const DEFAULT_UNSCOPED_SCOPE = '["",[],true,null]';
 const NOOP_SUBSCRIBE = () => () => {};

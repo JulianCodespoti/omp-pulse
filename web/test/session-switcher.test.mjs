@@ -12,11 +12,12 @@ const code = await bundleDomFixture(`
  import {SessionSwitcher} from ${JSON.stringify(resolve(root, 'web/src/app/nav/SessionSwitcher.tsx'))};
  import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
  import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
+ import {ListingSocket} from ${JSON.stringify(resolve(root, 'web/src/runtime/listing-socket.ts'))};
  import {usePanels} from ${JSON.stringify(resolve(root, 'web/src/app/nav/panels.ts'))};
  import {togglePin} from ${JSON.stringify(resolve(root, 'web/src/app/session-format.ts'))};
  const calls={switch:[],switcherProject:null,projects:false};
  function Probe(){const p=usePanels();calls.switcherProject=p.switcherProject;calls.projects=p.projects;return null;}
- OmpSessionController.prototype.connectSessionsSocket=function(){};
+ ListingSocket.prototype.connectSessionsSocket=function(){};
  window.fixture={act,calls,togglePin,mount:(sessions,currentPath,options)=>{
   const store=createOmpStore();
   store.getState().setSessionPage(options.main??sessions,'main-next','main-filter-alpha');
@@ -25,7 +26,7 @@ const code = await bundleDomFixture(`
   const makeController=()=>{
    const controller=new OmpSessionController(store,'synthetic-token-'+controllers.length);
    controllers.push(controller);
-   controller.fetchAuthed=(url,init)=>{
+   controller.http.fetchAuthed=(url,init)=>{
     if(!url.startsWith('/api/sessions?'))throw Error('Unexpected request '+url);
     const params=new URL(url,'http://synthetic.invalid').searchParams;
     const request={url,init,controller,params};requests.push(request);
@@ -258,7 +259,7 @@ test('credential/controller replacement fences the previous controller and its r
  await f.reply(0, { sessions: [session(1, { sessionState: authority })] });
  assert.deepEqual(f.paths(), ['/synthetic/s2.jsonl']); assert.equal(listingSnapshot(f.store), before);
  assert.equal(f.store.getState().sessionAuthorities['/synthetic/s1.jsonl'], undefined);
- assert.equal(f.controllers[0].switcherPageCache.size, 0);
+ assert.equal(f.controllers[0].listing.switcherPageCache.size, 0);
 });
 for (const failure of ['network', 'invalid', 'server']) test(`${failure} failure reports Retry instead of a false empty result`, async t => {
  const f = await fixture(t, [], null, { manual: true }), before = listingSnapshot(f.store);
@@ -286,8 +287,8 @@ test('reopening reuses the drawer ETag without touching the main list scope', as
  await f.act(async () => f.setActive(false)); await f.act(async () => f.setActive(true));
  assert.equal(f.requests[2].init.headers.get('If-None-Match'), '"recent"');
  await f.reply(2, null, { status: 304 }); assert.deepEqual(f.paths(), ['/synthetic/s0.jsonl']);
- assert.equal(f.controllers[0].sessionsPageCache.size, 1);
- assert.equal(Array.from(f.controllers[0].sessionsPageCache.values())[0].etag, '"main"');
+ assert.equal(f.controllers[0].listing.sessionsPageCache.size, 1);
+ assert.equal(Array.from(f.controllers[0].listing.sessionsPageCache.values())[0].etag, '"main"');
  assert.equal(listingSnapshot(f.store), before);
 });
 test('offline drawer falls back to cached unscoped store sessions when its own listing fails', async t => {
@@ -302,7 +303,7 @@ test('an active drawer follows a socket refresh without copying the main scope o
  const sessions = [session(1)];
  const f = await fixture(t, sessions, null, {active:false});
  const controller = f.controllers[0];
- controller.isSessionsSocketOpen = () => true;
+ controller.feed.isSessionsSocketOpen = () => true;
  let dialogReads = 0;
  f.w.localStorage.setItem('omp-remote-token', 'fixture');
  f.w.fetch = async url => {
@@ -338,7 +339,7 @@ test('an active drawer follows a socket refresh without copying the main scope o
  assert.equal(dialogReads, 2, 'quiet socket skips five polls');
  await poll();
  assert.equal(dialogReads, 3, 'fallback covers dialogs outside the listing');
- controller.isSessionsSocketOpen = () => false;
+ controller.feed.isSessionsSocketOpen = () => false;
  await poll();
  assert.equal(dialogReads, 4, 'stale link reconciles on every tick');
 });

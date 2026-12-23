@@ -9,11 +9,11 @@ import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runti
 window.fixture = () => {
  const store = createOmpStore(), controller = new OmpSessionController(store, 'synthetic-token');
  let payload = null, status = 200, calls = [];
- controller.fetchAuthed = async (url, init) => {
+ controller.http.fetchAuthed = async (url, init) => {
   calls.push({url,init});
   return {status, ok:status===200, headers:new Headers({ETag:'"fixture"'}), json:async()=>payload};
  };
- controller.hydrateSessionListFromCache = async () => {};
+ controller.listing.hydrateSessionListFromCache = async () => {};
  return {store,controller,calls,selectSessionAuthority,selectSessionTurn,
   payload(value, nextStatus=200) { payload=JSON.parse(JSON.stringify(value));status=nextStatus; }};
 };
@@ -48,7 +48,7 @@ test('actual controller bounds retained record copying for 50-row pages and a la
  const f=fixture(t),count=recordCopyCounter(f.store);t.after(count.close);
  for(let offset=0;offset<300;offset+=50){
   f.payload({sessions:Array.from({length:50},(_,i)=>row('/'+(offset+i))),nextCursor:offset<250?'c'+offset:null});
-  if(offset===0)await f.controller.loadSessions({query:'synthetic'});else await f.controller.loadMoreSessions();
+  if(offset===0)await f.controller.loadSessions({query:'synthetic'});else await f.controller.listing.loadMoreSessions();
  }
  assert.equal(f.store.getState().sessions.length,300);
  assert.ok(count.read()<20_000,`archive copied ${count.read()} record keys; baseline copies 89,700`);
@@ -131,15 +131,15 @@ test('batch keeps daemon retirement, ingress fences and active state resets sequ
 for(const storePath of ['/active','/store-active'])test(`controller batching preserves active transitions and stream commits (${storePath})`,t=>{
  function run(batch){
   const f=fixture(t),s=f.store,c=f.controller;
-  s.getState().beginSession(storePath);c.activeSession='/active';
+  s.getState().beginSession(storePath);c.chat.path='/active';
   s.getState().setSessionPage([{path:'/active'},{path:'/store-active'},{path:'/untouched'}],null,'scope');
-  c.reconcileSessionState('/active',row('/active',1,'running'),1);
-  if(storePath!=='/active')c.reconcileSessionState(storePath,row(storePath,1,'running'),1);
-  c.setStreamingMessage({role:'assistant',id:'live-reply',content:[{type:'text',text:'Hello'}]});
-  c.pendingDeltas=[{keep:null,text:' world'}];
+  c.state.reconcileSessionState('/active',row('/active',1,'running'),1);
+  if(storePath!=='/active')c.state.reconcileSessionState(storePath,row(storePath,1,'running'),1);
+  c.live.setStreamingMessage({role:'assistant',id:'live-reply',content:[{type:'text',text:'Hello'}]});
+  c.live.pendingDeltas=[{keep:null,text:' world'}];
   const commits=[],transitions=[];
-  const original=c.commitStreamingMessage.bind(c);
-  c.commitStreamingMessage=(...args)=>{commits.push(serial({authorities:s.getState().sessionAuthorities,rows:s.getState().sessions}));original(...args);};
+  const original=c.live.commitStreamingMessage.bind(c.live);
+  c.live.commitStreamingMessage=(...args)=>{commits.push(serial({authorities:s.getState().sessionAuthorities,rows:s.getState().sessions}));original(...args);};
   let last;
   const unsubscribe=s.subscribe(state=>{
    const next=JSON.stringify([state.sessionAuthorities[storePath],state.activity,state.agentWorking]);
@@ -150,7 +150,7 @@ for(const storePath of ['/active','/store-active'])test(`controller batching pre
    row('/p6',1,'running','two'),row('/p7',1,'idle','two'),row('/active',1,'idle','two'),
    row('/store-active',1,'running','two'),row('/p8',99,'running','one'),row('/active',99,'running','one'),
    row('/active',2,'running','two'),row('/active',3,'idle','two')];
-  if(batch)c.ingestSessionSummaries(rows,2);else for(const r of rows)c.reconcileSessionState(r.path,r,2);
+  if(batch)c.listing.ingestSessionSummaries(rows,2);else for(const r of rows)c.state.reconcileSessionState(r.path,r,2);
   unsubscribe();
   const state=s.getState();
   assert.equal(state.messages.at(-1).text,'Hello world','active idle drains queued text before committing');
@@ -166,8 +166,8 @@ test('controller batching tells store subscribers of each daemon and owner chang
  function run(batch){
   const f=fixture(t),s=f.store,c=f.controller;
   const controlled=(path,rev,daemon='one',owner='bridge')=>({path,sessionState:authority(rev,'running',daemon,{owner:{kind:owner,bindingId:daemon+rev}})});
-  s.getState().beginSession('/active');c.activeSession='/active';s.getState().setConnection('open');
-  c.reconcileSessionState('/active',controlled('/active',1),1);
+  s.getState().beginSession('/active');c.chat.path='/active';s.getState().setConnection('open');
+  c.state.reconcileSessionState('/active',controlled('/active',1),1);
   const trace=[];
   const unsubscribe=s.subscribe((state,before)=>{
    const now=state.sessionAuthorities['/active'];
@@ -176,7 +176,7 @@ test('controller batching tells store subscribers of each daemon and owner chang
   const rows=[row('/p1'),row('/p2'),row('/p3'),row('/p4',1,'idle','two'),row('/p5',1,'idle','two'),
    controlled('/active',1,'two'),row('/p6',1,'idle','two'),controlled('/active',2,'two','bridge'),
    row('/p7',99,'idle','one'),controlled('/active',99,'one'),row('/p8',1,'idle','two')];
-  if(batch)c.ingestSessionSummaries(rows,2);else for(const r of rows)c.reconcileSessionState(r.path,r,2);
+  if(batch)c.listing.ingestSessionSummaries(rows,2);else for(const r of rows)c.state.reconcileSessionState(r.path,r,2);
   unsubscribe();
   assert.deepEqual(trace.map(([daemon])=>daemon),[null,'two','two'],'the first daemon gone, then each owner of the second');
   return serial(trace);
@@ -192,8 +192,8 @@ test('controller keeps evidence and authority clock conversion interleaved in ea
   const rows=Array.from({length:6},(_,i)=>({path:'/'+i,sessionState:authority(1,'running','one',{activity}),
    ...(i===2?{at:500}:{}),...(i===3?{now:{state:'writing',since:200,turnStartedAt:50,tools:0}}:{})}));
   rows.push({path:'/legacy',now:{state:'thinking',since:100,turnStartedAt:50,tools:0}});
-  if(batch)c.ingestSessionSummaries(rows,1);else for(const row of rows)c.reconcileSessionState(row.path,row,1);
-  return serial({turns:f.store.getState().legacySessionTurns,clockShift:c.clockShift,now});
+  if(batch)c.listing.ingestSessionSummaries(rows,1);else for(const row of rows)c.state.reconcileSessionState(row.path,row,1);
+  return serial({turns:f.store.getState().legacySessionTurns,clockShift:c.state.clockShift,now});
  }
  assert.deepEqual(run(true),run(false));
 });

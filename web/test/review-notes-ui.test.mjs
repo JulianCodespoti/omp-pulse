@@ -23,13 +23,15 @@ import {getAttachmentDraft} from ${JSON.stringify(resolve(root, 'web/src/runtime
 import {DaemonApi} from ${JSON.stringify(resolve(root, 'web/src/runtime/rpc-client.ts'))};
 DaemonApi.prototype.getPromptConfig = async () => ({magicKeywords: []});
 const store = createOmpStore();
-const controller = Object.create(OmpSessionController.prototype);
+const controller = new OmpSessionController(store, '', 'http://synthetic.invalid');
+controller.upkeep.stopOfflineTicker();
 const host = {controller, jumpTo: () => {}, onBranched: () => {}};
 const panel = {}, sends = [], anchors = [];
 let path = '/a';
 window.photos = new Map();
 setOfflineQueueNamespace('review-ui');
-Object.assign(controller, {store, activeSession: path, queueNamespace: getOfflineQueueNamespace(), baseUrl: 'http://synthetic.invalid', disposed: false});
+controller.chat.path = path;
+controller.sends.namespace = getOfflineQueueNamespace();
 function Host({children}) { useProvideWorkspaceHost(host); return children; }
 function Probe() { panel.workspace = usePanels().workspace; return null; }
 function Draft({sessionPath}) {
@@ -46,7 +48,7 @@ window.fixture = {act, sends, anchors, panel, getDraftNamespace,
    const render = (next = options) => {
      path = next.sessionPath ?? '/a';
      if (next.namespace) setOfflineQueueNamespace(next.namespace);
-     Object.assign(controller, {activeSession:path, queueNamespace:getOfflineQueueNamespace()});
+     controller.chat.path = path; controller.sends.namespace = getOfflineQueueNamespace();
      store.setState({sessionPath:path});
      openWorkspace('changes');
      const content = h(Fragment, null, h(Probe), h(ChangesTab, {sessionPath:path, active:next.active ?? true}), next.composer ? h(Draft, {sessionPath:path}) : null);

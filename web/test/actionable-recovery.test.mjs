@@ -20,7 +20,7 @@ import {usePanels,closeSettings} from ${source('app/nav/panels.ts')};
 import {useDraft,readDraft,flushAllDraftWrites} from ${source('app/composer/use-draft.ts')};
 import {createOmpStore} from ${source('runtime/omp-store.ts')};
 import * as queue from ${source('runtime/offline-queue.ts')};
-import {OmpSessionController} from ${source('runtime/omp-session-controller.ts')};
+import {ServerVersion} from ${source('runtime/server-version.ts')};
 const path='/synthetic/recovery',namespace=queue.offlineQueueNamespaceForCredential('synthetic-recovery');
 queue.setOfflineQueueNamespace(namespace);
 const store=createOmpStore();store.setState({sessionPath:path});
@@ -38,7 +38,7 @@ function App({surface,contextual}) {
   h(TranscriptActionsContext.Provider,{value:contextual?{switchModel:choose}:null},child),h(Notices));
 }
 window.fixture={act,calls,queue,namespace,daemonErrorCause,humanizeDaemonError,errorRecoveryAction,showErrorToast,closeSettings,
- protocolMismatch:()=>OmpSessionController.prototype.checkHeartbeatVersion.call({updateBannerShown:false},'synthetic',undefined,undefined),
+ protocolMismatch:()=>new ServerVersion({request(){throw Error('No request in this fixture')}}).checkHeartbeatVersion('synthetic',undefined,undefined),
  async seed(error,state='failed') {
   await queue.enqueue({commandId:'retained-failure',sessionPath:path,text:'Exact failed prompt\\n  with whitespace',images:[{data:'cGhvdG8=',mimeType:'image/png'}],namespace});
   await queue.update('retained-failure',{state,error},namespace);entry=await queue.getQueued('retained-failure',namespace);

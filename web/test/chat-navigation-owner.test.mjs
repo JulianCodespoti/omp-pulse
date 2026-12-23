@@ -53,8 +53,8 @@ const render=()=>r.render(h('div',null,h(ChatScreen,{controller,onBack(){},takeS
 window.fixture={act,store,forks,points,branches,navigations,discoveries,commands,bash,compacts,state,laptopOpens,mount(subcommand){
  if(subcommand)startedCommand={command:classifyCommand({name:'session',source:'builtin',subcommands:[{name:subcommand}]}),subcommand};
  r=createRoot(document.getElementById('root'));render();return r},
-ingest(entries){sink??=new OmpSessionController(store,'synthetic-token','http://synthetic.invalid');sink.stopOfflineTicker();sink.activeSession=store.getState().sessionPath;sink.handleFrame(tellChat(store).grown(entries),sink.generation,sink.activeSession)},
-native(event){sink??=new OmpSessionController(store,'synthetic-token','http://synthetic.invalid');sink.stopOfflineTicker();sink.activeSession=store.getState().sessionPath;sink.handleFrame({type:'event',event},sink.generation,store.getState().sessionPath)},
+ingest(entries){sink??=new OmpSessionController(store,'synthetic-token','http://synthetic.invalid');sink.upkeep.stopOfflineTicker();sink.chat.path=store.getState().sessionPath;sink.frames.handleFrame(tellChat(store).grown(entries),sink.chat.generation,sink.chat.path)},
+native(event){sink??=new OmpSessionController(store,'synthetic-token','http://synthetic.invalid');sink.upkeep.stopOfflineTicker();sink.chat.path=store.getState().sessionPath;sink.frames.handleFrame({type:'event',event},sink.chat.generation,store.getState().sessionPath)},
 dispose(){sink?.dispose()},
 visit(path){store.setState({sessionPath:path});render()}};
 `, [{ name: 'test-import-meta', options(options) { return { ...options, transform: { ...options.transform, define: { ...options.transform?.define, 'import.meta': '{}' } } } } }]);
