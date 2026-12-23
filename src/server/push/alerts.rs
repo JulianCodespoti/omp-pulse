@@ -41,7 +41,7 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long an alert that a daemon did not get to is still told by the next one.
 /// A computer that loses power on a Friday must not ring on Monday. For the
 /// turns that an omp in a terminal finished meanwhile, `UNHEARD_END_MS` in
-/// extensions/omp-pulse-control.ts is the same limit.
+/// extensions/pulse-control-stream.ts is the same limit.
 const STILL_NEWS: Duration = Duration::from_secs(600);
 
 /// The policy, the one timer that wakes it, and what carrying out its decisions

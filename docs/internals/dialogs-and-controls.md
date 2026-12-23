@@ -15,7 +15,7 @@ phone as an `ask` with the same request ID.
 
 **Desktop-owned sessions (the normal case).** A phone usually watches a session a
 desktop `omp` holds open. That omp's Pulse control extension
-(`extensions/omp-pulse-control.ts`) wraps the blocking methods of omp's shared UI
+(`extensions/pulse-control-dialogs.ts`) wraps the blocking methods of omp's shared UI
 context (`select`, `confirm`, `input`, `editor`, the `ask` dialog, the HTML form
 dialog and tool approval), shows the dialog in the terminal exactly as omp asked,
 and offers the same dialog over the desktop link. A tool approval is offered as a
