@@ -350,7 +350,7 @@ if [ "$CHANGED" -eq 1 ]; then
   mv -f -- "$CLIENTS/.deployed.new" "$DEPLOYED"
   prune
   ahead="$(git rev-list --count refs/remotes/origin/main..HEAD 2>/dev/null || echo 0)"
-  [ "$ahead" -eq 0 ] || say "$ahead commits are not on GitHub yet; open a pull request to test them on macOS and Windows"
+  [ "$ahead" -eq 0 ] || say "$ahead commits are not in GitHub's main yet; open a pull request to test them on macOS and Windows"
 else
   say "web client   $CLIENT_ID  unchanged"
   say "daemon       $DAEMON_ID  unchanged"

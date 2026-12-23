@@ -188,7 +188,11 @@ async fn note_change(
     next: middleware::Next,
 ) -> Response {
     #[cfg(unix)]
-    let _change = (!request.method().is_safe()).then(|| state.swap.change());
+    let _change = {
+        // Not for the request that asks for it.
+        let asks = request.uri().path().ends_with("/swap");
+        (!request.method().is_safe() && !asks).then(|| state.swap.change())
+    };
     #[cfg(not(unix))]
     let _ = state;
     next.run(request).await

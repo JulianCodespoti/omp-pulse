@@ -16,14 +16,14 @@ scripts/deploy/pulse-deploy.sh --phone       # the daemon on this phone, from it
 Improve this script rather than running ad-hoc build sequences. It finds the
 running service through `scripts/deploy/pulse-target.sh`, asks it what it runs,
 builds only the parts whose sources differ, and says at the end what went live
-and how long each took. A changed line costs, on a 10-core laptop, from command
-to live:
+and how long each took. A changed line costs, on a 10-core laptop with nothing
+else to do, from command to live (with other builds beside it, about twice that):
 
 | Changed | Seconds |
 |---|---|
 | nothing | 0.2 |
 | web client | 2.5 |
-| daemon | 5.5 to 7.5 |
+| daemon | 6 to 8 |
 | Android app | 0.2, and 75 in the background |
 
 The first build of the daemon on a machine compiles its dependencies as well and
