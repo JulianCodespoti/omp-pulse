@@ -283,8 +283,7 @@ session under Xvfb); missing prerequisites skip cleanly unless
 Checks that fail because the product is wrong, not the suite. Each entry goes
 when the bug is fixed; until then `scripts/ci.sh --full` reports them.
 
-- `verify-laptop-handoff.mjs` needs `herdr` on PATH; without it the suite stops
-  at the first herdr call.
+None at present.
 
 ## Adding a suite
 

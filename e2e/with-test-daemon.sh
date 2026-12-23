@@ -86,6 +86,10 @@ TOKEN="$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n')"
 mkdir -p "$TMP/data/omp/sessions" "$TMP/state" "$TMP/handoff-bin"
 export HERDR_CONFIG_PATH="$TMP/herdr.toml"
 export OMP_PULSE_STATE_DIR="$TMP/state"
+# A daemon without push subscriptions takes over the ones an old release left in
+# the home it sees. For a suite that needs the real home those are the owner's
+# phones, which would have been told of every fixture.
+echo '{}' >"$TMP/state/push.json"
 # Sandbox attachments in test conversations must never read a real /mnt/data.
 export OMP_PULSE_SANDBOX_IMAGE_ROOT="$TMP/sandbox-images"
 # Plugins live under the CONFIG directory, which this harness leaves real. Point
