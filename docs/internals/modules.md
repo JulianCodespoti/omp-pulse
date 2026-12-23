@@ -17,7 +17,7 @@ Last verified: 2026-12-23
 | `authority/owner.rs` | 331 | Session ownership sidecar. |
 | `authority/receipt_proof.rs` | 474 | Settle `uncertain` command receipts from the session transcript. |
 | `authority/session_state.rs` | 1673 | Canonical session owner, turn, approval and activity state with revisioned projections. |
-| `bin/omp-pulse/main.rs` | 1563 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
+| `bin/omp-pulse/main.rs` | 1560 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
 | `bin/omp-pulse/native_publish.rs` | 450 | Private, synchronous publication protocol for the Android archive importer. |
 | `bin/omp-pulse/plugin.rs` | 310 | `omp-pulse plugin <verb>`: manage plugin folders from the terminal. |
 | `bin/omp-pulse/setup.rs` | 596 | `omp-pulse setup`, `pair` and `service`: the commands that get Pulse running on this computer and a phone connected to it. |
@@ -42,7 +42,7 @@ Last verified: 2026-12-23
 | `omp/child/admission.rs` | 280 | Pool admission: reserving a slot under the cap, retiring the least recently used child for room, and trimming the pool back to the cap. |
 | `omp/child/agents.rs` | 412 | Bounded agent conversation discovery for one native child binding. |
 | `omp/child/busy.rs` | 478 | Versioned CPU-work signal for the phone wake lock: every OMP child (including boots and one-shot scopes), native maintenance and active ASR. |
-| `omp/child/call.rs` | 472 | Voice calls. |
+| `omp/child/call.rs` | 471 | Voice calls. |
 | `omp/child/catalogue.rs` | 967 | Read-only command and model catalogues cached per project. |
 | `omp/child/ephemeral.rs` | 146 | Caller-scope cleanup and reap-owned admission for unregistered RPC children. |
 | `omp/child/extension.rs` | 413 | The helper extension every phone-driven omp child loads with `-e`. |
@@ -59,7 +59,7 @@ Last verified: 2026-12-23
 | `omp/child/settle.rs` | 216 | Finding out what became of a call omp never answered. |
 | `omp/child/spawn.rs` | 1209 | Spawning and opening children: the boot handshake, registration, the command line and settings overlay, and the monitor task's start. |
 | `omp/child/teardown.rs` | 446 | Teardown helpers: killing and gracefully terminating children, submitting signals, and recording how a child exited. |
-| `omp/desktop.rs` | 1494 | Desktop link: every interactive omp on this machine dials the daemon and streams its OWN agent events here. |
+| `omp/desktop.rs` | 1493 | Desktop link: every interactive omp on this machine dials the daemon and streams its OWN agent events here. |
 | `omp/desktop/agents.rs` | 538 | A linked desktop omp's subagents, as a phone lists, reads and talks to them. |
 | `omp/desktop/dialogs.rs` | 422 | Dialogs a desktop omp's terminal is showing, as the phone sees and answers them. |
 | `omp/desktop/endpoint.rs` | 238 | The loopback listener desktop omps dial, and the file that tells them where it is. |
@@ -118,7 +118,7 @@ Last verified: 2026-12-23
 | `server/http/rpc.rs` | 1607 | Phone-callable omp RPCs: command/ownership gates, live settings and run controls, and file/managed-child branch and fork. |
 | `server/http/saved_image.rs` | 215 | `GET`/`POST /api/saved-image`: durable copies of remote images a conversation embeds. |
 | `server/http/search.rs` | 719 | `/api/search`: bounded, byte-addressable full-text search over session files. |
-| `server/http/socket.rs` | 825 | The WebSocket endpoints: the per-session `/ws` stream and the sessions-list socket. |
+| `server/http/socket.rs` | 863 | The WebSocket endpoints: the per-session `/ws` stream and the sessions-list socket. |
 | `server/http/status.rs` | 287 | Daemon status endpoints: version, health, model usage, status, the busy long-poll and diagnostics. |
 | `server/http/telemetry.rs` | 249 | `/api/telemetry`: the recording's switch, the rows a phone uploads, and the middleware that records every API request. |
 | `server/push.rs` | 1126 | Web-push notifications with a persisted device-scoped subscription store. |
@@ -139,13 +139,14 @@ Last verified: 2026-12-23
 | `service/task_scheduler.rs` | 346 | Task Scheduler (Windows): a task at this user's own logon. |
 | `sessions.rs` | 10 | omp's session files on disk: parsing and paging them, tailing them as they grow, the listing index built from them, and what can be derived from a file alone (branching, model usage). |
 | `sessions/branch.rs` | 1033 | Branching a conversation from its session file alone. |
-| `sessions/index.rs` | 814 | Incremental session index: one scan per refresh serves every listing query from a pre-serialized, content-addressed payload. |
+| `sessions/index.rs` | 828 | Incremental session index: one scan per refresh serves every listing query from a pre-serialized, content-addressed payload. |
 | `sessions/index/caches.rs` | 268 | Per-file memo caches for listing and reconnect projections (snippet, metadata, approval, activity, model, usage), keyed by file stamp. |
-| `sessions/index/discovery.rs` | 387 | Session discovery: watching the sessions root and its project directories, and turning file events into refresh nudges for the listing. |
+| `sessions/index/discovery.rs` | 417 | Session discovery: watching the sessions root and its project directories, and turning file events into refresh nudges for the listing. |
+| `sessions/index/feed.rs` | 346 | What one phone holds of the listing, and the frame that brings it up to date. |
 | `sessions/index/memo.rs` | 165 | Bound session memo retention independently of scan completeness or roots. |
 | `sessions/index/page.rs` | 1042 | Serving a listing query: catalogue order, cursors, filters, authority projection, page selection and the serialized payload with project summaries. |
-| `sessions/index/scan.rs` | 619 | The full scan behind a refresh: the directory walk, ONE `/proc` ownership sweep, the enrichment of every row and the total-order sort. |
-| `sessions/jsonl.rs` | 518 | Pure synchronous session-file scanning: header parsing, forward/backward history reads, session listing. |
+| `sessions/index/scan.rs` | 650 | The full scan behind a refresh: the directory walk, ONE `/proc` ownership sweep, the enrichment of every row and the total-order sort. |
+| `sessions/jsonl.rs` | 521 | Pure synchronous session-file scanning: header parsing, forward/backward history reads, session listing. |
 | `sessions/jsonl/ask_form.rs` | 1828 | Questions out of an `ask` call's `html` form, and the form data an answer to them submits. |
 | `sessions/jsonl/ask_form/svg.rs` | 209 | SVG pictures in an `ask` form, as the typed image blocks a question carries to the phone. |
 | `sessions/jsonl/continuation.rs` | 479 | Copies omp makes of a session it cannot keep writing. |
@@ -154,7 +155,7 @@ Last verified: 2026-12-23
 | `sessions/jsonl/refile.rs` | 669 | Per-project session directories and the startup refile that moves sessions stranded in the sessions root into their project's directory. |
 | `sessions/jsonl/resume.rs` | 186 | Whole-file folds that resume where they stopped. |
 | `sessions/jsonl/slim.rs` | 507 | What the phone is never sent: fields omp records or reports for itself. |
-| `sessions/jsonl/tail.rs` | 904 | Tail reads: the last snippet, metadata, model, turn outcome and pending `ask`, found by paging backward from the end of a session file. |
+| `sessions/jsonl/tail.rs` | 919 | Tail reads: the last snippet, metadata, model, turn outcome and pending `ask`, found by paging backward from the end of a session file. |
 | `sessions/jsonl/tree.rs` | 1486 | The `/api/tree` branch shape: user turns, decisions and completed-answer resume targets with turn stats, in omp `/tree` order, cached by file stamp. |
 | `sessions/jsonl/turns.rs` | 448 | The user-turn index (a backward window within a byte budget) and the subagent list (a forward scan) read from a session file. |
 | `sessions/jsonl/usage.rs` | 787 | Whole-session spend and context size, folded forward from a session file. |
@@ -171,7 +172,7 @@ Last verified: 2026-12-23
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1477 | Shared types for the omp-pulse daemon. |
 
-Totals: 162 module files, 94692 lines (test-only files excluded).
+Totals: 163 module files, 95164 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive
