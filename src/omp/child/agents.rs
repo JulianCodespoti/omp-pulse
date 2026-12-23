@@ -68,7 +68,7 @@ fn row_is_running(row: &Value) -> bool {
     )
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct RetainedAgents {
     epoch: u64,
     rows: VecDeque<Value>,

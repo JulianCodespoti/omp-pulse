@@ -9,6 +9,8 @@ pub(crate) mod jobs;
 pub(crate) mod mcp;
 pub(crate) mod plugins;
 mod runner;
+#[cfg(unix)]
+pub(crate) use runner::working;
 pub(crate) mod skills;
 pub(crate) mod usage;
 

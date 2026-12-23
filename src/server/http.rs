@@ -154,6 +154,9 @@ pub struct AppState {
     /// needs the real address to offer, and the app used to carry a HARDCODED
     /// tailnet URL that was wrong on every other machine.
     pub https_origin: Option<String>,
+    /// Where an update of the running daemon is asked for (src/swap.rs).
+    #[cfg(unix)]
+    pub swap: Arc<crate::swap::Desk>,
     /// Operator-approved, explicitly saved copies of remote conversation images.
     pub saved_images: Arc<crate::server::saved_images::SavedImages>,
 }
@@ -174,6 +177,19 @@ pub struct AppState {
 // disk and invisible on the phone, which produced exactly the symptoms the
 // fixes were meant to remove. The fingerprint rides the WS heartbeat so a
 // stale client can notice and offer a reload.
+
+/// An update of the daemon waits for requests that change something.
+async fn note_change(
+    axum::extract::State(state): axum::extract::State<Arc<AppState>>,
+    request: axum::extract::Request,
+    next: middleware::Next,
+) -> Response {
+    #[cfg(unix)]
+    let _change = (!request.method().is_safe()).then(|| state.swap.change());
+    #[cfg(not(unix))]
+    let _ = state;
+    next.run(request).await
+}
 
 /// Tell what is kept per session file that a chat goes on in another one, before
 /// any phone asks for it there.
@@ -658,7 +674,10 @@ async fn static_file(headers: HeaderMap, Path(rel): Path<String>) -> Response {
 /// The state is baked in at construction, so the returned router is
 /// `Router` with state applied (serve it directly with `axum::serve`).
 pub fn router(state: Arc<AppState>) -> Router {
-    let api = Router::new()
+    let api = Router::new();
+    #[cfg(unix)]
+    let api = api.route("/swap", get(swap_status).post(swap));
+    let api = api
         .route("/sessions", get(sessions))
         .route("/awaiting", get(awaiting))
         .route("/version", get(version))
@@ -816,6 +835,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), require_auth))
         // Outside authentication, so a refused device is recorded too.
         .route_layer(middleware::from_fn(observe_request))
+        .route_layer(middleware::from_fn_with_state(state.clone(), note_change))
         // Compress every /api/* response (measured: session listing 0.128x,
         // history page 0.0151x — docs/internals/performance.md F3). The layer sits on the api
         // router only, so the WS upgrade routes below never see it — a

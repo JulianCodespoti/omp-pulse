@@ -97,6 +97,41 @@ pub fn ask_answers_delivered(session: &str, call_id: &str) -> usize {
     }
 }
 
+/// What was answered of the questions that are still open, for the daemon that
+/// goes on with them.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Answers {
+    delivered: HashMap<String, (String, usize)>,
+    partial: HashMap<String, Vec<Value>>,
+}
+
+pub fn answers() -> Answers {
+    Answers {
+        delivered: ASK_ANSWERS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone(),
+        partial: ASK_PARTIAL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .unwrap_or_default(),
+    }
+}
+
+pub fn take_answers(from: Answers) {
+    ASK_ANSWERS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .extend(from.delivered);
+    ASK_PARTIAL
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_or_insert_default()
+        .extend(from.partial);
+}
+
 /// Record one delivered answer to `call_id` in `session`.
 pub fn record_ask_answer(session: &str, call_id: &str) {
     let mut ledger = ASK_ANSWERS.lock().unwrap_or_else(|p| p.into_inner());
@@ -112,7 +147,7 @@ pub fn record_ask_answer(session: &str, call_id: &str) {
 /// A phone-visible question and the original form's field map, retained until
 /// settlement. Both owners answer through this record; the HTML never becomes
 /// part of a live or replayed phone request.
-#[derive(Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct PendingDialog {
     payload: Value,
     form: Option<Form>,
@@ -122,7 +157,7 @@ pub(super) struct PendingDialog {
     pub(super) ask_call: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum DialogDelivery {
     Sending,
     Handoff,

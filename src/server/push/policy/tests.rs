@@ -683,3 +683,57 @@ fn an_owner_with_nothing_left_to_do_has_finished() {
     assert_eq!(bench.on(ended("four")), ["(Repeated)"]);
     assert_eq!(bench.pass(30), ["agent finished"]);
 }
+
+/// The next daemon goes on with the same agents. It must not ask again what is
+/// on the phone already, and still tell what this one was holding back.
+#[test]
+fn the_next_daemon_goes_on_where_this_one_was() {
+    let mut last = Policy::default();
+    let now = Instant::now();
+    let owner = SourceIdentity {
+        kind: SourceKind::Child,
+        source_id: 4,
+        binding_epoch: 1,
+        pid: Some(10),
+        process_start: Some(20),
+    };
+    let ask = |id: &str| Event::Asked {
+        id: id.to_string(),
+        alert: Alert {
+            kind: super::super::KIND_NEEDS_INPUT,
+            body: "Deploy?".to_string(),
+            req_id: Some(1),
+            quick_actions: None,
+        },
+    };
+    last.observe(now, "/a", &owner, Event::Started);
+    let told = last.observe(now, "/a", &owner, ask("q1"));
+    let [Effect::Alert { ticket, .. }] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    last.observe(now, "/b", &owner, Event::Started);
+    last.observe(now, "/b", &owner, Event::Replied(Some("Built.".into())));
+    last.observe(now, "/b", &owner, Event::Waiting { resumed: false });
+
+    let text = serde_json::to_string(&last).unwrap();
+    let mut next: Policy = serde_json::from_str(&text).unwrap();
+    let now = Instant::now();
+    next.resume(now);
+    assert_eq!(next.due(now), [], "nothing is told twice");
+    assert_eq!(next.observe(now, "/a", &owner, ask("q1")), []);
+    let answered = next.observe(now, "/a", &owner, Event::Closed { id: "q1".into() });
+    assert!(
+        answered.contains(&Effect::Withdraw(*ticket)),
+        "{answered:?}"
+    );
+    // Its two minutes go on from where they were.
+    let due = next.next_deadline().expect("the wait goes on");
+    assert!(due > now + BACKGROUND_WAIT - Duration::from_secs(5) && due <= now + BACKGROUND_WAIT);
+    assert!(next.would_miss_work("/b"));
+    let told = next.due(due);
+    assert!(
+        matches!(told.as_slice(), [Effect::Alert { session, alert, .. }]
+            if session == "/b" && alert.body.contains("Built.")),
+        "{told:?}"
+    );
+}

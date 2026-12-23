@@ -39,8 +39,11 @@ mod extension;
 mod follow;
 mod fresh;
 mod gate;
+#[cfg(unix)]
+mod handover;
 mod monitor;
 mod plan_transition;
+mod process;
 mod reap;
 mod registered;
 mod retarget;
@@ -53,6 +56,8 @@ use admission::*;
 pub use follow::Chat;
 use follow::Ready;
 use gate::*;
+#[cfg(unix)]
+pub use handover::{Agents, HandedOver, reap_strays};
 use monitor::*;
 pub(crate) use reap::mem_mb;
 use reap::*;
@@ -243,7 +248,7 @@ pub enum PhoneControl {
 
 /// Out-of-band tree cancellation uses native UI responses, which bypass OMP's
 /// serialized prompt queue. The latch covers Stop arriving before its frame.
-#[derive(Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 struct TreeCancellation {
     request_id: Option<String>,
     stop_requested: bool,
@@ -273,10 +278,12 @@ struct Child {
     changed_folder: AtomicBool,
     /// A child can serve model discovery only for the credential store it booted with.
     model_inputs_at_spawn: Option<u64>,
+    /// Which version of the helper extension it loaded (src/omp/child/extension.rs).
+    helper: String,
     /// Ephemeral lane only: preserves its existing monitor-owned wait.
     proc: Mutex<Option<TokioChild>>,
     /// Registered handle and charge also retained by the manager registry.
-    physical: Option<Arc<registered::Owner<TokioChild>>>,
+    physical: Option<Arc<registered::Owner<process::Process>>>,
     /// Serializes all stdin writes so frames never interleave mid-line.
     stdin: Arc<AsyncMutex<ChildStdin>>,
     alive: AtomicBool,
@@ -362,6 +369,10 @@ struct Child {
     extension_ready: AtomicBool,
     /// Partial rpc_chunk trains, keyed by chunkId.
     chunks: Mutex<HashMap<String, ChunkAcc>>,
+    /// Asks the monitor for the child's output (`monitor::fall_silent`), and
+    /// says whom to give it to.
+    hush: Notify,
+    silence: Mutex<Option<oneshot::Sender<monitor::Output>>>,
     /// The manager's busy-watcher wake (src/omp/child/busy.rs), poked after
     /// every write that can flip [`child_busy_locked`].
     busy_wake: Arc<Notify>,
@@ -469,7 +480,7 @@ pub struct ChildManager {
     /// One scalar for reservations and retained physical charges, including
     /// booting, routed, ephemeral and logically finished unreaped children.
     occupied: Arc<AtomicUsize>,
-    physical: Arc<registered::Registry<TokioChild>>,
+    physical: Arc<registered::Registry<process::Process>>,
     /// Serialize the full-pool decision and one victim stop submission.
     admission: Mutex<()>,
     /// Serializes idle-child retargeting (`switch_session` re-use): two
@@ -484,6 +495,8 @@ pub struct ChildManager {
     next_id: AtomicU64,
     next_source_id: AtomicU64,
     shutting_down: AtomicBool,
+    /// Every agent is on its way to the next daemon (src/omp/child/handover.rs).
+    handing_over: AtomicBool,
     /// "Does any client have this session open?" — wired from the WS hub by
     /// main.rs. Unset means unknown, and every child counts as watched, so
     /// only the idle TTL applies.
@@ -498,10 +511,11 @@ pub struct ChildManager {
     busy_rx: watch::Receiver<BusyState>,
     /// Fired by the single route registration path to unpark maintenance.
     child_added: Notify,
-    /// Per-daemon-run 256-bit internal token passed ONLY to Director children so
+    /// 256-bit internal token passed ONLY to Director children so
     /// the Director extension can call the daemon's loopback Control endpoints
-    /// without storing secrets on disk or sharing the owner/admin token.
-    director_token: String,
+    /// without storing secrets on disk or sharing the owner/admin token. Made
+    /// anew by each daemon that starts, and kept by one that takes over agents.
+    director_token: Mutex<String>,
     /// Bound loopback base URL (`http://127.0.0.1:<port>`) set once the HTTP
     /// listener binds in `main.rs` (or test harnesses).
     director_loopback: OnceLock<String>,
@@ -668,17 +682,18 @@ impl ChildManager {
             next_id: AtomicU64::new(0),
             next_source_id: AtomicU64::new(1),
             shutting_down: AtomicBool::new(false),
+            handing_over: AtomicBool::new(false),
             viewers: std::sync::OnceLock::new(),
             work_children: Arc::clone(&work_children),
             extra_work: Arc::clone(&extra_work),
             busy_wake: Arc::clone(&busy_wake),
             busy_rx,
             child_added: Notify::new(),
-            director_token: format!(
+            director_token: Mutex::new(format!(
                 "{:032x}{:032x}",
                 rand::random::<u128>(),
                 rand::random::<u128>()
-            ),
+            )),
             director_loopback: OnceLock::new(),
         });
         // Self-contained maintenance ticker (cap trim / idle reap / RSS
@@ -732,9 +747,10 @@ impl ChildManager {
     /// Constant-time check for the daemon's ephemeral internal Director token.
     pub fn matches_director_token(&self, token: &str) -> bool {
         use subtle::ConstantTimeEq;
-        !self.director_token.is_empty()
-            && self.director_token.len() == token.len()
-            && bool::from(self.director_token.as_bytes().ct_eq(token.as_bytes()))
+        let own = lock_poisoned(&self.director_token);
+        !own.is_empty()
+            && own.len() == token.len()
+            && bool::from(own.as_bytes().ct_eq(token.as_bytes()))
     }
 
     pub(super) fn director_base_url(&self) -> String {

@@ -48,7 +48,7 @@ const BACKGROUND_WAIT: Duration = Duration::from_secs(120);
 const STILL_RUNNING: &str = "Background work is still running.";
 
 /// One stop or one question, until it is settled.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Ticket(u64);
 
 /// Why a ticket ended without an alert.
@@ -93,7 +93,7 @@ pub enum Run {
 }
 
 /// What a notification says.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Alert {
     pub kind: &'static str,
     pub body: String,
@@ -168,6 +168,7 @@ pub enum Effect {
 }
 
 /// How a run's last reply ended, when not cleanly.
+#[derive(serde::Serialize, serde::Deserialize)]
 enum Cut {
     Failed,
     Aborted { command: Option<String> },
@@ -183,16 +184,19 @@ fn stopped(body: String) -> Alert {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 enum Gate {
     /// This moment.
-    At(Instant),
+    At(#[serde(with = "moment")] Instant),
     /// The answer to [`Effect::Look`], asked for at this moment.
-    Looking(Instant),
+    Looking(#[serde(with = "moment")] Instant),
 }
 
 /// The agent has stopped, and the phone is told unless something overtakes it.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Stop {
     ticket: Ticket,
+    #[serde(with = "moment")]
     since: Instant,
     alert: Alert,
     /// Background work may yet wake the agent. Otherwise the turn is over.
@@ -203,6 +207,7 @@ struct Stop {
 }
 
 /// A question that has not been answered.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Question {
     id: String,
     ticket: Ticket,
@@ -218,13 +223,15 @@ struct Question {
 }
 
 /// The question alert that is on the phone. A phone shows one per chat.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Shown {
     ticket: Ticket,
+    #[serde(with = "moment")]
     covers_until: Instant,
 }
 
 /// Everything remembered about one chat, dropped when its owner goes.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Chat {
     owner: SourceIdentity,
     gone: bool,
@@ -280,16 +287,94 @@ impl Step<'_> {
     }
 }
 
-#[derive(Default)]
+/// Serialised for the next daemon, which goes on with the same agents. What it
+/// was told once must not be told again, and what waits must still be told.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Policy {
     chats: HashMap<String, Chat>,
     /// Tickets given out so far.
     tickets: u64,
     /// The daemon is stopping.
+    #[serde(skip)]
     closing: bool,
 }
 
+/// A moment as milliseconds from now, which mean the same to another process.
+mod moment {
+    use super::*;
+    use serde::{Deserialize as _, Deserializer, Serialize as _, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(at: &Instant, to: S) -> Result<S::Ok, S::Error> {
+        let now = Instant::now();
+        let ahead = at.saturating_duration_since(now).as_millis() as i64;
+        let ago = now.saturating_duration_since(*at).as_millis() as i64;
+        (ahead - ago).serialize(to)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Instant, D::Error> {
+        let ms = i64::deserialize(from)?;
+        let now = Instant::now();
+        let distance = Duration::from_millis(ms.unsigned_abs());
+        Ok(if ms < 0 {
+            now.checked_sub(distance).unwrap_or(now)
+        } else {
+            now + distance
+        })
+    }
+}
+
+/// Derived, it would take only text that lives as long as the program.
+impl<'de> serde::Deserialize<'de> for Alert {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Carried {
+            kind: String,
+            body: String,
+            req_id: Option<u64>,
+            quick_actions: Option<Value>,
+        }
+        let from = Carried::deserialize(from)?;
+        let kind = [KIND_AGENT_END, super::KIND_NEEDS_INPUT]
+            .into_iter()
+            .find(|known| *known == from.kind)
+            .ok_or_else(|| serde::de::Error::custom("unknown kind of alert"))?;
+        Ok(Self {
+            kind,
+            body: from.body,
+            req_id: from.req_id,
+            quick_actions: from.quick_actions,
+        })
+    }
+}
+
 impl Policy {
+    /// Go on from what the last daemon knew. A desktop omp links up again by
+    /// itself and asks its open questions anew, under other ids.
+    pub fn resume(&mut self, now: Instant) {
+        for chat in self.chats.values_mut() {
+            if chat.owner.kind == SourceKind::Desktop {
+                chat.questions.clear();
+                chat.shown = None;
+            }
+            // Whoever was looking has gone. Look again.
+            let gates = chat.questions.iter_mut().filter_map(|q| q.gate.as_mut());
+            for gate in gates.chain(chat.stop.as_mut().map(|stop| &mut stop.gate)) {
+                if matches!(gate, Gate::Looking(_)) {
+                    *gate = Gate::At(now);
+                }
+            }
+        }
+        self.chats.retain(|_, chat| !chat.is_over());
+    }
+
+    /// Every ticket that is still open.
+    pub fn open_tickets(&self) -> impl Iterator<Item = Ticket> {
+        self.chats.values().flat_map(|chat| {
+            let questions = chat.questions.iter().map(|question| question.ticket);
+            questions.chain(chat.stop.as_ref().map(|stop| stop.ticket))
+        })
+    }
+
     /// The owner of `session` reported `event`.
     pub fn observe(
         &mut self,

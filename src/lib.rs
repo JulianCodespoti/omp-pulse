@@ -18,6 +18,8 @@ pub mod server;
 pub mod service;
 pub mod sessions;
 pub mod setup;
+#[cfg(unix)]
+pub mod swap;
 pub mod tailscale;
 pub mod telemetry;
 pub mod terminal;

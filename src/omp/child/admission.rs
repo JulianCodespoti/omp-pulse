@@ -40,6 +40,10 @@ impl ChildManager {
         let cap = self.config.max_children;
         let victim = {
             let _admission = lock_poisoned(&self.admission);
+            // The next daemon starts it. The phone asks again.
+            if self.handing_over.load(Ordering::SeqCst) {
+                return None;
+            }
             if try_reserve_slot(&self.occupied, cap) {
                 return Some(Reservation::new(Arc::clone(&self.occupied)));
             }

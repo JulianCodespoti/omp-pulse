@@ -21,7 +21,7 @@ pub(crate) use svg::SvgBlock;
 use svg::append_images;
 
 /// One question the form asks. `recommended` is the pre-checked radio.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FormQuestion {
     pub question: String,
     pub options: Vec<String>,
@@ -30,7 +30,7 @@ pub(crate) struct FormQuestion {
 }
 
 /// A form as the questions it asks, with what answering each one submits.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Form {
     pub questions: Vec<FormQuestion>,
     /// Title for metadata when there are no ordinary questions.
@@ -64,7 +64,7 @@ pub(crate) struct FormAnswer<'a> {
     pub custom: Option<&'a str>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Control {
     /// The group and value each option submits, parallel to the question's
     /// options. Empty for a text control.
@@ -84,7 +84,7 @@ impl Control {
 
 /// One submitted field of choices. omp keys a group by control type and name
 /// wherever its options sit in the form.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Group {
     /// Checkboxes, or a `<select multiple>`.
     checkbox: bool,
@@ -111,7 +111,7 @@ impl Group {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 struct TextField {
     name: String,
     /// The input `type`, or `textarea`.
@@ -583,7 +583,7 @@ struct Textarea {
     text: String,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct Card {
     name: String,
     question: FormQuestion,

@@ -1,15 +1,16 @@
 //! Spawning and opening children: the boot handshake, registration, the
 //! command line and settings overlay, and the monitor task's start.
 
+use super::monitor::Output;
+use super::process::Process;
 use super::*;
 use crate::{metrics, types::ChildEvent};
 
 use futures_util::FutureExt as _;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::future::{Future, poll_fn};
+use std::future::poll_fn;
 use std::path::Path;
-use std::pin::pin;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -67,14 +68,12 @@ fn take_child_pipes(
     Ok((stdin, stdout, stderr))
 }
 
-/// Tokio 1.53.1 wait is cancel-safe and caches completed status on Child.
-/// Each temporary wait future and mutex guard die before returning Pending.
+/// Each temporary wait and mutex guard die before returning Pending.
 pub(super) async fn wait_registered(
-    registry: &registered::Registry<TokioChild>,
-    owner: &Arc<registered::Owner<TokioChild>>,
+    registry: &registered::Registry<Process>,
+    owner: &Arc<registered::Owner<Process>>,
 ) {
-    let result =
-        poll_fn(|cx| owner.poll_reap(cx, |process, cx| pin!(process.wait()).poll(cx))).await;
+    let result = poll_fn(|cx| owner.poll_reap(cx, Process::poll_wait)).await;
     match result {
         Ok(_) => registry.remove_reaped(owner),
         Err(error) => warn!("registered child wait() failed; capacity retained: {error}"),
@@ -763,7 +762,10 @@ impl ChildManager {
             }
             let base_url = self.director_base_url();
             cmd.env("OMP_PULSE_DIRECTOR_URL", base_url);
-            cmd.env("OMP_PULSE_DIRECTOR_TOKEN", &self.director_token);
+            cmd.env(
+                "OMP_PULSE_DIRECTOR_TOKEN",
+                lock_poisoned(&self.director_token).as_str(),
+            );
             if !session.is_empty() {
                 cmd.env("OMP_PULSE_DIRECTOR_SESSION", &session);
             }
@@ -790,8 +792,8 @@ impl ChildManager {
             let pipes = take_child_pipes(&mut proc);
             (Some(proc), None, Some((charge, ended)), pipes)
         } else {
-            let owner = self.physical.insert(proc, charge);
-            let pipes = owner.setup(take_child_pipes);
+            let pipes = take_child_pipes(&mut proc);
+            let owner = self.physical.insert(Process::Started(proc), charge);
             (None, Some(owner), None, pipes)
         };
         let (stdin, stdout, stderr) = match pipes {
@@ -829,6 +831,7 @@ impl ChildManager {
             cwd: cwd.to_string(),
             changed_folder: AtomicBool::new(false),
             model_inputs_at_spawn,
+            helper: extension::version(),
             proc: Mutex::new(proc),
             physical,
             stdin: Arc::new(AsyncMutex::new(stdin)),
@@ -862,6 +865,8 @@ impl ChildManager {
             extension_replies: Mutex::new(HashMap::new()),
             extension_ready: AtomicBool::new(false),
             chunks: Mutex::new(HashMap::new()),
+            hush: Notify::new(),
+            silence: Mutex::new(None),
             busy_wake: Arc::clone(&self.busy_wake),
             doubt: Notify::new(),
             settled: Notify::new(),
@@ -875,7 +880,7 @@ impl ChildManager {
             work.push(Arc::downgrade(&child));
         }
         child.busy_may_have_changed();
-        self.spawn_monitor(Arc::clone(&child), stdout, stderr, ephemeral);
+        self.spawn_monitor(Arc::clone(&child), Output::new(stdout, stderr), ephemeral);
         info!(pid, session, cwd, "spawned child");
         Ok(child)
     }
@@ -883,13 +888,12 @@ impl ChildManager {
     fn spawn_monitor(
         &self,
         child: Arc<Child>,
-        stdout: ChildStdout,
-        stderr: ChildStderr,
+        output: Output,
         ephemeral: Option<(ephemeral::RetainedCharge, oneshot::Receiver<()>)>,
     ) {
-        let tx = self.tx.clone();
-        let children = Arc::clone(&self.children);
         if let Some((charge, ended)) = ephemeral {
+            let tx = self.tx.clone();
+            let children = Arc::clone(&self.children);
             tokio::spawn(async move {
                 let owner = ephemeral::Owner::new(charge, |reason: &str| {
                     let exit = if reason == "monitor panic" {
@@ -909,37 +913,37 @@ impl ChildManager {
                     tx.clone(),
                     children.clone(),
                     child.clone(),
-                    stdout,
-                    stderr,
+                    output,
                     Some(&owner),
                 );
+                let monitor = monitor.map(|_| ());
                 if let Err(payload) = ephemeral::supervise(&owner, ended, monitor).await {
                     error!("ephemeral child monitor task panicked: {payload:?}");
                 }
             });
             return;
         }
-        let physical = Arc::clone(&self.physical);
         tokio::spawn(settle::settler(
-            tx.clone(),
-            Arc::clone(&children),
+            self.tx.clone(),
+            Arc::clone(&self.children),
             Arc::clone(&child),
         ));
+        self.listen(child, output);
+    }
+
+    /// Read what a registered child says until it exits or is handed over.
+    pub(super) fn listen(&self, child: Arc<Child>, output: Output) {
+        let tx = self.tx.clone();
+        let children = Arc::clone(&self.children);
+        let physical = Arc::clone(&self.physical);
         tokio::spawn(async move {
             // Panic guard: a monitor panic must never leak a live child.
             let fut = std::panic::AssertUnwindSafe(
-                monitor_loop(
-                    tx.clone(),
-                    children.clone(),
-                    child.clone(),
-                    stdout,
-                    stderr,
-                    None,
-                )
-                .boxed(),
+                monitor_loop(tx.clone(), children.clone(), child.clone(), output, None).boxed(),
             );
             match fut.catch_unwind().await {
-                Ok(()) => {}
+                Ok(monitor::End::Exited) => {}
+                Ok(monitor::End::Silenced) => return,
                 Err(payload) => {
                     error!("child monitor task panicked: {payload:?}");
                     {

@@ -2,7 +2,7 @@
 
 use crate::authority::session_state::{Connection, SessionState, Turn};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
 // One complete, already-received update, never a token log. In particular an
@@ -15,7 +15,7 @@ const MAX_PROGRESS_BYTES: usize = 32 * 1024;
 #[derive(Default)]
 pub(super) struct Checkpoints(VecDeque<(String, Snapshot)>);
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Snapshot {
     event: Option<Arc<Value>>,
     tools: VecDeque<Arc<Value>>,
@@ -123,6 +123,21 @@ fn charge(value: &Value, left: &mut usize) -> Option<()> {
 }
 
 impl Checkpoints {
+    /// Of the sessions whose agents live on under the next daemon.
+    pub(super) fn carry(&self, sessions: &HashSet<String>) -> Vec<(String, Snapshot)> {
+        let live = self.0.iter();
+        live.filter(|(session, _)| sessions.contains(session))
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn take(&mut self, carried: Vec<(String, Snapshot)>, daemon: &str) {
+        for (session, mut cut) in carried {
+            cut.daemon = daemon.to_owned();
+            self.0.push_back((session, cut));
+        }
+    }
+
     pub(super) fn get(&self, session: &str) -> Option<Snapshot> {
         self.0
             .iter()

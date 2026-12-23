@@ -87,6 +87,11 @@ static FILE_NAME: LazyLock<String> = LazyLock::new(|| {
     format!("{FILE_PREFIX}{hex}.ts")
 });
 
+/// What a child that starts now loads.
+pub(super) fn version() -> String {
+    FILE_NAME.clone()
+}
+
 static DIRECTOR_FILE_NAME: LazyLock<String> = LazyLock::new(|| {
     let digest = Sha256::digest(DIRECTOR_SOURCE.as_bytes());
     let hex: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();

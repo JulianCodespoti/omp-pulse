@@ -15,6 +15,8 @@
 //! is enabled AND unchanged since it was approved.
 
 mod actions;
+#[cfg(unix)]
+pub(crate) use actions::action_running;
 mod manifest;
 mod registry;
 pub mod skill;

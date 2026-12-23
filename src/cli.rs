@@ -61,6 +61,11 @@ pub enum Command {
     /// Rotate the desktop-only owner credential after stopping the daemon.
     #[command(name = "migrate-owner-token")]
     MigrateOwnerToken,
+    /// (internal) Whether this build could go on with the agents of the running
+    /// daemon, which are described on stdin
+    #[cfg(unix)]
+    #[command(hide = true)]
+    CanTakeOver,
     /// (internal) Atomically publish staged conversation files without replacement
     #[command(hide = true)]
     NativePublish,

@@ -92,7 +92,12 @@ impl TurnJournal {
     /// one notification), however long ago that was: they wait for the user.
     /// A missing or unreadable file starts empty; this state is a courtesy,
     /// never a reason to refuse to start.
-    pub fn open(state_dir: &Path, now: u64) -> (Self, Vec<(String, Lost)>) {
+    /// `running` are the sessions whose agents outlived that daemon.
+    pub fn open(
+        state_dir: &Path,
+        now: u64,
+        running: &HashSet<String>,
+    ) -> (Self, Vec<(String, Lost)>) {
         let path = state_dir.join(FILE_NAME);
         let journal = match std::fs::read(&path) {
             Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| {
@@ -108,7 +113,7 @@ impl TurnJournal {
         };
         // One that the user stopped was settled. An abort that was not is that
         // of a daemon taking its agents with it.
-        let lost = journal.recover(now, |session, started| {
+        let lost = journal.recover(now, running, |session, started| {
             turn_end(Path::new(session), started, TAIL_ENTRIES) != TurnEnd::Closed
         });
         (journal, lost)
@@ -129,14 +134,26 @@ impl TurnJournal {
 
     /// Move every in-flight turn to `interrupted` when `left_open` says its
     /// transcript never closed it; drop the rest.
-    fn recover(&self, now: u64, left_open: impl Fn(&str, u64) -> bool) -> Vec<(String, Lost)> {
+    fn recover(
+        &self,
+        now: u64,
+        running: &HashSet<String>,
+        left_open: impl Fn(&str, u64) -> bool,
+    ) -> Vec<(String, Lost)> {
         let mut journal = self.lock();
-        if journal.in_flight.is_empty() && journal.waiting.is_empty() {
+        let mut waiting: HashSet<String> = journal
+            .waiting
+            .extract_if(|session| !running.contains(session))
+            .collect();
+        let in_flight: Vec<(String, u64)> = journal
+            .in_flight
+            .extract_if(|session, _| !running.contains(session))
+            .collect();
+        if in_flight.is_empty() && waiting.is_empty() {
             return Vec::new();
         }
-        let mut waiting = std::mem::take(&mut journal.waiting);
         let mut lost = Vec::new();
-        for (session, started_at) in std::mem::take(&mut journal.in_flight) {
+        for (session, started_at) in in_flight {
             if left_open(session.as_str(), started_at) {
                 waiting.remove(&session);
                 journal.interrupted.insert(
@@ -330,8 +347,9 @@ static JOURNAL: OnceLock<TurnJournal> = OnceLock::new();
 
 /// Open the daemon's journal once at startup; returns the sessions that lost
 /// something with the previous daemon.
-pub fn init(state_dir: &Path) -> Vec<(String, Lost)> {
-    let (journal, lost) = TurnJournal::open(state_dir, crate::authority::activity::now_ms());
+pub fn init(state_dir: &Path, running: &HashSet<String>) -> Vec<(String, Lost)> {
+    let now = crate::authority::activity::now_ms();
+    let (journal, lost) = TurnJournal::open(state_dir, now, running);
     let _ = JOURNAL.set(journal);
     lost
 }
@@ -375,6 +393,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_turn_whose_agent_outlives_the_daemon_is_not_cut_off() {
+        let journal = TurnJournal::in_memory();
+        journal.started("/s/kept.jsonl", 5, true);
+        journal.started("/s/lost.jsonl", 6, true);
+        journal.waits("/s/kept.jsonl", true);
+        let running = HashSet::from(["/s/kept.jsonl".to_string()]);
+        let lost = journal.recover(900, &running, |_, _| true);
+        assert_eq!(lost, [("/s/lost.jsonl".to_string(), Lost::Turn)]);
+        // And if the daemon dies now, the next one still finds it.
+        let lost = journal.recover(901, &HashSet::new(), |_, _| true);
+        assert_eq!(lost, [("/s/kept.jsonl".to_string(), Lost::Turn)]);
+    }
+
+    #[test]
     fn a_turn_that_never_settled_is_interrupted_at_startup() {
         let journal = TurnJournal::in_memory();
         journal.started("/s/a.jsonl", 100, true);
@@ -382,7 +414,7 @@ mod tests {
         journal.started("/s/done.jsonl", 300, true);
         journal.settled("/s/done.jsonl");
         // b's closing reply reached the transcript before the kill.
-        let lost = journal.recover(900, |session, _| session != "/s/b.jsonl");
+        let lost = journal.recover(900, &HashSet::new(), |session, _| session != "/s/b.jsonl");
         assert_eq!(lost, [("/s/a.jsonl".to_string(), Lost::Turn)]);
         assert_eq!(
             journal.get("/s/a.jsonl"),
@@ -395,7 +427,11 @@ mod tests {
         assert_eq!(journal.get("/s/b.jsonl"), None);
         assert_eq!(journal.get("/s/done.jsonl"), None);
         // Recovery runs once: nothing is left in flight to cut again.
-        assert!(journal.recover(1000, |_, _| true).is_empty());
+        assert!(
+            journal
+                .recover(1000, &HashSet::new(), |_, _| true)
+                .is_empty()
+        );
     }
 
     const OPEN: fn(&str, u64) -> bool = |_, _| true;
@@ -469,20 +505,20 @@ mod tests {
         let session = transcript(&dir, "s.jsonl", "toolUse");
         let started = 1_791_972_000_000; // 2026-10-14T10:00:00Z
         {
-            let (journal, cut) = TurnJournal::open(&dir, 1);
+            let (journal, cut) = TurnJournal::open(&dir, 1, &HashSet::new());
             assert!(cut.is_empty());
             journal.started(&session, started, true);
         }
-        let (journal, cut) = TurnJournal::open(&dir, 2);
+        let (journal, cut) = TurnJournal::open(&dir, 2, &HashSet::new());
         assert_eq!(cut, [(session.clone(), Lost::Turn)]);
         assert_eq!(journal.get(&session).map(|i| i.started_at), Some(started));
         // Still showing after another restart, until dismissed.
         drop(journal);
-        let (journal, cut) = TurnJournal::open(&dir, 3);
+        let (journal, cut) = TurnJournal::open(&dir, 3, &HashSet::new());
         assert!(cut.is_empty(), "one notification per interruption");
         assert!(journal.get(&session).is_some());
         assert!(journal.dismiss(&session));
-        let (journal, _) = TurnJournal::open(&dir, 4);
+        let (journal, _) = TurnJournal::open(&dir, 4, &HashSet::new());
         assert_eq!(journal.get(&session), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -498,7 +534,7 @@ mod tests {
         let aborted = transcript(&dir, "aborted.jsonl", "aborted");
         let finished = transcript(&dir, "finished.jsonl", "stop");
         let by_user = transcript(&dir, "by-user.jsonl", "aborted");
-        let (journal, _) = TurnJournal::open(&dir, 1);
+        let (journal, _) = TurnJournal::open(&dir, 1, &HashSet::new());
         for session in [&aborted, &finished, &by_user] {
             journal.started(session, started, true);
         }
@@ -508,9 +544,9 @@ mod tests {
             journal.settled(session);
             assert_eq!(journal.agent_exited(session, 2), None);
         }
-        let (_, cut) = TurnJournal::open(&dir, 3);
+        let (_, cut) = TurnJournal::open(&dir, 3, &HashSet::new());
         assert_eq!(cut, [(aborted, Lost::Turn)]);
-        let (_, cut) = TurnJournal::open(&dir, 4);
+        let (_, cut) = TurnJournal::open(&dir, 4, &HashSet::new());
         assert!(cut.is_empty(), "told once");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -530,7 +566,7 @@ mod tests {
             let again = transcript(&dir, "waiting-again.jsonl", "stop");
             let done = transcript(&dir, "done.jsonl", "stop");
             let given_up = transcript(&dir, "given-up.jsonl", "stop");
-            let (journal, _) = TurnJournal::open(&dir, 1);
+            let (journal, _) = TurnJournal::open(&dir, 1, &HashSet::new());
             for session in [&waiting, &again, &woken, &done, &given_up] {
                 journal.started(session, started, true);
                 journal.waits(session, true);
@@ -545,7 +581,7 @@ mod tests {
                 journal.close();
                 journal.waits(&done, true);
             }
-            let (journal, mut lost) = TurnJournal::open(&dir, 2);
+            let (journal, mut lost) = TurnJournal::open(&dir, 2, &HashSet::new());
             lost.sort_by(|a, b| a.0.cmp(&b.0));
             let work = [(again, Lost::Work), (waiting.clone(), Lost::Work)];
             let mut expected = vec![(woken, Lost::Turn)];
@@ -558,7 +594,7 @@ mod tests {
                 None,
                 "there is no turn to go on with"
             );
-            let (_, lost) = TurnJournal::open(&dir, 3);
+            let (_, lost) = TurnJournal::open(&dir, 3, &HashSet::new());
             assert!(lost.is_empty(), "told once");
         }
         let _ = std::fs::remove_dir_all(&dir);

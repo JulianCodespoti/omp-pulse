@@ -14,7 +14,7 @@
 //! state of a burst is always delivered. Turn start and end are never
 //! throttled: they are the transitions a person waits for.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -58,6 +58,76 @@ impl Now {
         }
         v
     }
+}
+
+/// [`Now`] on its way to the next daemon.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CarriedNow {
+    state: String,
+    tool: Option<String>,
+    label: Option<String>,
+    since: u64,
+    turn_started_at: u64,
+    tools: u32,
+    title: String,
+}
+
+/// What the agents of `sessions` are doing, for the daemon that goes on with them.
+pub fn carry(sessions: &HashSet<String>) -> Value {
+    let entries = lock();
+    let working = entries
+        .iter()
+        .filter(|(session, _)| sessions.contains(*session));
+    let carried: HashMap<&String, CarriedNow> = working
+        .map(|(session, entry)| {
+            let now = entry.now.clone();
+            let carried = CarriedNow {
+                state: now.state.to_owned(),
+                tool: now.tool,
+                label: now.label,
+                since: now.since,
+                turn_started_at: now.turn_started_at,
+                tools: now.tools,
+                title: now.title,
+            };
+            (session, carried)
+        })
+        .collect();
+    serde_json::to_value(carried).unwrap_or_default()
+}
+
+/// Go on from there: the clock of a turn does not start again with the daemon.
+pub fn take(carried: Value) {
+    let carried: HashMap<String, CarriedNow> = match serde_json::from_value(carried) {
+        Ok(carried) => carried,
+        Err(error) => {
+            tracing::warn!(%error, "running turns show what they do from their next step");
+            return;
+        }
+    };
+    lock().extend(carried.into_iter().map(|(session, now)| {
+        let now = Now {
+            state: match now.state.as_str() {
+                "tool" => "tool",
+                "writing" => "writing",
+                _ => "thinking",
+            },
+            tool: now.tool,
+            label: now.label,
+            since: now.since,
+            turn_started_at: now.turn_started_at,
+            tools: now.tools,
+            title: now.title,
+        };
+        let entry = Entry {
+            now,
+            last_emit: None,
+            dirty: true,
+        };
+        (session, entry)
+    }));
+    WAKE.notify_one();
 }
 
 struct Entry {

@@ -1439,6 +1439,8 @@ pub enum ChildEvent {
         why: String,
         source: Option<crate::authority::session_state::SourceStamp>,
     },
+    /// Everything sent before this has been dealt with once the router gets here.
+    Reached(std::sync::Arc<tokio::sync::Notify>),
 }
 
 /// Events emitted by the file watcher (inotify), fanned out to the router.

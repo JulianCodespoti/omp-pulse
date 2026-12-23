@@ -55,7 +55,7 @@ impl Daemon {
 
     fn start(root: PathBuf, idle: fn() -> Option<Duration>) -> Self {
         // The process has one turn journal, whichever test comes first.
-        let _ = interrupted::init(&root);
+        let _ = interrupted::init(&root, &Default::default());
         let cfg: SharedConfig = Arc::new(Config {
             host: "127.0.0.1".into(),
             port: 0,
@@ -107,6 +107,8 @@ impl Daemon {
             push,
             asr: omp_pulse::server::asr::Asr::new(cfg.clone(), None),
             https_origin: None,
+            #[cfg(unix)]
+            swap: Default::default(),
             saved_images: omp_pulse::server::saved_images::SavedImages::new(
                 &cfg.state_dir,
                 cfg.saved_images.clone(),

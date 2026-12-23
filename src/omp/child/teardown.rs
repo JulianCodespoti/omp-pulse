@@ -1,6 +1,7 @@
 //! Teardown helpers: killing and gracefully terminating children, submitting
 //! signals, and recording how a child exited.
 
+use super::process::Process;
 use super::*;
 use crate::types::ChildEvent;
 
@@ -9,12 +10,11 @@ use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::process::Child as TokioChild;
 use tokio::sync::broadcast;
 use tracing::{info, warn};
 
 /// Called only with the registered owner's handle/reap mutex held.
-fn submit_term(pid: i32, process: &mut TokioChild) -> bool {
+fn submit_term(pid: i32, process: &mut Process) -> bool {
     #[cfg(unix)]
     if pid > 0 {
         // SAFETY: kill(2) takes plain integers and touches no memory.
@@ -29,7 +29,7 @@ fn submit_term(pid: i32, process: &mut TokioChild) -> bool {
 
 /// SIGKILL the group and the leader. Called only with the registered owner's
 /// handle/reap mutex held, so a reaped pid is never signalled.
-fn submit_kill(process: &mut TokioChild) -> bool {
+fn submit_kill(process: &mut Process) -> bool {
     #[cfg(unix)]
     if let Some(pid) = process.id() {
         // SAFETY: kill(2) takes plain integers and touches no memory.
@@ -47,7 +47,7 @@ const KILL_GRACE: Duration = Duration::from_secs(2);
 
 /// Wait for a stopped child to exit, and kill it when it does not within
 /// `grace`. `false` when no exit was observed even then.
-pub(super) async fn ensure_exited(owner: &registered::Owner<TokioChild>, grace: Duration) -> bool {
+pub(super) async fn ensure_exited(owner: &registered::Owner<Process>, grace: Duration) -> bool {
     if tokio::time::timeout(grace, owner.wait_reaped())
         .await
         .is_ok()
@@ -366,7 +366,7 @@ mod tests {
         assert_eq!(said.next_line().await.unwrap().as_deref(), Some("ready"));
         let pid = process.id().unwrap() as i32;
         let charge = manager.try_reserve().await.unwrap().retain();
-        let owner = manager.physical.insert(process, charge);
+        let owner = manager.physical.insert(Process::Started(process), charge);
         let registry = Arc::clone(&manager.physical);
         let reaped = Arc::clone(&owner);
         tokio::spawn(async move {

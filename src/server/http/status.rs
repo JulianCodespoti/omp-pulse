@@ -27,6 +27,25 @@ pub(super) async fn version() -> Response {
     }))
 }
 
+/// Change over to the build that is installed where this one was, with every
+/// agent left running (src/swap.rs). Answers once that build has said that it can
+/// take over; `GET` says what the change is waiting for, or why it failed.
+#[cfg(unix)]
+pub(super) async fn swap(State(state): State<Arc<AppState>>) -> Response {
+    match crate::swap::check(&state).await {
+        Ok(()) => {
+            state.swap.ask();
+            json_response(StatusCode::ACCEPTED, json!({ "ok": true }))
+        }
+        Err(error) => err_status(StatusCode::CONFLICT, &error),
+    }
+}
+
+#[cfg(unix)]
+pub(super) async fn swap_status(State(state): State<Arc<AppState>>) -> Response {
+    ok(json!({ "ok": true, "swap": state.swap.status() }))
+}
+
 /// On-demand phone diagnostics must not run the doctor's live probe or spawn a
 /// child. Project paths, transcripts, raw errors and credentials never enter
 /// this export-safe payload.

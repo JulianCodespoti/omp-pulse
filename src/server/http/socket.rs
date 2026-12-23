@@ -312,8 +312,14 @@ async fn handle_sessions_ws(
     let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await;
+    let left = state.hub.left();
+    tokio::pin!(left);
     loop {
         tokio::select! {
+            () = &mut left => {
+                say_back_soon(&mut sink).await;
+                break;
+            }
             _ = heartbeat.tick() => {
                 if context
                     .device_id()
@@ -579,8 +585,14 @@ async fn handle_ws(
     let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await; // first tick fires immediately — discard it
+    let left = state.hub.left();
+    tokio::pin!(left);
     life.why = loop {
         tokio::select! {
+            () = &mut left => {
+                say_back_soon(&mut sink).await;
+                break "swap";
+            }
             _ = heartbeat.tick() => {
                 if context
                     .device_id()
@@ -727,6 +739,19 @@ async fn handle_ws(
         }
     };
     detach_viewer(&state, client_id, &session);
+}
+
+/// Close the socket with "service restart", on which a phone dials again at
+/// once: by then the next daemon answers (src/swap.rs).
+async fn say_back_soon<S>(sink: &mut S)
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    let close = Message::Close(Some(axum::extract::ws::CloseFrame {
+        code: axum::extract::ws::close_code::RESTART,
+        reason: "updating".into(),
+    }));
+    send_bounded(sink, close, Duration::from_millis(200)).await;
 }
 
 fn heartbeat_frame() -> axum::extract::ws::Utf8Bytes {

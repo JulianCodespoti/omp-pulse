@@ -30,6 +30,12 @@ export interface LinkState {
   readonly lastLiveAt: number | null;
 }
 
+/**
+ * The daemon closes its sockets with this when another build of it takes over
+ * (src/swap.rs). That one answers within moments, so dial again at once.
+ */
+export const DAEMON_SWAP = 1012;
+
 const PROBE_TIMEOUT_MS = 4_000;
 const PROBE_MIN_GAP_MS = 3_000;
 

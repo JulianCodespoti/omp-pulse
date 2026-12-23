@@ -2,7 +2,7 @@ import type { JsonObject } from "../domain/protocol";
 import { getPerformance } from "../platform/performance";
 import { STALE_SOCKET_MS } from "./chat-socket";
 import type { DaemonRequests } from "./daemon-requests";
-import { probeLink, reportLinkOk } from "./link-state";
+import { DAEMON_SWAP, probeLink, reportLinkOk } from "./link-state";
 import type { NotificationInbox } from "./notification-inbox";
 import type { OpenChat } from "./open-chat";
 import { invalidatePromptConfig } from "./prompt-config";
@@ -261,9 +261,13 @@ export class ListingSocket implements ListingFeed {
           this.listing.readListingNews();
         }
       };
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         if (this.sessionsSocket !== socket) return;
         this.sessionsSocket = null;
+        if (event.code === DAEMON_SWAP && this.sessionsLive && !this.chat.disposed) {
+          this.connectSessionsSocket();
+          return;
+        }
         this.sessionsSocketLost = true;
         if (this.sessionsLive && !this.chat.disposed) {
           void probeLink();
