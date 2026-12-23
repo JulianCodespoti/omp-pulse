@@ -51,7 +51,7 @@ export function ToCheckScreen({ controller, onOpen, onClose }: {
   }, [inbox]);
 
   return (
-    <main className="flex h-full min-h-0 flex-col overflow-y-auto overscroll-contain bg-background" data-testid="to-check">
+    <main className="flex h-[calc(100%-var(--kb,0px))] min-h-0 flex-col overflow-y-auto overscroll-contain bg-background" data-testid="to-check">
       <header className="sticky top-0 z-sticky border-b border-hairline bg-background">
         <ScreenHeader title="To check" onBack={onClose} />
       </header>
@@ -203,6 +203,15 @@ function Reply({ text }: { text: string }): JSX.Element | null {
 function SendBack({ controller, item, onCancel }: { controller: OmpSessionController; item: InboxItem; onCancel: () => void }): JSX.Element {
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
+  const form = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const scroller = form.current?.closest("main");
+    if (!scroller) return;
+    // The form opens below a long reply, and the keyboard then takes the buttons' place.
+    const observer = new ResizeObserver(() => form.current?.scrollIntoView({ block: "nearest" }));
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, []);
   const send = async () => {
     if (!text.trim() || sending) return;
     setSending(true);
@@ -219,7 +228,7 @@ function SendBack({ controller, item, onCancel }: { controller: OmpSessionContro
     }
   };
   return (
-    <div className="space-y-2 border-t border-hairline p-3">
+    <div ref={form} className="space-y-2 border-t border-hairline p-3">
       <Textarea autoFocus value={text} onChange={(event) => setText(event.target.value)} rows={3} className="resize-none" data-testid="check-reply-input"
         placeholder="What needs changing?" aria-label="What needs changing?" disabled={sending} />
       <div className="flex gap-2">

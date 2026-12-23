@@ -141,6 +141,7 @@ try {
   await tap(`${card(long)} [data-testid="check-send-back"]`);
   await page.waitForSelector('[data-testid="check-reply-input"]');
   await page.type('[data-testid="check-reply-input"]', "Too long. Reply with exactly: rowan");
+  check("the form opens in view, below a long reply", await page.$eval('[data-testid="check-reply-send"]', (button) => button.getBoundingClientRect().bottom <= innerHeight));
   await shoot("3-send-back");
   await tap('[data-testid="check-reply-send"]');
   await gone(card(long));
