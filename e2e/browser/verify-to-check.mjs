@@ -82,6 +82,14 @@ const card = (session) => `[data-testid="check-card"][data-session="${session}"]
 const shoot = async (name) => { if (SHOTS) { mkdirSync(SHOTS, { recursive: true }); await page.screenshot({ path: join(SHOTS, `${name}.png`) }); } };
 const text = (selector) => page.$eval(selector, (element) => element.textContent);
 const gone = (selector) => page.waitForFunction((s) => !document.querySelector(s), { timeout: 10_000 }, selector);
+/** Tap once it is under the finger: a notice stands over the top card for the seconds it lasts. */
+const tap = async (selector) => {
+  await page.waitForFunction((s) => {
+    const element = document.querySelector(s), box = element?.getBoundingClientRect();
+    return !!box && element.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  }, { timeout: 15_000 }, selector);
+  await page.tap(selector);
+};
 /** The layer slides in: a tap before it rests lands on what was there. */
 const settled = () => page.waitForFunction(() => document.getAnimations().every((a) => a.playState !== "running" || a.effect?.getTiming().iterations === Infinity), { timeout: 5_000 });
 
@@ -89,7 +97,7 @@ try {
   await openPairedPage(page, web.url, TOKEN);
   await page.waitForSelector('[data-testid="to-check-count"]', { timeout: 30_000 });
   check("the tab counts the chats with finished work", (await text('[data-testid="to-check-count"]')) === "2", await text('[data-testid="to-check-count"]'));
-  await page.tap('[data-testid="tab-to-check"]');
+  await tap('[data-testid="tab-to-check"]');
   await page.waitForSelector(`${card(berths)} [data-testid="made-file"]`, { timeout: 15_000 });
   await settled();
   const order = await page.$$eval('[data-testid="check-card"]', (cards) => cards.map((element) => element.dataset.session));
@@ -99,7 +107,7 @@ try {
   check("a card lists the file the turn made", (await text(`${card(berths)} [data-testid="made-file"]`)).includes("berths.csv"));
   await shoot("1-list");
 
-  await page.tap(`${card(berths)} [data-testid="made-file"]`);
+  await tap(`${card(berths)} [data-testid="made-file"]`);
   await page.waitForFunction(() => /North/.test(document.querySelector('[data-testid="sheet-grid"]')?.textContent ?? ""), { timeout: 15_000 });
   check("a tap opens the file here", true);
   await settled();
@@ -112,11 +120,11 @@ try {
   await page.waitForSelector(`${card(long)} [data-testid="check-reply-all"]`, { timeout: 10_000 });
   const height = () => page.$eval(`${card(long)} [data-testid="check-reply"]`, (element) => element.clientHeight);
   const short = await height();
-  await page.tap(`${card(long)} [data-testid="check-reply-all"]`);
+  await tap(`${card(long)} [data-testid="check-reply-all"]`);
   check("a long reply is cut short until it is asked for", short < 300 && (await height()) > short * 2, `${short}`);
 
   await page.$eval(card(berths), (element) => element.scrollIntoView({ block: "center" }));
-  await page.tap(`${card(berths)} [data-testid="check-approve"]`);
+  await tap(`${card(berths)} [data-testid="check-approve"]`);
   await gone(card(berths));
   await shoot("2-approved");
   check("approving can be taken back: the computer has not been told", (await waiting(berths)) === 1);
@@ -124,17 +132,17 @@ try {
   await undo.tap();
   await page.waitForSelector(card(berths), { timeout: 5_000 });
   check("Undo puts the card back", true);
-  await page.tap(`${card(berths)} [data-testid="check-approve"]`);
+  await tap(`${card(berths)} [data-testid="check-approve"]`);
   await gone(card(berths));
   await until("the approval on the computer", async () => (await waiting(berths)) === 0, 15_000);
   check("the computer keeps the approval", true);
 
   await page.$eval(card(long), (element) => element.scrollIntoView({ block: "end" }));
-  await page.tap(`${card(long)} [data-testid="check-send-back"]`);
+  await tap(`${card(long)} [data-testid="check-send-back"]`);
   await page.waitForSelector('[data-testid="check-reply-input"]');
   await page.type('[data-testid="check-reply-input"]', "Too long. Reply with exactly: rowan");
   await shoot("3-send-back");
-  await page.tap('[data-testid="check-reply-send"]');
+  await tap('[data-testid="check-reply-send"]');
   await gone(card(long));
   await page.waitForSelector('[data-testid="to-check-empty"]', { timeout: 5_000 });
   check("sent back, it is the agent's turn and the list is empty", true);
@@ -142,9 +150,9 @@ try {
   await page.waitForFunction((s) => document.querySelector(`${s} [data-testid="check-reply"]`)?.textContent.trim() === "rowan", { timeout: 60_000 }, card(long));
   check("the agent's new answer brings the chat back", true);
 
-  await page.tap(`${card(long)} [data-testid="check-open"]`);
-  await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="reply-text"]')].some((element) => element.textContent.includes("rowan")), { timeout: 15_000 });
-  check("a card opens its chat", await page.$('[data-testid="to-check"]') === null);
+  await tap(`${card(long)} [data-testid="check-open"]`);
+  await gone('[data-testid="to-check"]');
+  check("a card opens its chat", await page.waitForFunction(() => [...document.querySelectorAll('[data-testid="reply-text"]')].some((element) => element.textContent.includes("rowan")), { timeout: 15_000 }).then(() => true, () => false));
   await settled();
   await until("read and only answered", async () => (await waiting(long)) === 0, 20_000);
   check("an answer that made nothing is checked by reading it", true);
