@@ -216,7 +216,9 @@ marked read. Native streams only carry recorded notifications.
   user was at the computer the turn ran on, and when a turn that saved no file and
   changed nothing is read, since its reply was all of it
   (`jsonl::newest_turn_made_something`). Only the latest turn of a chat is marked, and
-  notifications that are only history are forgotten before one that is.
+  notifications that are only history are forgotten before one that is. Clients hear
+  of a settled turn with the next change, not by itself: each change makes every phone
+  that is on ask, and a chat at work settles one a turn. The app hides a working chat.
 - **Other channels.** Every change sends `{"type":"notification_inbox_changed",
   daemonId, cursor}` on `/ws/sessions`, and a new connection starts with one; the web
   client refetches when it does not hold that cursor. A Web Push

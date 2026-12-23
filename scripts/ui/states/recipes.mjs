@@ -2234,7 +2234,7 @@ export const RECIPES = [
 
   // ── Commands ──────────────────────────────────────────────────────────────
   {
-    id: "command-usage", group: "Commands", title: "/usage result", setup: (env) => ({ hash: env.chatHash("tsconfig") }),
+    id: "command-usage", group: "Commands", title: "/usage result", setup: (env) => ({ hash: env.chatHash("tsconfig"), stubs: [USAGE_STUB] }),
     run: async (ui) => { await runSlash(ui, "usage"); await ui.el("[data-testid='command-result-sheet']"); await ui.el("[data-testid='usage-summary'], [data-testid='usage-details']"); }
   },
   {
