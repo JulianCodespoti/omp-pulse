@@ -47,7 +47,7 @@ pub(super) async fn save_attachment(
     if !is_pdf(&body) {
         return err_status(StatusCode::UNSUPPORTED_MEDIA_TYPE, "This file isn’t a PDF.");
     }
-    let saved = tokio::task::spawn_blocking(move || {
+    let saved = crate::task::spawn_blocking(move || {
         save(&session.with_extension("").join("local"), &q.name, &body)
     })
     .await;

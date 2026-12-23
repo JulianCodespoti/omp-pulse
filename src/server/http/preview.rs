@@ -131,7 +131,7 @@ fn resolve_grant(token: &str) -> Option<GrantTarget> {
 /// (`>= 1024`, excluding the daemon's own port).
 pub(super) async fn preview_ports(State(state): State<Arc<AppState>>) -> Response {
     let daemon_port = state.cfg.port;
-    let ports = tokio::task::spawn_blocking(move || detect_listening_ports(daemon_port))
+    let ports = crate::task::spawn_blocking(move || detect_listening_ports(daemon_port))
         .await
         .unwrap_or_default();
     ok(json!({ "ok": true, "ports": ports }))
@@ -211,7 +211,7 @@ async fn proxy_port(port: u16, token: &str, rest: String, req: Request) -> Respo
     };
 
     let prefix = format!("/p/{token}");
-    let result = tokio::task::spawn_blocking(move || {
+    let result = crate::task::spawn_blocking(move || {
         forward_loopback(
             port,
             &method,

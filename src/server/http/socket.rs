@@ -673,7 +673,7 @@ async fn handle_ws(
                                     match crate::omp::ui_dialog::socket_reply(&desktop_pending, &frame) {
                                         Ok(reply) => {
                                             let session = session.clone();
-                                            tokio::spawn(async move {
+                                            crate::task::spawn(async move {
                                                 if let Err(e) = crate::omp::desktop::answer_dialog(&session, &reply).await {
                                                     tracing::debug!(%session, error = ?e, "desktop ws dialog reply failed");
                                                 }
@@ -694,7 +694,7 @@ async fn handle_ws(
                                 let agent_id = frame.get("agentId").and_then(Value::as_str).unwrap_or("").to_owned();
                                 let text = frame.get("text").and_then(Value::as_str).map(str::to_owned);
                                 // The owner answers in its own time; the socket keeps reading.
-                                tokio::spawn(async move {
+                                crate::task::spawn(async move {
                                     if let Err(e) = crate::omp::desktop::agent_command(&session, &cmd, &agent_id, text.as_deref()).await {
                                         tracing::warn!(%session, error = %e, "agent-cmd failed");
                                     }

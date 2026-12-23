@@ -80,7 +80,7 @@ fn plugin_task_failed() -> Response {
 
 pub(super) async fn plugin_list(State(state): State<Arc<AppState>>) -> Response {
     let dirs = plugin_dirs(&state);
-    match tokio::task::spawn_blocking(move || store::list(&dirs)).await {
+    match crate::task::spawn_blocking(move || store::list(&dirs)).await {
         Ok(plugins) => ok(json!({ "ok": true, "plugins": plugins })),
         Err(_) => plugin_task_failed(),
     }
@@ -91,7 +91,7 @@ pub(super) async fn plugin_client_script(
     Path(id): Path<String>,
 ) -> Response {
     let dirs = plugin_dirs(&state);
-    match tokio::task::spawn_blocking(move || store::client_script(&dirs, &id)).await {
+    match crate::task::spawn_blocking(move || store::client_script(&dirs, &id)).await {
         // `no-store`: the script is gated by the approval hash, so a cached copy
         // must never outlive a revoked or edited plugin.
         Ok(Ok(script)) => (
@@ -123,7 +123,7 @@ pub(super) async fn plugin_set_state(
         }
     };
     let dirs = plugin_dirs(&state);
-    let result = tokio::task::spawn_blocking(move || {
+    let result = crate::task::spawn_blocking(move || {
         store::set_enabled(&dirs, &id, body.enabled, body.hash.as_deref())
     })
     .await;
@@ -160,7 +160,7 @@ pub(super) async fn plugin_set_options(
     };
     let dirs = plugin_dirs(&state);
     let result =
-        tokio::task::spawn_blocking(move || store::set_options(&dirs, &id, &body.values)).await;
+        crate::task::spawn_blocking(move || store::set_options(&dirs, &id, &body.values)).await;
     match result {
         Ok(Ok(plugin)) => ok(json!({ "ok": true, "plugin": plugin })),
         Ok(Err(error)) => plugin_error(&error),

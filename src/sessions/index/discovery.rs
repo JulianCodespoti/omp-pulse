@@ -58,7 +58,7 @@ pub fn start_session_discovery(state: &Arc<AppState>) {
     watch_project_dirs(&mut watcher, &root);
     DISCOVERY_LIVE.store(true, std::sync::atomic::Ordering::Relaxed);
     let state = Arc::downgrade(state);
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         loop {
             tokio::select! {
                 hint = rx.recv() => {
@@ -261,7 +261,7 @@ fn run_decision(state: &Arc<AppState>, decision: RefreshDecision) {
         RefreshDecision::Spawn => spawn_refresh(state),
         RefreshDecision::Later(wait) => {
             let state = Arc::clone(state);
-            tokio::spawn(async move {
+            crate::task::spawn(async move {
                 tokio::time::sleep(wait).await;
                 // A refresh since then has told what this timer was armed for.
                 let owed = {

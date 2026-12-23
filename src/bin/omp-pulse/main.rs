@@ -399,7 +399,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
         std::env::var_os("OMP_PULSE_SKIP_SKILL_REFRESH").is_some_and(|value| !value.is_empty());
     if !skip_skill_refresh {
         let home = cfg.home.clone();
-        tokio::task::spawn_blocking(move || {
+        omp_pulse::task::spawn_blocking(move || {
             match paths::omp_agent_dir(&home)
                 .and_then(|agent_dir| omp_pulse::plugins::skill::refresh_if_installed(&agent_dir))
             {
@@ -516,7 +516,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     // Uncertain sends whose prompt is in the transcript were delivered: settle
     // them (startup catches restarts; a minute tick while any receipt is
     // uncertain, a child that went silent). Parked while nothing is uncertain.
-    tokio::spawn(omp_pulse::authority::receipt_proof::run(Arc::clone(
+    omp_pulse::task::spawn(omp_pulse::authority::receipt_proof::run(Arc::clone(
         &commands,
     )));
     let session_states =
@@ -556,7 +556,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     omp_pulse::server::http::spawn_admin_warmup(Arc::clone(&state));
     omp_pulse::server::http::spawn_telemetry_sampler(Arc::clone(&state));
 
-    tokio::spawn(supervise_router(
+    omp_pulse::task::spawn(supervise_router(
         Arc::clone(&children),
         watch_tx,
         Arc::clone(&hub),
@@ -578,7 +578,7 @@ async fn cmd_serve(args: ServeArgs) -> Result<(), String> {
     // `index::warm_default` for why this must never delay the bind.
     {
         let state = Arc::clone(&state);
-        tokio::spawn(async move {
+        omp_pulse::task::spawn(async move {
             if let Err(error) = omp_pulse::sessions::index::warm_default(&state).await {
                 warn!(error = ?error, "default session listing warm failed");
             }
@@ -704,7 +704,7 @@ fn notify_interrupted(push: &Arc<Push>, session: &str, cause: Cause, lost: Lost)
     let title = push::session_title(session);
     let body = interrupted::notice(cause, lost);
     let session = session.to_string();
-    tokio::spawn(async move {
+    omp_pulse::task::spawn(async move {
         push.notify(&session, &title, body, push::KIND_AGENT_END)
             .await;
     });
@@ -1396,7 +1396,7 @@ async fn router_task(
                     // What is left in the channel comes first: it may hold the
                     // end of a turn, and what the agent said in it.
                     let (push, state) = (Arc::clone(&push), Arc::clone(&state));
-                    tokio::spawn(async move {
+                    omp_pulse::task::spawn(async move {
                         tokio::time::sleep(CATCH_UP).await;
                         let runs = runs_now(&state, push.open_runs());
                         push.runs_are(&runs);
@@ -1443,7 +1443,7 @@ async fn supervise_router(
     loop {
         let child_rx = children.subscribe();
         let watch_rx = watch_tx.subscribe();
-        let task = tokio::spawn(router_task(
+        let task = omp_pulse::task::spawn(router_task(
             child_rx,
             watch_rx,
             Arc::clone(&hub),

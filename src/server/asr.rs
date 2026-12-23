@@ -178,7 +178,7 @@ impl Asr {
         let work = self.work.as_ref().map(|children| children.track_work());
         self.touch();
         let me = Arc::clone(self);
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             let _work = work;
             let mut guard = me.sidecar.lock().await;
             if let Err(e) = me.ensure_spawned(&mut guard).await {
@@ -387,7 +387,7 @@ impl Asr {
         let mut stdout = BufReader::new(stdout);
         // Drain stderr so a chatty sidecar cannot fill its pipe and block.
         if let Some(err) = child.stderr.take() {
-            tokio::spawn(async move {
+            crate::task::spawn(async move {
                 let mut lines = BufReader::new(err).lines();
                 while let Ok(Some(l)) = lines.next_line().await {
                     warn!("asr sidecar: {l}");
@@ -458,7 +458,7 @@ impl Asr {
     /// Reap the sidecar once dictation has been idle, giving back ~0.73 GiB.
     pub fn start_reaper(self: &Arc<Self>) {
         let me = Arc::clone(self);
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             reap_idle(
                 &me.spawned,
                 &me.last_used,
@@ -762,7 +762,7 @@ mod tests {
         }
         let slot = Arc::new(AsyncMutex::new(Some(stand_in().await)));
         let (started, ready) = tokio::sync::oneshot::channel();
-        let inference = tokio::spawn({
+        let inference = crate::task::spawn({
             let slot = Arc::clone(&slot);
             async move {
                 let _request = ActiveSidecar {
@@ -820,7 +820,7 @@ mod tests {
                 .unwrap_or_else(|p| p.into_inner())
                 .clone()
         };
-        let task = tokio::spawn({
+        let task = crate::task::spawn({
             let fake = Arc::clone(&fake);
             async move {
                 reap_idle(&fake.spawned, &fake.last_used, &fake.slot, |id, _| {

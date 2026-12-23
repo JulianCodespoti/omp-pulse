@@ -1217,7 +1217,7 @@ mod tests {
         assert_eq!(stored.receipts["c1"].receipt.state.as_str(), "running");
         let ledger = std::sync::Arc::new(ledger);
         let off = std::sync::Arc::clone(&ledger);
-        tokio::task::spawn_blocking(move || {
+        crate::task::spawn_blocking(move || {
             off.update("c1", ReceiptState::Completed, None, None)
                 .unwrap();
         })

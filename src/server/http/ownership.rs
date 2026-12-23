@@ -80,7 +80,7 @@ pub(super) async fn write_path(state: &Arc<AppState>, session: &str) -> WritePat
     let owner = {
         let state = Arc::clone(state);
         let session = session.to_owned();
-        tokio::task::spawn_blocking(move || session_owner(&state, &session))
+        crate::task::spawn_blocking(move || session_owner(&state, &session))
             .await
             .unwrap_or(None)
     };

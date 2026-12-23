@@ -435,7 +435,7 @@ fn session_path_from_body(body: &Value) -> Option<&str> {
 /// which every socket and request scheduled on that worker waited. `None`
 /// only when the read panicked.
 async fn off_runtime<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    tokio::task::spawn_blocking(read).await.ok()
+    crate::task::spawn_blocking(read).await.ok()
 }
 
 // --- Session authority -------------------------------------------------------

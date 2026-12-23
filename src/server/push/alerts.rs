@@ -249,7 +249,7 @@ impl Push {
         if sessions.is_empty() {
             return;
         }
-        let answers = tokio::task::spawn_blocking(move || {
+        let answers = crate::task::spawn_blocking(move || {
             let mut answers = sessions;
             answers.retain(|session| !jsonl::newest_turn_made_something(Path::new(session)));
             answers
@@ -267,7 +267,7 @@ impl Push {
 
     fn wake_at(self: &Arc<Self>, at: Instant) -> AbortHandle {
         let push = Arc::downgrade(self);
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             tokio::time::sleep_until(at).await;
             if let Some(push) = push.upgrade() {
                 push.decide(|policy, now| policy.due(now.max(at)));
@@ -323,7 +323,7 @@ impl Push {
             }
             Effect::Look(ticket) => {
                 let push = Arc::clone(self);
-                tokio::spawn(async move {
+                crate::task::spawn(async move {
                     let idle = push.idle_time().await;
                     push.decide(|policy, now| policy.looked(now, ticket, idle));
                 });
@@ -404,7 +404,7 @@ impl Push {
                 let _asking = asking;
                 (push.idle)()
             };
-            tokio::task::spawn_blocking(idle).await.ok()?
+            crate::task::spawn_blocking(idle).await.ok()?
         };
         tokio::time::timeout(IDLE_TIMEOUT, ask).await.ok()?
     }
@@ -414,7 +414,7 @@ impl Alerts {
     /// Do `work` after all that was decided before it.
     fn then(&mut self, work: impl Future<Output = ()> + Send + 'static) {
         let earlier = self.work.take();
-        self.work = Some(tokio::spawn(async move {
+        self.work = Some(crate::task::spawn(async move {
             if let Some(earlier) = earlier {
                 let _ = earlier.await;
             }

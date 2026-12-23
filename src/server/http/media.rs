@@ -141,7 +141,7 @@ pub(super) async fn blob(State(state): State<Arc<AppState>>, Path(hash): Path<St
     let h = h.to_string();
     let blob_dirs = crate::paths::omp_blob_dirs(&state.cfg.home);
     // Offload directory traversal and file reads from the 2-thread tokio worker pool.
-    tokio::task::spawn_blocking(move || read_blob_sync(&blob_dirs, &h))
+    crate::task::spawn_blocking(move || read_blob_sync(&blob_dirs, &h))
         .await
         .unwrap_or_else(|_| err_status(StatusCode::INTERNAL_SERVER_ERROR, "blob read failed"))
 }

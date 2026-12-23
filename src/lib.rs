@@ -19,6 +19,7 @@ pub mod service;
 pub mod sessions;
 pub mod setup;
 pub mod tailscale;
+pub mod task;
 pub mod telemetry;
 pub mod terminal;
 pub mod types;

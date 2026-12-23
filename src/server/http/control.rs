@@ -57,7 +57,7 @@ pub(super) async fn bash(
                 let bash_session = session.clone();
                 let bash_cmd = command.to_string();
                 let bash_id = run_id.unwrap_or_default();
-                let run = tokio::spawn(async move {
+                let run = crate::task::spawn(async move {
                     let reply =
                         crate::omp::desktop::call(&bash_session, pid, "execute_bash", params).await;
                     if let Ok(ref resp) = reply
@@ -99,7 +99,7 @@ pub(super) async fn bash(
     // end or Stop settles it; every client still gets the `bash_result`.
     let children = Arc::clone(&state.children);
     let command = command.to_string();
-    let run = tokio::spawn(async move {
+    let run = crate::task::spawn(async move {
         children
             .bash(&chat, &command, exclude_from_context, run_id.as_deref())
             .await
@@ -565,7 +565,7 @@ pub(super) async fn run_slash_command(
                     // the native operation is still running.
                     let children = Arc::clone(&state.children);
                     let text = text.to_owned();
-                    tokio::spawn(async move {
+                    crate::task::spawn(async move {
                         let _lease = lease;
                         child_slash_compaction(&children, &chat, &text, kind).await
                     })
@@ -664,7 +664,7 @@ async fn delete_row(state: &Arc<AppState>, session: &str) -> Result<(), Box<Resp
     // deleted chat alive.
     let children = Arc::clone(&state.children);
     let file = session.to_owned();
-    let deleted = tokio::spawn(async move { children.delete_session(&file).await })
+    let deleted = crate::task::spawn(async move { children.delete_session(&file).await })
         .await
         .unwrap_or_else(|e| Err(format!("delete task failed: {e}")));
     crate::sessions::index::trigger_refresh(state);
@@ -922,7 +922,7 @@ pub(super) async fn new_session(
 
     let (effective_cwd, worktree_branch) = if want_worktree {
         let cwd_clone = cwd.clone();
-        match tokio::task::spawn_blocking(move || {
+        match crate::task::spawn_blocking(move || {
             create_isolated_worktree(&cwd_clone, requested_branch.as_deref())
         })
         .await

@@ -916,7 +916,7 @@ impl Push {
         // for a phone that is off, unless a later one waits there by now.
         let topic = standing.latest.then_some(topic);
         let urgency = purpose.urgency(payload["kind"].as_str());
-        let sent = tokio::task::spawn_blocking(move || {
+        let sent = crate::task::spawn_blocking(move || {
             message.send(&agent, purpose, urgency, topic.as_deref())
         })
         .await;

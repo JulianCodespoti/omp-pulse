@@ -521,7 +521,7 @@ impl Watcher {
     /// Spawn the native event task and the fallback tick task.
     pub fn start(self: &Arc<Self>) {
         let this = Arc::clone(self);
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             let cmd_rx = this.cmd_rx().take();
             match cmd_rx {
                 Some(rx) => native_task(this, rx).await,
@@ -529,7 +529,7 @@ impl Watcher {
             }
         });
         let this = Arc::clone(self);
-        tokio::spawn(async move { tick_task(this).await });
+        crate::task::spawn(async move { tick_task(this).await });
     }
 
     /// Start tailing a session file. A new path probes a bounded suffix so
