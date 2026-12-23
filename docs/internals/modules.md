@@ -17,7 +17,7 @@ Last verified: 2026-12-23
 | `authority/owner.rs` | 331 | Session ownership sidecar. |
 | `authority/receipt_proof.rs` | 474 | Settle `uncertain` command receipts from the session transcript. |
 | `authority/session_state.rs` | 1723 | Canonical session owner, turn, approval and activity state with revisioned projections. |
-| `bin/omp-pulse/main.rs` | 1723 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
+| `bin/omp-pulse/main.rs` | 1728 | Daemon wiring for omp-pulse: CLI dispatch, module construction, the single event serializer (router task), supervision, serving, and graceful shutdown. |
 | `bin/omp-pulse/native_publish.rs` | 450 | Private, synchronous publication protocol for the Android archive importer. |
 | `bin/omp-pulse/plugin.rs` | 310 | `omp-pulse plugin <verb>`: manage plugin folders from the terminal. |
 | `bin/omp-pulse/setup.rs` | 621 | `omp-pulse setup`, `pair` and `service`: the commands that get Pulse running on this computer and a phone connected to it. |
@@ -63,10 +63,11 @@ Last verified: 2026-12-23
 | `omp/child/settle.rs` | 216 | Finding out what became of a call omp never answered. |
 | `omp/child/spawn.rs` | 1213 | Spawning and opening children: the boot handshake, registration, the command line and settings overlay, and the monitor task's start. |
 | `omp/child/teardown.rs` | 446 | Teardown helpers: killing and gracefully terminating children, submitting signals, and recording how a child exited. |
-| `omp/desktop.rs` | 1493 | Desktop link: every interactive omp on this machine dials the daemon and streams its OWN agent events here. |
+| `omp/desktop.rs` | 1504 | Desktop link: every interactive omp on this machine dials the daemon and streams its OWN agent events here. |
 | `omp/desktop/agents.rs` | 538 | A linked desktop omp's subagents, as a phone lists, reads and talks to them. |
-| `omp/desktop/dialogs.rs` | 422 | Dialogs a desktop omp's terminal is showing, as the phone sees and answers them. |
+| `omp/desktop/dialogs.rs` | 425 | Dialogs a desktop omp's terminal is showing, as the phone sees and answers them. |
 | `omp/desktop/endpoint.rs` | 238 | The loopback listener desktop omps dial, and the file that tells them where it is. |
+| `omp/desktop/handover.rs` | 90 | The desktop links, for a daemon that takes over (src/swap.rs). |
 | `omp/desktop/install.rs` | 467 | Installing the desktop link extension into omp's agent directory, and the private-file helpers the link endpoint shares with it. |
 | `omp/desktop/rpc.rs` | 751 | Requests to a linked desktop omp, answered over its link socket. |
 | `omp/desktop/stream.rs` | 274 | Rebuilding the streaming assistant message from the owner's deltas. |
@@ -131,7 +132,7 @@ Last verified: 2026-12-23
 | `server/push.rs` | 1126 | Web-push notifications with a persisted device-scoped subscription store. |
 | `server/push/alerts.rs` | 678 | Feeds [`super::policy`] with what omp reports, and carries out what it decides. |
 | `server/push/inbox.rs` | 970 | The daemon's shared notification inbox: one bounded, durable list of recent notifications with shared read/dismissed state, and the cursor-addressed stream clients resume from. |
-| `server/push/policy.rs` | 939 | What a phone is told about a chat, decided from what the chat's owner reports. |
+| `server/push/policy.rs` | 934 | What a phone is told about a chat, decided from what the chat's owner reports. |
 | `server/push/progress.rs` | 271 | Live "a turn is running" events for the native notification stream. |
 | `server/push/turns.rs` | 276 | What a finished turn says on a lock screen: the agent's reply as one plain line. |
 | `server/push/webpush.rs` | 759 | Web Push implemented in-house: RFC 8291 payload encryption in RFC 8188 records, VAPID (RFC 8292) authorization and the notification payload. |
@@ -171,7 +172,7 @@ Last verified: 2026-12-23
 | `sessions/sqlite_read.rs` | 477 | Read-only SQLite table b-trees for omp's on-disk indexes. |
 | `sessions/watcher.rs` | 1064 | Cross-platform session-file tailer. |
 | `setup.rs` | 478 | The part of `omp-pulse setup` that reaches outside Pulse's own files: start the background service and create the HTTPS address, so one command ends at a QR code a phone can use. |
-| `swap.rs` | 591 | Replacing the running daemon with another build, without ending what it runs. |
+| `swap.rs` | 597 | Replacing the running daemon with another build, without ending what it runs. |
 | `tailscale.rs` | 704 | Tailscale's HTTPS front door: find the one that serves this daemon, say what stands in the way when there is none, and create it on request. |
 | `task.rs` | 34 | Spawning work, in a shape that compiles in pieces. |
 | `telemetry.rs` | 706 | Opt-in recording of how Pulse behaves, for finding and fixing problems later. |
@@ -182,7 +183,7 @@ Last verified: 2026-12-23
 | `terminal/herdr_startup.rs` | 533 | Safely configure and launch the selected Herdr server without tying its lifetime to omp-pulse. |
 | `types.rs` | 1479 | Shared types for the omp-pulse daemon. |
 
-Totals: 173 module files, 99056 lines (test-only files excluded).
+Totals: 174 module files, 99166 lines (test-only files excluded).
 
 A module that outgrew one file is a directory: `x.rs` keeps the module's header,
 its public API and the types its parts share, and `x/<part>.rs` holds one cohesive

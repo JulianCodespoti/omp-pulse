@@ -647,6 +647,19 @@ async fn cmd_serve(
     // Live activity: what every agent is doing now, pushed to the listing
     // socket and the native notification stream.
     omp_pulse::authority::activity::init(Arc::clone(&hub), Arc::clone(&session_states));
+    // Everything the last daemon knew of its chats, before the first of them can
+    // say more.
+    #[cfg(unix)]
+    if let Some(baggage) = &mut baggage {
+        let states = serde_json::from_value(baggage.states.take());
+        session_states.take(states.unwrap_or_else(|error| {
+            warn!(%error, "running turns show from their next step");
+            HashMap::new()
+        }));
+        hub.take_streams(baggage.streams.take(), session_states.daemon_instance_id());
+        omp_pulse::authority::activity::take(baggage.activity.take());
+        omp_pulse::omp::desktop::handover::take(&state, std::mem::take(&mut baggage.links));
+    }
     // Desktop omp processes dial this loopback listener and stream their own
     // agent events over it; routed through the child pipeline above. Without
     // it desktop conversations are still readable from their files.
@@ -669,14 +682,6 @@ async fn cmd_serve(
     // agents say now is heard.
     #[cfg(unix)]
     if let Some(baggage) = baggage {
-        session_states.take(
-            serde_json::from_value(baggage.states).unwrap_or_else(|error| {
-                warn!(%error, "running turns show from their next step");
-                HashMap::new()
-            }),
-        );
-        hub.take_streams(baggage.streams, session_states.daemon_instance_id());
-        omp_pulse::authority::activity::take(baggage.activity);
         let unfinished = omp_pulse::server::http::Unfinished::listen(&state, baggage.sends);
         swap::arrived();
         omp_pulse::omp::child::reap_strays(&baggage.agents.pids());

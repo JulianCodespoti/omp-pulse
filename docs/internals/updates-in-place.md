@@ -43,8 +43,10 @@ Receipts stay where they are, on disk. Those of an agent that came along are not
 marked as cut off, and are watched again (`Unfinished` in
 `src/server/http/prompt/sending.rs`).
 
-Desktop sessions are linked over a socket to their own omp, which dials the new
-daemon by itself, as after a restart.
+A chat in a terminal is linked over a socket to its own omp, which dials the new
+daemon by itself. The new daemon takes it for a link that has just dropped
+(`src/omp/desktop/handover.rs`), so its turn and its questions stay as they are for
+the 3 seconds any reconnect gets.
 
 ## When it goes wrong
 

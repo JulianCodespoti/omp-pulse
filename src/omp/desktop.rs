@@ -55,6 +55,8 @@ use crate::types::ChildEvent;
 mod agents;
 mod dialogs;
 mod endpoint;
+#[cfg(unix)]
+pub mod handover;
 mod install;
 mod rpc;
 mod stream;
@@ -1154,20 +1156,29 @@ pub(crate) fn unbind(state: &Arc<AppState>, binding: &Binding, reason: &str, exi
             link_gone(state, &binding.session);
         }
         Departure::Reconnecting(at) => {
-            let state = Arc::clone(state);
-            let session = binding.session.clone();
-            let pid = binding.pid;
-            let generation = binding.generation;
-            crate::task::spawn(async move {
-                tokio::time::sleep_until(at + RECONNECT_GRACE).await;
-                if expire_loss(&mut registry(), &session, generation, &tx) {
-                    tracing::info!(pid, %session, "desktop link gone");
-                    BOUND.notify_waiters();
-                    link_gone(&state, &session);
-                }
-            });
+            expect_back(
+                state,
+                binding.pid,
+                binding.session.clone(),
+                binding.generation,
+                at,
+            );
         }
     }
+}
+
+/// Close the turn of a link that dropped at `at`, unless it is back in time.
+fn expect_back(state: &Arc<AppState>, pid: i32, session: String, generation: u64, at: Instant) {
+    let state = Arc::clone(state);
+    crate::task::spawn(async move {
+        tokio::time::sleep_until(at + RECONNECT_GRACE).await;
+        let tx = state.children.event_sender();
+        if expire_loss(&mut registry(), &session, generation, &tx) {
+            tracing::info!(pid, %session, "desktop link gone");
+            BOUND.notify_waiters();
+            link_gone(&state, &session);
+        }
+    });
 }
 
 fn link_gone(state: &Arc<AppState>, session: &str) {

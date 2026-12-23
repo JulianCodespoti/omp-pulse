@@ -348,14 +348,9 @@ impl<'de> serde::Deserialize<'de> for Alert {
 }
 
 impl Policy {
-    /// Go on from what the last daemon knew. A desktop omp links up again by
-    /// itself and asks its open questions anew, under other ids.
+    /// Go on from what the last daemon knew.
     pub fn resume(&mut self, now: Instant) {
         for chat in self.chats.values_mut() {
-            if chat.owner.kind == SourceKind::Desktop {
-                chat.questions.clear();
-                chat.shown = None;
-            }
             // Whoever was looking has gone. Look again.
             let gates = chat.questions.iter_mut().filter_map(|q| q.gate.as_mut());
             for gate in gates.chain(chat.stop.as_mut().map(|stop| &mut stop.gate)) {

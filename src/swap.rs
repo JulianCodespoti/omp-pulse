@@ -14,6 +14,7 @@
 //! before that puts the old one back in place, agents and all ([`go_back`]).
 
 use crate::omp::child::Agents;
+use crate::omp::desktop::handover::{self as desktop, Links};
 use crate::server::http::AppState;
 use crate::types::ChildEvent;
 use serde::{Deserialize, Serialize};
@@ -53,6 +54,8 @@ const CHANGES_WITHIN: Duration = Duration::from_secs(10);
 pub struct Baggage {
     listener: Option<RawFd>,
     pub agents: Agents,
+    /// The terminals that are linked, and dial again.
+    pub links: Links,
     pub states: Value,
     pub streams: Value,
     pub activity: Value,
@@ -529,11 +532,14 @@ async fn depart(
     if let Some(reason) = on_its_way(state) {
         return Err(Stayed::Busy(reason));
     }
-    let sessions = agents.sessions();
+    let links = desktop::carry();
+    let mut sessions = links.sessions();
+    sessions.extend(agents.sessions());
     let section = |value: Result<Value, serde_json::Error>| value.unwrap_or_default();
     let baggage = json!({
         "listener": listener.as_raw_fd(),
         "agents": agents,
+        "links": links,
         "states": section(serde_json::to_value(state.session_states.carry(&sessions))),
         "streams": state.hub.carry_streams(&sessions),
         "activity": crate::authority::activity::carry(&sessions),
@@ -561,7 +567,7 @@ async fn depart(
     if stopping() {
         return Err("this daemon was told to stop".into());
     }
-    info!(program = %program.display(), agents = sessions.len(), "making way for another build");
+    info!(program = %program.display(), chats = sessions.len(), "making way for another build");
     let error = exec(program, &[(BAGGAGE, passed)]);
     for file in files {
         let _ = inherit(file, false);
