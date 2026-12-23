@@ -348,7 +348,7 @@ impl Inbox {
         E: Send + 'static,
     {
         let this = Arc::clone(self);
-        let task = tokio::spawn(async move {
+        let task = crate::task::spawn(async move {
             let _writer = this.writer.acquire().await;
             let mut next = this.lock().clone();
             let (result, events) = mutate(&mut next)?;
@@ -357,7 +357,7 @@ impl Inbox {
             };
             if let Some(path) = this.path.clone() {
                 let json = serialise(&next).map_err(write_failed)?;
-                tokio::task::spawn_blocking(move || super::write_atomic(&path, &json))
+                crate::task::spawn_blocking(move || super::write_atomic(&path, &json))
                     .await
                     .map_err(|e| format!("inbox write task failed: {e}"))
                     .and_then(|written| written)

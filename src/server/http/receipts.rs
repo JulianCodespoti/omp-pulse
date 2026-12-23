@@ -659,7 +659,7 @@ mod tests {
         };
         let registry = states_of(&source);
         let (tx, rx) = tokio::sync::broadcast::channel(16);
-        let watcher = tokio::spawn(watch_child_receipt(
+        let watcher = crate::task::spawn(watch_child_receipt(
             Arc::clone(&ledger),
             rx,
             "mine".to_owned(),

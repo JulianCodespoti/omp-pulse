@@ -16,13 +16,13 @@ Use a Node line that `engines` in `package.json` allows (22.22+, 24.15+ or 26+).
 
 ```sh
 npm ci                  # install exactly what the lockfile pins
-npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false   # the build the daemon embeds
+npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false   # the build a release embeds
 npm run dev             # Vite dev server over src/
 npm test                # unit tests in test/ (node --test)
 npm run typecheck       # tsc --noEmit
 ```
 
-The daemon embeds the repository-root `public/app/` at compile time, so after a client change rebuild with the command above and then rebuild the Rust binary. `npm run build` is a plain `vite build` into `web/dist/`, which nothing uses; it is not the build that ships. Never hand-edit `public/app/`. Keep the lockfile committed and pin dependency upgrades deliberately.
+A release binary embeds the repository-root `public/app/` at compile time, so to test one after a client change rebuild with the command above and then rebuild the Rust binary. To put a change live on your own daemon run `scripts/deploy/pulse-deploy.sh`, which needs neither. `npm run build` is a plain `vite build` into `web/dist/`, which nothing uses; it is not the build that ships. Never hand-edit `public/app/`. Keep the lockfile committed and pin dependency upgrades deliberately.
 
 Unit tests live in `test/<name>.test.mjs`; how they load `src/` (Node type stripping, or rolldown + jsdom through `test/support/react-dom.mjs`) is in [docs/contributing/testing.md](../docs/contributing/testing.md#web-client-unit-tests). Browser end-to-end suites are in `e2e/browser/`.
 

@@ -219,7 +219,7 @@ const SAMPLE_EVERY: Duration = Duration::from_secs(60);
 /// memory, its omp processes and its phones. Slow leaks and storms show here
 /// and in no single request.
 pub fn spawn_telemetry_sampler(state: Arc<AppState>) {
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         let mut tick = tokio::time::interval(SAMPLE_EVERY);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
@@ -229,7 +229,7 @@ pub fn spawn_telemetry_sampler(state: Arc<AppState>) {
             }
             let state = Arc::clone(&state);
             // `stats` reads /proc once per omp process.
-            let _ = tokio::task::spawn_blocking(move || {
+            let _ = crate::task::spawn_blocking(move || {
                 let own = i32::try_from(std::process::id())
                     .ok()
                     .and_then(crate::omp::child::mem_mb);

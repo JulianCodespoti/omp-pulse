@@ -233,7 +233,11 @@ async fn cmd_push_test(args: cli::PushTestArgs) -> Result<(), String> {
 async fn cmd_version() -> Result<(), String> {
     let paths = paths::Paths::resolve()?;
     println!("omp-pulse {}", env!("CARGO_PKG_VERSION"));
-    println!("app build:   {}", assets::build_id());
+    println!("build:       {}", assets::DAEMON_ID);
+    println!(
+        "web client:  {}",
+        assets::client_for(&paths.state_dir).unwrap_or_else(|| "(none)".to_owned())
+    );
     println!("config file: {}", paths.config_file.display());
     println!("state dir:   {}", paths.state_dir.display());
     println!("sessions:    {}", paths.sessions_root.display());
@@ -415,21 +419,30 @@ async fn cmd_serve(
         .map_err(|e| format!("local_addr: {e}"))?;
     // Publish where we actually are, so `omp-pulse doctor` and `omp-pulse pair`
     // work for a daemon started by a service unit with flags they cannot see.
-    paths::write_runtime(
-        &cfg.paths,
-        &RuntimeInfo {
-            bind: addr.ip().to_string(),
-            port: addr.port(),
-            pid: std::process::id(),
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            build: assets::build_id().to_string(),
-        },
-    );
+    // Again whenever another web client is published, which changes `build`.
+    let publish_runtime = {
+        let cfg = Arc::clone(&cfg);
+        move || {
+            paths::write_runtime(
+                &cfg.paths,
+                &RuntimeInfo {
+                    bind: addr.ip().to_string(),
+                    port: addr.port(),
+                    pid: std::process::id(),
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    build: assets::client_id().to_string(),
+                    daemon_id: assets::DAEMON_ID.to_string(),
+                },
+            );
+        }
+    };
+    assets::start(
+        &cfg.state_dir,
+        cfg.public_dir.clone(),
+        publish_runtime.clone(),
+    )?;
+    publish_runtime();
     omp_pulse::telemetry::init(&cfg.state_dir);
-    // Developer override: serve the web app from a live directory instead of
-    // the embedded copy (http.rs reads through `assets::read`, which consults
-    // this), so UI iteration needs no rebuild.
-    assets::set_override_dir(cfg.public_dir.clone());
     // An installed pulse-plugin skill describes the manifest this daemon
     // validates, so an upgrade refreshes it; one never installed stays absent.
     // Test daemons (e2e/with-test-daemon.sh, the bench) keep the developer's
@@ -439,7 +452,7 @@ async fn cmd_serve(
         std::env::var_os("OMP_PULSE_SKIP_SKILL_REFRESH").is_some_and(|value| !value.is_empty());
     if !skip_skill_refresh {
         let home = cfg.home.clone();
-        tokio::task::spawn_blocking(move || {
+        omp_pulse::task::spawn_blocking(move || {
             match paths::omp_agent_dir(&home)
                 .and_then(|agent_dir| omp_pulse::plugins::skill::refresh_if_installed(&agent_dir))
             {
@@ -560,7 +573,7 @@ async fn cmd_serve(
     // Uncertain sends whose prompt is in the transcript were delivered: settle
     // them (startup catches restarts; a minute tick while any receipt is
     // uncertain, a child that went silent). Parked while nothing is uncertain.
-    tokio::spawn(omp_pulse::authority::receipt_proof::run(Arc::clone(
+    omp_pulse::task::spawn(omp_pulse::authority::receipt_proof::run(Arc::clone(
         &commands,
     )));
     let session_states =
@@ -602,7 +615,7 @@ async fn cmd_serve(
     omp_pulse::server::http::spawn_admin_warmup(Arc::clone(&state));
     omp_pulse::server::http::spawn_telemetry_sampler(Arc::clone(&state));
 
-    tokio::spawn(supervise_router(
+    omp_pulse::task::spawn(supervise_router(
         // From here on, not from when the task first runs: agents that were
         // handed over are talking already.
         children.subscribe(),
@@ -627,7 +640,7 @@ async fn cmd_serve(
     // `index::warm_default` for why this must never delay the bind.
     {
         let state = Arc::clone(&state);
-        tokio::spawn(async move {
+        omp_pulse::task::spawn(async move {
             if let Err(error) = omp_pulse::sessions::index::warm_default(&state).await {
                 warn!(error = ?error, "default session listing warm failed");
             }
@@ -655,7 +668,8 @@ async fn cmd_serve(
     let loopback = addr.ip().is_loopback();
     info!(
         version = env!("CARGO_PKG_VERSION"),
-        app_build = assets::build_id(),
+        build = assets::DAEMON_ID,
+        web_client = %assets::client_id(),
         bind = %addr,
         loopback_only = loopback,
         state_dir = %cfg.paths.state_dir.display(),
@@ -824,7 +838,7 @@ fn notify_interrupted(push: &Arc<Push>, session: &str, cause: Cause, lost: Lost)
     let title = push::session_title(session);
     let body = interrupted::notice(cause, lost);
     let session = session.to_string();
-    tokio::spawn(async move {
+    omp_pulse::task::spawn(async move {
         push.notify(&session, &title, body, push::KIND_AGENT_END)
             .await;
     });
@@ -1517,7 +1531,7 @@ async fn router_task(
                     // What is left in the channel comes first: it may hold the
                     // end of a turn, and what the agent said in it.
                     let (push, state) = (Arc::clone(&push), Arc::clone(&state));
-                    tokio::spawn(async move {
+                    omp_pulse::task::spawn(async move {
                         tokio::time::sleep(CATCH_UP).await;
                         let runs = runs_now(&state, push.open_runs());
                         push.runs_are(&runs);
@@ -1564,7 +1578,7 @@ async fn supervise_router(
 ) {
     loop {
         let watch_rx = watch_tx.subscribe();
-        let task = tokio::spawn(router_task(
+        let task = omp_pulse::task::spawn(router_task(
             std::mem::replace(&mut child_rx, children.subscribe()),
             watch_rx,
             Arc::clone(&hub),

@@ -130,7 +130,7 @@ pub(super) async fn open(
 pub(super) fn warm_up(state: &Arc<AppState>, session: &str) {
     let state = Arc::clone(state);
     let session = session.to_owned();
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         let chat = Chat::look(&state.children, &session).await;
         let file = chat.file();
         if crate::omp::desktop::live_pid(file).is_none()
@@ -251,7 +251,7 @@ pub(super) async fn prompt(
         let sess = session.clone();
         let fp = fingerprint;
         let wit = witness;
-        match tokio::task::spawn_blocking(move || {
+        match crate::task::spawn_blocking(move || {
             commands.submit_dispatching_witnessed(&cmd_id, &sess, &fp, Some(&wit))
         })
         .await
@@ -271,7 +271,7 @@ pub(super) async fn prompt(
     // until the next daemon restart, and every outbox retry of the same
     // commandId replayed that receipt: a send pending forever. A JoinHandle
     // dropped with the request leaves the task running to its final receipt.
-    let route = tokio::spawn(prompt_route(
+    let route = crate::task::spawn(prompt_route(
         Arc::clone(&state),
         raw.to_owned(),
         session,
@@ -346,7 +346,7 @@ async fn prompt_route(
     // picks it up. A fast child still answers inline with the final receipt.
     let command_id = command_id.to_string();
     let source_states = Arc::clone(&state.session_states);
-    let mut dispatch = tokio::spawn({
+    let mut dispatch = crate::task::spawn({
         let ledger = Arc::clone(&ledger);
         let command_id = command_id.clone();
         let title_state = Arc::clone(&state);
@@ -387,10 +387,10 @@ async fn prompt_route(
                     source,
                     events,
                 }) => {
-                    tokio::spawn(title_untitled_session(title_state, session.clone(), text));
+                    crate::task::spawn(title_untitled_session(title_state, session.clone(), text));
                     let receipt = ledger.update(&command_id, ReceiptState::Received, None, None);
                     if receipt.is_ok() {
-                        tokio::spawn(watch_child_receipt(
+                        crate::task::spawn(watch_child_receipt(
                             Arc::clone(&ledger),
                             events,
                             command_id.clone(),

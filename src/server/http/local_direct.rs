@@ -171,7 +171,7 @@ mod tests {
             .layer(middleware::from_fn(identity_for_local_direct));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let server = crate::task::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let fetch = move |extra: &'static str| async move {
             let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
             let request = format!(

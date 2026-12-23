@@ -162,10 +162,7 @@ pub(super) async fn bootstrap(
 
     let mut body = Map::new();
     body.insert("ok".into(), Value::Bool(true));
-    body.insert(
-        "releaseId".into(),
-        Value::String(assets::build_id().to_owned()),
-    );
+    body.insert("releaseId".into(), json!(assets::client_id()));
     body.insert("protocolVersion".into(), json!(assets::PROTOCOL_VERSION));
     body.insert(
         "minClientProtocolVersion".into(),
@@ -180,7 +177,7 @@ pub(super) async fn bootstrap(
         let is_admin = context.is_admin();
         let cfg = state.cfg.clone();
         let state_for_peek = Arc::clone(&state);
-        let (recent_models, peeked) = tokio::task::spawn_blocking(move || {
+        let (recent_models, peeked) = crate::task::spawn_blocking(move || {
             let recent = crate::sessions::model_usage::recent_model_keys(
                 &cfg.sessions_root,
                 cfg.paths.omp_sessions_root.as_deref().ok(),
@@ -302,7 +299,7 @@ pub(super) fn trigger_background_warmup(state: Arc<AppState>, include_providers:
     {
         return;
     }
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -361,7 +358,7 @@ async fn warm_global_caches(state: &Arc<AppState>, include_providers: bool) {
 /// plugins) push live `invalidate` frames over `__sessions__`.
 pub fn spawn_admin_warmup(state: Arc<AppState>) {
     let warm_state = Arc::clone(&state);
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         tokio::time::sleep(WARMUP_DELAY).await;
         trigger_background_warmup(warm_state, true);
     });
@@ -499,7 +496,7 @@ fn start_omp_config_watcher(state: Arc<AppState>) {
 
     let weak_state = Arc::downgrade(&state);
     let mut credentials = crate::omp::admin::cache::auth_fingerprint(&state.cfg.home);
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         let _keep_watcher = watcher;
         while let Some(mut pending) = rx.recv().await {
             let deadline = tokio::time::sleep(WATCH_DEBOUNCE);

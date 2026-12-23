@@ -212,7 +212,7 @@ pub(super) async fn changes(
         }
         return err("session has not started yet");
     }
-    let collected = tokio::task::spawn_blocking(move || {
+    let collected = crate::task::spawn_blocking(move || {
         let Some(cwd) = jsonl::parse_header(&path).cwd else {
             return Err("session has no working directory".to_string());
         };

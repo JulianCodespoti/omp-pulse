@@ -109,7 +109,7 @@ fn enqueue(state: &Arc<AppState>, session: String) -> Result<watch::Receiver<Pro
     requests.insert(session.clone(), rx.clone());
     drop(requests);
     let state = Arc::clone(state);
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         let result = move_when_idle(&state, &session, &tx).await;
         tx.send_replace(Progress::Finished(Instant::now(), result));
     });

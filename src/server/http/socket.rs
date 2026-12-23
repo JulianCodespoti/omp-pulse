@@ -602,7 +602,7 @@ async fn handle_ws(
                 }
                 // The fingerprint lets a long-lived PWA notice it is running
                 // stale code and offer a reload (same value as /api/version:
-                // `assets::build_id`). Tiny frame — always text, never worth
+                // `assets::client_id`). Tiny frame — always text, never worth
                 // deflating.
                 let frame = heartbeat_frame();
                 // The 20s heartbeat is the liveness probe. Bound the send so
@@ -685,7 +685,7 @@ async fn handle_ws(
                                     match crate::omp::ui_dialog::socket_reply(&desktop_pending, &frame) {
                                         Ok(reply) => {
                                             let session = session.clone();
-                                            tokio::spawn(async move {
+                                            crate::task::spawn(async move {
                                                 if let Err(e) = crate::omp::desktop::answer_dialog(&session, &reply).await {
                                                     tracing::debug!(%session, error = ?e, "desktop ws dialog reply failed");
                                                 }
@@ -706,7 +706,7 @@ async fn handle_ws(
                                 let agent_id = frame.get("agentId").and_then(Value::as_str).unwrap_or("").to_owned();
                                 let text = frame.get("text").and_then(Value::as_str).map(str::to_owned);
                                 // The owner answers in its own time; the socket keeps reading.
-                                tokio::spawn(async move {
+                                crate::task::spawn(async move {
                                     if let Err(e) = crate::omp::desktop::agent_command(&session, &cmd, &agent_id, text.as_deref()).await {
                                         tracing::warn!(%session, error = %e, "agent-cmd failed");
                                     }
@@ -755,10 +755,11 @@ where
 }
 
 fn heartbeat_frame() -> axum::extract::ws::Utf8Bytes {
+    let client_id = assets::client_id();
     json!({
         "type": "hb",
-        "v": assets::build_id(),
-        "releaseId": assets::build_id(),
+        "v": client_id,
+        "releaseId": client_id,
         "protocolVersion": assets::PROTOCOL_VERSION,
         "minClientProtocolVersion": assets::MIN_CLIENT_PROTOCOL_VERSION,
         "telemetry": crate::telemetry::on(),

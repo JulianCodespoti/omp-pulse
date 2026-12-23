@@ -15,7 +15,7 @@
 # with the same stable release key as a self-hosted deployment APK (gradle
 # refuses a debug fallback), so sideloaded installs update in place. A
 # deployment APK with a baked server URL is built only by
-# scripts/deploy/pulse-deploy.sh.
+# scripts/deploy/pulse-apk.sh.
 #
 # Usage (from a clean checkout of the tag v<version in Cargo.toml>):
 #   scripts/release/release.sh            # build into dist/, no upload
@@ -44,9 +44,9 @@ TAG="v$VERSION"
 DIST="dist"
 BIN="omp-pulse"
 
-# The release workflow computes the release ID from the tagged commit of a
-# clean checkout; the APK carries one too, and they must agree. An upload from
-# any other tree would attach an APK that belongs to a different build.
+# The release workflow builds the tagged commit from a clean checkout, and the
+# APK carries the same web client and daemon. An upload from any other tree would
+# attach an APK that belongs to a different build.
 if [ "$MODE" != build-only ]; then
   tag_commit="$(git rev-parse -q --verify "refs/tags/$TAG^{commit}")" || {
     echo "tag $TAG does not exist; create and push it first (it starts the release workflow)" >&2
@@ -57,7 +57,7 @@ if [ "$MODE" != build-only ]; then
     exit 1
   }
   [ -z "$(git status --porcelain)" ] || {
-    echo "the working tree has changes; the APK would not match $TAG's release ID" >&2
+    echo "the working tree has changes; the APK would not match $TAG" >&2
     exit 1
   }
 fi
@@ -85,14 +85,13 @@ echo "=== android-arm64 (public APK)"
 (cd mobile && node_exec npm ci --no-audit --no-fund) >/dev/null
 (
   unset OMP_PULSE_SERVER_URL
-  # release-id.sh fingerprints the server URL, so the public build gets its
-  # own identity; web, runtime daemon and APK must all carry it.
-  RELEASE_ID="$(scripts/release/release-id.sh)"
-  export RELEASE_ID OMP_PULSE_RELEASE_ID="$RELEASE_ID" VITE_RELEASE_ID="$RELEASE_ID"
+  VITE_RELEASE_ID="$(scripts/release/release-id.sh client)"
+  OMP_PULSE_RELEASE_ID="$(scripts/release/release-id.sh apk)"
+  export VITE_RELEASE_ID OMP_PULSE_RELEASE_ID
   (cd web && node_exec npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false) >/dev/null
   (cd mobile && node_exec npx cap sync android) >/dev/null
   scripts/android/build-runtime.sh >/dev/null
-  # JDK 21 matches scripts/deploy/pulse-deploy.sh; the system default fails in jlink.
+  # JDK 21 matches scripts/deploy/pulse-apk.sh; the system default fails in jlink.
   (cd mobile/android && JAVA_HOME="$JDK" ./gradlew --quiet assembleRelease) >/dev/null
 )
 name="$BIN-$VERSION-android-arm64.apk"

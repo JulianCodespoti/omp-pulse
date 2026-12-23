@@ -25,20 +25,24 @@ See [docs/contributing/android.md](../docs/contributing/android.md).
   write that file.
 - `install-phone.sh [--no-build]`: builds the signed release APK in stage
   order and installs it on an adb-paired phone, then checks the phone serves
-  the new release ID. Never touches the desktop daemon.
+  the new web client. Never touches the desktop daemon.
 
 ## `deploy/`: putting a change live on your own daemon
 
 See [docs/contributing/deploying.md](../docs/contributing/deploying.md).
 
-- `pulse-deploy.sh`: the build-and-deploy pipeline (web, Capacitor, runtime
-  library, Gradle, cargo, restart) in its load-bearing order.
+- `pulse-deploy.sh`: builds the parts that differ from what is live (web client,
+  daemon, Android app) and puts them live; `--apk`, `--build-only`, `--rollback`,
+  `--phone`.
+- `pulse-apk.sh`: builds the Android app for your own daemon and offers it there;
+  `pulse-deploy.sh` runs it in the background.
 - `pulse-restart.sh`: waits until no daemon-hosted turn is running, then
   installs the binary, restarts and verifies the release ID; `--status`,
   `--cancel`, `--force`.
 - `pulse-target.sh`: sourced helper that finds the running service and its
   HTTPS endpoint.
-- `pulse-deploy.test.sh`: sandboxed test of the scripts above (in the gate).
+- `pulse-deploy.test.sh`, `deploy-parts.test.sh`: sandboxed tests of the scripts
+  above (in the gate).
 - `verify-as-user.mjs`, `verify-perf.mjs`, `verify-herdr-alignment.py`:
   read-only checks against a deployed daemon (not in the gate).
 
@@ -82,9 +86,10 @@ See [docs/contributing/releasing.md](../docs/contributing/releasing.md).
   names the installers expect.
 - `publish-assets.sh <tag> <dir> [--publish]`: uploads to the tag's release
   and rewrites `SHA256SUMS` over every asset it holds.
-- `release-id.sh`: prints the release ID of the source tree.
+- `release-id.sh client|daemon|apk`: prints the identity of that part of the
+  source tree.
 - `third-party-licenses.mjs <outDir>`: writes the licence notices of every
-  bundled crate and npm package (run by every web build).
+  bundled crate and npm package (part of every web build).
 - `set-repo.sh <owner> [name]`: points every repository reference at a fork.
 
 ## `ui/`: looking at the web client

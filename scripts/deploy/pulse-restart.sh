@@ -147,6 +147,12 @@ done
 # The new one is running, unless it is the old one put back in place.
 error="$(field .swap.error "$SWAP")"
 [ -z "$error" ] || put_back "the new daemon did not start, and the old one goes on: $error"
+case "$NEW" in
+*/omp-pulse-"$DAEMON") ;;
+# It changes to the file it was started from, which the service definition may no
+# longer name.
+*/omp-pulse-*) fail "daemon $DAEMON runs, not the one in $NEW: was the service definition changed since it started? --force applies that" ;;
+esac
 [ -z "$BEFORE" ] || rm -f -- "$BEFORE"
 took=$(((${EPOCHREALTIME/[.,]/} - began) / 1000))
 echo "daemon $DAEMON is live, after $took ms"

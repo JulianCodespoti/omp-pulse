@@ -166,9 +166,8 @@ pub struct AppState {
 // serves stale-while-revalidate, and answers If-None-Match / ?since= with
 // 304 — see `index.rs` for the design and the measured numbers behind it.
 
-// Content fingerprint of the served app: the embedded app's digest from
-// `assets::build_id()` — the single source of truth for the stale-client
-// heartbeat, shared with `/api/version` (see `assets.rs`).
+// Content fingerprint of the served app: `assets::client_id()`, the single
+// source of truth for the stale-client heartbeat, shared with `/api/version`.
 //
 // WHY: the phone runs the app as a PWA, and a PWA page never re-executes until
 // it is closed and reopened — so a client can stay on hours-old JavaScript
@@ -451,7 +450,7 @@ fn session_path_from_body(body: &Value) -> Option<&str> {
 /// which every socket and request scheduled on that worker waited. `None`
 /// only when the read panicked.
 async fn off_runtime<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    tokio::task::spawn_blocking(read).await.ok()
+    crate::task::spawn_blocking(read).await.ok()
 }
 
 // --- Session authority -------------------------------------------------------
@@ -592,19 +591,15 @@ fn merge_turn(page: &mut Value, turn: TurnState) {
 
 // --- Static files ------------------------------------------------------------
 
-/// Serve a web-app resource from the embedded assets (or the developer's
-/// override directory when one is configured — see `assets::set_override_dir`).
+/// Serve a web-app resource. `assets::find` decides where it comes from, guards
+/// against traversal, and types it. Content-type is deliberately NOT decided
+/// here: only `assets` knows which file a request actually landed on, because
+/// "/app/" has no extension yet serves the page. Deriving the type from the
+/// request path labelled that `application/octet-stream`, which makes a browser
+/// download the page instead of rendering it.
 ///
-/// `assets::read` owns the override-vs-embedded decision, the traversal guard,
-/// and the content-type of whatever it resolved to. Content-type is
-/// deliberately NOT decided here: only `assets` knows which file a request
-/// actually landed on, because "/app/" has no extension yet serves
-/// `app/index.html`. Deriving the type from the request path labelled that
-/// `application/octet-stream`, which makes a browser download the page
-/// instead of rendering it.
-///
-/// This function keeps the cache policy. Shell entries (`/`, `/index.html`,
-/// `/sw.js`, `/manifest.webmanifest`) are `no-cache` — the PWA shell must
+/// This function keeps the cache policy. Shell entries (`/app/`, `/app/sw.js`,
+/// `/app/manifest.webmanifest`) are `no-cache` — the PWA shell must
 /// revalidate every load, and a cached service worker is exactly how stale
 /// UIs stay stale. Vite's `name-HASH.ext` assets (structurally detected via
 /// `assets::is_hashed_asset`) are `public, max-age=31536000, immutable`;
@@ -617,7 +612,7 @@ fn merge_turn(page: &mut Value, turn: TurnState) {
 /// The route's `CompressionLayer` leaves a response that already has
 /// `Content-Encoding` alone, so this replaces runtime gzip-6 (~85 ms of phone
 /// CPU per cold remote load) instead of stacking on it.
-fn serve_static(request_path: &str, accept_encoding: &str) -> Response {
+async fn serve_static(request_path: &str, accept_encoding: &str) -> Response {
     // A directory must be reached with its trailing slash, or the shell's
     // relative asset URLs resolve one level too high — see
     // `assets::needs_trailing_slash`. 308 keeps the method and is cacheable.
@@ -628,24 +623,22 @@ fn serve_static(request_path: &str, accept_encoding: &str) -> Response {
             .body(Body::empty())
             .unwrap_or_else(|_| not_found());
     }
-    if let Some((body, ctype, encoding)) = assets::read_precompressed(request_path, accept_encoding)
-    {
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header("content-type", ctype)
-            .header("content-encoding", encoding.token())
-            .header("vary", "accept-encoding")
-            .header("cache-control", assets::cache_control(request_path))
-            .body(Body::from(body))
-            .unwrap_or_else(|_| not_found());
-    }
-    let Some((body, ctype)) = assets::read(request_path) else {
+    let Some(asset) = assets::find(request_path, accept_encoding) else {
         return not_found();
     };
-    Response::builder()
+    let mut response = Response::builder()
         .status(StatusCode::OK)
-        .header("content-type", ctype)
-        .header("cache-control", assets::cache_control(request_path))
+        .header("content-type", asset.content_type)
+        .header("cache-control", assets::cache_control(request_path));
+    if let Some(encoding) = asset.encoding {
+        response = response
+            .header("content-encoding", encoding.token())
+            .header("vary", "accept-encoding");
+    }
+    let Some(body) = asset.bytes().await else {
+        return not_found();
+    };
+    response
         .body(Body::from(body))
         .unwrap_or_else(|_| not_found())
 }
@@ -664,7 +657,7 @@ async fn static_file(headers: HeaderMap, Path(rel): Path<String>) -> Response {
         .get(header::ACCEPT_ENCODING)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    serve_static(&format!("/{rel}"), accept_encoding)
+    serve_static(&format!("/{rel}"), accept_encoding).await
 }
 
 // --- Router ------------------------------------------------------------------

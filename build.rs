@@ -1,69 +1,47 @@
-//! Rebuild triggers for the assets embedded into the binary.
-//!
-//! `src/server/assets.rs` embeds the whole `public/` tree with
-//! `include_dir!("$CARGO_MANIFEST_DIR/public")`. That macro reads the directory
-//! at compile time, but cargo tracks only files it can see through the module
-//! graph — it has no idea `public/` is an input. Without the directive below,
-//! changing or adding a file under `public/` does NOT trigger a rebuild, and
-//! the binary keeps serving whatever was embedded the last time some unrelated
-//! `.rs` file happened to change.
-//!
-//! That bit for real: a freshly built `public/app-release.apk` returned 404
-//! while the months-old `app-debug.apk` still served, because no Rust source
-//! had changed and cargo skipped the compile entirely.
-//!
-//! INVARIANT: any directory embedded at compile time must be declared here.
+//! The daemon's identity, the protocol numbers and, for a binary that carries
+//! the web client, the rebuild trigger for it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use sha2::{Digest, Sha256};
+
+/// Everything the daemon is compiled from, except its tests. The last two are
+/// `include_str!`ed by `src/plugins/skill.rs`.
+///
+/// INVARIANT: `scripts/release/release-id.sh daemon` lists the same inputs and
+/// hashes them the same way, because a deploy has to know the ID without
+/// compiling. It passes the one it worked out as `OMP_PULSE_DAEMON_ID`, and the
+/// build stops when the two differ.
+const DAEMON_INPUTS: [&str; 8] = [
+    "src",
+    "extensions",
+    "build.rs",
+    "Cargo.toml",
+    "Cargo.lock",
+    "protocol-version.json",
+    "docs/user/plugins.md",
+    "examples/plugins",
+];
 
 fn main() {
-    // include_dir! reads the tree at compile time; cargo does not recurse into
-    // it without explicit directives.
-    println!("cargo:rerun-if-changed=public");
-    watch_tree(Path::new("public"));
-    println!("cargo:rerun-if-changed=extensions");
-    watch_tree(Path::new("extensions"));
-    println!("cargo:rerun-if-env-changed=OMP_PULSE_RELEASE_ID");
-    println!("cargo:rerun-if-changed=protocol-version.json");
-    // Fail loudly when the web client has not been built.
-    //
-    // `include_dir!` happily embeds a `public/` that has no `app/` in it, and
-    // the result is a daemon that answers 404 for /app/ — the phone's actual
-    // URL. That is a silent break: the build is green, the daemon starts, and
-    // only the phone notices. The whole class of "embedded assets are quietly
-    // stale" already cost real time once (a fresh APK 404'd while a months-old
-    // one still downloaded), so it gets an error rather than a comment.
-    if !Path::new("public/app/index.html").exists() {
-        panic!(
-            "public/app/index.html is missing — the web client has not been built.\n\
-             The daemon embeds public/ at COMPILE time, so building now would produce \
-             a binary that 404s /app/ on the phone while looking healthy.\n\
-             Run ./scripts/pulse-deploy.sh (or, web only:\n\
-             cd web && npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false)"
-        );
+    // Cargo follows a directory to every file in it.
+    for input in DAEMON_INPUTS {
+        println!("cargo:rerun-if-changed={input}");
     }
-    // The identity belongs to the release unit that produced these assets.
-    // Recomputing it here used a different hash than the deploy script, so an
-    // ordinary cargo invocation after deployment silently changed the daemon's
-    // identity while embedding the exact same web client.
-    let release_id = std::fs::read_to_string("public/app/release-id")
-        .expect("public/app/release-id is missing; rebuild the web client with scripts/deploy/pulse-deploy.sh --no-restart");
-    let release_id = release_id.trim();
-    assert!(
-        !release_id.is_empty()
-            && release_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')),
-        "invalid embedded release identity"
-    );
-    if let Ok(requested) = std::env::var("OMP_PULSE_RELEASE_ID") {
+    println!("cargo:rerun-if-env-changed=OMP_PULSE_DAEMON_ID");
+    let daemon_id = daemon_id();
+    if let Ok(expected) = std::env::var("OMP_PULSE_DAEMON_ID") {
         assert_eq!(
-            requested.trim(),
-            release_id,
-            "daemon and embedded client identities differ; run the canonical deploy pipeline"
+            expected, daemon_id,
+            "the daemon's sources changed while it was being built, or \
+             scripts/release/release-id.sh and build.rs no longer hash the same files"
         );
     }
-    println!("cargo:rustc-env=OMP_PULSE_RELEASE_ID={release_id}");
+    println!("cargo:rustc-env=OMP_PULSE_DAEMON_ID={daemon_id}");
+
+    if std::env::var_os("CARGO_FEATURE_EMBEDDED_CLIENT").is_some() {
+        embed_client();
+    }
 
     // Protocol numbers come from one file, `protocol-version.json`, shared with
     // Gradle, the deploy manifest and the web build. They are emitted as
@@ -74,17 +52,76 @@ fn main() {
     println!("cargo:rustc-env=OMP_PULSE_MIN_CLIENT_PROTOCOL_VERSION={min_client_protocol_version}");
 }
 
-fn watch_tree(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        println!("cargo:rerun-if-changed={}", path.display());
-        if path.is_dir() {
-            watch_tree(&path);
-        }
+/// `src/server/assets.rs` embeds `public/app` with `include_dir!`, which reads
+/// the tree at compile time without cargo knowing. Undeclared, a rebuilt client
+/// left the binary serving whatever was embedded the last time some unrelated
+/// `.rs` file happened to change.
+///
+/// INVARIANT: any directory embedded at compile time must be declared here.
+fn embed_client() {
+    println!("cargo:rerun-if-changed=public/app");
+    // `include_dir!` happily embeds a tree without a page in it, and the result
+    // is a daemon that starts and answers 404 on the phone's actual URL.
+    if !Path::new("public/app/index.html").exists() {
+        panic!(
+            "public/app/index.html is missing: the web client has not been built, and this \
+             binary would carry none. Build it first:\n\
+             cd web && npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false"
+        );
     }
+    let client_id = std::fs::read_to_string("public/app/release-id")
+        .expect("public/app/release-id is missing; build the web client again");
+    let client_id = client_id.trim();
+    assert!(
+        !client_id.is_empty()
+            && client_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.')),
+        "public/app/release-id is not a valid identity"
+    );
+    println!("cargo:rustc-env=OMP_PULSE_CLIENT_ID={client_id}");
+}
+
+/// The first 20 digits of a SHA-256 over `sha256sum`'s listing of the inputs in
+/// byte order.
+fn daemon_id() -> String {
+    let mut files = Vec::new();
+    for input in DAEMON_INPUTS {
+        collect(Path::new(input), &mut files);
+    }
+    let mut names: Vec<String> = files
+        .iter()
+        .map(|file| file.to_string_lossy().replace('\\', "/"))
+        .collect();
+    names.sort_unstable();
+    let mut listing = Sha256::new();
+    for name in names {
+        let bytes = std::fs::read(&name).unwrap_or_else(|error| panic!("{name}: {error}"));
+        listing.update(format!("{}  {name}\n", hex(&Sha256::digest(bytes))));
+    }
+    hex(&listing.finalize())[..20].to_owned()
+}
+
+/// Every file at or below `path` that ends up in the binary. Tests do not, and a
+/// changed test must not put a new daemon live.
+fn collect(path: &Path, files: &mut Vec<PathBuf>) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if path.is_dir() {
+        if matches!(&*name, "test" | "tests" | "testdata") {
+            return;
+        }
+        let entries = std::fs::read_dir(path)
+            .unwrap_or_else(|error| panic!("cannot list {}: {error}", path.display()));
+        for entry in entries.flatten() {
+            collect(&entry.path(), files);
+        }
+    } else if !name.ends_with("tests.rs") {
+        files.push(path.to_owned());
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Read `protocol-version.json` and check the shape the runtime depends on.

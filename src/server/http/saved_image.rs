@@ -78,7 +78,7 @@ pub(super) async fn read_saved(
         return coded(StatusCode::BAD_REQUEST, "invalid_url", "url required");
     }
     let store = Arc::clone(store);
-    let read = tokio::task::spawn_blocking(move || store.read(&session, &url)).await;
+    let read = crate::task::spawn_blocking(move || store.read(&session, &url)).await;
     match read {
         Ok(Ok(Some(image))) => {
             let mut response = Response::new(Body::from(image.bytes));
@@ -129,7 +129,7 @@ pub(super) async fn import_saved(
     }
     let embedded = {
         let (session, url) = (session.clone(), url.clone());
-        tokio::task::spawn_blocking(move || files::session_embeds_remote_image(&session, &url))
+        crate::task::spawn_blocking(move || files::session_embeds_remote_image(&session, &url))
             .await
     };
     match embedded {

@@ -155,7 +155,7 @@ pub(super) async fn notify_stream(
     let hub = Arc::clone(&state.hub);
     let stream_devices = Arc::clone(&devices);
     let stream_device_id = device_id.clone();
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         // Retained history first (the phone was in Doze), then live. The
         // subscription owns that boundary — which of the two a notification
         // arrived on is its business, not this loop's.
@@ -293,7 +293,7 @@ pub(super) async fn debug_notify(
         .unwrap_or("This is a test from the daemon")
         .to_string();
     let push = Arc::clone(&state.push);
-    tokio::spawn(async move {
+    crate::task::spawn(async move {
         push.notify(&session, &title, &text, crate::server::push::KIND_AGENT_END)
             .await;
     });
@@ -359,7 +359,7 @@ pub(super) async fn notifications_ack(
                 // close the notification instead of leaving a read one up.
                 let push = Arc::clone(&state.push);
                 let views = ack.updated.clone();
-                tokio::spawn(async move { push.push_state(&views).await });
+                crate::task::spawn(async move { push.push_state(&views).await });
             }
             ok(json!({
                 "ok": true,

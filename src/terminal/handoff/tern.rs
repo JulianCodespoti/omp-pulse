@@ -489,7 +489,7 @@ impl Launcher for TernLauncher {
         // a Tern pane's PATH comes from the user's shell and may name another
         // install (or none). Tern quotes each argument for the pane's shell, so a
         // path with spaces survives as one argument.
-        let omp = tokio::task::spawn_blocking(crate::paths::find_omp_binary)
+        let omp = crate::task::spawn_blocking(crate::paths::find_omp_binary)
             .await
             .ok()
             .flatten()

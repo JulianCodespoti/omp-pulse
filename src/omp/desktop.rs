@@ -632,7 +632,7 @@ pub async fn agent_transcript(
             connection,
         )
     };
-    let read = tokio::task::spawn_blocking(move || read_chunk(&file, from_byte))
+    let read = crate::task::spawn_blocking(move || read_chunk(&file, from_byte))
         .await
         .map_err(|_| TranscriptError::Host)?;
     match read {
@@ -1044,7 +1044,7 @@ pub(crate) fn bind(
             "desktop link connected to a session we host — shutting our writer down");
         let state = Arc::clone(state);
         let binding = binding.clone();
-        tokio::spawn(async move {
+        crate::task::spawn(async move {
             state.children.close(&binding.session).await;
             // While the child lived the session had two owners, and the
             // session registry refuses events from either rather than pick
@@ -1158,7 +1158,7 @@ pub(crate) fn unbind(state: &Arc<AppState>, binding: &Binding, reason: &str, exi
             let session = binding.session.clone();
             let pid = binding.pid;
             let generation = binding.generation;
-            tokio::spawn(async move {
+            crate::task::spawn(async move {
                 tokio::time::sleep_until(at + RECONNECT_GRACE).await;
                 if expire_loss(&mut registry(), &session, generation, &tx) {
                     tracing::info!(pid, %session, "desktop link gone");

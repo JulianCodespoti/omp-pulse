@@ -22,12 +22,9 @@
 #   3. `cargo zigbuild` is installed (cargo install cargo-zigbuild + zig).
 #   Otherwise it stops and says how to get one of them.
 #
-# INVARIANT: public/ must already hold the built web client. The daemon embeds
-# public/ at compile time (include_dir!), so this runs AFTER vite; build.rs
-# refuses to build without public/app/index.html.
-# INVARIANT: the runtime daemon never embeds public/app-release.apk. That APK
-# contains this library, so embedding it would nest every previous release
-# inside the next one and grow the APK without bound.
+# INVARIANT: public/app must already hold the built web client. The daemon embeds
+# it at compile time (include_dir!), so this runs AFTER vite; build.rs refuses to
+# build without public/app/index.html.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -43,9 +40,6 @@ DEST="$DEST_DIR/libomppulse.so"
 # sources. Override only with OMP_PULSE_RUNTIME_TARGET_DIR.
 TARGET_DIR="${OMP_PULSE_RUNTIME_TARGET_DIR:-$ROOT/target/android-runtime}"
 export CARGO_TARGET_DIR="$TARGET_DIR"
-# Outside public/ so nothing parked here is embedded, inside target/ so it is
-# ignored by git and by release-id.sh.
-ASIDE="$TARGET_DIR/aside"
 
 die() {
   echo "build-android-runtime: $*" >&2
@@ -56,27 +50,7 @@ command -v cargo >/dev/null || die "cargo not found"
 command -v node >/dev/null || die "node not found (used to verify the produced ELF)"
 [ -f public/app/index.html ] || die "public/app is not built. Build the web client first:
   (cd web && npx vite build --base=./ --outDir ../public/app --emptyOutDir --sourcemap false)
-or run scripts/deploy/pulse-deploy.sh, which orders the stages for you."
-
-# ── keep the downloadable APK out of the embedded tree ──────────────────────
-# A previous run killed with SIGKILL could not run its trap; put the files back
-# before anything else so the host daemon never loses its download link.
-restore_apk() {
-  local f
-  for f in app-release.apk app-release.json; do
-    if [ -f "$ASIDE/$f" ]; then
-      mv -f "$ASIDE/$f" "public/$f"
-    fi
-  done
-}
-restore_apk
-trap restore_apk EXIT
-mkdir -p "$ASIDE"
-for f in app-release.apk app-release.json; do
-  if [ -f "public/$f" ]; then
-    mv -f "public/$f" "$ASIDE/$f"
-  fi
-done
+or run scripts/deploy/pulse-apk.sh, which orders the stages for you."
 
 # ── pick the toolchain ───────────────────────────────────────────────────────
 HOST="$(rustc -vV | sed -n 's/^host: //p')"

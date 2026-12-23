@@ -24,6 +24,13 @@ path = "src/lib.rs"
 name = "omp-pulse"
 path = "src/bin/omp-pulse/main.rs"
 
+[features]
+default = ["embedded-client"]
+# The web client inside the binary, so that a release is one file. A deploy to
+# one's own daemon leaves it out and publishes the client beside the daemon
+# (src/server/assets/published.rs): a web change then compiles no Rust.
+embedded-client = ["dep:include_dir"]
+
 [dependencies]
 aes-gcm = "0.11.0"
 axum = { version = "0.8.9", features = ["ws"] }
@@ -33,7 +40,7 @@ directories = "6.0.0"
 flate2 = "1.1.9"
 futures-util = "0.3.33"
 hkdf = "0.13.0"
-include_dir = "0.7.4"
+include_dir = { version = "0.7.4", optional = true }
 ignore = "0.4"
 libc = "0.2"
 notify = "8.2.0"
@@ -81,8 +88,22 @@ proptest = { version = "1", default-features = false, features = ["std"] }
 # the tree through ureq (same version, ring provider); this adds no package.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
-# build.rs parses the shared protocol-version.json. serde_json is already a
-# runtime dependency, so this adds no new package to the tree.
+# build.rs parses the shared protocol-version.json and fingerprints the daemon's
+# sources. Both are already runtime dependencies, so this adds no new package.
 [build-dependencies]
 serde_json = "1.0.151"
+sha2 = "0.11.0"
 
+# What scripts/deploy/pulse-deploy.sh puts live on one's own daemon, built
+# without `embedded-client`: optimised like a release, but compiled in pieces, so
+# that a changed line costs the pieces it is in. Even the light link-time
+# optimisation a release gets by default joins the pieces up again.
+[profile.live]
+inherits = "release"
+incremental = true
+codegen-units = 256
+lto = "off"
+
+# Dependencies are compiled once, so they may as well be compiled well.
+[profile.live.package."*"]
+codegen-units = 16

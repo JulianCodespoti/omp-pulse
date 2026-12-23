@@ -13,14 +13,16 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
-/// Compare the loaded client with the same release identity served on both
-/// socket heartbeats. Git labels alone cannot distinguish dirty builds.
+/// `releaseId` is the web client being served: a phone compares the one it runs
+/// with it, here and on both socket heartbeats. `daemonId` is this program.
 pub(super) async fn version() -> Response {
+    let client_id = assets::client_id();
     ok(json!({
         "ok": true,
-        "version": assets::build_id(),
-        "releaseId": assets::build_id(),
-        "build": assets::build_id(),
+        "version": client_id,
+        "releaseId": client_id,
+        "build": client_id,
+        "daemonId": assets::DAEMON_ID,
         "protocolVersion": assets::PROTOCOL_VERSION,
         "minClientProtocolVersion": assets::MIN_CLIENT_PROTOCOL_VERSION,
         "capabilities": assets::CAPABILITIES,
@@ -111,7 +113,8 @@ pub(super) async fn health(
         "ok": true,
         "observedAt": std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .map(|elapsed| elapsed.as_millis() as u64).unwrap_or(0),
-        "releaseId": assets::build_id(),
+        "releaseId": assets::client_id(),
+        "daemonId": assets::DAEMON_ID,
         "protocolVersion": assets::PROTOCOL_VERSION,
         "minClientProtocolVersion": assets::MIN_CLIENT_PROTOCOL_VERSION,
         "credentials": {
@@ -129,7 +132,7 @@ pub(super) async fn health(
 /// unreadable or schema-drifted database is intentionally indistinguishable
 /// from an empty history so opening the picker can never break the daemon.
 pub(super) async fn model_usage(State(state): State<Arc<AppState>>) -> Response {
-    let models = tokio::task::spawn_blocking(move || {
+    let models = crate::task::spawn_blocking(move || {
         crate::sessions::model_usage::recent_model_keys(
             &state.cfg.sessions_root,
             state.cfg.paths.omp_sessions_root.as_deref().ok(),
@@ -228,8 +231,8 @@ fn status_json(state: &Arc<AppState>) -> Value {
     json!({
         "ok": true,
         "version": env!("CARGO_PKG_VERSION"),
-        "buildId": assets::build_id(),
-        "releaseId": assets::build_id(),
+        "releaseId": assets::client_id(),
+        "daemonId": assets::DAEMON_ID,
         "protocolVersion": assets::PROTOCOL_VERSION,
         "minClientProtocolVersion": assets::MIN_CLIENT_PROTOCOL_VERSION,
         "platform": {

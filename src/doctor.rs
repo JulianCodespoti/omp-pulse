@@ -517,7 +517,7 @@ fn check_bind_exposure(bind: &str, port: u16) -> Check {
 
 // ───────────────────────────────────────────────────────────────────────────
 // Check: `daemon` — reachable on the configured address, /api/status parses,
-// and it reports its own version and app build id.
+// and it reports its own version and daemon id.
 // ───────────────────────────────────────────────────────────────────────────
 
 /// GET `<path>` on the daemon over raw HTTP/1.1 with the bearer token (no
@@ -608,32 +608,27 @@ async fn check_daemon(paths: &Paths) -> Check {
             start_fix,
         );
     }
-    // /api/status reports the daemon crate version AND the app build id (the
-    // fingerprint the stale-client heartbeat sends). This doctor binary
-    // embeds its own copy via assets::build_id, so a mismatch means the
-    // daemon is stale or has a public_dir override.
-    let version = json
-        .get("version")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let build_id = json
-        .get("buildId")
-        .and_then(|v| v.as_str())
-        .map(str::to_string);
-    let local = assets::build_id();
+    // Whether the daemon that answers is the program this doctor belongs to: one
+    // that was replaced on disk and never restarted looks healthy otherwise. The
+    // client it serves has an identity of its own and may be newer than either.
+    let text = |key: &str| json.get(key).and_then(|v| v.as_str());
     let mut detail = String::from("HTTP 200 — /api/status ok");
-    match &version {
+    match text("version") {
         Some(v) => detail.push_str(&format!("; daemon version {v}")),
         None => detail.push_str("; daemon version unknown (stale binary?)"),
     }
-    match (&build_id, local) {
-        (Some(b), l) if *b == l => {
-            detail.push_str(&format!("; app build {b} (matches this binary)"));
+    match text("daemonId") {
+        Some(id) if id == assets::DAEMON_ID => {
+            detail.push_str(&format!("; build {id} (matches this binary)"));
         }
-        (Some(b), l) => detail.push_str(&format!(
-            "; app build {b}, this doctor binary embeds {l}; stale daemon or a public_dir override"
+        Some(id) => detail.push_str(&format!(
+            "; build {id}, this doctor is build {}: the daemon runs another binary",
+            assets::DAEMON_ID
         )),
-        (None, _) => detail.push_str("; app build id missing from /api/status (stale binary)"),
+        None => detail.push_str("; build id missing from /api/status (stale binary)"),
+    }
+    if let Some(id) = text("releaseId") {
+        detail.push_str(&format!("; serves web client {id}"));
     }
     // The binary the DAEMON resolved, versus the one this doctor would resolve.
     // These diverge whenever the service's PATH differs from the shell's, which

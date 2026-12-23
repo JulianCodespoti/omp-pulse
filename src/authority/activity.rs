@@ -166,7 +166,7 @@ pub fn init(
         return;
     }
     let _ = AUTHORITY.set(authority);
-    tokio::spawn(async {
+    crate::task::spawn(async {
         let mut tick = tokio::time::interval(FLUSH_TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {

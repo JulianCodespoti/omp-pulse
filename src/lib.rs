@@ -21,6 +21,7 @@ pub mod setup;
 #[cfg(unix)]
 pub mod swap;
 pub mod tailscale;
+pub mod task;
 pub mod telemetry;
 pub mod terminal;
 pub mod types;

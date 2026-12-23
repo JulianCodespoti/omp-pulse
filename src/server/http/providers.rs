@@ -321,10 +321,10 @@ fn start_login_inner(
     });
     // omp prints prompts and the URL on either stream.
     let outputs = [
-        tokio::spawn(pump(generation, stdout)),
-        tokio::spawn(pump(generation, stderr)),
+        crate::task::spawn(pump(generation, stdout)),
+        crate::task::spawn(pump(generation, stderr)),
     ];
-    tokio::spawn(supervise(SuperviseArgs {
+    crate::task::spawn(supervise(SuperviseArgs {
         generation,
         child,
         stdin,
@@ -395,7 +395,7 @@ async fn load_providers_cached(state: &AppState) -> admin::Result<CachedPayload>
                 }));
             }
             let cfg = state.cfg.clone();
-            let signed_in = tokio::task::spawn_blocking(move || {
+            let signed_in = crate::task::spawn_blocking(move || {
                 crate::sessions::model_usage::signed_in_providers(
                     &cfg.sessions_root,
                     cfg.paths.omp_sessions_root.as_deref().ok(),
@@ -556,7 +556,7 @@ async fn relay_callback(callback: &Uri, port: u16) -> Response {
             "This redirect does not match a running sign-in. Start a new sign-in and try again.",
         );
     };
-    let delivered = tokio::task::spawn_blocking(move || {
+    let delivered = crate::task::spawn_blocking(move || {
         let config = ureq::Agent::config_builder()
             .proxy(None)
             .max_redirects(0)
@@ -812,7 +812,7 @@ mod tests {
             login_input(callback("old")).await.status(),
             StatusCode::BAD_REQUEST
         );
-        let browser = tokio::spawn(async move {
+        let browser = crate::task::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
             use tokio::io::AsyncBufReadExt;
             let mut stream = tokio::io::BufReader::new(stream);

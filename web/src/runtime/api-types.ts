@@ -448,7 +448,8 @@ export interface CommandsResponse {
 
 // ─── Version / VAPID ───────────────────────────────────────────────────
 
-// src/server/http.rs:2352  ok(json!({ "ok": true, "version": assets::build_id() }))
+// GET /api/version: src/server/http/status.rs `version`, which also reports the
+// daemon's own identity. `version` here is the web client that daemon serves.
 export interface VersionResponse {
   capabilities?: string[];
   ok: boolean;

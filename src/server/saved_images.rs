@@ -267,7 +267,7 @@ impl SavedImages {
             set: Arc::clone(&self.inflight),
             key: key.clone(),
         };
-        tokio::task::spawn_blocking(move || {
+        crate::task::spawn_blocking(move || {
             let _permit = permit;
             let _guard = guard;
             store.import_blocking(&key, &url)
