@@ -18,6 +18,7 @@ mod refile;
 pub(crate) mod resume;
 mod tail;
 mod tree;
+mod turn_work;
 mod turns;
 
 use page::*;
@@ -39,6 +40,7 @@ pub use tail::{
 };
 pub(crate) use tree::ActiveLeafSelection;
 pub use tree::{TreeRow, TurnStats, read_tree};
+pub use turn_work::{CallRun, TurnWork, call_runs, entry_ms, read_turn_work};
 pub use turns::{Subagent, UserTurns, read_subagents, read_user_turns};
 
 use serde_json::Value;

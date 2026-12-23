@@ -33,6 +33,7 @@ import { CAPTURE_SVG, CLOCK, gradientPng } from "./fixtures.mjs";
 const MAIN = "Fix double retries";
 const PARTS = "Capture: part variants";
 const MADE = "Capture: files made";
+const CHECKS = "Capture: checks";
 /** Stub and frame timestamps: the page clock is pinned to CLOCK (fixtures.mjs). */
 const now = CLOCK;
 const PROTOCOL = JSON.parse(readFileSync(new URL("../../../protocol-version.json", import.meta.url), "utf8"));
@@ -308,6 +309,19 @@ const USAGE_TEXT = [
 const MADE_STUB = {
   method: "POST", path: "/api/file-info",
   body: { ok: true, files: [["out/summary.md", 312], ["out/retries.csv", 78], ["out/chart.svg", 640], ["out/screen.png", 1_840]].map(([path, size]) => ({ path, size, mtime: now - 3_600_000 })) },
+};
+// A file that no command and no reply names: found by its time.
+const SCRIPT_MADE_STUB = { method: "POST", path: "/api/changed-files", body: { ok: true, files: [{ path: "out/by-region.xlsx", size: 5_120, mtime: now - 3_700_000, named: false }] } };
+/** The line that says `line`, in the middle of the screen, under the reply that begins with `reply`. Opened when it has `rows`. */
+const showChecks = async (ui, reply, line, rows = 0) => {
+  if (!await ui.page.$("[data-testid='turn-checks']")) await ui.chat();
+  await ui.revealText(reply);
+  const at = (text) => [...document.querySelectorAll("[data-testid='turn-checks']")].find((one) => one.textContent.startsWith(text));
+  await ui.page.waitForFunction(`(${at})(${JSON.stringify(line)})`);
+  await ui.page.evaluate(`(${at})(${JSON.stringify(line)}).scrollIntoView({ block: "center" })`);
+  if (!rows) return;
+  await ui.page.evaluate(`(${at})(${JSON.stringify(line)}).querySelector("button").click()`);
+  await ui.page.waitForFunction((count) => document.querySelectorAll("[data-testid='turn-check']").length === count, {}, rows);
 };
 const USAGE_STUB = { method: "POST", path: "/api/command", body: { ok: true, output: USAGE_TEXT, agentInvoked: false } };
 /** get_state with every field the Session settings sheet can show (the default stub omits auto-retry and slow mode). */
@@ -2235,8 +2249,29 @@ export const RECIPES = [
     run: async (ui) => { await ui.chat(); await openWorkspaceTab(ui, "files"); await ui.clickText("README.md", { within: "[data-testid='files-tab']", exact: true }); await ui.click("[data-testid='file-edit']"); await ui.el("[data-testid='file-editor']"); }
   },
   {
-    id: "made-files", group: "Conversation", title: "Files a reply made, listed under it", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),
-    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='made-files-all']"); await ui.click("[data-testid='made-files-all']"); await ui.page.waitForFunction(() => document.querySelectorAll("[data-testid='made-file']").length === 4 && document.querySelector("[data-testid='made-file'] img")?.naturalWidth > 0); }
+    id: "made-files", group: "Conversation", title: "Files a reply made, listed under it", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB, SCRIPT_MADE_STUB] }),
+    run: async (ui) => { await ui.chat(); await ui.el("[data-testid='made-files-all']"); await ui.click("[data-testid='made-files-all']"); await ui.page.waitForFunction(() => document.querySelectorAll("[data-testid='made-file']").length === 5 && document.querySelector("[data-testid='made-file'] img")?.naturalWidth > 0); }
+  },
+  {
+    id: "checks-passed", group: "Conversation", title: "Under a reply: its checks passed", setup: (env) => ({ hash: env.chatHash(CHECKS) }),
+    // The first turn is above the page the chat opens on: it is read once the view is near the top.
+    run: async (ui) => { await ui.chat(); await ui.revealText("Refunds follow the same policy"); await showChecks(ui, "Failed charges are no longer retried", "3 checks passed"); }
+  },
+  {
+    id: "checks-failed", group: "Conversation", title: "Under a reply: one check failed, opened to its output", setup: (env) => ({ hash: env.chatHash(CHECKS) }),
+    run: async (ui) => {
+      await showChecks(ui, "Refunds follow the same policy", "1 of 3 checks failed", 3);
+      await ui.page.evaluate(() => document.querySelectorAll("[data-testid='turn-check'] button")[1].click());
+      await ui.text("expected 1 charge, got 2");
+    }
+  },
+  {
+    id: "checks-out-of-date", group: "Conversation", title: "Under a reply: a check from before the last change", setup: (env) => ({ hash: env.chatHash(CHECKS) }),
+    run: async (ui) => { await showChecks(ui, "The policy is called", "1 check passed, 1 out of date", 2); await ui.text("Files changed after this ran"); }
+  },
+  {
+    id: "checks-none", group: "Conversation", title: "Under a reply: code changed and nothing checked it", setup: (env) => ({ hash: env.chatHash(CHECKS) }),
+    run: async (ui) => { await showChecks(ui, "The pool now holds", "No checks ran"); }
   },
   {
     id: "file-viewer-markdown", group: "Session sheets", title: "File viewer: Markdown, formatted", setup: (env) => ({ hash: env.chatHash(MADE), stubs: [MADE_STUB] }),

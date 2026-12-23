@@ -40,6 +40,12 @@ export type UiPart =
     images?: UiToolImage[];
     /** Reported shell completion, independent of the generic tool error flag. */
     shell?: UiShellOutcome;
+    /** How each command of a script ended, when omp recorded it: the call itself ends like its last one. */
+    commands?: UiCommandEnd[];
+    /** The background job this call became. Its output so far only says that it did; gone once the job's own result is in. */
+    job?: string;
+    /** The result is the background job's own, which omp wrote some time after the call's. */
+    late?: true;
     /** Native search coverage and provider outcome, independent of output wording. */
     search?: UiSearchResult;
     presentation?: UiToolPresentation;
@@ -162,6 +168,9 @@ export interface UiToolResult {
   /** Image blocks from the result; a tool_result may carry them (types.ts:941). */
   images?: UiToolImage[];
   shell?: UiShellOutcome;
+  commands?: UiCommandEnd[];
+  job?: string;
+  late?: true;
   search?: UiSearchResult;
   presentation?: UiToolPresentation;
   /** Epoch ms the result entry was written: the moment the tool finished. */
@@ -770,6 +779,28 @@ export type UiShellOutcome =
   | { kind: "cancelled" }
   | { kind: "unknown" };
 
+export interface UiCommandEnd {
+  text: string;
+  /** Its exit status; null when `&&` or `||` passed over it. */
+  status: number | null;
+}
+
+/** `details.commands` as the daemon keeps it from omp's trace (`kept_from_trace` in src/sessions/jsonl/slim.rs). */
+export function parseCommandEnds(details: unknown): UiCommandEnd[] | undefined {
+  if (!isJsonObject(details) || !Array.isArray(details.commands)) return undefined;
+  return details.commands.flatMap((row) => {
+    if (!Array.isArray(row)) return [];
+    const [text, status] = row as unknown[];
+    return typeof text === "string" && (status === null || typeof status === "number") ? [{ text, status }] : [];
+  });
+}
+
+/** The background job a result says its command has become. */
+export function parseJob(details: unknown): string | undefined {
+  const job = isJsonObject(details) && isJsonObject(details.async) ? details.async : null;
+  return job?.state === "running" && typeof job.jobId === "string" ? job.jobId : undefined;
+}
+
 interface UiWorkflowProgress {
   name: string;
   status?: string;
@@ -930,7 +961,7 @@ export function parseShellOutcome(name: string, details: unknown, output: string
   // Thrown ToolError cancellations have no details. Match only native notices,
   // never a random mention in stdout, and never inspect an unbounded output.
   const tail = output.slice(-4096).trimEnd();
-  if (isError && (output.startsWith("[Command cancelled]") || /(?:^|\n)(?:\[Command (?:cancelled|aborted)\]|Command aborted)\s*$/.test(tail))) return { kind: "cancelled" };
+  if (isError && (/^\[(?:Command )?cancelled\]/.test(output) || /(?:^|\n)(?:\[(?:Command )?(?:cancelled|aborted)\]|Command aborted)\s*$/.test(tail))) return { kind: "cancelled" };
   if (isError && /(?:^|\n)\[?Command timed out(?: after [\d.]+ seconds)?\]?\s*$/.test(tail)) return { kind: "timeout" };
   const notice = /(?:^|\n)(?:\[)?Command exited with (?:code|status) (-?\d+)(?:\])?\s*$/.exec(tail);
   if (notice) return { kind: "exit", code: Number(notice[1]) };
@@ -977,6 +1008,7 @@ export function toolResultFromEntry(message: OmpMessage, at?: number): UiToolRes
     ...(typeof message.outputBytes === "number" && Number.isFinite(message.outputBytes) ? { outputBytes: message.outputBytes } : {}),
     images: parseToolImages(name, message.content, message.details),
     shell: parseShellOutcome(name, message.details, output, message.isError === true),
+    ...endings(message.details),
     ...(search ? { search } : {}),
     ...(presentation ? { presentation } : {}),
     at,
@@ -984,6 +1016,25 @@ export function toolResultFromEntry(message: OmpMessage, at?: number): UiToolRes
     todo: parseTodoPhases(typeof message.toolName === "string" ? message.toolName : "", message.details),
     ...withAgents(parseAgentStatuses(typeof message.toolName === "string" ? message.toolName : "", message.details)),
   };
+}
+
+/** Only the fields there are, so a result without them keeps its exact shape. */
+export function endings(details: unknown): { commands?: UiCommandEnd[]; job?: string } {
+  const commands = parseCommandEnds(details), job = parseJob(details);
+  return { ...(commands ? { commands } : {}), ...(job ? { job } : {}) };
+}
+
+/**
+ * omp's `job_result` entry: how a command ended that went on in the background,
+ * with its output. The call's first result only says that it went there.
+ */
+function lateResult(entry: OmpEntry): UiToolResult | null {
+  const { toolCallId, toolName, result } = isJsonObject(entry.data) ? entry.data : {};
+  if (!isJsonObject(result)) return null;
+  const details = isJsonObject(result.details) ? result.details : {};
+  const failed = isJsonObject(details.async) ? details.async.state !== "completed" : typeof details.exitCode === "number" && details.exitCode !== 0;
+  const parsed = toolResultFromEntry({ ...result, role: "toolResult", toolCallId, toolName, isError: failed } as OmpMessage, dateFromValue(entry.timestamp)?.getTime());
+  return parsed && { ...parsed, late: true };
 }
 
 const HARNESS_NOTE = /^\s*\[harness\] (?:turn \d+ \||transcript\.json )/;
@@ -1247,6 +1298,8 @@ export function mergeToolParts(incoming: UiMessage, previous: UiMessage | null):
   const parts = incoming.parts.map((part) => {
     if (part.kind !== "tool") return part;
     const older = live.find((item) => item.callId === part.callId);
+    // A page read again can end before the line that says how a background command ended.
+    if (older && part.job && !older.job && older.state !== "running") return older;
     if (!older || part.state !== "running") return part;
     const state = older.state;
     const output = part.output ?? older.output;
@@ -1258,13 +1311,14 @@ export function mergeToolParts(incoming: UiMessage, previous: UiMessage | null):
     const shell = part.shell ?? older.shell;
     const search = part.search ?? older.search;
     const presentation = part.presentation ?? older.presentation;
+    const commands = part.commands ?? older.commands;
     // Either side may have first seen the call late; the earlier sighting
     // is the closer one to the real start.
     const startedAt = part.startedAt !== undefined && older.startedAt !== undefined
       ? Math.min(part.startedAt, older.startedAt)
       : part.startedAt ?? older.startedAt;
-    if (state === part.state && output === part.output && startedAt === part.startedAt && endedAt === part.endedAt && edits === part.edits && agents === part.agents && images === part.images && todo === part.todo && shell === part.shell && search === part.search && presentation === part.presentation) return part;
-    return { ...part, state, output, startedAt, endedAt, edits, images, todo, shell, ...(search ? { search } : {}), ...(presentation ? { presentation } : {}), ...withAgents(agents) };
+    if (state === part.state && output === part.output && startedAt === part.startedAt && endedAt === part.endedAt && edits === part.edits && agents === part.agents && images === part.images && todo === part.todo && shell === part.shell && search === part.search && presentation === part.presentation && commands === part.commands) return part;
+    return { ...part, state, output, startedAt, endedAt, edits, images, todo, shell, ...(commands ? { commands } : {}), ...(older.job ? { job: older.job } : {}), ...(search ? { search } : {}), ...(presentation ? { presentation } : {}), ...withAgents(agents) };
   });
   return parts.every((part, index) => part === incoming.parts[index]) ? incoming : { ...incoming, parts };
 }
@@ -1311,8 +1365,9 @@ export function applyToolResults(
       if (!result && startAt === undefined) continue;
       parts ??= message.parts.slice();
       if (result) {
+        const { job: _job, late: _late, commands: _commands, outputTruncated: _truncated, outputBytes: _bytes, ...call } = part;
         parts[i] = {
-          ...part,
+          ...call,
           state: result.isError ? "error" : "ok",
           output: result.output,
           pruned: result.pruned,
@@ -1320,10 +1375,13 @@ export function applyToolResults(
           ...(result.outputBytes !== undefined ? { outputBytes: result.outputBytes } : {}),
           images: result.images,
           shell: result.shell,
+          ...(result.commands ? { commands: result.commands } : {}),
+          ...(result.job ? { job: result.job } : {}),
+          ...(result.late ? { late: result.late } : {}),
           ...(result.search ? { search: result.search } : {}),
           ...(result.presentation ? { presentation: result.presentation } : {}),
           ...(startAt !== undefined ? { startedAt: startAt } : {}),
-          endedAt: part.endedAt ?? result.at,
+          endedAt: result.late ? result.at : part.endedAt ?? result.at,
           edits: result.edits ?? part.edits,
           todo: result.todo ?? part.todo,
           ...withAgents(result.agents ?? part.agents),
@@ -1346,9 +1404,9 @@ export function applyToolResults(
 
 /** The result a finished call shows, as `applyToolResults` takes it. Null while the call runs. */
 export function resultOf(part: Extract<UiPart, { kind: "tool" }>): UiToolResult | null {
-  const { callId, name, state, output = "", pruned = false, outputTruncated, outputBytes, images, shell, search, presentation, endedAt: at, edits, todo, agents } = part;
+  const { callId, name, state, output = "", pruned = false, outputTruncated, outputBytes, images, shell, commands, job, late, search, presentation, endedAt: at, edits, todo, agents } = part;
   return state === "running" ? null
-    : { callId, name, output, isError: state === "error", pruned, outputTruncated, outputBytes, images, shell, search, presentation, at, edits, todo, agents };
+    : { callId, name, output, isError: state === "error", pruned, outputTruncated, outputBytes, images, shell, commands, job, late, search, presentation, at, edits, todo, agents };
 }
 
 /**
@@ -1374,6 +1432,11 @@ export function entriesToTranscript(entries: readonly OmpEntry[]): Transcript {
         const prev = toolStarts.get(callId);
         if (prev === undefined || at < prev) toolStarts.set(callId, at);
       }
+      return;
+    }
+    if (entry.type === "custom" && entry.customType === "job_result") {
+      const result = lateResult(entry);
+      if (result) results.push(result);
       return;
     }
     const message = entry.message;

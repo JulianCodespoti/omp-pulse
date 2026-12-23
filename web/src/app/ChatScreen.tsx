@@ -1,6 +1,5 @@
 import {
   Fragment,
-  createContext,
   useContext,
   memo,
   useCallback,
@@ -97,7 +96,8 @@ import { modelFallbackMarker } from "../domain/model-fallback";
 import { TurnError } from "./parts/MessageParts";
 import { RefusalNote, RetryNotice, TranscriptActionsContext, type TranscriptActions } from "./parts/TurnNotices";
 import { TurnWorkFold, WorkFold } from "./parts/WorkFold";
-import { MadeFiles } from "./chat/MadeFiles";
+import { Opening } from "./chat/OpenReveal";
+import { UnderReply } from "./chat/UnderReply";
 import { EditSummary } from "./parts/EditSummary";
 import { SessionResources } from "./parts/SessionResources";
 import { TurnFooter } from "./parts/TurnFooter";
@@ -395,11 +395,6 @@ function ReaderAway({ onChange }: { onChange: (away: boolean) => void }) {
   }, [away, onChange]);
   return null;
 }
-
-// The opening curtain changes once per visit. Lifting it used to synchronously
-// render the composer, header, all the timeline wrappers and the drawers again
-// before the browser could paint. Only consumers of the reveal state need to update.
-const Opening = createContext({ revealed: false, fade: false, onReveal: (_options?: { fade: boolean }) => { } });
 
 function ChatOpening({ visit, children }: { visit: string; children: ReactNode }) {
   // Do not key this provider: switching sessions must not remount the pager
@@ -2420,14 +2415,10 @@ export const ChatScreen = memo(function ChatScreen({
       const settled = !(index === tailTurnIndex && tailUnsettled);
       const footer = summaryForTurn && !(tailLive && index === tailTurnIndex) ? (
         <div key="footer" style={{ marginTop: scaledGap(TURN_FOOTER_GAP) }}>
-          {/* Asked once the turn is over: until then its files are still being written. */}
-          {settled && sessionPath && summaryForTurn.reply ? (
-            <div className={cn("mt-1 mb-2 empty:hidden", bubbles && AGENT_THREAD)}>
-              <MadeFiles key={slotOf(summaryForTurn.reply)} session={sessionPath} reply={summaryForTurn.reply} writes={summaryForTurn.writes}
-                startedAt={summaryForTurn.startedAt} onOpen={handleOpenTranscriptPath} />
-            </div>
-          ) : null}
-          {renderFooter(summaryForTurn, settled, workedTurns.has(index))}
+          <UnderReply session={sessionPath} summary={summaryForTurn} settled={settled} hasEarlier={historyCursor !== null}
+            className={bubbles ? AGENT_THREAD : undefined} onOpen={handleOpenTranscriptPath}>
+            {renderFooter(summaryForTurn, settled, workedTurns.has(index))}
+          </UnderReply>
         </div>
       ) : null;
       const turnModel = turnModels.get(index);

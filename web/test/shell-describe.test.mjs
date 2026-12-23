@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { describeShell, intentFromThought, shellKind, shellSummary } from '../src/app/parts/tools/shell-describe.ts';
+import { resolve } from 'node:path';
+import { importBundled } from './support/bundle-module.mjs';
+import { root } from './support/react-dom.mjs';
+
+const { describeShell, intentFromThought, shellKind, shellSummary } = await importBundled(resolve(root, 'web/src/app/parts/tools/shell-describe.ts'));
 
 // Freehand mode makes every step a bare bash call, and a row that showed the raw first line
 // ("Ran cd ~/Coding/x; python3 - <<'EOF'") told a phone reader nothing. These are real commands

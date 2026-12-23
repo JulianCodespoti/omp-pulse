@@ -771,6 +771,9 @@ fn clone_without_wire_bloat(
                     slim_details.insert(dk.clone(), dv.clone());
                 }
             }
+            for (dk, dv) in omp_pulse::sessions::jsonl::slim::kept_from_trace(details) {
+                slim_details.insert(dk.to_string(), dv);
+            }
             out.insert(k.clone(), serde_json::Value::Object(slim_details));
             continue;
         }
@@ -1538,7 +1541,7 @@ mod tests {
     #[test]
     fn a_tool_result_reaches_the_phone_without_omps_execution_trace() {
         use serde_json::json;
-        let trace = json!({"history": [{"kind": "RunStart", "t_ns": 0}]});
+        let trace = json!({"status": 0, "history": [{"kind": "RunStart", "t_ns": 0}]});
         let content = json!([{"type": "text", "text": "7692c3ad  -\n"}]);
         let end = trim_for_wire(&json!({"type": "tool_execution_end", "toolName": "bash",
             "result": {"content": content, "details": {"timeoutSeconds": 300, "trace": trace}}}))
@@ -1546,6 +1549,7 @@ mod tests {
         assert!(end["result"]["details"].get("trace").is_none());
         assert_eq!(end["result"]["content"][0]["text"], "7692c3ad  -\n");
         assert_eq!(end["result"]["details"]["timeoutSeconds"], 300);
+        assert_eq!(end["result"]["details"]["exitCode"], 0);
 
         for kind in ["message_start", "message_end"] {
             let result = trim_for_wire(&json!({"type": kind, "message": {"role": "toolResult",

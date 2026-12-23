@@ -1,7 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
+import { createContext, useEffect, useLayoutEffect, useRef, useState, type JSX } from "react";
 
 import { useTranscriptViewport } from "@/components/ai-elements/transcript-viewport";
 import { isMarkdownLoaded, markdownReady } from "@/components/markdown";
+
+/**
+ * The opening curtain changes once per visit. Lifting it used to synchronously render the composer, header, all the timeline
+ * wrappers and the drawers again before the browser could paint. Only consumers of the reveal state need to update.
+ */
+export const Opening = createContext({ revealed: false, fade: false, onReveal: (_options?: { fade: boolean }) => { } });
 
 /** The longest a chat stays hidden behind its opening: a slow open shows what it has. */
 export const REVEAL_MAX_MS = 800;

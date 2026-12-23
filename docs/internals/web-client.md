@@ -639,9 +639,53 @@ always confined to the project folder.
 turn produced. The reply's named result files are candidates, and
 `POST /api/file-info` says which exist and when they changed: only a file
 changed since the turn began is offered, so a mention is not mistaken for a
-result. Files the agent created with `write` count without being named. A file
-made by a script and never named is not found. Source code stays in "Edited N
-files".
+result. Files the agent created with `write` count without being named. Source
+code stays in "Edited N files".
+
+A file that a script made is found by its time. `POST /api/changed-files` names
+the result files in the chat's folder that changed while one of the turn's own
+commands ran, by the transcript's times and not the phone's. That is a guess
+unless a command names the file, so its row says "Changed while a command ran",
+and when another chat of the same folder was at work in those minutes only named
+files are reported. The phone asks once for each reply, when it has been near the
+screen for a moment, and only when a command could have made something
+(`mayMakeFiles` in `web/src/domain/checks.ts`). The answer is kept, so later
+visits only ask whether those files are still there.
+
+## What a turn checked
+
+The line above a finished reply's footer (`web/src/app/chat/TurnProof.tsx`) says
+which checks the turn ran and how they ended. `web/src/domain/checks.ts` reads
+them from the turn's tool calls and never from the reply: an agent's "all tests
+pass" is the claim, not the proof. It takes each command apart as a shell does
+(`web/src/domain/shell.ts`), so a check is found behind `cd web &&`, variables
+and pipes.
+
+- **How it ended** is omp's own record: the exit status of the call, and for a
+  script the status of each command in it, which the daemon keeps from omp's
+  trace as `details.commands`. Without that, `cargo test | tail` ends like
+  `tail`, and its result is unknown rather than passed.
+- **The last run counts.** The same command in the same folder is the same
+  check, so a failure that a later run put right is gone.
+- **Out of date** is a check from before the turn's last change to a source file.
+  It is not counted as passed. After a command that changes files in ways it does
+  not show (`cargo fmt`, `git checkout`), files "may have changed".
+- **In the background** a check runs until omp's `job_result` entry, whose status
+  and output replace the "now in the background" the call returned with.
+- **Agents it started** keep their own transcripts, and their checks are not
+  counted. A turn that edited code and only started agents says "No checks ran in
+  this chat".
+- **A turn cut by a page** proves nothing by the part on the phone. The rest
+  comes from `GET /api/turn-work`: the turn's calls and results without what they
+  printed. A turn too long for that shows no line.
+
+**Nothing moves when these arrive.** `UnderReply.tsx` keeps room for an answer
+from the moment it is awaited, and an answer never changes the height of what is
+on screen (`useHeld` in `under-reply.ts`). Too many files for the room become
+"Show 5 files", too few leave it blank. The list takes its own height once it is
+out of sight, where the transcript viewport holds what is read, or when the reader
+opens it. The files stand below the footer so that a room left blank reads as the
+space before the next message.
 
 ## Watching a chat
 

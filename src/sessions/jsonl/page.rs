@@ -495,13 +495,21 @@ pub fn read_tool_result_output(path: &Path, call_id: &str) -> Option<(String, bo
         let Ok(entry) = serde_json::from_slice::<Value>(line) else {
             continue;
         };
-        let Some(msg) = entry.get("message").and_then(Value::as_object) else {
+        // A command that went on in the background has its output in a second
+        // record; the result before that only says that it went there.
+        let late = entry.get("customType").and_then(Value::as_str) == Some("job_result");
+        let (owner, msg) = if late {
+            (entry.get("data"), entry.pointer("/data/result"))
+        } else {
+            (entry.get("message"), entry.get("message"))
+        };
+        let (Some(owner), Some(msg)) = (owner, msg) else {
             continue;
         };
-        if msg.get("role").and_then(Value::as_str) != Some("toolResult") {
+        if !late && msg.get("role").and_then(Value::as_str) != Some("toolResult") {
             continue;
         }
-        if msg.get("toolCallId").and_then(Value::as_str) != Some(call_id) {
+        if owner.get("toolCallId").and_then(Value::as_str) != Some(call_id) {
             continue;
         }
         let mut full = String::new();
