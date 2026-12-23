@@ -643,6 +643,42 @@ result. Files the agent created with `write` count without being named. A file
 made by a script and never named is not found. Source code stays in "Edited N
 files".
 
+## Commenting on a result
+
+A viewer can point at one place in what it shows and put a line about it in the
+message being written: a spot or a box on a picture or a PDF page, a cell, or a
+paragraph or table row of a Word or Markdown document. There is no second way to send. The
+composer publishes its draft to the viewers (`web/src/app/comments/comment-host.ts`)
+while a message can be sent from that chat by that device, and a viewer asks for
+the draft of the conversation its file was opened from. A chat that is held by a
+terminal, a read-only device or an agent's own transcript therefore shows no
+Comment action. Neither does a picture shown straight from another website, whose
+pixels cannot be read back.
+
+**In the draft** a comment is a reference like a quote: ordinary text, held as a row
+while the page lives (`use-result-comments.ts`, `CommentRows.tsx`). `commentText` in
+`web/src/domain/result-comment.ts` writes it: a number, the path as the agent knows
+it, the page, cell or paragraph, and where the spot is. The number is unique in the
+draft and is also what the mark on the picture says, so the text never depends on
+the order of the attachments. It is read from the draft's own text, which still
+counts after a reload has turned the rows into paragraphs. The rows themselves
+survive opening another chat and coming back.
+
+**The marked picture** goes through the ordinary photo intake: the same size limit,
+eight-photo limit, tray and outbox. Comments on one picture share one copy, drawn
+again from the unmarked original whenever one is added, moved or removed
+(`AttachmentDraft.redrawImage`); Send waits for that, or the message would carry a
+mark whose comment is gone. A spot is kept as fractions of the picture, so a mark is
+in the same place whatever the zoom, and whatever size a PDF page is drawn at.
+
+**Gestures.** `ImageViewer` keeps tap, double-tap, pan and swipe for looking. While
+commenting, one finger only ever means a place (a tap is a spot, a drag is a box) and
+two fingers zoom and move. A tap is taken from the click, not from the finger's
+release: the words open where the finger was, and the click that follows a release
+pressed whatever of theirs was then under it. Back closes the words, then
+commenting, then the picture. A viewer opened from a file's own Comment button
+closes with Done, since it was never opened to look.
+
 ## Watching a chat
 
 **Watch** (the chat's ⋯ menu, a row's menu) keeps one chat on screen in a corner
@@ -827,8 +863,9 @@ revision-aware setter, retaining text bytes, attachments and selection. Newly
 generated reference suffixes appear as compact named rows while the exact
 ordinary-text draft remains authoritative. Empty drafts show a reference row and an
 empty editable field at caret zero. Details exposes the exact block; Edit full draft
-and restored or remounted drafts reveal full text. No prompt or agent command is
-emitted. Send remains the deliberate delivery boundary.
+and restored or remounted drafts reveal full text; comments on a result keep their
+rows until the page is reloaded. No prompt or agent command is emitted. Send remains
+the deliberate delivery boundary.
 
 The tap rechecks current session, roster identity and ownership/source facts before
 changing any draft. Desktop references require the roster connection binding,

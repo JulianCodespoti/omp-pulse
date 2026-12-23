@@ -108,6 +108,12 @@ When a reply is finished, the files it made are listed under it. Tap one to read
 Word and Excel files, CSV tables, STL models, videos and Markdown open in Pulse, and anything else can be
 shared to another app. A file outside the chat's folder opens when the chat names it, but only to read.
 
+To say what is wrong with one spot, choose **Comment**. On a picture or a PDF page, tap the spot or drag
+a box around it; in a spreadsheet, tap the cell first; in a Word or Markdown document, tap the paragraph.
+Then write what should change. You can collect comments on several files. They wait above the message box,
+where a tap opens one to change it, and go to omp as one message when you press Send. Pictures and pages
+arrive with the spots marked.
+
 To follow one chat while you read another, open its **⋯** menu and choose **Watch**. It stays in a corner
 of your other chats and shows when it is done or needs you.
 

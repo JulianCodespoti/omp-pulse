@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { DownloadIcon, FileIcon, PencilIcon, SaveIcon, Share2Icon, XIcon } from "lucide-react";
 
+import { FileSubject } from "@/app/comments/comment-host";
+import { PassageComments } from "@/app/comments/PassageComments";
 import { showToast } from "@/app/Notices";
 import { CopyButton } from "@/app/parts/CopyButton";
 import { PROSE } from "@/app/parts/prose";
@@ -109,6 +111,7 @@ function SvgFileView({ name, content, truncated }: { name: string; content: stri
         alt={name}
         truncated={truncated}
         testId="file-svg-preview"
+        subject={useContext(FileSubject)}
         fallback={(message) => (
           <>
             <Notice tone="warning" testId="file-svg-unavailable">{message}</Notice>
@@ -141,13 +144,15 @@ function MarkdownFileView({ path, content, sessionPath }: { path: string; conten
       sourceFirst={content.length > MARKDOWN_PREVIEW_CHARS}
       source={<FileCode content={content} language={EXTENSION_GRAMMAR.get("md") ?? null} />}
     >
-      <div data-testid="file-markdown" className={`${PROSE} select-text`}>
-        <DocumentFolder value={folder}>
-          <SessionResources sessionPath={sessionPath}>
-            <MessageResponse className="max-w-full" eager readableTables>{content.slice(settings.length)}</MessageResponse>
-          </SessionResources>
-        </DocumentFolder>
-      </div>
+      <PassageComments>
+        <div data-testid="file-markdown" className={`${PROSE} select-text`}>
+          <DocumentFolder value={folder}>
+            <SessionResources sessionPath={sessionPath}>
+              <MessageResponse className="max-w-full" eager readableTables>{content.slice(settings.length)}</MessageResponse>
+            </SessionResources>
+          </DocumentFolder>
+        </div>
+      </PassageComments>
     </PreviewOrSource>
   );
 }
@@ -302,6 +307,9 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
 
   const fileName = data?.name ?? filePath.split("/").pop() ?? filePath;
   const kind = fileKind(fileName);
+  const subject = useMemo(() => (resolvedSession && filePath
+    ? { session: resolvedSession, key: filePath, path: filePath, name: fileName }
+    : null), [resolvedSession, filePath, fileName]);
   // Drawn from its bytes, so its text (a PDF or an STL can start as text) is no use to a reader or an editor.
   const drawn = drawnFromBytes(kind);
   const isEditable = Boolean(!readOnly && data && !data.readOnly && !data.binary && !data.truncated && !drawn);
@@ -635,7 +643,7 @@ export function FileViewer({ open, onOpenChange, path, sessionPath }: FileViewer
       onOpenChange(value);
     }} title={fileName || "File"} description={description} headerActions={headerActions} footer={editorFooter}>
       {storageError ? <Notice tone="warning">{storageError}</Notice> : null}
-      {body}
+      <FileSubject value={subject}>{body}</FileSubject>
       {open && preview && preview.session === resolvedSession && preview.target.path === filePath ? (
         <LazyMount open onClose={() => setPreview(null)}>
           <LazyPagePreviewSheet open target={preview.target} sessionPath={preview.session}

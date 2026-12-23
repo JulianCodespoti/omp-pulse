@@ -1080,6 +1080,9 @@ export const ChatScreen = memo(function ChatScreen({
   useEffect(() => setStopping(false), [sessionPath]);
   const ownerKind = useStoreValue(store, (s) => selectSessionAuthority(s, s.sessionPath ?? "")?.owner.kind);
   const sendBlockedMessage = sendBlockedReason(sendAllowed, ownerKind);
+  const readOnlyDevice = useSyncExternalStore(
+    controller.notificationInbox.subscribe, () => controller.notificationInbox.getSnapshot().canMutate === false,
+  );
   // Screen-reader turn announcement. The store has no aborted flag, so Stop (this
   // callback) is the source for "stopped". Only a running->idle edge on the SAME
   // session announces, so opening or switching a chat stays silent.
@@ -3358,6 +3361,7 @@ export const ChatScreen = memo(function ChatScreen({
                 sendMode={sendMode}
                 stopping={stopping || (agentWorking && runPending === runVisit)}
                 sendBlockedReason={sendBlockedMessage}
+                readOnlyDevice={readOnlyDevice}
                 onSendModeChange={(mode) => store.getState().setSendMode(mode)}
                 onSlashOpenChange={setSlashOpen}
               />

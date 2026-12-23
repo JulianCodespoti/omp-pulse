@@ -22,6 +22,8 @@ import {
 } from "@/runtime/saved-image";
 import { rawFileUrl } from "@/runtime/raw-file";
 import { resolveInFolder } from "@/domain/page-link";
+import type { CommentSubject } from "@/domain/result-comment";
+import { fileKind } from "@/domain/file-kind";
 import { imageBox, noteImageSize } from "./image-sizes";
 import { DocumentFolder, useResourceSession } from "./SessionResources";
 
@@ -318,6 +320,14 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, session, 
     return <ImageTile anchorRef={anchorRef} box={box} state="loading" icon={<Spinner size={20} label={null} />} role="status">Loading image…</ImageTile>;
   }
   const imageSrc = blobUrl ?? (remote ? remote.url : source.kind === "inline" ? source.src : "");
+  const filePath = source.kind === "computer" ? resolveInFolder(folder ?? "", source.path) : source.kind === "sandbox" ? source.path : null;
+  const address = filePath ?? remote?.url ?? null;
+  // A picture straight from another host cannot be read back to be marked.
+  const subject: CommentSubject | null = session && (blobUrl || source.kind === "inline") ? {
+    session, key: address ?? imageSrc, path: address,
+    name: address === null ? alt ?? "" : address.split(/[\\/]/).at(-1) || address,
+    exact: filePath !== null && fileKind(filePath) === "image",
+  } : null;
   const rowState = !remote ? null
     : blobUrl ? "saved"
     : save.phase === "saving" ? "saving"
@@ -379,7 +389,7 @@ function ImageResource({ src, alt, mimeType, width, thumbnail = false, session, 
           {saveError}
         </div>
       ) : null}
-      <ImageViewer src={imageSrc} alt={alt} mimeType={mimeType} open={open} onOpenChange={setOpen} />
+      <ImageViewer src={imageSrc} alt={alt} mimeType={mimeType} subject={subject} open={open} onOpenChange={setOpen} />
     </>
   );
 }
