@@ -222,48 +222,54 @@ async fn a_finished_turn_stays_to_check_until_it_is_checked() {
     };
     let settle = || tokio::time::sleep(SECOND);
     let left = || {
-        [
-            inbox.to_check(&edited).len(),
-            inbox.to_check(&answered).len(),
-        ]
+        let listed = inbox.snapshot();
+        let listed = listed["notifications"].as_array().unwrap().iter();
+        let open = listed.filter(|n| n["toCheck"] == true);
+        open.map(|n| {
+            if n["sessionPath"] == edited {
+                "edited"
+            } else {
+                "answered"
+            }
+        })
+        .collect::<Vec<_>>()
     };
 
     turn(&edited, SourceKind::Child);
     turn(&answered, SourceKind::Child);
     settle().await;
-    assert_eq!(left(), [1, 1]);
+    assert_eq!(left(), ["edited", "answered"]);
 
     let unread = inbox.unread(KIND_AGENT_END);
+    push.read_through(&unread).await;
     let read = inbox.acknowledge(&daemon, &unread, AckState::Read);
-    push.read_through(&read.await.unwrap().updated);
-    // The transcripts are read on another thread, which does not wait for the
-    // paused clock.
-    for _ in 0..200 {
-        if left() == [1, 0] {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-        settle().await;
-    }
-    assert_eq!(left(), [1, 0], "an answer that was read is done");
+    assert_eq!(read.await.unwrap().updated.len(), 2);
+    assert_eq!(left(), ["edited"], "an answer that was read is done");
 
+    // Sent on, so it has been seen. The phones hear of that with the turn's end:
+    // each change makes every one of them ask.
+    let told = inbox.cursor();
     push.observe(&edited, &child(), &json!({"type": "agent_start"}), Vec::new);
     settle().await;
-    assert_eq!(left(), [0, 0], "sent on, so it has been seen");
+    assert!(left().is_empty() && inbox.cursor() == told);
 
     touch();
     turn(&edited, SourceKind::Desktop);
     settle().await;
     touch();
     tokio::time::sleep(3600 * SECOND).await;
-    assert_eq!(left(), [0, 0], "seen at the computer");
+    assert!(left().is_empty(), "seen at the computer");
 
     turn(&edited, SourceKind::Child);
     settle().await;
-    let ids = inbox.to_check(&edited);
+    assert_eq!(left(), ["edited"]);
+    let ids = inbox.unread(KIND_AGENT_END);
     let done = inbox.acknowledge(&daemon, &ids, AckState::Checked);
-    assert_eq!(done.await.unwrap().updated[0]["toCheck"], false);
-    assert_eq!(left(), [0, 0]);
+    assert_eq!(
+        done.await.unwrap().updated.last().unwrap()["toCheck"],
+        false
+    );
+    assert!(left().is_empty());
     let _ = std::fs::remove_dir_all(folder);
 }
 

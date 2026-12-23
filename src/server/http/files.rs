@@ -16,6 +16,7 @@ use std::{
     sync::Arc,
 };
 
+mod changed;
 mod file_io;
 mod file_search;
 mod file_write;
@@ -469,6 +470,43 @@ fn file_info_sync(cfg: &Config, body: Option<Json<Value>>) -> Response {
         return err_status(StatusCode::BAD_REQUEST, "too many paths");
     }
     ok(json!({ "ok": true, "files": readable::info(&session, &cfg.home, &paths) }))
+}
+
+/// `POST /api/changed-files {sessionPath, reply, calls}`: the result files in
+/// the chat's folder that changed while one of `calls` ran, tool calls of the
+/// turn that the entry `reply` ends. A script the agent runs seldom has its
+/// output named in the reply.
+pub(super) async fn changed_files(
+    State(state): State<Arc<AppState>>,
+    body: Option<Json<Value>>,
+) -> Response {
+    file_io_response(file_io::run(move || changed_files_sync(&state.cfg, body)).await)
+}
+
+fn changed_files_sync(cfg: &Config, body: Option<Json<Value>>) -> Response {
+    let body = body_value(body);
+    let Some(session) =
+        session_path_from_body(&body).and_then(|raw| resolve_session_path(cfg, raw))
+    else {
+        return err_status(StatusCode::BAD_REQUEST, "invalid session path");
+    };
+    let Some(reply) = body["reply"].as_str().filter(|id| !id.is_empty()) else {
+        return err_status(StatusCode::BAD_REQUEST, "invalid reply");
+    };
+    let calls: Vec<&str> = body["calls"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if calls.len() > changed::MAX_CALLS {
+        return err_status(StatusCode::BAD_REQUEST, "too many calls");
+    }
+    let cwd = match project_cwd(&session) {
+        Ok(cwd) => cwd,
+        Err(response) => return *response,
+    };
+    ok(json!({ "ok": true, "files": changed::during(&session, &cwd, reply, &calls) }))
 }
 
 /// An image the agent embedded by its absolute path on this computer, e.g.

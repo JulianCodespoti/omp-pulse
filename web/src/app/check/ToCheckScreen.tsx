@@ -8,7 +8,7 @@ import type { InboxItem } from "@/domain/notification-inbox";
 import { cn } from "@/lib/utils";
 import { haptic } from "@/platform/haptic";
 import type { OmpSessionController } from "@/runtime/omp-session-controller";
-import { MadeFiles } from "../chat/MadeFiles";
+import { UnderReply } from "../chat/UnderReply";
 import { useInbox } from "../inbox/use-inbox";
 import { showToast } from "../Notices";
 import { useNow } from "../parts/duration";
@@ -146,11 +146,8 @@ function CheckCard({ item, read, controller, mayDecide, onApprove, onOpen }: {
             <p data-testid="check-asked" className="line-clamp-2 border-l-2 border-hairline pl-2.5 text-meta text-muted-foreground break-words">{turn.asked}</p>
           ) : null}
           <Reply text={turn?.reply?.text || item.body} />
-          {turn?.reply ? (
-            <div className="empty:hidden">
-              <MadeFiles session={path} reply={turn.reply} writes={turn.writes} startedAt={turn.startedAt} onOpen={openFile} />
-            </div>
-          ) : null}
+          {/* Everything it could still ask for has been: `readLastTurn`. */}
+          {turn ? <UnderReply session={path} summary={turn} settled hasEarlier={false} onOpen={openFile}>{null}</UnderReply> : null}
         </div>
       </SessionResources>
       {/* Once the card holds all it will: a reply that loaded moved Approve from under the thumb. */}

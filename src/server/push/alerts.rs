@@ -2,7 +2,7 @@
 //! decides.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, MutexGuard};
 use std::time::Duration;
 
@@ -78,7 +78,7 @@ impl Push {
         if matches!(event, Some(Event::Started)) {
             // Whoever sent the agent on has seen what it did, and the end of
             // this turn is what there is to check next.
-            self.checked(session);
+            self.checked(session, false);
         }
         self.decide(|policy, now| {
             let events = still_open.into_iter().chain(event);
@@ -228,59 +228,36 @@ impl Push {
     }
 
     /// Nothing the agent has finished in `session` so far needs checking.
-    fn checked(self: &Arc<Self>, session: &str) {
+    fn checked(self: &Arc<Self>, session: &str, tell: bool) {
         let push = Arc::clone(self);
         let session = session.to_owned();
         // After what was decided before: the record may still be on its way.
-        self.alerts().then(async move {
-            let ids = push.inbox.to_check(&session);
-            if !ids.is_empty() {
-                push.settle(ids).await;
-            }
-        });
+        self.alerts()
+            .then(async move { push.settle(&session, tell).await });
     }
 
-    async fn settle(&self, ids: Vec<String>) {
-        let daemon = self.inbox.daemon_id();
-        let done = self
-            .inbox
-            .acknowledge(&daemon, &ids, AckState::Settled)
-            .await;
-        if let Err(error) = done {
+    async fn settle(&self, session: &str, tell: bool) {
+        if let Err(error) = self.inbox.settle(session, tell).await {
             warn!(?error, "a finished turn stays on the list to check");
         }
     }
 
-    /// `views` have been read. A turn that only answered is then checked too:
-    /// the reply was all of it.
-    pub fn read_through(self: &Arc<Self>, views: &[Value]) {
-        let read: Vec<(String, PathBuf)> = views
-            .iter()
-            .filter(|view| view["toCheck"] == true)
-            .filter_map(|view| {
-                let session = PathBuf::from(view["sessionPath"].as_str()?);
-                Some((record_id(view)?.to_owned(), session))
-            })
-            .collect();
-        if read.is_empty() {
+    /// `ids` are about to be marked read. A finished turn among them that only
+    /// answered needs no checking then: the reply was all of it.
+    pub async fn read_through(self: &Arc<Self>, ids: &[String]) {
+        let sessions = self.inbox.to_check(ids);
+        if sessions.is_empty() {
             return;
         }
-        let push = Arc::clone(self);
-        tokio::spawn(async move {
-            let answers = tokio::task::spawn_blocking(move || {
-                let only_answered = |(id, session): (String, PathBuf)| {
-                    (!jsonl::newest_turn_made_something(&session)).then_some(id)
-                };
-                read.into_iter()
-                    .filter_map(only_answered)
-                    .collect::<Vec<_>>()
-            })
-            .await
-            .unwrap_or_default();
-            if !answers.is_empty() {
-                push.settle(answers).await;
-            }
+        let answers = tokio::task::spawn_blocking(move || {
+            let mut answers = sessions;
+            answers.retain(|session| !jsonl::newest_turn_made_something(Path::new(session)));
+            answers
         });
+        for session in answers.await.unwrap_or_default() {
+            // The read that follows is the change clients hear of.
+            self.settle(&session, false).await;
+        }
     }
 
     fn send_alert(self: &Arc<Self>, notification: Value) {
@@ -327,7 +304,7 @@ impl Push {
             } => {
                 silent(ticket, &session, reason);
                 if reason == Reason::AtComputer {
-                    self.checked(&session);
+                    self.checked(&session, true);
                 }
                 let listed = self.alerts().records.remove(&ticket);
                 if let Some(listed) = listed

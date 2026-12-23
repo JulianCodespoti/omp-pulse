@@ -10,11 +10,12 @@
 //! the phone asks for it three times when a chat opens.
 //!
 //! The phone reads none of these (`web/src` has no reference to `trace`,
-//! `systemPrompt`, `dumpTools` or `compat`), so the wire copy drops them. Only
-//! the wire copy: the session file, the daemon's own caches and everything
+//! `systemPrompt`, `dumpTools` or `compat`), so the wire copy drops them, all
+//! but how each command of a trace ended ([`kept_from_trace`]). Only the wire
+//! copy: the session file, the daemon's own caches and everything
 //! that reads an event before it is encoded see what omp wrote.
 
-use serde_json::Value;
+use serde_json::{Map, Value, json};
 
 /// Keys under `details` that omp records for its own TUI/diagnostics and that
 /// `web/src` never reads. Stripped from wire copies only (never from disk).
@@ -26,6 +27,104 @@ pub const UNREAD_DETAILS_KEYS: &[&str] =
 /// `outputTruncated: true` + `outputBytes` and are hydrated on demand when the
 /// user taps a chip to open `ToolSheet` (`GET /api/tool-output`).
 pub const TOOL_RESULT_PREVIEW_BYTES: usize = 2048;
+
+/// Most commands of one call whose endings are sent.
+const MAX_TRACED_COMMANDS: usize = 64;
+/// Enough of a command to tell it from its neighbours: one can carry a whole
+/// file as a heredoc.
+const TRACED_COMMAND_BYTES: usize = 400;
+
+/// What a result's execution trace says and the rest of the result does not,
+/// as fields of its `details`.
+///
+/// - `exitCode`: omp's bash writes one only on a failure. The status of a clean
+///   run is only in the trace, and the phone read "Exit status unknown".
+/// - `commands`: how each command of a script ended, as `[text, status]`, with
+///   a null status for one that `&&` or `||` passed over. The call itself ends
+///   like its last command: `cargo test | tail` passes whatever the tests did,
+///   and the phone could not say whether they had.
+pub fn kept_from_trace(details: &Map<String, Value>) -> Vec<(&'static str, Value)> {
+    let Some(trace) = details.get("trace") else {
+        return Vec::new();
+    };
+    // A command that went on in the background has none yet.
+    let Some(status) = trace.get("status").and_then(Value::as_i64) else {
+        return Vec::new();
+    };
+    let mut kept = Vec::new();
+    if !details.contains_key("exitCode") {
+        kept.push(("exitCode", Value::from(status)));
+    }
+    let commands = traced_commands(trace);
+    if commands.len() > 1 || commands.iter().any(|(_, ended)| *ended != Some(status)) {
+        kept.push(("commands", json!(commands)));
+    }
+    kept
+}
+
+/// The programs a traced script names itself, in its order. What a script it
+/// calls runs in turn is that script's own business.
+fn traced_commands(trace: &Value) -> Vec<(&str, Option<i64>)> {
+    let script = trace
+        .get("script")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mut commands = Vec::new();
+    for unit in trace
+        .get("units")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(at) = unit.get("at").and_then(Value::as_u64) else {
+            continue;
+        };
+        if unit.get("callout").is_some() || unit.get("runner").is_some() {
+            continue;
+        }
+        for node in unit
+            .get("nodes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if commands.len() == MAX_TRACED_COMMANDS {
+                return commands;
+            }
+            let number = |key: &str| node.get(key).and_then(Value::as_i64);
+            // `cd`, `echo` and the like run inside the shell and prove nothing.
+            if node.get("k").and_then(Value::as_str) != Some("simple")
+                || node.get("res").and_then(Value::as_str) == Some("intrinsic")
+            {
+                continue;
+            }
+            let ended = match (number("st"), node.get("state").and_then(Value::as_str)) {
+                // In a loop, one bad round is a failure whatever the last one did.
+                (Some(0), _) if number("fails").is_some_and(|fails| fails > 0) => Some(1),
+                (Some(status), _) => Some(status),
+                (None, Some("skipped")) => None,
+                // Cut off while it ran.
+                _ => continue,
+            };
+            let edge = |key: &str| {
+                node.get(key)
+                    .and_then(Value::as_u64)
+                    .and_then(|edge| usize::try_from(at + edge).ok())
+            };
+            let (Some(from), Some(to)) = (edge("lo"), edge("hi")) else {
+                continue;
+            };
+            let Some(text) = script.get(from..to) else {
+                continue;
+            };
+            commands.push((
+                &text[..snap_char_boundary(text, TRACED_COMMAND_BYTES)],
+                ended,
+            ));
+        }
+    }
+    commands
+}
 
 fn snap_char_boundary(s: &str, max_bytes: usize) -> usize {
     let mut end = max_bytes.min(s.len());
@@ -112,15 +211,8 @@ fn drop_unread_details(owner: &mut Value) -> bool {
         return false;
     };
     let mut touched = false;
-    // omp's bash writes `exitCode` only on a failure; the status of a clean run is only in
-    // `trace`. Keep that one number, so the phone reads "Done" rather than "Exit status unknown".
-    if !details.contains_key("exitCode")
-        && let Some(status) = details
-            .get("trace")
-            .and_then(|trace| trace.get("status"))
-            .and_then(Value::as_i64)
-    {
-        details.insert("exitCode".to_string(), Value::from(status));
+    for (key, value) in kept_from_trace(details) {
+        details.insert(key.to_string(), value);
         touched = true;
     }
     for key in UNREAD_DETAILS_KEYS {
@@ -224,6 +316,12 @@ pub fn slim_entry(entry: &mut Value) {
         }
         return;
     }
+    if kind == Some("custom")
+        && entry.get("customType").and_then(Value::as_str) == Some("job_result")
+    {
+        slim_job_result(entry);
+        return;
+    }
     if let Some(message) = entry.get_mut("message") {
         if let Some(obj) = message.as_object_mut() {
             obj.remove("providerPayload");
@@ -232,6 +330,24 @@ pub fn slim_entry(entry: &mut Value) {
         slim_thinking_signatures(message);
         truncate_tool_result_content(message);
     }
+}
+
+/// omp's record of how a command ended that it had put in the background: a
+/// second result for the call, slimmed like the first.
+fn slim_job_result(entry: &mut Value) {
+    let Some(data) = entry.get_mut("data").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let name = data.get("toolName").cloned().unwrap_or_default();
+    let Some(result) = data.get_mut("result") else {
+        return;
+    };
+    drop_unread_details(result);
+    if let Some(fields) = result.as_object_mut() {
+        fields.insert("role".into(), Value::from("toolResult"));
+        fields.insert("toolName".into(), name);
+    }
+    truncate_tool_result_content(result);
 }
 
 /// A live event as the phone reads it. Returns whether anything was removed,
@@ -334,6 +450,56 @@ mod tests {
             entry["message"]["details"].get("exitCode").is_none(),
             "a trace without a status adds none"
         );
+    }
+
+    /// omp's trace of `cargo test 2>&1 | tail -3 && npm run lint; echo ok`, as it records one.
+    fn piped_trace(status: Value) -> Value {
+        json!({"v": 1, "status": status,
+        "script": "cargo test 2>&1 | tail -3 && npm run lint; echo ok",
+        "units": [
+            {"at": 0, "line": 1, "nodes": [
+                {"k": "and_or", "lo": 0, "hi": 41, "state": "fail"},
+                {"k": "simple", "lo": 0, "hi": 15, "state": "fail", "st": 101, "runs": 1, "fails": 1, "res": "external"},
+                {"k": "word", "lo": 0, "hi": 5, "state": "skipped"},
+                {"k": "simple", "lo": 18, "hi": 25, "state": "ok", "st": 0, "runs": 1, "res": "native"},
+                {"k": "simple", "lo": 29, "hi": 41, "state": "skipped"},
+            ]},
+            {"at": 43, "line": 1, "nodes": [{"k": "simple", "lo": 0, "hi": 7, "state": "ok", "st": 0, "res": "intrinsic"}]},
+            {"callout": true, "nodes": [{"k": "simple", "lo": 0, "hi": 4, "state": "ok", "st": 0}]},
+        ]})
+    }
+
+    #[test]
+    fn how_each_command_of_a_script_ended_outlives_its_trace() {
+        let ended = json!([
+            ["cargo test 2>&1", 101],
+            ["tail -3", 0],
+            ["npm run lint", null]
+        ]);
+        let mut entry = json!({"type": "message", "message": {"role": "toolResult", "toolName": "bash",
+            "content": [], "details": {"trace": piped_trace(json!(0))}}});
+        slim_entry(&mut entry);
+        assert_eq!(
+            entry["message"]["details"],
+            json!({"exitCode": 0, "commands": ended})
+        );
+
+        // The second result, for a command that had gone on in the background.
+        let mut late = json!({"type": "custom", "customType": "job_result", "data": {"toolCallId": "c", "toolName": "bash",
+            "result": {"content": [{"type": "text", "text": "x".repeat(5000)}], "details": {"trace": piped_trace(json!(0))}}}});
+        slim_entry(&mut late);
+        let result = &late["data"]["result"];
+        assert_eq!(result["details"]["commands"], ended);
+        assert_eq!(result["outputBytes"], 5000);
+
+        // Still running: nothing has ended, and one command alone ends as the call does.
+        let mut running = json!({"message": {"details": {"trace": piped_trace(Value::Null)}}});
+        slim_entry(&mut running);
+        assert_eq!(running["message"]["details"], json!({}));
+        let mut alone = json!({"message": {"details": {"trace": {"status": 0, "script": "npm test",
+            "units": [{"at": 0, "nodes": [{"k": "simple", "lo": 0, "hi": 8, "state": "ok", "st": 0}]}]}}}});
+        slim_entry(&mut alone);
+        assert_eq!(alone["message"]["details"], json!({"exitCode": 0}));
     }
 
     #[test]

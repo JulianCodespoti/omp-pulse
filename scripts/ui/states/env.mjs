@@ -71,6 +71,8 @@ const COMMANDS = [
   { name: "review", description: "Review the working tree" },
 ];
 const DEFAULT_STUBS = [
+  // Asked by a POST under every reply whose turn ran a command.
+  { method: "POST", path: "/api/changed-files", body: { ok: true, files: [] } },
   { method: "GET", path: "/api/model-usage", body: { ok: true, models: ["anthropic/claude-opus-4-1", "openai/gpt-5"] } },
   { method: "GET", path: "/api/commands", body: { ok: true, commands: COMMANDS } },
   { method: "POST", path: "/api/rpc", rpc: "get_model_picker", status: 400, body: { ok: false, code: "unsupported_rpc", error: "Model picker RPC not stubbed" } },

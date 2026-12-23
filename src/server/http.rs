@@ -238,6 +238,12 @@ struct ToolOutputQuery {
 }
 
 #[derive(Deserialize)]
+struct TurnWorkQuery {
+    session: Option<String>,
+    reply: Option<String>,
+}
+
+#[derive(Deserialize)]
 struct TreeQuery {
     session: Option<String>,
     limit: Option<String>,
@@ -673,6 +679,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/history", get(history))
         .route("/tool-output", get(tool_output))
         .route("/turns", get(turns))
+        .route("/turn-work", get(turn_work))
         .route("/agents", get(agents))
         .route("/agents/transcript", get(agent_transcript))
         .route("/agents/roster", get(agent_roster))
@@ -693,6 +700,11 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/file-info",
             // Up to 64 paths: a few KiB in practice.
             post(file_info).layer(DefaultBodyLimit::max(512 * 1024)),
+        )
+        .route(
+            "/changed-files",
+            // Up to 200 call ids of a few dozen bytes.
+            post(changed_files).layer(DefaultBodyLimit::max(64 * 1024)),
         )
         .route(
             "/attachment",

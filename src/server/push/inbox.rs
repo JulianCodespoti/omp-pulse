@@ -166,18 +166,13 @@ pub struct Event {
     id: String,
 }
 
-/// What is known of a notification now: the exact-id acknowledgement a client
-/// may make, or what the daemon has worked out.
+/// The exact-id acknowledgement a client may make.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AckState {
     Read,
     Dismissed,
     /// The work of a finished turn was approved.
     Checked,
-    /// The work of a finished turn needs no checking. That says nothing of its
-    /// notification, which may not have been told yet: an agent in a loop goes
-    /// on by itself at once.
-    Settled,
 }
 
 impl AckState {
@@ -521,6 +516,40 @@ impl Inbox {
         .await
     }
 
+    /// Nothing the agent has finished in `session` so far needs checking. Its
+    /// notification stays as it is: it may not have been told yet, and an agent
+    /// in a loop goes on by itself at once. Without `tell`, clients hear with
+    /// the next change, which is on its way: each one is a request from every
+    /// phone that is on.
+    pub async fn settle(self: &Arc<Self>, session: &str, tell: bool) -> Result<(), String> {
+        let session = session.to_string();
+        self.commit(
+            move |next| {
+                let mut events = Vec::new();
+                let mut settled = false;
+                for record in &mut next.records {
+                    if !record.to_check || record.payload["sessionPath"] != session {
+                        continue;
+                    }
+                    settled = true;
+                    record.to_check = false;
+                    if tell {
+                        next.rev += 1;
+                        record.updated = next.rev;
+                        events.push(Event {
+                            rev: next.rev,
+                            kind: EventKind::State,
+                            id: record.id.clone(),
+                        });
+                    }
+                }
+                Ok(((), settled.then_some(events)))
+            },
+            std::convert::identity,
+        )
+        .await
+    }
+
     /// The ids of what was recorded quietly and never decided, because the
     /// daemon was killed first, and how long ago that was.
     pub fn held_back(&self) -> Vec<(String, Duration)> {
@@ -549,12 +578,14 @@ impl Inbox {
             .collect()
     }
 
-    /// The finished turns of `session` that nobody has checked.
-    pub fn to_check(&self, session: &str) -> Vec<String> {
+    /// The sessions whose finished turn is one of `ids` and not checked.
+    pub fn to_check(&self, ids: &[String]) -> Vec<String> {
         let state = self.lock();
-        let open = |r: &&Record| r.to_check && r.payload["sessionPath"] == session;
+        let open = |r: &&Record| r.to_check && ids.contains(&r.id);
         let records = state.records.iter().filter(open);
-        records.map(|r| r.id.clone()).collect()
+        records
+            .filter_map(|r| r.payload["sessionPath"].as_str().map(str::to_owned))
+            .collect()
     }
 
     /// Mark exact notification ids read, dismissed or checked. Unknown ids (never
@@ -589,7 +620,6 @@ impl Inbox {
                         AckState::Read => (true, dismissed, to_check),
                         AckState::Dismissed => (true, true, to_check),
                         AckState::Checked => (true, dismissed, false),
-                        AckState::Settled => (read, dismissed, false),
                     };
                     if (read, dismissed, to_check) == after {
                         continue;

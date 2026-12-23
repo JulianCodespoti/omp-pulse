@@ -14,9 +14,9 @@ import { deliveryFailed } from "./receipt-outcome";
 import { CATALOGUE_READ_TIMEOUT_MS, fetchWithDeadline, readJsonResponse, readRequestSignal } from "./request";
 import { startVisibleInterval } from "./visible-interval";
 import { parsePlanModeReply, type PlanModeState } from "./plan-state";
-import type { FileInfo } from "../domain/made-files";
+import type { ChangedFile, FileInfo } from "../domain/made-files";
 import type { InboxAckState } from "../domain/notification-inbox";
-import { isJsonObject } from "../domain/protocol";
+import { isJsonObject, type OmpEntry } from "../domain/protocol";
 import { isModelSpeed, readModelSpeedChoices } from "./api-types";
 /**
  * Typed daemon API client — dependency-free, framework-free.
@@ -52,7 +52,7 @@ import type {
 } from "./api-types";
 import { readPairingToken } from "../platform/browser-storage";
 import type { PromptDelivery } from "../domain/send-mode";
-import type { OmpEntry, OmpSessionSummary } from "../domain/protocol";
+import type { OmpSessionSummary } from "../domain/protocol";
 import {
   UndispatchedError,
   enqueue,
@@ -1513,6 +1513,22 @@ export class DaemonApi {
     return files.filter((file): file is FileInfo =>
       typeof file === "object" && file !== null && "path" in file && typeof file.path === "string" &&
       "size" in file && typeof file.size === "number" && "mtime" in file && typeof file.mtime === "number");
+  }
+
+  // POST /api/changed-files  src/server/http/files.rs changed_files
+  /** The result files in the chat's folder that changed while one of `calls` ran: tool calls of the turn that the entry `reply` ends. */
+  async changedFiles(sessionPath: string, reply: string, calls: readonly string[]): Promise<ChangedFile[]> {
+    const { files } = await this.fetchJson<{ files: ChangedFile[] }>("/api/changed-files", {
+      method: "POST",
+      body: JSON.stringify({ sessionPath, reply, calls }),
+    });
+    return files;
+  }
+
+  // GET /api/turn-work  src/server/http/history.rs turn_work
+  /** The turn that the entry `reply` ends, back to the user's message, with little of each call's output. `whole` is false when it is too long to read. */
+  turnWork(session: string, reply: string): Promise<{ entries: OmpEntry[]; whole: boolean }> {
+    return this.fetchJson(`/api/turn-work?${new URLSearchParams({ session, reply })}`);
   }
 
   /** Optional early feedback only: writeFile's server precondition is authoritative. */

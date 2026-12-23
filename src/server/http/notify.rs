@@ -344,11 +344,11 @@ pub(super) async fn notifications_ack(
             None => return err_status(StatusCode::BAD_REQUEST, "invalid notification id"),
         }
     }
+    if to == AckState::Read {
+        state.push.read_through(&ids).await;
+    }
     match state.push.inbox().acknowledge(daemon_id, &ids, to).await {
         Ok(ack) => {
-            if to == AckState::Read {
-                state.push.read_through(&ack.updated);
-            }
             if !ack.updated.is_empty() {
                 // Silent, after the change is durable: capable service workers
                 // close the notification instead of leaving a read one up.

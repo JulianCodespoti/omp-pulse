@@ -35,6 +35,7 @@ import {
   parseToolPresentation,
   parseTodoBoard,
   parseTodoPhases,
+  endings,
   parseShellOutcome,
   newestCompactionBoundary,
   parseAgentStatuses,
@@ -4540,6 +4541,7 @@ export class OmpSessionController {
       shell: type === "tool_execution_end"
         ? parseShellOutcome(name, details, fullOutput ?? "", event.isError === true)
         : existing?.shell,
+      ...(type === "tool_execution_end" ? endings(details) : {}),
       // Diff stats arrive with the result, so a live "Edited N files" row
       // matches what the transcript rebuilds from the file afterwards. A
       // failed single edit is never counted; a failed batch keeps its files.

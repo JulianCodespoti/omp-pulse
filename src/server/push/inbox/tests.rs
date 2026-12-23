@@ -275,6 +275,15 @@ async fn the_inbox_is_bounded_and_evicted_ids_are_ignored() {
     );
 }
 
+/// The chats that wait to be checked, as the app lists them.
+fn to_check(inbox: &Inbox) -> Vec<String> {
+    let listed = inbox.snapshot();
+    let listed = listed["notifications"].as_array().unwrap().iter();
+    let open = listed.filter(|n| n["toCheck"] == true);
+    open.map(|n| n["sessionPath"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 /// A busy day brings more notifications than are kept, and work nobody has
 /// checked is not what goes. A chat waits once, for its latest turn.
 #[tokio::test]
@@ -291,8 +300,8 @@ async fn unchecked_work_outlives_history() {
     for n in 0..INBOX_CAPACITY + 5 {
         inbox.record(end_of("/busy".into(), n)).await.unwrap();
     }
-    assert_eq!(inbox.to_check("/waits"), [latest]);
-    assert_eq!(inbox.to_check("/busy").len(), 1);
+    assert_eq!(to_check(&inbox), ["/waits", "/busy"]);
+    assert_eq!(inbox.to_check(&[latest]), ["/waits"]);
 
     for n in 0..INBOX_CAPACITY + 5 {
         inbox.record(end_of(format!("/{n}"), n)).await.unwrap();

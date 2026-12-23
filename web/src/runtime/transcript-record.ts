@@ -166,9 +166,11 @@ export function pageOf(
 export function runFrom(lines: readonly TranscriptLine[], cut: number): readonly TranscriptLine[] {
   if (cut === 0) return lines;
   const [first, ...rest] = lines.slice(cut);
-  // omp has every result of a reply before it writes the next one, so only the last reply above can have some below.
-  const caller = lines.findLast(({ row }, index) => index < cut && !!row?.parts.some((part) => part.kind === "tool"));
-  const known = caller?.row?.parts.flatMap((part) => (part.kind === "tool" ? resultOf(part) : null) ?? []);
+  // omp has every result of a reply before it writes the next one, so only the last reply above can have some below. How a
+  // command in the background ended is written whenever that was.
+  const above = lines.slice(0, cut), caller = above.findLast(({ row }) => !!row?.parts.some((part) => part.kind === "tool"));
+  const known = above.flatMap((line) => line.row?.parts.flatMap((part) =>
+    (part.kind === "tool" && (line === caller || part.late) ? resultOf(part) : null) ?? []) ?? []);
   return [{ ...first!, results: allResults(first!.results, known) }, ...rest];
 }
 function allResults(some: readonly UiToolResult[] | undefined, others: readonly UiToolResult[] | undefined): readonly UiToolResult[] | undefined {
@@ -591,10 +593,10 @@ function placeCalls(held: TranscriptRecord, within?: UiMessage): TranscriptRecor
   return next;
 }
 
-/** What the held lines record of calls their rows still show running. */
+/** What the held lines record of calls their rows still show running, here or in the background. */
 function resultsFor(lines: readonly TranscriptLine[]): UiToolResult[] {
   const open = new Set<string>();
-  for (const { row } of lines) for (const part of row?.parts ?? []) if (part.kind === "tool" && part.state === "running") open.add(part.callId);
+  for (const { row } of lines) for (const part of row?.parts ?? []) if (part.kind === "tool" && (part.state === "running" || part.job)) open.add(part.callId);
   return open.size === 0 ? [] : lines.flatMap(({ results }) => results?.filter(({ callId }) => open.has(callId)) ?? []);
 }
 
