@@ -34,8 +34,7 @@ import { ClipboardAttempt } from "../../platform/clipboard";
 import type { OmpSessionSummary } from "../../domain/protocol";
 import { DaemonApi } from "../../runtime/rpc-client";
 import type { OmpSessionController } from "../../runtime/omp-session-controller";
-import { startVisibleInterval } from "../../runtime/visible-interval";
-import { contextWindowFor, parsePassiveSessionModel, rememberContextWindows, selectSessionTurn, type ConnectionState, type OmpStoreApi } from "../../runtime/omp-store";
+import { contextWindowFor, rememberContextWindows, selectSessionTurn, type ConnectionState, type OmpStoreApi } from "../../runtime/omp-store";
 import { ContextChip, ModelChip } from "../composer/ComposerChips";
 import { useBackLayer } from "../back-layer";
 import { openSwitcher } from "../nav/panels";
@@ -76,7 +75,7 @@ function ActivityDot({ controller, path }: { controller: OmpSessionController; p
 export interface SessionHeaderProps {
   sessionPath: string | null;
   store: OmpStoreApi;
-  /** This chat's resolved summary (listed row, else its own fetched row); null while unknown. */
+  /** This chat's listing row; null while unknown. */
   summary?: OmpSessionSummary | null;
   connection: ConnectionState;
   /** Lets the ≡ button show when another chat needs you. */
@@ -153,15 +152,13 @@ export function SessionHeader({
   // patches the listing row and the title follows at once.
   const listedSummary = useStoreValue(store, (s) => s.sessions.find((row) => row.path === sessionPath) ?? null);
   const working = useStoreValue(store, (s) => selectSessionTurn(s, sessionPath ?? "") === "running");
-  // A chat missing from the listing (an old or filtered session) still has
-  // its own fetched row from the chat screen; the listing row wins when both
-  // exist because it is the one patched live.
+  // The listing row wins over the prop: it is the one patched live.
   const summary = listedSummary ?? summaryProp;
   // Before the listing arrives (a deep-linked or notification boot) the title
   // comes from the session's own state, else the line stays empty: a generic
   // word in the title slot reads as the conversation's name.
-  const [peekedName, setPeekedName] = useState<{ path: string; name: string } | null>(null);
-  const title = summary ? sessionTitle(summary) : peekedName?.path === sessionPath ? peekedName.name : "";
+  const ownName = useStoreValue(store, (s) => s.sessionPath === sessionPath ? s.sessionName : null);
+  const title = summary ? sessionTitle(summary) : ownName ?? "";
 
   const [actionsOpen, setActionsOpen] = useState(false);
   // Retained only while the menu is open, and only for a conversation we have a row for.
@@ -169,42 +166,6 @@ export function SessionHeader({
   const pluginMenu = usePluginKey("session.menu", actionsOpen && summary ? summary.path : null, pluginContext);
   const [pathCopy] = useState(() => new ClipboardAttempt());
   useLayoutEffect(() => () => pathCopy.cancel(), [pathCopy, sessionPath]);
-
-  useEffect(() => {
-    if (!sessionPath) return;
-    const owner = controller;
-    let cancelled = false;
-    const path = sessionPath;
-    async function fetchState(): Promise<void> {
-      try {
-        // Passive peek never boots a child just because the phone viewed a chat.
-        const before = store.getState().sessionModel;
-        const state = owner ? await owner.peekSessionState(path)
-          : await new DaemonApi(readPairingToken()).getState(path, { peek: true });
-        if (cancelled || store.getState().sessionPath !== path) return;
-        const name = typeof state.sessionName === "string" ? state.sessionName.trim() : "";
-        if (name) setPeekedName({ path, name });
-        const current = store.getState();
-        if (current.sessionModel === before) current.setSessionModel(
-          parsePassiveSessionModel(state, before, current.sessionModelProvenance),
-          state.source === "file" ? "file" : "live",
-        );
-      } catch {
-        // Offline or owned by your computer: preserve the last known model.
-      }
-    }
-    // The live socket seeds the model. Only deep links without a listing
-    // need the extra name lookup. Reconnect churn must not restart polling.
-    if (!owner || !summary) void fetchState();
-    const stopPolling = startVisibleInterval(() => void fetchState(), 30_000);
-    const onVisible = () => { if (document.visibilityState === "visible") void fetchState(); };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      cancelled = true;
-      stopPolling();
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [sessionPath, controller, store, !!summary]);
 
   // An idle session's state names its model but not the window, and the window
   // is what turns a turn's prompt size into a percentage. Ask the catalogue

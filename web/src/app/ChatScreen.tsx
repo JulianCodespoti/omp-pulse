@@ -692,9 +692,6 @@ export const ChatScreen = memo(function ChatScreen({
       return {
         sessionPath: s.sessionPath,
         listedSummary,
-        // Track list reloads only for unlisted chats (opened from search/notification) so
-        // heartbeats from OTHER desktop sessions never re-render the open ChatScreen.
-        unlistedRefreshKey: s.sessionPath && !listedSummary ? s.sessionsUpdatedAt : null,
         // A saved copy shorter than the screen is shown as it is. Reading further back at once kept it hidden for
         // 800 ms, and held up the computer's answer, which says what is new.
         historyCursor: s.awaitsComputer && !s.staleHistory ? null : s.historyCursor,
@@ -707,7 +704,6 @@ export const ChatScreen = memo(function ChatScreen({
     (a, b) =>
       a.sessionPath === b.sessionPath &&
       a.listedSummary === b.listedSummary &&
-      a.unlistedRefreshKey === b.unlistedRefreshKey &&
       a.historyCursor === b.historyCursor &&
       a.loadingEarlier === b.loadingEarlier &&
       a.evictedBottomAfter === b.evictedBottomAfter &&
@@ -716,8 +712,8 @@ export const ChatScreen = memo(function ChatScreen({
   );
   const {
     sessionPath,
-    listedSummary,
-    unlistedRefreshKey,
+    // The controller keeps the open chat in the listing, however old it is.
+    listedSummary: summary,
     historyCursor,
     loadingEarlier,
     evictedBottomAfter,
@@ -753,23 +749,6 @@ export const ChatScreen = memo(function ChatScreen({
   const isStale = useStoreValue(store, selectIsStale);
   const savedCount = useStoreValue(store, (s) => s.transcript.saved.length);
   const neverArrived = useStoreValue(store, (s) => s.neverArrived);
-  // The open conversation's listing row (`listedSummary` comes directly from
-  // `sessionSlice` so unrelated session updates never re-render this screen).
-  // A chat opened outside the current listing view fetches its own row.
-  const [ownRow, setOwnRow] = useState<OmpSessionSummary | null>(null);
-  useEffect(() => {
-    if (!sessionPath || listedSummary) return;
-    let cancelled = false;
-    // Re-fetched whenever the list reloads (`unlistedRefreshKey`), so it ages with it.
-    void new DaemonApi(readPairingToken() ?? "").sessionRow(sessionPath).then(
-      (row) => { if (!cancelled) setOwnRow(row); },
-      () => undefined,
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [sessionPath, listedSummary, unlistedRefreshKey]);
-  const summary = listedSummary ?? (ownRow?.path === sessionPath ? ownRow : null);
   const movedOn = summary?.continuedIn !== undefined;
   const pendingPresentation = useMemo(() => projectPendingIntents(messages, outbox, sessionPath, outboxScope, controller, {
     queued: queuedMessages, queueHeardAt, clockShift, writtenAt: fileWrittenAt, isStale, waiting: waitingSends, left: leftBehind, busy: busyElsewhere, isIdle: turn === "idle", hasEarlier, hasLater: bottomDropped, neverArrived, movedOn,
@@ -1563,14 +1542,9 @@ export const ChatScreen = memo(function ChatScreen({
     if (!quickAskVisible) setAnswerOpen(true);
   }, [laptopAsk, laptopAskKey, quickAskVisible]);
 
-  useEffect(() => {
-    if (!laptopAsk && !summary?.bridge) return;
-    // Laptop Ask progress lives in the listing, not the chat stream. A single
-    // post-answer fetch can hit the SWR cache before the next question lands.
-    controller.startSessionsPolling();
-    void controller.loadSessions().catch(() => undefined);
-    return () => controller.stopSessionsPolling();
-  }, [laptopAsk, summary?.bridge, controller]);
+  // A question asked on the computer lives in the listing, not the chat stream,
+  // and the next one is to follow an answer at once.
+  useEffect(() => laptopAsk ? controller.browseSessions() : undefined, [laptopAsk, controller]);
 
   // INVARIANT: arrivingIds tracks ids that ARRIVED at the live tail, never
   // during render. The previous implementation mutated a ref inside useMemo,
@@ -2232,11 +2206,8 @@ export const ChatScreen = memo(function ChatScreen({
           if (rpcName === "set_session_name") {
             await api.rpc(sessionPath, rpcName, { name: trimmed });
             // The header follows at once; the listing catches up on its own
-            // refresh (and the transcript's title_change entry agrees). A chat
-            // opened from a search hit is not in the listing: its header reads
-            // its own fetched row, which nothing else updates.
+            // refresh (and the transcript's title_change entry agrees).
             store.getState().setSessionTitle(sessionPath, trimmed);
-            setOwnRow((row) => (row?.path === sessionPath ? { ...row, title: trimmed } : row));
             showToast(`Renamed to “${trimmed}”`, "success");
           } else {
             const data = await api.rpc(sessionPath, rpcName, { name: trimmed });

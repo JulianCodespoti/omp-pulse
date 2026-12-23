@@ -197,14 +197,8 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     }
   }, [active, visible, switcherSessions, currentPath, lean]);
 
-  // Subscribe to the live /ws/sessions stream while the drawer is open so
-  // activity updates and new conversations appear immediately, and close the
-  // list socket cleanly as soon as a chat opens or the drawer closes.
-  useEffect(() => {
-    if (!active || !visible || typeof controller.startSessionsPolling !== "function") return;
-    controller.startSessionsPolling();
-    return () => controller.stopSessionsPolling?.();
-  }, [active, visible, controller]);
+  // The rows on screen follow each message for as long as they are.
+  useEffect(() => active && visible ? controller.browseSessions?.() : undefined, [active, visible, controller]);
 
   useEffect(() => {
     if (!active || !visible) return;
@@ -247,37 +241,6 @@ export const SessionSwitcher = memo(function SessionSwitcher({
     );
     return () => abort.abort();
   }, [request, controller, currentPath, active, visible, publish]);
-
-  // Warm the default unscoped drawer once while closed so the first swipe shows rows immediately.
-  const warmedFor = useRef<{ controller: OmpSessionController; path: string | null } | null>(null);
-  useEffect(() => {
-    if (active || !visible || activeQuery || project) return;
-    const done = warmedFor.current;
-    if (done && done.controller === controller && done.path === currentPath) return;
-    const abort = new AbortController();
-    const isCurrent = () => !abort.signal.aborted && document.visibilityState !== "hidden";
-    const timer = window.setTimeout(() => {
-      warmedFor.current = { controller, path: currentPath };
-      const run =
-        typeof controller.querySwitcherSessionsPage === "function"
-          ? controller.querySwitcherSessionsPage({ query: "", project: null, cursor: null, currentPath, signal: abort.signal, isCurrent })
-          : controller.querySwitcherSessions({ query: "", currentPath, signal: abort.signal, isCurrent }).then((sessions) => ({ sessions, nextCursor: null }));
-      void run.then(
-        (page) => {
-          if (isCurrent() && latestRequest.current.query === "" && latestRequest.current.project === null) {
-            publish(latestRequest.current, page.sessions, page.nextCursor ?? null);
-          }
-        },
-        () => {
-          warmedFor.current = null;
-        },
-      );
-    }, 800);
-    return () => {
-      window.clearTimeout(timer);
-      abort.abort();
-    };
-  }, [active, visible, activeQuery, project, controller, currentPath, publish]);
 
   // Re-read while open so chats started on the computer appear automatically.
   // The socket refreshes the main list, not the drawer's separate twelve-row

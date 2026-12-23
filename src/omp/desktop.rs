@@ -594,7 +594,6 @@ pub fn agent_roster(session: &str) -> Result<Value, TranscriptError> {
         "ok": true,
         "agents": link.agents.rows(),
         "connectionId": connection_id(link),
-        "runningCount": link.agents.running(),
     }))
 }
 

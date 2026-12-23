@@ -38,7 +38,6 @@ const chatCode = await bundleDomFixture(`
   import {DaemonApi} from ${JSON.stringify(resolve(root, "web/src/runtime/rpc-client.ts"))};
   DaemonApi.prototype.rpc = async () => ({});
   DaemonApi.prototype.getChangesSummary = async () => ({ notRepo: true, files: [], totals: { files: 0, additions: 0, deletions: 0 } });
-  DaemonApi.prototype.sessionRow = async () => null;
   const store = createOmpStore();
   store.setState({sessionPath:'/synthetic/run', connection:'open'});
 const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};

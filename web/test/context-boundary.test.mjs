@@ -85,3 +85,17 @@ test('delayed compaction history clears only measurements predating that boundar
  store.getState().beginSession('/synthetic/other');
  assert.equal(store.getState().contextBoundary,null);
 });
+
+test('a reply since the owner was asked says how full the context has become',t=>{
+ const f=fixture(t),store=f.createOmpStore();store.getState().beginSession('/synthetic/context');
+ const reply=(id,createdAt,promptTokens)=>({id,role:'assistant',text:'',parts:[],createdAt:new Date(createdAt),contextSnapshot:{promptTokens}});
+ store.getState().setSessionModel(f.parseSessionModel({model:{id:'limited',contextWindow:1000000},contextUsage:{tokens:20000,contextWindow:200000,percent:10},contextMeasuredAfter:at}));
+ store.setState({messages:[reply('before',at-1000,15000)]});
+ assert.equal(f.selectContextPercent(store.getState()),10,'the measure holds what an earlier reply does not');
+ // Nothing asks the owner again until the turn ends.
+ store.setState({messages:[...store.getState().messages,reply('since',at+1000,68000)]});
+ assert.equal(f.selectContextPercent(store.getState()),34);
+ assert.deepEqual({...f.selectContextTokens(store.getState())},{used:68000,window:200000},'against the owner\'s own limit');
+ store.getState().setSessionModel(f.parseSessionModel({contextUsage:{tokens:70000,contextWindow:200000,percent:35},contextMeasuredAfter:at+2000}));
+ assert.equal(f.selectContextPercent(store.getState()),35);
+});

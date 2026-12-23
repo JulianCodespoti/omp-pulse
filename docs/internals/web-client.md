@@ -12,7 +12,10 @@ The composer and sent user messages share the owning session's effective magic
 keyword configuration. Matching follows OMP's case-sensitive boundaries and
 code/XML exclusions; unavailable or disabled configuration never guesses a
 highlight. The textarea's paint layer changes no submitted text, selection or
-native editing behaviour.
+native editing behaviour. omp has no event for the keywords, so
+`runtime/prompt-config.ts` reads them once and again when something they depend on
+has changed: omp's settings (`omp:config` on `/ws/sessions`), the model, the command
+or tool set, plan mode, the owner, the end of a turn, or a return to the app.
 
 Typing `^` offers the owner's scoped model selectors. Arrow keys, Enter, Tab and
 touch insert only the selector at the caret, preserving surrounding text. This
@@ -120,13 +123,43 @@ remain discoverable under an untitled label.
 **INVARIANT: the open, visible chat owns read state** (`web/src/app/read-state.ts`).
 Every way into a chat (list row, notification or deep link, Recent, new chat,
 branch) ends at the store's `sessionPath`; App marks it seen whenever its listing
-revision or its newest shown entries change. The listing is not polled while a chat
-is open, so the marker also keeps the newest shown entry ids
+revision or its newest shown entries change. The listing row trails an open chat by
+seconds, so the marker also keeps the newest shown entry ids
 (`r:<revision>;e:<id>,…`): a later listing whose `latestEntryId` is among them was
 read in the chat. A hidden app marks nothing. On the daemon, `trigger_refresh`
 records every change even with no listing socket attached, and the next listing poll
 waits (at most 2 s) for the refresh instead of answering with the old payload, so
 Back from a chat shows the new preview at once.
+
+## One listing for the whole app
+
+App holds one `/ws/sessions` while it is on screen, whatever screen that is, and
+closes it when it is hidden. The controller reads the first page over HTTP once, names
+it to the daemon (its scope and ETag), and is then sent the rows that differ from it
+(`src/sessions/index/feed.rs`, `web/src/runtime/listing-change.ts`). Rows a change
+leaves out stay the same objects, so an open chat does not redraw for another one.
+
+- **What is held is what the daemon thinks is held.** A change names the page it starts
+  from. One that does not fit, or arrives during a read, is not applied: the page is
+  read, and the end of every read names the page again, which the daemon answers when
+  it is no longer the current one.
+- **There is nothing to poll for while the socket is well.** The daemon looks for what
+  has no event (a desktop omp that opened a file) with each 20 s heartbeat. The page
+  polls only while the socket is down or a read has failed: every 3 s under a list,
+  every 9 s beside a chat. Its one other wake-up is the moment a socket that has gone
+  silent would show it (45 s).
+- **A list says so.** `browseSessions` tells the daemon that a list, or a question asked
+  on the computer, is on screen; previews then follow each message. Otherwise a file
+  that only grew is listed at most every two seconds. A turn, a question or an owner
+  that changes never waits for that.
+- **An old chat on screen** (opened from search, or watched) is asked for by name in the
+  same page, so it stays in the listing while it is shown (`keepRow`).
+
+`verify-quiet-phone.mjs` counts what a phone asks for with a chat open.
+
+"Reply ready" compares two states of the listing. The end of a turn arrives as an
+activity frame before the row that says how it ended, so a row older than the state it
+shows (`listedRevision`) counts as undecided until the next one.
 
 ## Independent conversation switcher
 
@@ -318,8 +351,8 @@ ownership are unchanged. See the synthetic
 Session-page authority ingestion batches only contiguous passive rows in the same
 raw daemon namespace. The first row of each namespace run and both controller/store
 active paths keep their single-row notification boundaries. This preserves active
-idle stream commits and running-agent-count source cancellation and replacement
-while collapsing passive notifications. Single and batch routes share the same
+idle stream commits and what store subscribers see of its owner while collapsing
+passive notifications. Single and batch routes share the same
 ordered revision/binding/retired-daemon/legacy reducer. Batch records and retained
 rows use copy-on-write; the temporary path index keeps the first duplicate
 occurrence. Evidence normalization is yielded immediately before each reducer step
@@ -648,7 +681,7 @@ files".
 **Watch** (the chat's ⋯ menu, a row's menu) keeps one chat on screen in a corner
 of the others: its current step and time, its last words, and Done, Stopped
 early or the question it is waiting on. `WatchCard` opens no connection of its
-own; everything on it arrives on `/ws/sessions`, which every open chat holds. A
+own; everything on it arrives with [the listing](#one-listing-for-the-whole-app). A
 drag moves it to another corner, a tap opens the chat, and it survives a reload
 (`watched-chat.ts`). While it is up, that chat's "Reply ready" toast stays quiet:
 the card already changed.
@@ -883,9 +916,8 @@ is right as soon as the page shows; polls that already refresh on
   (15 s) and liveness probe (30 s) run only while visible. The probe used to reopen a stale
   socket from the background; a hidden page now reconnects nothing, and the visible
   resume revalidates and reconnects.
-- The session-list poll is not rescheduled while hidden. While `/ws/sessions` is open
-  and heard from it runs every 30 s, waking no later than the 45 s staleness bound;
-  the 3 s cadence applies only while that socket is down or stale.
+- `/ws/sessions` is closed on hide, and nothing polls for the list. Showing the page
+  reads the list once and dials again.
 - The visibility frame goes out on every hide and show, and on every socket (re)open
   while hidden (the daemon counts a new socket as visible).
   The daemon stops tailing a session file when only hidden viewers remain and sends
@@ -900,8 +932,7 @@ is right as soon as the page shows; polls that already refresh on
   animation; reduced motion already ends them after one pass.
 
 Not converted: dictation's elapsed clock and the QR camera scan, both
-user-started activities, and the running-agent count, which already resets while
-hidden.
+user-started activities.
 
 ## HTTPS is a feature, not a detail
 

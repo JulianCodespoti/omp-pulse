@@ -74,7 +74,7 @@ const dial = (url) =>
       if (opened) done();
     }, 3000);
   });
-// The client always polls alongside the socket: populate the index first so
+// The client reads the page before it follows it: populate the index first so
 // the daemon has an etag to greet with (a fresh daemon has scanned nothing).
 const listing = await fetch(`${BASE}/api/sessions`, {
   headers: { Authorization: `Bearer ${TOKEN}` },

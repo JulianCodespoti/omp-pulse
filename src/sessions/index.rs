@@ -17,6 +17,7 @@
 
 mod caches;
 mod discovery;
+mod feed;
 mod memo;
 mod page;
 mod scan;
@@ -27,7 +28,11 @@ use page::*;
 use scan::*;
 
 pub(crate) use caches::{mtime_ms, pending_tool_approval_at_path};
-pub use discovery::{refresh_on_attach, start_session_discovery, trigger_refresh};
+pub use discovery::{
+    refresh_if_stale, refresh_on_attach, start_session_discovery, trigger_growth_refresh,
+    trigger_refresh,
+};
+pub use feed::ListingFeed;
 pub(crate) use page::project_cached_authority;
 
 /// A bounded continuation of the listing's existing whole-file fold. History
@@ -64,6 +69,13 @@ const TTL: Duration = Duration::from_secs(3);
 /// floor so oracle resolution is not degraded, and capping scan duty at
 /// ~18% of one worker instead of ~100% during a turn.
 const MIN_INTERVAL: Duration = Duration::from_millis(750);
+/// The gap for a file that only grew while no phone has a list of chats on
+/// screen. An open chat holds the listing socket too, for the few things it
+/// shows of other chats, and a turn appends several times a second: at
+/// [`MIN_INTERVAL`] a phone that runs the daemon itself would scan all the
+/// time the chat it shows is being written. A turn, an owner or a question
+/// that changes does not wait for this.
+const GLANCE_INTERVAL: Duration = Duration::from_secs(2);
 
 /// Byte budget for the per-query payload cache (the default "" listing is
 /// always resident and exempt). A phone typing into a search box creates one
@@ -111,6 +123,32 @@ impl ListingKey {
 
     fn is_default(&self) -> bool {
         self == &Self::default_page()
+    }
+
+    /// The page a client asks for, with everything it may choose held to its
+    /// bounds. A request and a [`ListingFeed`] must agree on the key, or the
+    /// feed would look for a page nobody asked for.
+    fn new(request: ListingRequest, cursor: Option<PageCursor>) -> Self {
+        let mut pinned = if cursor.is_none() {
+            request
+                .pinned
+                .into_iter()
+                .filter(|path| !path.is_empty() && path.len() <= 4096)
+                .take(MAX_PINNED_PATHS)
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        pinned.sort();
+        pinned.dedup();
+        Self {
+            q: request.q.trim().to_lowercase(),
+            project: request.project.filter(|cwd| !cwd.is_empty()),
+            limit: request.limit.clamp(1, MAX_PAGE_SIZE),
+            include_live: request.include_live && cursor.is_none(),
+            cursor,
+            pinned,
+        }
     }
 
     fn cache_key(&self) -> String {
@@ -199,15 +237,17 @@ struct Inner {
     projects_expire: Option<Instant>,
     /// A background refresh is in flight — spawn at most one at a time.
     refreshing: bool,
-    /// A trigger arrived while refreshing or inside the interval: run once
+    /// A trigger arrived while refreshing or inside its interval: run once
     /// more when the worker frees (leading+trailing — the last change of a
-    /// turn must never be dropped into a stale chip).
-    pending: bool,
-    /// A trailing timer is already armed — at most one sleeper per interval.
-    timer_armed: bool,
+    /// turn must never be dropped into a stale chip). The shortest gap any of
+    /// them asked for.
+    pending: Option<Duration>,
+    /// When the earliest armed trailing timer fires. A trigger arms another
+    /// only to be earlier, so there are at most two sleepers.
+    timer_due: Option<Instant>,
     /// A session file or child/herdr state changed since the latest scan
     /// began. [`trigger_refresh`] records it even with no listing socket
-    /// attached (while a chat is open the phone has none), so the cached
+    /// attached (no phone has the app on screen), so the cached
     /// payloads are known to be out of date and the next poll waits for a
     /// refresh instead of being answered with the old listing for a whole
     /// TTL: Back from a chat showed the previous preview for ~6 s.
@@ -222,9 +262,9 @@ struct Inner {
 /// TTL while change nudges are live: the discovery watch is armed AND a
 /// `/ws/sessions` client is attached, so every session-file create/append/
 /// remove and every child or herdr state change already refreshes the index
-/// through [`trigger_refresh`]. The poll-driven refresh then only catches what
-/// has no event (a desktop process opening or closing a session file), and
-/// re-running the scan on every 3 s poll took 222 ms per scan measured
+/// through [`trigger_refresh`]. [`refresh_if_stale`] and polls then only catch
+/// what has no event (a desktop process opening or closing a session file),
+/// and re-running the scan on every 3 s poll took 222 ms per scan measured
 /// on the phone (/proc sweep, fd readlinks, header parse), each syscall also
 /// trapped by proot.
 const NUDGED_TTL: Duration = Duration::from_secs(15);
@@ -294,15 +334,6 @@ pub fn set_sessions_hub(hub: std::sync::Arc<crate::server::ws::WsHub>) {
     let _ = SESSIONS_HUB.set(hub);
 }
 
-fn notify_sessions_clients(etag: &str) {
-    if let Some(hub) = SESSIONS_HUB.get() {
-        hub.broadcast(
-            "__sessions__",
-            &serde_json::json!({"type": "sessions", "etag": etag}).to_string(),
-        );
-    }
-}
-
 /// What one listing request resolves to.
 pub enum Listing {
     /// The client's validator matched the current payload: serve 304 with an
@@ -320,38 +351,19 @@ pub async fn listing(
     request: ListingRequest,
     validator: Option<&str>,
 ) -> Result<Listing, ListingError> {
-    let project = request.project.filter(|cwd| !cwd.is_empty());
-    let cursor = match request.cursor.as_deref() {
-        Some(token) => {
-            let cursor = decode_cursor(token).ok_or(ListingError::InvalidCursor)?;
-            if cursor.project != project {
-                return Err(ListingError::InvalidCursor);
-            }
-            Some(cursor)
-        }
-        None => None,
-    };
-    let limit = request.limit.clamp(1, MAX_PAGE_SIZE);
-    let mut pinned = if cursor.is_none() {
-        request
-            .pinned
-            .into_iter()
-            .filter(|path| !path.is_empty() && path.len() <= 4096)
-            .take(MAX_PINNED_PATHS)
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    pinned.sort();
-    pinned.dedup();
-    let key = ListingKey {
-        q: request.q.trim().to_lowercase(),
-        project,
-        limit,
-        cursor,
-        pinned,
-        include_live: request.include_live && request.cursor.is_none(),
-    };
+    let cursor = request
+        .cursor
+        .as_deref()
+        .map(|token| decode_cursor(token).ok_or(ListingError::InvalidCursor))
+        .transpose()?;
+    let key = ListingKey::new(request, cursor);
+    if key
+        .cursor
+        .as_ref()
+        .is_some_and(|cursor| cursor.project != key.project)
+    {
+        return Err(ListingError::InvalidCursor);
+    }
     let entry = entry_for(state, key).await?;
     Ok(serve(&entry, validator))
 }
@@ -409,9 +421,9 @@ async fn entry_for(
             refreshed: Instant::now(),
             projects_expire: None,
             refreshing: false,
-            pending: false,
+            pending: None,
             changed: false,
-            timer_armed: false,
+            timer_due: None,
             refreshes: 0,
             hits_304: 0,
             served: 0,
@@ -501,13 +513,13 @@ async fn entry_for(
                     inner.refreshing = false;
                     inner.refreshes += 1;
                     inner.last_scan_ms = t0.elapsed().as_secs_f64() * 1000.0;
-                    std::mem::replace(&mut inner.pending, false)
+                    inner.pending.take()
                 } else {
-                    false
+                    None
                 }
             };
-            if drain_pending {
-                trigger_refresh(state);
+            if let Some(gap) = drain_pending {
+                trigger(state, gap);
             }
             Ok(entry)
         }
@@ -620,7 +632,7 @@ fn spawn_refresh(state: &Arc<AppState>) {
                 let mut g = INDEX.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(inner) = g.as_mut() {
                     inner.refreshing = false;
-                    inner.timer_armed = false;
+                    inner.timer_due = None;
                 }
                 drop(g);
                 REFRESHED.notify_waiters();
@@ -653,7 +665,7 @@ fn spawn_refresh(state: &Arc<AppState>) {
                 let mut g = INDEX.lock().unwrap_or_else(|p| p.into_inner());
                 if let Some(inner) = g.as_mut() {
                     inner.refreshing = false;
-                    inner.timer_armed = false;
+                    inner.timer_due = None;
                 }
                 drop(g);
                 REFRESHED.notify_waiters();
@@ -661,13 +673,13 @@ fn spawn_refresh(state: &Arc<AppState>) {
             }
         };
         let mut g = INDEX.lock().unwrap_or_else(|p| p.into_inner());
-        // Draining `pending` re-enters through `trigger_refresh`, which
-        // re-applies the interval/audience rules — a burst during the scan
-        // becomes exactly one trailing refresh, never a storm. `state_again`
-        // was cloned outside the spawn; the lock is not held across the
-        // re-entry (trigger takes and releases it synchronously).
-        let (drain_pending, etag_to_notify) = if let Some(inner) = g.as_mut() {
-            let changed_etag = changed_listing_etag(&inner.entries, &fresh);
+        // Draining `pending` re-enters through `trigger`, which re-applies
+        // the interval/audience rules — a burst during the scan becomes
+        // exactly one trailing refresh, never a storm. `state_again` was
+        // cloned outside the spawn; the lock is not held across the re-entry
+        // (trigger takes and releases it synchronously).
+        let (drain_pending, changed) = if let Some(inner) = g.as_mut() {
+            let changed = listing_changed(&inner.entries, &fresh);
             for (key, entry) in fresh {
                 insert_entry(inner, &key, entry);
             }
@@ -675,57 +687,59 @@ fn spawn_refresh(state: &Arc<AppState>) {
             inner.rows = Some(rows_for_store);
             inner.refreshed = Instant::now();
             inner.refreshing = false;
-            inner.timer_armed = false;
+            inner.timer_due = None;
             inner.refreshes += 1;
             inner.last_scan_ms = t0.elapsed().as_secs_f64() * 1000.0;
             // Any cached filter can be the phone's active view. A default-page
             // validator alone misses edits outside that page. Pending hints
             // may arrive after the scan passed a file, even on a no-op scan.
-            let drain = std::mem::replace(&mut inner.pending, false);
-            (drain, changed_etag)
+            (inner.pending.take(), changed)
         } else {
-            (false, None)
+            (None, false)
         };
         drop(g);
         REFRESHED.notify_waiters();
-        if drain_pending {
-            trigger_refresh(&state_again);
+        if let Some(gap) = drain_pending {
+            trigger(&state_again, gap);
         }
-        if let Some(etag) = etag_to_notify {
-            notify_sessions_clients(&etag);
+        if changed {
+            feed::announce();
         }
     });
 }
 
 /// Leading+trailing throttle core, pure over `Inner` so tests can drive it
-/// without an AppState: a trigger while refreshing or inside the interval
-/// marks `pending` (the trailing edge is never lost); the first within-
-/// interval trigger also arms the single trailing timer.
+/// without an AppState: a trigger while refreshing or less than `gap` after
+/// the last refresh marks `pending` (the trailing edge is never lost), and
+/// arms a trailing timer unless one fires at least as early.
 #[derive(Debug, PartialEq, Eq)]
 enum RefreshDecision {
     Spawn,
     Later(std::time::Duration),
     Drop,
 }
-fn refresh_decision(inner: &mut Inner) -> RefreshDecision {
+fn refresh_decision(inner: &mut Inner, gap: Duration) -> RefreshDecision {
+    let owed = inner.pending.map_or(gap, |pending| pending.min(gap));
     // Let the serialized cold scan establish the first snapshot. Discovery
     // remembers its hint rather than racing that scan with a second worker.
     if inner.rows.is_none() || inner.refreshing {
-        inner.pending = true;
+        inner.pending = Some(owed);
         return RefreshDecision::Drop;
     }
-    if inner.refreshed.elapsed() < MIN_INTERVAL {
-        inner.pending = true;
-        if inner.timer_armed {
+    let due = inner.refreshed + gap;
+    let wait = due.saturating_duration_since(Instant::now());
+    if !wait.is_zero() {
+        inner.pending = Some(owed);
+        if inner.timer_due.is_some_and(|armed| armed <= due) {
             RefreshDecision::Drop
         } else {
-            inner.timer_armed = true;
-            RefreshDecision::Later(MIN_INTERVAL - inner.refreshed.elapsed())
+            inner.timer_due = Some(due);
+            RefreshDecision::Later(wait)
         }
     } else {
         begin_refresh(inner);
-        inner.pending = false;
-        inner.timer_armed = false;
+        inner.pending = None;
+        inner.timer_due = None;
         RefreshDecision::Spawn
     }
 }

@@ -17,9 +17,9 @@
 //
 // Runs under e2e/with-test-daemon.sh. Uses the scripted model.
 // Exit code = number of failures.
-import { spawn } from "child_process";
 import { randomUUID } from "crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "fs";
+import { readFileSync, writeFileSync } from "fs";
+import { startDesktopOmp } from "../lib/desktop-omp.mjs";
 import { testModel } from "../lib/env.mjs";
 
 const BASE = process.env.OMP_PULSE_TEST_BASE;
@@ -74,79 +74,25 @@ const listing = async () => {
 
 // ── The stand-in laptop ────────────────────────────────────────────────────
 // Its cwd and sessions live in the harness scratch dir; nothing real is touched.
-const cwd = `${TMP}/bridge-desktop`;
 const sessionDir = `${SESSIONS}/-bridge-desktop`;
-mkdirSync(cwd, { recursive: true });
-mkdirSync(sessionDir, { recursive: true });
-const extension = `${TMP}/omp-pulse-control.ts`;
-writeFileSync(
-  extension,
-  readFileSync(new URL("../../extensions/omp-pulse-control.ts", import.meta.url), "utf8").replace(
-    "__OMP_PULSE_STATE_DIR_JSON__",
-    JSON.stringify(STATE),
-  ),
-);
-// Every module the extension imports: a list here missed the third one, and the
-// extension then failed to load without a word.
-for (const helper of readdirSync(new URL("../../extensions/", import.meta.url)).filter((name) => /^pulse-.*\.ts$/.test(name))) {
-  writeFileSync(`${TMP}/${helper}`, readFileSync(new URL(`../../extensions/${helper}`, import.meta.url), "utf8"));
-}
-const desktopEnv = { ...process.env, OMP_PULSE_STATE_DIR: STATE };
-delete desktopEnv.OMP_PULSE_CHILD;
 const want = await testModel();
-// What happened inside the laptop's omp, as its own extension API reports it.
-const observed = `${TMP}/desktop-events.jsonl`;
-const observer = `${TMP}/observer.ts`;
-writeFileSync(observer, `import { appendFileSync } from "node:fs";
-export default function (pi) {
-  const note = (row) => appendFileSync(${JSON.stringify(observed)}, JSON.stringify(row) + "\\n");
-  pi.on("session_start", (_event, ctx) => note({ type: "session_start", pid: process.pid,
-    sessionFile: ctx.sessionManager.getSessionFile(), model: { provider: ctx.model?.provider, id: ctx.model?.id } }));
-  pi.on("message_start", (event) => note({ type: "message_start", message: event.message }));
-  pi.on("agent_end", () => note({ type: "agent_end" }));
-}
-`);
-const desktopEvents = () =>
-  existsSync(observed) ? readFileSync(observed, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
-const quote = (word) => `'${word.replaceAll("'", `'\\''`)}'`;
-const omp = ["omp", "--model", `${want.provider}/${want.id}`, "--no-lsp", "--no-skills", "--no-rules", "--no-extensions",
-  "-e", extension, "-e", observer, "--cwd", cwd, "--session-dir", sessionDir, "--no-title"].map(quote).join(" ");
-// `script` is the terminal; without a size omp has no room to draw its editor.
-const desktop = spawn("script", ["-qefc", `stty rows 40 cols 120; exec ${omp}`, "/dev/null"], {
-  env: { ...desktopEnv, TERM: "xterm-256color" },
-  stdio: ["pipe", "pipe", "inherit"],
-});
-let screen = "";
-desktop.stdout.on("data", (chunk) => { screen = (screen + chunk).slice(-4000); });
-const typeAtDesktop = async (message) => {
-  desktop.stdin.write(message);
-  // Return in the same burst is part of a paste, not the end of a line.
-  await sleep(300);
-  desktop.stdin.write("\r");
-};
-const desktopEnds = () => desktopEvents().filter((e) => e.type === "agent_end").length;
 const text = (m) =>
   (Array.isArray(m?.content) ? m.content : [])
     .map((c) => (typeof c?.text === "string" ? c.text : ""))
     .join("");
 
 let exitCode = 1;
-let laptopPid = 0;
+let desktop;
 try {
-  const started = await until(() => desktopEvents().find((e) => e.type === "session_start"), 30_000);
-  if (!started) throw new Error(`the laptop's omp did not start: ${screen}`);
-  if (started.model.provider !== want.provider || started.model.id !== want.id) throw new Error(`Refusing model-backed test without ${want.provider}/${want.id}`);
-  laptopPid = started.pid;
-  const sessionPath = started.sessionFile;
-  if (typeof sessionPath !== "string" || !sessionPath) throw new Error("the laptop reports no session file");
-  await sleep(1500); // the editor takes keys once the first screen is drawn
+  desktop = await startDesktopOmp({ tmp: TMP, stateDir: STATE, sessionDir, model: want });
+  const { sessionPath, cwd } = desktop, desktopEnds = desktop.ends, desktopEvents = desktop.events, typeAtDesktop = desktop.type;
 
   // First laptop turn materialises the session file.
   await typeAtDesktop("Reply with exactly: desk-one");
   await until(() => desktopEnds() >= 1, 120_000);
 
   const row = await until(async () => (await listing()).find((s) => s.path === sessionPath && s.bridge), 20_000);
-  check("the listing marks the laptop conversation as bridged", Boolean(row), `${sessionPath} ${screen}`);
+  check("the listing marks the laptop conversation as bridged", Boolean(row), `${sessionPath} ${desktop.screen()}`);
   if (!row) throw new Error("nothing else here can work without the link");
   check("a bridged row advertises stream and control", row?.capabilities?.stream && row?.capabilities?.control);
   // The repo's file, loaded as it is, carries no build id: to the daemon it is
@@ -314,7 +260,7 @@ try {
   sock.close();
   sseAbort.abort();
   await sseReader;
-  process.kill(laptopPid, "SIGKILL");
+  process.kill(desktop.pid, "SIGKILL");
   const gone = await until(async () => {
     const r = (await listing()).find((s) => s.path === sessionPath);
     return r && !r.bridge ? r : null;
@@ -341,9 +287,7 @@ try {
   failures += 1;
   exitCode = failures;
 } finally {
-  // `script` gives omp a session of its own, so killing the terminal is not enough.
-  try { if (laptopPid) process.kill(laptopPid, "SIGKILL"); } catch { }
-  if (desktop.exitCode === null) desktop.kill("SIGKILL");
+  desktop?.stop();
 }
 console.log(failures === 0 ? "\nall checks passed" : `\n${failures} failed`);
 process.exit(exitCode === 0 ? 0 : 1);

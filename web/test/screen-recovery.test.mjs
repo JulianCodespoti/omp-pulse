@@ -13,7 +13,7 @@ const sourcePath = path => JSON.stringify(resolve(root, 'web/src', path));
 const stubs = {
   '../runtime/omp-session-controller': `export class OmpSessionController {
     constructor(store) { this.store = store; this.notificationInbox = { start() {}, stop() {}, invalidate() {}, noteTap() {} }; } getStore() { return this.store; }
-    resume() {} dispose() {} async loadSessions() {} closeSession() {} fencePairingReplacement() {}
+    resume() {} dispose() {} async loadSessions() {} startSessionsPolling() {} stopSessionsPolling() {} closeSession() {} fencePairingReplacement() {}
     async openSession(path) { this.store.setState({sessionPath:path}); }
   }`,
   '../platform/service-worker': `export const registerServiceWorker=async()=>{},onOpenMessage=()=>()=>{},onInboxMessage=()=>()=>{};`,

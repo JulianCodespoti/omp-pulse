@@ -18,8 +18,6 @@ import {getRawAssistantText, getAssistantDisplayBoundaries} from ${JSON.stringif
 import {createOmpStore} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
 import {getOfflineQueueNamespace} from ${JSON.stringify(resolve(root, 'web/src/runtime/offline-queue.ts'))};
-import {RunningAgentCountTracker} from ${JSON.stringify(resolve(root, 'web/src/runtime/running-agent-count.ts'))};
-const countReads = [];
 const store = createOmpStore();
 store.getState().beginSession('/synthetic');
 const controller = Object.create(OmpSessionController.prototype);
@@ -28,7 +26,6 @@ Object.assign(controller, {
  queueNamespace: getOfflineQueueNamespace(),
  // This prototype fixture bypasses the controller constructor; keep its real
  // count lifecycle present while forbidding reads without desktop authority.
- runningAgentCount: new RunningAgentCountTracker(store, async path => { countReads.push(path); throw Error('Unexpected count read without desktop authority'); }),
  clockShift: 0, flushHandle: null, flushKind: null,
  pendingDeltas: [], responseChain: null, atBottom: true,
  modelEntryAt: 0, thinkingEntryAt: 0, openingHistory: null,
@@ -56,7 +53,7 @@ function Live() {
  return shown ? h('section', {'data-live': true}, h(MessageParts, {message: shown, isStreaming: true}),
   h(CopyButton, {text: shown.text, label: 'Copy live reply'})) : null;
 }
-window.fixture = {act, store, grown: tellChat(store).grown, controller, writes, countReads, getRawAssistantText, getAssistantDisplayBoundaries,
+window.fixture = {act, store, grown: tellChat(store).grown, controller, writes, getRawAssistantText, getAssistantDisplayBoundaries,
  mount() { const r = createRoot(document.getElementById('root')); r.render(h('main', {}, h(Transcript), h(Live))); return r },
 };
 `, [{name: 'test-import-meta', options(options) {
@@ -96,7 +93,6 @@ async function fixture(t) {
    await act(async () => { controller.closeSession(); mounted.unmount() });
    assert.equal(frames.size, 0, 'controller and React cleanup cancel every scheduled frame');
    assert.deepEqual(dom.blocked, [], 'no fixture attempted network access');
-   assert.equal(w.fixture.countReads.length, 0, 'no passive count read without confirmed desktop authority');
   } finally { dom.close() }
  });
  const frame = value => change(() => controller.handleFrame(value, controller.generation, controller.activeSession));

@@ -29,7 +29,7 @@ receive:event=>update(v=>({...v,feedback:reduceExtensionFeedback(v.feedback,even
 startCatchUp:requests=>{
   const store=createOmpStore();
   const controller=catchUpController=new OmpSessionController(store,'','http://synthetic.invalid');
-  controller.runningAgentCount.stop();store.getState().beginSession('/a');store.getState().setExtensionFeedback(()=>currentView.feedback);
+  store.getState().beginSession('/a');store.getState().setExtensionFeedback(()=>currentView.feedback);
   controller.activeSession='/a';
   store.subscribe(()=>update(v=>({...v,feedback:store.getState().extensionFeedback})));
   let finish;const held=new Promise(resolve=>{finish=resolve});

@@ -351,8 +351,6 @@ export type {
 /** A one-shot read-lease snapshot; connectionId is opaque and never a path. */
 export type DesktopAgentRosterPage = {
   ok: true;
-  /** Exact count from full source roster; absent on older servers. */
-  runningCount?: number | null;
   agents: unknown[];
   connectionId: string;
 };
@@ -563,21 +561,6 @@ export class DaemonApi {
       truncated: data.truncated === true,
       scannedFiles: typeof data.scannedFiles === "number" ? data.scannedFiles : 0,
     };
-  }
-
-  /**
-   * One session's listing row, whatever the Sessions screen is filtered to.
-   * A pinned path is served on the first page of an unfiltered listing
-   * (src/sessions/index.rs select_page), so a one-row page plus the pin carries it.
-   * Null when the daemon no longer lists the file.
-   */
-  async sessionRow(sessionPath: string): Promise<OmpSessionSummary | null> {
-    const params = new URLSearchParams({ limit: "1", live: "false", pinned: sessionPath });
-    const data = await this.fetchJson<{ sessions?: unknown }>(`/api/sessions?${params}`);
-    const rows: unknown[] = Array.isArray(data.sessions) ? data.sessions : [];
-    const row = rows.find((r): r is OmpSessionSummary =>
-      typeof r === "object" && r !== null && "path" in r && r.path === sessionPath);
-    return row ?? null;
   }
 
   /** Server-side listing search: the best matches across the whole archive, not just loaded rows. */

@@ -6,7 +6,6 @@ import {bundleDomFixture, createDomFixture, root} from './support/react-dom.mjs'
 const code = await bundleDomFixture(`
 import {createOmpStore, selectSessionAuthority, selectSessionTurn} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-store.ts'))};
 import {OmpSessionController} from ${JSON.stringify(resolve(root, 'web/src/runtime/omp-session-controller.ts'))};
-import {RunningAgentCountTracker} from ${JSON.stringify(resolve(root, 'web/src/runtime/running-agent-count.ts'))};
 window.fixture = () => {
  const store = createOmpStore(), controller = new OmpSessionController(store, 'synthetic-token');
  let payload = null, status = 200, calls = [];
@@ -15,7 +14,7 @@ window.fixture = () => {
   return {status, ok:status===200, headers:new Headers({ETag:'"fixture"'}), json:async()=>payload};
  };
  controller.hydrateSessionListFromCache = async () => {};
- return {store,controller,calls,RunningAgentCountTracker,selectSessionAuthority,selectSessionTurn,
+ return {store,controller,calls,selectSessionAuthority,selectSessionTurn,
   payload(value, nextStatus=200) { payload=JSON.parse(JSON.stringify(value));status=nextStatus; }};
 };
 `);
@@ -163,26 +162,23 @@ for(const storePath of ['/active','/store-active'])test(`controller batching pre
  assert.deepEqual(run(true),run(false));
 });
 
-test('controller batching preserves real tracker requests and synchronous cancellation on daemon/owner changes',t=>{
+test('controller batching tells store subscribers of each daemon and owner change of the open chat',t=>{
  function run(batch){
   const f=fixture(t),s=f.store,c=f.controller;
   const controlled=(path,rev,daemon='one',owner='bridge')=>({path,sessionState:authority(rev,'running',daemon,{owner:{kind:owner,bindingId:daemon+rev}})});
   s.getState().beginSession('/active');c.activeSession='/active';s.getState().setConnection('open');
   c.reconcileSessionState('/active',controlled('/active',1),1);
   const trace=[];
-  const tracker=new f.RunningAgentCountTracker(s,(path,signal)=>{
-   trace.push(['read',path,s.getState().sessionAuthorities[path].daemonInstanceId,s.getState().sessionAuthorities[path].owner]);
-   signal.addEventListener('abort',()=>trace.push(['abort',path]));
-   return new Promise(()=>{});
+  const unsubscribe=s.subscribe((state,before)=>{
+   const now=state.sessionAuthorities['/active'];
+   if(now!==before.sessionAuthorities['/active'])trace.push([now?.daemonInstanceId??null,now?.owner??null]);
   });
-  tracker.start();
   const rows=[row('/p1'),row('/p2'),row('/p3'),row('/p4',1,'idle','two'),row('/p5',1,'idle','two'),
    controlled('/active',1,'two'),row('/p6',1,'idle','two'),controlled('/active',2,'two','bridge'),
    row('/p7',99,'idle','one'),controlled('/active',99,'one'),row('/p8',1,'idle','two')];
   if(batch)c.ingestSessionSummaries(rows,2);else for(const r of rows)c.reconcileSessionState(r.path,r,2);
-  tracker.stop();
-  assert.equal(trace.filter(x=>x[0]==='read').length,3);
-  assert.equal(trace.filter(x=>x[0]==='abort').length,3);
+  unsubscribe();
+  assert.deepEqual(trace.map(([daemon])=>daemon),[null,'two','two'],'the first daemon gone, then each owner of the second');
   return serial(trace);
  }
  assert.deepEqual(run(true),run(false));

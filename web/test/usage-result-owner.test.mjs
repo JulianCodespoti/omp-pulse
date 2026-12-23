@@ -22,7 +22,6 @@ DaemonApi.prototype.planLimits = () => new Promise((resolve,reject) => calls.pus
 // The track strip reads the working tree; this chat is not in a repository.
 DaemonApi.prototype.getChangesSummary = async () => ({cwd:'/synthetic',repoRoot:null,branch:null,notRepo:true,files:[],totals:{files:0,additions:0,deletions:0},truncated:false});
 // ChatScreen fetches its own listing row when the controller's list lacks it.
-DaemonApi.prototype.sessionRow = async () => null;
 const emptyInbox={phase:'ready',daemonId:null,items:[],pending:new Map(),canMutate:false};
 const controller = {noteUserActivity(){},notificationInbox:{subscribe:()=>()=>{},getSnapshot:()=>emptyInbox,view:()=>({visible:[],unread:0}),start(){},stop(){},invalidate(){},noteTap(){}},getReceiptScope:()=>"", getStore:()=>store, loadCommands:async()=>[{name:'usage',source:'builtin'},{name:'context',source:'builtin'}],
 setAtBottom(){},setViewportMetrics(){}, loadSessions:async()=>{}, startSessionsPolling(){}, stopSessionsPolling(){}, prewarm(){}};

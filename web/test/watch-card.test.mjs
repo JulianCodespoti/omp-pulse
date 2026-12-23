@@ -13,17 +13,13 @@ import { createRoot } from ${JSON.stringify(require.resolve('react-dom/client'))
 import { WatchCard } from ${src('app/chat/WatchCard.tsx')};
 import { watchChat, watchedChat } from ${src('app/chat/watched-chat.ts')};
 import { createOmpStore } from ${src('runtime/omp-store.ts')};
-import { DaemonApi } from ${src('runtime/rpc-client.ts')};
-const asked = [];
-let answer = null;
-DaemonApi.prototype.sessionRow = async (path) => { asked.push(path); return answer; };
+const kept = new Map();
 const store = createOmpStore();
-const controller = { getStore: () => store };
+const controller = { getStore: () => store, keepRow: (path, onGone) => { kept.set(path, onGone); return () => kept.delete(path); } };
 const opened = [];
 let mounted;
 window.fixture = {
-  asked, opened, watchChat, watched: () => watchedChat()?.path ?? null,
-  answer: (row) => { answer = row; },
+  kept, opened, watchChat, watched: () => watchedChat()?.path ?? null,
   rows: (rows) => act(async () => { store.getState().setSessions(rows); }),
   show: (currentPath) => act(async () => {
     mounted ??= createRoot(document.getElementById('root'));
@@ -68,22 +64,25 @@ test('a watched chat follows its agent from working to a question to done', asyn
   assert.equal(card() === null, true);
 });
 
-test('a chat that drops off the list is looked up, and one that is gone stops being watched', async (t) => {
+test('a chat that drops off the list is held there while it is watched, and one that is gone stops being watched', async (t) => {
   const dom = createDomFixture(code);
   const { window: w } = dom;
   const f = w.fixture;
   t.after(async () => { await f.unmount(); dom.close(); });
-  f.answer(row('/old', { status: 'idle' }));
+  const status = () => w.document.querySelector('[data-testid="watch-status"]')?.textContent;
   f.watchChat('/old');
-  await f.rows([row('/b')]);
+  await f.rows([row('/old', { status: 'idle' }), row('/b')]);
   await f.show('/b');
-  assert.deepEqual([...f.asked], ['/old']);
-  assert.equal(w.document.querySelector('[data-testid="watch-status"]').textContent, 'Done');
+  assert.deepEqual([...f.kept.keys()], ['/old']);
+  // Off the first page, until the listing that names it arrives.
+  await f.rows([row('/b')]);
+  assert.equal(status(), 'Done');
 
-  f.answer(null);
   f.watchChat('/deleted');
   await f.show('/b');
-  await f.act(async () => {});
+  assert.deepEqual([...f.kept.keys()], ['/deleted']);
+  await f.act(async () => f.kept.get('/deleted')());
   assert.equal(f.watched(), null);
-  assert.equal(w.document.querySelector('[data-testid="watch-card"]') === null, true);
+  assert.equal(status(), undefined);
+  assert.equal(f.kept.size, 0);
 });

@@ -498,9 +498,14 @@ export function App() {
   // Nothing is listed or opened until the native listener holds the same
   // credential, so nothing can be requested with a hand-off that never landed.
   useEffect(() => {
+    if (!nativeReady) return;
+    // One connection for every screen, while the app is on screen: a chat hears
+    // through it of the others.
+    controller.startSessionsPolling();
     // SessionSwitcher owns its scope-aware error and Retry state. This startup
     // observer primes the launch listing and must consume its own rejection.
-    if (nativeReady) void controller.loadSessions().catch(() => undefined);
+    void controller.loadSessions().catch(() => undefined);
+    return () => controller.stopSessionsPolling();
   }, [controller, nativeReady]);
 
   // A re-paired daemon invalidates the saved token. Drop it and show pairing
@@ -1162,14 +1167,7 @@ export function App() {
     const unsubscribe = store.subscribe((state, previous) => {
       if (state.sessions !== previous.sessions || state.sessionPath !== previous.sessionPath) check();
     });
-    // An open chat does not poll the listing, so while another session is
-    // known to be running, look for its end every 10 s (a 304 when nothing moved).
-    const timer = window.setInterval(() => {
-      if (watch.size > 0 && screenRef.current === "chat" && document.visibilityState === "visible") {
-        void controllerRef.current.loadSessions().catch(() => undefined);
-      }
-    }, 10_000);
-    return () => { unsubscribe(); window.clearInterval(timer); };
+    return unsubscribe;
   }, [store]);
 
   if (!token) {

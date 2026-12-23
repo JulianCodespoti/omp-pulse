@@ -30,7 +30,6 @@ DaemonApi.prototype.getBranchMessages = (...args) => new Promise((resolve,reject
 DaemonApi.prototype.branch = (...args) => new Promise((resolve,reject)=>branches.push({args,resolve,reject}));
 DaemonApi.prototype.runCommand = (...args) => {const request=Promise.withResolvers();commands.push({args,...request});return request.promise};
 DaemonApi.prototype.getChangesSummary = async () => ({cwd:'/synthetic',repoRoot:null,branch:null,notRepo:true,files:[],totals:{files:0,additions:0,deletions:0},truncated:false});
-DaemonApi.prototype.sessionRow = async () => null;
 DaemonApi.prototype.getPromptConfig = async () => ({magicKeywords:[]});
 DaemonApi.prototype.listFiles = async () => [];
 DaemonApi.prototype.rpc = async () => ({});
@@ -54,8 +53,8 @@ const render=()=>r.render(h('div',null,h(ChatScreen,{controller,onBack(){},takeS
 window.fixture={act,store,forks,points,branches,navigations,discoveries,commands,bash,compacts,state,laptopOpens,mount(subcommand){
  if(subcommand)startedCommand={command:classifyCommand({name:'session',source:'builtin',subcommands:[{name:subcommand}]}),subcommand};
  r=createRoot(document.getElementById('root'));render();return r},
-ingest(entries){sink??=new OmpSessionController(store,'synthetic-token','http://synthetic.invalid');sink.runningAgentCount.stop();sink.stopOfflineTicker();sink.activeSession=store.getState().sessionPath;sink.handleFrame(tellChat(store).grown(entries),sink.generation,sink.activeSession)},
-native(event){sink??=new OmpSessionController(store,'synthetic-token','http://synthetic.invalid');sink.runningAgentCount.stop();sink.stopOfflineTicker();sink.activeSession=store.getState().sessionPath;sink.handleFrame({type:'event',event},sink.generation,store.getState().sessionPath)},
+ingest(entries){sink??=new OmpSessionController(store,'synthetic-token','http://synthetic.invalid');sink.stopOfflineTicker();sink.activeSession=store.getState().sessionPath;sink.handleFrame(tellChat(store).grown(entries),sink.generation,sink.activeSession)},
+native(event){sink??=new OmpSessionController(store,'synthetic-token','http://synthetic.invalid');sink.stopOfflineTicker();sink.activeSession=store.getState().sessionPath;sink.handleFrame({type:'event',event},sink.generation,store.getState().sessionPath)},
 dispose(){sink?.dispose()},
 visit(path){store.setState({sessionPath:path});render()}};
 `, [{ name: 'test-import-meta', options(options) { return { ...options, transform: { ...options.transform, define: { ...options.transform?.define, 'import.meta': '{}' } } } } }]);

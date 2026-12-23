@@ -19,7 +19,6 @@ const chatCode = await bundleDomFixture(`
   import {DaemonApi} from ${JSON.stringify(resolve(root, "web/src/runtime/rpc-client.ts"))};
   DaemonApi.prototype.rpc = async () => ({});
   // ChatScreen fetches its own listing row when the controller's list lacks it.
-  DaemonApi.prototype.sessionRow = async () => null;
   // The chat header's +a −r count reads the workspace changes summary.
   DaemonApi.prototype.getChangesSummary = async () => ({notRepo:true, totals:{files:0, added:0, removed:0}, files:[]});
   const store = createOmpStore();

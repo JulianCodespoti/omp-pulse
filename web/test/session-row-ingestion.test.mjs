@@ -98,7 +98,7 @@ test('304 after invalid row reuses the retained first-page body and authority', 
  const unchanged = await f.request(() => f.controller.loadSessions(), null, {status:304});
  assert.equal(unchanged.error, undefined);
  assert.equal(unchanged.entry.init.headers.get('If-None-Match'), '"retained"');
- assert.equal(JSON.stringify(f.store.getState().sessions), JSON.stringify(rows.map(row => ({...row, running:true, streaming:true, now:null, capabilities:{read:true}}))));
+ assert.equal(JSON.stringify(f.store.getState().sessions), JSON.stringify(rows.map(row => ({...row, listedRevision:1, running:true, streaming:true, now:null, capabilities:{read:true}}))));
  assert.equal(f.store.getState().sessionsNextCursor, 'older');
 });
 

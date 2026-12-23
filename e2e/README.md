@@ -244,6 +244,7 @@ failures.
 | `verify-plugin-slots.mjs` | browser | plugin slots and tap rules: review facts, options, row chips, conversation menus, composer actions, tool and message cards, host action refusals | no |
 | `verify-plugins.mjs` | browser | plugins: review and enable, drawer and page slots, sandbox isolation probes, runaway and changed plugins | no |
 | `verify-queue.mjs` | browser | queued follow-ups show as removable chips | scripted |
+| `verify-quiet-phone.mjs` | browser | what a phone asks for while a chat is only open: at most four requests a minute, idle or with another chat at work, in a chat of its own and in one a desktop omp holds; another chat's reply is still announced within two seconds, and after the listing socket was down | scripted |
 | `verify-reading-position.mjs` | browser | generated chats replayed with real touches while pictures load, folds open, history arrives and replies stream: no painted frame moves the text being read, and nothing moves under a finger. Needs no daemon | no |
 | `verify-recording.mjs` | browser | the opt-in recording: off until asked, both sides arrive, no message text in it, the report reads it, off and delete work | no |
 | `verify-reliability-transitions.mjs` | browser | cross-layer reliability transitions | scripted |
@@ -258,7 +259,7 @@ failures.
 | `verify-file-viewers.mjs` | browser | a reply lists the files its turn made; pictures, PDF, Word, Excel, CSV, STL and Markdown open drawn; a named file outside the project opens read-only and an unnamed one is refused; a watched chat stays in a corner through a drag and a reload | no |
 | `verify-svg-preview.mjs` | browser | an `.svg` in the Files sheet and a ```` ```svg ```` fence preview as pictures; an absolute-path SVG loads through `/api/image` (sandbox headers, 403 when not embedded) | no |
 | `verify-switch-landing.mjs` | browser | switch chats while reading, lose the network in the background, recover the draft and reading position, then follow the latest messages again. Set `OMP_PULSE_STRESS=1` for the large tool history. | no |
-| `verify-sync.mjs` | browser | sync fundamentals: paging, polling budget, optimistic echo | no |
+| `verify-sync.mjs` | browser | sync fundamentals: paging, bounded listing reads, optimistic echo | no |
 | `verify-tool-images.mjs` | browser | `blob:sha256:` images resolve through the authenticated fetch | no |
 | `verify-transcript-content.mjs` | browser | every content kind omp emits renders | no |
 | `verify-warm-tail.mjs` | browser | saved history paints before the network replies, preserves the reading position and pages on scroll | no |

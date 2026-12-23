@@ -93,7 +93,7 @@ const fixtureAuthority = {
   daemonInstanceId: "synthetic-desktop-daemon", revision: 1000000, bindingEpoch: 3,
   owner: { kind: "bridge", pid: 4242, processStart: 100 },
   confidence: "confirmed", connection: "connected", turn: "idle", observedAt: fixtureNow,
-  activity: null, capabilities: { read: true, stream: true, control: true, send: true, answer: true },
+  activeAgents: 1, activity: null, capabilities: { read: true, stream: true, control: true, send: true, answer: true },
 };
 
 const webApp = await startWebApp({ base: BASE, port: 5216 });

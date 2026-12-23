@@ -33,7 +33,7 @@ async function fixture(t) {
   assert.ok(f.requests[i]);f.requests[i].resolve(new Response(JSON.stringify(body), {status}));await settle();
  };
  const poll = async () => {
-  const entry=[...timeouts].find(([,value])=>value.delay===3000);assert.ok(entry);
+  const entry=[...timeouts].find(([,value])=>value.delay===9000);assert.ok(entry);
   timeouts.delete(entry[0]);entry[1].fn();await settle();
  };
  f.controller.startSessionsPolling();

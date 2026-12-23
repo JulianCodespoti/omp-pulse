@@ -252,7 +252,8 @@ export interface OmpSessionState {
   /** Live roster of the desktop-linked session's agents, pushed as `live_agents`. */
   liveAgents: unknown[];
   /** Latest complete host-reported running subagent count; null is unknown. */
-  runningAgentCount: number | null;
+  /** omp's own name for the open chat, for one the listing does not carry; null until told. */
+  sessionName: string | null;
   /**
    * Subagents an `async-result` notice reported finished, id → status. The
    * notice is not a message, so this is the only trace the chat keeps of it.
@@ -391,10 +392,8 @@ export function selectIsStale({ awaitsComputer, transcript }: OmpStore): boolean
 export function selectActiveAgentCount(state: OmpStore, path: string): number | null {
   const authority = selectSessionAuthority(state, path);
   if (state.connection !== "open" || authority?.confidence !== "confirmed" || authority.connection !== "connected") return null;
-  // A child always tracks its own roster; the daemon omits the field for zero.
-  if (authority.owner.kind === "child") return authority.activeAgents ?? 0;
-  if (authority.owner.kind !== "bridge") return null;
-  return (state.sessionPath === path ? state.runningAgentCount : null) ?? authority.activeAgents ?? null;
+  // The daemon counts either owner's roster, and omits the field for zero.
+  return authority.owner.kind === "child" || authority.owner.kind === "bridge" ? authority.activeAgents ?? 0 : null;
 }
 
 /** Per-method write capability; null preserves existing-route behavior when unreported. */
@@ -457,13 +456,39 @@ export function selectBackgroundWork(state: OmpStore): "pending" | "unconfirmed"
  * own prompt size (`contextSnapshot.promptTokens` = input + cache read + cache
  * write, i.e. the whole prompt) and `get_state.model.contextWindow` gives the
  * denominator, so the figure is derivable from what the phone already holds.
- * The live value wins when present.
+ * The live value wins until a later reply has told.
  */
 export function selectContextPercent(state: OmpStore): number | undefined {
-  const live = state.sessionModel?.ctxPercent;
-  if (live != null) return live;
+  const live = state.sessionModel?.ctxPercent ?? undefined;
+  if (live !== undefined && !contextSince(state)) return live;
   const tokens = selectContextTokens(state);
-  return tokens ? contextPercent(tokens.used, tokens.window) : undefined;
+  return tokens ? contextPercent(tokens.used, tokens.window) : live;
+}
+
+/** What the newest reply or compaction held here says of the context, and when. */
+function contextInTranscript(state: OmpStore): { used: number; at: number } | undefined {
+  const boundary = state.contextBoundary;
+  for (let i = state.messages.length - 1; i >= 0; i--) {
+    const message = state.messages[i];
+    if (message?.role !== "assistant") continue;
+    const at = message.createdAt?.getTime() ?? NaN;
+    if (boundary && !(at > boundary.at)) break;
+    const tokens = message.contextSnapshot?.promptTokens;
+    return typeof tokens === "number" && Number.isFinite(tokens) ? { used: tokens, at } : undefined;
+  }
+  return boundary?.tokens !== undefined ? { used: boundary.tokens, at: boundary.at } : undefined;
+}
+
+/**
+ * The same, when it is newer than the owner's own measure. That is asked for
+ * when a chat opens and when a turn ends; during a long turn each reply says
+ * how full the window has become since.
+ */
+function contextSince(state: OmpStore): { used: number; at: number } | undefined {
+  const measuredAt = state.sessionModel?.contextMeasuredAfter;
+  if (measuredAt === undefined) return undefined;
+  const told = contextInTranscript(state);
+  return told && told.at > measuredAt ? told : undefined;
 }
 
 /**
@@ -472,19 +497,14 @@ export function selectContextPercent(state: OmpStore): number | undefined {
  * For percent-only owners and file history, fall back to the model window.
  */
 export function selectContextTokens(state: OmpStore): { used: number; window: number } | undefined {
-  if (state.sessionModel?.ctxPercent != null && state.sessionModel.measuredContext) return state.sessionModel.measuredContext;
-  const window = state.sessionModel?.contextWindow ?? contextWindowFor(state.sessionModel?.model);
-  if (!window) return undefined;
   const live = state.sessionModel?.ctxPercent;
-  if (live != null) return { used: Math.round((live / 100) * window), window };
-  for (let i = state.messages.length - 1; i >= 0; i--) {
-    const message = state.messages[i];
-    if (message?.role !== "assistant") continue;
-    if (state.contextBoundary && !((message.createdAt?.getTime() ?? NaN) > state.contextBoundary.at)) break;
-    const tokens = message.contextSnapshot?.promptTokens;
-    return typeof tokens === "number" && Number.isFinite(tokens) ? { used: tokens, window } : undefined;
-  }
-  return state.contextBoundary?.tokens !== undefined ? { used: state.contextBoundary.tokens, window } : undefined;
+  const measured = live != null ? state.sessionModel?.measuredContext : undefined;
+  const since = live != null ? contextSince(state) : contextInTranscript(state);
+  if (measured && !since) return measured;
+  const window = measured?.window ?? state.sessionModel?.contextWindow ?? contextWindowFor(state.sessionModel?.model);
+  if (!window) return undefined;
+  if (since) return { used: since.used, window };
+  return live != null ? { used: Math.round((live / 100) * window), window } : undefined;
 }
 
 /**
@@ -545,6 +565,7 @@ function projectSessionSummary(
     return {
       ...withoutSessionAuthority(session),
       sessionState: authority,
+      listedRevision: session.listedRevision ?? session.sessionState?.revision,
       ...(running === undefined ? { running: undefined, streaming: undefined } : { running, streaming: running }),
       now,
       capabilities: { read: capabilities.read, stream: capabilities.stream, control: capabilities.control },
@@ -554,6 +575,27 @@ function projectSessionSummary(
   if (!legacy || legacy.turn === "unknown") return base;
   const running = legacy.turn === "running";
   return { ...base, running, streaming: running, now: legacy.activity };
+}
+
+/**
+ * A row of the listing as it is shown, the same object again while neither the
+ * row nor what is known of its chat has changed. The daemon pushes only the rows
+ * that differ; without this every push redrew the open chat and the whole list.
+ */
+const shownRows = new WeakMap<OmpSessionSummary, {
+  authority: OmpSessionAuthority | undefined;
+  legacy: OmpStore["legacySessionTurns"][string] | undefined;
+  shown: OmpSessionSummary;
+}>();
+function showSessionRow(session: OmpSessionSummary, { sessionAuthorities, legacySessionTurns }: OmpStore): OmpSessionSummary {
+  const authority = ownSessionRecord(sessionAuthorities, session.path);
+  const legacy = ownSessionRecord(legacySessionTurns, session.path);
+  const known = shownRows.get(session);
+  if (known && known.authority === authority && known.legacy === legacy) return known.shown;
+  const shown = projectSessionSummary(session, sessionAuthorities, legacySessionTurns);
+  // Archive rows below the first page come back in as they were shown.
+  for (const row of [session, shown]) shownRows.set(row, { authority, legacy, shown });
+  return shown;
 }
 
 /** Ids minted locally by `createUserMessage` before the daemon writes them. */
@@ -645,7 +687,7 @@ function shownOf(transcript: TranscriptRecord): ShownTranscript {
 
 const EMPTY_SESSION: SessionScopedState = {
   liveAgents: [],
-  runningAgentCount: null,
+  sessionName: null,
   settledAgents: {},
   sessionPath: null,
   sessionModel: null,
@@ -848,7 +890,7 @@ export function createOmpStore(): OmpStoreApi {
       sessionsNextCursor: null,
       sessionsLoadingMore: false,
     }),
-    setSessionPage: (sessions, nextCursor, scope) => set((state) => ({ sessions: sessions.map((row) => projectSessionSummary(row, state.sessionAuthorities, state.legacySessionTurns)), sessionsUpdatedAt: Date.now(), sessionsNextCursor: nextCursor, sessionsScope: scope, sessionsLoadingMore: false })),
+    setSessionPage: (sessions, nextCursor, scope) => set((state) => ({ sessions: sessions.map((row) => showSessionRow(row, state)), sessionsUpdatedAt: Date.now(), sessionsNextCursor: nextCursor, sessionsScope: scope, sessionsLoadingMore: false })),
     reconcileSessionState: (path, evidence, ingressSequence) => {
       let accepted = false;
       set((state) => {
@@ -880,16 +922,17 @@ export function createOmpStore(): OmpStoreApi {
           merged[index] = session;
         }
       }
-      return { sessions: merged.map((row) => projectSessionSummary(row, state.sessionAuthorities, state.legacySessionTurns)), sessionsUpdatedAt: Date.now(), sessionsNextCursor: nextCursor, sessionsLoadingMore: false };
+      return { sessions: merged.map((row) => showSessionRow(row, state)), sessionsUpdatedAt: Date.now(), sessionsNextCursor: nextCursor, sessionsLoadingMore: false };
     }),
     setSessionsLoadingMore: (loading) => set({ sessionsLoadingMore: loading }),
     touchSessionsUpdatedAt: () => set({ sessionsUpdatedAt: Date.now() }),
     setSessionTitle: (path, title) => set((state) => {
+      const named = path === state.sessionPath ? { sessionName: title } : {};
       const index = state.sessions.findIndex((row) => row.path === path);
-      if (index < 0 || state.sessions[index]!.title === title) return state;
+      if (index < 0 || state.sessions[index]!.title === title) return named.sessionName === state.sessionName ? state : named;
       const sessions = state.sessions.slice();
       sessions[index] = { ...sessions[index]!, title };
-      return { sessions };
+      return { ...named, sessions };
     }),
     patchActivity: (path, now, ingressSequence) => set((state) => {
       if (ownSessionRecord(state.sessionAuthorities, path)) return state;

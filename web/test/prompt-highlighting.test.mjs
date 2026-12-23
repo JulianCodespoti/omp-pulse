@@ -13,6 +13,7 @@ import {createRoot} from ${JSON.stringify(require.resolve('react-dom/client'))};
 import {Composer} from ${JSON.stringify(resolve(root,'web/src/app/composer/Composer.tsx'))};
 import {MessageParts} from ${JSON.stringify(resolve(root,'web/src/app/parts/MessageParts.tsx'))};
 import {DaemonApi} from ${JSON.stringify(resolve(root,'web/src/runtime/rpc-client.ts'))};
+import {invalidatePromptConfig} from ${JSON.stringify(resolve(root,'web/src/runtime/prompt-config.ts'))};
 const reads=[],choices=[],sends=[],mutations=[];let update;
 DaemonApi.prototype.getPromptConfig=function(path){return new Promise((resolve,reject)=>reads.push({path,resolve,reject}))};
 DaemonApi.prototype.getModelMentionChoices=function(path){return new Promise((resolve,reject)=>choices.push({path,resolve,reject}))};
@@ -24,7 +25,7 @@ function App(){const [view,setView]=useState({path:'/session/a',sent:'ultrathink
  const message={id:'sent',role:'user',text:view.sent,parts:[{kind:'text',text:view.sent}]};
  return h('main',{},h('section',{'data-sent':''},h(MessageParts,{message,sessionPath:view.path}),h(MessageParts,{message:{...message,id:'fallback',parts:[]},sessionPath:view.path})),
  h(Composer,{sessionPath:view.path,busy:false,commands:[{name:'help',description:'Help',source:'builtin'}],onStop:()=>{throw Error('Stop forbidden')},onSend:async(text,images,path,saved)=>{sends.push({text,path});setView(v=>({...v,sent:text}));await saved()}}))}
-window.fixture={act,reads,choices,sends,mutations,change:patch=>update(v=>({...v,...patch})),mount(){const r=createRoot(document.getElementById('root'));r.render(h(App));return r}};
+window.fixture={act,invalidatePromptConfig,reads,choices,sends,mutations,change:patch=>update(v=>({...v,...patch})),mount(){const r=createRoot(document.getElementById('root'));r.render(h(App));return r}};
 `,[{name:'test-import-meta',options(options){return {...options,transform:{...options.transform,define:{...options.transform?.define,'import.meta':'{}'}}}}}]);
 
 const keyword=(id,word=id,hue=[0,330])=>({id,word,hue});
@@ -114,6 +115,18 @@ test('session changes and overlapping config refreshes cannot publish stale high
  assert.deepEqual(f.highlights('main'),[]);
  await f.focus();await f.act(()=>f.f.reads[4].reject(new Error('Unavailable')));
  assert.deepEqual(f.highlights('main'),[]);
+});
+
+test('a change told by the computer withdraws the highlights and reads them once more',async t=>{
+ const f=await fixture(t);await f.read(0,allKeywords);await f.type('ultrathink');
+ const settle=()=>f.act(()=>new Promise(resolve=>f.w.setTimeout(resolve,300)));
+ await f.act(()=>f.f.invalidatePromptConfig('/session/b'));
+ assert.deepEqual(f.highlights('[data-testid="composer-keyword-overlay"]'),['ultrathink'],'another chat\'s change is not this one\'s');
+ await f.act(()=>{f.f.invalidatePromptConfig('/session/a');f.f.invalidatePromptConfig();f.f.invalidatePromptConfig('/session/a')});
+ assert.deepEqual(f.highlights('main'),[]);
+ await settle();assert.equal(f.f.reads.length,2,'one change told in several events');
+ await f.read(1,[allKeywords[0]]);assert.deepEqual(f.highlights('[data-testid="composer-keyword-overlay"]'),['ultrathink']);
+ await settle();assert.equal(f.f.reads.length,2,'nothing is read while nothing changes');
 });
 
 test('model picker keyboard selection replaces a token at the caret, preserves suffix, and never sends or sets model',async t=>{

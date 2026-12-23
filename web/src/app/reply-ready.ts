@@ -16,9 +16,13 @@ export type ReplyWatch = ReadonlyMap<string, string | undefined>;
 
 export function replyRow(session: OmpSessionSummary, turn: OmpTurnState): ReplyRow {
   const snippet = session.snippet;
+  // The end of a turn is told at once, and the reply and how it ended with the
+  // next listing. Until then a failed turn would read as the last good one.
+  const isListed = session.listedRevision === undefined || session.sessionState === undefined
+    || session.listedRevision >= session.sessionState.revision;
   return {
     path: session.path,
-    turn,
+    turn: turn === "idle" && !isListed ? "unknown" : turn,
     outcome: session.lastTurnOutcome,
     interrupted: Boolean(session.interrupted),
     text: snippet?.role === "assistant" ? snippet.text : undefined,
