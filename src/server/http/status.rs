@@ -43,7 +43,12 @@ pub(super) async fn swap(State(state): State<Arc<AppState>>) -> Response {
 
 #[cfg(unix)]
 pub(super) async fn swap_status(State(state): State<Arc<AppState>>) -> Response {
-    ok(json!({ "ok": true, "swap": state.swap.status() }))
+    ok(json!({
+        "ok": true,
+        "swap": state.swap.status(),
+        // Another one after every change, also to the same build.
+        "daemonInstanceId": state.session_states.daemon_instance_id(),
+    }))
 }
 
 /// On-demand phone diagnostics must not run the doctor's live probe or spawn a
