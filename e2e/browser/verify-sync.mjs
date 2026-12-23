@@ -5,7 +5,7 @@
 //
 //   1. scroll-up pagination actually fetches older pages
 //   2. prepending does not move the viewport (scroll anchoring)
-//   3. the session list refreshes itself, with 304s in the steady state
+//   3. the session list refreshes itself
 //   4. an append to the open session arrives over the websocket
 //
 // Exit code is the number of failed checks.
@@ -233,17 +233,11 @@ try {
     .catch(() => false);
   check("session list picks up a new session with no user action", appeared, `${rowsBefore} rows before`);
 
-  // Steady-state polls must be bodyless 304s; only a genuine listing change
-  // costs a 200. Sampled across the whole run, not a single 5s window.
-  const revalidated = sessionStatuses.filter((s) => s === 304).length;
+  // Changes are pushed. What is left are the reads of a start and of the open
+  // drawer (verify-quiet-phone.mjs counts an open chat's).
   check(
-    "listing polls are ETag-revalidated",
-    revalidated > 0,
-    `${sessionStatuses.length} listing requests, ${revalidated} answered 304`,
-  );
-  check(
-    "listing polling stays bounded",
-    sessionStatuses.length <= 40,
+    "listing reads stay bounded",
+    sessionStatuses.length <= 20,
     `${sessionStatuses.length} requests over the run`,
   );
 

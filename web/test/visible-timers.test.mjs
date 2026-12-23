@@ -141,16 +141,20 @@ test('a hidden-mounted timer stays unarmed and can stop itself during the show t
   assert.equal(intervals.size, 0);
 });
 
-test('controller timers and listing poll stop hidden; healthy pushes relax only the visible fallback', async (t) => {
+test('controller timers and the listing socket stop hidden; a healthy socket leaves nothing to poll', async (t) => {
   const f = fixture(t), { c, refreshes } = f.controller();
   c.startWatchdog(); c.startLivenessProbe(); c.startSessionsPolling();
   // 1 s offline ticker, 5 s silence suspicion, 15 s watchdog, 30 s liveness probe.
   assert.deepEqual(f.periods(), [1000, 5000, 15000, 30000]);
+  // Beside a chat a missing socket is polled for less often than under a list.
+  assert.equal(f.timeouts.get(c.sessionsTimer).ms, 9000);
+  const closeList = c.browseSessions();
   assert.equal(f.timeouts.get(c.sessionsTimer).ms, 3000);
   const oldPoll = f.timeouts.get(c.sessionsTimer).fn;
   f.visibility('hidden');
   assert.deepEqual(f.periods(), []);
   assert.equal(c.sessionsTimer, null);
+  assert.equal(c.sessionsSocket, null, 'nothing is pushed to a page nobody sees');
   c.scheduleSessionsPoll();
   assert.equal(c.sessionsTimer, null);
   f.visibility('visible'); f.visibility('visible');
@@ -169,12 +173,17 @@ test('controller timers and listing poll stop hidden; healthy pushes relax only 
   f.visibility('visible', false);
   c.sessionsSocket.readyState = 1;
   c.sessionsLastFrameAt = Date.now(); c.scheduleSessionsPoll();
-  assert.equal(f.timeouts.get(c.sessionsTimer).ms, 30000);
-  c.sessionsLastFrameAt = Date.now() - 40_000; c.scheduleSessionsPoll();
-  assert.ok(f.timeouts.get(c.sessionsTimer).ms <= 5000);
+  assert.ok(f.timeouts.get(c.sessionsTimer).ms > 40_000, 'only to see whether the socket died silently');
+  const healthyReads = refreshes.length;
+  c.sessionsLastFrameAt = Date.now() - 30_000;
+  f.fireTimeout(c.sessionsTimer);
+  assert.equal(refreshes.length, healthyReads, 'and a live one costs no request');
+  assert.ok(f.timeouts.get(c.sessionsTimer).ms <= 15_000);
   c.sessionsLastFrameAt = Date.now(); c.scheduleSessionsPoll();
   c.sessionsSocket.close();
   assert.equal(f.timeouts.get(c.sessionsTimer).ms, 3000);
+  closeList(); closeList();
+  assert.equal(f.timeouts.get(c.sessionsTimer).ms, 9000);
   const reconnect = f.timeouts.get(c.sessionsReconnectTimer).fn;
   f.visibility('hidden');
   assert.equal(c.sessionsReconnectTimer, null);

@@ -5,7 +5,8 @@ import { heldQueueCounts, isPendingIntent, madeBetween, sentBehind } from "./bro
 import { capturePairingRecovery, clearPairingRecovery } from "./offline-queue";
 import { withLocalSendOwner } from "../domain/local-send-provenance";
 import { ReceiptValidationError, RECEIPT_BINDING_CAPABILITY, validateBoundReceiptResponse, retainedReceiptBinding } from "./command-receipt";
-import { RunningAgentCountTracker } from "./running-agent-count";
+import { applyListingChange } from "./listing-change";
+import { invalidatePromptConfig } from "./prompt-config";
 import { noteDaemonReachable } from "./daemon-reachability";
 import { getLinkState, probeLink, reportChatSocket, reportLinkOk, setLinkOrigin, subscribeLink } from "./link-state";
 import { clearAttachmentDrafts, getAttachmentDraftSnapshot } from "./attachment-draft";
@@ -335,6 +336,14 @@ interface CachedSessionListingPage {
   page: OmpSessionListingPage;
 }
 
+/** The first page on screen, and what it was asked for with. */
+interface HeldListingPage {
+  /** The scope the store shows; `asked` can name more rows than it. */
+  scope: SessionListingScope;
+  asked: SessionListingScope;
+  result: CachedSessionListingPage;
+}
+
 const SESSION_PAGE_SIZE = 50;
 const MAX_CACHED_SESSION_PAGES = 8;
 
@@ -480,12 +489,8 @@ const SUSPICIOUS_SILENCE_MS = 25_000;
 const SUSPICION_TICK_MS = 5_000;
 /** A person acting on a chat that has been silent this long makes the app check the link first. */
 const ACTIVITY_SILENCE_MS = 8_000;
-/**
- * Listing poll cadence while `/ws/sessions` is open and hearing heartbeats:
- * the socket pushes changes, so HTTP is only the fallback for lost discovery
- * events. Down or stale, the short cadence (`sessionsPollIntervalMs`) applies.
- */
-const SESSIONS_FALLBACK_POLL_MS = 30_000;
+/** With `/ws/sessions` down and no list of chats on screen, the listing is polled this many times less often. */
+const GLANCE_POLL_SCALE = 3;
 /** 5-strike ejection threshold. */
 const MAX_CONSECUTIVE_FAILURES = 5;
 /**
@@ -616,6 +621,12 @@ export class OmpSessionController {
   get promptTiming(): PromptTiming {
     return (this.timing ??= new PromptTiming());
   }
+  /**
+   * The open socket's bundle has not come yet. It names the chat's writer, and
+   * only then is that writer's state read: asked for as the socket opened, it
+   * was read again as soon as the bundle told who had answered.
+   */
+  private seedOwed = false;
   private queueSeedTicket: object | null = null;
   /** The latest that omp can have told of the queue shown, on this phone's clock. What the computer got since is not in it. */
   private queueAsOf = 0;
@@ -650,7 +661,6 @@ export class OmpSessionController {
   private flushHandle: number | null = null;
   private flushKind: "raf" | "timer" | null = null;
   private disposed = false;
-  private readonly runningAgentCount: RunningAgentCountTracker;
 
   private sessionsListingScope = normalizeSessionListingScope({});
   private sessionsListingGeneration = 0;
@@ -659,10 +669,23 @@ export class OmpSessionController {
   // Drawer searches must not evict the main list's page/cursor retention proof.
   private readonly switcherPageCache = new Map<string, CachedSessionListingPage>();
   private sessionsTimer: number | null = null;
-  /** The pending poll is the 30 s socket-backed one, not the short cadence. */
+  /** The pending wake-up only checks on a healthy socket; it is not the poll of a missing one. */
   private sessionsPollRelaxed = false;
+  private firstPage: HeldListingPage | null = null;
+  /** The computer has a newer listing than `firstPage` and reading it has not worked yet. */
+  private listingOwed = false;
+  /** The page the daemon last said it could not start from. */
+  private refusedEtag: string | null = null;
+  /** Lists of chats on screen (see `browseSessions`). */
+  private listsOnScreen = 0;
+  /** Chats shown outside a list, and what to do when the computer no longer has one. */
+  private readonly keptRows = new Map<string, () => void>();
+  /** Chats asked for by name because the first page does not reach them. */
+  private pinnedRows: string[] = [];
   private sessionsSocket: WebSocket | null = null;
   private sessionsLastFrameAt = 0;
+  /** The app was on screen and without a listing socket for a while, so missed what one tells. */
+  private sessionsSocketLost = false;
   private sessionsLive = false;
   /**
    * This device's clock minus the daemon's, from the newest stamped activity
@@ -777,6 +800,9 @@ export class OmpSessionController {
       this.pauseSessionsPoll();
       if (this.sessionsReconnectTimer !== null) window.clearTimeout(this.sessionsReconnectTimer);
       this.sessionsReconnectTimer = null;
+      // Nobody sees the list now, and each row pushed would wake the phone.
+      this.closeSessionsSocket();
+      this.saveFirstPage();
       if (this.catchUpTimer !== null) window.clearTimeout(this.catchUpTimer);
       this.catchUpTimer = null;
       return;
@@ -797,7 +823,8 @@ export class OmpSessionController {
     void this.flushQueue();
     // Turns of other chats can have ended since. On Android the line above asks.
     if (!usesNativeOutbox()) void this.reconcileReceipts();
-    void this.refreshSessions();
+    // Focus alone also comes here, with the socket still up.
+    if (this.listingOwed || !this.isSessionsSocketOpen()) void this.refreshSessions();
 
     const stale =
       this.activeSession !== null &&
@@ -856,9 +883,6 @@ export class OmpSessionController {
     this.token = token;
     this.baseUrl = baseUrl.replace(/\/$/, "");
     setLinkOrigin(this.baseUrl);
-    this.runningAgentCount = new RunningAgentCountTracker(store, (path, signal) =>
-      this.request(`/api/agents/roster?${new URLSearchParams({ session: path })}`, { signal }));
-    this.runningAgentCount.start();
     this.queueNamespace = offlineQueueNamespaceForCredential(token);
     this.cacheNamespace = this.queueNamespace;
     const inboxApi = new DaemonApi(token, this.baseUrl);
@@ -869,6 +893,7 @@ export class OmpSessionController {
         role: () => inboxApi.deviceRole(),
       },
       storage: browserInboxStorage(this.queueNamespace),
+      isPushed: () => this.isSessionsSocketOpen(),
       // Best effort: the list in the app is right either way.
       onSnapshot: (inbox) => void closeSettledNotifications(inbox).catch(() => undefined),
     });
@@ -1403,7 +1428,10 @@ export class OmpSessionController {
     this.store.getState().setSessionScope(scope.key);
     if (!this.isSessionListingLifetimeCurrent(lifetime)) return;
 
-    const pageKey = sessionListingPageKey(scope, null);
+    const asked = this.pinnedRows.length === 0 ? scope : normalizeSessionListingScope({
+      ...scope, pinned: [...scope.pinned, ...this.pinnedRows],
+    });
+    const pageKey = sessionListingPageKey(asked, null);
     const existing = this.sessionsInFlight.get(pageKey);
     if (existing && existing.generation === this.sessionsListingGeneration) {
       return existing.promise;
@@ -1421,32 +1449,20 @@ export class OmpSessionController {
       if (!scope.query) await this.hydrateSessionListFromCache();
       if (!isCurrent()) return;
 
-      const previousPage = this.sessionsPageCache.get(pageKey);
       const modelBefore = this.store.getState().sessionModel;
       const modelGeneration = this.generation;
-      const result = await this.fetchSessionListingPage(scope, null);
-      if (!isCurrent()) return;
-
-      // A copy, never the page itself: `result` is the object cached for the
-      // next revalidation's `previousPage`. Appending the loaded archive to it
-      // made every older row count as "on the previous first page", so the
-      // second changed first page after a "Load more" dropped them all while
-      // keeping the deeper cursor — those rows were unreachable until reload.
-      const sessions = [...result.page.sessions];
-      if (result === previousPage && this.store.getState().sessionsUpdatedAt !== null && this.store.getState().sessions.length > 0) {
-        this.store.getState().touchSessionsUpdatedAt();
-      } else {
-        const current = this.store.getState();
-        const hasOlder = previousPage && current.sessions.length > 0
-          && current.sessionsNextCursor !== previousPage.page.nextCursor;
-        if (hasOlder) {
-          const replaced = new Set([...previousPage.page.sessions, ...sessions].map((row) => row.path));
-          sessions.push(...current.sessions.filter((row) => !replaced.has(row.path)));
-        }
-        current.setSessionPage(sessions, hasOlder ? current.sessionsNextCursor : result.page.nextCursor, scope.key);
+      let result: CachedSessionListingPage;
+      try {
+        result = await this.fetchSessionListingPage(asked, null);
+      } catch (error) {
+        if (isCurrent()) this.listingOwed = true;
+        throw error;
       }
       if (!isCurrent()) return;
-      if (result !== previousPage && modelGeneration === this.generation
+      const changed = result !== this.firstPage?.result;
+      this.installFirstPage({ scope, asked, result });
+      if (!isCurrent()) return;
+      if (changed && modelGeneration === this.generation
         && this.store.getState().sessionModel === modelBefore) {
         this.adoptSessionConfiguration(result.page.sessions.find(row => row.path === this.activeSession)?.sessionModel);
       }
@@ -1454,18 +1470,151 @@ export class OmpSessionController {
       if (!isCurrent()) return;
       this.store.getState().setError(null);
       if (!isCurrent()) return;
-      if (!scope.query && scope.pinned.length === 0 && scope.includeLive && !scope.project) {
-        void saveSessionList(result.page.sessions, this.cacheNamespace, result.page.projects);
-      }
+      this.saveFirstPage();
     })();
+    await this.trackListingRead(pageKey, generation, run);
+  }
+
+  private async trackListingRead(pageKey: string, generation: number, run: Promise<void>): Promise<void> {
     this.sessionsInFlight.set(pageKey, { generation, promise: run });
     try {
       await run;
     } finally {
-      if (this.sessionsInFlight.get(pageKey)?.promise === run) {
-        this.sessionsInFlight.delete(pageKey);
-      }
+      if (this.sessionsInFlight.get(pageKey)?.promise === run) this.sessionsInFlight.delete(pageKey);
+      this.listingSettled();
     }
+  }
+
+  private installFirstPage(held: HeldListingPage): void {
+    const { scope, result } = held;
+    const previous = this.firstPage?.scope.key === scope.key ? this.firstPage.result : null;
+    this.firstPage = held;
+    this.listingOwed = false;
+    const current = this.store.getState();
+    if (result === previous && current.sessionsUpdatedAt !== null && current.sessions.length > 0) {
+      current.touchSessionsUpdatedAt();
+      return;
+    }
+    // A copy, never the page itself: `result` is the page the next change
+    // starts from. Appending the loaded archive to it made every older row
+    // count as "on the previous first page", so the second changed first page
+    // after a "Load more" dropped them all while keeping the deeper cursor —
+    // those rows were unreachable until reload.
+    const sessions = [...result.page.sessions];
+    const hasOlder = previous !== null && current.sessions.length > 0
+      && current.sessionsNextCursor !== previous.page.nextCursor;
+    if (hasOlder) {
+      const replaced = new Set([...previous.page.sessions, ...sessions].map((row) => row.path));
+      sessions.push(...current.sessions.filter((row) => !replaced.has(row.path)));
+    }
+    current.setSessionPage(sessions, hasOlder ? current.sessionsNextCursor : result.page.nextCursor, scope.key);
+  }
+
+  /** What the next start of the app paints before the computer has answered. */
+  private saveFirstPage(): void {
+    if (!this.firstPage) return;
+    const { scope, result: { page } } = this.firstPage;
+    if (scope.query || scope.pinned.length > 0 || !scope.includeLive || scope.project) return;
+    void saveSessionList(page.sessions, this.cacheNamespace, page.projects);
+  }
+
+  /** A read that can still change the list on screen is under way. */
+  private readingListing(): boolean {
+    for (const read of this.sessionsInFlight.values()) if (read.generation === this.sessionsListingGeneration) return true;
+    return false;
+  }
+
+  /**
+   * What the daemon said of the listing during a read was not applied, so say
+   * now which page this phone holds: the daemon answers when that is not the
+   * current one.
+   */
+  private listingSettled(): void {
+    if (this.disposed || this.readingListing()) return;
+    if (!this.listingOwed) {
+      if (!this.pinKeptRows()) this.holdListing();
+    } else if (this.sessionsPollRelaxed) {
+      // The read failed, and the socket is well: its wake-up is too far off to try again at.
+      this.scheduleSessionsPoll();
+    }
+  }
+
+  /**
+   * Ask by name for the chats on screen that the first page does not reach: an
+   * old one opened from search, or a watched one that dropped off the end.
+   * Each used to be read on its own, again with every change to the list.
+   */
+  private pinKeptRows(): boolean {
+    const held = this.firstPage;
+    if (!held || held.scope !== this.sessionsListingScope || held.scope.query || this.readingListing()) return false;
+    const listed = new Set(this.store.getState().sessions.map((row) => row.path));
+    const kept = new Set(this.keptRows.keys());
+    if (this.activeSession) kept.add(this.activeSession);
+    const missing = [...kept].filter((path) => !listed.has(path));
+    const unasked = missing.filter((path) => !this.pinnedRows.includes(path));
+    for (const path of missing) if (held.asked.pinned.includes(path)) this.keptRows.get(path)?.();
+    if (unasked.length === 0) return false;
+    this.pinnedRows = [...this.pinnedRows.filter((path) => kept.has(path)), ...unasked];
+    void this.refreshSessions();
+    return true;
+  }
+
+  /** Hold one chat's row in the listing while it is on screen, however old it is. `onGone`: the computer no longer has it. */
+  keepRow(path: string, onGone: () => void): () => void {
+    this.keptRows.set(path, onGone);
+    this.pinKeptRows();
+    return () => {
+      if (this.keptRows.get(path) === onGone) this.keptRows.delete(path);
+    };
+  }
+
+  /** Tell the daemon which page this phone holds, so it sends the rows that change (src/sessions/index/feed.rs). */
+  private holdListing(): void {
+    const held = this.firstPage, socket = this.sessionsSocket;
+    if (!held?.result.etag || held.scope.key !== this.sessionsListingScope.key || this.readingListing()
+      || !socket || socket.readyState !== WebSocket.OPEN) return;
+    const { query, project, pinned, includeLive } = held.asked;
+    socket.send(JSON.stringify({
+      type: "listing", q: query, project, pinned, live: includeLive, limit: SESSION_PAGE_SIZE,
+      etag: held.result.etag, browsing: this.listsOnScreen > 0,
+    }));
+  }
+
+  /** The computer sent the rows that differ from the page held here. */
+  private applyListingFrame(frame: JsonObject): void {
+    // The end of a read asks again; this frame may start from either page.
+    if (this.readingListing()) return;
+    const held = this.firstPage;
+    const change = held && held.scope.key === this.sessionsListingScope.key && held.result.etag === frame.base
+      ? applyListingChange(held.result.page, frame) : null;
+    if (!held || !change || typeof frame.etag !== "string") {
+      this.readListingNews();
+      return;
+    }
+    const result = { etag: frame.etag, page: change.page };
+    this.ingestSessionSummaries(change.rows, this.nextStateIngressSequence());
+    this.rememberSessionPage(sessionListingPageKey(held.asked, null), result);
+    this.installFirstPage({ ...held, result });
+    this.adoptSessionConfiguration(change.rows.find((row) => row.path === this.activeSession)?.sessionModel);
+    const { projects } = change.page;
+    if (projects && projects !== held.result.page.projects) this.store.getState().setSessionProjects(projects);
+    this.pinKeptRows();
+  }
+
+  /** The listing changed and the daemon cannot say how. */
+  private readListingNews(etag?: unknown): void {
+    if (this.readingListing()) return;
+    const held = this.firstPage?.result.etag ?? null;
+    if (held !== null && held === etag) return;
+    if (held !== null && held === this.refusedEtag) {
+      // Reading it brought the same page again. Something between here and the
+      // daemon alters its name, and asking at once would never end.
+      this.listingOwed = true;
+      this.scheduleSessionsPoll();
+      return;
+    }
+    this.refusedEtag = held;
+    void this.refreshSessions();
   }
 
   /** Load one older page, appending by path to avoid repeats from pinned/live inclusions. */
@@ -1510,14 +1659,7 @@ export class OmpSessionController {
         }
       }
     })();
-    this.sessionsInFlight.set(pageKey, { generation, promise: run });
-    try {
-      await run;
-    } finally {
-      if (this.sessionsInFlight.get(pageKey)?.promise === run) {
-        this.sessionsInFlight.delete(pageKey);
-      }
-    }
+    await this.trackListingRead(pageKey, generation, run);
   }
 
   private async fetchSessionListingPage(
@@ -1638,7 +1780,11 @@ export class OmpSessionController {
       cache.delete(oldest);
     }
   }
-  /** Poll the active listing while the sessions screen is visible. */
+  /**
+   * Keep the listing current for as long as the app is on screen: the daemon
+   * pushes what changes over one socket, and it is polled for only while that
+   * socket is down. Every screen uses this one; a list calls `browseSessions`.
+   */
   startSessionsPolling(intervalMs = 3_000): void {
     this.resume();
     this.stopSessionsPolling();
@@ -1652,16 +1798,33 @@ export class OmpSessionController {
     this.stopSessionsLive();
   }
 
+  /**
+   * A list of chats is on screen: previews follow each message, where beside
+   * an open chat they trail by two seconds to spare the phone that runs the
+   * daemon itself. Returns the end of it.
+   */
+  browseSessions(): () => void {
+    if (++this.listsOnScreen === 1) this.browsingChanged();
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      if (--this.listsOnScreen === 0) this.browsingChanged();
+    };
+  }
+
+  private browsingChanged(): void {
+    this.holdListing();
+    if (this.sessionsTimer !== null && !this.sessionsPollRelaxed) this.scheduleSessionsPoll();
+  }
+
   private scheduleSessionsPoll(): void {
-    // HTTP backs up the listing socket: filesystem watches can fail or lose
-    // events, mobile sockets can die silently, and polls refresh ownership
-    // that has no file event. A fixed 3 s poll ran even with a healthy socket
-    // pushing every change, and kept rescheduling while the page was hidden,
-    // so a backgrounded phone listed sessions every 3 s for nobody. Now: no
-    // poll while hidden (the visible resume reschedules), 30 s while the socket
-    // is open and heard from, the short cadence only while it is down or stale.
-    // (Slowing every poll to 30 s once hid new sessions for up to 30 s; while
-    // the socket is healthy its push covers that now.)
+    // The socket pushes every change, and the daemon looks for what has no
+    // event with each of its heartbeats, so a healthy one leaves nothing to
+    // poll for. A mobile socket can die silently, though: the wake-up is then
+    // set for the moment that shows. A fixed poll also kept rescheduling while
+    // the page was hidden, so a backgrounded phone listed sessions every 3 s
+    // for nobody; the visible resume reschedules.
     if (!this.sessionsLive || this.disposed) return;
     this.pauseSessionsPoll();
     if (document.visibilityState === "hidden") return;
@@ -1671,7 +1834,7 @@ export class OmpSessionController {
       if (this.sessionsTimer !== timer) return;
       this.sessionsTimer = null;
       if (this.disposed || !this.sessionsLive || document.visibilityState === "hidden") return;
-      void this.refreshSessions();
+      if (this.listingOwed || !this.isSessionsSocketOpen()) void this.refreshSessions();
       // An existing backoff owns the next dial; polling must not defeat it.
       if (this.sessionsReconnectTimer === null)
         this.connectSessionsSocket(Date.now() - this.sessionsLastFrameAt >= STALE_SOCKET_MS);
@@ -1692,15 +1855,13 @@ export class OmpSessionController {
 
   private sessionsPollDelay(): number {
     const socket = this.sessionsSocket;
-    if (!socket || socket.readyState !== WebSocket.OPEN) return this.sessionsPollInterval();
-    const untilStale = STALE_SOCKET_MS - (Date.now() - this.sessionsLastFrameAt);
-    // Wake no later than the first evidence that an OPEN socket died silently.
-    return Math.max(this.sessionsPollInterval(), Math.min(SESSIONS_FALLBACK_POLL_MS * getPerformance().profile.pollScale, untilStale));
+    if (this.listingOwed || !socket || socket.readyState !== WebSocket.OPEN) return this.sessionsPollInterval();
+    return Math.max(this.sessionsPollInterval(), STALE_SOCKET_MS - (Date.now() - this.sessionsLastFrameAt));
   }
 
-  /** The short cadence, stretched on Data saver. */
+  /** The cadence of a missing socket, stretched on Data saver and beside a chat. */
   private sessionsPollInterval(): number {
-    return this.sessionsPollIntervalMs * getPerformance().profile.pollScale;
+    return this.sessionsPollIntervalMs * getPerformance().profile.pollScale * (this.listsOnScreen > 0 ? 1 : GLANCE_POLL_SCALE);
   }
 
   private pauseSessionsPoll(): void {
@@ -1779,16 +1940,17 @@ export class OmpSessionController {
         // omp's queue went with its process, and what this phone had there will never run.
         this.store.getState().setQueuedMessages(NO_QUEUED_MESSAGES);
         this.askForOutcomes();
+        invalidatePromptConfig(path);
       }
     }
-    if (accepted && isCurrent() && path === this.activeSession && this.socket && this.socket.readyState === WebSocket.OPEN) {
+    if (accepted && isCurrent() && path === this.activeSession && !this.seedOwed && this.socket && this.socket.readyState === WebSocket.OPEN) {
       const state = this.store.getState();
       const writer = selectSessionAuthority(state, path);
       if (!state.authRejected && state.sessionPath === path
         && (writer?.owner.kind === "child" || writer?.owner.kind === "bridge")
         && !sameSessionBinding(selectSessionAuthority(before, path), writer)) {
-        // The socket-open peek may predate this writer. Read its board and
-        // desktop edit capability once the binding is confirmed.
+        // What this chat's state said was another writer's word. Read the new
+        // one's board and desktop edit capability.
         void this.seedQueuedMessages(this.generation, path);
       }
     }
@@ -1819,7 +1981,10 @@ export class OmpSessionController {
 
   private connectSessionsSocket(forceReconnect = false): void {
     if (!this.sessionsLive || this.disposed || document.visibilityState === "hidden") return;
-    if (forceReconnect) this.closeSessionsSocket();
+    if (forceReconnect && this.sessionsSocket) {
+      this.closeSessionsSocket();
+      this.sessionsSocketLost = true;
+    }
     if (this.sessionsSocket && this.sessionsSocket.readyState <= WebSocket.OPEN)
       return;
     try {
@@ -1827,11 +1992,15 @@ export class OmpSessionController {
       socket.binaryType = "arraybuffer";
       this.sessionsSocket = socket;
       this.sessionsLastFrameAt = Date.now();
-      // Silence is not an idle snapshot. The following HTTP refresh and
-      // stamped activity frames reconcile only state the daemon observed.
+      // Silence is not an idle snapshot. The daemon's answer to the page named
+      // here and stamped activity frames reconcile only state it observed.
       socket.onopen = () => {
         if (this.sessionsSocket !== socket) return;
         this.sessionsLastFrameAt = Date.now();
+        this.holdListing();
+        // A change of omp's settings can have gone by while there was none.
+        if (this.sessionsSocketLost) invalidatePromptConfig();
+        this.sessionsSocketLost = false;
       };
       socket.onmessage = (event) => {
         if (this.sessionsSocket !== socket) return;
@@ -1861,6 +2030,10 @@ export class OmpSessionController {
             this.heartbeatAt = Date.now();
             setTelemetry(obj.telemetry === true);
             this.checkHeartbeatVersion(release, protocol, minimum);
+            // With nothing owed the list is as current as this heartbeat.
+            if (this.firstPage && !this.listingOwed && !this.readingListing()) this.store.getState().touchSessionsUpdatedAt();
+          } else if (obj && obj.type === "listing") {
+            this.applyListingFrame(obj as JsonObject);
           } else if (obj && obj.type === "activity" && typeof obj.path === "string") {
             this.applyActivity(obj.path, obj.now, obj.at, obj.sessionState);
           } else if (obj && obj.type === "resync") {
@@ -1873,26 +2046,26 @@ export class OmpSessionController {
           } else if (obj && obj.type === "invalidate" && Array.isArray(obj.scopes)) {
             const scopes = obj.scopes.filter((s): s is string => typeof s === "string");
             if (scopes.length > 0) invalidateResourceScopes(this.token, scopes);
+            if (scopes.includes("omp:config")) invalidatePromptConfig();
           } else if (obj && obj.type === "notification_inbox_changed") {
             // The daemon's inbox changed on this or another device; the
             // snapshot, not the frame, is what the inbox believes.
-            this.notificationInbox.invalidate();
+            this.notificationInbox.changed(obj.daemonId, obj.cursor);
           } else if (obj && obj.type === "sessions") {
-            void this.refreshSessions();
-          } else if (data.includes('"sessions"')) {
-            void this.refreshSessions();
+            this.readListingNews(obj.etag);
           }
         } catch {
-          void this.refreshSessions();
+          this.readListingNews();
         }
       };
       socket.onclose = () => {
         if (this.sessionsSocket !== socket) return;
         this.sessionsSocket = null;
+        this.sessionsSocketLost = true;
         if (this.sessionsLive && !this.disposed) {
           void probeLink();
           this.scheduleSessionsReconnect(1000);
-          // A pending 30 s poll assumed this socket; return to the short cadence.
+          // The pending wake-up assumed this socket; poll until there is another.
           // Only then: a socket failing every second must not keep resetting it.
           if (this.sessionsPollRelaxed) this.scheduleSessionsPoll();
         }
@@ -1970,7 +2143,7 @@ export class OmpSessionController {
     clearTimelineMarkers();
     this.store.getState().beginSession(path);
     this.store.getState().setExtensionFeedback((state) => ({ ...state, editorDraft: readExtensionDraft(this.queueNamespace, path) }));
-    this.runningAgentCount.start();
+    this.pinKeptRows();
     this.modelEntryAt = 0;
     this.thinkingEntryAt = 0;
     this.fallbackEntryAt = 0;
@@ -2690,7 +2863,7 @@ export class OmpSessionController {
     const found = newestPlanMode(entries, this.planEntryAt);
     if (found) {
       this.planEntryAt = found.at;
-      this.store.getState().setPlanMode(found.state);
+      this.takePlanMode(found.state);
       return;
     }
     if (this.planEntryAt !== 0 || this.planFromReply) return;
@@ -2709,7 +2882,14 @@ export class OmpSessionController {
   applyPlanModeReply(sessionPath: string, state: PlanModeState): void {
     if (sessionPath !== this.activeSession || this.store.getState().sessionPath !== sessionPath) return;
     this.planFromReply = true;
+    this.takePlanMode(state);
+  }
+
+  private takePlanMode(state: PlanModeState): void {
+    const before = this.store.getState().planMode?.enabled ?? false;
     this.store.getState().setPlanMode(state);
+    // Plan mode takes the tools away that some keywords stand for.
+    if (state.enabled !== before && this.activeSession) invalidatePromptConfig(this.activeSession);
   }
 
   /** What the turns read so far said of the plan and the to-do list no longer holds. */
@@ -2723,8 +2903,8 @@ export class OmpSessionController {
 
   private peekFlight?: { path: string; generation: number; auth: number; askedAt: number; promise: Promise<JsonObject> };
 
-  /** Header and socket opens share only overlapping passive reads, never a
-   * cached reply. An explicit owner update must take a fresh measurement. */
+  /** Overlapping passive reads are shared, never a cached reply. An explicit
+   * owner update must take a fresh measurement. */
   peekSessionState(path: string, fresh = false): Promise<JsonObject> {
     const generation = this.generation;
     const auth = this.authenticationGeneration;
@@ -2758,6 +2938,8 @@ export class OmpSessionController {
       const askedAt = this.peekFlight?.askedAt;
       const snapshot = await reading;
       if (generation !== this.generation || path !== this.activeSession) return;
+      const name = isJsonObject(snapshot) && typeof snapshot.sessionName === "string" ? snapshot.sessionName.trim() : "";
+      if (name && startingState.sessionName === this.store.getState().sessionName) this.store.setState({ sessionName: name });
       const queued = parseQueuedMessages(snapshot);
       if (queued && ticket !== null && this.queueSeedTicket === ticket
         && this.store.getState().queuedMessages === queueBefore
@@ -3602,7 +3784,6 @@ export class OmpSessionController {
     ++this.sessionsListingLifetime;
     ++this.sessionsListingGeneration;
     this.sessionsCacheHydrated = false;
-    this.runningAgentCount.stop();
     this.stopSessionsPolling();
     this.notificationInbox.stop();
     this.stopOfflineTicker();
@@ -3843,8 +4024,9 @@ export class OmpSessionController {
       const kind = getLinkState().kind;
       const was = previousKind;
       previousKind = kind;
-      if (was !== "live" && kind === "live" && this.activeSession && !this.socketOpen())
-        this.reviveSocket(false, true);
+      if (was === "live" || kind !== "live") return;
+      if (this.activeSession && !this.socketOpen()) this.reviveSocket(false, true);
+      if (this.sessionsLive) this.connectSessionsSocket();
     });
     // A change in Settings → Performance reaches the open chat now, not at its next reconnect.
     // An automatic link change (2g ↔ 3g flapping on a marginal cellular edge) is debounced so
@@ -3993,7 +4175,7 @@ export class OmpSessionController {
       reportLinkOk();
       void this.reconcileReceipts(path);
       void this.flushQueue();
-      void this.seedQueuedMessages(generation, path, false);
+      this.seedOwed = true;
       void this.recoverWithdrawnQueue(path);
       const opening = this.openingHistory;
       if (
@@ -4129,6 +4311,10 @@ export class OmpSessionController {
         overtaken = true;
       }
     }
+    if (frame.type === "bundle" && this.seedOwed) {
+      this.seedOwed = false;
+      void this.seedQueuedMessages(generation, path, false);
+    }
     switch (frame.type) {
       case "bundle": {
         setTelemetry(frame.telemetry === true);
@@ -4202,7 +4388,6 @@ export class OmpSessionController {
       case "resync":
         track("told", { to: "resync", reason: frame.reason });
         this.resyncRetryUsed = false;
-        this.runningAgentCount.invalidate();
         this.lastCatchUpAt = 0;
         this.store.getState().apply({ type: "adrift" });
         void this.catchUp("resync");
@@ -4559,7 +4744,10 @@ export class OmpSessionController {
         // omp's own word on the prompt follows, and the computer waits for it.
         this.outcomeTicks = OUTCOME_TICKS;
         // Of a command handed to a desktop nobody says that it is done. It is when omp's queue is without it.
-        if (this.hasUntoldCommand()) void this.seedQueuedMessages(generation, path);
+        // An owner that measures its own context has more in it now, and says so only when asked.
+        if (this.hasUntoldCommand() || this.store.getState().sessionModel?.ctxPercent != null) void this.seedQueuedMessages(generation, path);
+        // A turn can have added or removed tools, and two of the keywords belong to one.
+        invalidatePromptConfig(path);
         return;
       case "prompt_result": {
         if (typeof event.id === "string" && (event.id.startsWith("pulse-command:") || event.id.startsWith("pulse-ext:"))) return;
@@ -4659,9 +4847,9 @@ export class OmpSessionController {
         if (ownerTodos !== undefined) this.store.setState({ ownerTodos });
         return;
       }
-      // A native agent changed state: settle its row and refresh the running
-      // count now rather than at the next roster read. The daemon forwards the
-      // child's frame as is, with the fields under `payload`.
+      // A native agent changed state: settle its row now rather than at the
+      // next roster read. The daemon forwards the child's frame as is, with
+      // the fields under `payload`.
       case "subagent_lifecycle": {
         if (!this.isCurrent(generation, path) || this.store.getState().sessionPath !== path) return;
         const body = isJsonObject(event.payload) ? event.payload : event;
@@ -4678,12 +4866,11 @@ export class OmpSessionController {
             return { settledAgents };
           });
         }
-        this.runningAgentCount.invalidate();
         return;
       }
-      // The desktop host pushes its agent roster over the desktop link.
+      // The desktop host pushes its agent roster over the desktop link. How
+      // many run comes with the owner's state (selectActiveAgentCount).
       case "live_agents": {
-        this.runningAgentCount.invalidate();
         const agents = (event as JsonObject).agents;
         if (Array.isArray(agents))
           this.store.getState().setLiveAgents(agents);
@@ -4735,6 +4922,7 @@ export class OmpSessionController {
         this.addFallbackMarker(this.store.getState().sessionModel?.modelFallback);
         if (follow?.notice) showToast(follow.notice.message, follow.notice.tone);
         if (follow?.refreshModel) void this.seedQueuedMessages(generation, path);
+        if (event.type === "model_changed" || event.type === "config_update" || event.type === "available_commands_update") invalidatePromptConfig(path);
         return;
       }
       case "live_phase":

@@ -36,7 +36,6 @@ DaemonApi.prototype.getDesktopAgentRoster=async()=>{if(window.desktopRoster)retu
 DaemonApi.prototype.getDesktopAgentFollowUp=async()=>({available:true});
 DaemonApi.prototype.sendDesktopAgentFollowUp=async(path,target,text)=>{window.delivered.push({path,...target,text});return {delivery:'handoff'}};
 DaemonApi.prototype.getSubagents=async()=>({subagents:window.agentRoster ?? []});
-DaemonApi.prototype.sessionRow=async()=>null;
 const path='/synthetic/core-workflow',store=createOmpStore();
 const controller=new OmpSessionController(store,'synthetic-token');
 controller.activeSession=path;

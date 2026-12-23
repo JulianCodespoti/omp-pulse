@@ -25,7 +25,7 @@ const code = await bundleDomFixture(`
  const path='/synthetic/results';
  function startController(entries){
   const store=createOmpStore();store.getState().beginSession(path);tellChat(store).save(entriesToTranscript(entries).messages);
-  const c=new OmpSessionController(store,'synthetic-result-token','http://synthetic.invalid');c.runningAgentCount.stop();c.stopOfflineTicker();c.activeSession=path;controllers.push(c);
+  const c=new OmpSessionController(store,'synthetic-result-token','http://synthetic.invalid');c.stopOfflineTicker();c.activeSession=path;controllers.push(c);
   return c;
  }
  window.fixture={act,entriesToTranscript,applyToolResults,mergeToolParts,parseToolImages,parseShellOutcome,summarizeRun,

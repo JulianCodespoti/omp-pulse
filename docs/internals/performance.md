@@ -156,11 +156,13 @@ human typing latency. Browsing a conversation costs ~14 MiB instead of 281 MiB.
 
 **Session index with stale-while-revalidate + ETag** (`src/sessions/index.rs`). One scan
 feeds every query; payloads are cached as `Arc<str>` with a content-addressed
-ETag; a poll never blocks on a refresh. With `If-None-Match` the steady-state poll
-is a 304 with no body. While the discovery watch is armed and a `/ws/sessions`
-client is attached, every file and child change already nudges a refresh, so the
-poll-driven refresh backs off from 3 s to 15 s (each scan measured 222 ms on the
-phone, every syscall also trapped by proot, repeated on every 3 s poll).
+ETag; a poll never blocks on a refresh. With `If-None-Match` an unchanged page is a
+304 with no body. A phone that holds a page is sent the rows that change over
+`/ws/sessions` ([web client](web-client.md#one-listing-for-the-whole-app)). While the
+discovery watch is armed and such a client is attached, every file and child change
+already starts a refresh, so the one for what has no event backs off from 3 s to 15 s
+(each scan measured 222 ms on the phone, every syscall also trapped by proot). With no
+list on screen a file that only grew starts one at most every 2 s.
 
 **First-screen bundle.** A client advertising `bundle` gets history page 1, cached
 child state and the listing ETag in ONE frame on the socket, replacing six
@@ -186,9 +188,9 @@ bytes alone a pocketed phone looked like an audience, and the tail plus the
 whose tail was skipped is owed one resync order, sent when it reports visible.
 With no audience on any watched session the tick parks until the hub reports one
 (attach, visible, a stalled client draining), then catches up at once. With no
-`/ws/sessions` client, discovery coalesces its hints over 1 s instead of 50 ms
-(they only set the `changed` flag then), and the first listing client to attach
-triggers the refresh.
+list of chats on screen, discovery coalesces its hints over 1 s instead of 50 ms,
+and with no `/ws/sessions` client they only set the `changed` flag; the first one to
+attach triggers the refresh.
 
 A skipped EOF or a new attachment may bisect a record: a bounded backward probe
 resumes from its delimiter. If the delimiter is beyond the cap, or an initial probe
@@ -689,7 +691,7 @@ Auto / Saver / Balanced / Max, that sets a profile other modules read when they 
 | Lean stream | yes | no | no |
 | Idle prefetch of the page above | no | yes | yes |
 | Chats kept on the device | 4 (1 MB) | 8 (4 MB) | 24 (16 MB) |
-| Sessions-list poll | 2x slower | as before | as before |
+| Sessions-list poll while its socket is down | 2x slower | as before | as before |
 | Screens preloaded while idle | no | yes | yes |
 
 Balanced is the app as it was. Auto picks Saver on `saveData` or a 2G link,

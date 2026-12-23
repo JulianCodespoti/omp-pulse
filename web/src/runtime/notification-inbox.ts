@@ -61,6 +61,8 @@ export interface InboxOptions {
   now?: () => number;
   /** Background poll while visible; 0 disables timers and listeners. */
   pollMs?: number;
+  /** The connection that tells of changes (`changed`) is up, so an up-to-date list need not be polled. */
+  isPushed?: () => boolean;
 }
 
 const POLL_MS = 30_000;
@@ -106,6 +108,9 @@ export class NotificationInbox {
   private readonly onSnapshot: ((inbox: InboxSnapshot) => void) | undefined;
   private readonly now: () => number;
   private readonly pollMs: number;
+  private readonly isPushed: () => boolean;
+  /** How far the list held here goes. */
+  private cursor: string | null = null;
   private readonly listeners = new Set<() => void>();
   private state: InboxSnapshotState;
   private refreshing: Promise<void> | null = null;
@@ -123,6 +128,7 @@ export class NotificationInbox {
     this.onSnapshot = options.onSnapshot;
     this.now = options.now ?? Date.now;
     this.pollMs = options.pollMs ?? POLL_MS;
+    this.isPushed = options.isPushed ?? (() => false);
     const saved = this.storage?.load() ?? null;
     this.state = {
       phase: "idle",
@@ -191,15 +197,22 @@ export class NotificationInbox {
     if (!this.started || this.state.phase === "unauthorized" || document.visibilityState === "hidden") return;
     this.timer = window.setTimeout(() => {
       this.timer = null;
-      void this.refresh();
+      // An owed acknowledgement is sent again after each read.
+      if (this.state.phase !== "ready" || this.state.pending.size > 0 || !this.isPushed()) void this.refresh();
       this.schedule();
     }, this.pollMs);
   }
 
-  /** The daemon says the inbox changed (or the worker did): read it again. Coalesced. */
+  /** The worker says the inbox changed, or the daemon refused what this list told it: read it again. Coalesced. */
   invalidate(): void {
     if (this.state.phase === "unauthorized") return;
     void this.refresh();
+  }
+
+  /** The daemon says how far its inbox goes: read it when that is news here. */
+  changed(daemonId: unknown, cursor: unknown): void {
+    if (this.state.phase === "ready" && daemonId === this.state.daemonId && cursor === this.cursor) return;
+    this.invalidate();
   }
 
   refresh(): Promise<void> {
@@ -249,6 +262,7 @@ export class NotificationInbox {
         if (owed && withAckState(item, owed) !== item) pending.set(item.notificationId, owed);
       }
     }
+    this.cursor = snapshot.cursor;
     this.set({ phase: "ready", daemonId: snapshot.daemonId, items, pending });
     this.persist();
     this.onSnapshot?.(snapshot);

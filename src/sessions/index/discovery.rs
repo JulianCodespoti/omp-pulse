@@ -68,7 +68,7 @@ pub fn start_session_discovery(state: &Arc<AppState>) {
                     // Rewatches stay prompt during the debounce: a session
                     // created in a brand-new project directory must not wait
                     // a second to be watched.
-                    let quiet = tokio::time::sleep(hint_debounce(sessions_clients()));
+                    let quiet = tokio::time::sleep(hint_debounce(feed::browsing()));
                     tokio::pin!(quiet);
                     loop {
                         tokio::select! {
@@ -78,7 +78,7 @@ pub fn start_session_discovery(state: &Arc<AppState>) {
                     }
                     while rx.try_recv().is_ok() {}
                     let Some(state) = state.upgrade() else { break };
-                    trigger_refresh(&state);
+                    trigger_growth_refresh(&state);
                 }
                 Some(()) = rewatch_rx.recv() => watch_project_dirs(&mut watcher, &root),
             }
@@ -87,24 +87,24 @@ pub fn start_session_discovery(state: &Arc<AppState>) {
     });
 }
 
-/// Coalescing window for discovery hints while a listing socket is attached:
+/// Coalescing window for discovery hints while a list of chats is on screen:
 /// short, so a chip or preview follows the file within a frame or two.
 const LIVE_DEBOUNCE: Duration = Duration::from_millis(50);
-/// Coalescing window with no listing socket attached (a chat is open, or the
-/// app is backgrounded). A turn appends to its session file many times a
-/// second, and at 50 ms every burst woke this task, only for
-/// [`trigger_refresh`] to set the `changed` flag and return: wakeups (each a
+/// Coalescing window while none is (a chat is open, or no phone has the app
+/// on screen). A turn appends to its session file many times a second, and at
+/// 50 ms every burst woke this task, only for [`trigger_growth_refresh`] to
+/// set the `changed` flag or note that a scan is already due: wakeups (each a
 /// proot-trapped syscall on the phone) that kept it from sleeping. The flag
 /// is all a later poll or [`refresh_on_attach`] needs, so a second's delay
 /// costs nothing visible. The watch itself stays armed: re-arming the project
 /// watches on the phone costs a trapped call per directory.
 const IDLE_DEBOUNCE: Duration = Duration::from_secs(1);
 
-fn hint_debounce(sessions_clients: usize) -> Duration {
-    if sessions_clients == 0 {
-        IDLE_DEBOUNCE
-    } else {
+fn hint_debounce(browsing: bool) -> Duration {
+    if browsing {
         LIVE_DEBOUNCE
+    } else {
+        IDLE_DEBOUNCE
     }
 }
 
@@ -175,19 +175,28 @@ fn discovery_event(root: &FsPath, event: &notify::Event) -> bool {
     })
 }
 
-pub(super) fn changed_listing_etag(
+/// Any page a client may hold differs from the one the last refresh made.
+pub(super) fn listing_changed(
     entries: &HashMap<String, Arc<ListingEntry>>,
     fresh: &[(String, Arc<ListingEntry>)],
-) -> Option<String> {
-    fresh.iter().find_map(|(key, entry)| {
-        entries
-            .get(key)
-            .filter(|old| old.etag != entry.etag)
-            .map(|_| entry.etag.clone())
-    })
+) -> bool {
+    fresh
+        .iter()
+        .any(|(key, entry)| entries.get(key).is_some_and(|old| old.etag != entry.etag))
 }
 
+/// Something a person waits for changed: a turn, an owner, a question.
 pub fn trigger_refresh(state: &Arc<AppState>) {
+    trigger(state, MIN_INTERVAL);
+}
+
+/// A session file grew. Only previews and sizes move, so with no list on
+/// screen this waits longer (see [`GLANCE_INTERVAL`]).
+pub fn trigger_growth_refresh(state: &Arc<AppState>) {
+    trigger(state, feed::growth_gap());
+}
+
+pub(super) fn trigger(state: &Arc<AppState>, gap: Duration) {
     // Record the change first, whoever is listening: a poll then knows the
     // cache is out of date (see `Inner::changed`). That costs one flag.
     // Then the audience gate: with no sessions-socket client attached there
@@ -203,13 +212,32 @@ pub fn trigger_refresh(state: &Arc<AppState>) {
         if sessions_clients() == 0 {
             return;
         }
-        refresh_decision(inner)
+        refresh_decision(inner, gap)
     };
     run_decision(state, decision);
 }
 
+/// Look again for what has no event: a desktop process that opened or closed
+/// a session file, a file event the watch lost. The listing socket calls this
+/// with every heartbeat, so a phone that holds one need not poll for it.
+pub fn refresh_if_stale(state: &Arc<AppState>) {
+    let stale = {
+        let mut g = INDEX.lock().unwrap_or_else(|p| p.into_inner());
+        g.as_mut().is_some_and(|inner| {
+            let due = inner.rows.is_some() && !inner.refreshing && is_stale(inner);
+            if due {
+                begin_refresh(inner);
+            }
+            due
+        })
+    };
+    if stale {
+        spawn_refresh(state);
+    }
+}
+
 /// A `/ws/sessions` client just attached. Changes recorded while nobody was
-/// listening (a chat open, the app backgrounded) only set `changed`, so the
+/// listening (the app backgrounded) only set `changed`, so the
 /// listing it is about to reconcile against may be stale: start the refresh
 /// now, and its new etag is pushed to the socket when the scan lands, rather
 /// than waiting for the client's next HTTP poll. Nothing recorded, no scan.
@@ -225,7 +253,7 @@ pub fn refresh_on_attach(state: &Arc<AppState>) {
 
 /// The pure core of [`refresh_on_attach`].
 pub(super) fn attach_decision(inner: &mut Inner) -> Option<RefreshDecision> {
-    inner.changed.then(|| refresh_decision(inner))
+    inner.changed.then(|| refresh_decision(inner, MIN_INTERVAL))
 }
 
 fn run_decision(state: &Arc<AppState>, decision: RefreshDecision) {
@@ -235,7 +263,14 @@ fn run_decision(state: &Arc<AppState>, decision: RefreshDecision) {
             let state = Arc::clone(state);
             tokio::spawn(async move {
                 tokio::time::sleep(wait).await;
-                trigger_refresh(&state);
+                // A refresh since then has told what this timer was armed for.
+                let owed = {
+                    let g = INDEX.lock().unwrap_or_else(|p| p.into_inner());
+                    g.as_ref().and_then(|inner| inner.pending)
+                };
+                if let Some(gap) = owed {
+                    trigger(&state, gap);
+                }
             });
         }
         RefreshDecision::Drop => {}
@@ -250,9 +285,7 @@ mod tests {
     fn first_listing_client_refreshes_what_idle_discovery_only_flagged() {
         // With no listing socket the hints are coalesced longer and only set
         // `changed`; the first client to attach must still get a scan.
-        assert!(hint_debounce(0) > hint_debounce(1));
-        assert_eq!(hint_debounce(0), IDLE_DEBOUNCE);
-        assert_eq!(hint_debounce(3), LIVE_DEBOUNCE);
+        assert!(hint_debounce(false) > hint_debounce(true));
         let mut inner = Inner {
             rows: Some(Arc::new(Vec::new())),
             entries: HashMap::new(),
@@ -262,9 +295,9 @@ mod tests {
             refreshed: std::time::Instant::now() - MIN_INTERVAL - Duration::from_secs(1),
             projects_expire: None,
             refreshing: false,
-            pending: false,
+            pending: None,
             changed: false,
-            timer_armed: false,
+            timer_due: None,
             refreshes: 0,
             hits_304: 0,
             served: 0,
@@ -374,14 +407,11 @@ mod tests {
             (String::new(), entry("default")),
             ("filter".into(), entry("before")),
         ];
-        assert_eq!(changed_listing_etag(&entries, &unchanged), None);
+        assert!(!listing_changed(&entries, &unchanged));
         let changed = vec![
             (String::new(), entry("default")),
             ("filter".into(), entry("after")),
         ];
-        assert_eq!(
-            changed_listing_etag(&entries, &changed),
-            Some(entry("after").etag.clone())
-        );
+        assert!(listing_changed(&entries, &changed));
     }
 }

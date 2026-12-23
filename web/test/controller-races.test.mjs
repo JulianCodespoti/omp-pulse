@@ -250,6 +250,7 @@ try {
   {
     const controller = new OmpSessionController(createOmpStore(), "test-token", "http://daemon.test");
     controller.startSessionsPolling(20);
+    controller.browseSessions();
     const socket = FakeWebSocket.all.at(-1);
     socket.serverOpen();
     window.dispatchEvent({ type: "focus" });
@@ -292,6 +293,7 @@ try {
   for (const opened of [false, true]) {
     const controller = new OmpSessionController(createOmpStore(), "test-token", "http://daemon.test");
     controller.startSessionsPolling(20);
+    controller.browseSessions();
     const old = FakeWebSocket.all.at(-1);
     if (opened) old.serverOpen();
     const now = Date.now;

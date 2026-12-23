@@ -183,6 +183,51 @@ test('concurrent invalidations coalesce into one follow-up read', async () => {
   assert.equal(h.calls.list, 2);
 });
 
+test('told how far the inbox goes, it is read only when that is news', async () => {
+  const h = harness();
+  h.inbox.changed('d1', 'c');
+  await h.inbox.refresh();
+  const { list } = h.calls;
+  h.inbox.changed('d1', 'c');
+  assert.equal(h.calls.list, list, 'the greeting of a new connection names what is held already');
+  h.inbox.changed('d1', 'd');
+  await h.inbox.refresh();
+  assert.ok(h.calls.list > list);
+  h.state.listError = new TypeError('offline');
+  await h.inbox.refresh();
+  const offline = h.calls.list;
+  h.inbox.changed('d1', 'c');
+  assert.equal(h.calls.list, offline + 1, 'a list that could not be read is read again whatever it held');
+});
+
+test('the background poll rests while changes are pushed, except for what is still owed', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.document = { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} };
+  globalThis.window = { addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout };
+  t.after(() => { delete globalThis.document; delete globalThis.window; });
+  let pushed = true, reads = 0, failing = false;
+  const inbox = new NotificationInbox({
+    api: { list: async () => { reads++; return snapshot([wire(1)]); }, ack: async () => { if (failing) throw new TypeError('offline'); }, role: async () => 'control' },
+    pollMs: 1000, isPushed: () => pushed,
+  });
+  const tick = async () => { t.mock.timers.tick(1000); for (let i = 0; i < 20; i++) await Promise.resolve(); };
+  inbox.start();
+  await inbox.refresh();
+  const started = reads;
+  await tick();
+  assert.equal(reads, started);
+  pushed = false;
+  await tick();
+  assert.equal(reads, started + 1, 'the socket is down');
+  pushed = true;
+  failing = true;
+  inbox.markRead(['d1-1']);
+  await inbox.flush();
+  await tick();
+  assert.equal(reads, started + 2, 'an acknowledgement is still owed');
+  inbox.stop();
+});
+
 test('clearing local state forgets the list and its owed changes', async () => {
   const storage = memoryStorage();
   const h = harness({ storage });

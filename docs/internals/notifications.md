@@ -209,7 +209,8 @@ marked read. Native streams only carry recorded notifications.
   no-ops that create no revision, and a change that cannot be saved is rolled back
   and reported.
 - **Other channels.** Every change sends `{"type":"notification_inbox_changed",
-  daemonId, cursor}` on `/ws/sessions`; the web client refetches. A Web Push
+  daemonId, cursor}` on `/ws/sessions`, and a new connection starts with one; the web
+  client refetches when it does not hold that cursor. A Web Push
   subscription that sent an `inboxVersion` with its subscribe request, which is what its
   active worker says it speaks, also gets a silent, very-low-urgency
   `{"type":"notification_state", ...}` push when a notification changes state, unless a

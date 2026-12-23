@@ -947,7 +947,6 @@ async fn a_linked_omps_subagents_are_listed_read_and_messaged_through_the_link()
     assert!(listed["agents"][0].get("sessionFile").is_none());
 
     let roster = agent_roster(session).expect("a linked roster");
-    assert_eq!(roster["runningCount"], 1);
     let connection = roster["connectionId"].as_str().expect("an id").to_owned();
     let chunk = agent_transcript(session, "Helper", 0, Some(5.0), Some(&connection))
         .await

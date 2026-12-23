@@ -2,15 +2,30 @@ import { useCallback, useSyncExternalStore } from "react";
 import { readPairingToken } from "../platform/browser-storage";
 import type { MagicKeyword } from "../domain/magic-keywords";
 import { DaemonApi } from "./rpc-client";
-import { startVisibleInterval } from "./visible-interval";
+
+/** One change on the computer is told in several events; they share one read. */
+const CHANGE_SETTLE_MS = 250;
 
 interface PromptConfigOwner {
+  sessionPath: string;
   keywords: readonly MagicKeyword[] | null;
   listeners: Set<() => void>;
+  /** What was read may no longer hold: show nothing from it, and read again. */
+  invalidate: () => void;
   stop: () => void;
 }
 const owners = new Map<string, PromptConfigOwner>();
 const unavailable = () => null;
+
+/**
+ * Something the keywords depend on (omp's settings, model, tools or plan mode)
+ * may have changed, in one chat or in all of them. omp has no event for the
+ * keywords themselves, and asking it every 15 s took up to a second of its time
+ * for as long as a chat was on screen.
+ */
+export function invalidatePromptConfig(sessionPath?: string): void {
+  for (const owner of owners.values()) if (sessionPath === undefined || owner.sessionPath === sessionPath) owner.invalidate();
+}
 
 /** One read-only metadata owner per credential/session, shared by editor and transcript. */
 export function usePromptKeywords(sessionPath: string | null | undefined): readonly MagicKeyword[] | null {
@@ -23,15 +38,20 @@ export function usePromptKeywords(sessionPath: string | null | undefined): reado
     if (!sessionPath || !token) return () => {};
     let owner = owners.get(key);
     if (!owner) {
-      let generation = 0, stopped = false;
+      let generation = 0, stopped = false, settling: number | null = null;
       const api = new DaemonApi(token, origin);
-      owner = { keywords: null, listeners: new Set(), stop: () => {} };
+      owner = { sessionPath, keywords: null, listeners: new Set(), invalidate: () => {}, stop: () => {} };
       const current = owner;
       const publish = (keywords: readonly MagicKeyword[] | null) => {
         current.keywords = keywords;
         for (const notify of current.listeners) notify();
       };
+      const settled = () => {
+        if (settling !== null) window.clearTimeout(settling);
+        settling = null;
+      };
       const refresh = () => {
+        settled();
         const request = ++generation;
         // A previous successful read is not proof after settings/tools change.
         publish(null);
@@ -45,14 +65,19 @@ export function usePromptKeywords(sessionPath: string | null | undefined): reado
         });
       };
       const focus = () => { if (document.visibilityState !== "hidden") refresh(); };
-      // Visible-only: the 15 s re-read used to tick (and skip) while hidden.
-      const stopPolling = startVisibleInterval(refresh, 15_000);
+      current.invalidate = () => {
+        settled();
+        generation++;
+        publish(null);
+        // Showing the page again reads anyway.
+        if (document.visibilityState !== "hidden") settling = window.setTimeout(refresh, CHANGE_SETTLE_MS);
+      };
       window.addEventListener("focus", focus);
       document.addEventListener("visibilitychange", focus);
       current.stop = () => {
         stopped = true;
         generation++;
-        stopPolling();
+        settled();
         window.removeEventListener("focus", focus);
         document.removeEventListener("visibilitychange", focus);
       };

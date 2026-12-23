@@ -269,6 +269,8 @@ async fn handle_sessions_ws(
 ) {
     const CHANNEL: &str = "__sessions__";
     let (client_id, mut hub_rx) = state.hub.attach(CHANNEL.into(), caps);
+    // Before the etag below, so a change right after it is still told.
+    let mut listing = crate::sessions::index::ListingFeed::default();
     // Changes recorded while no listing socket was attached were only flagged
     // (discovery coalesces them for a second then); scan now so the etag that
     // follows is current, not whenever the client next polls.
@@ -297,10 +299,16 @@ async fn handle_sessions_ws(
         }
     }
     // Notification inbox invalidation rides this socket: the web client
-    // refetches `/api/notifications` on every frame. Subscribed before the
-    // loop so a change during setup is not missed; a lagged receiver still
-    // owes one frame, because the refetch reads the whole inbox anyway.
+    // refetches `/api/notifications` when a frame names a cursor it does not
+    // hold. Subscribed before the first frame so a change during setup is not
+    // missed, and that frame covers what changed while the phone had no
+    // socket; a lagged receiver still owes one frame, because the refetch
+    // reads the whole inbox anyway.
     let mut inbox_changes = state.push.inbox().subscribe_changes();
+    if !send_frame(&mut sink, caps, &state.cfg, inbox_frame(&state)).await {
+        state.hub.detach(client_id);
+        return;
+    }
     let mut heartbeat = tokio::time::interval(Duration::from_secs(20));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     heartbeat.tick().await;
@@ -317,21 +325,23 @@ async fn handle_sessions_ws(
                 if !send_bounded(&mut sink, Message::Text(frame), Duration::from_secs(5)).await {
                     break;
                 }
+                crate::sessions::index::refresh_if_stale(&state);
+            }
+            () = listing.changed() => {
+                if context.device_id().is_some_and(|id| state.devices.is_revoked(id)) {
+                    break;
+                }
+                if let Some(frame) = listing.take_change()
+                    && !send_frame(&mut sink, caps, &state.cfg, frame.into()).await {
+                    break;
+                }
             }
             changed = inbox_changes.recv() => {
                 if matches!(changed, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
                     break;
                 }
-                let inbox = state.push.inbox();
-                let frame: Arc<str> = json!({
-                    "type": "notification_inbox_changed",
-                    "daemonId": inbox.daemon_id(),
-                    "cursor": inbox.cursor(),
-                })
-                .to_string()
-                .into();
                 if context.device_id().is_some_and(|id| state.devices.is_revoked(id))
-                    || !send_frame(&mut sink, caps, &state.cfg, frame).await {
+                    || !send_frame(&mut sink, caps, &state.cfg, inbox_frame(&state)).await {
                     break;
                 }
             }
@@ -348,6 +358,22 @@ async fn handle_sessions_ws(
             }
             msg = stream.next() => {
                 match msg {
+                    Some(Ok(Message::Text(text))) => {
+                        let Ok(frame) = serde_json::from_str::<Value>(&text) else { continue };
+                        if frame["type"] != "listing" {
+                            continue;
+                        }
+                        let owed = listing.hold(frame);
+                        // Growth waited longer while no list was on screen.
+                        crate::sessions::index::refresh_on_attach(&state);
+                        if context.device_id().is_some_and(|id| state.devices.is_revoked(id)) {
+                            break;
+                        }
+                        if let Some(owed) = owed
+                            && !send_frame(&mut sink, caps, &state.cfg, owed.into()).await {
+                            break;
+                        }
+                    }
                     Some(Ok(Message::Close(_))) => break,
                     Some(Ok(_)) => {}
                     Some(Err(_)) | None => break,
@@ -356,6 +382,18 @@ async fn handle_sessions_ws(
         }
     }
     state.hub.detach(client_id);
+}
+
+/// Which inbox this is and how far it has got.
+fn inbox_frame(state: &AppState) -> Arc<str> {
+    let inbox = state.push.inbox();
+    json!({
+        "type": "notification_inbox_changed",
+        "daemonId": inbox.daemon_id(),
+        "cursor": inbox.cursor(),
+    })
+    .to_string()
+    .into()
 }
 
 /// Serializes a session viewer's hub attach against the last viewer's

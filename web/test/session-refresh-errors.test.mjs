@@ -47,7 +47,9 @@ window.fixture={act,requests,answers,nativeAnswers,controllers,openSwitcher,moun
    store.getState().setExtensionDialogs(state=>reduceExtensionUiRequest(state,{id:'native-q1',method:'ask',questions:[{id:'q0',question:'Which environment?',options:['Staging'],form:{required:true,allowCustom:false,initialOptions:[0]}}]},Date.now()));
    window.fixture.cancelNative=()=>store.getState().setExtensionDialogs(state=>reduceExtensionUiRequest(state,{method:'cancel',targetId:'native-q1'},Date.now()));
  }
- window.fixture.rows=store.getState().sessions;}
+ window.fixture.rows=store.getState().sessions;
+ // As App does for every screen.
+ controller.startSessionsPolling();void controller.loadSessions().catch(()=>undefined);}
  // App mounts <Notices/> beside the chat; the chat's error portals into it.
  const child=chat?h(Fragment,null,h(Notices),h(ChatScreen,{controller,onBack(){}})):h(App);
  r.render(strict?h(StrictMode,null,child):child);

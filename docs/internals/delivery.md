@@ -268,9 +268,8 @@ while pairing or native synchronization is pending, preserving the captured targ
 through that waiting policy. Auth rejection retains that selected chat route only
 while its captured target is unconsumed, so re-pairing cannot briefly mount the list
 before the surviving boot effect. Handled or Back-cancelled targets stay retired
-after re-pairing. A normal boot chat therefore avoids a temporary session-list
-subscription; open drawer visits and ChatScreen polling for answers, laptop questions
-and bridged summaries remain unchanged. Socket teardown, strict wire errors, recovery
+after re-pairing. The app's one session-list subscription starts with the pairing and
+is not dropped by a boot route. Socket teardown, strict wire errors, recovery
 cadence and all receipt and send behaviour are preserved. Synthetic lifecycle tests
 (`web/test/cold-link-boot-routing.test.mjs`) establish this routing behaviour, not
 Chromium causal repair or native or device acceptance.

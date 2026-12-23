@@ -436,14 +436,6 @@ export function NewSessionScreen({
   const store = controller.getStore();
   const needsYouHint = useId();
   const sessions = useStoreValue(store, (state) => state.sessions);
-  // Home is a long-lived screen now: keep "Continue" on the newest chat (one
-  // started on the computer, or a listing that was empty at a cold start).
-  useEffect(() => {
-    const refresh = () => { if (document.visibilityState !== "hidden") void controller.loadSessions().catch(() => undefined); };
-    const timer = window.setInterval(refresh, 15_000);
-    document.addEventListener("visibilitychange", refresh);
-    return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", refresh); };
-  }, [controller]);
   const continueChat = useMemo(
     () => sessions.reduce<OmpSessionSummary | null>((latest, session) => (latest === null || activeTime(session) > activeTime(latest) ? session : latest), null),
     [sessions],

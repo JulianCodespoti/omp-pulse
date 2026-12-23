@@ -11,17 +11,13 @@ import { useStoreValue } from "@/app/store-hooks";
 import { StatusDot, StatusRing } from "@/app/ui/Status";
 import type { OmpSessionSummary } from "@/domain/protocol";
 import { cn } from "@/lib/utils";
-import { readPairingToken } from "@/platform/browser-storage";
 import { haptic } from "@/platform/haptic";
 import type { OmpSessionController } from "@/runtime/omp-session-controller";
-import { DaemonApi } from "@/runtime/rpc-client";
-import { startVisibleInterval } from "@/runtime/visible-interval";
 import { HiddenUnderPanels } from "./HiddenUnderPanels";
 import { moveWatched, stopWatching, useWatchedChat, WATCH_TOAST, type Corner, type WatchedChat } from "./watched-chat";
 
 /** A finger that travels less than this tapped the card; it did not drag it. */
 const TAP_SLOP_PX = 8;
-const UNLISTED_POLL_MS = 15_000;
 
 // Clear of the header above, and below of the composer, whatever height it has grown to, and the tabs under it.
 const PLACE: Record<Corner, string> = {
@@ -49,29 +45,15 @@ export function WatchCard({ controller, currentPath, onOpen, aboveTabs }: {
   return <HiddenUnderPanels><Card key={watched.path} watched={watched} controller={controller} onOpen={onOpen} aboveTabs={aboveTabs} /></HiddenUnderPanels>;
 }
 
-/** The watched chat's row: the live listing's, or its own when it has dropped off the list's first page. */
+/** The watched chat's listing row, which the controller holds there however far down the list it is. */
 function useWatchedRow(controller: OmpSessionController, path: string): OmpSessionSummary | null {
   const listed = useStoreValue(controller.getStore(), (state) => state.sessions.find((row) => row.path === path) ?? null);
-  const loaded = useStoreValue(controller.getStore(), (state) => state.sessions.length > 0);
-  const [own, setOwn] = useState<OmpSessionSummary | null>(null);
-  useEffect(() => {
-    // Kept for the moment a listing refresh leaves it out.
-    if (listed) { setOwn(listed); return; }
-    if (!loaded) return;
-    let gone = false;
-    const read = () => {
-      new DaemonApi(readPairingToken()).sessionRow(path).then((row) => {
-        if (gone) return;
-        if (row) setOwn(row);
-        // Deleted, or this phone now talks to another computer.
-        else stopWatching();
-      }, () => undefined);
-    };
-    read();
-    const stop = startVisibleInterval(read, UNLISTED_POLL_MS, { tickOnShow: true });
-    return () => { gone = true; stop(); };
-  }, [listed, loaded, path]);
-  return listed ?? own;
+  // Kept for the moment it drops off the first page and is asked for by name.
+  const [last, setLast] = useState<OmpSessionSummary | null>(null);
+  useEffect(() => { if (listed) setLast(listed); }, [listed]);
+  // Gone: deleted, or this phone now talks to another computer.
+  useEffect(() => controller.keepRow(path, stopWatching), [controller, path]);
+  return listed ?? last;
 }
 
 function news(row: OmpSessionSummary, now: number): { tone: "warning" | "running" | "danger" | "success"; text: string } {

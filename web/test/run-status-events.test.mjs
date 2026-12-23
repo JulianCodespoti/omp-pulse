@@ -29,7 +29,7 @@ function controller(store) {
   const seeds = [], rpcs = [];
   Object.assign(c, { store, generation: 0, activeSession: '/synthetic/a', disposed: false,
     queueNamespace: getOfflineQueueNamespace(),
-    runningAgentCount: { invalidate() {} }, noteLocalActivity() {}, catchUp: async () => {},
+    noteLocalActivity() {}, catchUp: async () => {},
     reconcileSessionState() {}, commitStreamingMessage() {}, setWorking() {}, reconcileReceipts: async () => {},
     seedQueuedMessages: async (generation, path) => { seeds.push(path + '@' + generation); },
     execRpc: async (command) => { rpcs.push(command); return c.rpcResult; }, rpcResult: { ok: true } });
@@ -412,20 +412,17 @@ test('auto_retry_end success=false leaves a warning marker; success=true leaves 
   f.clearTimelineMarkers();
 });
 
-test('subagent_lifecycle settles or unsettles the agent and refreshes the running count', t => {
+test('subagent_lifecycle settles or unsettles the agent', t => {
   const { f } = domFixture(t);
   const store = f.createOmpStore();
   store.setState({ sessionPath: '/synthetic/a' });
   const ctl = f.controller(store);
-  let invalidated = 0;
-  ctl.c.runningAgentCount = { invalidate() { invalidated++; } };
   ctl.event('subagent_lifecycle', { payload: { id: 'a1', status: 'completed' } });
   assert.equal(store.getState().settledAgents.a1, 'completed');
   ctl.event('subagent_lifecycle', { id: 'a2', status: 'failed' });
   assert.equal(store.getState().settledAgents.a2, 'failed');
   ctl.event('subagent_lifecycle', { payload: { id: 'a1', status: 'running' } });
   assert.equal('a1' in store.getState().settledAgents, false);
-  assert.equal(invalidated, 3);
 });
 
 test('prompt_result error and prompt_response failure surface the provider reason instead of stopping silently', t => {

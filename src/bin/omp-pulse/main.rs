@@ -1030,21 +1030,18 @@ fn handle_child_event(
             );
             // Neither owner activity nor a roster count change requires new
             // transcript bytes. Also invalidate the HTTP cache with no phone
-            // watching, so the next listing has the current count.
+            // watching, so the next listing has the current count. A message
+            // inside the turn only moves the row's preview.
+            let kind = event.get("type").and_then(|t| t.as_str()).unwrap_or("");
             if roster_changed
-                || event.get("type").and_then(|t| t.as_str()).is_some_and(|t| {
-                    matches!(
-                        t,
-                        "agent_start"
-                            | "agent_end"
-                            | "message_start"
-                            | "message_end"
-                            | "prompt_result"
-                            | "session_settled"
-                    )
-                })
+                || matches!(
+                    kind,
+                    "agent_start" | "agent_end" | "prompt_result" | "session_settled"
+                )
             {
                 omp_pulse::sessions::index::trigger_refresh(state);
+            } else if matches!(kind, "message_start" | "message_end") {
+                omp_pulse::sessions::index::trigger_growth_refresh(state);
             }
         }
         ChildEvent::BashResult {
@@ -1334,7 +1331,7 @@ fn handle_watch_event(
             let out = delta.encode_plain(hub, &session, frame, Collapse::None);
             hub.broadcast_frame(&session, out);
             // File grew — the sessions list's snippet/mtime is stale.
-            omp_pulse::sessions::index::trigger_refresh(state);
+            omp_pulse::sessions::index::trigger_growth_refresh(state);
         }
         WatchEvent::Partial {
             session,

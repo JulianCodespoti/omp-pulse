@@ -80,7 +80,7 @@ try {
   // world, unlike a window global — see AGENTS.md).
   await page.evaluateOnNewDocument(() => {
     const Real = window.WebSocket;
-    const END = /"type":"(agent_end|turn_end|sessions)"|"type":"activity"[^]*"now":null/;
+    const END = /"type":"(agent_end|turn_end|sessions|listing)"|"type":"activity"[^]*"now":null/;
     window.WebSocket = class extends Real {
       constructor(...args) {
         super(...args);

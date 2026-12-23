@@ -671,7 +671,7 @@ for (const [state, asks] of [["forwarded", 1], ["completed", 0]])
     const { controller } = fixture();
     let asked = 0;
     Object.assign(controller, {
-      runningAgentCount: { invalidate: () => {} }, catchUp: async () => {}, seedQueuedMessages: async () => { asked += 1; },
+      catchUp: async () => {}, seedQueuedMessages: async () => { asked += 1; },
       getSavedPrompts: () => [{ commandId: "a", sessionPath: path, text: "Wait", state }],
     });
     controller.handleFrame({ type: "resync", reason: "overflow" }, 1, path);
