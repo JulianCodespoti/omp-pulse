@@ -15,7 +15,7 @@ import { errorRecoveryAction } from "@/app/ui/error-recovery";
 import { Row, RowGroup } from "@/app/ui/Row";
 import { formatCommandResult } from "./format-result";
 import { parseContextReport, type ContextReport } from "./context-report";
-import type { UsageLimitsState } from "./usage-report";
+import type { PlanLimitsState } from "@/domain/plan-limits";
 import { UsagePanel } from "./UsagePanel";
 import { cn } from "@/lib/utils";
 
@@ -29,8 +29,8 @@ export interface CommandResult {
   recoveryError?: unknown;
   /** Plain text a slash command printed (omp's `command_output`). */
   output?: string;
-  /** omp's native `/usage` quota windows: loading, failed, or parsed (with the raw text as a fallback). */
-  limits?: UsageLimitsState;
+  /** Plan limits of the signed-in accounts, under the figures of `/usage`. */
+  limits?: PlanLimitsState;
   /** Where the figures came from — shown as a quiet footer in the sheet. */
   provenance?: "live" | "derived";
 }

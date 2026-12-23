@@ -615,6 +615,7 @@ mod tests {
         for path in [
             "/api/omp/jobs",
             "/api/omp/jobs/logs",
+            "/api/omp/usage",
             "/api/omp/mcp",
             "/api/omp/models",
         ] {

@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A chat no longer moves by itself while you read. Pictures that load, older messages arriving above, old ones being dropped, folds opening, the keyboard and turning the phone all leave the line you are on where it is.
+- Plan limits open at once and work while agents are busy. They needed a free agent slot, so with every slot in use they failed, and otherwise took up to 17 seconds. They also show a limit reset you have saved.
+- Send stays in its place for a moment after a message goes out. The call button took its place at once, so tapping twice started a voice call.
 - Nothing moves under your finger. A reply being written, or a jump you had just asked for, waits until you lift it.
 - The steps of a long turn stay in view while you read them. They went behind the "N earlier steps" line each time older messages loaded.
 - A search result among those folded steps opens at that message. It opened at the end of the chat.

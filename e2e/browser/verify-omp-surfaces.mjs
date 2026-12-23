@@ -195,8 +195,7 @@ try {
   }
   check("omp's provider quota loads without a button", limits !== null && !limits.error, JSON.stringify(limits));
   if (process.env.OMP_SURFACES_SHOTS) await page.screenshot({ path: `${process.env.OMP_SURFACES_SHOTS}/usage-limits.png` });
-  // The scripted model has no plan, so omp prints this chat's own counters. A
-  // signed-in provider prints windows, and those are bars.
+  // The scripted model has no plan. A signed-in provider has limits, and those are bars.
   check("provider limits are bars, or a plain sentence when there are none", limits !== null && (limits.bars > 0 || /No plan limits reported/.test(limits.text)), JSON.stringify(limits));
   await page.keyboard.press("Escape");
   await wait(1500);
@@ -226,7 +225,7 @@ try {
   await wait(600);
   const userBubbles = await page.evaluate(() => Array.from(document.querySelectorAll("[data-testid='chat-message'].is-user")).map((el) => (el.textContent || "").trim()));
   check("running commands sent no chat message", !userBubbles.some((t) => t.startsWith("/")) && !sent.some((s) => s.startsWith("/api/prompt")), JSON.stringify({ userBubbles, sent }));
-  check("commands went to /api/command", sent.some((s) => s.startsWith("/api/command") && s.includes("/usage")) && sent.some((s) => s.startsWith("/api/command") && s.includes("/tools")), JSON.stringify(sent));
+  check("the command went to /api/command", sent.some((s) => s.startsWith("/api/command") && s.includes("/tools")), JSON.stringify(sent));
   // Compare transcript entries, not bytes. The fixture is legacy-format and
   // names no model, so once the child holds it omp rewrites it in its own
   // format (ids, parentIds, a title entry) and records the model the open fell

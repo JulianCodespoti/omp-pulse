@@ -18,7 +18,7 @@ const SETTLED: Duration = Duration::from_secs(10);
 #[derive(Clone)]
 pub(super) struct Operation(pub String);
 
-/// The refusal an `ok: false` body carries behind an HTTP 200.
+/// The refusal an `ok: false` body carries, whatever the status.
 #[derive(Clone)]
 pub(super) struct Refused(pub String);
 

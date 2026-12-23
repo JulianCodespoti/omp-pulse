@@ -1,4 +1,5 @@
 import type { CallStatusReply } from "./voice-call";
+import type { Plan } from "../domain/plan-limits";
 import {
   parsePluginInfo,
   parsePluginSourceReading,
@@ -1653,6 +1654,11 @@ export class DaemonApi {
       method: "POST",
       body: JSON.stringify({ sessionPath, text }),
     });
+  /** Plan limits of every signed-in account (GET /api/omp/usage). */
+  async planLimits(): Promise<Plan[]> {
+    return (await this.fetchJson<{ plans: Plan[] }>("/api/omp/usage")).plans;
+  }
+
     const compaction = parseCompactionCompletion(data.compaction);
     return {
       output: typeof data.output === "string" ? data.output : "",

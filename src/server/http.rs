@@ -285,7 +285,16 @@ struct BrowseQuery {
 // --- Response helpers -------------------------------------------------------
 
 fn json_response(status: StatusCode, v: Value) -> Response {
-    (status, Json(v)).into_response()
+    // The recording sees the status alone, which is 200 for most refusals and
+    // never says why: Plan limits failed eleven times with a bare 503.
+    let refused = (v["ok"] == false)
+        .then(|| v["error"].as_str().map(|error| Refused(error.to_string())))
+        .flatten();
+    let mut response = (status, Json(v)).into_response();
+    if let Some(refused) = refused {
+        response.extensions_mut().insert(refused);
+    }
+    response
 }
 
 fn ok(v: Value) -> Response {
@@ -295,20 +304,11 @@ fn ok(v: Value) -> Response {
 /// Error bodies default to HTTP 200 with `ok:false` (mirrors server.ts,
 /// which only uses non-200 statuses for auth/validation failures).
 fn err(message: &str) -> Response {
-    let mut response = ok(json!({ "ok": false, "error": message }));
-    // The status says 200, so the recording could not tell it from a success.
-    response
-        .extensions_mut()
-        .insert(Refused(message.to_string()));
-    response
+    ok(json!({ "ok": false, "error": message }))
 }
 
 fn err_status(status: StatusCode, message: &str) -> Response {
-    let mut response = json_response(status, json!({ "ok": false, "error": message }));
-    response
-        .extensions_mut()
-        .insert(Refused(message.to_string()));
-    response
+    json_response(status, json!({ "ok": false, "error": message }))
 }
 
 /// A child-manager error as a response. The pool-full refusal is a 503 with
@@ -765,6 +765,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/omp/skills/content", get(omp_admin::skill_content))
         .route("/omp/jobs", get(omp_admin::jobs).post(omp_admin::write_job))
         .route("/omp/jobs/logs", get(omp_admin::job_logs))
+        .route("/omp/usage", get(omp_admin::usage))
         .route("/omp/mcp", get(omp_admin::mcp).post(omp_admin::write_mcp))
         .route("/providers", get(providers::providers_list))
         .route(

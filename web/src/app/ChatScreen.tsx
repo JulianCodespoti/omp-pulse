@@ -127,7 +127,6 @@ import {
 import { openPalette, usePaletteOpen, useProvideSlashCommands, type CommandSelection } from "./commands/palette";
 import { projectName } from "../domain/recent-projects";
 import type { CommandResult } from "./commands/CommandResultSheet";
-import { parseUsageReport } from "./commands/usage-report";
 import { closePanels, openNewSession, openSwitcher, openWorkspace } from "./nav/panels";
 import { SessionPager } from "./nav/SessionPager";
 import { modelChipLabel } from "./sessions/thinking-levels";
@@ -1207,9 +1206,8 @@ export const ChatScreen = memo(function ChatScreen({
     },
     [sessionPath, captureVisit],
   );
-  // /usage: the session's own figures open instantly; omp's provider quota
-  // (account-wide, so it works even while the desktop owns this session) fills
-  // in under them.
+  // /usage: the session's own figures open instantly; the plan limits, which
+  // belong to the accounts and not to this chat, fill in under them.
   const showUsageResult = useCallback(async (result: CommandResult): Promise<void> => {
     if (!sessionPath) return;
     // The pending result owns this request. Closing or replacing the sheet must
@@ -1219,8 +1217,7 @@ export const ChatScreen = memo(function ChatScreen({
     const patch = (limits: NonNullable<CommandResult["limits"]>): void =>
       setCommandResult((previous) => (previous === pending ? { ...previous, limits } : previous));
     try {
-      const run = await new DaemonApi(readPairingToken() ?? "").runCommand(sessionPath, "/usage");
-      patch({ providers: parseUsageReport(run.output), raw: run.output });
+      patch({ plans: await new DaemonApi(readPairingToken() ?? "").planLimits() });
     } catch (e) {
       patch({ error: humanizeDaemonError(e), recoveryError: e });
     }

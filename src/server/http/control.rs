@@ -2,9 +2,7 @@
 
 use super::*;
 use crate::{
-    authority::session_state::SourceIdentity,
-    omp::child::ChildManager,
-    sessions::{index, jsonl},
+    authority::session_state::SourceIdentity, omp::child::ChildManager, sessions::index,
     types::ChildEvent,
 };
 use axum::{Json, extract::State, http::StatusCode, response::Response};
@@ -131,11 +129,6 @@ fn valid_run_id(id: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
-
-/// Slash commands whose answer belongs to the account or the omp build, not to
-/// a conversation. They run on a throwaway child, so they work while the
-/// desktop owns the session and never touch its file.
-const ACCOUNT_SCOPED_COMMANDS: &[&str] = &["usage"];
 
 /// `/name args` -> `name`, lowercased. omp's parser also treats `:` as the
 /// name/args separator (`/model:foo` runs `/model`), so the name stops there.
@@ -535,13 +528,7 @@ pub(super) async fn run_slash_command(
     let path = resolve_session_path(&state.cfg, raw)
         .ok_or_else(|| Box::new(err("invalid session path")))?;
     let session = session_str(&path)?;
-    let result = if ACCOUNT_SCOPED_COMMANDS.contains(&name.as_str()) {
-        let cwd = jsonl::parse_header(&path)
-            .cwd
-            .filter(|c| FsPath::new(c).is_dir())
-            .unwrap_or_else(|| state.cfg.home.to_string_lossy().into_owned());
-        state.children.run_command_detached(&cwd, text).await
-    } else if name == "session" && session_subcommand(text) == "delete" {
+    let result = if name == "session" && session_subcommand(text) == "delete" {
         delete_row(state, &session).await?;
         return Ok(SlashCommandRun {
             output: "Session deleted.".to_owned(),
@@ -1015,9 +1002,8 @@ mod tests {
 
     #[test]
     fn slash_command_name_matches_how_omp_parses_it() {
-        // The account-scoped allowlist keys on this: `/usage:x` runs /usage in
-        // omp, so it must not slip past as a different name; and a plain
-        // message is not a command at all.
+        // `/usage:x` runs /usage in omp, so it must not slip past as a
+        // different name; and a plain message is not a command at all.
         assert_eq!(slash_command_name("/usage"), Some("usage".to_string()));
         assert_eq!(
             slash_command_name("  /Usage  extra args"),

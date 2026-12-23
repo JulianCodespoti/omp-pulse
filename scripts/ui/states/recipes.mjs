@@ -291,25 +291,20 @@ const patchBridge = (ui, answers) =>
     }
     window.OmpLocal.setPhoneTools = () => { };
   }, answers);
-/** omp's `/usage` text (slash-commands/builtin-session.ts), three providers, one near its cap. */
-const USAGE_TEXT = [
-  "Usage", "",
-  "Anthropic", "  Models with usage data", "    anthropic/claude-opus-4-1",
-  "- Claude 5 Hour", "  me@example.com (Acme): 62.00% used (38.0% left)  ← in use by this session", "  [███████████████░░░░░░░░░] 62%", "  resets in 2h 10m",
-  "- Claude 7 Day", "  me@example.com (Acme): 41.00% used (59.0% left)  ← in use by this session", "  [██████████░░░░░░░░░░░░░░] 41%", "  resets in 3d 4h",
-  "- Claude 7 Day (Opus)", "  me@example.com (Acme): 93.00% used (7.0% left)  ← in use by this session", "  [███████████████████████░] 93%", "  resets in 3d 4h",
-  "OpenAI Codex", "  Models with usage data", "    openai-codex/gpt-5",
-  "- Codex 5 Hour", "  me@example.com: 12.00% used (88.0% left)", "  [███░░░░░░░░░░░░░░░░░░░░░] 12%", "  resets in 4h 31m",
-  "- Codex Weekly", "  me@example.com: 27.00% used (73.0% left)", "  [██████░░░░░░░░░░░░░░░░░░] 27%", "  resets in 5d",
-  "GitHub Copilot", "  Models with usage data", "    github-copilot/gpt-5",
-  "- Premium Requests — Monthly", "  me: 314.00 requests used (of 1500)", "  [█████░░░░░░░░░░░░░░░░░░░] 21%", "  resets in 18d",
-].join("\n");
+/** Three signed-in providers, one limit near its cap and one saved reset. */
+const planLimit = (label, percent, hours, extra) => ({ label, percent, endsAt: now + hours * 3_600_000 + 30_000, expires: false, notes: [], ...extra });
+const PLANS = [
+  { provider: "anthropic", account: "me@example.com", notes: [], savedResets: { count: 1, expiresAt: new Date(now + 50 * 3_600_000).toISOString() },
+    limits: [planLimit("Claude 5 Hour", 62, 2), planLimit("Claude 7 Day", 41, 76), planLimit("Claude 7 Day (Opus)", 93, 76)] },
+  { provider: "openai-codex", account: "me@example.com", notes: [], limits: [planLimit("Codex 5 Hour", 12, 4), planLimit("Codex Weekly", 27, 120)] },
+  { provider: "github-copilot", notes: [], limits: [planLimit("Premium Requests", 21, 432, { window: "Monthly", amount: { used: 314, limit: 1500, unit: "requests" } })] },
+];
 // The daemon's answer for the "files made" fixture: every POST is stubbed, this read included.
 const MADE_STUB = {
   method: "POST", path: "/api/file-info",
   body: { ok: true, files: [["out/summary.md", 312], ["out/retries.csv", 78], ["out/chart.svg", 640], ["out/screen.png", 1_840]].map(([path, size]) => ({ path, size, mtime: now - 3_600_000 })) },
 };
-const USAGE_STUB = { method: "POST", path: "/api/command", body: { ok: true, output: USAGE_TEXT, agentInvoked: false } };
+const USAGE_STUB = { method: "GET", path: "/api/omp/usage", body: { ok: true, plans: PLANS } };
 /** get_state with every field the Session settings sheet can show (the default stub omits auto-retry and slow mode). */
 const FULL_STATE = { ok: true, data: { model: { provider: "anthropic", id: "claude-opus-4-1", name: "Claude Opus 4.1" }, thinkingLevel: "medium", isStreaming: false, steeringMode: "one-at-a-time", followUpMode: "one-at-a-time", interruptMode: "immediate", autoCompactionEnabled: true, autoRetryEnabled: true, fastModeEnabled: false, slowModeSupported: true, slowModeEnabled: false, contextUsage: { percent: 34, tokens: 68_000, contextWindow: 200_000 }, messageCount: 84, queuedMessageCount: 0 } };
 const stateStub = (extra) => ({ method: "POST", path: "/api/rpc", rpc: "get_state", ...extra });

@@ -10,6 +10,7 @@ pub(crate) mod mcp;
 pub(crate) mod plugins;
 mod runner;
 pub(crate) mod skills;
+pub(crate) mod usage;
 
 use std::path::{Path, PathBuf};
 
