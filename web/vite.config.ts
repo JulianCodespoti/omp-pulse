@@ -1,12 +1,11 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { brotliCompressSync, constants as zlib, gzipSync } from "node:zlib";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { precompressOutput, thirdPartyLicenses } from "./build/finish.ts";
 
 const daemonTarget = process.env.OMP_PULSE_WEB_TARGET ?? "http://127.0.0.1:7682";
 const releaseId = (process.env.VITE_RELEASE_ID ?? "dev").trim() || "dev";
@@ -183,74 +182,6 @@ function dropRehypeRaw() {
   };
 }
 
-// ── Third-party licence notices ─────────────────────────────────────────────
-// Every build path (pulse-deploy.sh, android-phone-build.sh, release-local.sh,
-// ci-local.sh) runs `vite build`, and cargo embeds / Capacitor bundles its
-// output, so generating here makes the crate and npm notices ship with every
-// binary. Fails the build when cargo metadata or web/node_modules is missing.
-function thirdPartyLicenses() {
-  let outDir = "";
-  return {
-    name: "third-party-licenses",
-    apply: "build" as const,
-    configResolved(config: { root: string; build: { outDir: string } }) {
-      outDir = resolve(config.root, config.build.outDir);
-    },
-    closeBundle: {
-      sequential: true,
-      handler() {
-        execFileSync(process.execPath, [
-          fileURLToPath(new URL("../scripts/release/third-party-licenses.mjs", import.meta.url)), outDir,
-        ], { stdio: "inherit" });
-      },
-    },
-  };
-}
-
-// ── Precompressed sidecars ──────────────────────────────────────────────────
-// The daemon embeds this output and used to gzip-6 every static response for
-// remote clients at RUNTIME: ~85 ms of phone CPU per cold remote load, and
-// gzip only. Writing `<file>.br` (quality 11) and `<file>.gz` (level 9) once
-// here lets `src/server/assets.rs` serve stored bytes instead (br is ~16% smaller
-// than gzip on these chunks). Loopback still gets identity: decoding costs the
-// on-phone WebView more than the saved memcpy. Android's aaptOptions ignore
-// the sidecars, so the bundled shell does not carry them.
-const PRECOMPRESS = /\.(js|mjs|css|html|svg|json|webmanifest)$/;
-const PRECOMPRESS_MIN_BYTES = 1024;
-
-function precompressOutput() {
-  let outDir = "";
-  return {
-    name: "precompress-output",
-    apply: "build" as const,
-    configResolved(config: { root: string; build: { outDir: string } }) {
-      outDir = resolve(config.root, config.build.outDir);
-    },
-    // closeBundle, not generateBundle: files vite copies from `public/`
-    // (sw.js, offline.html, the manifest) are only on disk by now.
-    closeBundle: {
-      order: "post" as const,
-      sequential: true,
-      handler() {
-        const walk = (dir: string): string[] =>
-          readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
-            entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]);
-        for (const file of walk(outDir)) {
-          if (!PRECOMPRESS.test(file) || statSync(file).size < PRECOMPRESS_MIN_BYTES) continue;
-          const body = readFileSync(file);
-          writeFileSync(`${file}.gz`, gzipSync(body, { level: 9 }));
-          writeFileSync(`${file}.br`, brotliCompressSync(body, {
-            params: {
-              [zlib.BROTLI_PARAM_QUALITY]: zlib.BROTLI_MAX_QUALITY,
-              [zlib.BROTLI_PARAM_MODE]: zlib.BROTLI_MODE_TEXT,
-              [zlib.BROTLI_PARAM_SIZE_HINT]: body.length,
-            },
-          }));
-        }
-      },
-    },
-  };
-}
 export default defineConfig({
   define: {
     // Keep development identity explicit; production is stamped by the
@@ -330,6 +261,8 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     sourcemap: false,
+    // Compresses every asset once more, only to print its size.
+    reportCompressedSize: false,
   },
   server: {
     port: 5173,

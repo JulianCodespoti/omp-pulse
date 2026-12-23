@@ -274,7 +274,7 @@ test('precompressed workers contain the same final release manifest as the ident
   const built = release(t, 'compressed');
   const compression = config.plugins.flat(Infinity).find(plugin => plugin?.name === 'precompress-output');
   compression.configResolved({ root: built.directory, build: { outDir: '.' } });
-  compression.closeBundle.handler();
+  await compression.closeBundle.handler();
   for (const [extension, decode] of [['gz', gunzipSync], ['br', brotliDecompressSync]]) {
     const source = decode(readFileSync(join(built.directory, `sw.js.${extension}`))).toString();
     assert.equal(source, built.source);
