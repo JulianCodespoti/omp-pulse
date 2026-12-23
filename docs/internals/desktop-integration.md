@@ -7,7 +7,9 @@ three live paths, is in [architecture.md](architecture.md#the-live-paths-and-why
 
 ## The desktop link
 
-The desktop omp runs the omp-pulse extension (`extensions/omp-pulse-control.ts`).
+The desktop omp runs the omp-pulse extension (`extensions/omp-pulse-control.ts`, with
+the `pulse-control-*.ts` modules it imports; layout in
+[extensions/README.md](../../extensions/README.md#omp-pulse-controlts-inside-the-desktop-omp)).
 It reads `link.json` from the daemon's state directory (`{version, port, token,
 pid}`, mode 0600, published by every daemon start) and dials one WebSocket to
 `ws://127.0.0.1:<port>/link` with the token as a Bearer header. The listener binds

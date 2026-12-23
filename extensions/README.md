@@ -2,8 +2,9 @@
 
 The two omp extensions the daemon carries. The omp
 extensions are TypeScript loaded by omp itself through its extension API; the
-daemon embeds their source at compile time with `include_str!`, so a binary
-always ships the version it speaks to and an edit here needs a Rust rebuild.
+daemon embeds their source, and the `pulse-*.ts` modules they import, at compile
+time with `include_str!`, so a binary always ships the version it speaks to and
+an edit here needs a Rust rebuild.
 
 ## `omp-pulse-child.ts`: inside the daemon's own children
 
@@ -49,14 +50,22 @@ in [docs/internals/desktop-integration.md](../docs/internals/desktop-integration
   `omp-pulse desktop-control install`. The installer respects omp's agent
   directory and profile configuration and refuses to overwrite a file that does
   not carry its managed marker.
-- The installer writes the same queue support module under the private,
-  content-addressed `pulse-support/` directory outside extension autodiscovery,
-  then installs the entrypoint with its matching import. Existing unequal
-  content-addressed files are refused, not overwritten.
-- The source contains the placeholder `__OMP_PULSE_STATE_DIR_JSON__` exactly
-  once. The installer replaces it with the daemon's state directory as a JSON
-  string literal, which is how the extension finds the daemon; an embedded
-  source with any other count of placeholders is refused.
+- `omp-pulse-control.ts` is the entrypoint: the link itself (dial, hello,
+  receive, control), the owner subscription and the event hooks. What the link
+  carries is in the `pulse-control-*.ts` modules beside it, one per topic; a
+  request goes through `pulse-control-dispatch.ts` to its handler. Modules
+  never import the entrypoint: what they need from it is on `BridgeState`
+  (`pulse-control-types.ts`).
+- The installer writes those modules and the shared `pulse-*.ts` ones under the
+  private, content-addressed `pulse-support/` directory outside extension
+  autodiscovery, then installs the entrypoint with its matching imports. The
+  directory name is a hash over all of them, so a change to any module makes
+  an installed entrypoint out of date. Existing unequal content-addressed files
+  are refused, not overwritten. A new module goes in the list in `install.rs`.
+- The entrypoint contains the placeholder `__OMP_PULSE_STATE_DIR_JSON__` exactly
+  once, and no module contains one. The installer replaces it with the daemon's
+  state directory as a JSON string literal, which is how the extension finds the
+  daemon; an embedded entrypoint with any other count of placeholders is refused.
 
 ## Tern
 
